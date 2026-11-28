@@ -1,0 +1,32 @@
+# Built-in MCP surface: first slice
+
+**Status:** Proposed contract
+
+`eda mcp` uses local stdio MCP and forwards to the desktop-owned or background project session. It exposes the same typed queries and mutations defined by [commands.md](commands.md), with no separate model mutation path. The official [Rust MCP SDK](https://github.com/modelcontextprotocol/rust-sdk) documents local stdio transport; the project's adapter and tool schemas remain project-owned.
+
+## Discovery and tools
+
+The server advertises a stable `eda.*` tool namespace. Each tool description states its required IDs, unit-bearing values, expected revision, and possible error codes. Read tools return IDs and revision tokens so an agent can discover targets without screen scraping. The first-slice tools are:
+
+| Tool | Engine operation |
+| --- | --- |
+| `eda.project_open` | Session attach/open with project path and requested visible/background mode; returns owner/session metadata. |
+| `eda.project_get`, `eda.document_get`, `eda.object_get`, `eda.object_find` | Corresponding read queries. |
+| `eda.schematic_add_component`, `eda.schematic_set_component`, `eda.schematic_place_wire`, `eda.schematic_place_net_label` | Schematic mutations. |
+| `eda.constraints_set` | Supported constraint mutation. |
+| `eda.eco_propose`, `eda.eco_validate`, `eda.eco_execute` | ECO review and application. |
+| `eda.pcb_move_component`, `eda.pcb_commit_route` | Board mutations. |
+| `eda.erc_run`, `eda.drc_run` | Read-only checks. |
+| `eda.history_undo`, `eda.document_save`, `eda.project_save_all`, `eda.outputs_generate` | Undo, persistence, and output. |
+
+Tool arguments map directly to the named command arguments. Every mutation requires `expected_revision`; no tool implicitly uses the latest state. IDs are UUID text, geometry uses explicit unit fields, and errors retain stable machine codes. A tool response includes the request ID and revision envelope. Large object lists use cursor pagination; a cursor is bound to its source revision and returns `StaleCursor` after a commit.
+
+## Project attachment
+
+The MCP server accepts a project path and mode (`attach`, `open_visible`, or `open_background`) from launch configuration or `eda.project_open`. `attach` fails if no owner exists. Opening modes attach to an existing owner if present; they never create a second writable copy. If a visible open finds a background-only owner, it returns `BackgroundOwnerActive` until that owner saves and closes; no silent promotion is attempted. An agent can query the effective mode and owner session ID. The owner and IPC authentication rules are in [session.md](session.md).
+
+## Progress and safety of results
+
+Long checks, ECO proposal, save, and output generation report progress with request ID and pinned revision. Cancellation before commit leaves design state unchanged. A timed-out client may query by request ID to learn whether a command committed; it must not blindly repeat a mutation. Every mutation result includes a transaction ID or a stable no-op marker. The MCP adapter never converts a validation finding into a transport error or hides a stale-revision error in free-form prose.
+
+An integration test starts the real stdio server, discovers all first-slice tools, opens a fixture in background mode, reads an object, performs an edit with the current revision, verifies a stale edit fails, checks and saves, then attaches another client to the same owner. A visible-session variant verifies that a committed MCP edit appears in the GUI.

@@ -1,0 +1,24 @@
+# Rust and local builds
+/target/
+**/target/
+/build/
+/dist/
+
+# Local project recovery and generated outputs
+**/.eda/
+/output/
+/outputs/
+
+# Editor and operating-system files
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*~
+.idea/
+.vscode/
+
+# Local configuration and credentials
+.env
+.env.*
+!.env.example

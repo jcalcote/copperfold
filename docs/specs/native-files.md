@@ -1,0 +1,102 @@
+# Native project files and recovery: first slice
+
+**Status:** Proposed contract  
+**Scope:** Independently defined native files for the Altium Designer clone. These files do not claim Altium byte compatibility.
+
+Altium uses a text project file that references separate binary design documents, and its Save command distinguishes the project file from those documents. This contract follows that visible file organization and the accepted CFB choice while defining project-owned bytes. [Altium project creation](https://www.altium.com/documentation/altium-designer/tutorial/creating-project-schematic-document) · [Altium saving](https://www.altium.com/documentation/altium-designer/saving-projects-documents)
+
+## Directory and names
+
+The reference project lives in one directory. The first release uses `*.edaproj` (manifest), `*.edasch` (schematic), `*.edapcb` (board), `*.edaschlib` (symbols), `*.edapcblib` (footprints), and `*.edaoutjob` (output settings). Paths in the manifest are relative to its directory, use `/` as separator, and may not escape through `..` or a symlink. The working directory also contains `.eda/history/` and, only during Save All, `.eda/save-all.intent`. These are local recovery files, not design documents. A project may move as a directory without rewriting references.
+
+## Text manifest, version 1
+
+UTF-8 without BOM, LF on write, comments beginning `#`, blank lines, case-sensitive keys, and `[section]` headers. Each non-comment assignment is `key = value`; values are JSON string literals (including their quotes and escapes) or decimal unsigned integers. Duplicate sections/keys, unknown required keys, invalid UTF-8, and invalid escapes are errors. Writers order sections and keys lexically and end with one newline. Readers may accept CRLF and any section order; comments are not semantically preserved. The manifest format is INI-shaped but its value syntax is defined here to avoid ambiguous path and string escaping.
+
+```ini
+[project]
+format_version = 1
+id = "00000000-0000-0000-0000-000000000001"
+name = "Power IO"
+document_revision = 0
+
+[document.00000000-0000-0000-0000-000000000101]
+kind = "schematic"
+path = "power_io.edasch"
+format_version = 1
+
+[document.00000000-0000-0000-0000-000000000102]
+kind = "pcb"
+path = "power_io.edapcb"
+format_version = 1
+```
+
+The actual fixture uses generated persistent UUIDs, not the illustration IDs. Required project keys are `format_version`, `id`, `name`, and `document_revision`. Required document keys are `kind`, `path`, and `format_version`. The manifest's `document_revision` is its persisted document revision; it increments when project settings or document references change, not when another document is saved. Allowed first-slice kinds are `schematic`, `pcb`, `symbol_library`, `footprint_library`, and `output_job`; one kind may appear more than once except PCB, which is unique in the first slice. Project-level constraint entries use `[constraint.<uuid>]` with required `rule_id`, `scope_kind`, `scope_id`, `value`, and `unit` keys; supported rules and legal units are defined in [rules.md](rules.md). An unknown section whose name starts `extension.` is preserved as raw key/value text when the manifest is rewritten; any other unknown section is `UnsupportedManifestSection`. A newer `format_version` opens read-only with `UnsupportedVersion`; it is never rewritten by an older application.
+
+## CFB document container, version 1
+
+Schematic, PCB, and library documents are CFB/OLE compound files. The first bytes of the file are the standard CFB signature; the following are **our** streams and record schema, not Altium's bytes. Names mirror Altium's main schematic record stream and PCB object-kind grouping. All integer fields below are little-endian. All UUIDs are 16 bytes in network byte order. No native object coordinate is stored as a float. [Altium SDK schematic sample](https://docs.developer.altium.com/ad-sdk-docs/samples/SaveSchDocToAscii/) · [KiCad Altium format reference](https://dev-docs.kicad.org/en/import-formats/altium/index.html)
+
+| Document kind | Required streams |
+| --- | --- |
+| Schematic | `FileHeader`, `Main`, `Integrity`; optional `Embedded/<uuid>` for first-slice embedded resources. |
+| PCB | `FileHeader`, `Board/Header`, `Board/Data`, `Components/Header`, `Components/Data`, `Pads/Header`, `Pads/Data`, `Nets/Header`, `Nets/Data`, `Tracks/Header`, `Tracks/Data`, `Vias/Header`, `Vias/Data`, `Graphics/Header`, `Graphics/Data`, `Integrity`. |
+| Symbol library | `FileHeader`, `Symbols/Header`, `Symbols/Data`, `Pins/Header`, `Pins/Data`, `Graphics/Header`, `Graphics/Data`, `Integrity`. |
+| Footprint library | `FileHeader`, `Footprints/Header`, `Footprints/Data`, `Pads/Header`, `Pads/Data`, `Graphics/Header`, `Graphics/Data`, `Integrity`. |
+
+`FileHeader` is exactly: ASCII `E2D1` (4 bytes); document kind `u8` (`1` schematic, `2` PCB, `3` symbol library, `4` footprint library); major version `u16=1`; minor version `u16=0`; document UUID (16 bytes); document revision `u64`; total record count across all data streams `u32`; three zero reserved bytes. Total: 40 bytes. Any nonzero reserved byte is `UnsupportedHeader`. A document kind must agree with its manifest entry. `Main` and each `*/Data` stream contain concatenated records, without padding. Each `*/Header` stream is `record_count: u32`, `data_length: u64`, and SHA-256 of its `Data` stream (32 bytes), totaling 44 bytes. `Integrity` lists every other stream in sorted path order as `name_length: u16`, UTF-8 name, `byte_length: u64`, SHA-256 (32 bytes); it is regenerated on save. Missing, duplicate, or hash-mismatched required streams fail load with the stream path.
+
+Each record is `tag: u16`, `flags: u16`, `object_uuid: 16 bytes`, `payload_length: u32`, followed by that many payload bytes. Flag bit 0 means the record is required for interpretation; all other bits are zero in v1. Payloads are ordered TLV fields: `field_id: u16`, `wire_type: u8`, `flags: u8`, `byte_length: u32`, then bytes. Field flag bit 0 means required. Duplicate field IDs in one record are invalid. Known wire types are `1` bool (one byte, 0/1), `2` u64, `3` i64, `4` UUID, `5` UTF-8 text, `6` u16 enum, `7` UUID list (`u32` count then UUIDs), `8` point list (`u32` count then pairs of i64), and `9` raw bytes. A wrong length or wire type is `MalformedField`. Unknown required fields or record tags are `UnsupportedRecord`; unknown optional fields in a known record and optional record tags are retained byte-for-byte. If an edit would invalidate an opaque record's referenced context, save fails as `UnsafeUnknownRecord` instead of silently dropping it. The text export lists each record and known field in stream order; unknown fields appear as hex bytes.
+
+### Record tags and required fields
+
+The authoritative meaning of each tag is in [domain.md](domain.md). Field IDs below are stable within v1; optional display fields are permitted but must be defined in a release migration before shipping.
+
+| Tag | Stream | Required fields (`field_id: type`) |
+| --- | --- | --- |
+| 1 Sheet | Schematic `Main` | `1: name text`, `2: width i64`, `3: height i64` |
+| 2 Component | Schematic `Main` | `1: symbol UUID`, `2: x i64`, `3: y i64`, `4: rotation u16`, `5: designator text`, `6: value text`; optional `7: footprint UUID` |
+| 3 Wire | Schematic `Main` | `1: vertices point list` |
+| 4 Junction | Schematic `Main` | `1: x i64`, `2: y i64` |
+| 5 Net label | Schematic `Main` | `1: name text`, `2: x i64`, `3: y i64` |
+| 6 Pin binding | Schematic `Main` | `1: component UUID`, `2: symbol_pin UUID`, `3: footprint_pad UUID` |
+| 20 Symbol | Symbol library `Symbols/Data` | `1: name text` |
+| 21 Pin | Symbol library `Pins/Data` | `1: symbol UUID`, `2: number text`, `3: name text`, `4: electrical_type enum`, `5: x i64`, `6: y i64` |
+| 22 Symbol graphic | Symbol library `Graphics/Data` | `1: symbol UUID`, `2: primitive enum`, `3: geometry raw bytes` |
+| 30 Footprint | Footprint library `Footprints/Data` | `1: name text` |
+| 31 Footprint pad | Footprint library `Pads/Data` | `1: footprint UUID`, `2: number text`, `3: x i64`, `4: y i64`, `5: width i64`, `6: height i64`, `7: drill i64`, `8: layer_mask u64`, `9: shape enum` |
+| 32 Footprint graphic | Footprint library `Graphics/Data` | `1: footprint UUID`, `2: primitive enum`, `3: geometry raw bytes` |
+| 40 Board | PCB `Board/Data` | `1: outline point list`, `2: stack enum` |
+| 41 PCB component | PCB `Components/Data` | `1: source_component UUID`, `2: footprint UUID`, `3: x i64`, `4: y i64`, `5: rotation u16`, `6: side enum`, `7: designator text`; optional `8: parent_path raw bytes` |
+| 42 PCB pad | PCB `Pads/Data` | `1: pcb_component UUID`, `2: footprint_pad UUID`, `3: number text`; optional `4: net UUID` for a connected pad |
+| 43 PCB net | PCB `Nets/Data` | `1: name text`, `2: member_pads UUID list` |
+| 44 Track | PCB `Tracks/Data` | `1: net UUID`, `2: layer enum`, `3: width i64`, `4: vertices point list` |
+| 45 Via | PCB `Vias/Data` | `1: net UUID`, `2: x i64`, `3: y i64`, `4: diameter i64`, `5: drill i64`, `6: layer_mask u64` |
+| 46 PCB graphic | PCB `Graphics/Data` | `1: layer enum`, `2: primitive enum`, `3: geometry raw bytes` |
+
+For v1, `rotation` is 0, 90, 180, or 270 degrees encoded as u16; `side` is 0 top or 1 bottom; `stack` is 1 for the supported two-copper-layer stack. A coordinate is an i64 count of 1/10000 mil. `layer_mask` bit 0 is top copper, bit 1 bottom copper, bit 2 top mask, bit 3 bottom mask, bit 4 top silkscreen, bit 5 bottom silkscreen. A through-hole pad sets both copper bits. More layer bits require a later released version. `shape` values are 1 rectangle and 2 circle; a circle requires equal width/height and all pads require positive dimensions and nonnegative drill. `electrical_type` values are 1 input, 2 output, 3 passive, 4 power input, 5 power output, and 6 no-connect. `layer` values are 1 top copper, 2 bottom copper, 3 top silkscreen, 4 bottom silkscreen, and 5 outline. `primitive` values are 1 line, 2 closed polygon, 3 circle, and 4 text.
+
+Graphic `geometry` is a nested byte string. Every primitive begins with `stroke_width: i64` (native units). Line then has `x1,y1,x2,y2: i64`; polygon has a `u32` vertex count followed by that many `(x,y): i64` pairs, with at least three vertices; circle has `cx,cy,radius: i64` with positive radius; text has `x,y: i64`, `rotation: u16`, `height: i64`, `utf8_length: u32`, and that many UTF-8 bytes. `stroke_width` is nonnegative; zero means no stroke for a polygon/circle and is invalid for a line. A polygon's last vertex is implicitly connected to its first and the first vertex must not be repeated. All lengths are checked before allocation; trailing bytes are malformed. Symbol and footprint graphics use coordinates local to their parent, while PCB graphics use board coordinates. The format of graphics is deliberately project-owned; it does not claim Altium record-byte compatibility.
+
+## Released versions and migrations
+
+Version 1 is the first released schema. Intra-release development edits may change draft bytes without a public version bump; before release, freeze this document and golden fixtures. A released change in meaning or required fields increments the document kind's major version once for that release and supplies a migration from each supported prior released major. Readers reject newer major versions for editing. A minor version may add only optional fields that older readers can retain without changing meaning. Migrations produce a new document file through the same safe-save path; a failed migration leaves the old file and history intact.
+
+## Save, history, and interrupted Save All
+
+For one dirty document: write a sibling temporary file; flush file data; validate its CFB streams and hashes; archive the previous working file if one exists; atomically replace the working file using the OS-specific replacement primitive; flush the containing directory where supported; then mark that document clean. Do not mark clean before replacement succeeds. History entries are named by UTC timestamp, document revision, and short hash under `.eda/history/<document_id>/`. Retain the most recent ten saved versions; older entries beyond 30 days may be pruned, never during an active save. The first save has no predecessor to archive.
+
+`Save All` writes and flushes `.eda/save-all.intent` with an operation UUID and the ordered list of dirty documents and their prior/target revisions. It then saves each document, then the manifest if dirty, and removes the intent after all replacements finish. This intent is a diagnostic marker, **not** a project-wide atomic commit. A crash can still leave documents from different moments. On reopen, a remaining intent identifies a possible interrupted Save All; if every listed target revision and hash is present, it can be classified complete, otherwise the loader reports which documents differ. Without an intent, a schematic revision newer than the PCB's last applied source revision is an ordinary pending ECO, not proof of a crash. The UI offers each retained document version for manual inspection/restoration and never silently rolls back a set. The per-document history may lack a coherent set; the loader states that limit. [Altium local save/history behavior](https://www.altium.com/documentation/altium-designer/saving-projects-documents)
+
+The loader checks manifest syntax, relative paths, document kind/version, CFB integrity, persistent ID uniqueness, references, and saved ECO lineage before exposing a writable session. Corrupt or unsupported documents open only in diagnostic/read-only mode; neither desktop nor MCP may overwrite them. A text inspection export can be generated from readable records without modifying the source.
+
+## Required fixture tests
+
+1. Golden v1 manifest and CFB documents reopen with identical authoritative objects and persistent IDs. A second save without edits produces identical document bytes.
+2. Unknown optional field survives a read/edit/save of an unrelated known field; an unknown required field fails with its stream, tag, and field ID.
+3. Each missing/truncated/hash-mismatched stream fails with a named diagnostic and no rewrite.
+4. Inject failure before temp flush, after temp flush, after history archive, before replacement, after replacement, and before intent removal. Check which current or history version remains readable and whether Save All is classified incomplete.
+5. Save the schematic alone, then reopen: show pending ECO, not interrupted Save All. Interrupt Save All between schematic and PCB replacements: show the intent and both document revisions.
+6. Reject a path that escapes the project directory and two manifest entries that resolve to the same document.
+
+**Readiness note:** The record and graphic byte shapes are specified here. Golden CFB files, canonical serialization order for reproducible bytes, and a standalone text inspection grammar must be committed with the first parser implementation before calling the format released. The reference-board geometry export is also an implementation artifact. This proposal is not a claim that a parser or fixture already exists.

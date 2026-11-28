@@ -1,0 +1,43 @@
+# Project session and local attachment: first slice
+
+**Status:** Proposed contract
+
+One process owns one open native project. It may show the desktop or run without a window. Desktop, CLI, and MCP clients use the same engine in that owner. This is a project-specific addition to the Altium Designer clone; Altium's local document save behavior remains the visible reference. [Altium saving](https://www.altium.com/documentation/altium-designer/saving-projects-documents)
+
+## Owner lifecycle
+
+1. Resolve the project manifest to a canonical local path and read its persistent project ID. Acquire an exclusive OS-held project lock **before** loading any editable document. A lock file alone is never proof that its recorded PID is alive.
+2. Write an owner record beside the lock containing `project_id`, canonical path, `session_id`, owner PID, start time, protocol version, and a local IPC endpoint. The record is advisory; the OS lock and a successful same-user handshake establish ownership.
+3. If another owner holds the lock, attach to it through the recorded endpoint. Verify that the returned project ID and session ID match the record. If the endpoint cannot be reached, wait briefly and retry the handshake; never start a second writable owner while the OS lock is held.
+4. If the OS lock is free but a stale record remains, acquire the lock, replace the record, and load with recovery checks. Do not assume that an old PID alone authorizes takeover.
+5. On normal close, finish or cancel in-flight commands at a transaction boundary, handle dirty documents according to visible/background mode, close the IPC endpoint, release the lock, and remove the owner record. A crash releases the OS lock; the next open runs native-file recovery.
+
+The endpoint is local-only: a Unix-domain socket under a user-private runtime directory on macOS/Linux and a named pipe restricted to the current user's security identifier on Windows. No TCP listener is started. The handshake checks protocol version, same-user credentials or pipe ACL, project ID, and session ID; a mismatch closes the connection without a command. Endpoint names include a digest of canonical project path and project ID to avoid collisions. The OS-specific adapter must verify these properties in integration tests; a path or PID string alone is not authentication.
+
+## Visible and background sessions
+
+- `eda desktop <project>` attaches to an existing visible owner or becomes the owner and opens a window. If the current owner is background-only, it returns `BackgroundOwnerActive`; the caller can ask that owner to save and close, then open visibly. First-slice live promotion of a background owner into a window is not required.
+- `eda background <project>` attaches if an owner exists; otherwise it starts an owner without a window. A background owner may save and exit. First-slice live promotion from background to a new GUI window is not required; a later visible open loads the saved project after the background owner exits.
+- `eda mcp` is a stdio MCP server process. It forwards tool requests to the owning application session over local IPC. If no owner exists and the request permits opening, it starts the owner visibly or in background mode according to the request. It does not open an independent writable copy.
+- `eda cli` uses the same attachment path and command contract. A read-only query may attach to a visible or background owner, but opening a project with no owner still acquires the owner lock before reading a coherent snapshot.
+
+## Concurrent work and close
+
+The owner orders commits, checks expected revisions, and broadcasts new revisions to attached clients. Humans remain free to edit while an agent works; a stale agent command fails and returns the current revision. The UI shows committed changes, including agent changes, through the same model snapshot. Presentation of in-flight agent activity is a later UI refinement, but the engine must show a concise origin label in undo and Messages for committed work. [Command contract](commands.md)
+
+Long operations run against a pinned snapshot. A client can cancel before commit; after commit begins, cancellation means “stop waiting,” not rollback. A project-close request waits for the current commit boundary, then prompts in visible mode for each dirty document, following Altium's per-document save distinction. Background mode applies an explicit close policy (`save`, `discard`, or `fail_if_dirty`) supplied by its caller; no silent default discards edits. [Altium saving](https://www.altium.com/documentation/altium-designer/saving-projects-documents)
+
+## Failure cases
+
+| Condition | Required result |
+| --- | --- |
+| Two processes race to open the same project | Exactly one acquires the OS lock; the other attaches or receives `OwnerStarting`, then retries. |
+| Owner record exists, OS lock free | New owner replaces stale record after recovery checks. |
+| OS lock held, endpoint unreachable | No second writable load; return `OwnerUnavailable` after bounded retry. |
+| Endpoint project/session mismatch | Close connection and return `WrongOwner`; never send a mutation. |
+| Different local user attempts IPC | Deny at socket/pipe access and handshake; leave project unchanged. |
+| Window closes while unsaved edits exist | Present the affected documents and save/discard/cancel choices. |
+| Agent sends stale mutation after human edit | `StaleRevision`, no mutation, current revision returned. |
+| Crash during per-document save | Release OS lock through process death; next owner runs [recovery](native-files.md). |
+
+Tests run these cases on Windows, macOS, and Linux with real processes and the platform's actual IPC primitive. The exact retry deadline is an implementation parameter recorded in the test harness; it must be bounded and not change the one-owner guarantee.

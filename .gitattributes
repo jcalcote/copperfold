@@ -1,0 +1,12 @@
+* text=auto
+*.md text eol=lf
+*.rs text eol=lf
+*.toml text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.edaproj text eol=lf
+*.edaoutjob text eol=lf
+*.edasch binary
+*.edapcb binary
+*.edaschlib binary
+*.edapcblib binary

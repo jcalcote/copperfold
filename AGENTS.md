@@ -1,0 +1,17 @@
+# Project instructions
+
+This repository builds an **Altium Designer clone**, not a general EDA application. The target is Altium's functions and familiar user experience for each supported workflow, expanding slice by slice. A future Altium user should be able to perform ordinary supported work without caring which application they opened.
+
+## Decision rule
+
+- Before deciding a product function, workflow, menu, shortcut, interaction, feedback, or recovery behavior, inspect current Altium documentation or authorized observed behavior. Use Altium as the default reference. Record the source and date in the relevant specification or workflow matrix.
+- If Altium does not answer a question, make a concrete, reviewable engineering proposal. Ask the author only when that choice materially changes the product goal or when a deliberate departure from Altium needs a decision. Record departures and their effect on an Altium user's task.
+- The first slice is bounded, but its supported behavior should feel like Altium. Deferred features stay visible in the workflow matrix; they are not permanently excluded.
+- The implementation team creates test fixtures, including the power and I/O board. Do not ask the author to design or certify a PCB test board.
+
+## Architecture and quality
+
+- Follow the accepted [design](docs/designs/altium-eda-application.md) and [specification index](docs/specs/README.md). Desktop, CLI, and built-in MCP use one Rust project engine and one desktop-owned project session, visible or background. Use upstream egui/eframe, keep the core independent of Artcraft, and target Windows, macOS, and Linux.
+- Native files are project-owned: a text manifest and binary schematic/PCB documents using CFB and Altium-like organization. Altium import/export is later work. Preserve the accepted per-document save/history approach and the 500,000-object save measurement target unless a new decision supersedes them.
+- Write and maintain in-repo specifications and dated ADRs as behavior changes. Keep tests meaningful; Rust code must pass formatting, builds, tests, and Clippy with warnings denied on the pinned toolchain.
+- Do not consult `../eda` as source material for this project. Its earlier direction is not the target.

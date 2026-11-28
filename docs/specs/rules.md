@@ -1,0 +1,51 @@
+# First-slice electrical and board rules
+
+**Status:** Proposed contract  
+**Scope:** The Altium Designer clone's first power and I/O board; a deliberately small subset of Altium checks.
+
+Altium presents schematic validation in Messages and PCB checks through online/batch DRC. Its Constraint Manager exposes supported design requirements in tables. Our checks use the same authoritative project state from desktop, CLI, and MCP. [Altium schematic validation](https://www.altium.com/documentation/altium-designer/schematic/design-validation) · [Altium DRC](https://www.altium.com/documentation/altium-designer/tutorial/verifying-board-design) · [Altium Constraint Manager](https://www.altium.com/documentation/altium-designer/sch-pcb/constraint-manager)
+
+## Finding shape and execution
+
+Each finding has `rule_id`, severity (`error` or `warning`), document ID, one or more object IDs, optional board/sheet coordinate, measured and required values with units where applicable, and a plain-language explanation. Findings are sorted by rule ID, document ID, then object ID for deterministic CLI/MCP output. A check result names the exact source document revisions. Running ERC/DRC does not mutate design state. Clearing a displayed marker does not clear the underlying violation; a fresh check recomputes it.
+
+Each rule can be enabled/disabled and have its severity set in the supported constraint/project settings. A disabled rule emits no finding. A malformed rule setting is a command error, not a DRC finding. Incomplete electrical or board design remains editable; findings do not reject ordinary mutations. [Command boundary](commands.md)
+
+## Electrical rule checks (ERC)
+
+| ID | Predicate | Default severity | Fixture case |
+| --- | --- | --- | --- |
+| `ERC_REQUIRED_PIN_UNCONNECTED` | A pin marked `required` has no electrically connected wire, label, or net member other than itself. Explicit `no_connect` pins are exempt. | error | Remove the output connector's 5 V wire. |
+| `ERC_OUTPUT_CONFLICT` | One compiled net contains two distinct output pins, or two power-output pins, without an explicit allowed override. Passive pins do not count as outputs. | error | Join regulator output and a second synthetic power-output pin. |
+| `ERC_DUPLICATE_DESIGNATOR` | Two component instances in the same project have the same nonempty designator after case-insensitive comparison. | error | Give two resistors the same designator. |
+| `ERC_MISSING_FOOTPRINT` | A placed component intended for PCB transfer has no footprint binding or the referenced footprint is absent. | error | Clear the LED footprint binding. |
+| `ERC_UNMAPPED_PIN` | A schematic pin lacks a unique pad mapping in its bound footprint, or two pins map to one pad when no deliberate shared-pad rule exists. | error | Change U2 pin 4 mapping to nonexistent pad 9. |
+
+The first-slice pin electrical types are `input`, `output`, `passive`, `power_input`, `power_output`, and `no_connect`. The fixture defines which pins are required. Power-output to ordinary input is allowed. The rule set is intentionally smaller than Altium's full Error Reporting and Connection Matrix; later parity rows add more combinations. Altium's Connection Matrix provides the reference for reporting output/output conflicts. [Altium validation settings](https://www.altium.com/documentation/altium-designer/schematic/design-validation)
+
+## Board design rule checks (DRC)
+
+The reference two-layer board uses millimeter values below. These are **fixture constraints** chosen by the implementation team for repeatable software checks, not universal manufacturer limits. Geometry uses native fixed-point coordinates; comparisons are exact integer/rational comparisons until the final Euclidean distance step. Pads are closed rectangles or circles, tracks are closed capsules of their stated width, vias are closed annuli, and board outline is a simple closed polygon. A zero or negative required dimension is rejected when setting the rule.
+
+| ID | Predicate | Fixture threshold | Default severity |
+| --- | --- | --- | --- |
+| `DRC_UNROUTED` | For each net, conductive pads/tracks/vias on its allowed layers form more than one connected copper component. Report the shortest remaining connection between components. | Fully connected | error |
+| `DRC_CLEARANCE` | Minimum edge-to-edge distance between copper belonging to different nets on the same copper layer is below threshold. | 0.20 mm | error |
+| `DRC_TRACK_WIDTH` | A track's stored width is below the effective rule for its net/layer. | 0.25 mm default; 0.50 mm for `VIN12`, `VIN_FUSED`, and `+5V` | error |
+| `DRC_DRILL_COPPER` | Distance from the drilled hole edge to unrelated copper on a traversed layer is below threshold; do not flag copper of the drilled pad/via's own net. | 0.25 mm | error |
+| `DRC_BOARD_EDGE` | Copper edge is closer than threshold to the board outline or lies outside it. | 0.25 mm | error |
+| `DRC_OUTSIDE_BOARD` | A track or via center/shape is outside the closed board polygon. | Must be inside | error |
+
+For minimum distances, touching shapes have distance zero. A violation occurs on strict `< threshold`; equality passes. `DRC_CLEARANCE` ignores two copper shapes of the same net and intentionally connected pads within one footprint. `DRC_BOARD_EDGE` applies to pads, tracks, and vias, including the full width/diameter, not just center lines. `DRC_UNROUTED` counts a through-hole pad or via as a connection between top and bottom copper where its layer mask permits it. A route's displayed connection lines are derived from the same graph used by `DRC_UNROUTED`.
+
+## Constraint precedence and transfer
+
+For the first slice, a net-specific width overrides the project default; all other first-slice thresholds are project-wide. The Constraint Manager view presents defaults and overrides in a table. Schematic-side supported constraints transfer to the PCB through ECO rows; unsaved constraint changes must be saved before the transfer proposal. The PCB's effective rules are the checker inputs. This limited precedence is a subset of Altium's table-based constraint workflow. [Constraint Manager transfer](https://www.altium.com/documentation/altium-designer/sch-pcb/constraint-manager) · [ECO contract](eco.md)
+
+## Deterministic test cases
+
+1. The authored reference fixture passes the five ERC checks and six DRC checks after routing. Its exact objects and net map are in [reference-board.md](reference-board.md).
+2. Each seeded fault listed above emits its one expected rule ID with affected object IDs and coordinates when applicable. Repairing the fault removes that finding on the next check.
+3. Create one track at 0.249 mm and another at 0.250 mm under a 0.250 mm rule. Only the former fails. Create copper gaps of 0.199 and 0.200 mm; only the former fails.
+4. A same-net via joining top and bottom copper closes an unrouted connection; an unrelated via does not.
+5. A disabled rule emits no finding from the same geometry. Desktop, CLI, and MCP return identical sorted findings for one source revision vector.
