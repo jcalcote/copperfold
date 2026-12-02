@@ -55,6 +55,14 @@ fn open_visible(source: &Path) -> Result<Option<(Client, Option<Host>)>> {
     Ok(Some((client, host)))
 }
 
+pub(super) fn pick_project(directory: Option<&Path>) -> Option<std::path::PathBuf> {
+    let mut dialog = rfd::FileDialog::new().add_filter("Copperfold project", &["edaproj"]);
+    if let Some(directory) = directory {
+        dialog = dialog.set_directory(directory);
+    }
+    dialog.pick_file()
+}
+
 pub fn run(path: &Path) -> Result<()> {
     let Some((client, host)) = open_visible(path)? else {
         return Ok(());
@@ -63,6 +71,7 @@ pub fn run(path: &Path) -> Result<()> {
         eframe::icon_data::from_png_bytes(include_bytes!("../assets/icons/copperfold-256.png"))?;
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
+            .with_app_id("Copperfold") // Matches the Linux Copperfold.desktop entry.
             .with_icon(icon)
             .with_inner_size([1280.0, 800.0])
             .with_min_inner_size([900.0, 600.0]),

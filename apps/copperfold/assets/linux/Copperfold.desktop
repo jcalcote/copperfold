@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Copperfold
+Comment=Schematic capture and PCB layout
+Icon=copperfold
+Exec=copperfold desktop %f
+Terminal=false
+Categories=Development;Electronics;

@@ -21,6 +21,8 @@ cp fixtures/catalog_power_io/*.eda* "$board_dir/"
 2. With **Select** active and **Comp Drag → Connected Tracks** selected, drag the body of D1 a short distance into clear space. Both attached traces follow the pads. Release to place it, then press **Ctrl+Z** to restore the board.
 3. Open **fabrication.edaoutjob** and choose **Generate Outputs** to inspect the fabrication files. The reference board produces six Gerber films and a plated drill file. [Catalog board and output verification](docs/verification/catalog-power-io/README.md)
 
+On Linux, run `python3 scripts/install_linux_desktop.py target/debug/copperfold` to add Copperfold to your application menu and register its taskbar icon. The menu entry opens the project chooser. To use a release build, pass `target/release/copperfold` instead.
+
 Linux is the platform used for the desktop walkthroughs. Windows x64 has a cross-built preview. Native Windows and macOS desktop verification is pending. [Platform status](docs/verification/gate6/README.md)
 
 ## Use the CLI or connect an agent

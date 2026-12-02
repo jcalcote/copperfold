@@ -2389,11 +2389,7 @@ impl DesktopApp {
             .manifest_path
             .parent()
             .unwrap_or_else(|| std::path::Path::new("."));
-        let Some(path) = rfd::FileDialog::new()
-            .add_filter("Copperfold project", &["edaproj"])
-            .set_directory(directory)
-            .pick_file()
-        else {
+        let Some(path) = super::pick_project(Some(directory)) else {
             return;
         };
         let Ok(path) = path.canonicalize() else {
