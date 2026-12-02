@@ -1,4 +1,4 @@
-![Parallel copper traces form an angular fold with a jade underside](docs/images/copperfold-banner.jpg)
+![Copperfold wordmark framed by a folded copper ribbon and traces leading to a chip](docs/images/copperfold-banner.png)
 
 # Copperfold
 
