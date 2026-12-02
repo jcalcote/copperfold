@@ -150,3 +150,73 @@ fn set_component_json_distinguishes_omitted_and_cleared_footprint() {
         }
     ));
 }
+
+#[test]
+fn redo_restores_the_same_wire_and_a_new_edit_closes_the_redo_branch() {
+    let (state, sheet_id, _) = empty_project();
+    let mut engine = Engine::new(state);
+    let wire = Command::PlaceWire {
+        sheet_id,
+        vertices: [("1", "2"), ("4", "2")]
+            .map(|(x, y)| Coordinate {
+                x: x.into(),
+                y: y.into(),
+                unit: Unit::Millimeter,
+            })
+            .to_vec(),
+    };
+    let placed = engine.execute(engine.revision(), wire.clone()).unwrap();
+    let id = placed.transaction_id.unwrap();
+    let wires = engine.snapshot().schematic.wires.clone();
+    engine
+        .execute(engine.revision(), Command::Undo { transaction_id: id })
+        .unwrap();
+    assert_eq!(engine.redo_tip(), Some(id));
+    assert!(matches!(
+        engine.execute(placed.new_revision, Command::Redo { transaction_id: id }),
+        Err(EngineError::StaleRevision { .. })
+    ));
+    assert_eq!(
+        engine.execute(
+            engine.revision(),
+            Command::Redo {
+                transaction_id: Id::new_v4()
+            }
+        ),
+        Err(EngineError::WrongRedoTip)
+    );
+    engine
+        .execute(engine.revision(), Command::Redo { transaction_id: id })
+        .unwrap();
+    assert_eq!(engine.snapshot().schematic.wires, wires);
+    assert_eq!(engine.undo_tip(), Some(id));
+    assert_eq!(engine.snapshot().schematic.revision, 3);
+    engine
+        .execute(engine.revision(), Command::Undo { transaction_id: id })
+        .unwrap();
+    engine.execute(engine.revision(), wire).unwrap();
+    assert_eq!(engine.redo_tip(), None);
+    assert_eq!(
+        engine.execute(engine.revision(), Command::Redo { transaction_id: id }),
+        Err(EngineError::WrongRedoTip)
+    );
+}
+
+#[test]
+fn automatic_wire_dots_follow_tees_on_the_same_sheet() {
+    let sheet = Id::new_v4();
+    let wire = |sheet_id, a, b| eda_model::Wire {
+        id: Id::new_v4(),
+        sheet_id,
+        vertices: vec![a, b],
+    };
+    let tee = Point::new(5, 3);
+    let trunk = wire(sheet, Point::new(0, 3), Point::new(10, 3));
+    let branch = wire(sheet, tee, Point::new(5, 10));
+    let crossing = wire(sheet, Point::new(8, 0), Point::new(8, 5));
+    let other_sheet = wire(Id::new_v4(), Point::new(2, 3), Point::new(2, 8));
+    assert_eq!(
+        eda_engine::connectivity::wire_junctions(&[trunk, branch, crossing, other_sheet]),
+        vec![(sheet, tee)]
+    );
+}

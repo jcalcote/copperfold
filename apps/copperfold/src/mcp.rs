@@ -95,6 +95,8 @@ fn definitions() -> Vec<Tool> {
         ("eda.erc_run", "Run schematic electrical checks on one revision.", vec![]),
         ("eda.drc_run", "Run PCB design-rule checks on one revision.", vec![]),
         ("eda.history_undo", "Undo the latest transaction by ID with expected_revision.", vec!["expected_revision", "transaction_id"]),
+        ("eda.history_redo", "Redo the most recently undone transaction by ID with expected_revision.", vec!["expected_revision", "transaction_id"]),
+        ("eda.history_redo_tip", "Read the current redo-tip transaction ID.", vec![]),
         ("eda.history_get", "Read the current undo-tip transaction ID.", vec![]),
         ("eda.project_save_all", "Save dirty project documents sequentially.", vec![]),
         ("eda.document_save", "Save one document by persistent document_id.", vec!["document_id"]),
@@ -175,6 +177,11 @@ impl EdaMcp {
                 let proposal = serde_json::from_value(args.remove("proposal").ok_or("missing proposal")?).map_err(|error| error.to_string())?;
                 let enabled_row_ids = serde_json::from_value(args.remove("enabled_row_ids").ok_or("missing enabled_row_ids")?).map_err(|error| error.to_string())?;
                 self.client.execute(expected_revision, Command::ApplyEco { proposal, enabled_row_ids })
+            }
+            "eda.history_redo_tip" => self.client.request(Operation::RedoTip),
+            "eda.history_redo" => {
+                let expected_revision = arg_revision(&mut args)?;
+                self.client.execute(expected_revision, Command::Redo { transaction_id: arg_id(&args, "transaction_id")? })
             }
             "eda.history_undo" => {
                 let expected_revision = arg_revision(&mut args)?;

@@ -60,6 +60,47 @@ fn on_segment(p: Point, a: Point, b: Point) -> bool {
         && p.y <= a.y.max(b.y)
 }
 
+/// Branch dots at electrically joined vertices of orthogonal wires. A crossing
+/// without a vertex on either wire has no node in the connectivity graph.
+pub fn wire_junctions(wires: &[eda_model::Wire]) -> Vec<(Id, Point)> {
+    let mut rows = HashMap::new();
+    let mut columns = HashMap::new();
+    let mut vertices = std::collections::HashSet::new();
+    for wire in wires {
+        for &point in &wire.vertices {
+            vertices.insert((wire.sheet_id, point));
+        }
+        for pair in wire.vertices.windows(2) {
+            let (a, b) = (pair[0], pair[1]);
+            if a.y == b.y {
+                rows.entry((wire.sheet_id, a.y))
+                    .or_insert_with(Vec::new)
+                    .push((a.x.min(b.x), a.x.max(b.x)));
+            } else if a.x == b.x {
+                columns
+                    .entry((wire.sheet_id, a.x))
+                    .or_insert_with(Vec::new)
+                    .push((a.y.min(b.y), a.y.max(b.y)));
+            }
+        }
+    }
+    let rays = |segments: Option<&Vec<(i64, i64)>>, at: i64| {
+        let mut left = false;
+        let mut right = false;
+        for &(lo, hi) in segments.into_iter().flatten() {
+            left |= lo < at && at <= hi;
+            right |= lo <= at && at < hi;
+        }
+        u8::from(left) + u8::from(right)
+    };
+    vertices
+        .into_iter()
+        .filter(|(sheet, p)| {
+            rays(rows.get(&(*sheet, p.y)), p.x) + rays(columns.get(&(*sheet, p.x)), p.y) >= 3
+        })
+        .collect()
+}
+
 pub fn compile(state: &ProjectState) -> Vec<CompiledNet> {
     let mut positions = HashMap::<(Id, Point), usize>::new();
     let mut nodes = Vec::<(Id, Point)>::new();

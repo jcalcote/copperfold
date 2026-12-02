@@ -154,6 +154,9 @@ pub enum Command {
     Undo {
         transaction_id: Id,
     },
+    Redo {
+        transaction_id: Id,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -188,6 +191,8 @@ pub enum EngineError {
     MissingLibraryObject,
     #[error("undo requires the current tip transaction")]
     WrongUndoTip,
+    #[error("redo requires the current redo-tip transaction")]
+    WrongRedoTip,
     #[error("ECO proposal inputs changed")]
     StaleEco,
 }
@@ -206,12 +211,13 @@ impl EngineError {
             Self::ComponentDragBlocked(_) => "ComponentDragBlocked",
             Self::SlideBlocked(_) => "SlideBlocked",
             Self::WrongUndoTip => "WrongUndoTip",
+            Self::WrongRedoTip => "WrongRedoTip",
             Self::StaleEco => "StaleEco",
         }
     }
 }
 
-struct UndoItem {
+struct HistoryItem {
     transaction_id: Id,
     state: ProjectState,
     changed_document_ids: Vec<Id>,
@@ -220,7 +226,8 @@ struct UndoItem {
 pub struct Engine {
     state: ProjectState,
     revision: ProjectRevision,
-    undo: Vec<UndoItem>,
+    undo: Vec<HistoryItem>,
+    redo: Vec<HistoryItem>,
 }
 
 impl Engine {
@@ -229,6 +236,7 @@ impl Engine {
             state,
             revision: ProjectRevision::new_session(),
             undo: Vec::new(),
+            redo: Vec::new(),
         }
     }
 
@@ -241,6 +249,10 @@ impl Engine {
 
     pub fn undo_tip(&self) -> Option<Id> {
         self.undo.last().map(|item| item.transaction_id)
+    }
+
+    pub fn redo_tip(&self) -> Option<Id> {
+        self.redo.last().map(|item| item.transaction_id)
     }
 
     pub fn execute(
@@ -259,33 +271,30 @@ impl Engine {
             return Err(EngineError::StaleEco);
         }
         let before = self.revision;
-        if let Command::Undo { transaction_id } = command {
-            if self.undo.last().map(|item| item.transaction_id) != Some(transaction_id) {
-                return Err(EngineError::WrongUndoTip);
+        let history = match command {
+            Command::Undo { transaction_id } => Some((
+                &mut self.undo,
+                &mut self.redo,
+                transaction_id,
+                EngineError::WrongUndoTip,
+            )),
+            Command::Redo { transaction_id } => Some((
+                &mut self.redo,
+                &mut self.undo,
+                transaction_id,
+                EngineError::WrongRedoTip,
+            )),
+            _ => None,
+        };
+        if let Some((from, to, id, error)) = history {
+            if from.last().map(|item| item.transaction_id) != Some(id) {
+                return Err(error);
             }
-            let item = self.undo.pop().expect("checked tip");
-            let changed_document_ids = item.changed_document_ids;
-            let current_schematic_revision = self.state.schematic.revision;
-            let current_pcb_revision = self.state.pcb.revision;
-            let current_manifest_revision = self.state.manifest.revision;
-            let symbol_revision = self.state.symbols.revision;
-            let footprint_revision = self.state.footprints.revision;
-            self.state = item.state;
-            if changed_document_ids.contains(&self.state.symbols.id) {
-                self.state.symbols.revision = symbol_revision + 1;
-            }
-            if changed_document_ids.contains(&self.state.footprints.id) {
-                self.state.footprints.revision = footprint_revision + 1;
-            }
-            if changed_document_ids.contains(&self.state.schematic.id) {
-                self.state.schematic.revision = current_schematic_revision + 1;
-            }
-            if changed_document_ids.contains(&self.state.pcb.id) {
-                self.state.pcb.revision = current_pcb_revision + 1;
-            }
-            if changed_document_ids.contains(&self.state.manifest.id) {
-                self.state.manifest.revision = current_manifest_revision + 1;
-            }
+            let mut item = from.pop().expect("checked history tip");
+            advance_document_revisions(&self.state, &mut item.state, &item.changed_document_ids);
+            std::mem::swap(&mut self.state, &mut item.state);
+            let changed_document_ids = item.changed_document_ids.clone();
+            to.push(item);
             self.revision = self.revision.next();
             return Ok(CommandResult {
                 transaction_id: Some(Id::new_v4()),
@@ -308,25 +317,10 @@ impl Engine {
                 pending_eco_row_ids,
             });
         }
-        for id in &documents {
-            if *id == next.symbols.id {
-                next.symbols.revision += 1;
-            }
-            if *id == next.footprints.id {
-                next.footprints.revision += 1;
-            }
-            if *id == next.schematic.id {
-                next.schematic.revision += 1;
-            }
-            if *id == next.pcb.id {
-                next.pcb.revision += 1;
-            }
-            if *id == next.manifest.id {
-                next.manifest.revision += 1;
-            }
-        }
+        advance_document_revisions(&self.state, &mut next, &documents);
         let transaction_id = Id::new_v4();
-        self.undo.push(UndoItem {
+        self.redo.clear();
+        self.undo.push(HistoryItem {
             transaction_id,
             state: std::mem::replace(&mut self.state, next),
             changed_document_ids: documents.clone(),
@@ -340,6 +334,41 @@ impl Engine {
             changed_document_ids: documents,
             pending_eco_row_ids,
         })
+    }
+}
+
+// Project history restores document contents. Revision counters always advance
+// from the current session state, including when restoring an older snapshot.
+fn advance_document_revisions(previous: &ProjectState, next: &mut ProjectState, changed: &[Id]) {
+    for (id, prior, revision) in [
+        (
+            next.symbols.id,
+            previous.symbols.revision,
+            &mut next.symbols.revision,
+        ),
+        (
+            next.footprints.id,
+            previous.footprints.revision,
+            &mut next.footprints.revision,
+        ),
+        (
+            next.schematic.id,
+            previous.schematic.revision,
+            &mut next.schematic.revision,
+        ),
+        (next.pcb.id, previous.pcb.revision, &mut next.pcb.revision),
+        (
+            next.manifest.id,
+            previous.manifest.revision,
+            &mut next.manifest.revision,
+        ),
+        (
+            next.output_job.id,
+            previous.output_job.revision,
+            &mut next.output_job.revision,
+        ),
+    ] {
+        *revision = prior + u64::from(changed.contains(&id));
     }
 }
 
@@ -958,8 +987,8 @@ fn apply(state: &mut ProjectState, command: Command) -> Result<ApplyEffects, Eng
             let id = Id::new_v4();
             let mut changed = vec![id];
             if let Some(fp) = footprint_id
-                && !symbol.import.as_ref().is_some_and(|o| {
-                    o.footprint_id == fp || o.alternate_footprint_ids.contains(&fp)
+                && symbol.import.as_ref().is_some_and(|o| {
+                    o.footprint_id != fp && !o.alternate_footprint_ids.contains(&fp)
                 })
             {
                 return Err(EngineError::MissingLibraryObject);
@@ -1482,6 +1511,6 @@ fn apply(state: &mut ProjectState, command: Command) -> Result<ApplyEffects, Eng
             };
             Ok((result.executed, documents, result.pending))
         }
-        Command::Undo { .. } => unreachable!("handled before apply"),
+        Command::Undo { .. } | Command::Redo { .. } => unreachable!("handled before apply"),
     }
 }

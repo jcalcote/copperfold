@@ -376,6 +376,38 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
                     net.name
                 ),
             );
+            // Lead a designer to the loose pad when the other end of this gap
+            // is already part of a routed island. Keep both IDs in the report.
+            for id in ids {
+                let Some(pad) = state.pcb.pads.iter().find(|pad| pad.id == id) else {
+                    continue;
+                };
+                let Some(index) = members.iter().position(|item| item.object_id == id) else {
+                    continue;
+                };
+                if groups
+                    .iter()
+                    .filter(|group| **group == groups[index])
+                    .count()
+                    != 1
+                {
+                    continue;
+                }
+                let Some(part) = state
+                    .pcb
+                    .components
+                    .iter()
+                    .find(|c| c.id == pad.component_id)
+                else {
+                    continue;
+                };
+                open.position = Some(members[index].shape.center());
+                open.explanation.push_str(&format!(
+                    "; {} pad {} is disconnected",
+                    part.designator, pad.number
+                ));
+                break;
+            }
             open.measured = Some(gap.round() as i64);
             findings.push(open);
         }

@@ -23,6 +23,19 @@ pub enum Shape {
     Capsule(P, P, f64),
 }
 
+impl Shape {
+    pub fn center(self) -> Point {
+        let p = match self {
+            Self::Circle(p, _) => p,
+            Self::Rect(a, b) | Self::RoundedRect(a, b, _) | Self::Capsule(a, b, _) => P {
+                x: (a.x + b.x) * 0.5,
+                y: (a.y + b.y) * 0.5,
+            },
+        };
+        Point::new(p.x as i64, p.y as i64)
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Copper {
     pub object_id: Id,

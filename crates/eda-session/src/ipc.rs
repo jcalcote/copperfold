@@ -18,6 +18,7 @@ pub enum Operation {
     ProjectGet,
     Snapshot,
     HistoryGet,
+    RedoTip,
     DocumentGet {
         document_id: Id,
     },

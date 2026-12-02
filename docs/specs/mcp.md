@@ -19,7 +19,7 @@ The server advertises a stable `eda.*` tool namespace. Each tool description sta
 | `eda.eco_propose`, `eda.eco_validate`, `eda.eco_execute` | ECO review and application. |
 | `eda.pcb_move_component`, `eda.pcb_commit_route`, `eda.pcb_commit_route_with_vias` | Board mutations. |
 | `eda.erc_run`, `eda.drc_run` | Read-only checks. |
-| `eda.history_get`, `eda.history_undo`, `eda.document_save`, `eda.project_save_all`, `eda.outputs_set`, `eda.outputs_generate` | Undo, persistence, output-job settings, and output. |
+| `eda.history_get`, `eda.history_undo`, `eda.history_redo_tip`, `eda.history_redo`, `eda.document_save`, `eda.project_save_all`, `eda.outputs_set`, `eda.outputs_generate` | Undo, redo, persistence, output-job settings, and output. |
 
 Tool arguments map directly to the named command arguments. Every mutation requires `expected_revision`; no tool implicitly uses the latest state. IDs are UUID text, geometry uses explicit unit fields, and errors retain stable machine codes. A tool response includes the request ID and revision envelope. Large object lists use cursor pagination; a cursor is bound to its source revision and returns `StaleCursor` after a commit.
 

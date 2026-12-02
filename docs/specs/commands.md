@@ -47,6 +47,7 @@ A successful query returns `request_id`, `project_revision`, `document_revisions
 | `checks.run_erc` | schematic scope | Read-only findings from one snapshot. |
 | `checks.run_drc` | PCB ID, ruleset ID | Read-only findings from one snapshot. |
 | `history.undo` | expected revision, transaction ID | Reverses the current tip transaction as one new mutation. |
+| `history.redo` | expected revision, undone transaction ID | Restores the current redo tip with its original object identities. A successful new edit clears the redo branch. |
 | `document.save` | document ID | Persists one dirty document; does not change design revision. |
 | `project.save_all` | None | Saves dirty documents sequentially; returns per-document outcomes. |
 | `outputs.generate` | output-job ID, destination path, checked revision | Generates reports, Gerbers, drill, and manifest from one checked snapshot. |

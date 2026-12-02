@@ -516,23 +516,36 @@ impl DesktopApp {
         }
     }
 
-    fn undo(&mut self) {
-        match self.client.request(Operation::HistoryGet) {
+    fn change_history(&mut self, redo: bool) {
+        match self.client.request(if redo {
+            Operation::RedoTip
+        } else {
+            Operation::HistoryGet
+        }) {
             Ok(response) if response.error_code.is_none() => {
                 let tip = response
                     .result
                     .and_then(|value| serde_json::from_value::<Option<Id>>(value).ok())
                     .flatten();
                 if let Some(transaction_id) = tip {
-                    self.execute(Command::Undo { transaction_id });
+                    self.execute(if redo {
+                        Command::Redo { transaction_id }
+                    } else {
+                        Command::Undo { transaction_id }
+                    });
                 } else {
-                    self.status = "Nothing to undo".into();
+                    self.status = if redo {
+                        "Nothing to redo"
+                    } else {
+                        "Nothing to undo"
+                    }
+                    .into();
                 }
             }
             Ok(response) => {
                 self.status = response
                     .error_message
-                    .unwrap_or_else(|| "Undo unavailable".into())
+                    .unwrap_or_else(|| "History unavailable".into())
             }
             Err(error) => self.status = error.to_string(),
         }
@@ -564,6 +577,35 @@ impl DesktopApp {
         }
         self.path.clear();
         self.route_legs.clear();
+    }
+
+    fn route_target(
+        &self,
+        state: &ProjectState,
+        view: &View,
+        pointer: Pos2,
+    ) -> Option<(Id, Point)> {
+        if self.path.is_empty() {
+            return pad_at(state, view, pointer, self.layer);
+        }
+        if !self.snap_to_pads {
+            return None;
+        }
+        pad_at(state, view, pointer, self.layer).or_else(|| {
+            state
+                .pcb
+                .tracks
+                .iter()
+                .filter(|track| track.layer == self.layer && Some(track.net_id) == self.net)
+                .flat_map(|track| {
+                    track.vertices.windows(2).filter_map(move |edge| {
+                        segment_snap(view, pointer, self.grid, edge)
+                            .map(|(distance, point)| (distance, track.net_id, point))
+                    })
+                })
+                .min_by(|a, b| a.0.total_cmp(&b.0))
+                .map(|(_, net, point)| (net, point))
+        })
     }
 
     fn route_command(&self, vertices: Vec<Coordinate>) -> Option<Command> {
@@ -956,7 +998,19 @@ impl DesktopApp {
                                 ui.selectable_label(self.symbol == Some(symbol.id), &symbol.name);
                             if response.clicked() {
                                 self.symbol = Some(symbol.id);
-                                self.placement_footprint = None;
+                                self.placement_footprint = if symbol.import.is_none() {
+                                    let mut bindings = state
+                                        .schematic
+                                        .components
+                                        .iter()
+                                        .filter(|part| part.symbol_id == symbol.id)
+                                        .filter_map(|part| part.footprint_id);
+                                    bindings
+                                        .next()
+                                        .filter(|id| bindings.all(|other| other == *id))
+                                } else {
+                                    None
+                                };
                                 self.preview_pin = None;
                                 self.value = symbol.name.clone();
                                 self.designator = next_designator(&state, symbol.id);
@@ -1288,7 +1342,7 @@ impl DesktopApp {
                         }
                     });
                 ui.checkbox(&mut self.push_obstacles,"Push Obstacles (Shift+R)").on_hover_text("Push neighboring tracks during sliding and routing. Pads and vias stay fixed.");
-                ui.checkbox(&mut self.snap_to_pads, "Snap to pads on active layer");
+                ui.checkbox(&mut self.snap_to_pads, "Snap to pads and same-net tracks");
                 ui.checkbox(&mut self.rule_width, "Use net width when starting a route");
                 ui.label("Track width mm");
                 ui.text_edit_singleline(&mut self.width);
@@ -1509,7 +1563,10 @@ impl DesktopApp {
                 self.propose();
             }
             if ui.button("Undo").clicked() {
-                self.undo();
+                self.change_history(false);
+            }
+            if ui.button("Redo").clicked() {
+                self.change_history(true);
             }
         });
     }
@@ -1691,9 +1748,7 @@ impl DesktopApp {
             && let Some(pointer) = response.hover_pos()
         {
             let target = self
-                .snap_to_pads
-                .then(|| pad_at(&state, &view, pointer, self.layer))
-                .flatten()
+                .route_target(&state, &view, pointer)
                 .map_or_else(|| view.native(pointer, self.grid), |(_, p)| p);
             let mut path = self.path.clone();
             path.extend(corner_path(
@@ -1939,12 +1994,10 @@ impl DesktopApp {
                 && let Some(last) = self.path.last()
             {
                 let preview = if self.tab == Tab::Schematic {
-                    schematic_hotspot_at(&state, &view, pointer)
+                    schematic_hotspot_at(&state, &view, pointer, self.grid)
                         .unwrap_or_else(|| view.native(pointer, self.grid))
                 } else {
-                    self.snap_to_pads
-                        .then(|| pad_at(&state, &view, pointer, self.layer))
-                        .flatten()
+                    self.route_target(&state, &view, pointer)
                         .map_or_else(|| view.native(pointer, self.grid), |(_, point)| point)
                 };
                 let style = if self.tab == Tab::Schematic {
@@ -2001,7 +2054,7 @@ impl DesktopApp {
             let point = if self.tab == Tab::Schematic
                 && matches!(self.tool, Tool::Wire | Tool::Junction | Tool::Label)
             {
-                schematic_hotspot_at(&state, &view, pointer)
+                schematic_hotspot_at(&state, &view, pointer, self.grid)
                     .unwrap_or_else(|| view.native(pointer, self.grid))
             } else {
                 view.native(pointer, self.grid)
@@ -2131,7 +2184,13 @@ impl DesktopApp {
                         }
                     }
                     (Tab::Schematic, Tool::Wire) => {
+                        let finish = !self.path.is_empty()
+                            && self.path.last() != Some(&point)
+                            && schematic_hotspot_at(&state, &view, pointer, self.grid).is_some();
                         self.append_path(point);
+                        if finish {
+                            self.commit_path();
+                        }
                     }
                     (Tab::Schematic, Tool::Junction) => {
                         if let Some(sheet) = state.schematic.sheets.first() {
@@ -2146,12 +2205,11 @@ impl DesktopApp {
                             self.status = error.clone();
                             return;
                         }
-                        if (self.path.is_empty() || self.snap_to_pads)
-                            && let Some((pad_net, pad_point)) =
-                                pad_at(&state, &view, pointer, self.layer)
+                        if let Some((target_net, target_point)) =
+                            self.route_target(&state, &view, pointer)
                         {
                             if self.path.is_empty() {
-                                self.net = Some(pad_net);
+                                self.net = Some(target_net);
                                 self.selected = None;
                                 self.status = if self.push_obstacles {
                                     "Routing · Push Obstacles"
@@ -2162,7 +2220,7 @@ impl DesktopApp {
                                 if self.rule_width {
                                     let rules = eda_engine::checks::constraints(&state);
                                     let width =
-                                        eda_engine::checks::route_width(&state, pad_net, &rules);
+                                        eda_engine::checks::route_width(&state, target_net, &rules);
                                     let mm = width as f64 * 0.00000254;
                                     let display = format!("{mm:.3}");
                                     self.width = if eda_model::units::parse_length(
@@ -2178,13 +2236,13 @@ impl DesktopApp {
                                         format!("{mm:.8}")
                                     };
                                 }
-                                self.path.push(pad_point);
-                            } else if self.net == Some(pad_net)
-                                && self.path.first() != Some(&pad_point)
+                                self.path.push(target_point);
+                            } else if self.net == Some(target_net)
+                                && self.path.first() != Some(&target_point)
                             {
-                                self.append_path(pad_point);
+                                self.append_path(target_point);
                                 self.commit_path();
-                            } else if self.net != Some(pad_net) {
+                            } else if self.net != Some(target_net) {
                                 self.status = "Pad belongs to a different net".into();
                             }
                         } else if self.path.is_empty() {
@@ -2501,6 +2559,7 @@ impl DesktopApp {
                 egui::ScrollArea::vertical()
                     .max_height(350.0)
                     .show(ui, |ui| {
+                        if proposal.rows.is_empty() { ui.label("Schematic and PCB are synchronized."); }
                         for row in &proposal.rows {
                             ui.horizontal(|ui| {
                                 let mut enabled = self.enabled.contains(&row.id);
@@ -2526,7 +2585,18 @@ impl DesktopApp {
                                         format!("{name}: {fp} · changed pads [{}] · {} routes may detach",pads.join(", "),affected_route_ids.len())
                                     }
                                     EcoOperation::UpsertNet { net } => {
-                                        format!("Update net {}", net.name)
+                                        let old = self.state.as_ref().and_then(|s| s.pcb.nets.iter().find(|n| n.id == net.id));
+                                        let mut label = format!("Update net {} ({} pads)", net.name, net.member_pad_ids.len());
+                                        if let Some(old) = old {
+                                            for row in &proposal.rows {
+                                                if let EcoOperation::AddComponent { component, pads } = &row.operation {
+                                                    for pad in pads.iter().filter(|p| net.member_pad_ids.contains(&p.id) && !old.member_pad_ids.contains(&p.id)) {
+                                                        label.push_str(&format!(" · add {}-{}", component.designator, pad.number));
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        label
                                     }
                                     EcoOperation::RemoveComponent { .. } => {
                                         "Remove component".into()
@@ -2625,9 +2695,15 @@ impl eframe::App for DesktopApp {
         }
         if editor_shortcuts
             && self.tool == Tool::Select
+            && ui.input_mut(|input| input.consume_key(egui::Modifiers::CTRL, egui::Key::Y))
+        {
+            self.change_history(true);
+        }
+        if editor_shortcuts
+            && self.tool == Tool::Select
             && ui.input_mut(|input| input.consume_key(egui::Modifiers::CTRL, egui::Key::Z))
         {
-            self.undo();
+            self.change_history(false);
         }
         if editor_shortcuts
             && ui.input_mut(|input| input.consume_key(egui::Modifiers::CTRL, egui::Key::W))
@@ -2811,6 +2887,11 @@ impl eframe::App for DesktopApp {
                                             })
                                         })
                                     }) {
+                                        if let Some(state) = &self.state
+                                            && let Some(id) = finding.object_ids.iter().find(|id| object_position(state, self.tab, **id) == Some(position))
+                                        {
+                                            self.selected = Some(*id);
+                                        }
                                         self.focused = Some((self.tab, position));
                                     }
                                 }
@@ -3125,20 +3206,7 @@ fn object_position(state: &ProjectState, tab: Tab, id: Id) -> Option<Point> {
                 eda_engine::geometry::copper(state)
                     .into_iter()
                     .find(|shape| shape.object_id == id)
-                    .map(|shape| match shape.shape {
-                        eda_engine::geometry::Shape::Circle(center, _) => {
-                            Point::new(center.x as i64, center.y as i64)
-                        }
-                        eda_engine::geometry::Shape::Rect(min, max)
-                        | eda_engine::geometry::Shape::RoundedRect(min, max, _) => Point::new(
-                            ((min.x + max.x) / 2.0) as i64,
-                            ((min.y + max.y) / 2.0) as i64,
-                        ),
-                        eda_engine::geometry::Shape::Capsule(start, end, _) => Point::new(
-                            ((start.x + end.x) / 2.0) as i64,
-                            ((start.y + end.y) / 2.0) as i64,
-                        ),
-                    })
+                    .map(|item| item.shape.center())
             }),
         Tab::OutputJob => None,
     }
@@ -3424,7 +3492,33 @@ fn symbol_body_corners(symbol: &eda_model::Symbol) -> [Point; 4] {
     ]
 }
 
-fn schematic_hotspot_at(state: &ProjectState, view: &View, pointer: Pos2) -> Option<Point> {
+fn segment_snap(view: &View, pointer: Pos2, grid: f32, edge: &[Point]) -> Option<(f32, Point)> {
+    let (a, b) = (edge[0], edge[1]);
+    let line = view.screen(b) - view.screen(a);
+    let fraction =
+        ((pointer - view.screen(a)).dot(line) / line.length_sq().max(f32::EPSILON)).clamp(0., 1.);
+    let distance = (view.screen(a) + line * fraction).distance_sq(pointer);
+    if distance > 5.0_f32.powi(2) {
+        return None;
+    }
+    let grid_point = view.native(pointer, grid);
+    let dx = (b.x - a.x) as f64;
+    let dy = (b.y - a.y) as f64;
+    let t = (((grid_point.x - a.x) as f64 * dx + (grid_point.y - a.y) as f64 * dy)
+        / (dx * dx + dy * dy).max(1.))
+    .clamp(0., 1.);
+    Some((
+        distance,
+        Point::new(a.x + (dx * t).round() as i64, a.y + (dy * t).round() as i64),
+    ))
+}
+
+fn schematic_hotspot_at(
+    state: &ProjectState,
+    view: &View,
+    pointer: Pos2,
+    grid: f32,
+) -> Option<Point> {
     let mut nearest: Option<(f32, Point)> = None;
     for component in &state.schematic.components {
         let Some(symbol) = state
@@ -3451,7 +3545,16 @@ fn schematic_hotspot_at(state: &ProjectState, view: &View, pointer: Pos2) -> Opt
             }
         }
     }
-    nearest.map(|(_, position)| position)
+    nearest.map(|(_, position)| position).or_else(|| {
+        state
+            .schematic
+            .wires
+            .iter()
+            .flat_map(|wire| wire.vertices.windows(2))
+            .filter_map(|edge| segment_snap(view, pointer, grid, edge))
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, point)| point)
+    })
 }
 
 fn draw_symbol(
@@ -3728,6 +3831,9 @@ fn draw_schematic(
                 painter.circle_filled(view.screen(*vertex), 3.5, Color32::from_rgb(203, 92, 0));
             }
         }
+    }
+    for (_, point) in eda_engine::connectivity::wire_junctions(&state.schematic.wires) {
+        painter.circle_filled(view.screen(point), 4.0, Color32::from_rgb(28, 110, 68));
     }
     for junction in &state.schematic.junctions {
         painter.circle_filled(
@@ -4101,16 +4207,7 @@ fn pad_at(state: &ProjectState, view: &View, pointer: Pos2, layer: Layer) -> Opt
         let Some(net_id) = pad.net_id else {
             continue;
         };
-        let center = match shape.shape {
-            eda_engine::geometry::Shape::Circle(center, _) => center,
-            eda_engine::geometry::Shape::Rect(min, max)
-            | eda_engine::geometry::Shape::RoundedRect(min, max, _) => eda_engine::geometry::P {
-                x: (min.x + max.x) / 2.0,
-                y: (min.y + max.y) / 2.0,
-            },
-            eda_engine::geometry::Shape::Capsule(_, _, _) => continue,
-        };
-        let center = Point::new(center.x as i64, center.y as i64);
+        let center = shape.shape.center();
         let gap = view.screen(center).distance_sq(pointer);
         if gap < 12.0_f32.powi(2) && nearest.is_none_or(|(best, _, _)| gap < best) {
             nearest = Some((gap, net_id, center));
@@ -4475,7 +4572,10 @@ mod workspace_tests {
             camera: Camera::fit(rect, bounds(&state, Tab::Schematic)),
         };
         let pointer = view.screen(hotspot) + Vec2::new(3.0, -2.0);
-        assert_eq!(schematic_hotspot_at(&state, &view, pointer), Some(hotspot));
+        assert_eq!(
+            schematic_hotspot_at(&state, &view, pointer, 0.5),
+            Some(hotspot)
+        );
         assert_ne!(view.native(pointer, 0.5), hotspot);
     }
 

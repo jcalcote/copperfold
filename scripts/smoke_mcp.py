@@ -110,6 +110,15 @@ def main():
         assert {p["number"] for p in preview["symbol"]["pins"]} == {"1", "2", "3"}
         imported = library_call("import", key=key, expected_revision=first["project_revision"])
         assert imported["error_code"] is None and len(imported["result"]["changed_document_ids"]) == 2
+        def history(action, **arguments):
+            return request("tools/call", {"name": "eda.history_" + action,
+                           "arguments": arguments})["structuredContent"]
+
+        tip = imported["result"]["transaction_id"]
+        undone = history("undo", expected_revision=imported["project_revision"], transaction_id=tip)
+        assert undone["error_code"] is None and history("redo_tip")["result"] == tip
+        redone = history("redo", expected_revision=undone["project_revision"], transaction_id=tip)
+        assert redone["error_code"] is None and history("get")["result"] == tip
         saved = request("tools/call", {"name": "eda.project_save_all", "arguments": {}})["structuredContent"]
         assert saved["error_code"] is None, saved
         process.stdin.close()

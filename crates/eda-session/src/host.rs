@@ -168,6 +168,7 @@ fn dispatch(
             Response::ok(request.request_id, revision, &engine.snapshot().manifest)
         }
         Operation::Snapshot => Response::ok(request.request_id, revision, engine.snapshot()),
+        Operation::RedoTip => Response::ok(request.request_id, revision, engine.redo_tip()),
         Operation::HistoryGet => Response::ok(request.request_id, revision, engine.undo_tip()),
         Operation::DocumentGet { document_id } => {
             match queries::document_get(engine.snapshot(), document_id) {
