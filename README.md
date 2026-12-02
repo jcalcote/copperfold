@@ -29,3 +29,9 @@ Run `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warn
 The project instructions in [AGENTS.md](AGENTS.md) establish Altium as the default reference for supported product behavior. The [workflow matrix](docs/specs/workflow-matrix.md) tracks evidence and implementation status.
 
 To try external component libraries, open **Components → Import Library Part…** on a schematic and search the default LibrePCB source for **BC817**. Local and offline sources, the adapter interface and agent commands are documented in [Library import](docs/specs/library-import.md).
+
+## License
+
+You may use the project’s own source code under either the MIT License or the Apache License, Version 2.0, at your option. [MIT](LICENSE-MIT) · [Apache 2.0](LICENSE-APACHE)
+
+Third-party dependencies and assets retain their upstream licenses. The bundled LibrePCB component, symbol, and footprint samples are provided under CC0-1.0. [Fixture sources and license texts](fixtures/libraries/README.md)
