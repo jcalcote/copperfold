@@ -8,18 +8,22 @@ Copperfold is a schematic capture and PCB layout application written in Rust. It
 
 ## Try the Power IO board
 
-Use the pinned Rust toolchain to build from the repository root. These Linux shell commands open a writable copy of a four-net board with two headers, an LED, and a resistor. Its component models are embedded, so opening it requires no catalog account or download. [Toolchain](rust-toolchain.toml) · [Example project](fixtures/catalog_power_io/README.md)
+The original Power IO reference design has 17 components and seven nets on a 50 × 30 mm two-layer board. To explore it, open a writable copy of the routed project. Run these commands from the repository root. [Pinned Rust toolchain](rust-toolchain.toml) · [Routed Power IO project](fixtures/power_io_routed/README.md)
 
 ```sh
 cargo build --locked -p copperfold
 board_dir=$(mktemp -d)
-cp fixtures/catalog_power_io/*.eda* "$board_dir/"
-./target/debug/copperfold desktop "$board_dir/design.edaproj"
+cp fixtures/power_io_routed/*.eda* "$board_dir/"
+./target/debug/copperfold desktop "$board_dir/power_io.edaproj"
 ```
 
-1. Open **board.edapcb** in the Projects panel. Follow the trace from the LED **D1** to the resistor **R1**.
-2. With **Select** active and **Comp Drag → Connected Tracks** selected, drag the body of D1 a short distance into clear space. Both attached traces follow the pads. Release to place it, then press **Ctrl+Z** to restore the board.
-3. Open **fabrication.edaoutjob** and choose **Generate Outputs** to inspect the fabrication files. The reference board produces six Gerber films and a plated drill file. [Catalog board and output verification](docs/verification/catalog-power-io/README.md)
+1. Open **power_io.edasch** in the Projects panel. Follow the power path from **J1**, then find the I/O connector **J3**.
+2. Open **power_io.edapcb** to inspect the placed components, tracks, and vias on the two-layer board.
+3. Open **fabrication.edaoutjob** and choose **Generate Outputs** to inspect the Gerber and NC drill files.
+
+To try **Update PCB** from the beginning, substitute `fixtures/power_io` in the copy command above. That version has the populated schematic and an empty PCB. [Power IO starter](fixtures/power_io/README.md) · [Desktop walkthrough](docs/verification/gate4-power-io/README.md)
+
+For a smaller routing example, open a copy of `fixtures/catalog_power_io/design.edaproj` with its sibling documents. This is the four-component LED board with two headers, **D1**, and **R1**. [LED example](fixtures/catalog_power_io/README.md) · [Track and component drag examples](docs/verification/catalog-power-io/README.md)
 
 On Linux, run `python3 scripts/install_linux_desktop.py target/debug/copperfold` to add Copperfold to your application menu and register its taskbar icon. The menu entry opens the project chooser. To use a release build, pass `target/release/copperfold` instead.
 
@@ -30,8 +34,8 @@ Linux is the platform used for the desktop walkthroughs. Windows x64 has a cross
 After closing the editor, run these commands in the same shell to check the example and export it. The CLI can also attach to an open session, so checks can use the current in-memory design.
 
 ```sh
-./target/debug/copperfold cli "$board_dir/design.edaproj" drc
-./target/debug/copperfold cli "$board_dir/design.edaproj" export "$board_dir/cam"
+./target/debug/copperfold cli "$board_dir/power_io.edaproj" drc
+./target/debug/copperfold cli "$board_dir/power_io.edaproj" export "$board_dir/cam"
 ```
 
 For an MCP client, set the stdio server command to the absolute path of the built `copperfold` executable. Pass `mcp`, the absolute path to the project manifest, and `attach` as three arguments to work in the open desktop session. Use `background` to allow the server to open a closed project without a window. The `eda.project_get` tool returns the project and revision; edits carry the revision they were based on. [MCP tools](docs/specs/mcp.md) · [Session ownership](docs/specs/session.md)
