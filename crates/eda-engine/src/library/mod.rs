@@ -1,0 +1,125 @@
+//! Providers resolve external catalog keys into self-contained native definitions.
+//! Search and preview never modify the project.
+mod librepcb;
+mod official;
+mod sexpr;
+
+use anyhow::{Context, Result, ensure};
+use eda_model::{Footprint, PadShape, Symbol};
+use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+
+#[derive(Clone, Debug, Serialize)]
+pub struct LibraryEntry {
+    pub key: String,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LibraryPart {
+    pub symbol: Symbol,
+    pub footprint: Footprint,
+    #[serde(default)]
+    pub alternates: Vec<Footprint>,
+    pub notices: Vec<String>,
+}
+
+impl LibraryPart {
+    pub fn validate(&self) -> Result<()> {
+        let origin = self
+            .symbol
+            .import
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("missing source identity"))?;
+        ensure!(
+            !origin.provider.is_empty()
+                && !origin.device_key.is_empty()
+                && !origin.revision.is_empty(),
+            "missing source identity"
+        );
+        ensure!(
+            origin.footprint_id == self.footprint.id,
+            "default footprint does not match"
+        );
+        ensure!(
+            !self.symbol.name.trim().is_empty() && !self.footprint.name.trim().is_empty(),
+            "missing definition name"
+        );
+        ensure!(
+            origin
+                .alternate_footprint_ids
+                .iter()
+                .copied()
+                .eq(self.alternates.iter().map(|f| f.id)),
+            "alternative identities do not match definitions"
+        );
+        let mut ids = HashSet::new();
+        for fp in std::iter::once(&self.footprint).chain(&self.alternates) {
+            ensure!(ids.insert(fp.id), "duplicate footprint variant");
+            let mut numbers = HashSet::new();
+            for pad in &fp.pads {
+                ensure!(
+                    !pad.number.is_empty() && numbers.insert(&pad.number),
+                    "duplicate or empty pad number"
+                );
+                ensure!(
+                    pad.width > 0
+                        && pad.height > 0
+                        && (0..=pad.width.min(pad.height)).contains(&pad.drill)
+                        && matches!(pad.layer_mask, 1..=3),
+                    "invalid geometry for pad {}",
+                    pad.number
+                );
+                ensure!(
+                    pad.shape != PadShape::Circle || pad.width == pad.height,
+                    "non-circular pad {}",
+                    pad.number
+                );
+            }
+            ensure!(!numbers.is_empty(), "part has no pads");
+            for pin in &self.symbol.pins {
+                ensure!(
+                    numbers.remove(&pin.number),
+                    "unmatched or duplicate pin {}",
+                    pin.number
+                );
+            }
+            ensure!(numbers.is_empty(), "footprint contains unmapped pads");
+        }
+        Ok(())
+    }
+}
+
+pub trait LibrarySource {
+    fn search(&self, query: &str) -> Result<Vec<LibraryEntry>>;
+    fn resolve(&self, key: &str) -> Result<LibraryPart>;
+}
+
+pub const SEARCH_LIMIT: usize = 100;
+
+pub struct Provider {
+    pub key: &'static str,
+    pub name: &'static str,
+    pub locator_label: &'static str,
+    pub folder_picker: bool,
+    pub default_locator: &'static str,
+    connect: fn(&str) -> Result<Box<dyn LibrarySource>>,
+}
+
+pub const PROVIDERS: &[Provider] = &[Provider {
+    key: "librepcb",
+    name: "LibrePCB",
+    locator_label: "Official Base (downloads once) or a local library folder",
+    default_locator: "official:base",
+    folder_picker: true,
+    connect: |locator| Ok(Box::new(librepcb::LibrePcb::open(locator)?)),
+}];
+
+/// The adapter interprets its locator. Search results carry opaque device keys.
+pub fn open_source(provider: &str, locator: &str) -> Result<Box<dyn LibrarySource>> {
+    let provider = PROVIDERS
+        .iter()
+        .find(|p| p.key == provider)
+        .with_context(|| format!("unknown library provider {provider}"))?;
+    (provider.connect)(locator)
+}

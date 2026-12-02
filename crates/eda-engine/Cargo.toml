@@ -1,0 +1,23 @@
+[package]
+name = "eda-engine"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+eda-model = { path = "../eda-model" }
+eda-format = { path = "../eda-format" }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+uuid.workspace = true
+ureq = { version = "3.5.2", default-features = false, features = ["rustls"] }
+tar = { version = "0.4.46", default-features = false }
+flate2 = "1.1.11"
+directories = "6.0.0"
+tempfile = "3.27.0"
+
+[lints]
+workspace = true

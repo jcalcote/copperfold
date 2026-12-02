@@ -4,8 +4,10 @@ These specifications turn the Altium Designer clone goal into observable behavio
 
 | Specification | Status | Scope |
 | --- | --- | --- |
+| [Reference sources and comparison boundary](reference-provenance.md) | Project research boundary | Public-document provenance and gate before any live Altium product/output use. |
 | [Desktop workflow and interaction](ui.md) | Draft evidence baseline | Altium-documented first-board journey and first-slice desktop obligations. |
 | [Workflow matrix](workflow-matrix.md) | Draft evidence baseline | Supported first-slice workflow, evidence, and verification status. |
+| [Library import](library-import.md) | Implemented subset | Catalog adapters, external device resolution, native symbols, footprints and offline placement. |
 | [Domain identity and authority](domain.md) | Draft contract | Persistent identity, authoritative design facts, units, derived views, and first-slice invariants. |
 | [Shared commands](commands.md) | Proposed contract | Queries, mutations, revisions, errors, and undo. |
 | [Schematic-to-PCB Update](eco.md) | Draft contract | ECO proposal, row validation, partial execution, stale-revision handling, and undo. |
@@ -16,4 +18,8 @@ These specifications turn the Altium Designer clone goal into observable behavio
 | [Outputs](outputs.md) | Proposed contract | Output job, Gerber, drill, reports, and revision manifest. |
 | [Reference board](reference-board.md) | Proposed fixture | Datasheet-backed power and I/O netlist, package mappings, board constraints, and acceptance journeys. |
 
-The [implementation sequence](../plans/first-slice.md) maps these contracts to build gates. Format golden files and exact fixture geometry remain implementation artifacts called out in the native-file and reference-board specifications. The accepted architectural decisions are indexed in [ADRs](../adr/README.md).
+The [implementation sequence](../plans/first-slice.md) maps these contracts to build gates. Both the empty ECO fixture and the [routed golden board](../../fixtures/power_io_routed) have checksummed native bytes; the latter also has readable footprint geometry and board layout exports. The accepted architectural decisions are indexed in [ADRs](../adr/README.md).
+
+The [2026-11-28 interactive desktop journey](../verification/desktop-journey-2026-11-28.md) records the partial Power IO board workflow verified through the GUI, its 40 remaining DRC findings, and independently parsed routed outputs. It supersedes the earlier source-only GUI status while leaving full-board completion open.
+
+The [2026-11-29 routed-board check](../verification/desktop-routed-2026-11-29.md) verifies a complete board state through GUI open, inspection, DRC, outputs, save, and reopen. A full human placement/manual-route pass from the empty fixture remains open.

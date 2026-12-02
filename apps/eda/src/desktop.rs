@@ -1,0 +1,76 @@
+mod library;
+use anyhow::Result;
+use eda_session::host::{Host, HostError};
+use eda_session::ipc::Client;
+use eda_session::owner::{OwnerError, SessionMode};
+use std::path::Path;
+
+fn open_visible(source: &Path) -> Result<Option<(Client, Option<Host>)>> {
+    let mut path = source.canonicalize()?;
+    let host = match Host::start(&path, SessionMode::Visible) {
+        Ok(host) => Some(host),
+        Err(HostError::Owner(OwnerError::AlreadyOwned)) => None,
+        Err(HostError::Owner(OwnerError::Format(eda_format::FormatError::InterruptedSave(_)))) => {
+            let _lock = eda_session::owner::lock_project(&path)?;
+            let items = eda_format::project_io::inspect_save_intent(&path)?
+                .ok_or_else(|| anyhow::anyhow!("Recovery state changed. Reopen the project."))?;
+            let rows = items
+                .iter()
+                .map(|i| {
+                    format!(
+                        "{}  ({}; intended revision {})",
+                        i.path, i.state, i.target_revision
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            let project_dir = path.parent().expect("canonical project directory");
+            let parent = project_dir.parent().unwrap_or(project_dir);
+            let folder = parent.join(format!(
+                "{}-recovered-{}",
+                path.file_stem().unwrap().to_string_lossy(),
+                eda_model::Id::new_v4().simple()
+            ));
+            let answer = rfd::MessageDialog::new()
+                .set_title("Interrupted Save All")
+                .set_description(format!(
+                    "{rows}\n\nOpen a copy of the project as it was before Save All?\n\n{}",
+                    folder.display()
+                ))
+                .set_buttons(rfd::MessageButtons::YesNo)
+                .show();
+            if answer != rfd::MessageDialogResult::Yes {
+                return Ok(None);
+            }
+            eda_format::project_io::recover_prior_copy(&path, &folder)?;
+            path = folder.join(path.file_name().expect("project filename"));
+            Some(Host::start(&path, SessionMode::Visible)?)
+        }
+        Err(error) => return Err(error.into()),
+    };
+    let client = Client::attach(&path)?;
+    if client.record.mode != SessionMode::Visible {
+        anyhow::bail!("Project is owned by a background session");
+    }
+    Ok(Some((client, host)))
+}
+
+pub fn run(path: &Path) -> Result<()> {
+    let Some((client, host)) = open_visible(path)? else {
+        return Ok(());
+    };
+    let options = eframe::NativeOptions {
+        viewport: eframe::egui::ViewportBuilder::default()
+            .with_inner_size([1280.0, 800.0])
+            .with_min_inner_size([900.0, 600.0]),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "Altium Designer Clone",
+        options,
+        Box::new(move |_context| Ok(Box::new(ui::DesktopApp::new(client.clone(), host)))),
+    )
+    .map_err(|error| anyhow::anyhow!(error.to_string()))
+}
+
+mod ui;

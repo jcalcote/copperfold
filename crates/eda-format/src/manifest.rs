@@ -1,0 +1,370 @@
+use crate::FormatError;
+use eda_model::{Constraint, DocumentKind, DocumentRef, Id, Manifest, OutputJob};
+use std::collections::{BTreeMap, HashSet};
+
+type Sections = BTreeMap<String, BTreeMap<String, String>>;
+
+fn parse_sections(source: &str) -> Result<Sections, FormatError> {
+    if source.starts_with('\u{feff}') {
+        return Err(FormatError::Invalid("UTF-8 BOM".into()));
+    }
+    let mut result = Sections::new();
+    let mut active = String::new();
+    for (index, raw) in source.lines().enumerate() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if let Some(name) = line.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+            if name.is_empty() || result.contains_key(name) {
+                return Err(FormatError::Invalid(format!(
+                    "duplicate or empty section at line {}",
+                    index + 1
+                )));
+            }
+            active = name.to_owned();
+            result.insert(active.clone(), BTreeMap::new());
+            continue;
+        }
+        if active.is_empty() {
+            return Err(FormatError::Invalid(format!(
+                "assignment outside section at line {}",
+                index + 1
+            )));
+        }
+        let (key, value) = line
+            .split_once('=')
+            .ok_or_else(|| FormatError::Invalid(format!("assignment at line {}", index + 1)))?;
+        let key = key.trim();
+        let value = value.trim();
+        if key.is_empty()
+            || !(value.starts_with('"') && serde_json::from_str::<String>(value).is_ok()
+                || value.parse::<u64>().is_ok())
+        {
+            return Err(FormatError::Invalid(format!(
+                "key or value at line {}",
+                index + 1
+            )));
+        }
+        if result
+            .get_mut(&active)
+            .expect("active section")
+            .insert(key.to_owned(), value.to_owned())
+            .is_some()
+        {
+            return Err(FormatError::Invalid(format!(
+                "duplicate key at line {}",
+                index + 1
+            )));
+        }
+    }
+    Ok(result)
+}
+
+fn get_string(section: &BTreeMap<String, String>, key: &str) -> Result<String, FormatError> {
+    serde_json::from_str(
+        section
+            .get(key)
+            .ok_or_else(|| FormatError::Invalid(format!("missing {key}")))?,
+    )
+    .map_err(|_| FormatError::Invalid(format!("invalid {key}")))
+}
+
+fn get_u64(section: &BTreeMap<String, String>, key: &str) -> Result<u64, FormatError> {
+    section
+        .get(key)
+        .ok_or_else(|| FormatError::Invalid(format!("missing {key}")))?
+        .parse()
+        .map_err(|_| FormatError::Invalid(format!("invalid {key}")))
+}
+
+fn get_id(section: &BTreeMap<String, String>, key: &str) -> Result<Id, FormatError> {
+    get_string(section, key)?
+        .parse()
+        .map_err(|_| FormatError::Invalid(format!("invalid {key}")))
+}
+
+fn only_keys(section: &BTreeMap<String, String>, allowed: &[&str]) -> Result<(), FormatError> {
+    for key in section.keys() {
+        if !allowed.contains(&key.as_str()) {
+            return Err(FormatError::Invalid(format!("unknown key {key}")));
+        }
+    }
+    Ok(())
+}
+
+fn valid_relative_path(path: &str) -> bool {
+    !path.is_empty()
+        && !path.starts_with('/')
+        && !path.contains('\\')
+        && path.split('/').all(|part| !matches!(part, "" | "." | ".."))
+        && !path.contains(':')
+}
+
+fn q(value: &str) -> String {
+    serde_json::to_string(value).expect("string serialization")
+}
+
+pub fn parse_project(source: &str) -> Result<Manifest, FormatError> {
+    let mut sections = parse_sections(source)?;
+    let project = sections
+        .remove("project")
+        .ok_or_else(|| FormatError::Invalid("missing project section".into()))?;
+    only_keys(
+        &project,
+        &["format_version", "id", "name", "document_revision"],
+    )?;
+    let version = get_u64(&project, "format_version")?;
+    if version != 1 {
+        return Err(FormatError::UnsupportedVersion);
+    }
+    let id = get_id(&project, "id")?;
+    let name = get_string(&project, "name")?;
+    let revision = get_u64(&project, "document_revision")?;
+    let mut documents = Vec::new();
+    let mut constraints = Vec::new();
+    let mut extensions = BTreeMap::new();
+    let mut paths = HashSet::new();
+    for (section_name, section) in sections {
+        if let Some(suffix) = section_name.strip_prefix("document.") {
+            only_keys(&section, &["kind", "path", "format_version"])?;
+            let document_id: Id = suffix
+                .parse()
+                .map_err(|_| FormatError::Invalid("document ID".into()))?;
+            let kind = match get_string(&section, "kind")?.as_str() {
+                "schematic" => DocumentKind::Schematic,
+                "pcb" => DocumentKind::Pcb,
+                "symbol_library" => DocumentKind::SymbolLibrary,
+                "footprint_library" => DocumentKind::FootprintLibrary,
+                "output_job" => DocumentKind::OutputJob,
+                _ => return Err(FormatError::Invalid("document kind".into())),
+            };
+            let path = get_string(&section, "path")?;
+            if !valid_relative_path(&path) || !paths.insert(path.clone()) {
+                return Err(FormatError::Invalid("document path".into()));
+            }
+            let format_version = get_u64(&section, "format_version")?
+                .try_into()
+                .map_err(|_| FormatError::UnsupportedVersion)?;
+            if format_version != 1 {
+                return Err(FormatError::UnsupportedVersion);
+            }
+            documents.push(DocumentRef {
+                id: document_id,
+                kind,
+                path,
+                format_version,
+            });
+        } else if let Some(suffix) = section_name.strip_prefix("constraint.") {
+            only_keys(
+                &section,
+                &["rule_id", "scope_kind", "scope_id", "value", "unit"],
+            )?;
+            let constraint_id = suffix
+                .parse()
+                .map_err(|_| FormatError::Invalid("constraint ID".into()))?;
+            constraints.push(Constraint {
+                id: constraint_id,
+                rule_id: get_string(&section, "rule_id")?,
+                scope_kind: get_string(&section, "scope_kind")?,
+                scope_id: get_id(&section, "scope_id")?,
+                value: get_string(&section, "value")?,
+                unit: get_string(&section, "unit")?,
+            });
+        } else if section_name.starts_with("extension.") {
+            extensions.insert(section_name, section);
+        } else {
+            return Err(FormatError::Invalid(format!(
+                "unknown section {section_name}"
+            )));
+        }
+    }
+    if documents
+        .iter()
+        .filter(|doc| doc.kind == DocumentKind::Pcb)
+        .count()
+        > 1
+    {
+        return Err(FormatError::Invalid("multiple PCB documents".into()));
+    }
+    Ok(Manifest {
+        id,
+        name,
+        format_version: 1,
+        revision,
+        documents,
+        constraints,
+        extensions,
+    })
+}
+
+pub fn write_project(manifest: &Manifest) -> Result<String, FormatError> {
+    let mut sections = manifest.extensions.clone();
+    let mut project = BTreeMap::new();
+    project.insert("format_version".into(), "1".into());
+    project.insert("id".into(), q(&manifest.id.to_string()));
+    project.insert("name".into(), q(&manifest.name));
+    project.insert("document_revision".into(), manifest.revision.to_string());
+    sections.insert("project".into(), project);
+    for doc in &manifest.documents {
+        if !valid_relative_path(&doc.path) || doc.format_version != 1 {
+            return Err(FormatError::Invalid("document reference".into()));
+        }
+        let kind = match doc.kind {
+            DocumentKind::Schematic => "schematic",
+            DocumentKind::Pcb => "pcb",
+            DocumentKind::SymbolLibrary => "symbol_library",
+            DocumentKind::FootprintLibrary => "footprint_library",
+            DocumentKind::OutputJob => "output_job",
+        };
+        sections.insert(
+            format!("document.{}", doc.id),
+            BTreeMap::from([
+                ("kind".into(), q(kind)),
+                ("path".into(), q(&doc.path)),
+                ("format_version".into(), "1".into()),
+            ]),
+        );
+    }
+    for constraint in &manifest.constraints {
+        sections.insert(
+            format!("constraint.{}", constraint.id),
+            BTreeMap::from([
+                ("rule_id".into(), q(&constraint.rule_id)),
+                ("scope_kind".into(), q(&constraint.scope_kind)),
+                ("scope_id".into(), q(&constraint.scope_id.to_string())),
+                ("value".into(), q(&constraint.value)),
+                ("unit".into(), q(&constraint.unit)),
+            ]),
+        );
+    }
+    let mut out = String::new();
+    for (name, section) in sections {
+        out.push_str(&format!("[{name}]\n"));
+        for (key, value) in section {
+            out.push_str(&format!("{key} = {value}\n"));
+        }
+        out.push('\n');
+    }
+    while out.ends_with("\n\n") {
+        out.pop();
+    }
+    Ok(out)
+}
+
+pub fn parse_output_job(source: &str) -> Result<OutputJob, FormatError> {
+    let mut sections = parse_sections(source)?;
+    let job = sections
+        .remove("job")
+        .ok_or_else(|| FormatError::Invalid("missing job".into()))?;
+    let gerber = sections
+        .remove("gerber")
+        .ok_or_else(|| FormatError::Invalid("missing gerber".into()))?;
+    let drill = sections
+        .remove("drill")
+        .ok_or_else(|| FormatError::Invalid("missing drill".into()))?;
+    let drc = sections
+        .remove("drc")
+        .ok_or_else(|| FormatError::Invalid("missing drc".into()))?;
+    only_keys(&job, &["format_version", "id", "document_revision", "name"])?;
+    only_keys(
+        &gerber,
+        &["enabled", "units", "precision", "layers", "mask_polarity"],
+    )?;
+    only_keys(
+        &drill,
+        &[
+            "enabled",
+            "units",
+            "precision",
+            "origin",
+            "separate_plating",
+        ],
+    )?;
+    only_keys(&drc, &["enabled", "report_format"])?;
+    if get_u64(&job, "format_version")? != 1 {
+        return Err(FormatError::UnsupportedVersion);
+    }
+    let valid_profile = get_u64(&gerber, "enabled")? == 1
+        && get_string(&gerber, "units")? == "mm"
+        && get_string(&gerber, "precision")? == "4.3"
+        && get_string(&gerber, "mask_polarity")? == "openings"
+        && get_string(&drill, "units")? == "mm"
+        && get_string(&drill, "precision")? == "4.3"
+        && get_string(&drill, "origin")? == "relative"
+        && get_u64(&drill, "separate_plating")? == 1
+        && get_string(&drc, "report_format")? == "json";
+    if !valid_profile {
+        return Err(FormatError::Invalid("output profile".into()));
+    }
+    let drill_enabled = get_u64(&drill, "enabled")? == 1;
+    let drc_enabled = get_u64(&drc, "enabled")? == 1;
+    let gerber_layers = get_string(&gerber, "layers")?
+        .split(',')
+        .map(str::to_owned)
+        .collect();
+    if sections.keys().any(|name| !name.starts_with("extension.")) {
+        return Err(FormatError::Invalid("unknown output section".into()));
+    }
+    Ok(OutputJob {
+        id: get_id(&job, "id")?,
+        revision: get_u64(&job, "document_revision")?,
+        name: get_string(&job, "name")?,
+        gerber_layers,
+        drill_enabled,
+        drc_enabled,
+        extensions: sections,
+    })
+}
+
+pub fn write_output_job(job: &OutputJob) -> Result<String, FormatError> {
+    let mut sections = job.extensions.clone();
+    sections.insert(
+        "job".into(),
+        BTreeMap::from([
+            ("format_version".into(), "1".into()),
+            ("id".into(), q(&job.id.to_string())),
+            ("document_revision".into(), job.revision.to_string()),
+            ("name".into(), q(&job.name)),
+        ]),
+    );
+    sections.insert(
+        "gerber".into(),
+        BTreeMap::from([
+            ("enabled".into(), "1".into()),
+            ("units".into(), q("mm")),
+            ("precision".into(), q("4.3")),
+            ("layers".into(), q(&job.gerber_layers.join(","))),
+            ("mask_polarity".into(), q("openings")),
+        ]),
+    );
+    sections.insert(
+        "drill".into(),
+        BTreeMap::from([
+            ("enabled".into(), u8::from(job.drill_enabled).to_string()),
+            ("units".into(), q("mm")),
+            ("precision".into(), q("4.3")),
+            ("origin".into(), q("relative")),
+            ("separate_plating".into(), "1".into()),
+        ]),
+    );
+    sections.insert(
+        "drc".into(),
+        BTreeMap::from([
+            ("enabled".into(), u8::from(job.drc_enabled).to_string()),
+            ("report_format".into(), q("json")),
+        ]),
+    );
+    let mut out = String::new();
+    for (name, section) in sections {
+        out.push_str(&format!("[{name}]\n"));
+        for (key, value) in section {
+            out.push_str(&format!("{key} = {value}\n"));
+        }
+        out.push('\n');
+    }
+    while out.ends_with("\n\n") {
+        out.pop();
+    }
+    Ok(out)
+}

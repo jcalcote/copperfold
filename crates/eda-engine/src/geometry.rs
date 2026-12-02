@@ -1,0 +1,320 @@
+use eda_model::{Id, Layer, PadShape, Point, ProjectState};
+use std::collections::HashMap;
+
+#[derive(Clone, Copy, Debug)]
+pub struct P {
+    pub x: f64,
+    pub y: f64,
+}
+impl From<Point> for P {
+    fn from(p: Point) -> Self {
+        Self {
+            x: p.x as f64,
+            y: p.y as f64,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum Shape {
+    Circle(P, f64),
+    Rect(P, P),
+    RoundedRect(P, P, f64),
+    Capsule(P, P, f64),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Copper {
+    pub object_id: Id,
+    pub net_id: Option<Id>,
+    pub layers: u64,
+    pub shape: Shape,
+    pub drill: Option<(P, f64)>,
+}
+
+pub fn rotate(point: Point, rotation: u16, bottom: bool) -> Point {
+    let x = if bottom { -point.x } else { point.x };
+    match rotation {
+        90 => Point::new(-point.y, x),
+        180 => Point::new(-x, -point.y),
+        270 => Point::new(point.y, -x),
+        _ => Point::new(x, point.y),
+    }
+}
+
+pub fn copper(state: &ProjectState) -> Vec<Copper> {
+    let mut shapes = Vec::new();
+    let components: HashMap<_, _> = state
+        .pcb
+        .components
+        .iter()
+        .map(|item| (item.id, item))
+        .collect();
+    let pads: HashMap<_, _> = state
+        .footprints
+        .footprints
+        .iter()
+        .flat_map(|footprint| {
+            footprint
+                .pads
+                .iter()
+                .map(move |pad| (pad.id, (footprint.id, pad)))
+        })
+        .collect();
+    for pcb_pad in &state.pcb.pads {
+        let Some(component) = components.get(&pcb_pad.component_id) else {
+            continue;
+        };
+        let Some((footprint_id, pad)) = pads.get(&pcb_pad.footprint_pad_id) else {
+            continue;
+        };
+        if *footprint_id != component.footprint_id {
+            continue;
+        }
+        let local = rotate(pad.position, component.rotation, component.bottom);
+        let center = P {
+            x: (component.position.x + local.x) as f64,
+            y: (component.position.y + local.y) as f64,
+        };
+        let (width, height) = if matches!(component.rotation, 90 | 270) {
+            (pad.height, pad.width)
+        } else {
+            (pad.width, pad.height)
+        };
+        let shape = match pad.shape {
+            PadShape::Circle => Shape::Circle(center, width as f64 / 2.0),
+            PadShape::Rectangle | PadShape::RoundedRectangle | PadShape::Obround => {
+                let min = P {
+                    x: center.x - width as f64 / 2.0,
+                    y: center.y - height as f64 / 2.0,
+                };
+                let max = P {
+                    x: center.x + width as f64 / 2.0,
+                    y: center.y + height as f64 / 2.0,
+                };
+                if pad.shape == PadShape::Obround {
+                    Shape::RoundedRect(min, max, width.min(height) as f64 / 2.0)
+                } else if pad.shape == PadShape::RoundedRectangle {
+                    Shape::RoundedRect(min, max, width.min(height) as f64 / 4.0)
+                } else {
+                    Shape::Rect(min, max)
+                }
+            }
+        };
+        let layers = if component.bottom {
+            ((pad.layer_mask & 1) << 1) | ((pad.layer_mask & 2) >> 1)
+        } else {
+            pad.layer_mask & 3
+        };
+        shapes.push(Copper {
+            object_id: pcb_pad.id,
+            net_id: pcb_pad.net_id,
+            layers,
+            shape,
+            drill: (pad.drill > 0).then_some((center, pad.drill as f64 / 2.0)),
+        });
+    }
+    for track in &state.pcb.tracks {
+        let layer = match track.layer {
+            Layer::TopCopper => 1,
+            Layer::BottomCopper => 2,
+            _ => 0,
+        };
+        for segment in track.vertices.windows(2) {
+            shapes.push(Copper {
+                object_id: track.id,
+                net_id: Some(track.net_id),
+                layers: layer,
+                shape: Shape::Capsule(
+                    segment[0].into(),
+                    segment[1].into(),
+                    track.width as f64 / 2.0,
+                ),
+                drill: None,
+            });
+        }
+    }
+    for via in &state.pcb.vias {
+        let center = P::from(via.position);
+        shapes.push(Copper {
+            object_id: via.id,
+            net_id: Some(via.net_id),
+            layers: via.layer_mask & 3,
+            shape: Shape::Circle(center, via.diameter as f64 / 2.0),
+            drill: Some((center, via.drill as f64 / 2.0)),
+        });
+    }
+    shapes
+}
+
+fn sq(x: f64) -> f64 {
+    x * x
+}
+fn distance(a: P, b: P) -> f64 {
+    (sq(a.x - b.x) + sq(a.y - b.y)).sqrt()
+}
+fn point_segment(p: P, a: P, b: P) -> f64 {
+    let abx = b.x - a.x;
+    let aby = b.y - a.y;
+    let denominator = sq(abx) + sq(aby);
+    if denominator == 0.0 {
+        return distance(p, a);
+    }
+    let t = (((p.x - a.x) * abx + (p.y - a.y) * aby) / denominator).clamp(0.0, 1.0);
+    distance(
+        p,
+        P {
+            x: a.x + t * abx,
+            y: a.y + t * aby,
+        },
+    )
+}
+fn orientation(a: P, b: P, c: P) -> f64 {
+    (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
+}
+fn segments_intersect(a: P, b: P, c: P, d: P) -> bool {
+    let o1 = orientation(a, b, c);
+    let o2 = orientation(a, b, d);
+    let o3 = orientation(c, d, a);
+    let o4 = orientation(c, d, b);
+    o1 * o2 <= 0.0
+        && o3 * o4 <= 0.0
+        && a.x.min(b.x) <= c.x.max(d.x)
+        && c.x.min(d.x) <= a.x.max(b.x)
+        && a.y.min(b.y) <= c.y.max(d.y)
+        && c.y.min(d.y) <= a.y.max(b.y)
+}
+fn segment_segment(a: P, b: P, c: P, d: P) -> f64 {
+    if segments_intersect(a, b, c, d) {
+        0.0
+    } else {
+        point_segment(a, c, d)
+            .min(point_segment(b, c, d))
+            .min(point_segment(c, a, b))
+            .min(point_segment(d, a, b))
+    }
+}
+fn point_rect(p: P, min: P, max: P) -> f64 {
+    let dx = (min.x - p.x).max(0.0).max(p.x - max.x);
+    let dy = (min.y - p.y).max(0.0).max(p.y - max.y);
+    (sq(dx) + sq(dy)).sqrt()
+}
+fn rect_edges(min: P, max: P) -> [(P, P); 4] {
+    let a = min;
+    let b = P { x: max.x, y: min.y };
+    let c = max;
+    let d = P { x: min.x, y: max.y };
+    [(a, b), (b, c), (c, d), (d, a)]
+}
+fn segment_rect(a: P, b: P, min: P, max: P) -> f64 {
+    if point_rect(a, min, max) == 0.0 || point_rect(b, min, max) == 0.0 {
+        return 0.0;
+    }
+    rect_edges(min, max)
+        .into_iter()
+        .map(|(c, d)| segment_segment(a, b, c, d))
+        .fold(f64::INFINITY, f64::min)
+}
+pub fn separation(a: Shape, b: Shape) -> f64 {
+    match (a, b) {
+        // A rounded rectangle is the inset rectangle expanded by a disk.
+        (Shape::RoundedRect(lo, hi, r), other) | (other, Shape::RoundedRect(lo, hi, r)) => {
+            let core = Shape::Rect(
+                P {
+                    x: lo.x + r,
+                    y: lo.y + r,
+                },
+                P {
+                    x: hi.x - r,
+                    y: hi.y - r,
+                },
+            );
+            (separation(core, other) - r).max(0.0)
+        }
+        (Shape::Circle(a, ar), Shape::Circle(b, br)) => (distance(a, b) - ar - br).max(0.0),
+        (Shape::Circle(c, r), Shape::Rect(min, max))
+        | (Shape::Rect(min, max), Shape::Circle(c, r)) => (point_rect(c, min, max) - r).max(0.0),
+        (Shape::Rect(amin, amax), Shape::Rect(bmin, bmax)) => {
+            let dx = (bmin.x - amax.x).max(0.0).max(amin.x - bmax.x);
+            let dy = (bmin.y - amax.y).max(0.0).max(amin.y - bmax.y);
+            (sq(dx) + sq(dy)).sqrt()
+        }
+        (Shape::Capsule(a, b, r), Shape::Circle(c, cr))
+        | (Shape::Circle(c, cr), Shape::Capsule(a, b, r)) => {
+            (point_segment(c, a, b) - r - cr).max(0.0)
+        }
+        (Shape::Capsule(a, b, r), Shape::Rect(min, max))
+        | (Shape::Rect(min, max), Shape::Capsule(a, b, r)) => {
+            (segment_rect(a, b, min, max) - r).max(0.0)
+        }
+        (Shape::Capsule(a, b, r), Shape::Capsule(c, d, cr)) => {
+            (segment_segment(a, b, c, d) - r - cr).max(0.0)
+        }
+    }
+}
+
+pub fn inside_polygon(p: P, polygon: &[P]) -> bool {
+    if polygon.len() < 3 {
+        return false;
+    }
+    let mut inside = false;
+    for i in 0..polygon.len() {
+        let a = polygon[i];
+        let b = polygon[(i + 1) % polygon.len()];
+        if point_segment(p, a, b) == 0.0 {
+            return true;
+        }
+        if (a.y > p.y) != (b.y > p.y) && p.x < (b.x - a.x) * (p.y - a.y) / (b.y - a.y) + a.x {
+            inside = !inside;
+        }
+    }
+    inside
+}
+
+pub fn board_distance(shape: Shape, polygon: &[P]) -> (bool, f64) {
+    let points: Vec<P> = match shape {
+        Shape::Circle(center, _) => vec![center],
+        Shape::RoundedRect(lo, hi, _) => vec![P {
+            x: (lo.x + hi.x) / 2.0,
+            y: (lo.y + hi.y) / 2.0,
+        }],
+        Shape::Rect(min, max) => vec![min, P { x: min.x, y: max.y }, max, P { x: max.x, y: min.y }],
+        Shape::Capsule(a, b, _) => vec![a, b],
+    };
+    let mut min_distance = f64::INFINITY;
+    for i in 0..polygon.len() {
+        let a = polygon[i];
+        let b = polygon[(i + 1) % polygon.len()];
+        let edge = Shape::Capsule(a, b, 0.0);
+        min_distance = min_distance.min(separation(shape, edge));
+    }
+    (
+        min_distance > 0.0
+            && points
+                .into_iter()
+                .all(|point| inside_polygon(point, polygon)),
+        min_distance,
+    )
+}
+
+/// Electrical islands of a single net, indexed in the same order as the input.
+pub fn copper_groups(shapes: &[&Copper]) -> Vec<usize> {
+    let mut parent: Vec<_> = (0..shapes.len()).collect();
+    fn root(parent: &mut [usize], mut i: usize) -> usize {
+        while parent[i] != i {
+            parent[i] = parent[parent[i]];
+            i = parent[i];
+        }
+        i
+    }
+    for (i, a) in shapes.iter().enumerate() {
+        for (j, b) in shapes.iter().enumerate().skip(i + 1) {
+            if a.layers & b.layers != 0 && separation(a.shape, b.shape) == 0.0 {
+                let left = root(&mut parent, i);
+                let right = root(&mut parent, j);
+                parent[right] = left;
+            }
+        }
+    }
+    (0..shapes.len()).map(|i| root(&mut parent, i)).collect()
+}

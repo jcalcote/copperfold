@@ -1,0 +1,193 @@
+use eda_model::{ElectricalType, Id, Point, ProjectState};
+use std::collections::HashMap;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CompiledPin {
+    pub component_id: Id,
+    pub symbol_pin_id: Id,
+    pub number: String,
+    pub position: Point,
+    pub electrical_type: ElectricalType,
+    pub required: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CompiledNet {
+    pub names: Vec<String>,
+    pub pins: Vec<CompiledPin>,
+    pub wired: bool,
+}
+
+struct DisjointSet {
+    parent: Vec<usize>,
+}
+
+impl DisjointSet {
+    fn new(n: usize) -> Self {
+        Self {
+            parent: (0..n).collect(),
+        }
+    }
+    fn root(&mut self, n: usize) -> usize {
+        if self.parent[n] != n {
+            self.parent[n] = self.root(self.parent[n]);
+        }
+        self.parent[n]
+    }
+    fn join(&mut self, a: usize, b: usize) {
+        let root_a = self.root(a);
+        let root_b = self.root(b);
+        self.parent[root_b] = root_a;
+    }
+}
+
+fn rotated(point: Point, rotation: u16) -> Point {
+    match rotation {
+        90 => Point::new(-point.y, point.x),
+        180 => Point::new(-point.x, -point.y),
+        270 => Point::new(point.y, -point.x),
+        _ => point,
+    }
+}
+
+fn on_segment(p: Point, a: Point, b: Point) -> bool {
+    let cross = (i128::from(p.x) - i128::from(a.x)) * (i128::from(b.y) - i128::from(a.y))
+        - (i128::from(p.y) - i128::from(a.y)) * (i128::from(b.x) - i128::from(a.x));
+    cross == 0
+        && p.x >= a.x.min(b.x)
+        && p.x <= a.x.max(b.x)
+        && p.y >= a.y.min(b.y)
+        && p.y <= a.y.max(b.y)
+}
+
+pub fn compile(state: &ProjectState) -> Vec<CompiledNet> {
+    let mut positions = HashMap::<(Id, Point), usize>::new();
+    let mut nodes = Vec::<(Id, Point)>::new();
+    let mut add = |sheet_id: Id, point: Point| {
+        *positions.entry((sheet_id, point)).or_insert_with(|| {
+            let index = nodes.len();
+            nodes.push((sheet_id, point));
+            index
+        })
+    };
+    let mut pins = Vec::new();
+    for component in &state.schematic.components {
+        if let Some(symbol) = state
+            .symbols
+            .symbols
+            .iter()
+            .find(|s| s.id == component.symbol_id)
+        {
+            for pin in &symbol.pins {
+                let local = rotated(pin.position, component.rotation);
+                let point = Point::new(
+                    component.position.x + local.x,
+                    component.position.y + local.y,
+                );
+                let node = add(component.sheet_id, point);
+                pins.push((
+                    node,
+                    CompiledPin {
+                        component_id: component.id,
+                        symbol_pin_id: pin.id,
+                        number: pin.number.clone(),
+                        position: point,
+                        electrical_type: pin.electrical_type,
+                        required: pin.required,
+                    },
+                ));
+            }
+        }
+    }
+    for wire in &state.schematic.wires {
+        for point in &wire.vertices {
+            add(wire.sheet_id, *point);
+        }
+    }
+    for junction in &state.schematic.junctions {
+        add(junction.sheet_id, junction.position);
+    }
+    let mut labels = Vec::new();
+    for label in &state.schematic.labels {
+        labels.push((
+            add(label.sheet_id, label.position),
+            label.sheet_id,
+            label.name.clone(),
+        ));
+    }
+    let mut groups = DisjointSet::new(nodes.len());
+    for wire in &state.schematic.wires {
+        for pair in wire.vertices.windows(2) {
+            let mut hits = nodes
+                .iter()
+                .enumerate()
+                .filter_map(|(index, (sheet, point))| {
+                    (*sheet == wire.sheet_id && on_segment(*point, pair[0], pair[1]))
+                        .then_some(index)
+                });
+            if let Some(first) = hits.next() {
+                for next in hits {
+                    groups.join(first, next);
+                }
+            }
+        }
+    }
+    let mut name_anchor = HashMap::<(Id, String), usize>::new();
+    for (node, sheet, name) in &labels {
+        if let Some(first) = name_anchor.insert((*sheet, name.clone()), *node) {
+            groups.join(first, *node);
+        }
+    }
+    let mut by_root = HashMap::<usize, CompiledNet>::new();
+    for (node, pin) in pins {
+        by_root
+            .entry(groups.root(node))
+            .or_insert_with(|| CompiledNet {
+                names: vec![],
+                pins: vec![],
+                wired: false,
+            })
+            .pins
+            .push(pin);
+    }
+    for (node, _, name) in labels {
+        let net = by_root
+            .entry(groups.root(node))
+            .or_insert_with(|| CompiledNet {
+                names: vec![],
+                pins: vec![],
+                wired: false,
+            });
+        if !net.names.contains(&name) {
+            net.names.push(name);
+        }
+    }
+    for wire in &state.schematic.wires {
+        if let Some(first) = wire
+            .vertices
+            .first()
+            .and_then(|point| positions.get(&(wire.sheet_id, *point)))
+        {
+            let net = by_root
+                .entry(groups.root(*first))
+                .or_insert_with(|| CompiledNet {
+                    names: vec![],
+                    pins: vec![],
+                    wired: false,
+                });
+            net.wired = true;
+        }
+    }
+    let mut nets: Vec<_> = by_root.into_values().collect();
+    for net in &mut nets {
+        net.names.sort();
+        net.pins
+            .sort_by_key(|pin| (pin.component_id, pin.symbol_pin_id));
+    }
+    nets.sort_by_key(|net| {
+        net.pins
+            .first()
+            .map(|pin| (pin.component_id, pin.symbol_pin_id))
+    });
+    nets
+}

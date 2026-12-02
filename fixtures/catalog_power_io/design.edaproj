@@ -1,0 +1,30 @@
+[document.01ed2832-24a3-4e12-a828-0d1116372fd7]
+format_version = 1
+kind = "symbol_library"
+path = "symbols.edaschlib"
+
+[document.51771f79-f0d3-4f26-879d-6fc2bc3a6e7a]
+format_version = 1
+kind = "footprint_library"
+path = "footprints.edapcblib"
+
+[document.672ea3a5-9bcf-4fe8-86bb-4ebccaf0d3db]
+format_version = 1
+kind = "schematic"
+path = "sheet1.edasch"
+
+[document.eafa4c11-6f93-4bf6-a3ff-2a0d08cba780]
+format_version = 1
+kind = "pcb"
+path = "board.edapcb"
+
+[document.f4d20a4b-4b02-4d46-a320-d9581069aaf6]
+format_version = 1
+kind = "output_job"
+path = "fabrication.edaoutjob"
+
+[project]
+document_revision = 0
+format_version = 1
+id = "15e7e784-227b-413b-abfc-26e94a3144a2"
+name = "Power IO · input indicator"

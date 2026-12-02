@@ -15,3 +15,9 @@ This repository builds an **Altium Designer clone**, not a general EDA applicati
 - Native files are project-owned: a text manifest and binary schematic/PCB documents using CFB and Altium-like organization. Altium import/export is later work. Preserve the accepted per-document save/history approach and the 500,000-object save measurement target unless a new decision supersedes them.
 - Write and maintain in-repo specifications and dated ADRs as behavior changes. Keep tests meaningful; Rust code must pass formatting, builds, tests, and Clippy with warnings denied on the pinned toolchain.
 - Do not consult `../eda` as source material for this project. Its earlier direction is not the target.
+
+## Local commits
+
+- Aim for one commit on `main` per verified end-to-end workflow or substantial fix. Include the implementation, relevant tests, and matching specification or workflow-matrix updates. A related backlog note can travel with that commit.
+- For work spanning several days, use a local feature branch for checkpoint commits and squash those checkpoints when the verified feature lands on `main`.
+- Make routine local commits autonomously. Publishing to GitHub requires separate authorization.

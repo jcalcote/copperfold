@@ -9,3 +9,6 @@ Each dated ADR records a decision, its reason, consequences, and the specificati
 | [0003](0003-desktop-stack.md) | Upstream egui/eframe desktop stack. |
 | [0004](0004-schematic-pcb-eco.md) | Schematic-owned connectivity with reviewed Update PCB ECO. |
 | [0005](0005-local-mcp.md) | Local stdio MCP attached to the owner. |
+| [0006](0006-schematic-edit-transactions.md) | Placed schematic edits use shared undoable commands. |
+| [0007](0007-library-sources.md) | Component catalog adapters resolve devices into project-owned library definitions. |
+| [0008](0008-routing-displacement.md) | Route placement and track displacement share one preview computation and undo transaction. |

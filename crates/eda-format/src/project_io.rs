@@ -1,0 +1,764 @@
+use crate::FormatError;
+use crate::cfb;
+use crate::history;
+use crate::manifest::{parse_output_job, parse_project, write_output_job, write_project};
+use crate::model_codec::{
+    decode_footprints, decode_pcb, decode_schematic, decode_symbols, encode_footprints, encode_pcb,
+    encode_schematic, encode_symbols, preserve_unknown,
+};
+use eda_model::Id;
+use eda_model::{DocumentKind, DocumentRef, ProjectState};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+fn document_path(root: &Path, doc: &DocumentRef, must_exist: bool) -> Result<PathBuf, FormatError> {
+    let path = root.join(&doc.path);
+    if must_exist || path.exists() || path.is_symlink() {
+        let actual = path.canonicalize()?;
+        let root = root.canonicalize()?;
+        if !actual.starts_with(root) {
+            return Err(FormatError::Invalid(
+                "document symlink escapes project".into(),
+            ));
+        }
+    } else {
+        let root = root.canonicalize()?;
+        let mut ancestor = path
+            .parent()
+            .ok_or_else(|| FormatError::Invalid("document parent".into()))?;
+        while !ancestor.exists() {
+            ancestor = ancestor
+                .parent()
+                .ok_or_else(|| FormatError::Invalid("document parent".into()))?;
+        }
+        if !ancestor.canonicalize()?.starts_with(root) {
+            return Err(FormatError::Invalid(
+                "document parent symlink escapes project".into(),
+            ));
+        }
+    }
+    Ok(path)
+}
+
+pub fn load_project(manifest_path: &Path) -> Result<ProjectState, FormatError> {
+    ensure_recovery_clear(manifest_path)?;
+    let manifest = parse_project(&fs::read_to_string(manifest_path)?)?;
+    let root = manifest_path
+        .parent()
+        .ok_or_else(|| FormatError::Invalid("project folder".into()))?;
+    let mut schematic = None;
+    let mut pcb = None;
+    let mut symbols = None;
+    let mut footprints = None;
+    let mut output_job = None;
+    let mut resolved_paths = HashSet::new();
+    for reference in &manifest.documents {
+        let path = document_path(root, reference, true)?;
+        if !resolved_paths.insert(path.canonicalize()?) {
+            return Err(FormatError::Invalid(
+                "two documents resolve to the same file".into(),
+            ));
+        }
+        match reference.kind {
+            DocumentKind::Schematic => {
+                let doc = cfb::read(&path)?;
+                if doc.id != reference.id {
+                    return Err(FormatError::Invalid("schematic ID mismatch".into()));
+                }
+                if schematic.replace(decode_schematic(&doc)?).is_some() {
+                    return Err(FormatError::Invalid(
+                        "multiple schematics not yet supported".into(),
+                    ));
+                }
+            }
+            DocumentKind::Pcb => {
+                let doc = cfb::read(&path)?;
+                if doc.id != reference.id {
+                    return Err(FormatError::Invalid("PCB ID mismatch".into()));
+                }
+                if pcb.replace(decode_pcb(&doc)?).is_some() {
+                    return Err(FormatError::Invalid("multiple PCBs".into()));
+                }
+            }
+            DocumentKind::SymbolLibrary => {
+                let doc = cfb::read(&path)?;
+                if doc.id != reference.id {
+                    return Err(FormatError::Invalid("symbol library ID mismatch".into()));
+                }
+                if symbols.replace(decode_symbols(&doc)?).is_some() {
+                    return Err(FormatError::Invalid(
+                        "multiple symbol libraries not yet supported".into(),
+                    ));
+                }
+            }
+            DocumentKind::FootprintLibrary => {
+                let doc = cfb::read(&path)?;
+                if doc.id != reference.id {
+                    return Err(FormatError::Invalid("footprint library ID mismatch".into()));
+                }
+                if footprints.replace(decode_footprints(&doc)?).is_some() {
+                    return Err(FormatError::Invalid(
+                        "multiple footprint libraries not yet supported".into(),
+                    ));
+                }
+            }
+            DocumentKind::OutputJob => {
+                let job = parse_output_job(&fs::read_to_string(&path)?)?;
+                if job.id != reference.id {
+                    return Err(FormatError::Invalid("output job ID mismatch".into()));
+                }
+                if output_job.replace(job).is_some() {
+                    return Err(FormatError::Invalid(
+                        "multiple output jobs not yet supported".into(),
+                    ));
+                }
+            }
+        }
+    }
+    let state = ProjectState {
+        manifest,
+        schematic: schematic.ok_or_else(|| FormatError::Invalid("missing schematic".into()))?,
+        pcb: pcb.ok_or_else(|| FormatError::Invalid("missing PCB".into()))?,
+        symbols: symbols.ok_or_else(|| FormatError::Invalid("missing symbol library".into()))?,
+        footprints: footprints
+            .ok_or_else(|| FormatError::Invalid("missing footprint library".into()))?,
+        output_job: output_job.ok_or_else(|| FormatError::Invalid("missing output job".into()))?,
+    };
+    validate_project(&state)?;
+    Ok(state)
+}
+
+pub fn validate_project(state: &ProjectState) -> Result<(), FormatError> {
+    let sheet_ids: HashSet<_> = state.schematic.sheets.iter().map(|item| item.id).collect();
+    let symbols: HashMap<_, _> = state
+        .symbols
+        .symbols
+        .iter()
+        .map(|item| (item.id, item))
+        .collect();
+    let footprints: HashMap<_, _> = state
+        .footprints
+        .footprints
+        .iter()
+        .map(|item| (item.id, item))
+        .collect();
+    let schematic_components: HashMap<_, _> = state
+        .schematic
+        .components
+        .iter()
+        .map(|item| (item.id, item))
+        .collect();
+    let pcb_components: HashMap<_, _> = state
+        .pcb
+        .components
+        .iter()
+        .map(|item| (item.id, item))
+        .collect();
+    let pcb_pad_ids: HashSet<_> = state.pcb.pads.iter().map(|item| item.id).collect();
+    let pcb_net_ids: HashSet<_> = state.pcb.nets.iter().map(|item| item.id).collect();
+    let mut ids = HashSet::new();
+    let mut unique = |id: Id| {
+        if !ids.insert(id) {
+            Err(FormatError::Invalid(format!(
+                "duplicate persistent ID {id}"
+            )))
+        } else {
+            Ok(())
+        }
+    };
+    for id in [
+        state.manifest.id,
+        state.schematic.id,
+        state.pcb.id,
+        state.symbols.id,
+        state.footprints.id,
+        state.output_job.id,
+        state.pcb.board.id,
+    ] {
+        unique(id)?;
+    }
+    for item in &state.manifest.constraints {
+        unique(item.id)?;
+    }
+    for item in &state.schematic.sheets {
+        unique(item.id)?;
+    }
+    for item in &state.schematic.components {
+        unique(item.id)?;
+        if !sheet_ids.contains(&item.sheet_id)
+            || !symbols.contains_key(&item.symbol_id)
+            || item
+                .footprint_id
+                .is_some_and(|id| !footprints.contains_key(&id))
+        {
+            return Err(FormatError::Invalid(format!(
+                "invalid schematic component reference {}",
+                item.id
+            )));
+        }
+    }
+    for item in &state.schematic.wires {
+        unique(item.id)?;
+        if !sheet_ids.contains(&item.sheet_id) {
+            return Err(FormatError::Invalid("wire sheet reference".into()));
+        }
+    }
+    for item in &state.schematic.junctions {
+        unique(item.id)?;
+        if !sheet_ids.contains(&item.sheet_id) {
+            return Err(FormatError::Invalid("junction sheet reference".into()));
+        }
+    }
+    for item in &state.schematic.labels {
+        unique(item.id)?;
+        if !sheet_ids.contains(&item.sheet_id) {
+            return Err(FormatError::Invalid("label sheet reference".into()));
+        }
+    }
+    for item in &state.schematic.bindings {
+        unique(item.id)?;
+        let component = schematic_components
+            .get(&item.component_id)
+            .ok_or_else(|| FormatError::Invalid("pin binding component reference".into()))?;
+        let symbol = symbols
+            .get(&component.symbol_id)
+            .ok_or_else(|| FormatError::Invalid("pin binding symbol reference".into()))?;
+        let footprint = component
+            .footprint_id
+            .and_then(|id| footprints.get(&id))
+            .ok_or_else(|| FormatError::Invalid("pin binding footprint reference".into()))?;
+        if !symbol.pins.iter().any(|pin| pin.id == item.symbol_pin_id)
+            || !footprint
+                .pads
+                .iter()
+                .any(|pad| pad.id == item.footprint_pad_id)
+        {
+            return Err(FormatError::Invalid(
+                "pin binding pin or pad reference".into(),
+            ));
+        }
+    }
+    for symbol in &state.symbols.symbols {
+        unique(symbol.id)?;
+        if let Some(origin) = &symbol.import {
+            let mut seen = HashSet::new();
+            for id in std::iter::once(&origin.footprint_id).chain(&origin.alternate_footprint_ids) {
+                if !seen.insert(id) {
+                    return Err(FormatError::Invalid("duplicate footprint variant".into()));
+                }
+                let footprint = footprints.get(id).ok_or_else(|| {
+                    FormatError::Invalid("missing imported default footprint".into())
+                })?;
+                let pad_numbers: HashSet<_> = footprint.pads.iter().map(|p| &p.number).collect();
+                let pin_numbers: HashSet<_> = symbol.pins.iter().map(|p| &p.number).collect();
+                if pin_numbers != pad_numbers
+                    || pin_numbers.len() != symbol.pins.len()
+                    || pad_numbers.len() != footprint.pads.len()
+                    || pin_numbers.is_empty()
+                {
+                    return Err(FormatError::Invalid(
+                        "invalid imported pin-to-pad mapping".into(),
+                    ));
+                }
+            }
+        }
+        for graphic in &symbol.artwork {
+            unique(graphic.id)?;
+            if graphic.width < 0 || graphic.vertices.len() < if graphic.filled { 3 } else { 2 } {
+                return Err(FormatError::Invalid("invalid symbol outline".into()));
+            }
+        }
+        for pin in &symbol.pins {
+            unique(pin.id)?;
+        }
+    }
+    for footprint in &state.footprints.footprints {
+        unique(footprint.id)?;
+        for l in &footprint.legend {
+            unique(l.id)?;
+            if l.width <= 0 || l.vertices.len() < 2 {
+                return Err(FormatError::Invalid("invalid footprint legend".into()));
+            }
+        }
+        for pad in &footprint.pads {
+            unique(pad.id)?;
+        }
+    }
+    for component in &state.pcb.components {
+        unique(component.id)?;
+        if !schematic_components.contains_key(&component.source_component_id)
+            || !footprints.contains_key(&component.footprint_id)
+        {
+            return Err(FormatError::Invalid("PCB component reference".into()));
+        }
+    }
+    for pad in &state.pcb.pads {
+        unique(pad.id)?;
+        let component = pcb_components
+            .get(&pad.component_id)
+            .ok_or_else(|| FormatError::Invalid("PCB pad component reference".into()))?;
+        let footprint = footprints
+            .get(&component.footprint_id)
+            .ok_or_else(|| FormatError::Invalid("PCB pad footprint reference".into()))?;
+        if !footprint
+            .pads
+            .iter()
+            .any(|source| source.id == pad.footprint_pad_id)
+        {
+            return Err(FormatError::Invalid("PCB pad source reference".into()));
+        }
+    }
+    for net in &state.pcb.nets {
+        unique(net.id)?;
+        if net
+            .member_pad_ids
+            .iter()
+            .any(|id| !pcb_pad_ids.contains(id))
+        {
+            return Err(FormatError::Invalid("net member pad reference".into()));
+        }
+    }
+    for pad in &state.pcb.pads {
+        if pad.net_id.is_some_and(|id| !pcb_net_ids.contains(&id)) {
+            return Err(FormatError::Invalid("pad net reference".into()));
+        }
+    }
+    for track in &state.pcb.tracks {
+        unique(track.id)?;
+        if !pcb_net_ids.contains(&track.net_id) {
+            return Err(FormatError::Invalid("track net reference".into()));
+        }
+    }
+    for via in &state.pcb.vias {
+        unique(via.id)?;
+        if !pcb_net_ids.contains(&via.net_id) {
+            return Err(FormatError::Invalid("via net reference".into()));
+        }
+    }
+    for rule in &state.pcb.applied_constraints {
+        unique(rule.id)?;
+        let scope_valid = (rule.scope_kind == "project" && rule.scope_id == state.manifest.id)
+            || (rule.scope_kind == "net" && pcb_net_ids.contains(&rule.scope_id));
+        if !scope_valid {
+            return Err(FormatError::Invalid(
+                "PCB constraint scope reference".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn cfb_bytes(doc: &cfb::NativeDocument, root: &Path) -> Result<Vec<u8>, FormatError> {
+    let scratch_dir = root.join(".eda").join("tmp");
+    fs::create_dir_all(&scratch_dir)?;
+    let scratch = scratch_dir.join(format!("{}.cfb", eda_model::Id::new_v4()));
+    let result = (|| {
+        cfb::write(&scratch, doc)?;
+        Ok(fs::read(&scratch)?)
+    })();
+    let _ = fs::remove_file(&scratch);
+    result
+}
+
+fn native_bytes(
+    path: &Path,
+    mut doc: cfb::NativeDocument,
+    root: &Path,
+) -> Result<Vec<u8>, FormatError> {
+    if path.exists() {
+        let old = cfb::read(path)?;
+        preserve_unknown(&old, &mut doc)?;
+        if old == doc {
+            return Ok(fs::read(path)?);
+        }
+    }
+    cfb_bytes(&doc, root)
+}
+
+fn save_bytes(
+    path: &Path,
+    id: Id,
+    previous_revision: u64,
+    bytes: &[u8],
+    binary: bool,
+) -> Result<(), FormatError> {
+    history::save_document(path, id, previous_revision, bytes, |temp| {
+        if binary {
+            cfb::read(temp).map(|_| ())
+        } else {
+            std::str::from_utf8(&fs::read(temp)?)
+                .map(|_| ())
+                .map_err(|_| FormatError::Invalid("UTF-8".into()))
+        }
+    })?;
+    Ok(())
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SaveIntent {
+    pub operation: Id,
+    pub entries: Vec<SaveEntry>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SaveEntry {
+    pub document_id: Id,
+    pub path: String,
+    pub prior_revision: Option<u64>,
+    pub target_revision: u64,
+    pub prior_hash: Option<String>,
+    pub target_hash: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct RecoveryItem {
+    pub document_id: Id,
+    pub path: String,
+    pub state: &'static str,
+    pub prior_revision: Option<u64>,
+    pub target_revision: u64,
+}
+
+fn digest(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn render_reference(
+    root: &Path,
+    reference: &DocumentRef,
+    state: &ProjectState,
+) -> Result<(PathBuf, u64, Vec<u8>, bool), FormatError> {
+    let path = document_path(root, reference, false)?;
+    let doc = match reference.kind {
+        DocumentKind::Schematic => encode_schematic(&state.schematic)?,
+        DocumentKind::Pcb => encode_pcb(&state.pcb)?,
+        DocumentKind::SymbolLibrary => encode_symbols(&state.symbols)?,
+        DocumentKind::FootprintLibrary => encode_footprints(&state.footprints)?,
+        DocumentKind::OutputJob => {
+            if reference.id != state.output_job.id {
+                return Err(FormatError::Invalid("output job reference ID".into()));
+            }
+            return Ok((
+                path,
+                state.output_job.revision,
+                write_output_job(&state.output_job)?.into_bytes(),
+                false,
+            ));
+        }
+    };
+    if doc.id != reference.id {
+        return Err(FormatError::Invalid("document reference ID".into()));
+    }
+    Ok((
+        path.clone(),
+        doc.revision,
+        native_bytes(&path, doc, root)?,
+        true,
+    ))
+}
+
+fn prior_revision(path: &Path, kind: Option<DocumentKind>) -> Result<Option<u64>, FormatError> {
+    if !path.exists() {
+        return Ok(None);
+    }
+    match kind {
+        Some(DocumentKind::OutputJob) => {
+            Ok(Some(parse_output_job(&fs::read_to_string(path)?)?.revision))
+        }
+        None => Ok(Some(parse_project(&fs::read_to_string(path)?)?.revision)),
+        _ => Ok(Some(cfb::read(path)?.revision)),
+    }
+}
+
+pub fn inspect_save_intent(manifest_path: &Path) -> Result<Option<Vec<RecoveryItem>>, FormatError> {
+    let root = manifest_path
+        .parent()
+        .ok_or_else(|| FormatError::Invalid("project folder".into()))?;
+    let path = root.join(".eda").join("save-all.intent");
+    if !path.exists() {
+        return Ok(None);
+    }
+    let intent: SaveIntent = serde_json::from_slice(&fs::read(&path)?)
+        .map_err(|error| FormatError::InterruptedSave(format!("invalid intent: {error}")))?;
+    let mut result = Vec::new();
+    for entry in intent.entries {
+        let relative = Path::new(&entry.path);
+        if relative.is_absolute()
+            || relative
+                .components()
+                .any(|part| matches!(part, std::path::Component::ParentDir))
+        {
+            return Err(FormatError::InterruptedSave(
+                "intent path escapes project".into(),
+            ));
+        }
+        let document = root.join(relative);
+        let state = if document.exists() {
+            let bytes = fs::read(&document)?;
+            let hash = digest(&bytes);
+            if hash == entry.target_hash {
+                "target"
+            } else if entry.prior_hash.as_deref() == Some(hash.as_str()) {
+                "prior"
+            } else {
+                "changed"
+            }
+        } else {
+            "missing"
+        };
+        result.push(RecoveryItem {
+            document_id: entry.document_id,
+            path: entry.path,
+            state,
+            prior_revision: entry.prior_revision,
+            target_revision: entry.target_revision,
+        });
+    }
+    Ok(Some(result))
+}
+
+fn ensure_recovery_clear(manifest_path: &Path) -> Result<bool, FormatError> {
+    if let Some(items) = inspect_save_intent(manifest_path)? {
+        let incomplete: Vec<_> = items
+            .iter()
+            .filter(|item| item.state != "target")
+            .map(|item| format!("{}={}", item.path, item.state))
+            .collect();
+        if !incomplete.is_empty() {
+            return Err(FormatError::InterruptedSave(incomplete.join(", ")));
+        }
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+fn prepare_save(path: &Path) -> Result<(), FormatError> {
+    if ensure_recovery_clear(path)? {
+        let intent = path.with_file_name(".eda").join("save-all.intent");
+        fs::remove_file(&intent)?;
+        history::sync_parent(&intent)?;
+    }
+    Ok(())
+}
+
+struct Pending {
+    id: Id,
+    path: PathBuf,
+    revision: u64,
+    bytes: Vec<u8>,
+    binary: bool,
+    kind: Option<DocumentKind>,
+}
+
+pub fn save_all(manifest_path: &Path, state: &ProjectState) -> Result<(), FormatError> {
+    let root = manifest_path
+        .parent()
+        .ok_or_else(|| FormatError::Invalid("project folder".into()))?;
+    fs::create_dir_all(root)?;
+    prepare_save(manifest_path)?;
+    let mut pending = Vec::new();
+    for reference in &state.manifest.documents {
+        let (path, revision, bytes, binary) = render_reference(root, reference, state)?;
+        pending.push(Pending {
+            id: reference.id,
+            path,
+            revision,
+            bytes,
+            binary,
+            kind: Some(reference.kind),
+        });
+    }
+    pending.push(Pending {
+        id: state.manifest.id,
+        path: manifest_path.to_path_buf(),
+        revision: state.manifest.revision,
+        bytes: write_project(&state.manifest)?.into_bytes(),
+        binary: false,
+        kind: None,
+    });
+    let mut changed = Vec::new();
+    for item in pending {
+        if !item.path.try_exists()? || fs::read(&item.path)? != item.bytes {
+            changed.push(item);
+        }
+    }
+    let pending = changed;
+    if pending.is_empty() {
+        return Ok(());
+    }
+    let entries = pending
+        .iter()
+        .map(|item| {
+            let old = if item.path.exists() {
+                Some(fs::read(&item.path)?)
+            } else {
+                None
+            };
+            let prior_hash = old.as_deref().map(digest);
+            let prior_revision = prior_revision(&item.path, item.kind)?;
+            let path = item
+                .path
+                .strip_prefix(root)
+                .map_err(|_| FormatError::Invalid("intent path".into()))?
+                .to_string_lossy()
+                .replace('\\', "/");
+            Ok(SaveEntry {
+                document_id: item.id,
+                path,
+                prior_revision,
+                target_revision: item.revision,
+                prior_hash,
+                target_hash: digest(&item.bytes),
+            })
+        })
+        .collect::<Result<Vec<_>, FormatError>>()?;
+    let intent = SaveIntent {
+        operation: Id::new_v4(),
+        entries,
+    };
+    let local_dir = root.join(".eda");
+    fs::create_dir_all(&local_dir)?;
+    let intent_path = local_dir.join("save-all.intent");
+    history::sync_parent(&local_dir)?;
+    history::publish_bytes(
+        &intent_path,
+        &serde_json::to_vec_pretty(&intent)
+            .map_err(|error| FormatError::Invalid(error.to_string()))?,
+    )?;
+    for (item, entry) in pending.iter().zip(&intent.entries) {
+        save_bytes(
+            &item.path,
+            item.id,
+            entry.prior_revision.unwrap_or(0),
+            &item.bytes,
+            item.binary,
+        )?;
+    }
+    #[cfg(test)]
+    crate::save_crash_tests::boundary("before_intent_removal");
+    fs::remove_file(&intent_path)?;
+    history::sync_parent(&intent_path)?;
+    for item in pending {
+        history::prune_history(&item.path, item.id)?;
+    }
+    Ok(())
+}
+
+pub fn save_one(
+    manifest_path: &Path,
+    state: &ProjectState,
+    document_id: Id,
+) -> Result<(), FormatError> {
+    prepare_save(manifest_path)?;
+    let root = manifest_path
+        .parent()
+        .ok_or_else(|| FormatError::Invalid("project folder".into()))?;
+    let (path, bytes, kind) = if document_id == state.manifest.id {
+        (
+            manifest_path.to_path_buf(),
+            write_project(&state.manifest)?.into_bytes(),
+            None,
+        )
+    } else {
+        let reference = state
+            .manifest
+            .documents
+            .iter()
+            .find(|reference| reference.id == document_id)
+            .ok_or_else(|| FormatError::Invalid("unknown document ID".into()))?;
+        let (path, _, bytes, _) = render_reference(root, reference, state)?;
+        (path, bytes, Some(reference.kind))
+    };
+    if path.try_exists()? && fs::read(&path)? == bytes {
+        return Ok(());
+    }
+    let previous = prior_revision(&path, kind)?.unwrap_or(0);
+    let binary = kind.is_some_and(|k| k != DocumentKind::OutputJob);
+    save_bytes(&path, document_id, previous, &bytes, binary)?;
+    history::prune_history(&path, document_id)
+}
+
+/// Reconstruct the last pre-intent bytes in a new directory. The caller holds
+/// the source project lock. The prior manifest determines which documents belong.
+pub fn recover_prior_copy(manifest: &Path, destination: &Path) -> Result<(), FormatError> {
+    let manifest = manifest.canonicalize()?;
+    let root = manifest
+        .parent()
+        .ok_or_else(|| FormatError::Invalid("project folder".into()))?;
+    let name = manifest
+        .file_name()
+        .and_then(|s| s.to_str())
+        .ok_or_else(|| FormatError::Invalid("manifest name".into()))?;
+    let bytes = fs::read(root.join(".eda/save-all.intent"))?;
+    let intent: SaveIntent =
+        serde_json::from_slice(&bytes).map_err(|e| FormatError::InterruptedSave(e.to_string()))?;
+    let mut entries = HashMap::new();
+    for entry in &intent.entries {
+        if entries.insert(entry.path.as_str(), entry).is_some() {
+            return Err(FormatError::InterruptedSave("duplicate intent path".into()));
+        }
+    }
+    let prior = |path: &Path, relative: &str| -> Result<Vec<u8>, FormatError> {
+        let read = |p: &Path| -> Result<Vec<u8>, FormatError> {
+            let actual = p.canonicalize()?;
+            if !actual.starts_with(root) {
+                return Err(FormatError::Invalid("recovery file outside project".into()));
+            }
+            Ok(fs::read(actual)?)
+        };
+        let Some(entry) = entries.get(relative) else {
+            return read(path);
+        };
+        let hash = entry.prior_hash.as_ref().ok_or_else(|| {
+            FormatError::InterruptedSave(format!("{relative} had no prior saved version"))
+        })?;
+        if path.try_exists()? {
+            let bytes = read(path)?;
+            if digest(&bytes) == *hash {
+                return Ok(bytes);
+            }
+        }
+        for archived in history::retained_versions(path, entry.document_id)? {
+            let bytes = read(&archived)?;
+            if digest(&bytes) == *hash {
+                return Ok(bytes);
+            }
+        }
+        Err(FormatError::InterruptedSave(format!(
+            "missing verified prior bytes for {relative}"
+        )))
+    };
+    let old_manifest = prior(&manifest, name)?;
+    let project = parse_project(
+        std::str::from_utf8(&old_manifest)
+            .map_err(|_| FormatError::Invalid("manifest UTF-8".into()))?,
+    )?;
+    let mut files = Vec::new();
+    for doc in &project.documents {
+        let path = document_path(root, doc, false)?;
+        files.push((&doc.path, prior(&path, &doc.path)?));
+    }
+    // The destination must be new. Keep the source and its intent for inspection.
+    fs::create_dir(destination)?;
+    let result = (|| {
+        for (relative, bytes) in files {
+            let path = destination.join(relative);
+            fs::create_dir_all(path.parent().expect("document parent"))?;
+            history::publish_bytes(&path, &bytes)?;
+        }
+        let output = destination.join(name);
+        history::publish_bytes(&output, &old_manifest)?;
+        load_project(&output)?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_dir_all(destination);
+    }
+    result
+}

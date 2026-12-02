@@ -1,0 +1,1140 @@
+{
+  "board_mm": [
+    50,
+    30
+  ],
+  "components": [
+    {
+      "bottom": false,
+      "designator": "J1",
+      "footprint_id": "3ba7cbca-c921-479f-93b2-3ae300f2bdb7",
+      "id": "04dfec6a-8bc2-4790-96c3-c09c65b39f28",
+      "rotation_degrees": 90,
+      "x_mm": 3.0,
+      "y_mm": 12.0
+    },
+    {
+      "bottom": false,
+      "designator": "F1",
+      "footprint_id": "4268e31b-3d9f-4cef-b238-a76d834b8996",
+      "id": "360b4b22-6998-4208-8699-8bec81c796cb",
+      "rotation_degrees": 0,
+      "x_mm": 8.0,
+      "y_mm": 12.0
+    },
+    {
+      "bottom": false,
+      "designator": "D1",
+      "footprint_id": "5b557f75-0ae2-4e08-a2c1-1850233de4a7",
+      "id": "2cb72f3a-ebc9-4770-b0e3-b9df14dc974b",
+      "rotation_degrees": 0,
+      "x_mm": 11.0,
+      "y_mm": 7.0
+    },
+    {
+      "bottom": false,
+      "designator": "U1",
+      "footprint_id": "de70a83a-8d4d-4754-87b6-2651997207a7",
+      "id": "5f8fe0b1-618e-4075-b14b-5c796836e14d",
+      "rotation_degrees": 0,
+      "x_mm": 17.0,
+      "y_mm": 18.0
+    },
+    {
+      "bottom": false,
+      "designator": "C1",
+      "footprint_id": "74d83fc2-2a32-4b02-806f-d97c3f8bea91",
+      "id": "53f137b5-4d4f-4395-bae5-7c93af3cc51b",
+      "rotation_degrees": 0,
+      "x_mm": 15.0,
+      "y_mm": 11.0
+    },
+    {
+      "bottom": false,
+      "designator": "C2",
+      "footprint_id": "74d83fc2-2a32-4b02-806f-d97c3f8bea91",
+      "id": "a0fdecaa-6437-46fa-8199-a64f0aa64bbe",
+      "rotation_degrees": 0,
+      "x_mm": 23.0,
+      "y_mm": 20.0
+    },
+    {
+      "bottom": false,
+      "designator": "C3",
+      "footprint_id": "74d83fc2-2a32-4b02-806f-d97c3f8bea91",
+      "id": "db8209a6-21a1-4aab-a7f1-7673e7608dcb",
+      "rotation_degrees": 0,
+      "x_mm": 31.0,
+      "y_mm": 23.0
+    },
+    {
+      "bottom": false,
+      "designator": "R1",
+      "footprint_id": "803fb4c3-6d2e-471a-b1ea-9b1e107a36ca",
+      "id": "3d573bc2-e85e-482b-b6a4-5a936f53d95d",
+      "rotation_degrees": 0,
+      "x_mm": 29.0,
+      "y_mm": 12.0
+    },
+    {
+      "bottom": false,
+      "designator": "D2",
+      "footprint_id": "42a47988-8a1a-4ac1-8615-c73559bb7dbc",
+      "id": "22b5da8c-c952-417b-ab03-cfd851a5fcc3",
+      "rotation_degrees": 0,
+      "x_mm": 34.0,
+      "y_mm": 12.0
+    },
+    {
+      "bottom": false,
+      "designator": "U2",
+      "footprint_id": "b4175bd9-93cb-4ef6-be57-e0d7d38938e3",
+      "id": "758d2acb-1edb-4171-b502-4f07217ee29f",
+      "rotation_degrees": 0,
+      "x_mm": 39.0,
+      "y_mm": 15.0
+    },
+    {
+      "bottom": false,
+      "designator": "J2",
+      "footprint_id": "3ba7cbca-c921-479f-93b2-3ae300f2bdb7",
+      "id": "4a697115-e205-4bb0-8ac7-fabc010687ac",
+      "rotation_degrees": 90,
+      "x_mm": 46.0,
+      "y_mm": 23.0
+    },
+    {
+      "bottom": false,
+      "designator": "J3",
+      "footprint_id": "5ca8f54b-63f1-4334-b54d-4193a86c510f",
+      "id": "8353ed21-c040-4aa1-bf07-5e8f60d7eca5",
+      "rotation_degrees": 90,
+      "x_mm": 46.0,
+      "y_mm": 8.0
+    },
+    {
+      "bottom": false,
+      "designator": "TP1",
+      "footprint_id": "6ec9280b-0d93-411f-bb26-1319f12d5805",
+      "id": "e790d6e0-5077-416d-8124-a9c612257ba5",
+      "rotation_degrees": 0,
+      "x_mm": 13.0,
+      "y_mm": 14.0
+    },
+    {
+      "bottom": false,
+      "designator": "TP2",
+      "footprint_id": "6ec9280b-0d93-411f-bb26-1319f12d5805",
+      "id": "7f6e42d0-c23c-41f6-ac7d-06edac277ab3",
+      "rotation_degrees": 0,
+      "x_mm": 27.0,
+      "y_mm": 24.0
+    },
+    {
+      "bottom": false,
+      "designator": "TP3",
+      "footprint_id": "6ec9280b-0d93-411f-bb26-1319f12d5805",
+      "id": "2743b656-7cdb-4bb6-8b6d-1360c7a7a7cf",
+      "rotation_degrees": 0,
+      "x_mm": 25.0,
+      "y_mm": 7.0
+    },
+    {
+      "bottom": false,
+      "designator": "TP4",
+      "footprint_id": "6ec9280b-0d93-411f-bb26-1319f12d5805",
+      "id": "7a0553c8-878d-4fe2-9dfe-eae8f9979c79",
+      "rotation_degrees": 0,
+      "x_mm": 42.0,
+      "y_mm": 8.0
+    },
+    {
+      "bottom": false,
+      "designator": "TP5",
+      "footprint_id": "6ec9280b-0d93-411f-bb26-1319f12d5805",
+      "id": "54466d7b-c8c6-488f-ab46-fd546fcac6ca",
+      "rotation_degrees": 0,
+      "x_mm": 44.0,
+      "y_mm": 19.0
+    }
+  ],
+  "nets": [
+    {
+      "id": "19c88c4e-66bf-4e04-a462-327fe3334c65",
+      "name": "LED_A",
+      "pads": [
+        {
+          "component": "D2",
+          "id": "3518f490-1911-4a52-b53e-ee06b4247480",
+          "number": "2"
+        },
+        {
+          "component": "R1",
+          "id": "7f0ec2db-4180-4423-91be-13afc32c7633",
+          "number": "2"
+        }
+      ]
+    },
+    {
+      "id": "73312ed4-6308-4247-9257-b4964337edec",
+      "name": "+5V",
+      "pads": [
+        {
+          "component": "TP2",
+          "id": "04343c0d-87c7-4811-ac98-20099d9badfd",
+          "number": "1"
+        },
+        {
+          "component": "J3",
+          "id": "0d257a62-956b-4ed1-8253-ad5f677fbaeb",
+          "number": "1"
+        },
+        {
+          "component": "C3",
+          "id": "1fd8057d-1a97-4da6-a552-640ed5772e99",
+          "number": "1"
+        },
+        {
+          "component": "U2",
+          "id": "4faecc86-eb2b-40fa-b52b-2e7a24ec4c8b",
+          "number": "5"
+        },
+        {
+          "component": "J2",
+          "id": "653c3029-da92-4c1b-87d7-35b011fb159e",
+          "number": "1"
+        },
+        {
+          "component": "C2",
+          "id": "896ccaa4-57a3-4a44-a892-a3652ffbd8f6",
+          "number": "1"
+        },
+        {
+          "component": "R1",
+          "id": "a43cdd0f-01d9-4b23-9cbb-13efae1f7105",
+          "number": "1"
+        },
+        {
+          "component": "U1",
+          "id": "dc9f797b-173f-424e-ac40-add0d3d0c243",
+          "number": "3"
+        }
+      ]
+    },
+    {
+      "id": "5c4fb98d-0cbd-4122-9b82-e66de7672f77",
+      "name": "VIN_FUSED",
+      "pads": [
+        {
+          "component": "U1",
+          "id": "1736cc43-0c8e-45ee-8153-3f95c5cde79e",
+          "number": "1"
+        },
+        {
+          "component": "D1",
+          "id": "2255f149-ca3a-40c1-936a-55a0c955992d",
+          "number": "1"
+        },
+        {
+          "component": "TP1",
+          "id": "7ed224bb-14a9-442d-8d62-0eb0becc3a13",
+          "number": "1"
+        },
+        {
+          "component": "C1",
+          "id": "b24faded-39f7-4ab9-b3bb-9b466e099047",
+          "number": "1"
+        },
+        {
+          "component": "F1",
+          "id": "c3be08ab-0bb2-4f85-8ab8-84068f0e2cd1",
+          "number": "2"
+        }
+      ]
+    },
+    {
+      "id": "0dac90f6-7ff6-4093-8a17-92983535e17f",
+      "name": "VIN12",
+      "pads": [
+        {
+          "component": "J1",
+          "id": "c7ffd248-debe-448d-b490-af0e44b772ae",
+          "number": "1"
+        },
+        {
+          "component": "F1",
+          "id": "ff59071b-7576-4798-854d-04143b5a6e75",
+          "number": "1"
+        }
+      ]
+    },
+    {
+      "id": "3e5a618f-62c7-4aa6-98c5-af1623ce76f7",
+      "name": "GND",
+      "pads": [
+        {
+          "component": "TP3",
+          "id": "1ad9f458-1e4e-47c9-b07c-ed21853c3d46",
+          "number": "1"
+        },
+        {
+          "component": "C2",
+          "id": "1adbff6e-fae0-43b9-961e-1198563260df",
+          "number": "2"
+        },
+        {
+          "component": "J2",
+          "id": "2e27171e-24e3-4ffd-a299-f36cf69ff422",
+          "number": "2"
+        },
+        {
+          "component": "D1",
+          "id": "39d3dcf0-38cf-4d21-889f-0509493fa6d2",
+          "number": "2"
+        },
+        {
+          "component": "J1",
+          "id": "39e18c9f-c99e-47ce-abde-3bffc01c5dbc",
+          "number": "2"
+        },
+        {
+          "component": "D2",
+          "id": "3d4d7a23-38f6-4945-a3b6-6a5c9ca542e2",
+          "number": "1"
+        },
+        {
+          "component": "C1",
+          "id": "403d3287-1de8-4491-ae22-bb61dff6d06f",
+          "number": "2"
+        },
+        {
+          "component": "U2",
+          "id": "467e1676-8b37-4e94-bb2c-6f2b4d3971ee",
+          "number": "3"
+        },
+        {
+          "component": "C3",
+          "id": "88c5ca73-ab8a-47d7-b8a1-692a9044e57b",
+          "number": "2"
+        },
+        {
+          "component": "J3",
+          "id": "8cf6103c-47d3-4b6b-a13e-fd048b26408c",
+          "number": "2"
+        },
+        {
+          "component": "U1",
+          "id": "c874e811-cd44-413d-b763-829d41ecf349",
+          "number": "2"
+        }
+      ]
+    },
+    {
+      "id": "305fc440-007b-4386-820b-9caacf71fbd5",
+      "name": "IO_IN",
+      "pads": [
+        {
+          "component": "U2",
+          "id": "0581fb7d-1e9a-4fc5-b19e-9980abb21bfc",
+          "number": "2"
+        },
+        {
+          "component": "J3",
+          "id": "6663e0f6-c865-477c-8b01-a0cb9864c32f",
+          "number": "3"
+        },
+        {
+          "component": "TP4",
+          "id": "e92f0393-fed0-461f-ac1d-8e63ba470953",
+          "number": "1"
+        }
+      ]
+    },
+    {
+      "id": "47b2c40c-841d-4f3d-a729-f1c6f6761c82",
+      "name": "IO_OUT",
+      "pads": [
+        {
+          "component": "TP5",
+          "id": "772d00a9-a073-40c1-b3c0-823cd5f3a947",
+          "number": "1"
+        },
+        {
+          "component": "U2",
+          "id": "8b4801dd-71e3-46e1-962a-4887ec5a8611",
+          "number": "4"
+        },
+        {
+          "component": "J3",
+          "id": "f98a7a19-99f5-437e-9560-e07b8d58b6f9",
+          "number": "4"
+        }
+      ]
+    }
+  ],
+  "project_id": "3d1c882f-49fa-449c-acf9-e93183c19e91",
+  "tracks": [
+    {
+      "id": "52fe6f9f-e664-4ea0-a592-44fb8f7c8b37",
+      "layer": "top_copper",
+      "net_id": "0dac90f6-7ff6-4093-8a17-92983535e17f",
+      "vertices_mm": [
+        [
+          3.0,
+          12.0
+        ],
+        [
+          8.0,
+          12.0
+        ]
+      ],
+      "width_mm": 0.5
+    },
+    {
+      "id": "716c69cb-34b0-4f11-b971-52170d9b5716",
+      "layer": "top_copper",
+      "net_id": "5c4fb98d-0cbd-4122-9b82-e66de7672f77",
+      "vertices_mm": [
+        [
+          14.46,
+          18.0
+        ],
+        [
+          13.0,
+          16.54
+        ],
+        [
+          13.0,
+          14.0
+        ]
+      ],
+      "width_mm": 0.5
+    },
+    {
+      "id": "65f27525-0a53-4c50-8b9d-aaea17a459ef",
+      "layer": "top_copper",
+      "net_id": "5c4fb98d-0cbd-4122-9b82-e66de7672f77",
+      "vertices_mm": [
+        [
+          13.0,
+          14.0
+        ],
+        [
+          11.0,
+          12.0
+        ],
+        [
+          11.0,
+          12.0
+        ]
+      ],
+      "width_mm": 0.5
+    },
+    {
+      "id": "2f6eb2fa-6b9d-489b-ba1e-3c5892a8776e",
+      "layer": "top_copper",
+      "net_id": "5c4fb98d-0cbd-4122-9b82-e66de7672f77",
+      "vertices_mm": [
+        [
+          13.0,
+          14.0
+        ],
+        [
+          13.0,
+          13.0
+        ],
+        [
+          15.0,
+          11.0
+        ]
+      ],
+      "width_mm": 0.5
+    },
+    {
+      "id": "f57617fe-ac2e-4456-b8ad-8569391cbe25",
+      "layer": "top_copper",
+      "net_id": "5c4fb98d-0cbd-4122-9b82-e66de7672f77",
+      "vertices_mm": [
+        [
+          11.0,
+          12.0
+        ],
+        [
+          11.0,
+          7.0
+        ]
+      ],
+      "width_mm": 0.5
+    },
+    {
+      "id": "c3c0df66-f304-4053-ab5a-205d0ae6390d",
+      "layer": "top_copper",
+      "net_id": "19c88c4e-66bf-4e04-a462-327fe3334c65",
+      "vertices_mm": [
+        [
+          35.6,
+          12.0
+        ],
+        [
+          34.6,
+          11.0
+        ],
+        [
+          31.6,
+          11.0
+        ],
+        [
+          30.6,
+          12.0
+        ]
+      ],
+      "width_mm": 0.25
+    },
+    {
+      "id": "b4a5c5a2-e2ff-40a0-8eec-9238b7f3e54a",
+      "layer": "top_copper",
+      "net_id": "305fc440-007b-4386-820b-9caacf71fbd5",
+      "vertices_mm": [
+        [
+          39.0,
+          15.65
+        ],
+        [
+          39.0,
+          13.5
+        ],
+        [
+          39.42,
+          13.08
+        ],
+        [
+          46.0,
+          13.08
+        ]
+      ],
+      "width_mm": 0.25
+    },
+    {
+      "id": "a5340f08-2a91-4283-a1db-0d1abd3c0551",
+      "layer": "top_copper",
+      "net_id": "305fc440-007b-4386-820b-9caacf71fbd5",
+      "vertices_mm": [
+        [
+          46.0,
+          13.08
+        ],
+        [
+          42.0,
+          9.08
+        ],
+        [
+          42.0,
+          8.0
+        ]
+      ],
+      "width_mm": 0.25
+    },
+    {
+      "id": "083070eb-9f5c-4fc5-83c3-c69c8583d1d4",
+      "layer": "top_copper",
+      "net_id": "47b2c40c-841d-4f3d-a729-f1c6f6761c82",
+      "vertices_mm": [
+        [
+          44.0,
+          19.0
+        ],
+        [
+          46.0,
+          17.0
+        ],
+        [
+          46.0,
+          15.62
+        ]
+      ],
+      "width_mm": 0.25
+    },
+    {
+      "id": "407331d5-b2b2-486a-b6f1-c73c2a18ab6e",
+      "layer": "top_copper",
+      "net_id": "47b2c40c-841d-4f3d-a729-f1c6f6761c82",
+      "vertices_mm": [
+        [
+          44.0,
+          19.0
+        ],
+        [
+          44.0,
+          18.4
+        ],
+        [
+          39.95,
+          14.35
+        ]
+      ],
+      "width_mm": 0.25
+    },
+    {
+      "id": "5057c168-b059-4a4a-a60f-c06b8859b677",
+      "layer": "top_copper",
+      "net_id": "73312ed4-6308-4247-9257-b4964337edec",
+      "vertices_mm": [
+        [
+          27.0,
+          24.0
+        ],
+        [
+          28.0,
+          23.0
+        ],
+        [
+          31.0,
+          23.0
+        ]
+      ],
+      "width_mm": 0.5
+    },
+    {
+      "id": "860a77b7-c7d6-4973-83e3-b8c03339412e",
+      "layer": "top_copper",
+      "net_id": "73312ed4-6308-4247-9257-b4964337edec",
+      "vertices_mm": [
+        [
+          27.0,
+          24.0
+        ],
+        [
+          23.0,
+          20.0
+        ]
+      ],
+      "width_mm": 0.5
+    },
+    {
+      "id": "75b7f256-f4cc-43d2-bd74-273f05eb9347",
+      "layer": "top_copper",
+      "net_id": "73312ed4-6308-4247-9257-b4964337edec",
+      "vertices_mm": [
+        [
+          23.0,
+          20.0
+        ],
+        [
+          21.0,
+          18.0
+        ],
+        [
+          19.54,
+          18.0
+        ]
+      ],
+      "width_mm": 0.5
+    },
+    {
+      "id": "3b78d0e5-9385-4c0f-8e1c-f57c3d0fb9b0",
+      "layer": "top_copper",
+      "net_id": "73312ed4-6308-4247-9257-b4964337edec",
+      "vertices_mm": [
+        [
+          23.0,
+          20.0
+        ],
+        [
+          29.0,
+          14.0
+        ],
+        [
+          29.0,
+          12.0
+        ]
+      ],
+      "width_mm": 0.5
+    },
+    {
+      "id": "f6fd592a-a4c3-48fc-af29-0fcdb0e81d62",
+      "layer": "top_copper",
+      "net_id": "73312ed4-6308-4247-9257-b4964337edec",
+      "vertices_mm": [
+        [
+          29.0,
+          12.0
+        ],
+        [
+          31.35,
+          14.35
+        ],
+        [
+          38.05,
+          14.35
+        ]
+      ],
+      "width_mm": 0.5
+    },
+    {
+      "id": "3604b32e-4e7b-468f-a3b3-3d9abbc1bba0",
+      "layer": "top_copper",
+      "net_id": "73312ed4-6308-4247-9257-b4964337edec",
+      "vertices_mm": [
+        [
+          38.05,
+          14.35
+        ],
+        [
+          38.05,
+          9.95
+        ],
+        [
+          41.0,
+          7.0
+        ],
+        [
+          45.0,
+          7.0
+        ],
+        [
+          46.0,
+          8.0
+        ]
+      ],
+      "width_mm": 0.5
+    },
+    {
+      "id": "b2a0bbc0-c1be-4f9d-a849-f323035439f3",
+      "layer": "top_copper",
+      "net_id": "73312ed4-6308-4247-9257-b4964337edec",
+      "vertices_mm": [
+        [
+          38.05,
+          14.35
+        ],
+        [
+          37.0,
+          15.4
+        ],
+        [
+          37.0,
+          16.5
+        ],
+        [
+          43.5,
+          23.0
+        ],
+        [
+          46.0,
+          23.0
+        ]
+      ],
+      "width_mm": 0.5
+    },
+    {
+      "id": "5601dcd5-a313-4445-820d-0e33aa982936",
+      "layer": "top_copper",
+      "net_id": "3e5a618f-62c7-4aa6-98c5-af1623ce76f7",
+      "vertices_mm": [
+        [
+          25.0,
+          7.0
+        ],
+        [
+          21.0,
+          11.0
+        ],
+        [
+          16.6,
+          11.0
+        ]
+      ],
+      "width_mm": 0.25
+    },
+    {
+      "id": "7d485f54-7ef8-4fd0-a6b4-653437d58391",
+      "layer": "top_copper",
+      "net_id": "3e5a618f-62c7-4aa6-98c5-af1623ce76f7",
+      "vertices_mm": [
+        [
+          16.6,
+          11.0
+        ],
+        [
+          15.6,
+          10.0
+        ],
+        [
+          15.6,
+          7.0
+        ]
+      ],
+      "width_mm": 0.25
+    },
+    {
+      "id": "51c1ccc5-c094-4235-a473-b073e5dcf637",
+      "layer": "top_copper",
+      "net_id": "3e5a618f-62c7-4aa6-98c5-af1623ce76f7",
+      "vertices_mm": [
+        [
+          16.6,
+          11.0
+        ],
+        [
+          17.0,
+          11.4
+        ],
+        [
+          17.0,
+          18.0
+        ]
+      ],
+      "width_mm": 0.25
+    },
+    {
+      "id": "68c9f3db-523b-4cde-9e12-fe535756cbd9",
+      "layer": "bottom_copper",
+      "net_id": "3e5a618f-62c7-4aa6-98c5-af1623ce76f7",
+      "vertices_mm": [
+        [
+          17.0,
+          18.0
+        ],
+        [
+          19.0,
+          20.0
+        ],
+        [
+          24.5,
+          20.0
+        ]
+      ],
+      "width_mm": 0.25
+    },
+    {
+      "id": "1f9972d6-9d1b-47b0-a7ca-9f718afe244f",
+      "layer": "top_copper",
+      "net_id": "3e5a618f-62c7-4aa6-98c5-af1623ce76f7",
+      "vertices_mm": [
+        [
+          24.5,
+          20.0
+        ],
+        [
+          24.6,
+          20.0
+        ]
+      ],
+      "width_mm": 0.25
+    },
+    {
+      "id": "75b3a973-3b06-4f0f-b362-345571dffd95",
+      "layer": "top_copper",
+      "net_id": "3e5a618f-62c7-4aa6-98c5-af1623ce76f7",
+      "vertices_mm": [
+        [
+          24.6,
+          20.0
+        ],
+        [
+          29.6,
+          20.0
+        ],
+        [
+          32.6,
+          23.0
+        ]
+      ],
+      "width_mm": 0.25
+    },
+    {
+      "id": "64f7f769-005a-4359-9874-7ee447a12ad1",
+      "layer": "top_copper",
+      "net_id": "3e5a618f-62c7-4aa6-98c5-af1623ce76f7",
+      "vertices_mm": [
+        [
+          25.0,
+          7.0
+        ],
+        [
+          28.0,
+          10.0
+        ],
+        [
+          33.5,
+          10.0
+        ]
+      ],
+      "width_mm": 0.25
+    },
+    {
+      "id": "3fc87f85-fac8-4831-9951-38f6548d9e87",
+      "layer": "bottom_copper",
+      "net_id": "3e5a618f-62c7-4aa6-98c5-af1623ce76f7",
+      "vertices_mm": [
+        [
+          33.5,
+          10.0
+        ],
+        [
+          33.5,
+          12.0
+        ]
+      ],
+      "width_mm": 0.25
+    },
+    {
+      "id": "0f0c78b0-1dd2-487d-8322-7bc15fac5e0b",
+      "layer": "top_copper",
+      "net_id": "3e5a618f-62c7-4aa6-98c5-af1623ce76f7",
+      "vertices_mm": [
+        [
+          33.5,
+          12.0
+        ],
+        [
+          34.0,
+          12.0
+        ]
+      ],
+      "width_mm": 0.25
+    },
+    {
+      "id": "00b6d7c4-8d73-4dc2-b7d6-7c35119e26d9",
+      "layer": "top_copper",
+      "net_id": "3e5a618f-62c7-4aa6-98c5-af1623ce76f7",
+      "vertices_mm": [
+        [
+          34.0,
+          12.0
+        ],
+        [
+          33.5,
+          12.0
+        ]
+      ],
+      "width_mm": 0.25
+    },
+    {
+      "id": "4b911348-f78e-4296-a584-abfee6c55989",
+      "layer": "bottom_copper",
+      "net_id": "3e5a618f-62c7-4aa6-98c5-af1623ce76f7",
+      "vertices_mm": [
+        [
+          33.5,
+          12.0
+        ],
+        [
+          37.0,
+          15.5
+        ],
+        [
+          40.0,
+          15.5
+        ]
+      ],
+      "width_mm": 0.25
+    },
+    {
+      "id": "80e6d685-24dd-469b-9352-030c7b02a1d1",
+      "layer": "top_copper",
+      "net_id": "3e5a618f-62c7-4aa6-98c5-af1623ce76f7",
+      "vertices_mm": [
+        [
+          40.0,
+          15.5
+        ],
+        [
+          39.95,
+          15.55
+        ],
+        [
+          39.95,
+          15.65
+        ]
+      ],
+      "width_mm": 0.25
+    },
+    {
+      "id": "cb4cbc3e-9aa9-40c6-a02b-eb3c54e2697e",
+      "layer": "top_copper",
+      "net_id": "3e5a618f-62c7-4aa6-98c5-af1623ce76f7",
+      "vertices_mm": [
+        [
+          39.95,
+          15.65
+        ],
+        [
+          40.0,
+          15.6
+        ],
+        [
+          40.0,
+          15.5
+        ]
+      ],
+      "width_mm": 0.25
+    },
+    {
+      "id": "610f9817-30de-450f-ae1c-9163c474ade6",
+      "layer": "bottom_copper",
+      "net_id": "3e5a618f-62c7-4aa6-98c5-af1623ce76f7",
+      "vertices_mm": [
+        [
+          40.0,
+          15.5
+        ],
+        [
+          44.96,
+          10.54
+        ],
+        [
+          46.0,
+          10.54
+        ]
+      ],
+      "width_mm": 0.25
+    },
+    {
+      "id": "93df54d2-d23f-4374-ae40-2bafb8892b00",
+      "layer": "top_copper",
+      "net_id": "3e5a618f-62c7-4aa6-98c5-af1623ce76f7",
+      "vertices_mm": [
+        [
+          39.95,
+          15.65
+        ],
+        [
+          40.0,
+          15.7
+        ],
+        [
+          40.0,
+          16.0
+        ]
+      ],
+      "width_mm": 0.25
+    },
+    {
+      "id": "42085d19-7efa-4553-9596-7c044d9c8cb5",
+      "layer": "bottom_copper",
+      "net_id": "3e5a618f-62c7-4aa6-98c5-af1623ce76f7",
+      "vertices_mm": [
+        [
+          40.0,
+          16.0
+        ],
+        [
+          40.0,
+          19.54
+        ],
+        [
+          46.0,
+          25.54
+        ]
+      ],
+      "width_mm": 0.25
+    },
+    {
+      "id": "6f94bcc3-8fa0-462e-88b5-c87f7c9bd626",
+      "layer": "top_copper",
+      "net_id": "3e5a618f-62c7-4aa6-98c5-af1623ce76f7",
+      "vertices_mm": [
+        [
+          16.6,
+          11.0
+        ],
+        [
+          14.0,
+          13.6
+        ],
+        [
+          14.0,
+          14.5
+        ]
+      ],
+      "width_mm": 0.25
+    },
+    {
+      "id": "e7184720-290f-4d2a-be45-f9061c6b7a44",
+      "layer": "bottom_copper",
+      "net_id": "3e5a618f-62c7-4aa6-98c5-af1623ce76f7",
+      "vertices_mm": [
+        [
+          14.0,
+          14.5
+        ],
+        [
+          13.96,
+          14.54
+        ],
+        [
+          3.0,
+          14.54
+        ]
+      ],
+      "width_mm": 0.25
+    }
+  ],
+  "vias": [
+    {
+      "diameter_mm": 0.6,
+      "drill_mm": 0.3,
+      "id": "9d92999e-f342-47d5-92ca-27f4ea633f17",
+      "net_id": "3e5a618f-62c7-4aa6-98c5-af1623ce76f7",
+      "x_mm": 24.5,
+      "y_mm": 20.0
+    },
+    {
+      "diameter_mm": 0.6,
+      "drill_mm": 0.3,
+      "id": "6230cafc-1d28-4709-9ba0-232c6851f323",
+      "net_id": "3e5a618f-62c7-4aa6-98c5-af1623ce76f7",
+      "x_mm": 33.5,
+      "y_mm": 10.0
+    },
+    {
+      "diameter_mm": 0.6,
+      "drill_mm": 0.3,
+      "id": "53cf8472-b81c-40c6-8a4a-e7a4402549f4",
+      "net_id": "3e5a618f-62c7-4aa6-98c5-af1623ce76f7",
+      "x_mm": 33.5,
+      "y_mm": 12.0
+    },
+    {
+      "diameter_mm": 0.6,
+      "drill_mm": 0.3,
+      "id": "40fecb96-4cf0-4348-a387-8489061e5dc3",
+      "net_id": "3e5a618f-62c7-4aa6-98c5-af1623ce76f7",
+      "x_mm": 33.5,
+      "y_mm": 12.0
+    },
+    {
+      "diameter_mm": 0.6,
+      "drill_mm": 0.3,
+      "id": "b2c85a8e-7161-44df-8f7c-5b60719955c6",
+      "net_id": "3e5a618f-62c7-4aa6-98c5-af1623ce76f7",
+      "x_mm": 40.0,
+      "y_mm": 15.5
+    },
+    {
+      "diameter_mm": 0.6,
+      "drill_mm": 0.3,
+      "id": "815a6e1c-652c-4efd-8216-87f2a4d12550",
+      "net_id": "3e5a618f-62c7-4aa6-98c5-af1623ce76f7",
+      "x_mm": 40.0,
+      "y_mm": 15.5
+    },
+    {
+      "diameter_mm": 0.6,
+      "drill_mm": 0.3,
+      "id": "fc30f1b4-ab5b-4555-8968-861fbab52556",
+      "net_id": "3e5a618f-62c7-4aa6-98c5-af1623ce76f7",
+      "x_mm": 40.0,
+      "y_mm": 16.0
+    },
+    {
+      "diameter_mm": 0.6,
+      "drill_mm": 0.3,
+      "id": "c00e86d0-bc9f-4368-ac1e-090facd4d798",
+      "net_id": "3e5a618f-62c7-4aa6-98c5-af1623ce76f7",
+      "x_mm": 14.0,
+      "y_mm": 14.5
+    }
+  ]
+}

@@ -28,20 +28,29 @@ A successful query returns `request_id`, `project_revision`, `document_revisions
 | `object.find` | `document_id`, type/filter, page cursor | Stable-ID discovery for people and agents. |
 | `schematic.add_component` | sheet ID, symbol ID, position, rotation, designator | New component and pin-instance IDs; one undo item. |
 | `schematic.set_component` | component ID and changed fields | Designator/value/footprint binding update, preserving component ID. |
-| `schematic.place_wire` | sheet ID and ordered integer-unit vertices | Wire segment IDs and derived connectivity update. |
+| `schematic.move_component` | component ID, position, rotation; optional `snap_grid_native` | One undoable placed-part move; attached wires follow pins with orthogonal bends. Parallel pin fanout uses the requested snap interval, defaulting to 196,850 native units (about 0.5 mm) when omitted. A changed compiled net membership rejects the move. |
+| `schematic.set_grid` | sheet ID, snap grid in native units, visible grid flag | One undoable schematic-document setting change; saved and restored with the sheet. The accepted snap interval is 0.05–10 mm. |
+| `schematic.delete_component` | component ID | Removes the part and its pin bindings in one undoable edit; existing wires remain editable. |
+| `schematic.place_wire` | sheet ID and ordered integer-unit vertices | Adds an orthogonal wire and updates derived connectivity; diagonal and zero-length edges are rejected in the first slice. |
+| `schematic.set_wire_vertices` | wire ID and ordered integer-unit vertices | Reshapes one selected wire without changing its identity; diagonal and zero-length edges are rejected in the first slice. |
+| `schematic.move_wire_segment` | wire ID, zero-based segment index, unit-bearing target point | Moves an orthogonal segment perpendicular to itself, keeps its former endpoints as anchored jogs, and rejects a changed compiled net membership. One undo item on success. |
+| `schematic.delete_wire` | wire ID | Removes one wire in an undoable edit; ERC can report resulting disconnections. |
+| `schematic.place_junction` | sheet ID and position | Explicit crossing junction and derived connectivity update. |
 | `schematic.place_net_label` | sheet ID, anchor, name | Label ID and derived connectivity update. |
 | `constraints.set` | scope ID, supported rule ID, typed value and unit | Constraint-state update. |
 | `eco.propose` | schematic/PCB IDs | Read-only proposal with input revisions and row IDs. |
 | `eco.validate` | proposal ID and enabled row IDs | Read-only per-row results and dependency status. |
 | `eco.execute` | proposal ID and enabled row IDs | Valid rows execute as one transaction; invalid rows stay pending; [eco.md](eco.md). |
 | `pcb.move_component` | component ID, position, rotation, side | Placement update, not footprint-library mutation. |
-| `pcb.commit_route` | PCB ID, net ID, layer/width, ordered vertices and via transitions | One route transaction; preview points are never committed commands. |
+| `pcb.commit_route` | Net ID, layer/width, ordered vertices | One single-layer route transaction; preview points are never committed commands. |
+| `pcb.commit_route_with_vias` | Net ID, width, contiguous ordered layer legs | Creates tracks and through vias at layer changes as one undoable transaction. |
 | `checks.run_erc` | schematic scope | Read-only findings from one snapshot. |
 | `checks.run_drc` | PCB ID, ruleset ID | Read-only findings from one snapshot. |
 | `history.undo` | expected revision, transaction ID | Reverses the current tip transaction as one new mutation. |
 | `document.save` | document ID | Persists one dirty document; does not change design revision. |
 | `project.save_all` | None | Saves dirty documents sequentially; returns per-document outcomes. |
 | `outputs.generate` | output-job ID, destination path, checked revision | Generates reports, Gerbers, drill, and manifest from one checked snapshot. |
+| `outputs.set` | Gerber layer list, drill and DRC toggles | Updates the native output-job document. |
 
 `project.create`, `document.add`, and library-object creation use the same mutation envelope once the project owner exists; their detailed form is fixed by the native file and fixture specs. The first desktop slice must expose these actions even if CLI/MCP initially use only project/document queries and editing operations. No UI gesture may bypass the engine to modify authoritative model data.
 
@@ -50,6 +59,7 @@ A successful query returns `request_id`, `project_revision`, `document_revisions
 - Reject before commit: stale revision; unknown ID; wrong object/document type; malformed geometry; unit overflow; missing required library object; impossible pin-to-pad binding; duplicate persistent ID; unsupported required file record; violated internal invariant. Return an error and keep the previous revision and undo history.
 - Commit and report findings: duplicate visible designator, missing footprint binding on an otherwise editable component, unconnected required pin, incompatible electrical pin types, unrouted net, insufficient copper clearance, narrow track, or other DRC violation. These are design states a user must be able to create and correct. Altium's validation and DRC report such conditions while editing remains possible. [Schematic validation](https://www.altium.com/documentation/altium-designer/schematic/design-validation) · [Board verification](https://www.altium.com/documentation/altium-designer/tutorial/verifying-board-design)
 - ECO execution is special: rows with failed mapping or missing dependencies remain unapplied; independent valid rows may execute. `StaleEco` rejects every row. See [eco.md](eco.md).
+- `ConnectivityChanged` rejects a connected component drag or anchored segment drag whose compiled net membership would change; neither the committed state nor the local preview retains the rejected geometry. A user can deliberately edit wire endpoints through the vertex command and then rerun ERC.
 - A command that does not change authoritative state returns a no-op result with the unchanged revision and no undo item. A route preview, selection change, pan, zoom, or panel move is transient UI state, not a design command.
 
 ## Serialization, undo, and long operations
@@ -66,3 +76,13 @@ The first slice uses one project-wide linear transaction history because one ECO
 4. Undo the latest agent edit in the visible session. The object reverts, a new revision is broadcast, and both CLI and MCP query the same result.
 5. A background save persists the current document revisions. Reopening creates a new `session_id`, so an old expected-revision token is rejected even if its sequence equals the new session's sequence.
 6. Run DRC at revision R, then edit to R+1. The R result remains labeled R and cannot be misrepresented as current. Output generation requires an explicit checked revision and records the source document vector.
+
+`GlossTracks` and its MCP tool `eda.pcb_gloss_tracks` take an expected project revision. They simplify the active board's copper geometry as described in the [UI specification](ui.md#pcb-copper-corners-and-trace-cleanup-2026-11-30). A pass with no eligible edits creates no undo transaction.
+
+`import_library_part` validates a resolved source part and inserts its symbol and footprint as one undoable edit. The normalized command and source lookup contracts are described in [Library import](library-import.md).
+
+`SlideTrackSegment` takes the track UUID, zero-based segment index and relative pointer offset as a unit-bearing coordinate. The engine projects the offset perpendicular to the original segment and preserves track identity, width, layer, net and terminal coordinates. A slide that violates the supported constraints returns `SlideBlocked` without changing the project or undo history. A legal change produces one PCB transaction. Both desktop preview and commit compute from the pre-drag vertices.
+
+From 2026-12-02, `SlideTrackSegment`, `CommitRoute` and `CommitRouteWithVias` accept an optional boolean `push_obstacles`. A true value requests constrained displacement of neighboring tracks. Changed object IDs include the displaced tracks and any new copper. A failed search leaves the revision and undo tip intact. Omitting the field preserves prior command behavior.
+
+`DragPcbComponent` takes a component UUID and the absolute position of its footprint reference point. The desktop resolves origin or pad pickup to this position before issuing the command. It translates the footprint and replans attached track ends using the geometry of the currently bound pads. Layer and rotation are preserved. Preview and commit use the same planner, which checks layer-aware attachment, physical copper islands, pad and track clearances, drill clearance, and the board edge. A successful edit returns the component and edited track IDs in one PCB transaction. `ComponentDragBlocked` leaves the owner revision and undo tip intact. `MovePcbComponent` continues to support plain translation, rotation and side changes.

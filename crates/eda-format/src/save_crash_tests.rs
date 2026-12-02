@@ -1,0 +1,135 @@
+use crate::history::retained_versions;
+use crate::project_io::{
+    inspect_save_intent, load_project, recover_prior_copy, save_all, save_one,
+};
+use eda_model::Id;
+use std::{env, fs, path::Path, process::Command};
+
+// Only the unit-test executable contains the switch. Exit without unwinding or
+// returning to the save code so on-disk state is the evidence after each crash.
+pub(super) fn boundary(stage: &str) {
+    if env::var("EDA_TEST_CRASH_STAGE").as_deref() == Ok(stage) {
+        std::process::exit(86);
+    }
+}
+
+#[test]
+fn crash_child() {
+    let Some(path) = env::var_os("EDA_TEST_CRASH_PROJECT") else {
+        return;
+    };
+    let path = Path::new(&path);
+    let mut state = load_project(path).unwrap();
+    state.schematic.revision += 1;
+    state.pcb.revision += 1;
+    state.schematic.components[0].value.push_str(" edited");
+    state.pcb.components[0].position.x += 100;
+    save_all(path, &state).unwrap();
+    panic!("injected boundary was never reached");
+}
+
+#[test]
+fn interrupted_replacements_preserve_readable_versions() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/power_io_routed");
+    let original = load_project(&source.join("power_io.edaproj")).unwrap();
+    for (stage, first, second, has_backup) in [
+        ("before_temp_flush", "prior", "prior", false),
+        ("after_temp_flush", "prior", "prior", false),
+        ("after_archive", "prior", "prior", true),
+        ("before_replace", "prior", "prior", true),
+        ("after_replace", "target", "prior", true),
+        ("before_intent_removal", "target", "target", true),
+    ] {
+        let root = env::temp_dir().join(format!("eda-crash-{}", Id::new_v4()));
+        fs::create_dir(&root).unwrap();
+        let manifest = root.join("power_io.edaproj");
+        fs::copy(source.join("power_io.edaproj"), &manifest).unwrap();
+        for doc in &original.manifest.documents {
+            fs::copy(source.join(&doc.path), root.join(&doc.path)).unwrap();
+        }
+        let status = Command::new(env::current_exe().unwrap())
+            .args(["--exact", "save_crash_tests::crash_child"])
+            .env("EDA_TEST_CRASH_STAGE", stage)
+            .env("EDA_TEST_CRASH_PROJECT", &manifest)
+            .output()
+            .unwrap();
+        assert_eq!(status.status.code(), Some(86), "{stage}: {status:?}");
+        let items = inspect_save_intent(&manifest).unwrap().unwrap();
+        assert_eq!(items.len(), 2);
+        for (item, expected) in items.iter().zip([first, second]) {
+            assert_eq!(item.state, expected, "{stage}: {}", item.path);
+            let doc = crate::cfb::read(&root.join(&item.path)).unwrap();
+            assert_eq!(
+                doc.revision,
+                if expected == "prior" {
+                    item.prior_revision.unwrap()
+                } else {
+                    item.target_revision
+                }
+            );
+        }
+        let schematic = root.join("power_io.edasch");
+        let backups = retained_versions(&schematic, original.schematic.id).unwrap();
+        assert_eq!(!backups.is_empty(), has_backup);
+        if has_backup {
+            assert_eq!(
+                fs::read(&backups[0]).unwrap(),
+                fs::read(source.join("power_io.edasch")).unwrap()
+            );
+        }
+        let recovered = root.join("recovered");
+        recover_prior_copy(&manifest, &recovered).unwrap();
+        assert_eq!(
+            load_project(&recovered.join("power_io.edaproj")).unwrap(),
+            original
+        );
+        if second == "target" {
+            let mut state = load_project(&manifest).unwrap();
+            state.schematic.revision += 1;
+            save_one(&manifest, &state, state.schematic.id).unwrap();
+            assert!(inspect_save_intent(&manifest).unwrap().is_none());
+            assert_eq!(load_project(&manifest).unwrap(), state);
+        } else {
+            assert!(load_project(&manifest).is_err());
+            if first == "target" {
+                fs::remove_file(&backups[0]).unwrap();
+                let missing = root.join("missing-backup");
+                assert!(recover_prior_copy(&manifest, &missing).is_err());
+                assert!(!missing.exists());
+            }
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[test]
+fn retained_text_history_uses_prior_revision_and_keeps_ten_complete_versions() {
+    let source =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/power_io/power_io.edaproj");
+    let root = env::temp_dir().join(format!("eda-retention-{}", Id::new_v4()));
+    let manifest = root.join("power_io.edaproj");
+    let mut state = load_project(&source).unwrap();
+    save_all(&manifest, &state).unwrap();
+    let path = root.join("fabrication.edaoutjob");
+    for revision in 1..=12 {
+        state.output_job.revision = revision;
+        save_one(&manifest, &state, state.output_job.id).unwrap();
+    }
+    let paths = retained_versions(&path, state.output_job.id).unwrap();
+    assert_eq!(paths.len(), 10);
+    for (file, revision) in paths.iter().zip((2..=11).rev()) {
+        let text = fs::read_to_string(file).unwrap();
+        assert_eq!(
+            crate::manifest::parse_output_job(&text).unwrap().revision,
+            revision
+        );
+        assert!(
+            file.file_stem()
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .contains(&format!("-{revision}-"))
+        );
+    }
+    fs::remove_dir_all(root).unwrap();
+}

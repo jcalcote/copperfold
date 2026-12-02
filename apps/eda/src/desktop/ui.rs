@@ -1,0 +1,4582 @@
+use super::library::LibraryBrowser;
+use eda_engine::eco::{EcoOperation, EcoProposal};
+use eda_engine::{Command, Coordinate, RouteLeg};
+use eda_model::{
+    DocumentKind, Finding, Id, Layer, Point, ProjectRevision, ProjectState, Severity, Unit,
+};
+use eda_session::host::Host;
+use eda_session::ipc::{Client, Operation};
+use eda_session::owner::SessionMode;
+use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, Vec2};
+use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
+
+const MM_PER_MIL: f32 = 0.0254;
+const NATIVE_PER_MM: f32 = 50_000_000.0 / 127.0;
+
+fn grid_native_step(grid_mm: f32) -> i64 {
+    ((f64::from(grid_mm) * f64::from(NATIVE_PER_MM)).round() as i64).max(1)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tab {
+    Schematic,
+    Pcb,
+    OutputJob,
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tool {
+    Select,
+    Component,
+    Wire,
+    Junction,
+    Label,
+    Route,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CornerStyle {
+    Orthogonal,
+    Track45,
+}
+
+fn corner_path(start: Point, end: Point, style: CornerStyle, forward: bool) -> Vec<Point> {
+    if start == end {
+        return Vec::new();
+    }
+    let dx = end.x - start.x;
+    let dy = end.y - start.y;
+    if dx == 0 || dy == 0 {
+        return vec![end];
+    }
+    let bend = match style {
+        CornerStyle::Orthogonal => {
+            if forward {
+                Point::new(end.x, start.y)
+            } else {
+                Point::new(start.x, end.y)
+            }
+        }
+        CornerStyle::Track45 => {
+            let diagonal = dx.abs().min(dy.abs());
+            if dx.abs() == dy.abs() {
+                return vec![end];
+            }
+            let diagonal_x = dx.signum() * diagonal;
+            let diagonal_y = dy.signum() * diagonal;
+            if forward {
+                Point::new(start.x + diagonal_x, start.y + diagonal_y)
+            } else {
+                Point::new(end.x - diagonal_x, end.y - diagonal_y)
+            }
+        }
+    };
+    vec![bend, end]
+}
+
+struct ComponentDraft {
+    id: Id,
+    designator: String,
+    value: String,
+    footprint_id: Option<Id>,
+    conflicted: bool,
+}
+
+fn sync_component_draft(
+    draft: Option<&mut ComponentDraft>,
+    previous: Option<&ProjectState>,
+    current: &ProjectState,
+) {
+    let Some(draft) = draft else { return };
+    let Some(old) = previous.and_then(|state| {
+        state
+            .schematic
+            .components
+            .iter()
+            .find(|component| component.id == draft.id)
+    }) else {
+        return;
+    };
+    let Some(new) = current
+        .schematic
+        .components
+        .iter()
+        .find(|component| component.id == draft.id)
+    else {
+        return;
+    };
+    if draft.designator == old.designator {
+        draft.designator = new.designator.clone();
+    } else if old.designator != new.designator {
+        draft.conflicted = true;
+    }
+    if draft.value == old.value {
+        draft.value = new.value.clone();
+    } else if old.value != new.value {
+        draft.conflicted = true;
+    }
+    if draft.footprint_id == old.footprint_id {
+        draft.footprint_id = new.footprint_id;
+    } else if old.footprint_id != new.footprint_id {
+        draft.conflicted = true;
+    }
+}
+
+pub struct DesktopApp {
+    client: Client,
+    _host: Option<Host>,
+    state: Option<ProjectState>,
+    revision: Option<ProjectRevision>,
+    refreshed: Instant,
+    tab: Tab,
+    schematic_camera: Option<Camera>,
+    pcb_camera: Option<Camera>,
+    fit_view: bool,
+    zoom_request: Option<f32>,
+    last_canvas_pointer: Option<(Tab, Pos2)>,
+    focused: Option<(Tab, Point)>,
+    tool: Tool,
+    selected: Option<Id>,
+    component_draft: Option<ComponentDraft>,
+    dragging: bool,
+    wire_vertex_drag: Option<(Id, usize)>,
+    wire_segment_drag: Option<(Id, usize)>,
+    track_slide: Option<(Id, usize, Point)>,
+    connected_tracks: bool,
+    smart_component_snap: bool,
+    drag_offset: Point,
+    preview_rotation: u16,
+    placement_paused: bool,
+    symbol: Option<Id>,
+    placement_footprint: Option<Id>,
+    preview_pin: Option<String>,
+    designator: String,
+    value: String,
+    label: String,
+    net: Option<Id>,
+    layer: Layer,
+    width: String,
+    push_obstacles: bool,
+    rule_width: bool,
+    snap_to_pads: bool,
+    constraint_rule: String,
+    constraint_value: String,
+    grid: f32,
+    pcb_grid: f32,
+    pcb_grid_mils: bool,
+    show_pcb_grid: bool,
+    board_color: Color32,
+    workspace_color: Color32,
+    path: Vec<Point>,
+    route_legs: Vec<RouteLeg>,
+    corner_style: CornerStyle,
+    corner_forward: bool,
+    eco: Option<EcoProposal>,
+    enabled: HashSet<Id>,
+    messages: Vec<Finding>,
+    last_check: Option<(String, ProjectRevision)>,
+    show_projects: bool,
+    show_properties: bool,
+    show_messages: bool,
+    show_status: bool,
+    show_schematic_grid: bool,
+    show_constraints: bool,
+    show_components: bool,
+    show_view_configuration: bool,
+    view_top_copper: bool,
+    view_bottom_copper: bool,
+    view_connections: bool,
+    highlight_net: Option<Id>,
+    library_browser: LibraryBrowser,
+    component_search: String,
+    ratsnest: Vec<(Point, Point)>,
+    output_dir: String,
+    output_result: Option<eda_engine::export::OutputManifest>,
+    output_generated_dir: Option<std::path::PathBuf>,
+    new_project_open: bool,
+    new_project_name: String,
+    new_project_folder: String,
+    status: String,
+}
+
+impl DesktopApp {
+    pub fn new(client: Client, host: Option<Host>) -> Self {
+        let output_dir = client
+            .record
+            .manifest_path
+            .parent()
+            .unwrap_or_else(|| std::path::Path::new("."))
+            .join("outputs")
+            .display()
+            .to_string();
+        let mut app = Self {
+            client,
+            _host: host,
+            state: None,
+            revision: None,
+            refreshed: Instant::now(),
+            tab: Tab::Schematic,
+            schematic_camera: None,
+            pcb_camera: None,
+            fit_view: false,
+            zoom_request: None,
+            last_canvas_pointer: None,
+            focused: None,
+            tool: Tool::Select,
+            selected: None,
+            component_draft: None,
+            dragging: false,
+            wire_vertex_drag: None,
+            wire_segment_drag: None,
+            track_slide: None,
+            connected_tracks: true,
+            smart_component_snap: false,
+            drag_offset: Point::new(0, 0),
+            preview_rotation: 0,
+            placement_paused: false,
+            symbol: None,
+            placement_footprint: None,
+            preview_pin: None,
+            designator: "U1".into(),
+            value: String::new(),
+            label: "NET".into(),
+            net: None,
+            layer: Layer::TopCopper,
+            width: "0.25".into(),
+            push_obstacles: true,
+            rule_width: true,
+            snap_to_pads: true,
+            constraint_rule: "DRC_CLEARANCE".into(),
+            constraint_value: "0.20".into(),
+            grid: 0.5,
+            pcb_grid: 0.5,
+            pcb_grid_mils: false,
+            show_pcb_grid: true,
+            board_color: Color32::BLACK,
+            workspace_color: Color32::from_rgb(224, 226, 228),
+            path: Vec::new(),
+            route_legs: Vec::new(),
+            corner_style: CornerStyle::Track45,
+            corner_forward: true,
+            eco: None,
+            enabled: HashSet::new(),
+            messages: Vec::new(),
+            last_check: None,
+            show_projects: true,
+            show_properties: true,
+            show_messages: false,
+            show_status: true,
+            show_schematic_grid: true,
+            show_constraints: false,
+            show_components: false,
+            show_view_configuration: false,
+            view_top_copper: true,
+            view_bottom_copper: true,
+            view_connections: true,
+            highlight_net: None,
+            library_browser: LibraryBrowser::default(),
+            component_search: String::new(),
+            ratsnest: Vec::new(),
+            output_dir,
+            output_result: None,
+            output_generated_dir: None,
+            new_project_open: false,
+            new_project_name: "New PCB Project".into(),
+            new_project_folder: String::new(),
+            status: "Ready".into(),
+        };
+        app.refresh();
+        app
+    }
+
+    fn refresh(&mut self) {
+        if let Ok(head) = self.client.request(Operation::ProjectGet)
+            && self.revision == Some(head.project_revision)
+            && self.state.is_some()
+        {
+            self.refreshed = Instant::now();
+            return;
+        }
+        match self.client.request(Operation::Snapshot) {
+            Ok(response) => {
+                if self.tab == Tab::Pcb && self.dragging {
+                    self.track_slide = None;
+                    self.dragging = false;
+                    self.status = "Drag canceled because the project changed".into();
+                }
+                self.revision = Some(response.project_revision);
+                if let Some(value) = response.result {
+                    match serde_json::from_value(value) {
+                        Ok(state) => {
+                            sync_component_draft(
+                                self.component_draft.as_mut(),
+                                self.state.as_ref(),
+                                &state,
+                            );
+                            self.ratsnest = ratsnest(&state);
+                            self.state = Some(state);
+                            if self.tab == Tab::Schematic {
+                                self.load_schematic_grid();
+                            }
+                        }
+                        Err(error) => self.status = format!("Project read failed: {error}"),
+                    }
+                }
+            }
+            Err(error) => self.status = error.to_string(),
+        }
+        self.refreshed = Instant::now();
+    }
+
+    fn execute(&mut self, command: Command) {
+        self.execute_result(command);
+    }
+
+    fn load_schematic_grid(&mut self) {
+        if let Some(sheet) = self
+            .state
+            .as_ref()
+            .and_then(|state| state.schematic.sheets.first())
+        {
+            self.grid = sheet.snap_grid_native as f32 / NATIVE_PER_MM;
+            self.show_schematic_grid = sheet.visible_grid;
+        }
+    }
+
+    fn commit_schematic_grid(&mut self) {
+        if let Some(sheet_id) = self
+            .state
+            .as_ref()
+            .and_then(|state| state.schematic.sheets.first())
+            .map(|sheet| sheet.id)
+        {
+            self.execute(Command::SetSchematicGrid {
+                sheet_id,
+                snap_grid_native: grid_native_step(self.grid),
+                visible_grid: self.show_schematic_grid,
+            });
+        }
+    }
+
+    fn select_tab(&mut self, tab: Tab) {
+        if self.tab == Tab::Pcb {
+            self.pcb_grid = self.grid;
+        }
+        if self.tab != tab {
+            self.path.clear();
+            self.route_legs.clear();
+            self.tool = Tool::Select;
+            self.dragging = false;
+            self.wire_segment_drag = None;
+            self.track_slide = None;
+            self.wire_vertex_drag = None;
+        }
+        self.tab = tab;
+        match tab {
+            Tab::Schematic => self.load_schematic_grid(),
+            Tab::Pcb => self.grid = self.pcb_grid,
+            Tab::OutputJob => {}
+        }
+    }
+
+    fn execute_result(&mut self, command: Command) -> bool {
+        let mut succeeded = false;
+        if let Some(revision) = self.revision {
+            let applied_eco = matches!(&command, Command::ApplyEco { .. });
+            match self.client.execute(revision, command) {
+                Ok(response) => {
+                    succeeded = response.error_code.is_none();
+                    if applied_eco && response.error_code.is_none() {
+                        self.pcb_camera = None;
+                        self.select_tab(Tab::Pcb);
+                        self.tool = Tool::Select;
+                    }
+                    self.status = response.error_message.unwrap_or_else(|| {
+                        format!("Revision {}", response.project_revision.sequence)
+                    })
+                }
+                Err(error) => self.status = error.to_string(),
+            }
+            self.refresh();
+        }
+        succeeded
+    }
+
+    fn request(&mut self, operation: Operation) {
+        match self.client.request(operation) {
+            Ok(response) => {
+                self.status = response.error_message.unwrap_or_else(|| {
+                    format!(
+                        "Completed at revision {}",
+                        response.project_revision.sequence
+                    )
+                })
+            }
+            Err(error) => self.status = error.to_string(),
+        }
+        self.refresh();
+    }
+
+    fn generate_outputs(&mut self) {
+        let Some(checked_revision) = self.revision else {
+            self.status = "Project is still opening".into();
+            return;
+        };
+        self.output_result = None;
+        self.output_generated_dir = None;
+        let base = std::path::PathBuf::from(&self.output_dir);
+        let destination = if base
+            .read_dir()
+            .is_ok_and(|mut entries| entries.next().is_some())
+        {
+            let mut serial = 1_u32;
+            loop {
+                let candidate =
+                    base.join(format!("revision-{}-{}", checked_revision.sequence, serial));
+                if !candidate.exists() {
+                    break candidate;
+                }
+                serial += 1;
+            }
+        } else {
+            base
+        };
+        match self.client.request(Operation::OutputsGenerate {
+            destination: destination.clone(),
+            checked_revision,
+        }) {
+            Ok(response) if response.error_code.is_none() => {
+                match response
+                    .result
+                    .and_then(|value| serde_json::from_value(value).ok())
+                {
+                    Some(result) => {
+                        let result: eda_engine::export::OutputManifest = result;
+                        self.status = format!(
+                            "Generated {} files at revision {}",
+                            result.files.len(),
+                            result.project_revision.sequence
+                        );
+                        self.output_result = Some(result);
+                        self.output_generated_dir = Some(destination);
+                    }
+                    None => self.status = "Output manifest could not be read".into(),
+                }
+            }
+            Ok(response) => {
+                self.status = response
+                    .error_message
+                    .unwrap_or_else(|| "Output generation failed".into())
+            }
+            Err(error) => self.status = error.to_string(),
+        }
+    }
+
+    fn check(&mut self, operation: Operation) {
+        let check_name = if matches!(&operation, Operation::DrcRun) {
+            "Design Rule Check"
+        } else {
+            "Project validation"
+        };
+        match self.client.request(operation) {
+            Ok(response) if response.error_code.is_none() => {
+                self.messages = response
+                    .result
+                    .and_then(|value| serde_json::from_value(value).ok())
+                    .unwrap_or_default();
+                self.show_messages = true;
+                self.last_check = Some((check_name.into(), response.project_revision));
+                self.status = format!(
+                    "{} findings at revision {}",
+                    self.messages.len(),
+                    response.project_revision.sequence
+                );
+            }
+            Ok(response) => {
+                self.status = response
+                    .error_message
+                    .unwrap_or_else(|| "Check failed".into())
+            }
+            Err(error) => self.status = error.to_string(),
+        }
+    }
+
+    fn propose(&mut self) {
+        match self.client.propose_eco() {
+            Ok(proposal) => {
+                self.enabled = proposal
+                    .rows
+                    .iter()
+                    .filter(|row| row.enabled)
+                    .map(|row| row.id)
+                    .collect();
+                self.eco = Some(proposal);
+            }
+            Err(error) => self.status = error.to_string(),
+        }
+    }
+
+    fn undo(&mut self) {
+        match self.client.request(Operation::HistoryGet) {
+            Ok(response) if response.error_code.is_none() => {
+                let tip = response
+                    .result
+                    .and_then(|value| serde_json::from_value::<Option<Id>>(value).ok())
+                    .flatten();
+                if let Some(transaction_id) = tip {
+                    self.execute(Command::Undo { transaction_id });
+                } else {
+                    self.status = "Nothing to undo".into();
+                }
+            }
+            Ok(response) => {
+                self.status = response
+                    .error_message
+                    .unwrap_or_else(|| "Undo unavailable".into())
+            }
+            Err(error) => self.status = error.to_string(),
+        }
+    }
+
+    fn commit_path(&mut self) {
+        if self.path.len() < 2 {
+            self.path.clear();
+            self.route_legs.clear();
+            return;
+        }
+        let vertices = self.path.iter().copied().map(coordinate).collect();
+        let command = match self.tab {
+            Tab::Schematic => self
+                .state
+                .as_ref()
+                .and_then(|state| state.schematic.sheets.first())
+                .map(|sheet| Command::PlaceWire {
+                    sheet_id: sheet.id,
+                    vertices,
+                }),
+            Tab::Pcb => self.route_command(vertices),
+            Tab::OutputJob => None,
+        };
+        if let Some(command) = command
+            && !self.execute_result(command)
+        {
+            return;
+        }
+        self.path.clear();
+        self.route_legs.clear();
+    }
+
+    fn route_command(&self, vertices: Vec<Coordinate>) -> Option<Command> {
+        self.net.map(|net_id| {
+            if self.route_legs.is_empty() {
+                Command::CommitRoute {
+                    push_obstacles: self.push_obstacles,
+                    net_id,
+                    layer: self.layer,
+                    width: self.width.clone(),
+                    width_unit: Unit::Millimeter,
+                    vertices,
+                }
+            } else {
+                let mut legs = self.route_legs.clone();
+                legs.push(RouteLeg {
+                    layer: self.layer,
+                    vertices,
+                });
+                Command::CommitRouteWithVias {
+                    push_obstacles: self.push_obstacles,
+                    net_id,
+                    width: self.width.clone(),
+                    width_unit: Unit::Millimeter,
+                    legs,
+                }
+            }
+        })
+    }
+
+    fn append_path(&mut self, destination: Point) {
+        let Some(start) = self.path.last().copied() else {
+            self.path.push(destination);
+            return;
+        };
+        let style = if self.tab == Tab::Schematic {
+            CornerStyle::Orthogonal
+        } else {
+            self.corner_style
+        };
+        self.path
+            .extend(corner_path(start, destination, style, self.corner_forward));
+    }
+
+    fn switch_route_layer(&mut self) {
+        if self.path.len() >= 2 {
+            let last = *self.path.last().expect("route path");
+            self.route_legs.push(RouteLeg {
+                layer: self.layer,
+                vertices: self.path.iter().copied().map(coordinate).collect(),
+            });
+            self.path = vec![last];
+        } else if self.path.len() == 1 {
+            let start = self.path[0];
+            let on_multilayer_pad = self.state.as_ref().is_some_and(|state| {
+                let pad_ids: HashSet<_> = state.pcb.pads.iter().map(|pad| pad.id).collect();
+                eda_engine::geometry::copper(state)
+                    .into_iter()
+                    .any(|shape| {
+                        pad_ids.contains(&shape.object_id)
+                            && shape.net_id == self.net
+                            && shape.layers & 3 == 3
+                            && eda_engine::geometry::separation(
+                                eda_engine::geometry::Shape::Circle(start.into(), 0.0),
+                                shape.shape,
+                            ) == 0.0
+                    })
+            });
+            if !on_multilayer_pad {
+                self.status = "Place a route segment before adding a via".into();
+                return;
+            }
+        } else {
+            self.status = "Click a source pad to begin routing".into();
+            return;
+        }
+        self.layer = if self.layer == Layer::TopCopper {
+            Layer::BottomCopper
+        } else {
+            Layer::TopCopper
+        };
+    }
+
+    fn menu(&mut self, ui: &mut egui::Ui) {
+        egui::MenuBar::new().ui(ui, |ui| {
+            ui.menu_button("File", |ui| {
+                ui.menu_button("New", |ui| {
+                    if ui.button("Project…").clicked() {
+                        self.new_project_open = true;
+                        ui.close();
+                    }
+                });
+                if ui.button("Open Project…").clicked() {
+                    ui.close();
+                    self.open_project();
+                }
+                if ui.button("Save All").clicked() {
+                    self.request(Operation::SaveAll);
+                    ui.close();
+                }
+                if ui.button("Generate Outputs").clicked() {
+                    self.generate_outputs();
+                    ui.close();
+                }
+            });
+            ui.menu_button("Project", |ui| {
+                if ui.button("Validate PCB Project").clicked() {
+                    self.check(Operation::ErcRun);
+                    ui.close();
+                }
+                if ui.button("Update PCB Document").clicked() {
+                    self.propose();
+                    ui.close();
+                }
+            });
+            ui.menu_button("Design", |ui| {
+                if ui.button("Constraint Manager").clicked() {
+                    self.show_constraints = true;
+                    ui.close();
+                }
+            });
+            if self.tab == Tab::Pcb {
+                ui.menu_button("Route", |ui| {
+                    if ui.button("Gloss All Tracks").clicked() {
+                        self.execute(Command::GlossTracks);
+                        ui.close();
+                    }
+                });
+            }
+            ui.menu_button("Tools", |ui| {
+                if ui.button("Design Rule Check").clicked() {
+                    self.check(Operation::DrcRun);
+                    ui.close();
+                }
+            });
+            ui.menu_button("View", |ui| {
+                if self.tab != Tab::OutputJob && ui.button("Zoom In").clicked() {
+                    self.zoom_request = Some(1.5);
+                    ui.close();
+                }
+                if self.tab != Tab::OutputJob && ui.button("Zoom Out").clicked() {
+                    self.zoom_request = Some(1.0 / 1.5);
+                    ui.close();
+                }
+                if self.tab != Tab::OutputJob && ui.button("Fit Document  (Ctrl+PgDn)").clicked() {
+                    self.fit_view = true;
+                    ui.close();
+                }
+                ui.menu_button("Panels", |ui| self.panel_menu(ui));
+                if self.tab == Tab::Schematic {
+                    ui.menu_button("Grids", |ui| {
+                        let mut changed = ui
+                            .checkbox(
+                                &mut self.show_schematic_grid,
+                                "Visible Grid  (Ctrl+Shift+G)",
+                            )
+                            .changed();
+                        ui.horizontal(|ui| {
+                            ui.label("Snap Grid mm");
+                            changed |= ui
+                                .add(egui::DragValue::new(&mut self.grid).range(0.05..=10.0))
+                                .changed();
+                        });
+                        if changed {
+                            self.commit_schematic_grid();
+                        }
+                    });
+                }
+                if self.tab == Tab::Pcb && ui.button("View Configuration  (L)").clicked() {
+                    self.show_view_configuration = true;
+                    ui.close();
+                }
+                ui.checkbox(&mut self.show_status, "Status Bar");
+            });
+        });
+    }
+
+    fn panel_menu(&mut self, ui: &mut egui::Ui) {
+        ui.checkbox(&mut self.show_projects, "Projects");
+        ui.checkbox(&mut self.show_properties, "Properties");
+        ui.checkbox(&mut self.show_messages, "Messages");
+        ui.checkbox(&mut self.show_components, "Components");
+        if self.tab == Tab::Pcb {
+            ui.checkbox(&mut self.show_view_configuration, "View Configuration");
+        }
+    }
+
+    fn projects(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Projects");
+        if let Some(state) = &self.state {
+            let project_name = state.manifest.name.clone();
+            let documents = state.manifest.documents.clone();
+            let schematic_count = state.schematic.components.len();
+            let pcb_count = state.pcb.components.len();
+            let net_count = state.pcb.nets.len();
+            ui.strong(project_name);
+            ui.separator();
+            egui::CollapsingHeader::new("Source Documents")
+                .default_open(true)
+                .show(ui, |ui| {
+                    for document in &documents {
+                        let tab = match document.kind {
+                            DocumentKind::Schematic => Some(Tab::Schematic),
+                            DocumentKind::Pcb => Some(Tab::Pcb),
+                            _ => None,
+                        };
+                        if let Some(tab) = tab
+                            && ui
+                                .selectable_label(self.tab == tab, file_name(&document.path))
+                                .clicked()
+                        {
+                            self.select_tab(tab);
+                            self.tool = Tool::Select;
+                            self.path.clear();
+                        }
+                    }
+                });
+            egui::CollapsingHeader::new("Settings")
+                .default_open(true)
+                .show(ui, |ui| {
+                    for document in &documents {
+                        if document.kind == DocumentKind::OutputJob
+                            && ui
+                                .selectable_label(
+                                    self.tab == Tab::OutputJob,
+                                    file_name(&document.path),
+                                )
+                                .clicked()
+                        {
+                            self.select_tab(Tab::OutputJob);
+                            self.tool = Tool::Select;
+                        }
+                    }
+                });
+            egui::CollapsingHeader::new("Libraries")
+                .default_open(true)
+                .show(ui, |ui| {
+                    for document in &documents {
+                        if matches!(
+                            document.kind,
+                            DocumentKind::SymbolLibrary | DocumentKind::FootprintLibrary
+                        ) {
+                            ui.label(file_name(&document.path));
+                        }
+                    }
+                });
+            ui.separator();
+            ui.small(format!("{schematic_count} schematic parts"));
+            ui.small(format!("{pcb_count} PCB parts · {net_count} nets"));
+        }
+    }
+
+    fn document_name(&self, tab: Tab) -> String {
+        let (kind, fallback) = match tab {
+            Tab::Schematic => (DocumentKind::Schematic, "Schematic"),
+            Tab::Pcb => (DocumentKind::Pcb, "PCB"),
+            Tab::OutputJob => (DocumentKind::OutputJob, "Output Job"),
+        };
+        self.state
+            .as_ref()
+            .and_then(|state| {
+                state
+                    .manifest
+                    .documents
+                    .iter()
+                    .find(|document| document.kind == kind)
+            })
+            .map(|document| file_name(&document.path).to_owned())
+            .unwrap_or_else(|| fallback.to_owned())
+    }
+
+    fn status_bar(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.label(&self.status);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.menu_button("Panels", |ui| self.panel_menu(ui));
+                ui.separator();
+                ui.label(format!(
+                    "Revision {}",
+                    self.revision.map_or(0, |revision| revision.sequence)
+                ));
+                ui.separator();
+                if self.tab == Tab::Pcb && self.pcb_grid_mils {
+                    ui.label(format!("Grid: {:.3} mil", self.grid / MM_PER_MIL));
+                } else if self.tab == Tab::Pcb {
+                    ui.label(format!("Grid: {:.4} mm", self.grid));
+                } else {
+                    ui.label(format!("Grid: {:.2} mm", self.grid));
+                }
+            });
+        });
+    }
+
+    fn constraint_manager(&mut self, ui: &mut egui::Ui) {
+        if !self.show_constraints {
+            return;
+        }
+        let Some(state) = self.state.clone() else {
+            return;
+        };
+        let mut open = self.show_constraints;
+        egui::Window::new("Constraint Manager")
+            .open(&mut open)
+            .default_width(500.0)
+            .show(ui.ctx(), |ui| self.constraint_editor(ui, &state));
+        self.show_constraints = open;
+    }
+
+    fn view_configuration(&mut self, ui: &mut egui::Ui) {
+        if !self.show_view_configuration || self.tab != Tab::Pcb {
+            return;
+        }
+        let mut open = self.show_view_configuration;
+        egui::Window::new("View Configuration")
+            .open(&mut open)
+            .default_width(260.0)
+            .show(ui.ctx(), |ui| {
+                ui.heading("Layers & Colors");
+                ui.horizontal(|ui| {
+                    ui.color_edit_button_srgba(&mut self.board_color);
+                    ui.label("Board area");
+                });
+                ui.horizontal(|ui| {
+                    ui.color_edit_button_srgba(&mut self.workspace_color);
+                    ui.label("2D workspace");
+                });
+                ui.checkbox(&mut self.view_top_copper, "Top copper");
+                ui.checkbox(&mut self.view_bottom_copper, "Bottom copper");
+                ui.separator();
+                ui.heading("View Options");
+                ui.checkbox(&mut self.show_pcb_grid, "Show Grid");
+                ui.checkbox(&mut self.view_connections, "Connection lines");
+                if let Some(state) = &self.state {
+                    egui::ComboBox::from_id_salt("highlight_net")
+                        .selected_text(
+                            self.highlight_net
+                                .and_then(|id| state.pcb.nets.iter().find(|net| net.id == id))
+                                .map_or("All nets", |net| net.name.as_str()),
+                        )
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut self.highlight_net, None, "All nets");
+                            for net in &state.pcb.nets {
+                                ui.selectable_value(
+                                    &mut self.highlight_net,
+                                    Some(net.id),
+                                    &net.name,
+                                );
+                            }
+                        });
+                }
+            });
+        self.show_view_configuration = open;
+    }
+
+    fn components_panel(&mut self, ui: &mut egui::Ui) {
+        if !self.show_components {
+            return;
+        }
+        let Some(state) = self.state.clone() else {
+            return;
+        };
+        let mut open = self.show_components;
+        egui::Window::new("Components")
+            .open(&mut open)
+            .default_width(300.0)
+            .show(ui.ctx(), |ui| {
+                if self.tab != Tab::Schematic {
+                    ui.label("Activate a schematic document to place a component.");
+                    return;
+                }
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.component_search)
+                        .hint_text("Search local components"),
+                );
+                ui.separator();
+                if ui.button("Import Library Part…").clicked() {
+                    self.library_browser.open = true;
+                }
+                let mut symbols = state.symbols.symbols.clone();
+                symbols.sort_by(|left, right| left.name.cmp(&right.name));
+                let search = self.component_search.to_lowercase();
+                egui::ScrollArea::vertical()
+                    .max_height(260.0)
+                    .show(ui, |ui| {
+                        for symbol in &symbols {
+                            if !symbol.name.to_lowercase().contains(&search) {
+                                continue;
+                            }
+                            let response =
+                                ui.selectable_label(self.symbol == Some(symbol.id), &symbol.name);
+                            if response.clicked() {
+                                self.symbol = Some(symbol.id);
+                                self.placement_footprint = None;
+                                self.preview_pin = None;
+                                self.value = symbol.name.clone();
+                                self.designator = next_designator(&state, symbol.id);
+                                self.preview_rotation = 0;
+                            }
+                            if response.double_clicked() {
+                                self.tool = Tool::Component;
+                                self.selected = None;
+                                self.placement_paused = false;
+                            }
+                        }
+                    });
+                ui.separator();
+                if let Some(symbol) = state
+                    .symbols
+                    .symbols
+                    .iter()
+                    .find(|symbol| Some(symbol.id) == self.symbol)
+                {
+                    ui.strong(&symbol.name);
+                    ui.label(format!("{} pins", symbol.pins.len()));
+                    if let Some(origin) = &symbol.import {
+                        let id = self.placement_footprint.unwrap_or(origin.footprint_id);
+                        let choices = state.footprints.footprints.iter().filter(|f| {
+                            f.id == origin.footprint_id
+                                || origin.alternate_footprint_ids.contains(&f.id)
+                        });
+                        egui::ComboBox::from_id_salt("place-footprint")
+                            .selected_text(
+                                choices
+                                    .clone()
+                                    .find(|f| f.id == id)
+                                    .map_or("Footprint", |f| f.name.as_str()),
+                            )
+                            .show_ui(ui, |ui| {
+                                for fp in choices {
+                                    ui.selectable_value(
+                                        &mut self.placement_footprint,
+                                        Some(fp.id),
+                                        &fp.name,
+                                    );
+                                }
+                            });
+                        let chosen = self.placement_footprint.unwrap_or(origin.footprint_id);
+                        if let Some(fp) =
+                            state.footprints.footprints.iter().find(|f| f.id == chosen)
+                        {
+                            ui.collapsing("Preview models", |ui| {
+                                super::library::preview_models(
+                                    ui,
+                                    symbol,
+                                    fp,
+                                    &mut self.preview_pin,
+                                );
+                            });
+                        }
+                    }
+                    if ui.button("Place").clicked() {
+                        self.tool = Tool::Component;
+                        self.selected = None;
+                        self.placement_paused = false;
+                        self.status = format!("Click the schematic to place {}", symbol.name);
+                    }
+                }
+            });
+        self.show_components = open;
+    }
+
+    fn properties(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Properties");
+        let mut grid_changed = false;
+        if self.tab == Tab::Pcb {
+            ui.horizontal(|ui| {
+                ui.label("Snap Grid");
+                let unit_mm = if self.pcb_grid_mils { MM_PER_MIL } else { 1.0 };
+                let mut value = self.grid / unit_mm;
+                if ui
+                    .add(
+                        egui::DragValue::new(&mut value)
+                            .speed(0.0254 / unit_mm)
+                            .range(0.001 / unit_mm..=10.0 / unit_mm)
+                            .max_decimals(4),
+                    )
+                    .changed()
+                {
+                    self.grid = value * unit_mm;
+                }
+                egui::ComboBox::from_id_salt("pcb-grid-units")
+                    .selected_text(if self.pcb_grid_mils { "mil" } else { "mm" })
+                    .width(40.)
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut self.pcb_grid_mils, false, "mm");
+                        ui.selectable_value(&mut self.pcb_grid_mils, true, "mil");
+                    });
+            });
+            ui.checkbox(&mut self.smart_component_snap, "Smart Component Snap")
+                .on_hover_text(
+                    "Pick up a footprint by a nearby pad to place that pad on the grid.",
+                );
+        } else {
+            ui.horizontal(|ui| {
+                ui.label("Snap Grid mm");
+                grid_changed = ui
+                    .add(egui::DragValue::new(&mut self.grid).range(0.05..=10.0))
+                    .changed();
+            });
+        }
+        if self.tab == Tab::Schematic {
+            grid_changed |= ui
+                .checkbox(&mut self.show_schematic_grid, "Visible Grid")
+                .changed();
+            if grid_changed {
+                self.commit_schematic_grid();
+            }
+        }
+        let Some(state) = self.state.clone() else {
+            return;
+        };
+        match self.tab {
+            Tab::Schematic => {
+                if let Some(component) = state
+                    .schematic
+                    .components
+                    .iter()
+                    .find(|component| Some(component.id) == self.selected)
+                    .filter(|_| self.tool != Tool::Component)
+                {
+                    if self.component_draft.as_ref().map(|draft| draft.id) != Some(component.id) {
+                        self.component_draft = Some(ComponentDraft {
+                            id: component.id,
+                            designator: component.designator.clone(),
+                            value: component.value.clone(),
+                            footprint_id: component.footprint_id,
+                            conflicted: false,
+                        });
+                    }
+                    let draft = self.component_draft.as_mut().expect("component draft");
+                    if draft.conflicted {
+                        ui.colored_label(
+                            Color32::YELLOW,
+                            "This part changed in another client. Review before applying.",
+                        );
+                    }
+                    ui.label("Ctrl+Arrow nudges one grid; Ctrl+Shift+Arrow nudges ten");
+                    ui.label("Designator");
+                    ui.text_edit_singleline(&mut draft.designator);
+                    ui.label("Value");
+                    ui.text_edit_singleline(&mut draft.value);
+                    ui.label("Footprint");
+                    egui::ComboBox::from_id_salt("component_footprint")
+                        .selected_text(
+                            draft
+                                .footprint_id
+                                .and_then(|id| {
+                                    state
+                                        .footprints
+                                        .footprints
+                                        .iter()
+                                        .find(|footprint| footprint.id == id)
+                                        .map(|footprint| footprint.name.as_str())
+                                })
+                                .unwrap_or("None"),
+                        )
+                        .show_ui(ui, |ui| {
+                            let origin = state
+                                .symbols
+                                .symbols
+                                .iter()
+                                .find(|s| s.id == component.symbol_id)
+                                .and_then(|s| s.import.as_ref());
+                            let linked = |id| {
+                                origin.is_some_and(|o| {
+                                    o.footprint_id == id || o.alternate_footprint_ids.contains(&id)
+                                })
+                            };
+                            if origin.is_some() {
+                                for f in state.footprints.footprints.iter().filter(|f| linked(f.id))
+                                {
+                                    ui.selectable_value(
+                                        &mut draft.footprint_id,
+                                        Some(f.id),
+                                        &f.name,
+                                    );
+                                }
+                                ui.separator();
+                            }
+                            ui.selectable_value(&mut draft.footprint_id, None, "None");
+                            for f in state.footprints.footprints.iter().filter(|f| !linked(f.id)) {
+                                ui.selectable_value(&mut draft.footprint_id, Some(f.id), &f.name);
+                            }
+                        });
+                    if ui.button("Apply Properties").clicked() {
+                        let command = Command::SetComponent {
+                            component_id: component.id,
+                            designator: Some(draft.designator.clone()),
+                            value: Some(draft.value.clone()),
+                            footprint_id: Some(draft.footprint_id),
+                        };
+                        self.component_draft = None;
+                        self.execute(command);
+                    }
+                    if ui.button("Delete Component").clicked() {
+                        self.execute(Command::DeleteSchematicComponent {
+                            component_id: component.id,
+                        });
+                        self.selected = None;
+                        self.component_draft = None;
+                    }
+                } else if let Some(wire) = state
+                    .schematic
+                    .wires
+                    .iter()
+                    .find(|wire| Some(wire.id) == self.selected)
+                {
+                    ui.strong("Wire");
+                    ui.label(format!("{} vertices", wire.vertices.len()));
+                    ui.label("Drag a vertex or segment to reshape this wire.");
+                    if ui.button("Delete Wire").clicked() {
+                        self.execute(Command::DeleteSchematicWire { wire_id: wire.id });
+                        self.selected = None;
+                    }
+                } else {
+                    if self.tool == Tool::Component {
+                        ui.strong("Placement Properties");
+                        if self.placement_paused {
+                            ui.label("Placement paused while you edit these fields.");
+                            if ui.button("Resume Placement").clicked() {
+                                self.placement_paused = false;
+                            }
+                        } else {
+                            ui.label("Press Tab over the schematic to edit before placement.");
+                        }
+                        ui.label(format!("Rotation: {}° (Spacebar)", self.preview_rotation));
+                    }
+                    if self.symbol.is_none() {
+                        ui.label("Choose a part in Components.");
+                    }
+                    if ui.button("Components…").clicked() {
+                        self.show_components = true;
+                    }
+                    ui.label("Designator");
+                    ui.text_edit_singleline(&mut self.designator);
+                    ui.label("Value");
+                    ui.text_edit_singleline(&mut self.value);
+                    ui.label("Net label");
+                    ui.text_edit_singleline(&mut self.label);
+                }
+            }
+            Tab::Pcb => {
+                if let Some(track) = state
+                    .pcb
+                    .tracks
+                    .iter()
+                    .find(|track| Some(track.id) == self.selected)
+                {
+                    let net = state
+                        .pcb
+                        .nets
+                        .iter()
+                        .find(|net| net.id == track.net_id)
+                        .map_or("?", |net| &net.name);
+                    ui.strong(format!("Track · {net}"));
+                    ui.label(format!(
+                        "{} copper · {:.3} mm",
+                        if track.layer == Layer::TopCopper {
+                            "Top"
+                        } else {
+                            "Bottom"
+                        },
+                        track.width as f32 / NATIVE_PER_MM
+                    ));
+                    ui.label("Drag a segment to slide it. Esc cancels.");
+                }
+                if let Some(component) = state
+                    .pcb
+                    .components
+                    .iter()
+                    .find(|component| Some(component.id) == self.selected)
+                {
+                    ui.label(format!(
+                        "{} at {:.2}, {:.2} mm",
+                        component.designator,
+                        component.position.x as f32 / NATIVE_PER_MM,
+                        component.position.y as f32 / NATIVE_PER_MM
+                    ));
+                    if !self.dragging
+                        && ui
+                            .button("Rotate 90°")
+                            .on_hover_text("Rotate using Move; routed copper stays in place.")
+                            .clicked()
+                    {
+                        self.execute(Command::MovePcbComponent {
+                            component_id: component.id,
+                            position: coordinate(component.position),
+                            rotation: (component.rotation + 90) % 360,
+                            bottom: component.bottom,
+                        });
+                    }
+                }
+                egui::ComboBox::from_label("Comp Drag")
+                    .selected_text(if self.connected_tracks {
+                        "Connected Tracks"
+                    } else {
+                        "None (Move)"
+                    })
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut self.connected_tracks, true, "Connected Tracks");
+                        ui.selectable_value(&mut self.connected_tracks, false, "None (Move)");
+                    });
+                ui.label("Route net");
+                egui::ComboBox::from_id_salt("net")
+                    .selected_text(
+                        self.net
+                            .and_then(|id| {
+                                state
+                                    .pcb
+                                    .nets
+                                    .iter()
+                                    .find(|net| net.id == id)
+                                    .map(|net| net.name.as_str())
+                            })
+                            .unwrap_or("Select net"),
+                    )
+                    .show_ui(ui, |ui| {
+                        for net in &state.pcb.nets {
+                            ui.add_enabled_ui(self.path.is_empty(), |ui| {
+                                ui.selectable_value(&mut self.net, Some(net.id), &net.name);
+                            });
+                        }
+                    });
+                ui.checkbox(&mut self.push_obstacles,"Push Obstacles (Shift+R)").on_hover_text("Push neighboring tracks during sliding and routing. Pads and vias stay fixed.");
+                ui.checkbox(&mut self.snap_to_pads, "Snap to pads on active layer");
+                ui.checkbox(&mut self.rule_width, "Use net width when starting a route");
+                ui.label("Track width mm");
+                ui.text_edit_singleline(&mut self.width);
+                ui.label(format!(
+                    "Corner style: {} (Shift+Spacebar)",
+                    if self.corner_style == CornerStyle::Track45 {
+                        "Track 45"
+                    } else {
+                        "Track 90"
+                    }
+                ));
+                ui.label("Spacebar reverses corner direction");
+                for (layer, label) in [
+                    (Layer::TopCopper, "Top copper"),
+                    (Layer::BottomCopper, "Bottom copper"),
+                ] {
+                    if ui.selectable_label(self.layer == layer, label).clicked()
+                        && self.layer != layer
+                    {
+                        if self.path.is_empty() {
+                            self.layer = layer;
+                        } else {
+                            self.switch_route_layer();
+                        }
+                    }
+                }
+                ui.separator();
+                ui.heading("Applied PCB Rules");
+                for constraint in &state.pcb.applied_constraints {
+                    ui.label(format!(
+                        "{}: {} {}",
+                        constraint.rule_id, constraint.value, constraint.unit
+                    ));
+                }
+            }
+            Tab::OutputJob => {
+                ui.label(&state.output_job.name);
+                ui.label("Output settings are in the active Output Job document.");
+            }
+        }
+    }
+
+    fn output_job_editor(&mut self, ui: &mut egui::Ui, state: &ProjectState) {
+        ui.heading(&state.output_job.name);
+        ui.separator();
+        ui.heading("Fabrication Outputs");
+        ui.label("Gerber Files");
+        ui.indent("gerber_layers", |ui| {
+            for layer in [
+                "top_copper",
+                "bottom_copper",
+                "top_mask",
+                "bottom_mask",
+                "top_silkscreen",
+                "board_outline",
+            ] {
+                let mut enabled = state
+                    .output_job
+                    .gerber_layers
+                    .iter()
+                    .any(|name| name == layer);
+                if ui.checkbox(&mut enabled, layer).changed() {
+                    let mut gerber_layers = state.output_job.gerber_layers.clone();
+                    if enabled {
+                        gerber_layers.push(layer.into());
+                    } else {
+                        gerber_layers.retain(|name| name != layer);
+                    }
+                    self.execute(Command::SetOutputJob {
+                        gerber_layers,
+                        drill_enabled: state.output_job.drill_enabled,
+                        drc_enabled: state.output_job.drc_enabled,
+                    });
+                }
+            }
+            let mut drill_enabled = state.output_job.drill_enabled;
+            if ui.checkbox(&mut drill_enabled, "NC Drill Files").changed() {
+                self.execute(Command::SetOutputJob {
+                    gerber_layers: state.output_job.gerber_layers.clone(),
+                    drill_enabled,
+                    drc_enabled: state.output_job.drc_enabled,
+                });
+            }
+        });
+        ui.separator();
+        ui.heading("Validation Outputs");
+        let mut drc_enabled = state.output_job.drc_enabled;
+        if ui
+            .checkbox(&mut drc_enabled, "Design Rules Check")
+            .changed()
+        {
+            self.execute(Command::SetOutputJob {
+                gerber_layers: state.output_job.gerber_layers.clone(),
+                drill_enabled: state.output_job.drill_enabled,
+                drc_enabled,
+            });
+        }
+        ui.separator();
+        ui.heading("Output Container");
+        ui.horizontal(|ui| {
+            ui.label("Folder");
+            ui.text_edit_singleline(&mut self.output_dir);
+            if ui.button("Browse…").clicked()
+                && let Some(folder) = rfd::FileDialog::new()
+                    .set_directory(
+                        self.client
+                            .record
+                            .manifest_path
+                            .parent()
+                            .unwrap_or_else(|| std::path::Path::new(".")),
+                    )
+                    .pick_folder()
+            {
+                self.output_dir = folder.display().to_string();
+            }
+            if ui.button("Generate Outputs").clicked() {
+                self.generate_outputs();
+            }
+        });
+        if let Some(result) = &self.output_result {
+            ui.separator();
+            ui.heading("Generated Files");
+            if let Some(destination) = &self.output_generated_dir {
+                ui.label(format!("Folder: {}", destination.display()));
+            }
+            ui.label(format!(
+                "Revision {} · validation {}",
+                result.project_revision.sequence, result.validation_status
+            ));
+            if self.revision != Some(result.project_revision) {
+                ui.colored_label(
+                    Color32::YELLOW,
+                    "Project changed since these files were generated",
+                );
+            }
+            for file in &result.files {
+                ui.label(format!("{}  ({} bytes)", file.path, file.size));
+            }
+        }
+    }
+
+    fn constraint_editor(&mut self, ui: &mut egui::Ui, state: &ProjectState) {
+        ui.separator();
+        ui.heading("Constraint Manager");
+        ui.label("Schematic-side rules; use Update PCB to transfer changes.");
+        for constraint in &state.manifest.constraints {
+            ui.label(format!(
+                "{}: {} {}",
+                constraint.rule_id, constraint.value, constraint.unit
+            ));
+        }
+        egui::ComboBox::from_id_salt("constraint_rule")
+            .selected_text(&self.constraint_rule)
+            .show_ui(ui, |ui| {
+                for rule in [
+                    "DRC_CLEARANCE",
+                    "DRC_TRACK_WIDTH",
+                    "DRC_DRILL_COPPER",
+                    "DRC_BOARD_EDGE",
+                ] {
+                    ui.selectable_value(&mut self.constraint_rule, rule.into(), rule);
+                }
+            });
+        ui.horizontal(|ui| {
+            ui.text_edit_singleline(&mut self.constraint_value);
+            ui.label("mm");
+        });
+        if ui.button("Set Project Rule").clicked() {
+            self.execute(Command::SetConstraint {
+                scope_kind: "project".into(),
+                scope_id: state.manifest.id,
+                rule_id: self.constraint_rule.clone(),
+                value: self.constraint_value.clone(),
+                unit: Unit::Millimeter,
+            });
+        }
+    }
+
+    fn toolbar(&mut self, ui: &mut egui::Ui) {
+        if self.tab == Tab::OutputJob {
+            return;
+        }
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut self.tool, Tool::Select, "Select")
+                .on_hover_text(if self.tab == Tab::Pcb {
+                    "Select an object. Drag an existing track segment to slide it."
+                } else {
+                    "Select an object"
+                });
+            if self.tab == Tab::Schematic {
+                if ui
+                    .selectable_value(&mut self.tool, Tool::Component, "Place Component")
+                    .clicked()
+                {
+                    self.show_components = true;
+                    self.selected = None;
+                    self.placement_paused = false;
+                }
+                ui.selectable_value(&mut self.tool, Tool::Wire, "Wire (Ctrl+W)");
+                ui.selectable_value(&mut self.tool, Tool::Junction, "Manual Junction");
+                ui.selectable_value(&mut self.tool, Tool::Label, "Net Label");
+            }
+            if self.tab == Tab::Pcb {
+                ui.selectable_value(&mut self.tool, Tool::Route, "Interactive Routing (Ctrl+W)");
+                if self.tool == Tool::Route && ui.button("Switch Layer / Via").clicked() {
+                    self.switch_route_layer();
+                }
+            }
+            if ui.button("Finish").clicked() {
+                self.commit_path();
+            }
+            if ui.button("Cancel").clicked() {
+                self.path.clear();
+                self.route_legs.clear();
+                self.tool = Tool::Select;
+            }
+            if ui.button("Update PCB").clicked() {
+                self.propose();
+            }
+            if ui.button("Undo").clicked() {
+                self.undo();
+            }
+        });
+    }
+
+    fn editor(&mut self, ui: &mut egui::Ui) {
+        let Some(mut state) = self.state.clone() else {
+            ui.label("Opening project…");
+            return;
+        };
+        if self.tab == Tab::OutputJob {
+            self.output_job_editor(ui, &state);
+            return;
+        }
+        let visible_area = visible_canvas(ui.available_rect_before_wrap(), ui.clip_rect());
+        let (rect, response) = ui.allocate_exact_size(visible_area.size(), Sense::click_and_drag());
+        let camera_slot = match self.tab {
+            Tab::Schematic => &mut self.schematic_camera,
+            Tab::Pcb => &mut self.pcb_camera,
+            Tab::OutputJob => unreachable!(),
+        };
+        if self.fit_view {
+            *camera_slot = None;
+            self.fit_view = false;
+        }
+        let camera = camera_slot.get_or_insert_with(|| Camera::fit(rect, bounds(&state, self.tab)));
+        camera.vertical = if self.tab == Tab::Pcb { -1. } else { 1. };
+        if let Some((tab, position)) = self.focused
+            && tab == self.tab
+        {
+            camera.center_on(position);
+            self.focused = None;
+        }
+        if response.dragged_by(egui::PointerButton::Secondary) {
+            camera.pan(response.drag_delta());
+        }
+        if let Some(pointer) = response.hover_pos().filter(|point| rect.contains(*point)) {
+            self.last_canvas_pointer = Some((self.tab, pointer));
+            let zoom = ui.input(|input| input.zoom_delta());
+            if (zoom - 1.0).abs() > f32::EPSILON {
+                camera.zoom_at(rect, pointer, zoom);
+            }
+        }
+        if let Some(factor) = self.zoom_request.take() {
+            let anchor = self
+                .last_canvas_pointer
+                .and_then(|(tab, point)| (tab == self.tab && rect.contains(point)).then_some(point))
+                .unwrap_or_else(|| rect.center());
+            camera.zoom_at(rect, anchor, factor);
+        }
+        let view = View {
+            rect,
+            camera: *camera,
+        };
+        if self.tab == Tab::Schematic
+            && self.tool == Tool::Component
+            && response.hovered()
+            && ui.input(|input| input.key_pressed(egui::Key::Space))
+        {
+            self.preview_rotation = (self.preview_rotation + 90) % 360;
+        }
+        if self.tab == Tab::Schematic
+            && self.tool == Tool::Component
+            && response.hovered()
+            && ui.input(|input| input.key_pressed(egui::Key::Tab))
+        {
+            self.placement_paused = true;
+            self.show_properties = true;
+            self.status = "Placement paused; edit Properties, then Resume Placement".into();
+        }
+        if self.dragging
+            && self.track_slide.is_none()
+            && (self.tab != Tab::Pcb || !self.connected_tracks)
+            && self.wire_vertex_drag.is_none()
+            && self.wire_segment_drag.is_none()
+            && ui.input(|input| input.key_pressed(egui::Key::Space))
+        {
+            self.preview_rotation = (self.preview_rotation + 90) % 360;
+            if self.tab == Tab::Pcb {
+                self.drag_offset = eda_engine::geometry::rotate(self.drag_offset, 90, false);
+            }
+        }
+        if self.tab == Tab::Pcb
+            && self.dragging
+            && ui.input(|i| i.pointer.button_pressed(egui::PointerButton::Secondary))
+        {
+            self.dragging = false;
+            self.track_slide = None;
+            self.status = "Drag canceled".into();
+        }
+        let mut displaced = Vec::new();
+        let mut slide_error = None;
+        let mut rejected_drag = None;
+        let mut rejected_wire_drag = None;
+        if self.dragging
+            && let Some(pointer) = response.interact_pointer_pos()
+        {
+            let pointer = view.native(pointer, self.grid);
+            let position = Point::new(
+                pointer.x + self.drag_offset.x,
+                pointer.y + self.drag_offset.y,
+            );
+            if self.tab == Tab::Schematic {
+                if let Some((wire_id, vertex)) = self.wire_vertex_drag {
+                    if let Some(wire) = state
+                        .schematic
+                        .wires
+                        .iter_mut()
+                        .find(|wire| wire.id == wire_id)
+                        && let Ok(path) = eda_engine::commands::orthogonal_wire_vertex_path(
+                            &wire.vertices,
+                            vertex,
+                            position,
+                        )
+                    {
+                        wire.vertices = path;
+                    }
+                } else if let Some((wire_id, segment_index)) = self.wire_segment_drag {
+                    if let Err(error) = eda_engine::commands::move_schematic_wire_segment(
+                        &mut state,
+                        wire_id,
+                        segment_index,
+                        position,
+                    ) {
+                        rejected_wire_drag = Some((position, error.to_string()));
+                    }
+                } else if let Some(id) = self.selected
+                    && let Err(error) = eda_engine::commands::move_schematic_component_with_grid(
+                        &mut state,
+                        id,
+                        position,
+                        self.preview_rotation,
+                        grid_native_step(self.grid),
+                    )
+                {
+                    rejected_drag = Some((id, position, error.to_string()));
+                }
+            } else if let Some((id, index, origin)) = self.track_slide {
+                let offset = Point::new(pointer.x - origin.x, pointer.y - origin.y);
+                if self.push_obstacles {
+                    match eda_engine::push_slide(&state, id, index, offset) {
+                        Ok(edits) => {
+                            displaced.extend(edits.iter().filter(|t| t.id != id).map(|t| t.id));
+                            eda_engine::install_tracks(&mut state, edits);
+                        }
+                        Err(e) => slide_error = Some(e.to_string()),
+                    }
+                } else {
+                    match eda_engine::slide_vertices(&state, id, index, offset) {
+                        Ok(path) => {
+                            if let Some(track) = state.pcb.tracks.iter_mut().find(|t| t.id == id) {
+                                track.vertices = path;
+                            }
+                        }
+                        Err(error) => slide_error = Some(error.to_string()),
+                    }
+                }
+            } else if self.connected_tracks
+                && let Some(id) = self.selected
+            {
+                match eda_engine::drag_component(&mut state, id, position) {
+                    Ok(ids) => displaced.extend(ids.into_iter().filter(|&changed| changed != id)),
+                    Err(error) => slide_error = Some(error.to_string()),
+                }
+            } else if let Some(component) = state
+                .pcb
+                .components
+                .iter_mut()
+                .find(|component| Some(component.id) == self.selected)
+            {
+                component.position = position;
+                component.rotation = self.preview_rotation;
+            }
+        }
+        let mut route_blocked = None;
+        if self.push_obstacles
+            && self.tab == Tab::Pcb
+            && self.tool == Tool::Route
+            && let Some(&last) = self.path.last()
+            && let Some(pointer) = response.hover_pos()
+        {
+            let target = self
+                .snap_to_pads
+                .then(|| pad_at(&state, &view, pointer, self.layer))
+                .flatten()
+                .map_or_else(|| view.native(pointer, self.grid), |(_, p)| p);
+            let mut path = self.path.clone();
+            path.extend(corner_path(
+                last,
+                target,
+                self.corner_style,
+                self.corner_forward,
+            ));
+            path.dedup();
+            if path.len() >= 2
+                && let Some(command) =
+                    self.route_command(path.into_iter().map(coordinate).collect())
+            {
+                match eda_engine::commands::preview_route_shove(&state, command) {
+                    Ok(edits) => {
+                        displaced.extend(edits.iter().map(|t| t.id));
+                        eda_engine::install_tracks(&mut state, edits);
+                    }
+                    Err(e) => route_blocked = Some(e.to_string()),
+                }
+            }
+        }
+        let painter = ui.painter_at(rect);
+        painter.rect_filled(
+            rect,
+            0.0,
+            if self.tab == Tab::Pcb {
+                self.workspace_color
+            } else {
+                Color32::from_rgb(250, 250, 248)
+            },
+        );
+        if self.tab == Tab::Schematic {
+            if self.show_schematic_grid {
+                draw_grid(
+                    &painter,
+                    &view,
+                    self.grid,
+                    Color32::from_rgb(207, 214, 219),
+                    Color32::from_rgb(183, 192, 199),
+                );
+            }
+            draw_schematic(&painter, &state, &view, self.selected);
+            if let Some((position, reason)) = rejected_wire_drag {
+                painter.text(
+                    view.screen(position) + Vec2::new(12.0, 12.0),
+                    egui::Align2::LEFT_TOP,
+                    reason,
+                    egui::FontId::proportional(13.0),
+                    Color32::from_rgb(160, 20, 20),
+                );
+            }
+            if let Some((id, position, reason)) = rejected_drag
+                && let Some(component) =
+                    state.schematic.components.iter().find(|part| part.id == id)
+                && let Some(symbol) = state
+                    .symbols
+                    .symbols
+                    .iter()
+                    .find(|symbol| symbol.id == component.symbol_id)
+            {
+                draw_symbol(
+                    &painter,
+                    &view,
+                    symbol,
+                    position,
+                    self.preview_rotation,
+                    (&component.designator, &component.value),
+                    Color32::from_rgb(195, 40, 40),
+                );
+                painter.text(
+                    view.screen(position) + Vec2::new(12.0, 12.0),
+                    egui::Align2::LEFT_TOP,
+                    reason,
+                    egui::FontId::proportional(13.0),
+                    Color32::from_rgb(160, 20, 20),
+                );
+            }
+        } else {
+            let outline: Vec<_> = state
+                .pcb
+                .board
+                .outline
+                .iter()
+                .map(|&p| view.screen(p))
+                .collect();
+            painter.add(egui::Shape::mesh(board_fill(&outline, self.board_color)));
+            if self.show_pcb_grid {
+                draw_grid(
+                    &painter,
+                    &view,
+                    self.grid,
+                    Color32::from_rgba_unmultiplied(132, 139, 147, 120),
+                    Color32::from_rgba_unmultiplied(125, 134, 144, 200),
+                );
+            }
+            let preview_ratsnest = if self.dragging {
+                ratsnest(&state)
+            } else {
+                self.ratsnest.clone()
+            };
+            draw_pcb(
+                &painter,
+                &state,
+                &view,
+                self.selected,
+                &preview_ratsnest,
+                PcbViewOptions {
+                    top: self.view_top_copper,
+                    bottom: self.view_bottom_copper,
+                    connections: self.view_connections,
+                    highlight: self.highlight_net,
+                },
+            );
+        }
+        for track in state
+            .pcb
+            .tracks
+            .iter()
+            .filter(|t| displaced.contains(&t.id))
+        {
+            if (track.layer == Layer::TopCopper && self.view_top_copper)
+                || (track.layer == Layer::BottomCopper && self.view_bottom_copper)
+            {
+                let width = (track.width as f32 / NATIVE_PER_MM * view.camera.scale).max(2.);
+                for pair in track.vertices.windows(2) {
+                    draw_track_segment(
+                        &painter,
+                        [view.screen(pair[0]), view.screen(pair[1])],
+                        width,
+                        Color32::from_rgb(255, 180, 80),
+                    );
+                }
+            }
+        }
+        if self.tab == Tab::Pcb
+            && self.tool == Tool::Select
+            && let Some(pos) = response.hover_pos()
+        {
+            if self.track_slide.is_some()
+                || track_at(
+                    &state,
+                    &view,
+                    pos,
+                    self.view_top_copper,
+                    self.view_bottom_copper,
+                    self.layer,
+                )
+                .is_some()
+            {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Move);
+            }
+            if let Some(error) = &slide_error {
+                painter.text(
+                    pos + Vec2::new(8., 12.),
+                    egui::Align2::LEFT_TOP,
+                    error,
+                    egui::FontId::proportional(13.),
+                    Color32::LIGHT_RED,
+                );
+            }
+        }
+        if let Some(id) = self.selected
+            && !(self.tab == Tab::Pcb && state.pcb.tracks.iter().any(|t| t.id == id))
+            && let Some(position) = object_position(&state, self.tab, id)
+        {
+            painter.circle_stroke(
+                view.screen(position),
+                16.0,
+                Stroke::new(
+                    2.0,
+                    if self.tab == Tab::Schematic {
+                        Color32::from_rgb(203, 92, 0)
+                    } else {
+                        Color32::YELLOW
+                    },
+                ),
+            );
+        }
+        let route_width = self
+            .width
+            .parse::<f32>()
+            .ok()
+            .filter(|n| n.is_finite() && *n > 0.0)
+            .unwrap_or(0.25);
+        let draft_width = (route_width * view.camera.scale).max(1.0);
+        for pair in self.path.windows(2) {
+            let segment = [view.screen(pair[0]), view.screen(pair[1])];
+            if self.tab == Tab::Pcb {
+                draw_track_segment(&painter, segment, draft_width, Color32::YELLOW);
+            } else {
+                painter.line_segment(segment, Stroke::new(2.0, Color32::from_rgb(203, 92, 0)));
+            }
+        }
+        for leg in &self.route_legs {
+            let points: Vec<_> = leg
+                .vertices
+                .iter()
+                .filter_map(|coordinate| coordinate.to_native().ok())
+                .collect();
+            let color = if leg.layer == Layer::TopCopper {
+                Color32::from_rgb(230, 90, 70)
+            } else {
+                Color32::from_rgb(75, 115, 230)
+            };
+            for pair in points.windows(2) {
+                draw_track_segment(
+                    &painter,
+                    [view.screen(pair[0]), view.screen(pair[1])],
+                    draft_width,
+                    color,
+                );
+            }
+            if let Some(via) = points.last() {
+                painter.circle_filled(view.screen(*via), 4.0, Color32::YELLOW);
+            }
+        }
+        if let Some(pointer) = response.hover_pos().filter(|point| rect.contains(*point)) {
+            if self.tab == Tab::Schematic
+                && self.tool == Tool::Component
+                && self.symbol.is_some()
+                && !self.placement_paused
+            {
+                let position = view.native(pointer, self.grid);
+                if let Some(symbol) = state
+                    .symbols
+                    .symbols
+                    .iter()
+                    .find(|symbol| Some(symbol.id) == self.symbol)
+                {
+                    draw_symbol(
+                        &painter,
+                        &view,
+                        symbol,
+                        position,
+                        self.preview_rotation,
+                        (&self.designator, &self.value),
+                        Color32::YELLOW,
+                    );
+                }
+            }
+            if matches!(self.tool, Tool::Wire | Tool::Route)
+                && let Some(last) = self.path.last()
+            {
+                let preview = if self.tab == Tab::Schematic {
+                    schematic_hotspot_at(&state, &view, pointer)
+                        .unwrap_or_else(|| view.native(pointer, self.grid))
+                } else {
+                    self.snap_to_pads
+                        .then(|| pad_at(&state, &view, pointer, self.layer))
+                        .flatten()
+                        .map_or_else(|| view.native(pointer, self.grid), |(_, point)| point)
+                };
+                let style = if self.tab == Tab::Schematic {
+                    CornerStyle::Orthogonal
+                } else {
+                    self.corner_style
+                };
+                let bends = corner_path(*last, preview, style, self.corner_forward);
+                let mut warning = None;
+                let mut thickness = 1.5;
+                if self.tab == Tab::Pcb
+                    && let Some(net) = self.net
+                    && let Ok(width) = eda_model::units::parse_length(&self.width, Unit::Millimeter)
+                    && width > 0
+                {
+                    thickness = (width as f32 / NATIVE_PER_MM * view.camera.scale).max(1.5);
+                    warning = if self.push_obstacles {
+                        route_blocked.as_deref()
+                    } else {
+                        eda_engine::checks::route_preview_warning(
+                            &state, net, self.layer, width, *last, &bends,
+                        )
+                    };
+                }
+                let color = if warning.is_some() {
+                    Color32::LIGHT_RED
+                } else if self.tab == Tab::Schematic {
+                    Color32::from_rgb(203, 92, 0)
+                } else {
+                    Color32::YELLOW
+                };
+                let mut from = *last;
+                for to in bends {
+                    let segment = [view.screen(from), view.screen(to)];
+                    if self.tab == Tab::Pcb {
+                        draw_track_segment(&painter, segment, thickness, color);
+                    } else {
+                        painter.line_segment(segment, Stroke::new(thickness, color));
+                    }
+                    from = to;
+                }
+                if let Some(reason) = warning {
+                    painter.text(
+                        pointer + Vec2::new(12.0, 10.0),
+                        egui::Align2::LEFT_TOP,
+                        reason,
+                        egui::FontId::proportional(14.0),
+                        color,
+                    );
+                }
+            }
+        }
+        if let Some(pointer) = response.interact_pointer_pos() {
+            let point = if self.tab == Tab::Schematic
+                && matches!(self.tool, Tool::Wire | Tool::Junction | Tool::Label)
+            {
+                schematic_hotspot_at(&state, &view, pointer)
+                    .unwrap_or_else(|| view.native(pointer, self.grid))
+            } else {
+                view.native(pointer, self.grid)
+            };
+            if matches!(self.tab, Tab::Schematic | Tab::Pcb)
+                && self.tool == Tool::Select
+                && response.drag_started_by(egui::PointerButton::Primary)
+            {
+                let origin = ui
+                    .input(|input| input.pointer.press_origin())
+                    .unwrap_or(pointer);
+                let pad_pickup = if self.tab == Tab::Pcb && self.smart_component_snap {
+                    component_pad_pickup(&state, &view, origin)
+                } else {
+                    None
+                };
+                if self.tab == Tab::Schematic {
+                    self.wire_vertex_drag = self
+                        .selected
+                        .and_then(|id| wire_vertex_at(&state, &view, origin, id));
+                    self.wire_segment_drag = if self.wire_vertex_drag.is_none() {
+                        self.selected
+                            .and_then(|id| wire_segment_at(&state, &view, origin, id))
+                    } else {
+                        None
+                    };
+                }
+                if self.wire_vertex_drag.is_some() || self.wire_segment_drag.is_some() {
+                    self.dragging = true;
+                    self.drag_offset = Point::new(0, 0);
+                    if let Some((wire_id, segment_index)) = self.wire_segment_drag
+                        && let Some(wire) = state.schematic.wires.iter().find(|w| w.id == wire_id)
+                    {
+                        let a = wire.vertices[segment_index];
+                        let b = wire.vertices[segment_index + 1];
+                        let pointer = view.native(origin, self.grid);
+                        self.drag_offset = if a.x == b.x {
+                            Point::new(a.x - pointer.x, 0)
+                        } else {
+                            Point::new(0, a.y - pointer.y)
+                        };
+                    }
+                } else if let Some((id, _)) = pad_pickup {
+                    self.selected = Some(id);
+                } else if self.tab == Tab::Pcb
+                    && let Some((id, index)) = track_at(
+                        &state,
+                        &view,
+                        origin,
+                        self.view_top_copper,
+                        self.view_bottom_copper,
+                        self.layer,
+                    )
+                {
+                    self.selected = Some(id);
+                    self.dragging = true;
+                    self.track_slide = Some((id, index, view.native(origin, self.grid)));
+                    self.drag_offset = Point::default();
+                    self.status = "Sliding track · release to place · Esc to cancel".into();
+                } else {
+                    self.selected = component_at(&state, self.tab, &view, origin);
+                }
+                let component = match self.tab {
+                    Tab::Schematic => state
+                        .schematic
+                        .components
+                        .iter()
+                        .find(|item| Some(item.id) == self.selected)
+                        .map(|item| (item.position, item.rotation)),
+                    Tab::Pcb => state
+                        .pcb
+                        .components
+                        .iter()
+                        .find(|item| Some(item.id) == self.selected)
+                        .map(|item| (item.position, item.rotation)),
+                    Tab::OutputJob => None,
+                };
+                if let Some((position, rotation)) = component {
+                    self.preview_rotation = rotation;
+                    let pointer = view.native(origin, self.grid);
+                    if self.tab == Tab::Pcb {
+                        self.status = if self.connected_tracks {
+                            "Dragging component with connected tracks · Esc cancels"
+                        } else {
+                            "Moving component · routed copper stays in place"
+                        }
+                        .into();
+                    }
+                    self.drag_offset = if self.tab == Tab::Pcb {
+                        pad_pickup.map_or(Point::default(), |(_, offset)| offset)
+                    } else {
+                        Point::new(position.x - pointer.x, position.y - pointer.y)
+                    };
+                    self.dragging = true;
+                }
+            }
+            if response.clicked() {
+                match (self.tab, self.tool) {
+                    (Tab::Schematic, Tool::Component) => {
+                        if self.placement_paused {
+                            return;
+                        }
+                        if let (Some(symbol_id), Some(sheet)) =
+                            (self.symbol, state.schematic.sheets.first())
+                        {
+                            self.execute(Command::AddComponent {
+                                footprint_id: self.placement_footprint,
+                                sheet_id: sheet.id,
+                                symbol_id,
+                                position: coordinate(point),
+                                rotation: self.preview_rotation,
+                                designator: self.designator.clone(),
+                                value: self.value.clone(),
+                            });
+                            if let Some(state) = &self.state {
+                                self.designator = next_designator(state, symbol_id);
+                            }
+                        }
+                    }
+                    (Tab::Schematic, Tool::Label) => {
+                        if let Some(sheet) = state.schematic.sheets.first() {
+                            self.execute(Command::PlaceNetLabel {
+                                sheet_id: sheet.id,
+                                position: coordinate(point),
+                                name: self.label.clone(),
+                            });
+                        }
+                    }
+                    (Tab::Schematic, Tool::Wire) => {
+                        self.append_path(point);
+                    }
+                    (Tab::Schematic, Tool::Junction) => {
+                        if let Some(sheet) = state.schematic.sheets.first() {
+                            self.execute(Command::PlaceJunction {
+                                sheet_id: sheet.id,
+                                position: coordinate(point),
+                            });
+                        }
+                    }
+                    (Tab::Pcb, Tool::Route) => {
+                        if let Some(error) = &route_blocked {
+                            self.status = error.clone();
+                            return;
+                        }
+                        if (self.path.is_empty() || self.snap_to_pads)
+                            && let Some((pad_net, pad_point)) =
+                                pad_at(&state, &view, pointer, self.layer)
+                        {
+                            if self.path.is_empty() {
+                                self.net = Some(pad_net);
+                                self.selected = None;
+                                self.status = if self.push_obstacles {
+                                    "Routing · Push Obstacles"
+                                } else {
+                                    "Routing · clearance warnings"
+                                }
+                                .into();
+                                if self.rule_width {
+                                    let rules = eda_engine::checks::constraints(&state);
+                                    let width =
+                                        eda_engine::checks::route_width(&state, pad_net, &rules);
+                                    let mm = width as f64 * 0.00000254;
+                                    let display = format!("{mm:.3}");
+                                    self.width = if eda_model::units::parse_length(
+                                        &display,
+                                        Unit::Millimeter,
+                                    ) == Ok(width)
+                                    {
+                                        display
+                                            .trim_end_matches('0')
+                                            .trim_end_matches('.')
+                                            .to_owned()
+                                    } else {
+                                        format!("{mm:.8}")
+                                    };
+                                }
+                                self.path.push(pad_point);
+                            } else if self.net == Some(pad_net)
+                                && self.path.first() != Some(&pad_point)
+                            {
+                                self.append_path(pad_point);
+                                self.commit_path();
+                            } else if self.net != Some(pad_net) {
+                                self.status = "Pad belongs to a different net".into();
+                            }
+                        } else if self.path.is_empty() {
+                            self.status = "Click a source pad to begin routing".into();
+                        } else {
+                            self.append_path(point);
+                        }
+                    }
+                    (Tab::Schematic, Tool::Select) => {
+                        self.selected =
+                            component_at_with_radius(&state, self.tab, &view, pointer, 8.0)
+                                .or_else(|| wire_at(&state, &view, pointer))
+                                .or_else(|| component_at(&state, self.tab, &view, pointer));
+                    }
+                    (Tab::Pcb, Tool::Select) => {
+                        self.selected = track_at(
+                            &state,
+                            &view,
+                            pointer,
+                            self.view_top_copper,
+                            self.view_bottom_copper,
+                            self.layer,
+                        )
+                        .map(|(id, _)| id)
+                        .or_else(|| component_at(&state, self.tab, &view, pointer))
+                    }
+                    _ => {}
+                }
+            }
+            if self.tool == Tool::Select
+                && self.dragging
+                && response.drag_stopped_by(egui::PointerButton::Primary)
+            {
+                let position =
+                    Point::new(point.x + self.drag_offset.x, point.y + self.drag_offset.y);
+                if self.tab == Tab::Schematic {
+                    if let Some((wire_id, vertex)) = self.wire_vertex_drag {
+                        if let Some(wire) = self
+                            .state
+                            .as_ref()
+                            .expect("open schematic state")
+                            .schematic
+                            .wires
+                            .iter()
+                            .find(|wire| wire.id == wire_id)
+                        {
+                            match eda_engine::commands::orthogonal_wire_vertex_path(
+                                &wire.vertices,
+                                vertex,
+                                position,
+                            ) {
+                                Ok(path) => self.execute(Command::SetWireVertices {
+                                    wire_id,
+                                    vertices: path.into_iter().map(coordinate).collect(),
+                                }),
+                                Err(error) => self.status = format!("Wire drag rejected: {error}"),
+                            }
+                        }
+                    } else if let Some((wire_id, segment_index)) = self.wire_segment_drag {
+                        let mut candidate = self.state.clone().expect("open schematic state");
+                        match eda_engine::commands::move_schematic_wire_segment(
+                            &mut candidate,
+                            wire_id,
+                            segment_index,
+                            position,
+                        ) {
+                            Ok(()) => self.execute(Command::MoveSchematicWireSegment {
+                                wire_id,
+                                segment_index,
+                                target: coordinate(position),
+                            }),
+                            Err(error) => self.status = format!("Wire drag rejected: {error}"),
+                        }
+                    } else if let Some(component_id) = self.selected {
+                        let mut candidate = self.state.clone().expect("open schematic state");
+                        match eda_engine::commands::move_schematic_component_with_grid(
+                            &mut candidate,
+                            component_id,
+                            position,
+                            self.preview_rotation,
+                            grid_native_step(self.grid),
+                        ) {
+                            Ok(_) => self.execute(Command::MoveSchematicComponent {
+                                component_id,
+                                position: coordinate(position),
+                                rotation: self.preview_rotation,
+                                snap_grid_native: Some(grid_native_step(self.grid)),
+                            }),
+                            Err(error) => self.status = format!("Drag rejected: {error}"),
+                        }
+                    }
+                } else if let Some((id, index, origin)) = self.track_slide.take() {
+                    if let Some(reason) = slide_error {
+                        self.status = reason;
+                    } else if self.execute_result(Command::SlideTrackSegment {
+                        push_obstacles: self.push_obstacles,
+                        track_id: id,
+                        segment_index: index,
+                        offset: coordinate(Point::new(point.x - origin.x, point.y - origin.y)),
+                    }) {
+                        self.status = if displaced.is_empty() {
+                            "Track placed".into()
+                        } else {
+                            format!(
+                                "Track placed · {} neighboring track(s) pushed",
+                                displaced.len()
+                            )
+                        };
+                    }
+                } else if self.connected_tracks
+                    && let Some(component_id) = self.selected
+                {
+                    self.dragging = false;
+                    if let Some(error) = slide_error {
+                        self.status = error;
+                    } else if self.execute_result(Command::DragPcbComponent {
+                        component_id,
+                        position: coordinate(position),
+                    }) {
+                        self.status = "Component placed with connected tracks".into();
+                    }
+                } else if let Some(component) = state
+                    .pcb
+                    .components
+                    .iter()
+                    .find(|component| Some(component.id) == self.selected)
+                {
+                    self.execute(Command::MovePcbComponent {
+                        component_id: component.id,
+                        position: coordinate(position),
+                        rotation: self.preview_rotation,
+                        bottom: component.bottom,
+                    });
+                }
+                self.dragging = false;
+                self.wire_vertex_drag = None;
+                self.wire_segment_drag = None;
+                self.track_slide = None;
+            }
+            if response.clicked_by(egui::PointerButton::Secondary) {
+                match self.tool {
+                    Tool::Wire if self.path.len() >= 2 => self.commit_path(),
+                    Tool::Wire | Tool::Route if !self.path.is_empty() => {
+                        self.path.clear();
+                        self.route_legs.clear();
+                        self.status = "Connection dropped; choose another start point".into();
+                    }
+                    Tool::Select => {}
+                    _ => {
+                        self.tool = Tool::Select;
+                        self.placement_paused = false;
+                        self.path.clear();
+                        self.route_legs.clear();
+                    }
+                }
+            }
+        }
+    }
+
+    fn create_project(&mut self) {
+        let name = self.new_project_name.trim().to_owned();
+        let folder_name = self.new_project_folder.trim();
+        if name.is_empty() || folder_name.is_empty() {
+            self.status = "Enter a project name and a new project folder".into();
+            return;
+        }
+        let folder = std::path::PathBuf::from(folder_name);
+        if folder.exists() {
+            self.status = format!("Project folder already exists: {}", folder.display());
+            return;
+        }
+        if !self.save_before_switch() {
+            return;
+        }
+        let path = folder.join("design.edaproj");
+        let state = eda_engine::fixture::empty_project(&name);
+        if let Err(error) = eda_format::project_io::save_all(&path, &state) {
+            self.status = format!("Could not create project: {error}");
+            return;
+        }
+        let host = match Host::start(&path, SessionMode::Visible) {
+            Ok(host) => host,
+            Err(error) => {
+                self.status = format!("Created project but could not open it: {error}");
+                return;
+            }
+        };
+        let client = match Client::attach(&path) {
+            Ok(client) => client,
+            Err(error) => {
+                self.status = format!("Created project but could not attach to it: {error}");
+                return;
+            }
+        };
+        self.activate_project(path, client, Some(host));
+    }
+
+    fn open_project(&mut self) {
+        let directory = self
+            .client
+            .record
+            .manifest_path
+            .parent()
+            .unwrap_or_else(|| std::path::Path::new("."));
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter("EDA project", &["edaproj"])
+            .set_directory(directory)
+            .pick_file()
+        else {
+            return;
+        };
+        let Ok(path) = path.canonicalize() else {
+            self.status = format!("Cannot open {}", path.display());
+            return;
+        };
+        if self.client.record.manifest_path.canonicalize().ok() == Some(path.clone()) {
+            self.status = format!("Already open: {}", path.display());
+            return;
+        }
+        if !self.save_before_switch() {
+            return;
+        }
+        match super::open_visible(&path) {
+            Ok(Some((client, host))) => {
+                self.activate_project(client.record.manifest_path.clone(), client, host);
+            }
+            Ok(None) => self.status = "Open cancelled".into(),
+            Err(error) => self.status = format!("Could not open project: {error}"),
+        }
+    }
+
+    fn save_before_switch(&mut self) -> bool {
+        match self.client.request(Operation::SaveAll) {
+            Ok(response) if response.error_code.is_none() => true,
+            Ok(response) => {
+                self.status = response
+                    .error_message
+                    .unwrap_or_else(|| "Could not save the open project".into());
+                false
+            }
+            Err(error) => {
+                self.status = format!("Could not save the open project: {error}");
+                false
+            }
+        }
+    }
+
+    fn activate_project(&mut self, path: std::path::PathBuf, client: Client, host: Option<Host>) {
+        self.client = client;
+        self._host = host;
+        self.state = None;
+        self.revision = None;
+        self.eco = None;
+        self.messages.clear();
+        self.selected = None;
+        self.component_draft = None;
+        self.dragging = false;
+        self.wire_vertex_drag = None;
+        self.wire_segment_drag = None;
+        self.track_slide = None;
+        self.symbol = None;
+        self.placement_footprint = None;
+        self.preview_pin = None;
+        self.path.clear();
+        self.route_legs.clear();
+        self.tab = Tab::Schematic;
+        self.schematic_camera = None;
+        self.pcb_camera = None;
+        self.focused = None;
+        self.tool = Tool::Select;
+        self.placement_paused = false;
+        self.output_dir = path
+            .parent()
+            .unwrap_or_else(|| std::path::Path::new("."))
+            .join("outputs")
+            .display()
+            .to_string();
+        self.output_result = None;
+        self.output_generated_dir = None;
+        self.new_project_open = false;
+        self.status = format!("Opened {}", path.display());
+        self.refresh();
+    }
+
+    fn new_project_dialog(&mut self, ui: &mut egui::Ui) {
+        if !self.new_project_open {
+            return;
+        }
+        let mut open = self.new_project_open;
+        let mut create = false;
+        egui::Window::new("Create Project")
+            .open(&mut open)
+            .collapsible(false)
+            .show(ui.ctx(), |ui| {
+                ui.label("Project type: PCB");
+                ui.label("Project name");
+                ui.text_edit_singleline(&mut self.new_project_name);
+                ui.label("New project folder");
+                ui.text_edit_singleline(&mut self.new_project_folder);
+                ui.label("A schematic, PCB, local libraries, and output job will be created.");
+                create = ui.button("Create").clicked();
+            });
+        self.new_project_open = open;
+        if create {
+            self.create_project();
+        }
+    }
+
+    fn eco_dialog(&mut self, ui: &mut egui::Ui) {
+        let Some(proposal) = self.eco.clone() else {
+            return;
+        };
+        let mut open = true;
+        egui::Window::new("Engineering Change Order")
+            .open(&mut open)
+            .default_width(600.0)
+            .show(ui.ctx(), |ui| {
+                egui::ScrollArea::vertical()
+                    .max_height(350.0)
+                    .show(ui, |ui| {
+                        for row in &proposal.rows {
+                            ui.horizontal(|ui| {
+                                let mut enabled = self.enabled.contains(&row.id);
+                                if ui.checkbox(&mut enabled, "").changed() {
+                                    if enabled {
+                                        self.enabled.insert(row.id);
+                                    } else {
+                                        self.enabled.remove(&row.id);
+                                    }
+                                }
+                                let label = match &row.operation {
+                                    EcoOperation::AddComponent { component, .. } => {
+                                        format!("Add {}", component.designator)
+                                    }
+                                    EcoOperation::UpdateDesignator { designator, .. } => {
+                                        format!("Rename to {designator}")
+                                    }
+                                    EcoOperation::UpdateFootprint { pcb_component_id,footprint_id,affected_pad_ids, affected_route_ids, .. } => {
+                                        let state=self.state.as_ref();
+                                        let name=state.and_then(|s|s.pcb.components.iter().find(|c|c.id==*pcb_component_id)).map_or("Component",|c|c.designator.as_str());
+                                        let fp=state.and_then(|s|s.footprints.footprints.iter().find(|f|f.id==*footprint_id)).map_or("unassigned",|f|f.name.as_str());
+                                        let pads:Vec<_>=state.into_iter().flat_map(|s|&s.pcb.pads).filter(|p|affected_pad_ids.contains(&p.id)).map(|p|p.number.as_str()).collect();
+                                        format!("{name}: {fp} · changed pads [{}] · {} routes may detach",pads.join(", "),affected_route_ids.len())
+                                    }
+                                    EcoOperation::UpsertNet { net } => {
+                                        format!("Update net {}", net.name)
+                                    }
+                                    EcoOperation::RemoveComponent { .. } => {
+                                        "Remove component".into()
+                                    }
+                                    EcoOperation::RemoveNet { .. } => "Remove net".into(),
+                                    EcoOperation::UpsertConstraint { constraint } => format!("Update rule {}", constraint.rule_id),
+                                    EcoOperation::RemoveConstraint { .. } => "Remove PCB rule".into(),
+                                };
+                                ui.label(label);
+                                ui.colored_label(
+                                    if row.valid {
+                                        Color32::LIGHT_GREEN
+                                    } else {
+                                        Color32::LIGHT_RED
+                                    },
+                                    if row.valid { "Valid" } else { "Invalid" },
+                                );
+                                if let Some(reason) = &row.reason {
+                                    ui.label(reason);
+                                }
+                            });
+                        }
+                    });
+                if ui.button("Validate Changes").clicked() {
+                    let enabled_row_ids = self.enabled.iter().copied().collect();
+                    match self.client.request(Operation::EcoValidate {
+                        proposal: proposal.clone(),
+                        enabled_row_ids,
+                    }) {
+                        Ok(response) if response.error_code.is_none() => {
+                            let valid = response
+                                .result
+                                .as_ref()
+                                .and_then(|result| result["rows"].as_array())
+                                .map_or(0, |rows| {
+                                    rows.iter()
+                                        .filter(|row| {
+                                            row["valid"] == true && row["enabled"] == true
+                                        })
+                                        .count()
+                                });
+                            self.status =
+                                format!("{valid} ECO rows valid with selected dependencies");
+                        }
+                        Ok(response) => {
+                            self.status = response
+                                .error_message
+                                .unwrap_or_else(|| "ECO validation failed".into())
+                        }
+                        Err(error) => self.status = error.to_string(),
+                    }
+                }
+                if ui.button("Execute Changes").clicked() {
+                    let ids = self.enabled.iter().copied().collect();
+                    self.execute(Command::ApplyEco {
+                        proposal: proposal.clone(),
+                        enabled_row_ids: ids,
+                    });
+                    self.eco = None;
+                }
+            });
+        if !open {
+            self.eco = None;
+        }
+    }
+}
+
+impl eframe::App for DesktopApp {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        if self.refreshed.elapsed() > Duration::from_millis(500) {
+            self.refresh();
+        }
+        ui.ctx().request_repaint_after(Duration::from_millis(500));
+        if ui.input(|input| input.key_pressed(egui::Key::Escape)) {
+            self.path.clear();
+            self.route_legs.clear();
+            self.dragging = false;
+            self.wire_vertex_drag = None;
+            self.wire_segment_drag = None;
+            self.track_slide = None;
+            self.tool = Tool::Select;
+            self.placement_paused = false;
+        }
+        let editor_shortcuts = !ui.ctx().egui_wants_keyboard_input() && self.tab != Tab::OutputJob;
+        if editor_shortcuts
+            && self.tab == Tab::Pcb
+            && ui.input_mut(|input| input.consume_key(egui::Modifiers::SHIFT, egui::Key::R))
+        {
+            self.push_obstacles = !self.push_obstacles;
+            self.status = if self.push_obstacles {
+                "Push Obstacles enabled"
+            } else {
+                "Push Obstacles disabled"
+            }
+            .into();
+        }
+        if editor_shortcuts
+            && self.tool == Tool::Select
+            && ui.input_mut(|input| input.consume_key(egui::Modifiers::CTRL, egui::Key::Z))
+        {
+            self.undo();
+        }
+        if editor_shortcuts
+            && ui.input_mut(|input| input.consume_key(egui::Modifiers::CTRL, egui::Key::W))
+        {
+            self.tool = if self.tab == Tab::Pcb {
+                Tool::Route
+            } else {
+                Tool::Wire
+            };
+        }
+        if ui.input(|input| input.modifiers.ctrl && input.key_pressed(egui::Key::PageDown)) {
+            self.fit_view = true;
+        }
+        if self.tab == Tab::Schematic
+            && !ui.ctx().egui_wants_keyboard_input()
+            && ui.input(|input| {
+                input.modifiers.ctrl && input.modifiers.shift && input.key_pressed(egui::Key::G)
+            })
+        {
+            self.show_schematic_grid = !self.show_schematic_grid;
+            self.commit_schematic_grid();
+        }
+        if self.tab == Tab::Schematic && !ui.ctx().egui_wants_keyboard_input() {
+            let nudge = ui.input(|input| {
+                if !input.modifiers.ctrl {
+                    return None;
+                }
+                let stride = if input.modifiers.shift { 10 } else { 1 };
+                let step = grid_native_step(self.grid) * stride;
+                if input.key_pressed(egui::Key::ArrowLeft) {
+                    Some((-step, 0))
+                } else if input.key_pressed(egui::Key::ArrowRight) {
+                    Some((step, 0))
+                } else if input.key_pressed(egui::Key::ArrowUp) {
+                    Some((0, -step))
+                } else if input.key_pressed(egui::Key::ArrowDown) {
+                    Some((0, step))
+                } else {
+                    None
+                }
+            });
+            if let Some((dx, dy)) = nudge
+                && let Some(component) = self.state.as_ref().and_then(|state| {
+                    state
+                        .schematic
+                        .components
+                        .iter()
+                        .find(|component| Some(component.id) == self.selected)
+                })
+                && let (Some(x), Some(y)) = (
+                    component.position.x.checked_add(dx),
+                    component.position.y.checked_add(dy),
+                )
+            {
+                self.execute(Command::MoveSchematicComponent {
+                    component_id: component.id,
+                    position: coordinate(Point::new(x, y)),
+                    rotation: component.rotation,
+                    snap_grid_native: Some(grid_native_step(self.grid)),
+                });
+            }
+        }
+        if self.tab == Tab::Pcb
+            && !ui.ctx().egui_wants_keyboard_input()
+            && ui.input(|input| input.key_pressed(egui::Key::L))
+        {
+            if self.tool == Tool::Route && !self.path.is_empty() {
+                self.switch_route_layer();
+            } else {
+                self.show_view_configuration = true;
+            }
+        }
+        if !ui.ctx().egui_wants_keyboard_input()
+            && matches!(self.tool, Tool::Wire | Tool::Route)
+            && ui.input(|input| input.key_pressed(egui::Key::Space))
+        {
+            if self.tab == Tab::Pcb && ui.input(|input| input.modifiers.shift) {
+                self.corner_style = if self.corner_style == CornerStyle::Track45 {
+                    CornerStyle::Orthogonal
+                } else {
+                    CornerStyle::Track45
+                };
+            } else {
+                self.corner_forward = !self.corner_forward;
+            }
+        }
+        if !ui.ctx().egui_wants_keyboard_input()
+            && ui.input(|input| input.key_pressed(egui::Key::Backspace))
+        {
+            if self.path.len() == 1
+                && let Some(leg) = self.route_legs.pop()
+            {
+                self.layer = leg.layer;
+                self.path = leg
+                    .vertices
+                    .iter()
+                    .filter_map(|coordinate| coordinate.to_native().ok())
+                    .collect();
+            } else {
+                self.path.pop();
+            }
+        }
+        if self.tab == Tab::Schematic
+            && !ui.ctx().egui_wants_keyboard_input()
+            && ui.input(|input| input.key_pressed(egui::Key::Delete))
+            && let Some(id) = self.selected
+        {
+            let command = self.state.as_ref().and_then(|state| {
+                if state.schematic.wires.iter().any(|wire| wire.id == id) {
+                    Some(Command::DeleteSchematicWire { wire_id: id })
+                } else if state
+                    .schematic
+                    .components
+                    .iter()
+                    .any(|component| component.id == id)
+                {
+                    Some(Command::DeleteSchematicComponent { component_id: id })
+                } else {
+                    None
+                }
+            });
+            if let Some(command) = command {
+                self.execute(command);
+                self.selected = None;
+                self.component_draft = None;
+            }
+        }
+        if !ui.ctx().egui_wants_keyboard_input()
+            && ui.input(|input| input.key_pressed(egui::Key::Enter))
+        {
+            self.commit_path();
+        }
+        egui::Panel::top("menu").show(ui, |ui| self.menu(ui));
+        if self.show_status {
+            egui::Panel::bottom("status_bar").show(ui, |ui| self.status_bar(ui));
+        }
+        if self.show_messages {
+            egui::Panel::bottom("messages")
+                .resizable(true)
+                .default_size(150.0)
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.heading("Messages");
+                        if ui.small_button("×").clicked() {
+                            self.show_messages = false;
+                        }
+                    });
+                    egui::ScrollArea::vertical().show(ui, |ui| {
+                        if self.messages.is_empty() {
+                            match &self.last_check {
+                                Some((check, revision)) if self.revision == Some(*revision) => {
+                                    ui.label(format!("{check} completed: no violations at revision {}.", revision.sequence));
+                                }
+                                Some((check, revision)) => {
+                                    ui.colored_label(Color32::YELLOW, format!("Last {check} found no violations at revision {}. Run it again after these edits.", revision.sequence));
+                                }
+                                None => { ui.label("Run project validation or Design Rule Check to see results."); }
+                            }
+                        }
+                        for finding in self.messages.clone() {
+                            let title = format!("{}: {}", finding.rule_id, finding.explanation);
+                            ui.horizontal(|ui| {
+                                let (severity, color) = match finding.severity {
+                                    Severity::Error => ("Error", Color32::LIGHT_RED),
+                                    Severity::Warning => ("Warning", Color32::YELLOW),
+                                };
+                                ui.colored_label(color, severity);
+                                if ui.selectable_label(false, title).double_clicked() {
+                                    self.selected = finding.object_ids.first().copied();
+                                    if let Some(state) = &self.state {
+                                        self.tab = if finding.document_id == state.pcb.id {
+                                            Tab::Pcb
+                                        } else {
+                                            Tab::Schematic
+                                        };
+                                    }
+                                    if let Some(position) = finding.position.or_else(|| {
+                                        self.state.as_ref().and_then(|state| {
+                                            finding.object_ids.iter().find_map(|id| {
+                                                object_position(state, self.tab, *id)
+                                            })
+                                        })
+                                    }) {
+                                        self.focused = Some((self.tab, position));
+                                    }
+                                }
+                            });
+                        }
+                    });
+                });
+        }
+        if self.show_projects {
+            egui::Panel::left("projects")
+                .resizable(true)
+                .default_size(200.0)
+                .show(ui, |ui| self.projects(ui));
+        }
+        if self.show_properties {
+            egui::Panel::right("properties")
+                .resizable(true)
+                .default_size(250.0)
+                .min_size(250.0)
+                .show(ui, |ui| self.properties(ui));
+        }
+        egui::CentralPanel::default().show(ui, |ui| {
+            ui.horizontal(|ui| {
+                for tab in [Tab::Schematic, Tab::Pcb, Tab::OutputJob] {
+                    let name = self.document_name(tab);
+                    if ui.selectable_label(self.tab == tab, name).clicked() && self.tab != tab {
+                        self.select_tab(tab);
+                    }
+                }
+                if self.tab != Tab::OutputJob {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button("Fit").on_hover_text("Fit Document").clicked() {
+                            self.fit_view = true;
+                        }
+                        if ui.button("+").on_hover_text("Zoom In").clicked() {
+                            self.zoom_request = Some(1.5);
+                        }
+                        if ui.button("−").on_hover_text("Zoom Out").clicked() {
+                            self.zoom_request = Some(1.0 / 1.5);
+                        }
+                    });
+                }
+            });
+            self.toolbar(ui);
+            self.editor(ui);
+        });
+        self.constraint_manager(ui);
+        self.view_configuration(ui);
+        self.components_panel(ui);
+        if self.library_browser.open
+            && let Some((part, chosen)) = self.library_browser.show(ui.ctx())
+        {
+            let symbol_id = part.symbol.id;
+            let name = part.symbol.name.clone();
+            if self.execute_result(Command::ImportLibraryPart {
+                part: Box::new(part),
+            }) {
+                self.library_browser.open = false;
+                self.show_components = true;
+                self.component_search = name.clone();
+                self.symbol = Some(symbol_id);
+                self.placement_footprint = Some(chosen);
+                self.preview_pin = None;
+                self.preview_rotation = 0;
+                self.value = name;
+                if let Some(state) = &self.state {
+                    self.designator = next_designator(state, symbol_id);
+                }
+            }
+        }
+        self.eco_dialog(ui);
+        self.new_project_dialog(ui);
+    }
+}
+
+fn file_name(path: &str) -> &str {
+    std::path::Path::new(path)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or(path)
+}
+
+fn next_designator(state: &ProjectState, symbol_id: Id) -> String {
+    let prefix: String = state
+        .schematic
+        .components
+        .iter()
+        .find(|component| component.symbol_id == symbol_id)
+        .map(|component| {
+            component
+                .designator
+                .chars()
+                .take_while(char::is_ascii_alphabetic)
+                .collect()
+        })
+        .filter(|prefix: &String| !prefix.is_empty())
+        .or_else(|| {
+            state
+                .symbols
+                .symbols
+                .iter()
+                .find(|s| s.id == symbol_id)?
+                .import
+                .as_ref()
+                .map(|o| o.prefix.clone())
+                .filter(|p| !p.is_empty())
+        })
+        .unwrap_or_else(|| "U".into());
+    let next = state
+        .schematic
+        .components
+        .iter()
+        .filter_map(|component| {
+            component
+                .designator
+                .strip_prefix(&prefix)?
+                .parse::<u32>()
+                .ok()
+        })
+        .max()
+        .unwrap_or(0)
+        + 1;
+    format!("{prefix}{next}")
+}
+
+fn coordinate(point: Point) -> Coordinate {
+    Coordinate {
+        x: point.x.to_string(),
+        y: point.y.to_string(),
+        unit: Unit::Native,
+    }
+}
+#[derive(Clone, Copy)]
+struct Camera {
+    vertical: f32,
+    center: Vec2,
+    scale: f32,
+}
+impl Camera {
+    fn fit(rect: Rect, (min, max): (Point, Point)) -> Self {
+        let width = ((max.x - min.x) as f32 / NATIVE_PER_MM).max(1.0);
+        let height = ((max.y - min.y) as f32 / NATIVE_PER_MM).max(1.0);
+        Self {
+            vertical: 1.,
+            center: Vec2::new(
+                (min.x as f32 + max.x as f32) / (2.0 * NATIVE_PER_MM),
+                (min.y as f32 + max.y as f32) / (2.0 * NATIVE_PER_MM),
+            ),
+            scale: ((rect.width() / width).min(rect.height() / height) * 0.9).clamp(0.05, 1000.0),
+        }
+    }
+    fn pan(&mut self, delta: Vec2) {
+        self.center -= delta * Vec2::new(1., self.vertical) / self.scale;
+    }
+    fn zoom_at(&mut self, rect: Rect, pointer: Pos2, factor: f32) {
+        let before =
+            self.center + (pointer - rect.center()) * Vec2::new(1., self.vertical) / self.scale;
+        self.scale = (self.scale * factor).clamp(0.05, 1000.0);
+        self.center =
+            before - (pointer - rect.center()) * Vec2::new(1., self.vertical) / self.scale;
+    }
+    fn center_on(&mut self, point: Point) {
+        self.center = Vec2::new(
+            point.x as f32 / NATIVE_PER_MM,
+            point.y as f32 / NATIVE_PER_MM,
+        );
+    }
+}
+
+struct View {
+    rect: Rect,
+    camera: Camera,
+}
+
+fn visible_canvas(available: Rect, clip: Rect) -> Rect {
+    available.intersect(clip)
+}
+
+impl View {
+    fn screen(&self, point: Point) -> Pos2 {
+        self.rect.center()
+            + (Vec2::new(
+                point.x as f32 / NATIVE_PER_MM,
+                point.y as f32 / NATIVE_PER_MM,
+            ) - self.camera.center)
+                * Vec2::new(1., self.camera.vertical)
+                * self.camera.scale
+    }
+    fn world_mm(&self, point: Pos2) -> Vec2 {
+        self.camera.center
+            + (point - self.rect.center()) * Vec2::new(1., self.camera.vertical) / self.camera.scale
+    }
+    fn native(&self, point: Pos2, grid: f32) -> Point {
+        let native = self.world_mm(point);
+        let step = grid_native_step(grid);
+        let snap = |millimeters: f32| {
+            (f64::from(millimeters) * f64::from(NATIVE_PER_MM) / step as f64).round() as i64 * step
+        };
+        Point::new(snap(native.x), snap(native.y))
+    }
+}
+
+fn bounds(state: &ProjectState, tab: Tab) -> (Point, Point) {
+    let mut points = Vec::new();
+    match tab {
+        Tab::Schematic => {
+            points.extend(state.schematic.components.iter().map(|item| item.position));
+            points.extend(
+                state
+                    .schematic
+                    .wires
+                    .iter()
+                    .flat_map(|item| item.vertices.iter().copied()),
+            );
+            points.extend(state.schematic.labels.iter().map(|item| item.position));
+        }
+        Tab::Pcb => {
+            points.extend(state.pcb.board.outline.iter().copied());
+            points.extend(state.pcb.components.iter().map(|item| item.position));
+            points.extend(
+                state
+                    .pcb
+                    .tracks
+                    .iter()
+                    .flat_map(|item| item.vertices.iter().copied()),
+            );
+        }
+        Tab::OutputJob => {}
+    }
+    let margin = (5.0 * NATIVE_PER_MM) as i64;
+    let x0 = points.iter().map(|p| p.x).min().unwrap_or(0) - margin;
+    let y0 = points.iter().map(|p| p.y).min().unwrap_or(0) - margin;
+    let x1 = points
+        .iter()
+        .map(|p| p.x)
+        .max()
+        .unwrap_or((50.0 * NATIVE_PER_MM) as i64)
+        + margin;
+    let y1 = points
+        .iter()
+        .map(|p| p.y)
+        .max()
+        .unwrap_or((40.0 * NATIVE_PER_MM) as i64)
+        + margin;
+    (Point::new(x0, y0), Point::new(x1, y1))
+}
+
+fn object_position(state: &ProjectState, tab: Tab, id: Id) -> Option<Point> {
+    match tab {
+        Tab::Schematic => state
+            .schematic
+            .components
+            .iter()
+            .find(|item| item.id == id)
+            .map(|item| item.position)
+            .or_else(|| {
+                state
+                    .schematic
+                    .wires
+                    .iter()
+                    .find(|item| item.id == id)
+                    .and_then(|item| item.vertices.first().copied())
+            })
+            .or_else(|| {
+                state
+                    .schematic
+                    .junctions
+                    .iter()
+                    .find(|item| item.id == id)
+                    .map(|item| item.position)
+            })
+            .or_else(|| {
+                state
+                    .schematic
+                    .labels
+                    .iter()
+                    .find(|item| item.id == id)
+                    .map(|item| item.position)
+            }),
+        Tab::Pcb => state
+            .pcb
+            .components
+            .iter()
+            .find(|item| item.id == id)
+            .map(|item| item.position)
+            .or_else(|| {
+                state
+                    .pcb
+                    .tracks
+                    .iter()
+                    .find(|item| item.id == id)
+                    .and_then(|item| item.vertices.first().copied())
+            })
+            .or_else(|| {
+                state
+                    .pcb
+                    .vias
+                    .iter()
+                    .find(|item| item.id == id)
+                    .map(|item| item.position)
+            })
+            .or_else(|| {
+                state
+                    .pcb
+                    .board
+                    .mounting_holes
+                    .iter()
+                    .find(|hole| hole.id == id)
+                    .map(|hole| hole.position)
+            })
+            .or_else(|| {
+                eda_engine::geometry::copper(state)
+                    .into_iter()
+                    .find(|shape| shape.object_id == id)
+                    .map(|shape| match shape.shape {
+                        eda_engine::geometry::Shape::Circle(center, _) => {
+                            Point::new(center.x as i64, center.y as i64)
+                        }
+                        eda_engine::geometry::Shape::Rect(min, max)
+                        | eda_engine::geometry::Shape::RoundedRect(min, max, _) => Point::new(
+                            ((min.x + max.x) / 2.0) as i64,
+                            ((min.y + max.y) / 2.0) as i64,
+                        ),
+                        eda_engine::geometry::Shape::Capsule(start, end, _) => Point::new(
+                            ((start.x + end.x) / 2.0) as i64,
+                            ((start.y + end.y) / 2.0) as i64,
+                        ),
+                    })
+            }),
+        Tab::OutputJob => None,
+    }
+}
+
+// Return the origin offset that places the picked pad exactly under the
+// grid-snapped cursor. A closer component reference point wins the pickup.
+fn component_pad_pickup(state: &ProjectState, view: &View, pointer: Pos2) -> Option<(Id, Point)> {
+    let mut distance = 12.0_f32.powi(2);
+    for part in &state.pcb.components {
+        distance = distance.min(view.screen(part.position).distance_sq(pointer));
+    }
+    let footprints: HashMap<_, _> = state
+        .footprints
+        .footprints
+        .iter()
+        .map(|f| (f.id, f))
+        .collect();
+    let mut nearest = None;
+    for part in &state.pcb.components {
+        let Some(fp) = footprints.get(&part.footprint_id) else {
+            continue;
+        };
+        for pad in &fp.pads {
+            let local = eda_engine::geometry::rotate(pad.position, part.rotation, part.bottom);
+            let center = Point::new(part.position.x + local.x, part.position.y + local.y);
+            let gap = view.screen(center).distance_sq(pointer);
+            if gap < distance {
+                distance = gap;
+                nearest = Some((part.id, Point::new(-local.x, -local.y)));
+            }
+        }
+    }
+    nearest
+}
+
+fn component_at(state: &ProjectState, tab: Tab, view: &View, pointer: Pos2) -> Option<Id> {
+    component_at_with_radius(state, tab, view, pointer, 24.0)
+}
+
+fn component_at_with_radius(
+    state: &ProjectState,
+    tab: Tab,
+    view: &View,
+    pointer: Pos2,
+    radius: f32,
+) -> Option<Id> {
+    let schematic = state.schematic.components.iter().map(|component| {
+        let mut gap = view.screen(component.position).distance_sq(pointer);
+        if let Some(symbol) = state
+            .symbols
+            .symbols
+            .iter()
+            .find(|symbol| symbol.id == component.symbol_id)
+        {
+            let corners: Vec<_> = symbol_body_corners(symbol)
+                .into_iter()
+                .map(|local| {
+                    view.screen(symbol_world(component.position, local, component.rotation))
+                })
+                .collect();
+            if Rect::from_points(&corners).expand(8.0).contains(pointer) {
+                gap = 0.0;
+            }
+            for pin in &symbol.pins {
+                let at = view.screen(symbol_world(
+                    component.position,
+                    pin.position,
+                    component.rotation,
+                ));
+                gap = gap.min(at.distance_sq(pointer));
+            }
+        }
+        (component.id, gap)
+    });
+    let pcb = state.pcb.components.iter().map(|component| {
+        (
+            component.id,
+            view.screen(component.position).distance_sq(pointer),
+        )
+    });
+    let nearest = match tab {
+        Tab::Schematic => schematic.min_by(|left, right| left.1.total_cmp(&right.1)),
+        Tab::Pcb => pcb.min_by(|left, right| left.1.total_cmp(&right.1)),
+        Tab::OutputJob => None,
+    };
+    nearest
+        .filter(|(_, gap)| *gap <= radius.powi(2))
+        .map(|(id, _)| id)
+}
+
+fn track_at(
+    state: &ProjectState,
+    view: &View,
+    pos: Pos2,
+    top: bool,
+    bottom: bool,
+    active: Layer,
+) -> Option<(Id, usize)> {
+    // Leave the component origin available as a placement handle when copper crosses it.
+    if component_at_with_radius(state, Tab::Pcb, view, pos, 5.).is_some() {
+        return None;
+    }
+    state
+        .pcb
+        .tracks
+        .iter()
+        .filter(|t| {
+            (top && t.layer == Layer::TopCopper) || (bottom && t.layer == Layer::BottomCopper)
+        })
+        .flat_map(|t| {
+            t.vertices.windows(2).enumerate().filter_map(move |(i, p)| {
+                let a = view.screen(p[0]);
+                let b = view.screen(p[1]);
+                let ab = b - a;
+                let fraction = ((pos - a).dot(ab) / ab.length_sq().max(f32::EPSILON)).clamp(0., 1.);
+                let gap = (pos - (a + ab * fraction)).length();
+                let tolerance = 4.0 + t.width as f32 * view.camera.scale / (2. * NATIVE_PER_MM);
+                (gap <= tolerance).then_some((t.id, i, gap, t.layer != active))
+            })
+        })
+        .min_by(|a, b| a.2.total_cmp(&b.2).then(a.3.cmp(&b.3)))
+        .map(|(id, i, _, _)| (id, i))
+}
+
+fn wire_at(state: &ProjectState, view: &View, pointer: Pos2) -> Option<Id> {
+    state
+        .schematic
+        .wires
+        .iter()
+        .flat_map(|wire| {
+            wire.vertices.windows(2).map(move |pair| {
+                let start = view.screen(pair[0]);
+                let end = view.screen(pair[1]);
+                let delta = end - start;
+                let length_sq = delta.length_sq();
+                let fraction = if length_sq > 0.0 {
+                    ((pointer - start).dot(delta) / length_sq).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                (wire.id, (start + delta * fraction).distance_sq(pointer))
+            })
+        })
+        .min_by(|left, right| left.1.total_cmp(&right.1))
+        .filter(|(_, distance_sq)| *distance_sq <= 8.0_f32.powi(2))
+        .map(|(id, _)| id)
+}
+
+fn wire_vertex_at(
+    state: &ProjectState,
+    view: &View,
+    pointer: Pos2,
+    wire_id: Id,
+) -> Option<(Id, usize)> {
+    state
+        .schematic
+        .wires
+        .iter()
+        .find(|wire| wire.id == wire_id)?
+        .vertices
+        .iter()
+        .enumerate()
+        .min_by(|left, right| {
+            view.screen(*left.1)
+                .distance_sq(pointer)
+                .total_cmp(&view.screen(*right.1).distance_sq(pointer))
+        })
+        .filter(|(_, point)| view.screen(**point).distance_sq(pointer) <= 10.0_f32.powi(2))
+        .map(|(index, _)| (wire_id, index))
+}
+
+fn wire_segment_at(
+    state: &ProjectState,
+    view: &View,
+    pointer: Pos2,
+    wire_id: Id,
+) -> Option<(Id, usize)> {
+    state
+        .schematic
+        .wires
+        .iter()
+        .find(|wire| wire.id == wire_id)?
+        .vertices
+        .windows(2)
+        .enumerate()
+        .map(|(index, pair)| {
+            let start = view.screen(pair[0]);
+            let end = view.screen(pair[1]);
+            let delta = end - start;
+            let length_sq = delta.length_sq();
+            let fraction = if length_sq > 0.0 {
+                ((pointer - start).dot(delta) / length_sq).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            (index, (start + delta * fraction).distance_sq(pointer))
+        })
+        .min_by(|left, right| left.1.total_cmp(&right.1))
+        .filter(|(_, distance_sq)| *distance_sq <= 8.0_f32.powi(2))
+        .map(|(index, _)| (wire_id, index))
+}
+
+fn rotate_schematic_point(point: Point, rotation: u16) -> Point {
+    match rotation {
+        90 => Point::new(-point.y, point.x),
+        180 => Point::new(-point.x, -point.y),
+        270 => Point::new(point.y, -point.x),
+        _ => point,
+    }
+}
+
+fn symbol_world(position: Point, local: Point, rotation: u16) -> Point {
+    let rotated = rotate_schematic_point(local, rotation);
+    Point::new(position.x + rotated.x, position.y + rotated.y)
+}
+
+fn symbol_body_corners(symbol: &eda_model::Symbol) -> [Point; 4] {
+    let mut points = symbol.artwork.iter().flat_map(|stroke| &stroke.vertices);
+    if let Some(&first) = points.next() {
+        let (mut min, mut max) = (first, first);
+        for p in points {
+            min.x = min.x.min(p.x);
+            min.y = min.y.min(p.y);
+            max.x = max.x.max(p.x);
+            max.y = max.y.max(p.y);
+        }
+        return [min, Point::new(max.x, min.y), max, Point::new(min.x, max.y)];
+    }
+    let directional = symbol.pins.iter().any(|pin| {
+        pin.position.x != 0 || pin.position.y < 0 || (symbol.pins.len() == 1 && pin.position.y != 0)
+    });
+    if directional {
+        let passive = symbol.pins.len() <= 2 && symbol.pins.iter().all(|pin| pin.position.x == 0);
+        let half_width = if passive { 2.54 } else { 5.0 };
+        let side_y: Vec<_> = symbol
+            .pins
+            .iter()
+            .filter(|pin| pin.position.x != 0)
+            .map(|pin| pin.position.y as f32 / NATIVE_PER_MM)
+            .collect();
+        let top = side_y.iter().copied().fold(-5.0_f32, |a, b| a.min(b - 4.0));
+        let bottom = side_y.iter().copied().fold(5.0_f32, |a, b| a.max(b + 4.0));
+        return [
+            Point::new(
+                (-half_width * NATIVE_PER_MM) as i64,
+                (top * NATIVE_PER_MM) as i64,
+            ),
+            Point::new(
+                (half_width * NATIVE_PER_MM) as i64,
+                (top * NATIVE_PER_MM) as i64,
+            ),
+            Point::new(
+                (half_width * NATIVE_PER_MM) as i64,
+                (bottom * NATIVE_PER_MM) as i64,
+            ),
+            Point::new(
+                (-half_width * NATIVE_PER_MM) as i64,
+                (bottom * NATIVE_PER_MM) as i64,
+            ),
+        ];
+    }
+    let lead = (-2.54 * NATIVE_PER_MM) as i64;
+    let body_end = (-10.0 * NATIVE_PER_MM) as i64;
+    let body_margin = (1.27 * NATIVE_PER_MM) as i64;
+    let min_y = symbol
+        .pins
+        .iter()
+        .map(|pin| pin.position.y)
+        .min()
+        .unwrap_or(0);
+    let max_y = symbol
+        .pins
+        .iter()
+        .map(|pin| pin.position.y)
+        .max()
+        .unwrap_or(0);
+    [
+        Point::new(body_end, min_y - body_margin),
+        Point::new(lead, min_y - body_margin),
+        Point::new(lead, max_y + body_margin),
+        Point::new(body_end, max_y + body_margin),
+    ]
+}
+
+fn schematic_hotspot_at(state: &ProjectState, view: &View, pointer: Pos2) -> Option<Point> {
+    let mut nearest: Option<(f32, Point)> = None;
+    for component in &state.schematic.components {
+        let Some(symbol) = state
+            .symbols
+            .symbols
+            .iter()
+            .find(|symbol| symbol.id == component.symbol_id)
+        else {
+            continue;
+        };
+        for pin in &symbol.pins {
+            let position = symbol_world(component.position, pin.position, component.rotation);
+            let gap = view.screen(position).distance_sq(pointer);
+            if gap <= 12.0_f32.powi(2) && nearest.is_none_or(|(best, _)| gap < best) {
+                nearest = Some((gap, position));
+            }
+        }
+    }
+    for wire in &state.schematic.wires {
+        for position in &wire.vertices {
+            let gap = view.screen(*position).distance_sq(pointer);
+            if gap <= 12.0_f32.powi(2) && nearest.is_none_or(|(best, _)| gap < best) {
+                nearest = Some((gap, *position));
+            }
+        }
+    }
+    nearest.map(|(_, position)| position)
+}
+
+fn draw_symbol(
+    painter: &egui::Painter,
+    view: &View,
+    symbol: &eda_model::Symbol,
+    position: Point,
+    rotation: u16,
+    labels: (&str, &str),
+    color: Color32,
+) {
+    let (designator, value) = labels;
+    let corners = symbol_body_corners(symbol);
+    if symbol.artwork.is_empty() {
+        let directional = symbol.pins.iter().any(|pin| {
+            pin.position.x != 0
+                || pin.position.y < 0
+                || (symbol.pins.len() == 1 && pin.position.y != 0)
+        });
+        painter.add(egui::Shape::convex_polygon(
+            corners
+                .into_iter()
+                .map(|point| view.screen(symbol_world(position, point, rotation)))
+                .collect(),
+            Color32::from_rgb(241, 245, 252),
+            Stroke::new(1.5, color),
+        ));
+        for pin in &symbol.pins {
+            let hotspot = view.screen(symbol_world(position, pin.position, rotation));
+            let shoulder_local = if directional {
+                if pin.position.x < corners[0].x {
+                    Point::new(corners[0].x, pin.position.y)
+                } else if pin.position.x > corners[1].x {
+                    Point::new(corners[1].x, pin.position.y)
+                } else if pin.position.y < corners[0].y {
+                    Point::new(pin.position.x, corners[0].y)
+                } else {
+                    Point::new(pin.position.x, corners[2].y)
+                }
+            } else {
+                Point::new(
+                    pin.position.x - (2.54 * NATIVE_PER_MM) as i64,
+                    pin.position.y,
+                )
+            };
+            let shoulder = view.screen(symbol_world(position, shoulder_local, rotation));
+            painter.line_segment([hotspot, shoulder], Stroke::new(1.2, color));
+            painter.circle_filled(hotspot, 3.0, Color32::from_rgb(28, 110, 68));
+            if view.camera.scale >= 6.0 {
+                painter.text(
+                    shoulder,
+                    egui::Align2::LEFT_CENTER,
+                    &pin.number,
+                    egui::FontId::proportional(10.0),
+                    color,
+                );
+            }
+        }
+    } else {
+        for graphic in &symbol.artwork {
+            let vertices = graphic
+                .vertices
+                .iter()
+                .map(|&p| view.screen(symbol_world(position, p, rotation)))
+                .collect();
+            let width = graphic.width as f32 / NATIVE_PER_MM * view.camera.scale;
+            if graphic.filled {
+                painter.add(egui::Shape::convex_polygon(
+                    vertices,
+                    color,
+                    Stroke::new(width, color),
+                ));
+            } else {
+                painter.add(egui::Shape::line(
+                    vertices,
+                    Stroke::new(width.max(0.8), color),
+                ));
+            }
+        }
+        for pin in &symbol.pins {
+            let at = view.screen(symbol_world(position, pin.position, rotation));
+            painter.circle_filled(at, 2.0, Color32::from_rgb(28, 110, 68));
+        }
+    }
+    let label_bounds =
+        Rect::from_points(&corners.map(|p| view.screen(symbol_world(position, p, rotation))));
+    painter.text(
+        label_bounds.left_top() + Vec2::new(0.0, -4.0),
+        egui::Align2::LEFT_BOTTOM,
+        designator,
+        egui::FontId::proportional((view.camera.scale * 2.0).clamp(5.0, 13.0)),
+        color,
+    );
+    if !value.is_empty() {
+        painter.text(
+            label_bounds.left_bottom() + Vec2::new(0.0, 4.0),
+            egui::Align2::LEFT_TOP,
+            value,
+            egui::FontId::proportional((view.camera.scale * 1.7).clamp(6.0, 11.0)),
+            Color32::from_rgb(68, 74, 83),
+        );
+    }
+}
+
+// Split the simple board outline at its vertex heights. Within each band the
+// paired boundary edges form trapezoids, including on boards with inward notches.
+fn board_fill(outline: &[Pos2], color: Color32) -> egui::Mesh {
+    let mut mesh = egui::Mesh::default();
+    let mut heights: Vec<_> = outline.iter().map(|p| p.y).collect();
+    heights.sort_by(f32::total_cmp);
+    heights.dedup();
+    for band in heights.windows(2) {
+        let (top, bottom) = (band[0], band[1]);
+        let mut edges: Vec<_> = outline
+            .iter()
+            .zip(outline.iter().cycle().skip(1))
+            .filter_map(|(&a, &b)| {
+                if a.y == b.y || a.y.min(b.y) > top || a.y.max(b.y) < bottom {
+                    return None;
+                }
+                let x = |y| a.x + (b.x - a.x) * ((y - a.y) / (b.y - a.y));
+                Some((x(top), x(bottom)))
+            })
+            .collect();
+        edges.sort_by(|a, b| (a.0 + a.1).total_cmp(&(b.0 + b.1)));
+        for pair in edges.as_chunks::<2>().0 {
+            let base = mesh.vertices.len() as u32;
+            for p in [
+                Pos2::new(pair[0].0, top),
+                Pos2::new(pair[1].0, top),
+                Pos2::new(pair[1].1, bottom),
+                Pos2::new(pair[0].1, bottom),
+            ] {
+                mesh.colored_vertex(p, color);
+            }
+            mesh.add_triangle(base, base + 1, base + 2);
+            mesh.add_triangle(base, base + 2, base + 3);
+        }
+    }
+    mesh
+}
+
+fn draw_grid(painter: &egui::Painter, view: &View, grid_mm: f32, fine: Color32, coarse: Color32) {
+    let step = grid_native_step(grid_mm);
+    let snap_pixels = step as f32 / NATIVE_PER_MM * view.camera.scale;
+    let stride = grid_display_stride(snap_pixels);
+    let dot_step = step * stride;
+    let dot_pixels = snap_pixels * stride as f32;
+    let radius = (0.75 + (dot_pixels - 16.0) / 80.0).clamp(0.75, 1.35);
+    let world = Rect::from_two_pos(
+        view.world_mm(view.rect.min).to_pos2(),
+        view.world_mm(view.rect.max).to_pos2(),
+    );
+    let upper_left = world.min;
+    let lower_right = world.max;
+    let left = (f64::from(upper_left.x) * f64::from(NATIVE_PER_MM)) as i64;
+    let top = (f64::from(upper_left.y) * f64::from(NATIVE_PER_MM)) as i64;
+    let right = (f64::from(lower_right.x) * f64::from(NATIVE_PER_MM)) as i64;
+    let bottom = (f64::from(lower_right.y) * f64::from(NATIVE_PER_MM)) as i64;
+    for ix in left.div_euclid(dot_step)..=right.div_euclid(dot_step) + 1 {
+        for iy in top.div_euclid(dot_step)..=bottom.div_euclid(dot_step) + 1 {
+            let point = view.screen(Point::new(ix * dot_step, iy * dot_step));
+            if view.rect.contains(point) {
+                let major = ix.rem_euclid(5) == 0 && iy.rem_euclid(5) == 0;
+                painter.circle_filled(
+                    point,
+                    if major { radius + 0.35 } else { radius },
+                    if major { coarse } else { fine },
+                );
+            }
+        }
+    }
+}
+
+/// Show fewer snap-grid points at overview scale without changing placement snap.
+fn grid_display_stride(snap_pixels: f32) -> i64 {
+    if !snap_pixels.is_finite() || snap_pixels <= 0.0 {
+        return 1;
+    }
+    let mut decade = 1_i64;
+    for _ in 0..17 {
+        for multiplier in [1_i64, 2, 5] {
+            let stride = decade * multiplier;
+            if snap_pixels * stride as f32 >= 18.0 {
+                return stride;
+            }
+        }
+        decade *= 10;
+    }
+    decade
+}
+
+fn label_ink_penalty(
+    rect: Rect,
+    state: &ProjectState,
+    view: &View,
+    placed_labels: &[Rect],
+) -> usize {
+    let mut penalty = placed_labels
+        .iter()
+        .filter(|other| rect.intersects(**other))
+        .count()
+        * 3;
+    if !view.rect.contains_rect(rect) {
+        penalty += 4;
+    }
+    let inner = rect.shrink(1.0);
+    for wire in &state.schematic.wires {
+        for pair in wire.vertices.windows(2) {
+            let a = view.screen(pair[0]);
+            let b = view.screen(pair[1]);
+            if (a.x - b.x).abs() < 0.5 {
+                if a.x > inner.left()
+                    && a.x < inner.right()
+                    && a.y.max(b.y) > inner.top()
+                    && a.y.min(b.y) < inner.bottom()
+                {
+                    penalty += 2;
+                }
+            } else if (a.y - b.y).abs() < 0.5
+                && a.y > inner.top()
+                && a.y < inner.bottom()
+                && a.x.max(b.x) > inner.left()
+                && a.x.min(b.x) < inner.right()
+            {
+                penalty += 2;
+            }
+        }
+    }
+    for component in &state.schematic.components {
+        if let Some(symbol) = state
+            .symbols
+            .symbols
+            .iter()
+            .find(|symbol| symbol.id == component.symbol_id)
+        {
+            let corners: Vec<_> = symbol_body_corners(symbol)
+                .into_iter()
+                .map(|local| {
+                    view.screen(symbol_world(component.position, local, component.rotation))
+                })
+                .collect();
+            if inner.intersects(Rect::from_points(&corners).expand(2.0)) {
+                penalty += 5;
+            }
+        }
+    }
+    penalty
+}
+
+fn draw_schematic(
+    painter: &egui::Painter,
+    state: &ProjectState,
+    view: &View,
+    selected: Option<Id>,
+) {
+    for wire in &state.schematic.wires {
+        let selected_wire = selected == Some(wire.id);
+        for pair in wire.vertices.windows(2) {
+            painter.line_segment(
+                [view.screen(pair[0]), view.screen(pair[1])],
+                Stroke::new(
+                    2.0,
+                    if selected_wire {
+                        Color32::from_rgb(203, 92, 0)
+                    } else {
+                        Color32::from_rgb(28, 110, 68)
+                    },
+                ),
+            );
+        }
+        if selected_wire {
+            for vertex in &wire.vertices {
+                painter.circle_filled(view.screen(*vertex), 3.5, Color32::from_rgb(203, 92, 0));
+            }
+        }
+    }
+    for junction in &state.schematic.junctions {
+        painter.circle_filled(
+            view.screen(junction.position),
+            4.0,
+            Color32::from_rgb(28, 110, 68),
+        );
+    }
+    for component in &state.schematic.components {
+        let color = if selected == Some(component.id) {
+            Color32::from_rgb(203, 92, 0)
+        } else {
+            Color32::from_rgb(44, 70, 119)
+        };
+        if let Some(symbol) = state
+            .symbols
+            .symbols
+            .iter()
+            .find(|symbol| symbol.id == component.symbol_id)
+        {
+            draw_symbol(
+                painter,
+                view,
+                symbol,
+                component.position,
+                component.rotation,
+                (&component.designator, &component.value),
+                color,
+            );
+        }
+    }
+    let label_color = Color32::from_rgb(135, 46, 70);
+    let font = egui::FontId::proportional((view.camera.scale * 2.0).clamp(5.0, 13.0));
+    let mut placed_labels = Vec::new();
+    for label in &state.schematic.labels {
+        let anchor = view.screen(label.position);
+        let galley = painter.layout_no_wrap(label.name.clone(), font.clone(), label_color);
+        let size = galley.size();
+        let left = Rect::from_min_size(Pos2::new(anchor.x, anchor.y - size.y), size);
+        let right = Rect::from_min_size(Pos2::new(anchor.x - size.x, anchor.y - size.y), size);
+        let rect = if label_ink_penalty(right, state, view, &placed_labels)
+            < label_ink_penalty(left, state, view, &placed_labels)
+        {
+            right
+        } else {
+            left
+        };
+        painter.galley(rect.min, galley, label_color);
+        placed_labels.push(rect);
+    }
+}
+
+#[derive(Clone, Copy)]
+struct PcbViewOptions {
+    top: bool,
+    bottom: bool,
+    connections: bool,
+    highlight: Option<Id>,
+}
+
+// A circular Gerber aperture sweeps a disk along each segment, including its ends.
+fn draw_track_segment(painter: &egui::Painter, segment: [Pos2; 2], width: f32, color: Color32) {
+    painter.line_segment(segment, Stroke::new(width, color));
+    for end in segment {
+        painter.circle_filled(end, width * 0.5, color);
+    }
+}
+
+fn draw_pcb(
+    painter: &egui::Painter,
+    state: &ProjectState,
+    view: &View,
+    selected: Option<Id>,
+    ratsnest: &[(Point, Point)],
+    options: PcbViewOptions,
+) {
+    if options.connections {
+        for (start, end) in ratsnest {
+            painter.line_segment(
+                [view.screen(*start), view.screen(*end)],
+                Stroke::new(1.0, Color32::from_rgb(180, 180, 90)),
+            );
+        }
+    }
+    for pair in state.pcb.board.outline.windows(2) {
+        painter.line_segment(
+            [view.screen(pair[0]), view.screen(pair[1])],
+            Stroke::new(2.0, Color32::WHITE),
+        );
+    }
+    if let (Some(first), Some(last)) = (
+        state.pcb.board.outline.first(),
+        state.pcb.board.outline.last(),
+    ) {
+        painter.line_segment(
+            [view.screen(*last), view.screen(*first)],
+            Stroke::new(2.0, Color32::WHITE),
+        );
+    }
+    let copper = eda_engine::geometry::copper(state);
+    let by_id: HashMap<_, _> = copper
+        .iter()
+        .map(|shape| (shape.object_id, shape))
+        .collect();
+    for component in &state.pcb.components {
+        let mut bounds: Option<(f64, f64, f64, f64)> = None;
+        for pad in state
+            .pcb
+            .pads
+            .iter()
+            .filter(|pad| pad.component_id == component.id)
+        {
+            if let Some(shape) = by_id.get(&pad.id) {
+                let (left, top, right, bottom) = match shape.shape {
+                    eda_engine::geometry::Shape::Circle(center, radius) => (
+                        center.x - radius,
+                        center.y - radius,
+                        center.x + radius,
+                        center.y + radius,
+                    ),
+                    eda_engine::geometry::Shape::Rect(min, max)
+                    | eda_engine::geometry::Shape::RoundedRect(min, max, _) => {
+                        (min.x, min.y, max.x, max.y)
+                    }
+                    eda_engine::geometry::Shape::Capsule(..) => continue,
+                };
+                bounds = Some(match bounds {
+                    Some((x0, y0, x1, y1)) => {
+                        (x0.min(left), y0.min(top), x1.max(right), y1.max(bottom))
+                    }
+                    None => (left, top, right, bottom),
+                });
+            }
+        }
+        let origin = component.position;
+        let (left, top, right, bottom) = bounds.unwrap_or((
+            origin.x as f64,
+            origin.y as f64,
+            origin.x as f64,
+            origin.y as f64,
+        ));
+        let margin = NATIVE_PER_MM as f64 * 0.45;
+        let rect = Rect::from_two_pos(
+            view.screen(Point::new((left - margin) as i64, (top - margin) as i64)),
+            view.screen(Point::new(
+                (right + margin) as i64,
+                (bottom + margin) as i64,
+            )),
+        );
+        let color = if selected == Some(component.id) {
+            Color32::YELLOW
+        } else {
+            Color32::from_rgb(230, 170, 80)
+        };
+        if let Some(fp) = state
+            .footprints
+            .footprints
+            .iter()
+            .find(|f| f.id == component.footprint_id)
+            && !fp.legend.is_empty()
+        {
+            for line in &fp.legend {
+                let vertices = line
+                    .vertices
+                    .iter()
+                    .map(|&p| {
+                        let q =
+                            eda_engine::geometry::rotate(p, component.rotation, component.bottom);
+                        view.screen(Point::new(origin.x + q.x, origin.y + q.y))
+                    })
+                    .collect();
+                painter.add(egui::Shape::line(
+                    vertices,
+                    Stroke::new(
+                        (line.width as f32 / NATIVE_PER_MM * view.camera.scale).max(1.),
+                        color,
+                    ),
+                ));
+            }
+        } else {
+            painter.rect_stroke(rect, 1.0, Stroke::new(1.0, color), egui::StrokeKind::Middle);
+        }
+        painter.text(
+            rect.left_top() + Vec2::new(1.0, -7.0),
+            egui::Align2::LEFT_BOTTOM,
+            &component.designator,
+            egui::FontId::proportional(11.0),
+            color,
+        );
+    }
+    for layer in [Layer::BottomCopper, Layer::TopCopper] {
+        if (layer == Layer::TopCopper && !options.top)
+            || (layer == Layer::BottomCopper && !options.bottom)
+        {
+            continue;
+        }
+        for track in state.pcb.tracks.iter().filter(|track| track.layer == layer) {
+            let color = if selected == Some(track.id) {
+                Color32::YELLOW
+            } else {
+                pcb_copper_color(layer, Some(track.net_id), options.highlight)
+            };
+            let width = (track.width as f32 / NATIVE_PER_MM * view.camera.scale).max(1.0);
+            for pair in track.vertices.windows(2) {
+                draw_track_segment(
+                    painter,
+                    [view.screen(pair[0]), view.screen(pair[1])],
+                    width,
+                    color,
+                );
+            }
+        }
+    }
+    let pad_by_id: HashMap<_, _> = state.pcb.pads.iter().map(|pad| (pad.id, pad)).collect();
+    for shape in copper
+        .iter()
+        .filter(|shape| pad_by_id.contains_key(&shape.object_id))
+    {
+        let visible_layer = if options.top && shape.layers & 1 != 0 {
+            Some(Layer::TopCopper)
+        } else if options.bottom && shape.layers & 2 != 0 {
+            Some(Layer::BottomCopper)
+        } else {
+            None
+        };
+        let Some(layer) = visible_layer else { continue };
+        let color = pcb_copper_color(layer, shape.net_id, options.highlight);
+        match shape.shape {
+            eda_engine::geometry::Shape::Circle(center, radius) => {
+                painter.circle_filled(
+                    view.screen(Point::new(center.x as i64, center.y as i64)),
+                    (radius as f32 / NATIVE_PER_MM * view.camera.scale).max(2.0),
+                    color,
+                );
+            }
+            eda_engine::geometry::Shape::Rect(min, max)
+            | eda_engine::geometry::Shape::RoundedRect(min, max, _) => {
+                let rect = Rect::from_two_pos(
+                    view.screen(Point::new(min.x as i64, min.y as i64)),
+                    view.screen(Point::new(max.x as i64, max.y as i64)),
+                );
+                if let eda_engine::geometry::Shape::RoundedRect(_, _, radius) = shape.shape {
+                    let radius = radius as f32 / NATIVE_PER_MM * view.camera.scale;
+                    let mut points = Vec::new();
+                    egui::epaint::tessellator::path::rounded_rectangle(
+                        &mut points,
+                        egui::epaint::RoundedRect::new(rect, radius),
+                    );
+                    painter.add(egui::Shape::convex_polygon(points, color, Stroke::NONE));
+                } else {
+                    painter.rect_filled(rect, 0.0, color);
+                }
+            }
+            eda_engine::geometry::Shape::Capsule(..) => {}
+        }
+        if let Some((center, radius)) = shape.drill {
+            painter.circle_filled(
+                view.screen(Point::new(center.x as i64, center.y as i64)),
+                (radius as f32 / NATIVE_PER_MM * view.camera.scale).max(1.0),
+                Color32::from_rgb(25, 47, 42),
+            );
+        }
+    }
+    if options.top || options.bottom {
+        for via in &state.pcb.vias {
+            let center = view.screen(via.position);
+            let color = if options.highlight.is_some_and(|id| id != via.net_id) {
+                Color32::from_rgb(80, 75, 65)
+            } else {
+                Color32::from_rgb(235, 190, 90)
+            };
+            painter.circle_filled(
+                center,
+                (via.diameter as f32 / NATIVE_PER_MM * view.camera.scale / 2.0).max(2.0),
+                color,
+            );
+            painter.circle_filled(
+                center,
+                (via.drill as f32 / NATIVE_PER_MM * view.camera.scale / 2.0).max(1.0),
+                Color32::from_rgb(25, 47, 42),
+            );
+        }
+    }
+    for hole in &state.pcb.board.mounting_holes {
+        let radius = hole.diameter as f32 * view.camera.scale / (2.0 * NATIVE_PER_MM);
+        painter.circle(
+            view.screen(hole.position),
+            radius.max(1.0),
+            Color32::from_rgb(25, 47, 42),
+            Stroke::new(
+                1.0,
+                if selected == Some(hole.id) {
+                    Color32::YELLOW
+                } else {
+                    Color32::LIGHT_GRAY
+                },
+            ),
+        );
+    }
+}
+
+fn pcb_copper_color(layer: Layer, net: Option<Id>, highlighted: Option<Id>) -> Color32 {
+    if highlighted.is_some() && net != highlighted {
+        return Color32::from_rgb(75, 78, 78);
+    }
+    if layer == Layer::TopCopper {
+        Color32::from_rgb(230, 90, 70)
+    } else {
+        Color32::from_rgb(75, 115, 230)
+    }
+}
+
+fn ratsnest(state: &ProjectState) -> Vec<(Point, Point)> {
+    use eda_engine::geometry::{Shape, copper, copper_groups};
+    let shapes = copper(state);
+    let mut lines = Vec::new();
+    for net in &state.pcb.nets {
+        let members: Vec<_> = shapes.iter().filter(|s| s.net_id == Some(net.id)).collect();
+        let groups = copper_groups(&members);
+        let mut pads = Vec::new();
+        for (shape, group) in members.into_iter().zip(groups) {
+            if !net.member_pad_ids.contains(&shape.object_id) {
+                continue;
+            }
+            let (x, y) = match shape.shape {
+                Shape::Circle(p, _) => (p.x, p.y),
+                Shape::Rect(a, b) | Shape::RoundedRect(a, b, _) => {
+                    ((a.x + b.x) * 0.5, (a.y + b.y) * 0.5)
+                }
+                Shape::Capsule(..) => continue,
+            };
+            pads.push((Point::new(x.round() as i64, y.round() as i64), group));
+        }
+        // Join the closest pair of still-disconnected pad islands.
+        loop {
+            let mut best = None;
+            for (i, &(a, g)) in pads.iter().enumerate() {
+                for &(b, h) in &pads[i + 1..] {
+                    if g == h {
+                        continue;
+                    }
+                    let dist = (a.x as f64 - b.x as f64).hypot(a.y as f64 - b.y as f64);
+                    if best.is_none_or(|(d, _, _, _, _)| dist < d) {
+                        best = Some((dist, a, b, g, h));
+                    }
+                }
+            }
+            let Some((_, a, b, g, h)) = best else {
+                break;
+            };
+            lines.push((a, b));
+            for (_, group) in &mut pads {
+                if *group == h {
+                    *group = g;
+                }
+            }
+        }
+    }
+    lines
+}
+
+fn pad_at(state: &ProjectState, view: &View, pointer: Pos2, layer: Layer) -> Option<(Id, Point)> {
+    let mut nearest: Option<(f32, Id, Point)> = None;
+    for shape in eda_engine::geometry::copper(state) {
+        if shape.layers & (if layer == Layer::TopCopper { 1 } else { 2 }) == 0 {
+            continue;
+        }
+        let Some(pad) = state.pcb.pads.iter().find(|pad| pad.id == shape.object_id) else {
+            continue;
+        };
+        let Some(net_id) = pad.net_id else {
+            continue;
+        };
+        let center = match shape.shape {
+            eda_engine::geometry::Shape::Circle(center, _) => center,
+            eda_engine::geometry::Shape::Rect(min, max)
+            | eda_engine::geometry::Shape::RoundedRect(min, max, _) => eda_engine::geometry::P {
+                x: (min.x + max.x) / 2.0,
+                y: (min.y + max.y) / 2.0,
+            },
+            eda_engine::geometry::Shape::Capsule(_, _, _) => continue,
+        };
+        let center = Point::new(center.x as i64, center.y as i64);
+        let gap = view.screen(center).distance_sq(pointer);
+        if gap < 12.0_f32.powi(2) && nearest.is_none_or(|(best, _, _)| gap < best) {
+            nearest = Some((gap, net_id, center));
+        }
+    }
+    nearest.map(|(_, net_id, center)| (net_id, center))
+}
+
+#[cfg(test)]
+mod workspace_tests {
+    use super::{
+        Camera, ComponentDraft, CornerStyle, Tab, View, bounds, component_at, corner_path,
+        grid_display_stride, grid_native_step, label_ink_penalty, next_designator, object_position,
+        ratsnest, schematic_hotspot_at, symbol_body_corners, symbol_world, sync_component_draft,
+        visible_canvas, wire_segment_at, wire_vertex_at,
+    };
+    use eda_model::Point;
+    use eframe::egui::{Pos2, Rect, Vec2};
+
+    #[test]
+    fn schematic_and_pcb_corner_paths_use_only_the_selected_angles() {
+        let start = Point::new(0, 0);
+        let end = Point::new(7_000, 3_000);
+        for direction in [true, false] {
+            let mut previous = start;
+            for next in corner_path(start, end, CornerStyle::Orthogonal, direction) {
+                assert!(previous.x == next.x || previous.y == next.y);
+                previous = next;
+            }
+            let mut previous = start;
+            for next in corner_path(start, end, CornerStyle::Track45, direction) {
+                let dx = (next.x - previous.x).abs();
+                let dy = (next.y - previous.y).abs();
+                assert!(dx == 0 || dy == 0 || dx == dy);
+                previous = next;
+            }
+        }
+        assert_eq!(
+            corner_path(start, Point::new(5, 5), CornerStyle::Track45, true),
+            vec![Point::new(5, 5)]
+        );
+    }
+
+    #[test]
+    fn repeated_component_placement_advances_prefix_number() {
+        let state = eda_engine::fixture::power_io();
+        let connector = state
+            .schematic
+            .components
+            .iter()
+            .find(|component| component.designator == "J1")
+            .expect("reference connector");
+        let test_point = state
+            .schematic
+            .components
+            .iter()
+            .find(|component| component.designator == "TP1")
+            .expect("reference test point");
+        assert_eq!(next_designator(&state, connector.symbol_id), "J4");
+        assert_eq!(next_designator(&state, test_point.symbol_id), "TP6");
+    }
+
+    #[test]
+    fn viewport_keeps_cursor_position_during_zoom_and_pan() {
+        let state = eda_engine::fixture::power_io();
+        let rect = Rect::from_min_size(Pos2::new(30.0, 20.0), Vec2::new(900.0, 600.0));
+        let mut camera = Camera::fit(rect, bounds(&state, Tab::Schematic));
+        let anchor = Pos2::new(220.0, 310.0);
+        let before = View { rect, camera }.native(anchor, 0.001);
+        camera.zoom_at(rect, anchor, 2.0);
+        let after = View { rect, camera }.native(anchor, 0.001);
+        assert!((before.x - after.x).abs() < 1000);
+        assert!((before.y - after.y).abs() < 1000);
+
+        let component = state
+            .schematic
+            .components
+            .first()
+            .expect("fixture component");
+        let original = View { rect, camera }.screen(component.position);
+        assert_eq!(
+            component_at(&state, Tab::Schematic, &View { rect, camera }, original),
+            Some(component.id)
+        );
+        let pan = Vec2::new(40.0, -25.0);
+        camera.pan(pan);
+        let moved = View { rect, camera }.screen(component.position);
+        assert!((moved.x - original.x - pan.x).abs() < 0.01);
+        assert!((moved.y - original.y - pan.y).abs() < 0.01);
+    }
+
+    #[test]
+    fn zoom_controls_return_to_the_same_view_and_grid_thins_without_changing_snap() {
+        let rect = Rect::from_min_size(Pos2::new(30.0, 20.0), Vec2::new(900.0, 600.0));
+        let mut camera = Camera {
+            vertical: 1.,
+            center: Vec2::new(12.0, 8.0),
+            scale: 10.0,
+        };
+        let original = camera;
+        let anchor = Pos2::new(220.0, 310.0);
+        camera.zoom_at(rect, anchor, 1.5);
+        camera.zoom_at(rect, anchor, 1.0 / 1.5);
+        assert!((camera.scale - original.scale).abs() < 0.0001);
+        assert!((camera.center - original.center).length() < 0.0001);
+
+        let snap = grid_native_step(0.5);
+        assert_eq!(grid_display_stride(20.0), 1);
+        assert_eq!(grid_display_stride(9.0), 2);
+        assert_eq!(grid_display_stride(4.0), 5);
+        assert_eq!(grid_display_stride(0.9), 20);
+        assert_eq!(grid_native_step(0.5), snap);
+    }
+
+    #[test]
+    fn smart_component_pickup_uses_the_transformed_pad_or_the_closer_origin() {
+        let project = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/catalog_power_io/design.edaproj");
+        let mut state = eda_format::project_io::load_project(&project).unwrap();
+        let part = state
+            .pcb
+            .components
+            .iter_mut()
+            .find(|c| c.designator == "R1")
+            .unwrap();
+        part.rotation = 90;
+        part.bottom = true;
+        let (id, origin) = (part.id, part.position);
+        let view = View {
+            rect: Rect::from_min_size(Pos2::ZERO, Vec2::new(800., 600.)),
+            camera: Camera {
+                center: Vec2::ZERO,
+                scale: 25.,
+                vertical: -1.,
+            },
+        };
+        assert_eq!(
+            super::component_pad_pickup(&state, &view, view.screen(origin)),
+            None
+        );
+        let pad = Point::new(origin.x, origin.y - 344_488);
+        assert_eq!(
+            super::component_pad_pickup(&state, &view, view.screen(pad)),
+            Some((id, Point::new(0, 344_488)))
+        );
+    }
+
+    #[test]
+    fn pcb_grid_uses_the_snap_origin_in_metric_and_imperial_units() {
+        let view = View {
+            rect: Rect::from_min_size(Pos2::ZERO, Vec2::new(800., 600.)),
+            camera: Camera {
+                vertical: -1.,
+                center: Vec2::new(-3., 7.),
+                scale: 20.,
+            },
+        };
+        assert_eq!(grid_native_step(super::MM_PER_MIL), 10_000);
+        for mm in [0.5, 10. * super::MM_PER_MIL] {
+            let step = grid_native_step(mm);
+            let p = Point::new(-11 * step, 17 * step);
+            assert_eq!(view.native(view.screen(p), mm), p);
+            assert!(view.screen(p).y < view.screen(Point::new(p.x, p.y - step)).y);
+        }
+    }
+
+    #[test]
+    fn concave_board_fill_leaves_the_notch_in_the_workspace() {
+        let mut outline = [
+            (0., 0.),
+            (10., 0.),
+            (10., 10.),
+            (6., 10.),
+            (6., 4.),
+            (4., 4.),
+            (4., 10.),
+            (0., 10.),
+        ]
+        .map(|(x, y)| Pos2::new(x, y));
+        for _ in 0..2 {
+            let mesh = super::board_fill(&outline, eframe::egui::Color32::BLACK);
+            let mut area = 0.;
+            for tri in mesh.indices.as_chunks::<3>().0 {
+                let [a, b, c] = [tri[0], tri[1], tri[2]].map(|i| mesh.vertices[i as usize].pos);
+                area += ((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)).abs() / 2.;
+                if a.y.max(b.y).max(c.y) > 4. {
+                    assert!(a.x.max(b.x).max(c.x) <= 4. || a.x.min(b.x).min(c.x) >= 6.);
+                }
+            }
+            assert_eq!(area, 88.);
+            outline.reverse();
+        }
+    }
+
+    #[test]
+    fn schematic_pointer_uses_the_same_lattice_as_grid_dots_and_fanout() {
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 300.0));
+        let view = View {
+            rect,
+            camera: Camera {
+                vertical: 1.,
+                center: Vec2::new(173.21, 61.47),
+                scale: 12.0,
+            },
+        };
+        for (grid_mm, step) in [(0.5, 196_850), (1.0, 393_701)] {
+            let point = view.native(Pos2::new(227.0, 143.0), grid_mm);
+            assert_eq!(point.x.rem_euclid(step), 0);
+            assert_eq!(point.y.rem_euclid(step), 0);
+        }
+    }
+
+    #[test]
+    fn moved_j3_label_favors_the_side_without_fanout_wires() {
+        let mut state = eda_engine::fixture::power_io();
+        let j3 = state
+            .schematic
+            .components
+            .iter()
+            .find(|component| component.designator == "J3")
+            .expect("J3");
+        let id = j3.id;
+        let moved = Point::new(j3.position.x, j3.position.y - 8_000_000);
+        eda_engine::commands::move_schematic_component_with_grid(&mut state, id, moved, 0, 196_850)
+            .expect("drag J3");
+        let label = state
+            .schematic
+            .labels
+            .iter()
+            .find(|label| label.name == "IO_IN" && label.position.x > 60_000_000)
+            .expect("J3 IO_IN label");
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(850.0, 680.0));
+        let view = View {
+            rect,
+            camera: Camera::fit(rect, bounds(&state, Tab::Schematic)),
+        };
+        let anchor = view.screen(label.position);
+        let size = Vec2::new(30.0, 9.0);
+        let left = Rect::from_min_size(Pos2::new(anchor.x, anchor.y - size.y), size);
+        let right = Rect::from_min_size(Pos2::new(anchor.x - size.x, anchor.y - size.y), size);
+        assert!(
+            label_ink_penalty(right, &state, &view, &[])
+                < label_ink_penalty(left, &state, &view, &[])
+        );
+    }
+
+    #[test]
+    fn selected_wire_segment_hit_is_distinct_from_its_vertices() {
+        let state = eda_engine::fixture::power_io();
+        let wire = state
+            .schematic
+            .wires
+            .iter()
+            .find(|wire| {
+                wire.vertices.len() == 2
+                    && wire.vertices[0].y == wire.vertices[1].y
+                    && (wire.vertices[0].x - wire.vertices[1].x).abs() > 2_000_000
+                    && (wire.vertices[0].x - wire.vertices[1].x).abs() < 4_000_000
+                    && wire.vertices[0].y > 45_000_000
+            })
+            .expect("fixture wire");
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(850.0, 680.0));
+        let view = View {
+            rect,
+            camera: Camera::fit(rect, bounds(&state, Tab::Schematic)),
+        };
+        let midpoint = view.screen(Point::new(
+            (wire.vertices[0].x + wire.vertices[1].x) / 2,
+            wire.vertices[0].y,
+        ));
+        assert_eq!(wire_vertex_at(&state, &view, midpoint, wire.id), None);
+        assert_eq!(
+            wire_segment_at(&state, &view, midpoint, wire.id),
+            Some((wire.id, 0))
+        );
+    }
+
+    #[test]
+    fn fit_document_places_fixture_parts_inside_visible_canvas() {
+        let state = eda_engine::fixture::power_io();
+        let available = Rect::from_min_max(Pos2::new(208.0, 79.0), Pos2::new(955.8, 567.0));
+        let clip = Rect::from_min_max(Pos2::new(200.0, 25.0), Pos2::new(550.0, 575.0));
+        let rect = visible_canvas(available, clip);
+        assert_eq!(rect.width(), 342.0);
+        let view = View {
+            rect,
+            camera: Camera::fit(rect, bounds(&state, Tab::Schematic)),
+        };
+        for component in &state.schematic.components {
+            assert!(
+                rect.contains(view.screen(component.position)),
+                "{} is outside fit view",
+                component.designator
+            );
+        }
+    }
+
+    #[test]
+    fn finding_lookup_locates_fixture_pads_and_components() {
+        let state = eda_engine::fixture::power_io();
+        let component = state
+            .schematic
+            .components
+            .first()
+            .expect("fixture component");
+        assert_eq!(
+            object_position(&state, Tab::Schematic, component.id),
+            Some(component.position)
+        );
+        let mut engine = eda_engine::Engine::new(state.clone());
+        let proposal = eda_engine::eco::propose(engine.snapshot(), engine.revision());
+        let enabled_row_ids = proposal.rows.iter().map(|row| row.id).collect();
+        engine
+            .execute(
+                engine.revision(),
+                eda_engine::Command::ApplyEco {
+                    proposal,
+                    enabled_row_ids,
+                },
+            )
+            .expect("apply fixture ECO");
+        let board = engine.snapshot();
+        let pad = board.pcb.pads.first().expect("fixture pad");
+        assert_ne!(object_position(board, Tab::Pcb, pad.id), None);
+        assert_eq!(object_position(board, Tab::OutputJob, pad.id), None);
+        let mut camera = Camera::fit(
+            Rect::from_min_size(Pos2::ZERO, Vec2::new(500.0, 300.0)),
+            (Point::new(0, 0), Point::new(10_000_000, 10_000_000)),
+        );
+        camera.center_on(component.position);
+        assert_eq!(
+            View {
+                rect: Rect::from_min_size(Pos2::ZERO, Vec2::new(500.0, 300.0)),
+                camera,
+            }
+            .screen(component.position),
+            Pos2::new(250.0, 150.0)
+        );
+    }
+
+    #[test]
+    fn wire_tool_snaps_to_rotated_pin_hotspots() {
+        let mut state = eda_engine::fixture::power_io();
+        let component = state
+            .schematic
+            .components
+            .first_mut()
+            .expect("fixture part");
+        component.rotation = 90;
+        let component = component.clone();
+        let symbol = state
+            .symbols
+            .symbols
+            .iter()
+            .find(|symbol| symbol.id == component.symbol_id)
+            .expect("fixture symbol");
+        let pin = symbol.pins.get(1).expect("second pin");
+        let hotspot = symbol_world(component.position, pin.position, component.rotation);
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 800.0));
+        let view = View {
+            rect,
+            camera: Camera::fit(rect, bounds(&state, Tab::Schematic)),
+        };
+        let pointer = view.screen(hotspot) + Vec2::new(3.0, -2.0);
+        assert_eq!(schematic_hotspot_at(&state, &view, pointer), Some(hotspot));
+        assert_ne!(view.native(pointer, 0.5), hotspot);
+    }
+
+    #[test]
+    fn schematic_body_can_be_selected_away_from_its_pin_origin() {
+        let mut state = eda_engine::fixture::power_io();
+        state.schematic.components.truncate(1);
+        let component = &state.schematic.components[0];
+        let symbol = state
+            .symbols
+            .symbols
+            .iter()
+            .find(|symbol| symbol.id == component.symbol_id)
+            .expect("fixture symbol");
+        let corners = symbol_body_corners(symbol);
+        let center = Point::new(
+            (corners[0].x + corners[2].x) / 2,
+            (corners[0].y + corners[2].y) / 2,
+        );
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 700.0));
+        let view = View {
+            rect,
+            camera: Camera::fit(rect, bounds(&state, Tab::Schematic)),
+        };
+        let pointer = view.screen(symbol_world(component.position, center, component.rotation));
+        assert_eq!(
+            component_at(&state, Tab::Schematic, &view, pointer),
+            Some(component.id)
+        );
+    }
+
+    #[test]
+    fn disconnecting_one_branch_restores_one_connection_line() {
+        let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/power_io_routed/power_io.edaproj");
+        let mut state = eda_format::project_io::load_project(&manifest).unwrap();
+        assert!(ratsnest(&state).is_empty());
+        let power = state
+            .pcb
+            .nets
+            .iter()
+            .find(|net| net.name == "+5V")
+            .unwrap()
+            .id;
+        let branch = state
+            .pcb
+            .tracks
+            .iter()
+            .position(|track| track.net_id == power)
+            .unwrap();
+        state.pcb.tracks.remove(branch);
+        assert_eq!(ratsnest(&state).len(), 1);
+    }
+
+    #[test]
+    fn live_board_move_updates_connection_lines_before_commit() {
+        let mut engine = eda_engine::Engine::new(eda_engine::fixture::power_io());
+        let proposal = eda_engine::eco::propose(engine.snapshot(), engine.revision());
+        let enabled_row_ids = proposal.rows.iter().map(|row| row.id).collect();
+        engine
+            .execute(
+                engine.revision(),
+                eda_engine::Command::ApplyEco {
+                    proposal,
+                    enabled_row_ids,
+                },
+            )
+            .expect("apply fixture ECO");
+        let mut preview = engine.snapshot().clone();
+        let before = ratsnest(&preview);
+        assert!(!before.is_empty());
+        preview.pcb.components[0].position.x += 2_000_000;
+        assert_ne!(ratsnest(&preview), before);
+    }
+
+    #[test]
+    fn selected_component_draft_tracks_external_edits_without_losing_local_text() {
+        let before = eda_engine::fixture::power_io();
+        let component = &before.schematic.components[0];
+        let mut draft = ComponentDraft {
+            id: component.id,
+            designator: component.designator.clone(),
+            value: component.value.clone(),
+            footprint_id: component.footprint_id,
+            conflicted: false,
+        };
+        let mut current = before.clone();
+        current.schematic.components[0].value = "AGENT VALUE".into();
+        sync_component_draft(Some(&mut draft), Some(&before), &current);
+        assert_eq!(draft.value, "AGENT VALUE");
+        assert!(!draft.conflicted);
+
+        draft.value = "LOCAL VALUE".into();
+        let mut later = current.clone();
+        later.schematic.components[0].value = "NEW AGENT VALUE".into();
+        sync_component_draft(Some(&mut draft), Some(&current), &later);
+        assert_eq!(draft.value, "LOCAL VALUE");
+        assert!(draft.conflicted);
+    }
+}

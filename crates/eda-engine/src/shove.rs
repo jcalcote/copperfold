@@ -1,0 +1,352 @@
+//! Bounded same-layer track displacement for interactive sliding and placement.
+use crate::geometry::{Copper, P, Shape, board_distance, copper, separation};
+use crate::{EngineError, checks, gloss::slide_with_movable};
+use eda_model::{Id, Point, ProjectState, RuleSettings, Track};
+use std::collections::HashSet;
+
+type Result<T> = std::result::Result<T, EngineError>;
+const SEARCH_LIMIT: EngineError = EngineError::SlideBlocked("Track shove search limit reached");
+const PINNED: EngineError = EngineError::SlideBlocked("No clearance around anchored copper");
+
+fn layer(track: &Track) -> u64 {
+    if track.layer == eda_model::Layer::TopCopper {
+        1
+    } else {
+        2
+    }
+}
+
+fn segment(pair: &[Point], width: i64) -> Shape {
+    Shape::Capsule(pair[0].into(), pair[1].into(), width as f64 / 2.)
+}
+
+fn normal(track: &Track, index: usize) -> Result<(i64, i64)> {
+    let pair = track
+        .vertices
+        .windows(2)
+        .nth(index)
+        .ok_or(EngineError::InvalidGeometry)?;
+    let dx = i128::from(pair[1].x) - i128::from(pair[0].x);
+    let dy = i128::from(pair[1].y) - i128::from(pair[0].y);
+    if (dx == 0 && dy == 0) || (dx != 0 && dy != 0 && dx.abs() != dy.abs()) {
+        return Err(EngineError::SlideBlocked(
+            "Only horizontal, vertical and 45-degree segments can slide",
+        ));
+    }
+    Ok((-dy.signum() as i64, dx.signum() as i64))
+}
+
+struct Solver {
+    rules: RuleSettings,
+    movable: HashSet<Id>,
+    remaining: usize,
+}
+
+impl Solver {
+    fn new(state: &ProjectState, fixed: &[Id]) -> Self {
+        Self {
+            rules: checks::constraints(state),
+            movable: state
+                .pcb
+                .tracks
+                .iter()
+                .map(|t| t.id)
+                .filter(|id| !fixed.contains(id))
+                .collect(),
+            remaining: 1024,
+        }
+    }
+
+    fn conflicts(&self, driver: &Copper, shape: Shape) -> bool {
+        separation(driver.shape, shape) < self.rules.copper_clearance as f64
+            || driver.drill.is_some_and(|(p, r)| {
+                separation(Shape::Circle(p, r), shape) < self.rules.drill_copper_clearance as f64
+            })
+    }
+
+    fn settle(
+        &mut self,
+        state: &mut ProjectState,
+        drivers: &[Copper],
+        motion: Point,
+        ancestors: &mut Vec<Id>,
+    ) -> Result<()> {
+        if ancestors
+            .iter()
+            .filter(|id| self.movable.contains(id))
+            .count()
+            >= 24
+        {
+            return Err(SEARCH_LIMIT);
+        }
+        let Some(driver) = drivers.first() else {
+            return Ok(());
+        };
+        loop {
+            let mut collision = None;
+            'tracks: for (index, track) in state.pcb.tracks.iter().enumerate() {
+                if ancestors.contains(&track.id) {
+                    continue;
+                }
+                if driver.net_id == Some(track.net_id) {
+                    continue;
+                }
+                for (seg, pair) in track.vertices.windows(2).enumerate() {
+                    let hits: Vec<_> = drivers
+                        .iter()
+                        .filter(|d| {
+                            d.layers & layer(track) != 0
+                                && self.conflicts(d, segment(pair, track.width))
+                        })
+                        .collect();
+                    if !hits.is_empty() {
+                        collision = Some((index, seg, hits));
+                        break 'tracks;
+                    }
+                }
+            }
+            let Some((index, seg, hits)) = collision else {
+                return Ok(());
+            };
+            let victim = &state.pcb.tracks[index];
+            let victim_id = victim.id;
+            if !self.movable.contains(&victim_id) {
+                return Err(PINNED);
+            }
+            let offsets = shove_offsets(victim, seg, &hits, motion, &self.rules)?;
+            let mut options = self.movable.clone();
+            // Ancestors are held at their final positions by the last substep.
+            for ancestor in ancestors.iter() {
+                options.remove(ancestor);
+            }
+            let mut success = false;
+            for delta in offsets {
+                let before = state.pcb.tracks.clone();
+                if self
+                    .advance(state, index, seg, delta, ancestors, &options)
+                    .is_ok()
+                {
+                    success = true;
+                    break;
+                }
+                state.pcb.tracks = before;
+                if self.remaining == 0 {
+                    break;
+                }
+            }
+            if !success {
+                return Err(if self.remaining == 0 {
+                    SEARCH_LIMIT
+                } else {
+                    PINNED
+                });
+            }
+        }
+    }
+
+    fn advance(
+        &mut self,
+        state: &mut ProjectState,
+        index: usize,
+        seg: usize,
+        delta: Point,
+        ancestors: &mut Vec<Id>,
+        final_movable: &HashSet<Id>,
+    ) -> Result<()> {
+        let original = state.pcb.tracks[index].clone();
+        let (nx, ny) = normal(&original, seg)?;
+        let amount = (i128::from(delta.x) * i128::from(nx) + i128::from(delta.y) * i128::from(ny))
+            / i128::from(nx * nx + ny * ny);
+        if amount == 0 {
+            return Ok(());
+        }
+        let delta = Point::new(
+            (amount * i128::from(nx))
+                .try_into()
+                .map_err(|_| EngineError::InvalidGeometry)?,
+            (amount * i128::from(ny))
+                .try_into()
+                .map_err(|_| EngineError::InvalidGeometry)?,
+        );
+        // Sample closer than the exclusion distance to keep the route from jumping
+        // a narrow neighbor when the pointer advances by many grids in one frame.
+        let spacing = (original.width / 2 + self.rules.copper_clearance / 2).max(1) as u64;
+        let count = delta
+            .x
+            .unsigned_abs()
+            .max(delta.y.unsigned_abs())
+            .div_ceil(spacing)
+            .max(1);
+        if count > self.remaining as u64 {
+            return Err(SEARCH_LIMIT);
+        }
+        let mut intermediate = final_movable.clone();
+        intermediate.extend(ancestors.iter().copied());
+        for i in 1..=count {
+            self.remaining = self.remaining.checked_sub(1).ok_or(SEARCH_LIMIT)?;
+            let fraction = |n: i64| (i128::from(n) * i128::from(i) / i128::from(count)) as i64;
+            state.pcb.tracks[index]
+                .vertices
+                .clone_from(&original.vertices);
+            let path = slide_with_movable(
+                state,
+                original.id,
+                seg,
+                Point::new(fraction(delta.x), fraction(delta.y)),
+                if i == count {
+                    final_movable
+                } else {
+                    &intermediate
+                },
+            )?;
+            state.pcb.tracks[index].vertices = path;
+            // Only newly shaped segments can initiate a shove. An unrelated existing
+            // violation elsewhere on this track must leave its neighbors untouched.
+            let drivers: Vec<_> = state.pcb.tracks[index]
+                .vertices
+                .windows(2)
+                .filter(|p| !original.vertices.windows(2).any(|old| old == *p))
+                .map(|p| Copper {
+                    object_id: original.id,
+                    net_id: Some(original.net_id),
+                    layers: layer(&original),
+                    shape: segment(p, original.width),
+                    drill: None,
+                })
+                .collect();
+            ancestors.push(original.id);
+            let result = self.settle(state, &drivers, delta, ancestors);
+            ancestors.pop();
+            result?;
+        }
+        Ok(())
+    }
+}
+
+// Project the interfering capsules (or via) onto the obstacle segment's normal.
+// Return the exact offsets that clear them on either side, in motion preference order.
+fn shove_offsets(
+    track: &Track,
+    seg: usize,
+    hits: &[&Copper],
+    motion: Point,
+    rules: &RuleSettings,
+) -> Result<Vec<Point>> {
+    let a = track.vertices[seg];
+    let (nx, ny) = normal(track, seg)?;
+    let norm = (nx as f64).hypot(ny as f64);
+    let project =
+        |p: P| ((p.x - a.x as f64) * nx as f64 + (p.y - a.y as f64) * ny as f64) / (norm * norm);
+    let mut lo = 0.0f64;
+    let mut hi = 0.0f64;
+    for hit in hits {
+        let (p, q, r) = match hit.shape {
+            Shape::Circle(p, r) => (p, p, r),
+            Shape::Capsule(p, q, r) => (p, q, r),
+            _ => return Err(PINNED),
+        };
+        let clearance = (r + rules.copper_clearance as f64).max(
+            hit.drill
+                .map_or(0., |(_, r)| r + rules.drill_copper_clearance as f64),
+        );
+        let gap = (clearance + track.width as f64 / 2.) / norm;
+        lo = lo.min(project(p).min(project(q)) - gap);
+        hi = hi.max(project(p).max(project(q)) + gap);
+    }
+    let sign = i128::from(motion.x) * i128::from(nx) + i128::from(motion.y) * i128::from(ny);
+    let limits = if sign > 0 {
+        vec![hi.ceil() + 1.]
+    } else if sign < 0 {
+        vec![lo.floor() - 1.]
+    } else if -lo < hi {
+        vec![lo.floor() - 1., hi.ceil() + 1.]
+    } else {
+        vec![hi.ceil() + 1., lo.floor() - 1.]
+    };
+    limits
+        .into_iter()
+        .map(|k| {
+            let k = k as i128;
+            Ok(Point::new(
+                (k * i128::from(nx)).try_into().map_err(|_| PINNED)?,
+                (k * i128::from(ny)).try_into().map_err(|_| PINNED)?,
+            ))
+        })
+        .collect()
+}
+
+pub fn push_slide(state: &ProjectState, id: Id, seg: usize, offset: Point) -> Result<Vec<Track>> {
+    let index = state
+        .pcb
+        .tracks
+        .iter()
+        .position(|t| t.id == id)
+        .ok_or(EngineError::UnknownId)?;
+    let mut trial = state.clone();
+    let mut solver = Solver::new(state, &[id]);
+    let movable = solver.movable.clone();
+    solver.advance(&mut trial, index, seg, offset, &mut Vec::new(), &movable)?;
+    Ok(trial
+        .pcb
+        .tracks
+        .into_iter()
+        .zip(&state.pcb.tracks)
+        .filter_map(|(new, old)| (new != *old).then_some(new))
+        .collect())
+}
+
+pub(crate) fn settle_route(state: &mut ProjectState, new_ids: &[Id]) -> Result<Vec<Id>> {
+    let before = state.pcb.tracks.clone();
+    let mut solver = Solver::new(state, new_ids);
+    let outline: Vec<P> = state
+        .pcb
+        .board
+        .outline
+        .iter()
+        .copied()
+        .map(Into::into)
+        .collect();
+    let all = copper(state);
+    for part in all.iter().filter(|s| new_ids.contains(&s.object_id)) {
+        let (inside, gap) = board_distance(part.shape, &outline);
+        if !inside || gap < solver.rules.board_edge_clearance as f64 {
+            return Err(EngineError::SlideBlocked("Board edge clearance"));
+        }
+        for fixed in all.iter().filter(|s| {
+            !solver.movable.contains(&s.object_id)
+                && s.layers & part.layers != 0
+                && s.net_id != part.net_id
+        }) {
+            if solver.conflicts(part, fixed.shape) || solver.conflicts(fixed, part.shape) {
+                return Err(PINNED);
+            }
+        }
+        if state.pcb.board.mounting_holes.iter().any(|h| {
+            separation(
+                Shape::Circle(h.position.into(), h.diameter as f64 / 2.),
+                part.shape,
+            ) < solver.rules.drill_copper_clearance as f64
+        }) {
+            return Err(EngineError::SlideBlocked("Mounting hole clearance"));
+        }
+    }
+    // The whole proposed route, including its via annuli and drills, is one obstacle.
+    let drivers: Vec<_> = all
+        .into_iter()
+        .filter(|c| new_ids.contains(&c.object_id))
+        .collect();
+    solver.settle(state, &drivers, Point::default(), &mut new_ids.to_vec())?;
+    Ok(before
+        .iter()
+        .zip(&state.pcb.tracks)
+        .filter_map(|(a, b)| (a != b).then_some(a.id))
+        .collect())
+}
+
+pub fn install_tracks(state: &mut ProjectState, edits: Vec<Track>) {
+    for edit in edits {
+        if let Some(t) = state.pcb.tracks.iter_mut().find(|t| t.id == edit.id) {
+            *t = edit;
+        }
+    }
+}

@@ -1,0 +1,20 @@
+[package]
+name = "eda-session"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+eda-engine = { path = "../eda-engine" }
+eda-format = { path = "../eda-format" }
+eda-model = { path = "../eda-model" }
+fs2.workspace = true
+interprocess.workspace = true
+sha2.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+uuid.workspace = true
+
+[lints]
+workspace = true

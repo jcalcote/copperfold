@@ -1,0 +1,16 @@
+# Power IO desktop acceptance, 2026-11-30
+
+The Linux desktop completed the first-slice journey on a fresh copy of the Power IO starter. The archive contains the native project saved by the editor and the fabrication files generated after reopening it. Extract it and open `power_io.edaproj` to inspect the result. [Desktop project and outputs](power_io_desktop.zip)
+
+The run used the pinned Rust debug build on Fedora with egui/eframe and software rendering in Xvfb. An X11 driver sent pointer and keyboard events to the visible window. Placement and routing followed the project-owned reference layout. The driver read the session snapshot to check placement and count committed tracks. All design edits, Save All, and output generation went through GUI controls. This verifies that the controls can complete this particular board. Human usability on an unfamiliar design and Windows/macOS desktop interaction remain open.
+
+| Desktop action | Observed result |
+| --- | --- |
+| Open the starter, inspect J1, clear its footprint, apply and validate | The project opened with its schematic and empty PCB. Validation found `ERC_MISSING_FOOTPRINT` at revision 1. Restoring J1's two-pin footprint cleared the finding at revision 2. Dragging J1 moved its connected wires and validation remained clean at revision 3. [Schematic and ERC](erc.png) |
+| Update PCB, validate the selected ECO changes and execute | The ECO validated 24 rows and created the board's 17 components and seven nets. [ECO review](eco.png) |
+| Place and orient the components | All 17 footprints moved from staging onto the board using canvas drags at a 0.5 mm grid. Space rotated the three connectors by 90 degrees. The driver checked the resulting placements and corrected R1 by one grid step. [Placement and connection lines](placed.png) |
+| Connect pads in Interactive Routing | The driver clicked source pads, bends, layer changes and destinations. It undid the first VIN12 connection and routed it again. Near fine-pitch pads it temporarily disabled pad snapping for grid bends, then enabled it to terminate on the pad. The board finished with 35 tracks, eight vias and seven connected nets. A separate pass on the reopened board showed a copper clearance warning, rejected a different-net pad, and accepted Backspace and Escape. [Clearance feedback](clearance.png) |
+| Run DRC, Save All, exit, reopen and check again | DRC returned zero findings at revision 51 before save, and again at revision 0 in the new desktop session. A separate completed run also returned zero pending ECO rows after reopening. [Reopened board and DRC](reopened.png) |
+| Generate and inspect fabrication outputs | Output Job listed eight files with passed validation. Gerbonara 1.6.3 parsed six Gerbers and 19 plated drill hits. The two copper layers contained 145 and 41 graphic objects respectively. The independent check verified the outline extents, clean DRC report, file sizes and SHA-256 hashes. [Output Job](exported.png) |
+
+To repeat the independent CAM check, run `python scripts/verify_outputs.py --desktop-output <extracted-project>/outputs` with gerbonara 1.6.3 installed. The verification covers file readability and selected geometry. Fabrication and electrical operation of a physical board remain untested.

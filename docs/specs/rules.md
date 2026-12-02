@@ -49,3 +49,5 @@ For the first slice, a net-specific width overrides the project default; all oth
 3. Create one track at 0.249 mm and another at 0.250 mm under a 0.250 mm rule. Only the former fails. Create copper gaps of 0.199 and 0.200 mm; only the former fails.
 4. A same-net via joining top and bottom copper closes an unrouted connection; an unrelated via does not.
 5. A disabled rule emits no finding from the same geometry. Desktop, CLI, and MCP return identical sorted findings for one source revision vector.
+
+**Power IO evidence, 2026-11-30.** For each disconnected net, the engine reports the two closest copper objects on different islands by plan-view edge distance in native units. Object UUIDs break ties. Round non-plated mounting holes are checked against copper on both layers under `DRC_DRILL_COPPER`. The regression exercises an IO_IN branch break, a clearance error and a mounting hole over a via. [Gate 5 checks](../verification/gate5-power-io/README.md#faults-and-recovery)

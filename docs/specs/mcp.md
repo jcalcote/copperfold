@@ -12,12 +12,12 @@ The server advertises a stable `eda.*` tool namespace. Each tool description sta
 | --- | --- |
 | `eda.project_open` | Session attach/open with project path and requested visible/background mode; returns owner/session metadata. |
 | `eda.project_get`, `eda.document_get`, `eda.object_get`, `eda.object_find` | Corresponding read queries. |
-| `eda.schematic_add_component`, `eda.schematic_set_component`, `eda.schematic_place_wire`, `eda.schematic_place_net_label` | Schematic mutations. |
+| `eda.schematic_add_component`, `eda.schematic_set_component`, `eda.schematic_move_component`, `eda.schematic_set_grid`, `eda.schematic_delete_component`, `eda.schematic_place_wire`, `eda.schematic_set_wire_vertices`, `eda.schematic_move_wire_segment`, `eda.schematic_delete_wire`, `eda.schematic_place_junction`, `eda.schematic_place_net_label` | Schematic mutations. |
 | `eda.constraints_set` | Supported constraint mutation. |
 | `eda.eco_propose`, `eda.eco_validate`, `eda.eco_execute` | ECO review and application. |
-| `eda.pcb_move_component`, `eda.pcb_commit_route` | Board mutations. |
+| `eda.pcb_move_component`, `eda.pcb_commit_route`, `eda.pcb_commit_route_with_vias` | Board mutations. |
 | `eda.erc_run`, `eda.drc_run` | Read-only checks. |
-| `eda.history_undo`, `eda.document_save`, `eda.project_save_all`, `eda.outputs_generate` | Undo, persistence, and output. |
+| `eda.history_get`, `eda.history_undo`, `eda.document_save`, `eda.project_save_all`, `eda.outputs_set`, `eda.outputs_generate` | Undo, persistence, output-job settings, and output. |
 
 Tool arguments map directly to the named command arguments. Every mutation requires `expected_revision`; no tool implicitly uses the latest state. IDs are UUID text, geometry uses explicit unit fields, and errors retain stable machine codes. A tool response includes the request ID and revision envelope. Large object lists use cursor pagination; a cursor is bound to its source revision and returns `StaleCursor` after a commit.
 
@@ -30,3 +30,11 @@ The MCP server accepts a project path and mode (`attach`, `open_visible`, or `op
 Long checks, ECO proposal, save, and output generation report progress with request ID and pinned revision. Cancellation before commit leaves design state unchanged. A timed-out client may query by request ID to learn whether a command committed; it must not blindly repeat a mutation. Every mutation result includes a transaction ID or a stable no-op marker. The MCP adapter never converts a validation finding into a transport error or hides a stale-revision error in free-form prose.
 
 An integration test starts the real stdio server, discovers all first-slice tools, opens a fixture in background mode, reads an object, performs an edit with the current revision, verifies a stale edit fails, checks and saves, then attaches another client to the same owner. A visible-session variant verifies that a committed MCP edit appears in the GUI.
+
+External component libraries expose read-only search and preview, plus a revision-checked import command. Parameters, results and placement behavior are specified in [Library import](library-import.md).
+
+`eda.pcb_slide_track_segment(expected_revision, track_id, segment_index, offset)` uses the same constrained slide as the PCB desktop. The index refers to the centerline segment on the supplied revision and the offset has the same coordinate units as component movement.
+
+`eda.pcb_slide_track_segment`, `eda.pcb_commit_route` and `eda.pcb_commit_route_with_vias` accept `push_obstacles: true` for a revision-checked multi-track edit. The default for clients omitting the field is false.
+
+`eda.pcb_drag_component(expected_revision, component_id, position)` translates a component with attached tracks. Agents can choose `eda.pcb_move_component` for a plain move that leaves all copper in place. Both commands operate on the same PCB owner session.

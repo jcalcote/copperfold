@@ -1,0 +1,439 @@
+use eda_engine::{
+    Command, Coordinate, Engine, EngineError, eco, fixture,
+    library::{LibraryEntry, LibraryPart, LibrarySource, open_source},
+};
+use eda_model::{Id, PadShape, Point, Unit, units::parse_length};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
+
+const TRANSISTOR: &str = "a30db46d-fbc1-410c-950a-d1354cef9aa1";
+fn fixture_path() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/libraries/LibrePCB_Base.lplib")
+}
+fn import(part: &LibraryPart) -> Command {
+    Command::ImportLibraryPart {
+        part: Box::new(part.clone()),
+    }
+}
+fn mm(text: &str) -> i64 {
+    parse_length(text, Unit::Millimeter).unwrap()
+}
+
+struct Temp(PathBuf);
+impl Temp {
+    fn new() -> Self {
+        let path = std::env::temp_dir().join(format!("eda2-library-{}", Id::new_v4()));
+        fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+}
+impl Drop for Temp {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+fn copy_tree(from: &Path, to: &Path) {
+    fs::create_dir(to).unwrap();
+    for e in fs::read_dir(from).unwrap() {
+        let e = e.unwrap();
+        let dest = to.join(e.file_name());
+        if e.file_type().unwrap().is_dir() {
+            copy_tree(&e.path(), &dest)
+        } else {
+            fs::copy(e.path(), dest).unwrap();
+        }
+    }
+}
+
+#[test]
+fn real_device_survives_offline_placement_eco_and_reopen() {
+    let temp = Temp::new();
+    let folder = temp.0.join("source");
+    copy_tree(&fixture_path(), &folder);
+    let source = open_source("librepcb", folder.to_str().unwrap()).unwrap();
+    let entries = source.search("bc817").unwrap();
+    assert_eq!(entries.len(), 1);
+    let part = source.resolve(&entries[0].key).unwrap();
+    // Nexperia BC817 series Rev. 8, pinning table 3.
+    for (name, number, x, y) in [
+        ("B", "1", "-1.1", "0.95"),
+        ("E", "2", "-1.1", "-0.95"),
+        ("C", "3", "1.1", "0"),
+    ] {
+        assert!(
+            part.symbol
+                .pins
+                .iter()
+                .any(|p| p.name == name && p.number == number)
+        );
+        let pad = part
+            .footprint
+            .pads
+            .iter()
+            .find(|p| p.number == number)
+            .unwrap();
+        assert_eq!(
+            (pad.position, pad.width, pad.height, pad.shape),
+            (
+                Point::new(mm(x), mm(y)),
+                mm("1.3"),
+                mm("0.8"),
+                PadShape::RoundedRectangle
+            )
+        );
+    }
+    assert!(part.symbol.artwork.iter().any(|s| s.filled));
+    let resistor = source
+        .resolve(&source.search("1608").unwrap()[0].key)
+        .unwrap();
+    assert!(resistor.footprint.name.contains("Density Level B"));
+    assert_eq!(resistor.symbol.import.as_ref().unwrap().prefix, "R");
+    drop(source);
+    fs::remove_dir_all(folder).unwrap();
+
+    let mut engine = Engine::new(fixture::empty_project("Offline placement"));
+    let applied = engine.execute(engine.revision(), import(&part)).unwrap();
+    assert_eq!(applied.changed_document_ids.len(), 2);
+    let path = temp.0.join("example.edaproj");
+    eda_format::project_io::save_all(&path, engine.snapshot()).unwrap();
+    let mut engine = Engine::new(eda_format::project_io::load_project(&path).unwrap());
+    assert!(
+        engine
+            .execute(engine.revision(), import(&part))
+            .unwrap()
+            .transaction_id
+            .is_none()
+    );
+    engine
+        .execute(
+            engine.revision(),
+            Command::AddComponent {
+                footprint_id: None,
+                sheet_id: engine.snapshot().schematic.sheets[0].id,
+                symbol_id: part.symbol.id,
+                position: Coordinate {
+                    x: "10".into(),
+                    y: "10".into(),
+                    unit: Unit::Millimeter,
+                },
+                rotation: 0,
+                designator: "Q1".into(),
+                value: "BC817".into(),
+            },
+        )
+        .unwrap();
+    let state = engine.snapshot();
+    assert_eq!(
+        state.schematic.components[0].footprint_id,
+        Some(part.footprint.id)
+    );
+    assert_eq!(state.schematic.bindings.len(), 3);
+    for binding in &state.schematic.bindings {
+        let pin = part
+            .symbol
+            .pins
+            .iter()
+            .find(|p| p.id == binding.symbol_pin_id)
+            .unwrap();
+        let pad = part
+            .footprint
+            .pads
+            .iter()
+            .find(|p| p.id == binding.footprint_pad_id)
+            .unwrap();
+        assert_eq!(pin.number, pad.number);
+    }
+    let proposal = eco::propose(state, engine.revision());
+    let enabled_row_ids = proposal.rows.iter().map(|r| r.id).collect();
+    engine
+        .execute(
+            engine.revision(),
+            Command::ApplyEco {
+                proposal,
+                enabled_row_ids,
+            },
+        )
+        .unwrap();
+    eda_format::project_io::save_all(&path, engine.snapshot()).unwrap();
+    let state = eda_format::project_io::load_project(&path).unwrap();
+    assert_eq!(state.pcb.components[0].designator, "Q1");
+    assert_eq!(state.pcb.pads.len(), 3);
+    assert!(state.symbols.symbols.contains(&part.symbol));
+}
+
+#[test]
+fn malformed_mapping_or_unsupported_copper_never_yields_an_import() {
+    let temp = Temp::new();
+    let folder = temp.0.join("source");
+    copy_tree(&fixture_path(), &folder);
+    let source = open_source("librepcb", folder.to_str().unwrap()).unwrap();
+    assert!(source.resolve("../component").is_err());
+    let device = folder.join("dev").join(TRANSISTOR).join("device.lp");
+    let original = fs::read_to_string(&device).unwrap();
+    fs::write(
+        &device,
+        original.replace(
+            "83170cf1-eb49-485a-b58e-17f7917d9a16",
+            "7881de12-686e-49c0-be89-a40121a77f7d",
+        ),
+    )
+    .unwrap();
+    assert!(
+        source
+            .resolve(TRANSISTOR)
+            .unwrap_err()
+            .to_string()
+            .contains("multiple pads")
+    );
+    fs::write(&device, original).unwrap();
+    let package = folder.join("pkg/5dee62bd-8765-43c3-bd15-3cdaa2af69f7/package.lp");
+    let original = fs::read_to_string(&package).unwrap();
+    fs::write(
+        &package,
+        original.replacen("(radius 0.5)", "(radius 0.75)", 1),
+    )
+    .unwrap();
+    assert!(
+        source
+            .resolve(TRANSISTOR)
+            .unwrap_err()
+            .to_string()
+            .contains("radius")
+    );
+}
+
+struct MemorySource(LibraryPart);
+impl LibrarySource for MemorySource {
+    fn search(&self, _: &str) -> anyhow::Result<Vec<LibraryEntry>> {
+        Ok(vec![LibraryEntry {
+            key: "catalog:123".into(),
+            name: self.0.symbol.name.clone(),
+        }])
+    }
+    fn resolve(&self, key: &str) -> anyhow::Result<LibraryPart> {
+        anyhow::ensure!(key == "catalog:123", "unknown key");
+        Ok(self.0.clone())
+    }
+}
+
+#[test]
+fn second_provider_uses_same_command_and_conflicts_are_atomic() {
+    let mut part = open_source("librepcb", fixture_path().to_str().unwrap())
+        .unwrap()
+        .resolve(TRANSISTOR)
+        .unwrap();
+    let origin = part.symbol.import.as_mut().unwrap();
+    origin.provider = "memory".into();
+    origin.device_key = "catalog:123".into();
+    let source: Box<dyn LibrarySource> = Box::new(MemorySource(part));
+    let mut part = source.resolve(&source.search("").unwrap()[0].key).unwrap();
+    let mut engine = Engine::new(fixture::empty_project("Import undo"));
+    let before = engine.snapshot().clone();
+    let original_revision = engine.revision();
+    let tx = engine
+        .execute(original_revision, import(&part))
+        .unwrap()
+        .transaction_id
+        .unwrap();
+    assert!(matches!(
+        engine.execute(original_revision, import(&part)),
+        Err(EngineError::StaleRevision { .. })
+    ));
+    let state = engine.snapshot().clone();
+    part.footprint.id = Id::new_v4();
+    part.symbol.import.as_mut().unwrap().footprint_id = part.footprint.id;
+    assert!(matches!(
+        engine.execute(engine.revision(), import(&part)),
+        Err(EngineError::LibraryImport(_))
+    ));
+    assert_eq!(engine.snapshot(), &state);
+    engine
+        .execute(engine.revision(), Command::Undo { transaction_id: tx })
+        .unwrap();
+    assert_eq!(engine.snapshot().symbols.symbols, before.symbols.symbols);
+    assert_eq!(
+        engine.snapshot().footprints.footprints,
+        before.footprints.footprints
+    );
+    assert_eq!(
+        engine.snapshot().symbols.revision,
+        before.symbols.revision + 2
+    );
+    assert_eq!(
+        engine.snapshot().footprints.revision,
+        before.footprints.revision + 2
+    );
+}
+
+#[test]
+fn dependency_collection_resolves_unique_package_and_rejects_duplicate() {
+    let temp = Temp::new();
+    let devices = temp.0.join("devices.lplib");
+    copy_tree(&fixture_path(), &devices);
+    let models = temp.0.join("models.lplib");
+    fs::create_dir(&models).unwrap();
+    fs::write(models.join(".librepcb-lib"), "2\n").unwrap();
+    fs::rename(devices.join("pkg"), models.join("pkg")).unwrap();
+    assert!(
+        open_source("librepcb", devices.to_str().unwrap())
+            .unwrap()
+            .resolve(TRANSISTOR)
+            .is_err()
+    );
+    let collection = open_source("librepcb", temp.0.to_str().unwrap()).unwrap();
+    assert_eq!(collection.search("bc817").unwrap().len(), 1);
+    assert_eq!(
+        collection.resolve(TRANSISTOR).unwrap().footprint.pads.len(),
+        3
+    );
+    copy_tree(&models.join("pkg"), &devices.join("pkg"));
+    assert!(
+        collection
+            .resolve(TRANSISTOR)
+            .unwrap_err()
+            .to_string()
+            .contains("ambiguous")
+    );
+}
+
+#[test]
+fn catalog_models_preserve_plated_drills_and_alternatives() {
+    let fixtures = fixture_path();
+    let source = open_source("librepcb", fixtures.parent().unwrap().to_str().unwrap()).unwrap();
+    for (key, drill, alt_count) in [
+        ("bc3f8aef-328a-449f-9922-5ede7afb0b65", "0.8", 3),
+        ("9ac8e65e-83a7-42c7-9ebe-8017995828f3", "1.0", 0),
+    ] {
+        let part = source.resolve(key).unwrap();
+        assert_eq!(part.alternates.len(), alt_count);
+        for footprint in std::iter::once(&part.footprint).chain(&part.alternates) {
+            assert_eq!(footprint.pads.len(), 2);
+            assert!(
+                footprint
+                    .pads
+                    .iter()
+                    .all(|p| p.drill == mm(drill) && p.layer_mask & 3 == 3)
+            );
+            assert!(!footprint.legend.is_empty());
+        }
+        let ids = &part.symbol.import.as_ref().unwrap().alternate_footprint_ids;
+        assert_eq!(
+            ids,
+            &part.alternates.iter().map(|f| f.id).collect::<Vec<_>>()
+        );
+    }
+}
+
+#[test]
+fn reviewed_land_pattern_change_on_routed_catalog_board_preserves_connectivity() {
+    let source = fixture_path()
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("catalog_power_io/design.edaproj");
+    let state = eda_format::project_io::load_project(&source).unwrap();
+    let resistor = state
+        .schematic
+        .components
+        .iter()
+        .find(|c| c.designator == "R1")
+        .unwrap();
+    let symbol = state
+        .symbols
+        .symbols
+        .iter()
+        .find(|s| s.id == resistor.symbol_id)
+        .unwrap();
+    let default_id = symbol.import.as_ref().unwrap().footprint_id;
+    assert_ne!(resistor.footprint_id, Some(default_id));
+    let edit = Command::SetComponent {
+        component_id: resistor.id,
+        designator: None,
+        value: None,
+        footprint_id: Some(Some(default_id)),
+    };
+    let tracks = state.pcb.tracks.clone();
+    let nets = state.pcb.nets.clone();
+    assert_eq!(tracks.len(), 4);
+    assert_eq!(nets.len(), 4);
+    assert!(nets.iter().all(|net| net.member_pad_ids.len() == 2));
+    let mut engine = Engine::new(state);
+    engine.execute(engine.revision(), edit).unwrap();
+    let proposal = eco::propose(engine.snapshot(), engine.revision());
+    assert_eq!(proposal.rows.len(), 1);
+    assert!(
+        matches!(&proposal.rows[0].operation, eco::EcoOperation::UpdateFootprint {affected_pad_ids, affected_route_ids,..} if affected_pad_ids.len()==2 && affected_route_ids.is_empty())
+    );
+    let enabled_row_ids = vec![proposal.rows[0].id];
+    engine
+        .execute(
+            engine.revision(),
+            Command::ApplyEco {
+                proposal,
+                enabled_row_ids,
+            },
+        )
+        .unwrap();
+    let temp = Temp::new();
+    let path = temp.0.join("design.edaproj");
+    eda_format::project_io::save_all(&path, engine.snapshot()).unwrap();
+    let reopened = eda_format::project_io::load_project(&path).unwrap();
+    assert_eq!(reopened.pcb.tracks, tracks);
+    assert_eq!(reopened.pcb.nets, nets);
+    assert!(eda_engine::checks::erc(&reopened).is_empty());
+    assert!(eda_engine::checks::drc(&reopened).is_empty());
+    assert!(eco::propose(&reopened, engine.revision()).rows.is_empty());
+}
+
+#[test]
+fn offline_alternate_placement_binds_to_the_selected_model() {
+    let temp = Temp::new();
+    let source = open_source("librepcb", fixture_path().to_str().unwrap()).unwrap();
+    let led = source
+        .resolve("bc3f8aef-328a-449f-9922-5ede7afb0b65")
+        .unwrap();
+    let chosen = &led.alternates[0];
+    let mut engine = Engine::new(fixture::empty_project("LED variants"));
+    engine.execute(engine.revision(), import(&led)).unwrap();
+    let path = temp.0.join("design.edaproj");
+    eda_format::project_io::save_all(&path, engine.snapshot()).unwrap();
+    let mut engine = Engine::new(eda_format::project_io::load_project(&path).unwrap());
+    engine
+        .execute(
+            engine.revision(),
+            Command::AddComponent {
+                sheet_id: engine.snapshot().schematic.sheets[0].id,
+                symbol_id: led.symbol.id,
+                footprint_id: Some(chosen.id),
+                position: Coordinate {
+                    x: "3".into(),
+                    y: "4".into(),
+                    unit: Unit::Millimeter,
+                },
+                rotation: 0,
+                designator: "D1".into(),
+                value: "Red".into(),
+            },
+        )
+        .unwrap();
+    let sch = &engine.snapshot().schematic;
+    assert_eq!(sch.components[0].footprint_id, Some(chosen.id));
+    assert_eq!(sch.bindings.len(), 2);
+    for binding in &sch.bindings {
+        let pin = led
+            .symbol
+            .pins
+            .iter()
+            .find(|p| p.id == binding.symbol_pin_id)
+            .unwrap();
+        assert!(
+            chosen
+                .pads
+                .iter()
+                .any(|p| p.number == pin.number && p.id == binding.footprint_pad_id)
+        );
+    }
+}

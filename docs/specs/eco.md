@@ -42,3 +42,5 @@ The visible dialog follows Altium's Modifications and Status structure: one line
 6. Seed an internal execution failure after validation. Verify that all rows in the executing set roll back together and the proposal remains inspectable.
 
 The exact serialized command and result field types belong in `commands.md`; the table and finding rendering belong in [ui.md](ui.md). This contract intentionally covers the first slice's source-to-PCB direction and supported row kinds.
+
+For a footprint replacement the changed-pad list includes surviving numbered pads whose physical geometry changes. Their PCB identities and electrical memberships survive the replacement. Route impact checks consider endpoint contact on compatible copper layers. The catalog board exercises a larger resistor land pattern with two changed pads and zero routes at risk. [Verification](../verification/catalog-power-io/README.md) · [Altium schematic/PCB synchronization, checked 2026-12-01](https://www.altium.com/documentation/altium-designer/sch-pcb/keeping-synchronized)

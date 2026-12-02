@@ -1,7 +1,7 @@
 # Power and I/O reference board: first slice
 
 **Status:** Proposed software acceptance fixture  
-**Checked:** 2026-11-28  
+**Checked:** 2026-11-29
 **Purpose:** Exercise the Altium Designer clone's supported journey from schematic capture through ECO, placement, manual routing, checks, save/reopen, and fabrication output. The implementation team owns this fixture. It is not a production-ready circuit or a request for the author to design a PCB.
 
 ## Electrical envelope and evidence
@@ -45,6 +45,10 @@ U2 pin 1 is marked `no_connect`; its physical pad remains in the footprint but h
 
 The checker must derive this graph from wires, junctions, labels, and pins; the table is an acceptance oracle, not a second authoritative netlist in the saved project. The schematic draws the input protection before the regulator, the indicator across the regulated rail, and the buffer between I/O input and output. TP1 is on the **fused** input. No unused pin is silently connected to ground.
 
+## Schematic layout reference
+
+The checked-in schematic places J1, F1, U1, and J2 along a left-to-right power path, with protection and bypass branches below it and the I/O buffer in a lower block. Wires use horizontal and vertical segments; short named power and ground connections avoid long crossing lines. This is the project's concrete arrangement of the fixture, not a claim that Altium automatically places these components. Altium's [schematic editing documentation](https://www.altium.com/documentation/altium-designer/schematic/placement-editing-techniques) says connected wiring defaults to 90-degree angles when Drag Orthogonal is enabled. Altium's [schematic readability guidance](https://resources.altium.com/p/creating-elegant-and-readable-schematics) recommends left-to-right input/output flow and local named power connections. Both references were checked 2026-11-29. The component coordinates and branch placement are engineering choices derived from those principles; their electrical graph is verified against the oracle above.
+
 ## Board and routing fixture
 
 The board is a 50 × 30 mm rectangle with origin at its lower-left corner and two copper layers. Top is the component side. J1 is on the left edge region, J2 and J3 on the right edge region, U1 near the left-center, and U2 near J3. All components remain on the top side. The exact placement, track vertices, vias, and library graphic bytes are committed as golden native fixtures with the first format implementation; the passing route must connect every net and satisfy [rules.md](rules.md). This permits a human to complete placement and routing through the normal Altium-like UI rather than copying a prescribed route.
@@ -60,3 +64,5 @@ Fixture geometry is defined in millimeters before conversion to native 1/10000-m
 5. Make an MCP edit in the visible session and verify its GUI appearance and undo; make a stale concurrent edit and verify no state change. Repeat a saved edit in background mode, then open visibly.
 
 The exact golden object IDs, positions, route vertices, and output hashes are implementation artifacts, reviewed alongside the native-format fixture. They must not be substituted for this netlist or the datasheet pin maps.
+
+**Fixture status, 2026-11-29:** The original [`fixtures/power_io`](../../fixtures/power_io) remains empty on the PCB side for the ECO journey. The separate [`fixtures/power_io_routed`](../../fixtures/power_io_routed) provides the fully placed and connected golden native board. Both have the revised orthogonal schematic. The routed fixture's readable `footprint_geometry.json` and `board_layout.json` expose pad geometry, placements, net membership, track vertices, and vias in millimeters. Its tracks use horizontal, vertical, and 45-degree segments. `SHA256SUMS` pins those exports and native files. The reopened board has zero ERC and DRC findings, and its no-edit PCB save preserves the golden bytes. The included output manifest reports `passed`; an independent Gerber/Excellon parser read six Gerbers and 19 plated holes, and all file hashes matched. [Desktop evidence](../verification/desktop-routed-2026-11-29.md) verifies opening, layer inspection, DRC, Save All/reopen, and Output Job generation on a disposable copy. A human placing and manually routing all 17 parts from the empty fixture, physical footprint review, and fabrication signoff remain separate acceptance work.

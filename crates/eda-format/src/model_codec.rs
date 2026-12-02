@@ -1,0 +1,979 @@
+use crate::FormatError;
+use crate::cfb::{Field, NativeDocument, Record};
+use eda_model::schematic::{PadShape, default_snap_grid_native, default_visible_grid};
+use eda_model::{
+    Board, BoardComponent, Component, Constraint, ElectricalType, Footprint, FootprintLibrary,
+    FootprintPad, Id, Junction, Layer, Net, NetLabel, Pcb, PcbPad, Pin, PinBinding, Point,
+    Schematic, Sheet, Symbol, SymbolLibrary, Track, Via, Wire,
+};
+use std::collections::HashMap;
+
+fn field(id: u16, wire_type: u8, bytes: Vec<u8>) -> Field {
+    Field {
+        id,
+        wire_type,
+        required: true,
+        bytes,
+    }
+}
+fn text(id: u16, value: &str) -> Field {
+    field(id, 5, value.as_bytes().to_vec())
+}
+fn number(id: u16, value: i64) -> Field {
+    field(id, 3, value.to_le_bytes().to_vec())
+}
+fn unsigned(id: u16, value: u64) -> Field {
+    field(id, 2, value.to_le_bytes().to_vec())
+}
+fn small(id: u16, value: u16) -> Field {
+    field(id, 6, value.to_le_bytes().to_vec())
+}
+fn boolean(id: u16, value: bool) -> Field {
+    field(id, 1, vec![u8::from(value)])
+}
+fn uuid(id: u16, value: Id) -> Field {
+    field(id, 4, value.as_bytes().to_vec())
+}
+fn points(id: u16, value: &[Point]) -> Result<Field, FormatError> {
+    let mut bytes = Vec::with_capacity(4 + value.len() * 16);
+    bytes.extend_from_slice(
+        &u32::try_from(value.len())
+            .map_err(|_| FormatError::TooLarge)?
+            .to_le_bytes(),
+    );
+    for point in value {
+        bytes.extend_from_slice(&point.x.to_le_bytes());
+        bytes.extend_from_slice(&point.y.to_le_bytes());
+    }
+    Ok(field(id, 8, bytes))
+}
+fn uuids(id: u16, value: &[Id]) -> Result<Field, FormatError> {
+    let mut bytes = Vec::with_capacity(4 + value.len() * 16);
+    bytes.extend_from_slice(
+        &u32::try_from(value.len())
+            .map_err(|_| FormatError::TooLarge)?
+            .to_le_bytes(),
+    );
+    for entry in value {
+        bytes.extend_from_slice(entry.as_bytes());
+    }
+    Ok(field(id, 7, bytes))
+}
+fn record(tag: u16, id: Id, fields: Vec<Field>) -> Record {
+    Record {
+        tag,
+        required: true,
+        id,
+        fields,
+    }
+}
+fn missing(tag: u16, id: u16) -> FormatError {
+    FormatError::Invalid(format!("missing field {id} in record {tag}"))
+}
+fn get(record: &Record, id: u16, wire_type: u8) -> Result<&[u8], FormatError> {
+    let field = record
+        .fields
+        .iter()
+        .find(|field| field.id == id)
+        .ok_or_else(|| missing(record.tag, id))?;
+    if field.wire_type != wire_type {
+        return Err(FormatError::Invalid(format!(
+            "field type {id} in record {}",
+            record.tag
+        )));
+    }
+    Ok(&field.bytes)
+}
+fn optional(record: &Record, id: u16, wire_type: u8) -> Result<Option<&[u8]>, FormatError> {
+    record
+        .fields
+        .iter()
+        .find(|field| field.id == id)
+        .map(|field| {
+            if field.wire_type != wire_type {
+                Err(FormatError::Invalid(format!(
+                    "field type {id} in record {}",
+                    record.tag
+                )))
+            } else {
+                Ok(field.bytes.as_slice())
+            }
+        })
+        .transpose()
+}
+fn read_text(record: &Record, id: u16) -> Result<String, FormatError> {
+    String::from_utf8(get(record, id, 5)?.to_vec()).map_err(|_| FormatError::Invalid("text".into()))
+}
+fn read_number(record: &Record, id: u16) -> Result<i64, FormatError> {
+    Ok(i64::from_le_bytes(
+        get(record, id, 3)?
+            .try_into()
+            .map_err(|_| FormatError::Truncated)?,
+    ))
+}
+fn read_unsigned(record: &Record, id: u16) -> Result<u64, FormatError> {
+    Ok(u64::from_le_bytes(
+        get(record, id, 2)?
+            .try_into()
+            .map_err(|_| FormatError::Truncated)?,
+    ))
+}
+fn read_small(record: &Record, id: u16) -> Result<u16, FormatError> {
+    Ok(u16::from_le_bytes(
+        get(record, id, 6)?
+            .try_into()
+            .map_err(|_| FormatError::Truncated)?,
+    ))
+}
+fn read_bool(record: &Record, id: u16) -> Result<bool, FormatError> {
+    Ok(get(record, id, 1)? == [1])
+}
+fn read_uuid(record: &Record, id: u16) -> Result<Id, FormatError> {
+    Ok(Id::from_bytes(
+        get(record, id, 4)?
+            .try_into()
+            .map_err(|_| FormatError::Truncated)?,
+    ))
+}
+fn read_optional_uuid(record: &Record, id: u16) -> Result<Option<Id>, FormatError> {
+    optional(record, id, 4)?
+        .map(|bytes| {
+            Ok(Id::from_bytes(
+                bytes.try_into().map_err(|_| FormatError::Truncated)?,
+            ))
+        })
+        .transpose()
+}
+fn read_optional_number(record: &Record, id: u16) -> Result<Option<i64>, FormatError> {
+    optional(record, id, 3)?
+        .map(|bytes| {
+            Ok(i64::from_le_bytes(
+                bytes.try_into().map_err(|_| FormatError::Truncated)?,
+            ))
+        })
+        .transpose()
+}
+fn read_optional_bool(record: &Record, id: u16) -> Result<Option<bool>, FormatError> {
+    optional(record, id, 1)?
+        .map(|bytes| match bytes {
+            [0] => Ok(false),
+            [1] => Ok(true),
+            _ => Err(FormatError::Invalid(format!("invalid bool field {id}"))),
+        })
+        .transpose()
+}
+fn read_points(record: &Record, id: u16) -> Result<Vec<Point>, FormatError> {
+    let bytes = get(record, id, 8)?;
+    let count = u32::from_le_bytes(
+        bytes
+            .get(..4)
+            .ok_or(FormatError::Truncated)?
+            .try_into()
+            .expect("length"),
+    ) as usize;
+    if bytes.len() != 4 + count.checked_mul(16).ok_or(FormatError::TooLarge)? {
+        return Err(FormatError::Invalid("point list length".into()));
+    }
+    Ok(bytes[4..]
+        .as_chunks::<16>()
+        .0
+        .iter()
+        .map(|chunk| {
+            Point::new(
+                i64::from_le_bytes(chunk[..8].try_into().expect("length")),
+                i64::from_le_bytes(chunk[8..].try_into().expect("length")),
+            )
+        })
+        .collect())
+}
+fn read_uuids(record: &Record, id: u16) -> Result<Vec<Id>, FormatError> {
+    let bytes = get(record, id, 7)?;
+    let count = u32::from_le_bytes(
+        bytes
+            .get(..4)
+            .ok_or(FormatError::Truncated)?
+            .try_into()
+            .expect("length"),
+    ) as usize;
+    if bytes.len() != 4 + count.checked_mul(16).ok_or(FormatError::TooLarge)? {
+        return Err(FormatError::Invalid("UUID list length".into()));
+    }
+    Ok(bytes[4..]
+        .as_chunks::<16>()
+        .0
+        .iter()
+        .map(|chunk| Id::from_bytes(*chunk))
+        .collect())
+}
+fn stream<'a>(doc: &'a NativeDocument, name: &str) -> Result<&'a [Record], FormatError> {
+    doc.streams
+        .get(name)
+        .map(Vec::as_slice)
+        .ok_or_else(|| FormatError::MissingStream(name.into()))
+}
+fn stream_mut<'a>(doc: &'a mut NativeDocument, name: &str) -> &'a mut Vec<Record> {
+    doc.streams.get_mut(name).expect("required stream")
+}
+fn point(record: &Record, x: u16, y: u16) -> Result<Point, FormatError> {
+    Ok(Point::new(read_number(record, x)?, read_number(record, y)?))
+}
+
+fn known_fields(kind: u8, stream: &str, tag: u16) -> Option<&'static [u16]> {
+    match (kind, stream, tag) {
+        (1, "Main", 1) => Some(&[1, 2, 3, 4, 5]),
+        (1, "Main", 2) => Some(&[1, 2, 3, 4, 5, 6, 7, 8]),
+        (1, "Main", 3) => Some(&[1, 2]),
+        (1, "Main", 4) => Some(&[1, 2, 3]),
+        (1, "Main", 5) => Some(&[1, 2, 3, 4]),
+        (1, "Main", 6) => Some(&[1, 2, 3]),
+        (2, "Board/Data", 40) => Some(&[1, 2]),
+        (2, "Board/Data", 48) => Some(&[1, 2, 3]),
+        (2, "Components/Data", 41) => Some(&[1, 2, 3, 4, 5, 6, 7]),
+        (2, "Pads/Data", 42) => Some(&[1, 2, 3, 4]),
+        (2, "Nets/Data", 43) => Some(&[1, 2]),
+        (2, "Tracks/Data", 44) => Some(&[1, 2, 3, 4]),
+        (2, "Vias/Data", 45) => Some(&[1, 2, 3, 4, 5, 6]),
+        (2, "Rules/Data", 47) => Some(&[1, 2, 3, 4, 5]),
+        (3, "Symbols/Data", 20) => Some(&[1, 2, 3, 4, 5, 6, 7]),
+        (3, "Graphics/Data", 22) => Some(&[1, 2, 3, 4]),
+        (3, "Pins/Data", 21) => Some(&[1, 2, 3, 4, 5, 6, 7]),
+        (4, "Graphics/Data", 32) => Some(&[1, 2, 3]),
+        (4, "Footprints/Data", 30) => Some(&[1]),
+        (4, "Pads/Data", 31) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9]),
+        _ => None,
+    }
+}
+
+pub fn validate_supported(doc: &NativeDocument) -> Result<(), FormatError> {
+    for (stream, records) in &doc.streams {
+        for row in records {
+            if let Some(fields) = known_fields(doc.kind, stream, row.tag) {
+                for field in &row.fields {
+                    if field.required && !fields.contains(&field.id) {
+                        return Err(FormatError::Invalid(format!(
+                            "unsupported required field {} in {stream} record {}",
+                            field.id, row.tag
+                        )));
+                    }
+                }
+            } else if row.required {
+                return Err(FormatError::Invalid(format!(
+                    "unsupported required record {} in {stream}",
+                    row.tag
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Keep optional fields and records that the current model does not understand.
+/// Required extensions are rejected on load, so save never silently drops them.
+pub fn preserve_unknown(
+    existing: &NativeDocument,
+    generated: &mut NativeDocument,
+) -> Result<(), FormatError> {
+    if existing.kind != generated.kind || existing.id != generated.id {
+        return Err(FormatError::Invalid("document identity changed".into()));
+    }
+    validate_supported(existing)?;
+    generated.extra_streams = existing.extra_streams.clone();
+    for (name, old_rows) in &existing.streams {
+        let new_rows = generated
+            .streams
+            .get_mut(name)
+            .ok_or_else(|| FormatError::MissingStream(name.clone()))?;
+        let new_indexes: HashMap<_, _> = new_rows
+            .iter()
+            .enumerate()
+            .map(|(index, row)| ((row.id, row.tag), index))
+            .collect();
+        for old in old_rows {
+            if let Some(known) = known_fields(existing.kind, name, old.tag) {
+                if let Some(new) = new_indexes
+                    .get(&(old.id, old.tag))
+                    .and_then(|index| new_rows.get_mut(*index))
+                {
+                    for field in &old.fields {
+                        if !known.contains(&field.id) {
+                            new.fields.push(field.clone());
+                        }
+                    }
+                }
+            } else {
+                new_rows.push(old.clone());
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn encode_schematic(model: &Schematic) -> Result<NativeDocument, FormatError> {
+    let mut doc = NativeDocument::new(1, model.id)?;
+    doc.revision = model.revision;
+    let main = stream_mut(&mut doc, "Main");
+    for sheet in &model.sheets {
+        let mut fields = vec![
+            text(1, &sheet.name),
+            number(2, sheet.width),
+            number(3, sheet.height),
+        ];
+        if sheet.snap_grid_native != default_snap_grid_native() {
+            let mut snap = number(4, sheet.snap_grid_native);
+            snap.required = false;
+            fields.push(snap);
+        }
+        if sheet.visible_grid != default_visible_grid() {
+            let mut visible = boolean(5, sheet.visible_grid);
+            visible.required = false;
+            fields.push(visible);
+        }
+        main.push(record(1, sheet.id, fields));
+    }
+    for component in &model.components {
+        let mut fields = vec![
+            uuid(1, component.symbol_id),
+            number(2, component.position.x),
+            number(3, component.position.y),
+            small(4, component.rotation),
+            text(5, &component.designator),
+            text(6, &component.value),
+            uuid(8, component.sheet_id),
+        ];
+        if let Some(footprint) = component.footprint_id {
+            fields.push(uuid(7, footprint));
+        }
+        main.push(record(2, component.id, fields));
+    }
+    for wire in &model.wires {
+        main.push(record(
+            3,
+            wire.id,
+            vec![points(1, &wire.vertices)?, uuid(2, wire.sheet_id)],
+        ));
+    }
+    for junction in &model.junctions {
+        main.push(record(
+            4,
+            junction.id,
+            vec![
+                number(1, junction.position.x),
+                number(2, junction.position.y),
+                uuid(3, junction.sheet_id),
+            ],
+        ));
+    }
+    for label in &model.labels {
+        main.push(record(
+            5,
+            label.id,
+            vec![
+                text(1, &label.name),
+                number(2, label.position.x),
+                number(3, label.position.y),
+                uuid(4, label.sheet_id),
+            ],
+        ));
+    }
+    for binding in &model.bindings {
+        main.push(record(
+            6,
+            binding.id,
+            vec![
+                uuid(1, binding.component_id),
+                uuid(2, binding.symbol_pin_id),
+                uuid(3, binding.footprint_pad_id),
+            ],
+        ));
+    }
+    Ok(doc)
+}
+
+pub fn decode_schematic(doc: &NativeDocument) -> Result<Schematic, FormatError> {
+    validate_supported(doc)?;
+    if doc.kind != 1 {
+        return Err(FormatError::Invalid("schematic kind".into()));
+    }
+    let mut model = Schematic {
+        id: doc.id,
+        revision: doc.revision,
+        sheets: vec![],
+        components: vec![],
+        wires: vec![],
+        junctions: vec![],
+        labels: vec![],
+        bindings: vec![],
+    };
+    for row in stream(doc, "Main")? {
+        match row.tag {
+            1 => {
+                let snap_grid_native =
+                    read_optional_number(row, 4)?.unwrap_or_else(default_snap_grid_native);
+                if !(19_685..=3_937_008).contains(&snap_grid_native) {
+                    return Err(FormatError::Invalid("sheet snap grid".into()));
+                }
+                model.sheets.push(Sheet {
+                    id: row.id,
+                    name: read_text(row, 1)?,
+                    width: read_number(row, 2)?,
+                    height: read_number(row, 3)?,
+                    snap_grid_native,
+                    visible_grid: read_optional_bool(row, 5)?.unwrap_or_else(default_visible_grid),
+                });
+            }
+            2 => model.components.push(Component {
+                id: row.id,
+                symbol_id: read_uuid(row, 1)?,
+                position: point(row, 2, 3)?,
+                rotation: read_small(row, 4)?,
+                designator: read_text(row, 5)?,
+                value: read_text(row, 6)?,
+                footprint_id: read_optional_uuid(row, 7)?,
+                sheet_id: read_uuid(row, 8)?,
+            }),
+            3 => model.wires.push(Wire {
+                id: row.id,
+                vertices: read_points(row, 1)?,
+                sheet_id: read_uuid(row, 2)?,
+            }),
+            4 => model.junctions.push(Junction {
+                id: row.id,
+                position: point(row, 1, 2)?,
+                sheet_id: read_uuid(row, 3)?,
+            }),
+            5 => model.labels.push(NetLabel {
+                id: row.id,
+                name: read_text(row, 1)?,
+                position: point(row, 2, 3)?,
+                sheet_id: read_uuid(row, 4)?,
+            }),
+            6 => model.bindings.push(PinBinding {
+                id: row.id,
+                component_id: read_uuid(row, 1)?,
+                symbol_pin_id: read_uuid(row, 2)?,
+                footprint_pad_id: read_uuid(row, 3)?,
+            }),
+            _ if row.required => {
+                return Err(FormatError::Invalid(format!(
+                    "unsupported schematic record {}",
+                    row.tag
+                )));
+            }
+            _ => {}
+        }
+    }
+    Ok(model)
+}
+
+fn electrical_code(value: ElectricalType) -> u16 {
+    match value {
+        ElectricalType::Input => 1,
+        ElectricalType::Output => 2,
+        ElectricalType::Passive => 3,
+        ElectricalType::PowerInput => 4,
+        ElectricalType::PowerOutput => 5,
+        ElectricalType::NoConnect => 6,
+    }
+}
+fn electrical_from_code(value: u16) -> Result<ElectricalType, FormatError> {
+    match value {
+        1 => Ok(ElectricalType::Input),
+        2 => Ok(ElectricalType::Output),
+        3 => Ok(ElectricalType::Passive),
+        4 => Ok(ElectricalType::PowerInput),
+        5 => Ok(ElectricalType::PowerOutput),
+        6 => Ok(ElectricalType::NoConnect),
+        _ => Err(FormatError::Invalid("pin electrical type".into())),
+    }
+}
+
+pub fn encode_symbols(model: &SymbolLibrary) -> Result<NativeDocument, FormatError> {
+    let mut doc = NativeDocument::new(3, model.id)?;
+    doc.revision = model.revision;
+    for symbol in &model.symbols {
+        let mut fields = vec![text(1, &symbol.name)];
+        for graphic in &symbol.artwork {
+            stream_mut(&mut doc, "Graphics/Data").push(record(
+                22,
+                graphic.id,
+                vec![
+                    uuid(1, symbol.id),
+                    small(2, if graphic.filled { 2 } else { 1 }),
+                    points(3, &graphic.vertices)?,
+                    number(4, graphic.width),
+                ],
+            ));
+        }
+        if let Some(origin) = &symbol.import {
+            if !origin.alternate_footprint_ids.is_empty() {
+                fields.push(uuids(7, &origin.alternate_footprint_ids)?);
+            }
+            fields.extend([
+                text(2, &origin.provider),
+                text(3, &origin.device_key),
+                text(4, &origin.revision),
+                text(5, &origin.prefix),
+                uuid(6, origin.footprint_id),
+            ]);
+        }
+        stream_mut(&mut doc, "Symbols/Data").push(record(20, symbol.id, fields));
+        for pin in &symbol.pins {
+            stream_mut(&mut doc, "Pins/Data").push(record(
+                21,
+                pin.id,
+                vec![
+                    uuid(1, symbol.id),
+                    text(2, &pin.number),
+                    text(3, &pin.name),
+                    small(4, electrical_code(pin.electrical_type)),
+                    number(5, pin.position.x),
+                    number(6, pin.position.y),
+                    boolean(7, pin.required),
+                ],
+            ));
+        }
+    }
+    Ok(doc)
+}
+
+pub fn decode_symbols(doc: &NativeDocument) -> Result<SymbolLibrary, FormatError> {
+    validate_supported(doc)?;
+    if doc.kind != 3 {
+        return Err(FormatError::Invalid("symbol library kind".into()));
+    }
+    let mut symbols: Vec<Symbol> = stream(doc, "Symbols/Data")?
+        .iter()
+        .filter(|row| row.tag == 20)
+        .map(|row| {
+            Ok(Symbol {
+                artwork: vec![],
+                import: if row.fields.iter().any(|f| (2..=6).contains(&f.id)) {
+                    Some(eda_model::schematic::ImportOrigin {
+                        alternate_footprint_ids: if row.fields.iter().any(|f| f.id == 7) {
+                            read_uuids(row, 7)?
+                        } else {
+                            vec![]
+                        },
+                        provider: read_text(row, 2)?,
+                        device_key: read_text(row, 3)?,
+                        revision: read_text(row, 4)?,
+                        prefix: read_text(row, 5)?,
+                        footprint_id: read_uuid(row, 6)?,
+                    })
+                } else {
+                    None
+                },
+                id: row.id,
+                name: read_text(row, 1)?,
+                pins: vec![],
+            })
+        })
+        .collect::<Result<_, FormatError>>()?;
+    let by_id: HashMap<Id, usize> = symbols
+        .iter()
+        .enumerate()
+        .map(|(index, symbol)| (symbol.id, index))
+        .collect();
+    for row in stream(doc, "Graphics/Data")?.iter().filter(|r| r.tag == 22) {
+        let owner = read_uuid(row, 1)?;
+        let index = by_id
+            .get(&owner)
+            .ok_or_else(|| FormatError::Invalid("orphan symbol graphic".into()))?;
+        let filled = match read_small(row, 2)? {
+            1 => false,
+            2 => true,
+            _ => return Err(FormatError::Invalid("symbol graphic kind".into())),
+        };
+        symbols[*index]
+            .artwork
+            .push(eda_model::schematic::SymbolStroke {
+                id: row.id,
+                vertices: read_points(row, 3)?,
+                width: read_number(row, 4)?,
+                filled,
+            });
+    }
+    for row in stream(doc, "Pins/Data")? {
+        if row.tag != 21 {
+            continue;
+        }
+        let owner = read_uuid(row, 1)?;
+        let index = by_id
+            .get(&owner)
+            .ok_or_else(|| FormatError::Invalid("orphan symbol pin".into()))?;
+        symbols[*index].pins.push(Pin {
+            id: row.id,
+            number: read_text(row, 2)?,
+            name: read_text(row, 3)?,
+            electrical_type: electrical_from_code(read_small(row, 4)?)?,
+            position: point(row, 5, 6)?,
+            required: read_bool(row, 7)?,
+        });
+    }
+    Ok(SymbolLibrary {
+        id: doc.id,
+        revision: doc.revision,
+        symbols,
+    })
+}
+
+pub fn encode_footprints(model: &FootprintLibrary) -> Result<NativeDocument, FormatError> {
+    let mut doc = NativeDocument::new(4, model.id)?;
+    doc.revision = model.revision;
+    for footprint in &model.footprints {
+        stream_mut(&mut doc, "Footprints/Data").push(record(
+            30,
+            footprint.id,
+            vec![text(1, &footprint.name)],
+        ));
+        for line in &footprint.legend {
+            stream_mut(&mut doc, "Graphics/Data").push(record(
+                32,
+                line.id,
+                vec![
+                    uuid(1, footprint.id),
+                    number(2, line.width),
+                    points(3, &line.vertices)?,
+                ],
+            ));
+        }
+        for pad in &footprint.pads {
+            stream_mut(&mut doc, "Pads/Data").push(record(
+                31,
+                pad.id,
+                vec![
+                    uuid(1, footprint.id),
+                    text(2, &pad.number),
+                    number(3, pad.position.x),
+                    number(4, pad.position.y),
+                    number(5, pad.width),
+                    number(6, pad.height),
+                    number(7, pad.drill),
+                    unsigned(8, pad.layer_mask),
+                    small(
+                        9,
+                        match pad.shape {
+                            PadShape::Rectangle => 1,
+                            PadShape::Circle => 2,
+                            PadShape::RoundedRectangle => 3,
+                            PadShape::Obround => 4,
+                        },
+                    ),
+                ],
+            ));
+        }
+    }
+    Ok(doc)
+}
+
+pub fn decode_footprints(doc: &NativeDocument) -> Result<FootprintLibrary, FormatError> {
+    validate_supported(doc)?;
+    if doc.kind != 4 {
+        return Err(FormatError::Invalid("footprint library kind".into()));
+    }
+    let mut footprints: Vec<Footprint> = stream(doc, "Footprints/Data")?
+        .iter()
+        .filter(|row| row.tag == 30)
+        .map(|row| {
+            Ok(Footprint {
+                legend: vec![],
+                id: row.id,
+                name: read_text(row, 1)?,
+                pads: vec![],
+            })
+        })
+        .collect::<Result<_, FormatError>>()?;
+    let by_id: HashMap<Id, usize> = footprints
+        .iter()
+        .enumerate()
+        .map(|(index, footprint)| (footprint.id, index))
+        .collect();
+    for row in stream(doc, "Graphics/Data")?.iter().filter(|r| r.tag == 32) {
+        let owner = read_uuid(row, 1)?;
+        let index = by_id
+            .get(&owner)
+            .ok_or_else(|| FormatError::Invalid("orphan footprint legend".into()))?;
+        footprints[*index]
+            .legend
+            .push(eda_model::schematic::LegendLine {
+                id: row.id,
+                width: read_number(row, 2)?,
+                vertices: read_points(row, 3)?,
+            });
+    }
+    for row in stream(doc, "Pads/Data")? {
+        if row.tag != 31 {
+            continue;
+        }
+        let owner = read_uuid(row, 1)?;
+        let index = by_id
+            .get(&owner)
+            .ok_or_else(|| FormatError::Invalid("orphan footprint pad".into()))?;
+        let shape = match read_small(row, 9)? {
+            1 => PadShape::Rectangle,
+            2 => PadShape::Circle,
+            3 => PadShape::RoundedRectangle,
+            4 => PadShape::Obround,
+            _ => return Err(FormatError::Invalid("pad shape".into())),
+        };
+        footprints[*index].pads.push(FootprintPad {
+            id: row.id,
+            number: read_text(row, 2)?,
+            position: point(row, 3, 4)?,
+            width: read_number(row, 5)?,
+            height: read_number(row, 6)?,
+            drill: read_number(row, 7)?,
+            layer_mask: read_unsigned(row, 8)?,
+            shape,
+        });
+    }
+    Ok(FootprintLibrary {
+        id: doc.id,
+        revision: doc.revision,
+        footprints,
+    })
+}
+
+fn layer_code(value: Layer) -> u16 {
+    match value {
+        Layer::TopCopper => 1,
+        Layer::BottomCopper => 2,
+        Layer::TopSilkscreen => 3,
+        Layer::BottomSilkscreen => 4,
+        Layer::Outline => 5,
+    }
+}
+fn layer_from_code(value: u16) -> Result<Layer, FormatError> {
+    match value {
+        1 => Ok(Layer::TopCopper),
+        2 => Ok(Layer::BottomCopper),
+        3 => Ok(Layer::TopSilkscreen),
+        4 => Ok(Layer::BottomSilkscreen),
+        5 => Ok(Layer::Outline),
+        _ => Err(FormatError::Invalid("layer".into())),
+    }
+}
+
+pub fn encode_pcb(model: &Pcb) -> Result<NativeDocument, FormatError> {
+    let mut doc = NativeDocument::new(2, model.id)?;
+    doc.revision = model.revision;
+    if model.board.copper_layers != 2 {
+        return Err(FormatError::Invalid("copper layer count".into()));
+    }
+    stream_mut(&mut doc, "Board/Data").push(record(
+        40,
+        model.board.id,
+        vec![points(1, &model.board.outline)?, small(2, 1)],
+    ));
+    for hole in &model.board.mounting_holes {
+        if hole.diameter <= 0 {
+            return Err(FormatError::Invalid("mounting hole diameter".into()));
+        }
+        stream_mut(&mut doc, "Board/Data").push(record(
+            48,
+            hole.id,
+            vec![
+                number(1, hole.position.x),
+                number(2, hole.position.y),
+                number(3, hole.diameter),
+            ],
+        ));
+    }
+    for component in &model.components {
+        stream_mut(&mut doc, "Components/Data").push(record(
+            41,
+            component.id,
+            vec![
+                uuid(1, component.source_component_id),
+                uuid(2, component.footprint_id),
+                number(3, component.position.x),
+                number(4, component.position.y),
+                small(5, component.rotation),
+                small(6, u16::from(component.bottom)),
+                text(7, &component.designator),
+            ],
+        ));
+    }
+    for pad in &model.pads {
+        let mut fields = vec![
+            uuid(1, pad.component_id),
+            uuid(2, pad.footprint_pad_id),
+            text(3, &pad.number),
+        ];
+        if let Some(net) = pad.net_id {
+            fields.push(uuid(4, net));
+        }
+        stream_mut(&mut doc, "Pads/Data").push(record(42, pad.id, fields));
+    }
+    for net in &model.nets {
+        stream_mut(&mut doc, "Nets/Data").push(record(
+            43,
+            net.id,
+            vec![text(1, &net.name), uuids(2, &net.member_pad_ids)?],
+        ));
+    }
+    for track in &model.tracks {
+        stream_mut(&mut doc, "Tracks/Data").push(record(
+            44,
+            track.id,
+            vec![
+                uuid(1, track.net_id),
+                small(2, layer_code(track.layer)),
+                number(3, track.width),
+                points(4, &track.vertices)?,
+            ],
+        ));
+    }
+    for via in &model.vias {
+        stream_mut(&mut doc, "Vias/Data").push(record(
+            45,
+            via.id,
+            vec![
+                uuid(1, via.net_id),
+                number(2, via.position.x),
+                number(3, via.position.y),
+                number(4, via.diameter),
+                number(5, via.drill),
+                unsigned(6, via.layer_mask),
+            ],
+        ));
+    }
+    for rule in &model.applied_constraints {
+        stream_mut(&mut doc, "Rules/Data").push(record(
+            47,
+            rule.id,
+            vec![
+                text(1, &rule.rule_id),
+                text(2, &rule.scope_kind),
+                uuid(3, rule.scope_id),
+                text(4, &rule.value),
+                text(5, &rule.unit),
+            ],
+        ));
+    }
+    Ok(doc)
+}
+
+pub fn decode_pcb(doc: &NativeDocument) -> Result<Pcb, FormatError> {
+    validate_supported(doc)?;
+    if doc.kind != 2 {
+        return Err(FormatError::Invalid("PCB kind".into()));
+    }
+    let boards = stream(doc, "Board/Data")?;
+    let board_rows: Vec<_> = boards.iter().filter(|row| row.tag == 40).collect();
+    if board_rows.len() != 1 || read_small(board_rows[0], 2)? != 1 {
+        return Err(FormatError::Invalid("board record".into()));
+    }
+    let mut mounting_holes = Vec::new();
+    for row in boards.iter().filter(|row| row.tag == 48) {
+        let diameter = read_number(row, 3)?;
+        if diameter <= 0 {
+            return Err(FormatError::Invalid("mounting hole diameter".into()));
+        }
+        mounting_holes.push(eda_model::pcb::MountingHole {
+            id: row.id,
+            position: point(row, 1, 2)?,
+            diameter,
+        });
+    }
+    let board = Board {
+        mounting_holes,
+        id: board_rows[0].id,
+        outline: read_points(board_rows[0], 1)?,
+        copper_layers: 2,
+    };
+    let mut components = Vec::new();
+    for row in stream(doc, "Components/Data")? {
+        if row.tag != 41 {
+            continue;
+        }
+        let side = read_small(row, 6)?;
+        if side > 1 {
+            return Err(FormatError::Invalid("component side".into()));
+        }
+        components.push(BoardComponent {
+            id: row.id,
+            source_component_id: read_uuid(row, 1)?,
+            footprint_id: read_uuid(row, 2)?,
+            position: point(row, 3, 4)?,
+            rotation: read_small(row, 5)?,
+            bottom: side == 1,
+            designator: read_text(row, 7)?,
+        });
+    }
+    let mut pads = Vec::new();
+    for row in stream(doc, "Pads/Data")? {
+        if row.tag != 42 {
+            continue;
+        }
+        pads.push(PcbPad {
+            id: row.id,
+            component_id: read_uuid(row, 1)?,
+            footprint_pad_id: read_uuid(row, 2)?,
+            number: read_text(row, 3)?,
+            net_id: read_optional_uuid(row, 4)?,
+        });
+    }
+    let mut nets = Vec::new();
+    for row in stream(doc, "Nets/Data")? {
+        if row.tag != 43 {
+            continue;
+        }
+        nets.push(Net {
+            id: row.id,
+            name: read_text(row, 1)?,
+            member_pad_ids: read_uuids(row, 2)?,
+        });
+    }
+    let mut tracks = Vec::new();
+    for row in stream(doc, "Tracks/Data")? {
+        if row.tag != 44 {
+            continue;
+        }
+        tracks.push(Track {
+            id: row.id,
+            net_id: read_uuid(row, 1)?,
+            layer: layer_from_code(read_small(row, 2)?)?,
+            width: read_number(row, 3)?,
+            vertices: read_points(row, 4)?,
+        });
+    }
+    let mut vias = Vec::new();
+    for row in stream(doc, "Vias/Data")? {
+        if row.tag != 45 {
+            continue;
+        }
+        vias.push(Via {
+            id: row.id,
+            net_id: read_uuid(row, 1)?,
+            position: point(row, 2, 3)?,
+            diameter: read_number(row, 4)?,
+            drill: read_number(row, 5)?,
+            layer_mask: read_unsigned(row, 6)?,
+        });
+    }
+    let mut applied_constraints = Vec::new();
+    for row in stream(doc, "Rules/Data")? {
+        if row.tag == 47 {
+            applied_constraints.push(Constraint {
+                id: row.id,
+                rule_id: read_text(row, 1)?,
+                scope_kind: read_text(row, 2)?,
+                scope_id: read_uuid(row, 3)?,
+                value: read_text(row, 4)?,
+                unit: read_text(row, 5)?,
+            });
+        }
+    }
+    Ok(Pcb {
+        id: doc.id,
+        revision: doc.revision,
+        board,
+        components,
+        pads,
+        nets,
+        tracks,
+        vias,
+        applied_constraints,
+    })
+}

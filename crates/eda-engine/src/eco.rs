@@ -1,0 +1,676 @@
+use crate::connectivity::compile;
+use crate::geometry::{copper, separation};
+use eda_model::{
+    BoardComponent, Constraint, Id, Net, PcbPad, Point, ProjectRevision, ProjectState,
+};
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EcoProposal {
+    pub id: Id,
+    pub project_revision: ProjectRevision,
+    pub schematic_revision: u64,
+    pub symbol_revision: u64,
+    pub footprint_revision: u64,
+    pub constraint_revision: u64,
+    pub pcb_revision: u64,
+    pub rows: Vec<EcoRow>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EcoRow {
+    pub id: Id,
+    pub enabled: bool,
+    pub valid: bool,
+    pub reason: Option<String>,
+    pub dependencies: Vec<Id>,
+    pub operation: EcoOperation,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "data", rename_all = "snake_case")]
+pub enum EcoOperation {
+    AddComponent {
+        component: BoardComponent,
+        pads: Vec<PcbPad>,
+    },
+    UpdateDesignator {
+        pcb_component_id: Id,
+        designator: String,
+    },
+    UpdateFootprint {
+        pcb_component_id: Id,
+        footprint_id: Id,
+        pads: Vec<PcbPad>,
+        affected_pad_ids: Vec<Id>,
+        affected_route_ids: Vec<Id>,
+    },
+    UpsertNet {
+        net: Net,
+    },
+    RemoveComponent {
+        pcb_component_id: Id,
+    },
+    RemoveNet {
+        net_id: Id,
+    },
+    UpsertConstraint {
+        constraint: Constraint,
+    },
+    RemoveConstraint {
+        constraint_id: Id,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EcoExecution {
+    pub executed: Vec<Id>,
+    pub pending: Vec<Id>,
+}
+
+fn detached_routes(
+    state: &ProjectState,
+    component_id: Id,
+    footprint_id: Id,
+    pads: &[PcbPad],
+) -> Vec<Id> {
+    let old_shapes = copper(state);
+    let mut next = state.clone();
+    if let Some(component) = next
+        .pcb
+        .components
+        .iter_mut()
+        .find(|component| component.id == component_id)
+    {
+        component.footprint_id = footprint_id;
+    }
+    next.pcb.pads.retain(|pad| pad.component_id != component_id);
+    next.pcb.pads.extend_from_slice(pads);
+    let new_shapes: HashMap<_, _> = copper(&next)
+        .into_iter()
+        .filter(|shape| pads.iter().any(|pad| pad.id == shape.object_id))
+        .map(|shape| (shape.object_id, shape))
+        .collect();
+    let route_nets: HashMap<_, _> = state
+        .pcb
+        .tracks
+        .iter()
+        .map(|track| (track.id, track.net_id))
+        .chain(state.pcb.vias.iter().map(|via| (via.id, via.net_id)))
+        .collect();
+    let mut affected = HashSet::new();
+    for pad in state
+        .pcb
+        .pads
+        .iter()
+        .filter(|pad| pad.component_id == component_id)
+    {
+        let Some(net_id) = pad.net_id else { continue };
+        let Some(old_pad) = old_shapes.iter().find(|shape| shape.object_id == pad.id) else {
+            continue;
+        };
+        let replacement = new_shapes.get(&pad.id);
+        for route in &old_shapes {
+            if route_nets.get(&route.object_id) == Some(&net_id)
+                && old_pad.layers & route.layers != 0
+                && separation(old_pad.shape, route.shape) == 0.0
+                && replacement.is_none_or(|shape| {
+                    shape.layers & route.layers == 0 || separation(shape.shape, route.shape) > 0.0
+                })
+            {
+                affected.insert(route.object_id);
+            }
+        }
+    }
+    let mut affected: Vec<_> = affected.into_iter().collect();
+    affected.sort();
+    affected
+}
+
+fn mapping(state: &ProjectState, component_id: Id, pin_id: Id, number: &str) -> Option<Id> {
+    let component = state
+        .schematic
+        .components
+        .iter()
+        .find(|component| component.id == component_id)?;
+    let footprint = state
+        .footprints
+        .footprints
+        .iter()
+        .find(|footprint| Some(footprint.id) == component.footprint_id)?;
+    if let Some(binding) = state
+        .schematic
+        .bindings
+        .iter()
+        .find(|binding| binding.component_id == component_id && binding.symbol_pin_id == pin_id)
+    {
+        footprint
+            .pads
+            .iter()
+            .find(|pad| pad.id == binding.footprint_pad_id)
+            .map(|pad| pad.id)
+    } else {
+        footprint
+            .pads
+            .iter()
+            .find(|pad| pad.number == number)
+            .map(|pad| pad.id)
+    }
+}
+
+pub fn propose(state: &ProjectState, revision: ProjectRevision) -> EcoProposal {
+    let mut rows = Vec::new();
+    let mut source_to_pcb = HashMap::<Id, Id>::new();
+    let mut pad_lookup = HashMap::<(Id, Id), Id>::new();
+    let mut add_dependencies = HashMap::<Id, Id>::new();
+    for component in &state.pcb.components {
+        source_to_pcb.insert(component.source_component_id, component.id);
+    }
+    for pad in &state.pcb.pads {
+        pad_lookup.insert((pad.component_id, pad.footprint_pad_id), pad.id);
+    }
+    for (index, source) in state.schematic.components.iter().enumerate() {
+        if let Some(existing_id) = source_to_pcb.get(&source.id) {
+            let existing = state
+                .pcb
+                .components
+                .iter()
+                .find(|component| component.id == *existing_id)
+                .expect("mapped PCB component");
+            if existing.footprint_id != source.footprint_id.unwrap_or_else(Id::nil) {
+                let row_id = Id::new_v4();
+                let footprint = source.footprint_id.and_then(|id| {
+                    state
+                        .footprints
+                        .footprints
+                        .iter()
+                        .find(|item| item.id == id)
+                });
+                let old_pads: Vec<_> = state
+                    .pcb
+                    .pads
+                    .iter()
+                    .filter(|pad| pad.component_id == *existing_id)
+                    .collect();
+                let mut seen_numbers = HashSet::new();
+                let pads: Vec<PcbPad> = footprint.map_or_else(Vec::new, |item| {
+                    item.pads
+                        .iter()
+                        .map(|pad| {
+                            seen_numbers.insert(pad.number.as_str());
+                            old_pads
+                                .iter()
+                                .find(|old| old.number == pad.number)
+                                .map_or_else(
+                                    || PcbPad {
+                                        id: Id::new_v4(),
+                                        component_id: *existing_id,
+                                        footprint_pad_id: pad.id,
+                                        number: pad.number.clone(),
+                                        net_id: None,
+                                    },
+                                    |old| PcbPad {
+                                        footprint_pad_id: pad.id,
+                                        ..(*old).clone()
+                                    },
+                                )
+                        })
+                        .collect()
+                });
+                let retained: HashSet<_> = pads.iter().map(|pad| pad.id).collect();
+                let mut affected_pad_ids: Vec<_> = old_pads
+                    .iter()
+                    .filter(|pad| !retained.contains(&pad.id))
+                    .map(|pad| pad.id)
+                    .collect();
+                let affected_route_ids = detached_routes(
+                    state,
+                    *existing_id,
+                    source.footprint_id.unwrap_or_else(Id::nil),
+                    &pads,
+                );
+                let missing_mapping = state
+                    .symbols
+                    .symbols
+                    .iter()
+                    .find(|symbol| symbol.id == source.symbol_id)
+                    .is_none_or(|symbol| {
+                        symbol
+                            .pins
+                            .iter()
+                            .any(|pin| mapping(state, source.id, pin.id, &pin.number).is_none())
+                    });
+                let connected_removed = old_pads
+                    .iter()
+                    .any(|pad| affected_pad_ids.contains(&pad.id) && pad.net_id.is_some());
+                if let (Some(old), Some(new)) = (
+                    state
+                        .footprints
+                        .footprints
+                        .iter()
+                        .find(|f| f.id == existing.footprint_id),
+                    footprint,
+                ) {
+                    for p in &old_pads {
+                        if let (Some(a), Some(b)) = (
+                            old.pads.iter().find(|d| d.id == p.footprint_pad_id),
+                            new.pads.iter().find(|d| d.number == p.number),
+                        ) && (
+                            a.position,
+                            a.width,
+                            a.height,
+                            a.shape,
+                            a.drill,
+                            a.layer_mask,
+                        ) != (
+                            b.position,
+                            b.width,
+                            b.height,
+                            b.shape,
+                            b.drill,
+                            b.layer_mask,
+                        ) {
+                            affected_pad_ids.push(p.id);
+                        }
+                    }
+                }
+                let valid = footprint.is_some()
+                    && !missing_mapping
+                    && !connected_removed
+                    && affected_route_ids.is_empty()
+                    && footprint.is_some_and(|item| seen_numbers.len() == item.pads.len());
+                let reason = if footprint.is_none() {
+                    Some(format!("{} has no available footprint", source.designator))
+                } else if missing_mapping {
+                    Some("new footprint cannot map every symbol pin".into())
+                } else if connected_removed {
+                    Some("new footprint removes connected pads".into())
+                } else if !affected_route_ids.is_empty() {
+                    Some("existing routes may detach from changed footprint".into())
+                } else if footprint.is_some_and(|item| seen_numbers.len() != item.pads.len()) {
+                    Some("new footprint has duplicate pad numbers".into())
+                } else {
+                    None
+                };
+                pad_lookup.retain(|(component_id, _), _| component_id != existing_id);
+                for pad in &pads {
+                    pad_lookup.insert((*existing_id, pad.footprint_pad_id), pad.id);
+                }
+                add_dependencies.insert(source.id, row_id);
+                rows.push(EcoRow {
+                    id: row_id,
+                    enabled: true,
+                    valid,
+                    reason,
+                    dependencies: vec![],
+                    operation: EcoOperation::UpdateFootprint {
+                        pcb_component_id: *existing_id,
+                        footprint_id: source.footprint_id.unwrap_or_else(Id::nil),
+                        pads,
+                        affected_pad_ids,
+                        affected_route_ids,
+                    },
+                });
+            }
+            if existing.designator != source.designator {
+                rows.push(EcoRow {
+                    id: Id::new_v4(),
+                    enabled: true,
+                    valid: true,
+                    reason: None,
+                    dependencies: vec![],
+                    operation: EcoOperation::UpdateDesignator {
+                        pcb_component_id: *existing_id,
+                        designator: source.designator.clone(),
+                    },
+                });
+            }
+            continue;
+        }
+        let row_id = Id::new_v4();
+        let pcb_id = Id::new_v4();
+        let footprint = source.footprint_id.and_then(|id| {
+            state
+                .footprints
+                .footprints
+                .iter()
+                .find(|footprint| footprint.id == id)
+        });
+        let valid = footprint.is_some();
+        let footprint_id = source.footprint_id.unwrap_or_else(Id::nil);
+        let position = Point::new(24_000_000, 2_000_000 + index as i64 * 1_500_000);
+        let component = BoardComponent {
+            id: pcb_id,
+            source_component_id: source.id,
+            footprint_id,
+            position,
+            rotation: 0,
+            bottom: false,
+            designator: source.designator.clone(),
+        };
+        let pads: Vec<_> = footprint
+            .map(|footprint| {
+                footprint
+                    .pads
+                    .iter()
+                    .map(|pad| {
+                        let pcb_pad = PcbPad {
+                            id: Id::new_v4(),
+                            component_id: pcb_id,
+                            footprint_pad_id: pad.id,
+                            number: pad.number.clone(),
+                            net_id: None,
+                        };
+                        pad_lookup.insert((pcb_id, pad.id), pcb_pad.id);
+                        pcb_pad
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        source_to_pcb.insert(source.id, pcb_id);
+        add_dependencies.insert(source.id, row_id);
+        rows.push(EcoRow {
+            id: row_id,
+            enabled: true,
+            valid,
+            reason: (!valid).then(|| format!("{} has no available footprint", source.designator)),
+            dependencies: vec![],
+            operation: EcoOperation::AddComponent { component, pads },
+        });
+    }
+    for net in compile(state) {
+        let Some(name) = net.names.first().cloned() else {
+            continue;
+        };
+        let mut member_ids = Vec::new();
+        let mut dependencies = Vec::new();
+        let mut invalid = false;
+        for pin in &net.pins {
+            let Some(footprint_pad_id) =
+                mapping(state, pin.component_id, pin.symbol_pin_id, &pin.number)
+            else {
+                invalid = true;
+                continue;
+            };
+            let Some(pcb_component_id) = source_to_pcb.get(&pin.component_id) else {
+                invalid = true;
+                continue;
+            };
+            let Some(pcb_pad_id) = pad_lookup.get(&(*pcb_component_id, footprint_pad_id)) else {
+                invalid = true;
+                continue;
+            };
+            member_ids.push(*pcb_pad_id);
+            if let Some(row_id) = add_dependencies.get(&pin.component_id)
+                && !dependencies.contains(row_id)
+            {
+                dependencies.push(*row_id);
+            }
+        }
+        member_ids.sort();
+        let existing = state
+            .pcb
+            .nets
+            .iter()
+            .find(|old| {
+                let mut old_members = old.member_pad_ids.clone();
+                old_members.sort();
+                old_members == member_ids
+            })
+            .or_else(|| state.pcb.nets.iter().find(|old| old.name == name));
+        let id = existing.map_or_else(Id::new_v4, |old| old.id);
+        let new_net = Net {
+            id,
+            name,
+            member_pad_ids: member_ids,
+        };
+        if existing == Some(&new_net) {
+            continue;
+        }
+        rows.push(EcoRow {
+            id: Id::new_v4(),
+            enabled: true,
+            valid: !invalid,
+            reason: invalid.then(|| "one or more source pins have no mapped PCB pad".into()),
+            dependencies,
+            operation: EcoOperation::UpsertNet { net: new_net },
+        });
+    }
+    let source_ids: HashSet<_> = state
+        .schematic
+        .components
+        .iter()
+        .map(|component| component.id)
+        .collect();
+    for component in &state.pcb.components {
+        if !source_ids.contains(&component.source_component_id) {
+            rows.push(EcoRow {
+                id: Id::new_v4(),
+                enabled: true,
+                valid: true,
+                reason: None,
+                dependencies: vec![],
+                operation: EcoOperation::RemoveComponent {
+                    pcb_component_id: component.id,
+                },
+            });
+        }
+    }
+    let upsert_ids: HashSet<_> = rows
+        .iter()
+        .filter_map(|row| match &row.operation {
+            EcoOperation::UpsertNet { net } => Some(net.id),
+            _ => None,
+        })
+        .collect();
+    let compiled_names: HashSet<_> = compile(state)
+        .into_iter()
+        .flat_map(|net| net.names)
+        .collect();
+    for net in &state.pcb.nets {
+        if !compiled_names.contains(&net.name) && !upsert_ids.contains(&net.id) {
+            rows.push(EcoRow {
+                id: Id::new_v4(),
+                enabled: true,
+                valid: true,
+                reason: None,
+                dependencies: vec![],
+                operation: EcoOperation::RemoveNet { net_id: net.id },
+            });
+        }
+    }
+    for source in &state.manifest.constraints {
+        let existing = state.pcb.applied_constraints.iter().find(|item| {
+            item.rule_id == source.rule_id
+                && item.scope_kind == source.scope_kind
+                && item.scope_id == source.scope_id
+        });
+        let target = Constraint {
+            id: existing.map_or_else(Id::new_v4, |item| item.id),
+            ..source.clone()
+        };
+        if existing.is_some_and(|item| item == &target) {
+            continue;
+        }
+        let dependencies: Vec<_> = if source.scope_kind == "net" {
+            rows.iter()
+                .filter_map(|row| match &row.operation {
+                    EcoOperation::UpsertNet { net } if net.id == source.scope_id => Some(row.id),
+                    _ => None,
+                })
+                .collect()
+        } else {
+            vec![]
+        };
+        let valid = (source.scope_kind == "project" && source.scope_id == state.manifest.id)
+            || (source.scope_kind == "net" && (state.pcb.nets.iter().any(|net| net.id == source.scope_id)
+                || rows.iter().any(|row| matches!(&row.operation, EcoOperation::UpsertNet { net } if net.id == source.scope_id))));
+        rows.push(EcoRow {
+            id: Id::new_v4(),
+            enabled: true,
+            valid,
+            reason: (!valid).then(|| "constraint scope has no PCB target".into()),
+            dependencies,
+            operation: EcoOperation::UpsertConstraint { constraint: target },
+        });
+    }
+    for target in &state.pcb.applied_constraints {
+        if !state.manifest.constraints.iter().any(|source| {
+            source.rule_id == target.rule_id
+                && source.scope_kind == target.scope_kind
+                && source.scope_id == target.scope_id
+        }) {
+            rows.push(EcoRow {
+                id: Id::new_v4(),
+                enabled: true,
+                valid: true,
+                reason: None,
+                dependencies: vec![],
+                operation: EcoOperation::RemoveConstraint {
+                    constraint_id: target.id,
+                },
+            });
+        }
+    }
+    EcoProposal {
+        id: Id::new_v4(),
+        project_revision: revision,
+        schematic_revision: state.schematic.revision,
+        symbol_revision: state.symbols.revision,
+        footprint_revision: state.footprints.revision,
+        constraint_revision: state.manifest.revision,
+        pcb_revision: state.pcb.revision,
+        rows,
+    }
+}
+
+pub fn execute(state: &mut ProjectState, proposal: &EcoProposal, enabled: &[Id]) -> EcoExecution {
+    let allowed: HashSet<_> = enabled.iter().copied().collect();
+    let mut executed = Vec::new();
+    let mut pending = Vec::new();
+    for row in &proposal.rows {
+        if !row.enabled
+            || !allowed.contains(&row.id)
+            || !row.valid
+            || row.dependencies.iter().any(|id| !executed.contains(id))
+        {
+            pending.push(row.id);
+            continue;
+        }
+        match &row.operation {
+            EcoOperation::AddComponent { component, pads } => {
+                state.pcb.components.push(component.clone());
+                state.pcb.pads.extend(pads.iter().cloned());
+            }
+            EcoOperation::UpdateDesignator {
+                pcb_component_id,
+                designator,
+            } => {
+                if let Some(component) = state
+                    .pcb
+                    .components
+                    .iter_mut()
+                    .find(|component| component.id == *pcb_component_id)
+                {
+                    component.designator.clone_from(designator);
+                }
+            }
+            EcoOperation::UpdateFootprint {
+                pcb_component_id,
+                footprint_id,
+                pads,
+                affected_pad_ids,
+                ..
+            } => {
+                if let Some(component) = state
+                    .pcb
+                    .components
+                    .iter_mut()
+                    .find(|component| component.id == *pcb_component_id)
+                {
+                    component.footprint_id = *footprint_id;
+                }
+                state
+                    .pcb
+                    .pads
+                    .retain(|pad| pad.component_id != *pcb_component_id);
+                state.pcb.pads.extend(pads.iter().cloned());
+                for net in &mut state.pcb.nets {
+                    net.member_pad_ids.retain(|id| {
+                        !affected_pad_ids.contains(id) || pads.iter().any(|p| p.id == *id)
+                    });
+                }
+            }
+            EcoOperation::UpsertNet { net } => {
+                if let Some(existing) = state.pcb.nets.iter_mut().find(|old| old.id == net.id) {
+                    *existing = net.clone();
+                } else {
+                    state.pcb.nets.push(net.clone());
+                }
+                for pad in &mut state.pcb.pads {
+                    if pad.net_id == Some(net.id) && !net.member_pad_ids.contains(&pad.id) {
+                        pad.net_id = None;
+                    }
+                    if net.member_pad_ids.contains(&pad.id) {
+                        pad.net_id = Some(net.id);
+                    }
+                }
+            }
+            EcoOperation::RemoveComponent { pcb_component_id } => {
+                let removed: HashSet<_> = state
+                    .pcb
+                    .pads
+                    .iter()
+                    .filter(|pad| pad.component_id == *pcb_component_id)
+                    .map(|pad| pad.id)
+                    .collect();
+                state
+                    .pcb
+                    .components
+                    .retain(|component| component.id != *pcb_component_id);
+                state
+                    .pcb
+                    .pads
+                    .retain(|pad| pad.component_id != *pcb_component_id);
+                for net in &mut state.pcb.nets {
+                    net.member_pad_ids.retain(|id| !removed.contains(id));
+                }
+            }
+            EcoOperation::RemoveNet { net_id } => {
+                state.pcb.nets.retain(|net| net.id != *net_id);
+                state.pcb.tracks.retain(|track| track.net_id != *net_id);
+                state.pcb.vias.retain(|via| via.net_id != *net_id);
+                for pad in &mut state.pcb.pads {
+                    if pad.net_id == Some(*net_id) {
+                        pad.net_id = None;
+                    }
+                }
+                state
+                    .pcb
+                    .applied_constraints
+                    .retain(|rule| rule.scope_kind != "net" || rule.scope_id != *net_id);
+            }
+            EcoOperation::UpsertConstraint { constraint } => {
+                if let Some(existing) = state
+                    .pcb
+                    .applied_constraints
+                    .iter_mut()
+                    .find(|item| item.id == constraint.id)
+                {
+                    *existing = constraint.clone();
+                } else {
+                    state.pcb.applied_constraints.push(constraint.clone());
+                }
+            }
+            EcoOperation::RemoveConstraint { constraint_id } => {
+                state
+                    .pcb
+                    .applied_constraints
+                    .retain(|item| item.id != *constraint_id);
+            }
+        }
+        executed.push(row.id);
+    }
+    EcoExecution { executed, pending }
+}

@@ -1,0 +1,11 @@
+# J3 multi-pin schematic move, 2026-11-29
+
+**Environment:** Fedora Linux, isolated Xvfb `:99`, 1280 × 800, disposable routed Power IO copy. Input was sent only to the isolated display. No licensed Altium installation or output was used.
+
+The earlier component-move algorithm bent every attached J3 wire at the same connector-pin X coordinate. Moving J3 upward made the +5V, GND, IO_IN, and IO_OUT wires share vertical spans. The new regression test reproduced this positive-length overlap before the fix.
+
+The engine now groups endpoint-attached wires on a common pin side and gives each connection a distinct, ordered orthogonal fanout lane between the fixed wire and the moved pins. It uses the fixed anchor's position when choosing lane order, so a partial move back does not reverse the lanes. The test moves J3 up by about one package height, partly back, fully back, down by the same distance, and fully back. It checks that the four attached wires have no shared vertical span, all schematic segments stay orthogonal, ERC stays clean, and a return move restores the exact original wire vertices. The move command rejects a changed compiled net membership instead of committing a silent short.
+
+The visible run shows [before](desktop-j3-before-2026-11-29.png), [J3 moved upward](desktop-j3-moved-2026-11-29.png), and [J3 returned](desktop-j3-return-2026-11-29.png). CLI ERC attached to the visible desktop session reported zero findings at the moved and returned revisions. The GUI run moved J3 by about one rendered package height; the engine test uses a fixed 8,000,000-native-unit displacement.
+
+The labels remain at their original fixed wire anchors, so the moved drawing is crowded. This is local fanout for a parallel pin side, not a general optimal Manhattan router. Obstacle avoidance, crossings between unrelated wire interiors, branch movement, user-controlled drag modes, and general multi-pin placements still need separate behavior and evidence. Altium's [schematic placement and editing reference](https://www.altium.com/documentation/altium-designer/schematic/placement-editing-techniques), checked 2026-11-29, documents Drag Orthogonal and 90-degree connected wiring. No direct product comparison is claimed.

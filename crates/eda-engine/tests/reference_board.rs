@@ -1,0 +1,2277 @@
+use eda_engine::{Command, Coordinate, Engine, RouteLeg, eco, export};
+use eda_engine::{checks, connectivity, fixture};
+use eda_format::project_io::{SaveEntry, SaveIntent, inspect_save_intent};
+use eda_format::project_io::{load_project, save_all};
+use eda_model::Id;
+use eda_model::{Layer, Point, Unit};
+use sha2::{Digest, Sha256};
+
+#[test]
+fn checked_in_native_fixture_reopens_and_matches_frozen_bytes() {
+    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/power_io");
+    let folder = std::env::temp_dir().join(format!("eda-golden-{}", Id::new_v4()));
+    std::fs::create_dir(&folder).expect("create fixture copy");
+    let checksums = std::fs::read_to_string(source.join("SHA256SUMS")).expect("golden hashes");
+    for line in checksums.lines() {
+        let (expected, name) = line.split_once("  ").expect("sha256sum line");
+        let bytes = std::fs::read(source.join(name)).expect("golden file");
+        assert_eq!(format!("{:x}", Sha256::digest(&bytes)), expected, "{name}");
+        std::fs::write(folder.join(name), bytes).expect("copy golden file");
+    }
+    let manifest = folder.join("power_io.edaproj");
+    let state = load_project(&manifest).expect("open checked-in fixture");
+    assert_eq!(state.schematic.components.len(), 17);
+    assert_eq!(state.schematic.bindings.len(), 35);
+    assert!(state.schematic.wires.iter().all(|wire| {
+        wire.vertices
+            .windows(2)
+            .all(|pair| pair[0].x == pair[1].x || pair[0].y == pair[1].y)
+    }));
+    let component_x = |name: &str| {
+        state
+            .schematic
+            .components
+            .iter()
+            .find(|component| component.designator == name)
+            .expect("fixture part")
+            .position
+            .x
+    };
+    assert!(
+        component_x("J1") < component_x("F1")
+            && component_x("F1") < component_x("U1")
+            && component_x("U1") < component_x("J2")
+    );
+    assert_eq!(
+        connectivity::compile(&state)
+            .iter()
+            .filter(|net| !net.names.is_empty())
+            .count(),
+        7
+    );
+    let before: Vec<_> = state
+        .manifest
+        .documents
+        .iter()
+        .map(|document| std::fs::read(folder.join(&document.path)).expect("read document"))
+        .collect();
+    save_all(&manifest, &state).expect("no-edit save");
+    let after: Vec<_> = state
+        .manifest
+        .documents
+        .iter()
+        .map(|document| std::fs::read(folder.join(&document.path)).expect("read saved document"))
+        .collect();
+    assert_eq!(before, after, "no-edit save changed golden bytes");
+    std::fs::remove_dir_all(folder).expect("cleanup");
+}
+
+#[test]
+fn schematic_grid_setting_survives_save_reopen_and_undo() {
+    let state = fixture::empty_project("Grid Settings");
+    let sheet_id = state.schematic.sheets[0].id;
+    let mut engine = Engine::new(state);
+    let folder = std::env::temp_dir().join(format!("eda-grid-{}", Id::new_v4()));
+    let project = folder.join("design.edaproj");
+    save_all(&project, engine.snapshot()).expect("save default grid");
+    let edit = engine
+        .execute(
+            engine.revision(),
+            Command::SetSchematicGrid {
+                sheet_id,
+                snap_grid_native: 393_701,
+                visible_grid: false,
+            },
+        )
+        .expect("change grid");
+    save_all(&project, engine.snapshot()).expect("save changed grid");
+    let loaded = load_project(&project).expect("reopen changed grid");
+    assert_eq!(loaded.schematic.sheets[0].snap_grid_native, 393_701);
+    assert!(!loaded.schematic.sheets[0].visible_grid);
+    let mut reopened = Engine::new(loaded);
+    reopened
+        .execute(
+            reopened.revision(),
+            Command::SetSchematicGrid {
+                sheet_id,
+                snap_grid_native: 196_850,
+                visible_grid: true,
+            },
+        )
+        .expect("restore default grid");
+    save_all(&project, reopened.snapshot()).expect("save default again");
+    let restored = load_project(&project).expect("reopen default grid");
+    assert_eq!(restored.schematic.sheets[0].snap_grid_native, 196_850);
+    assert!(restored.schematic.sheets[0].visible_grid);
+    engine
+        .execute(
+            engine.revision(),
+            Command::Undo {
+                transaction_id: edit.transaction_id.expect("undo item"),
+            },
+        )
+        .expect("undo grid change");
+    assert_eq!(
+        engine.snapshot().schematic.sheets[0].snap_grid_native,
+        196_850
+    );
+    assert!(engine.snapshot().schematic.sheets[0].visible_grid);
+    std::fs::remove_dir_all(folder).expect("cleanup");
+}
+
+#[test]
+fn routed_golden_board_reopens_with_clean_checks_and_stable_native_bytes() {
+    let source =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/power_io_routed");
+    let folder = std::env::temp_dir().join(format!("eda-routed-golden-{}", Id::new_v4()));
+    std::fs::create_dir(&folder).expect("create routed fixture copy");
+    let checksums = std::fs::read_to_string(source.join("SHA256SUMS")).expect("routed hashes");
+    for line in checksums.lines() {
+        let (expected, name) = line.split_once("  ").expect("sha256sum line");
+        let bytes = std::fs::read(source.join(name)).expect("routed file");
+        assert_eq!(format!("{:x}", Sha256::digest(&bytes)), expected, "{name}");
+        std::fs::write(folder.join(name), bytes).expect("copy routed file");
+    }
+    let manifest = folder.join("power_io.edaproj");
+    let state = load_project(&manifest).expect("reopen routed board");
+    assert_eq!(state.pcb.components.len(), 17);
+    assert_eq!(state.pcb.pads.len(), 35);
+    assert_eq!(state.pcb.nets.len(), 7);
+    assert_eq!(state.pcb.tracks.len(), 35);
+    assert_eq!(state.pcb.vias.len(), 8);
+    assert!(
+        state
+            .pcb
+            .tracks
+            .iter()
+            .all(|track| track.vertices.windows(2).all(|pair| {
+                let dx = (pair[0].x - pair[1].x).abs();
+                let dy = (pair[0].y - pair[1].y).abs();
+                dx <= 50 || dy <= 50 || (dx - dy).abs() <= 50
+            }))
+    );
+    assert!(checks::erc(&state).is_empty());
+    assert!(checks::drc(&state).is_empty());
+    let pcb_before = std::fs::read(folder.join("power_io.edapcb")).expect("read PCB");
+    save_all(&manifest, &state).expect("no-edit routed save");
+    assert_eq!(
+        pcb_before,
+        std::fs::read(folder.join("power_io.edapcb")).expect("re-read PCB"),
+        "no-edit save changed routed PCB bytes"
+    );
+    std::fs::remove_dir_all(folder).expect("cleanup");
+}
+
+#[test]
+fn reference_circuit_round_trips_with_expected_nets() {
+    let state = fixture::power_io();
+    assert!(
+        checks::erc(&state).is_empty(),
+        "fixture ERC findings: {:?}",
+        checks::erc(&state)
+    );
+    let mut named_nets: Vec<_> = connectivity::compile(&state)
+        .into_iter()
+        .filter(|net| !net.names.is_empty())
+        .map(|net| (net.names[0].clone(), net.pins.len()))
+        .collect();
+    named_nets.sort();
+    assert_eq!(
+        named_nets,
+        vec![
+            ("+5V".into(), 8),
+            ("GND".into(), 11),
+            ("IO_IN".into(), 3),
+            ("IO_OUT".into(), 3),
+            ("LED_A".into(), 2),
+            ("VIN12".into(), 2),
+            ("VIN_FUSED".into(), 5)
+        ]
+    );
+    let folder = std::env::temp_dir().join(format!("eda-fixture-{}", Id::new_v4()));
+    let manifest = folder.join("power_io.edaproj");
+    save_all(&manifest, &state).expect("save project");
+    let loaded = load_project(&manifest).expect("load project");
+    assert_eq!(loaded.manifest, state.manifest, "manifest changed");
+    assert_eq!(loaded.schematic, state.schematic, "schematic changed");
+    assert_eq!(loaded.pcb, state.pcb, "PCB changed");
+    assert_eq!(loaded.symbols, state.symbols, "symbols changed");
+    assert_eq!(loaded.footprints, state.footprints, "footprints changed");
+    assert_eq!(loaded.output_job, state.output_job, "output job changed");
+    let before: Vec<_> = state
+        .manifest
+        .documents
+        .iter()
+        .map(|doc| std::fs::read(folder.join(&doc.path)).expect("read golden bytes"))
+        .collect();
+    save_all(&manifest, &state).expect("unchanged save");
+    let after: Vec<_> = state
+        .manifest
+        .documents
+        .iter()
+        .map(|doc| std::fs::read(folder.join(&doc.path)).expect("read unchanged bytes"))
+        .collect();
+    assert!(
+        before == after,
+        "no-edit save changed native document bytes"
+    );
+    let mut engine = Engine::new(loaded);
+    let proposal = eco::propose(engine.snapshot(), engine.revision());
+    let enabled: Vec<_> = proposal.rows.iter().map(|row| row.id).collect();
+    let result = engine
+        .execute(
+            engine.revision(),
+            Command::ApplyEco {
+                proposal,
+                enabled_row_ids: enabled,
+            },
+        )
+        .expect("apply ECO");
+    assert!(result.pending_eco_row_ids.is_empty());
+    assert_eq!(engine.snapshot().pcb.components.len(), 17);
+    assert_eq!(engine.snapshot().pcb.pads.len(), 35);
+    assert_eq!(engine.snapshot().pcb.nets.len(), 7);
+    std::fs::remove_dir_all(folder).expect("cleanup");
+}
+
+#[test]
+fn moving_a_placed_schematic_part_stretches_its_pin_wires_and_undoes() {
+    let mut engine = Engine::new(fixture::power_io());
+    let before = engine.snapshot().clone();
+    let component = &before.schematic.components[0];
+    let symbol = before
+        .symbols
+        .symbols
+        .iter()
+        .find(|symbol| symbol.id == component.symbol_id)
+        .expect("fixture symbol");
+    let pin = &symbol.pins[0];
+    let old_pin = Point::new(
+        component.position.x + pin.position.x,
+        component.position.y + pin.position.y,
+    );
+    let old_wire = before
+        .schematic
+        .wires
+        .iter()
+        .find(|wire| wire.vertices.contains(&old_pin))
+        .expect("attached fixture wire");
+    let old_nets = connectivity::compile(&before);
+    let destination = Point::new(
+        component.position.x + 1_000_000,
+        component.position.y + 500_000,
+    );
+    let result = engine
+        .execute(
+            engine.revision(),
+            Command::MoveSchematicComponent {
+                component_id: component.id,
+                position: Coordinate {
+                    x: destination.x.to_string(),
+                    y: destination.y.to_string(),
+                    unit: Unit::Native,
+                },
+                rotation: 0,
+                snap_grid_native: None,
+            },
+        )
+        .expect("drag placed part");
+    assert!(result.changed_object_ids.contains(&old_wire.id));
+    let new_wire = engine
+        .snapshot()
+        .schematic
+        .wires
+        .iter()
+        .find(|wire| wire.id == old_wire.id)
+        .expect("same wire");
+    let new_pin = Point::new(old_pin.x + 1_000_000, old_pin.y + 500_000);
+    assert!(new_wire.vertices.contains(&new_pin));
+    assert!(!new_wire.vertices.contains(&old_pin));
+    assert!(
+        new_wire
+            .vertices
+            .windows(2)
+            .all(|pair| pair[0].x == pair[1].x || pair[0].y == pair[1].y)
+    );
+    assert_eq!(
+        connectivity::compile(engine.snapshot()).len(),
+        old_nets.len()
+    );
+    assert!(checks::erc(engine.snapshot()).is_empty());
+    engine
+        .execute(
+            engine.revision(),
+            Command::Undo {
+                transaction_id: result.transaction_id.expect("undo item"),
+            },
+        )
+        .expect("undo drag");
+    let mut restored = engine.snapshot().clone();
+    restored.schematic.revision = before.schematic.revision;
+    assert_eq!(restored, before);
+}
+
+#[test]
+fn multipin_schematic_move_retains_nets_and_orthogonal_wires() {
+    let mut engine = Engine::new(fixture::power_io());
+    let before = engine.snapshot().clone();
+    let component = before
+        .schematic
+        .components
+        .iter()
+        .find(|component| component.designator == "U1")
+        .expect("regulator");
+    let moved = Point::new(
+        component.position.x + 1_000_000,
+        component.position.y - 2_000_000,
+    );
+    for position in [moved, component.position] {
+        engine
+            .execute(
+                engine.revision(),
+                Command::MoveSchematicComponent {
+                    component_id: component.id,
+                    position: Coordinate {
+                        x: position.x.to_string(),
+                        y: position.y.to_string(),
+                        unit: Unit::Native,
+                    },
+                    rotation: 0,
+                    snap_grid_native: None,
+                },
+            )
+            .expect("move regulator");
+    }
+    assert!(checks::erc(engine.snapshot()).is_empty());
+    assert!(engine.snapshot().schematic.wires.iter().all(|wire| {
+        wire.vertices
+            .windows(2)
+            .all(|pair| pair[0].x == pair[1].x || pair[0].y == pair[1].y)
+    }));
+    let signature = |state: &eda_model::ProjectState| {
+        let mut nets: Vec<_> = connectivity::compile(state)
+            .into_iter()
+            .map(|net| {
+                let mut pins: Vec<_> = net
+                    .pins
+                    .into_iter()
+                    .map(|pin| (pin.component_id, pin.number))
+                    .collect();
+                pins.sort();
+                (net.names, pins)
+            })
+            .collect();
+        nets.sort();
+        nets
+    };
+    assert_eq!(signature(engine.snapshot()), signature(&before));
+    assert_eq!(engine.snapshot().schematic.wires, before.schematic.wires);
+}
+
+#[test]
+fn moving_j3_vertically_keeps_four_distinct_wire_lanes_and_round_trips() {
+    let mut engine = Engine::new(fixture::power_io());
+    let before = engine.snapshot().clone();
+    let j3 = before
+        .schematic
+        .components
+        .iter()
+        .find(|component| component.designator == "J3")
+        .expect("J3");
+    let symbol = before
+        .symbols
+        .symbols
+        .iter()
+        .find(|symbol| symbol.id == j3.symbol_id)
+        .expect("J3 symbol");
+    let wire_ids: Vec<_> = symbol
+        .pins
+        .iter()
+        .map(|pin| {
+            let position = Point::new(
+                j3.position.x + pin.position.x,
+                j3.position.y + pin.position.y,
+            );
+            before
+                .schematic
+                .wires
+                .iter()
+                .find(|wire| wire.vertices.contains(&position))
+                .expect("J3 attached wire")
+                .id
+        })
+        .collect();
+    let moved = Point::new(j3.position.x, j3.position.y - 8_000_000);
+    let partly_returned = Point::new(j3.position.x, j3.position.y - 4_000_000);
+    let moved_down = Point::new(j3.position.x, j3.position.y + 8_000_000);
+    for position in [moved, partly_returned, j3.position, moved_down, j3.position] {
+        engine
+            .execute(
+                engine.revision(),
+                Command::MoveSchematicComponent {
+                    component_id: j3.id,
+                    position: Coordinate {
+                        x: position.x.to_string(),
+                        y: position.y.to_string(),
+                        unit: Unit::Native,
+                    },
+                    rotation: 0,
+                    snap_grid_native: None,
+                },
+            )
+            .expect("move J3");
+        if position != j3.position {
+            assert!(engine.snapshot().schematic.wires.iter().all(|wire| {
+                wire.vertices
+                    .windows(2)
+                    .all(|pair| pair[0].x == pair[1].x || pair[0].y == pair[1].y)
+            }));
+            let attached: Vec<_> = engine
+                .snapshot()
+                .schematic
+                .wires
+                .iter()
+                .filter(|wire| wire_ids.contains(&wire.id))
+                .collect();
+            let near_connector = j3.position.x + symbol.pins[0].position.x;
+            let fanout_boundary =
+                eda_model::units::parse_length("160", Unit::Millimeter).expect("fixture anchor");
+            for wire in &attached {
+                for edge in wire.vertices.windows(2) {
+                    if edge[0].x == edge[1].x
+                        && edge[0].y != edge[1].y
+                        && edge[0].x > fanout_boundary
+                        && edge[0].x < near_connector
+                    {
+                        assert_eq!(edge[0].x.rem_euclid(196_850), 0);
+                    }
+                }
+            }
+            for (index, a) in attached.iter().enumerate() {
+                for b in attached.iter().skip(index + 1) {
+                    for ab in a.vertices.windows(2) {
+                        for cd in b.vertices.windows(2) {
+                            let vertical_overlap = ab[0].x == ab[1].x
+                                && cd[0].x == cd[1].x
+                                && ab[0].x == cd[0].x
+                                && ab[0].y.min(ab[1].y).max(cd[0].y.min(cd[1].y))
+                                    < ab[0].y.max(ab[1].y).min(cd[0].y.max(cd[1].y));
+                            let horizontal_overlap = ab[0].y == ab[1].y
+                                && cd[0].y == cd[1].y
+                                && ab[0].y == cd[0].y
+                                && ab[0].x.min(ab[1].x).max(cd[0].x.min(cd[1].x))
+                                    < ab[0].x.max(ab[1].x).min(cd[0].x.max(cd[1].x));
+                            assert!(
+                                !(vertical_overlap || horizontal_overlap),
+                                "J3 wires overlap: {a:?} and {b:?}"
+                            );
+                        }
+                    }
+                }
+            }
+            assert!(checks::erc(engine.snapshot()).is_empty());
+        }
+    }
+    assert_eq!(engine.snapshot().schematic.wires, before.schematic.wires);
+}
+
+#[test]
+fn moved_connector_fanout_clears_fixed_net_label_text() {
+    let mut state = fixture::power_io();
+    let before = state.clone();
+    let j3 = before
+        .schematic
+        .components
+        .iter()
+        .find(|component| component.designator == "J3")
+        .expect("J3");
+    let boundary = eda_model::units::parse_length("160", Unit::Millimeter).expect("boundary");
+    let reserve = before
+        .schematic
+        .labels
+        .iter()
+        .filter(|label| label.position.x == boundary)
+        .map(|label| label.name.chars().count() as i64 * 393_701 + 196_850)
+        .max()
+        .expect("J3 fixed net labels");
+    let old_pin_y: Vec<_> = before
+        .symbols
+        .symbols
+        .iter()
+        .find(|symbol| symbol.id == j3.symbol_id)
+        .expect("J3 symbol")
+        .pins
+        .iter()
+        .map(|pin| j3.position.y + pin.position.y)
+        .collect();
+    let moved = Point::new(j3.position.x + 4_000_000, j3.position.y - 8_000_000);
+    let pin_x = moved.x
+        + before
+            .symbols
+            .symbols
+            .iter()
+            .find(|symbol| symbol.id == j3.symbol_id)
+            .expect("J3 symbol")
+            .pins[0]
+            .position
+            .x;
+    eda_engine::commands::move_schematic_component_with_grid(&mut state, j3.id, moved, 0, 196_850)
+        .expect("drag J3");
+    let mut lanes = Vec::new();
+    for wire in &state.schematic.wires {
+        if !wire
+            .vertices
+            .iter()
+            .any(|point| point.x == pin_x && old_pin_y.iter().any(|y| point.y == y - 8_000_000))
+        {
+            continue;
+        }
+        for edge in wire.vertices.windows(2) {
+            if edge[0].x == edge[1].x
+                && edge[0].y != edge[1].y
+                && edge[0].x > boundary
+                && edge[0].x < pin_x
+            {
+                lanes.push(edge[0].x);
+            }
+        }
+    }
+    assert_eq!(lanes.len(), 4);
+    assert!(lanes.iter().all(|x| *x > boundary + reserve));
+    assert!(checks::erc(&state).is_empty());
+    eda_engine::commands::move_schematic_component_with_grid(
+        &mut state,
+        j3.id,
+        j3.position,
+        0,
+        196_850,
+    )
+    .expect("return J3");
+    assert_eq!(state.schematic.wires, before.schematic.wires);
+}
+
+#[test]
+fn rejected_schematic_drag_restores_the_preview_state() {
+    let mut state = fixture::power_io();
+    let before = state.clone();
+    let j3 = before
+        .schematic
+        .components
+        .iter()
+        .find(|component| component.designator == "J3")
+        .expect("J3");
+    let x = eda_model::units::parse_length("160", Unit::Millimeter).expect("x");
+    let y = eda_model::units::parse_length("122.46", Unit::Millimeter).expect("y");
+    let result = eda_engine::commands::move_schematic_component_with_grid(
+        &mut state,
+        j3.id,
+        Point::new(x, y),
+        0,
+        196_850,
+    );
+    assert_eq!(result, Err(eda_engine::EngineError::ConnectivityChanged));
+    assert_eq!(state, before, "failed drag mutated the preview state");
+}
+
+#[test]
+fn selected_wire_segment_drag_adds_orthogonal_jogs_and_undoes() {
+    let mut engine = Engine::new(fixture::power_io());
+    let before = engine.snapshot().clone();
+    let wire = before
+        .schematic
+        .wires
+        .iter()
+        .find(|wire| {
+            wire.vertices.len() == 2
+                && wire.vertices[0].y == wire.vertices[1].y
+                && wire.vertices[0].y
+                    == eda_model::units::parse_length("127.54", Unit::Millimeter).expect("y")
+                && wire.vertices[0].x.max(wire.vertices[1].x)
+                    == eda_model::units::parse_length("167.46", Unit::Millimeter).expect("x")
+        })
+        .expect("J3 IO_IN stub");
+    let target = Point::new(
+        wire.vertices[0].x,
+        wire.vertices[0].y - eda_model::units::parse_length("2", Unit::Millimeter).expect("2mm"),
+    );
+    let result = engine
+        .execute(
+            engine.revision(),
+            Command::MoveSchematicWireSegment {
+                wire_id: wire.id,
+                segment_index: 0,
+                target: Coordinate {
+                    x: target.x.to_string(),
+                    y: target.y.to_string(),
+                    unit: Unit::Native,
+                },
+            },
+        )
+        .expect("drag wire segment");
+    let moved = engine
+        .snapshot()
+        .schematic
+        .wires
+        .iter()
+        .find(|item| item.id == wire.id)
+        .expect("wire retained");
+    assert_eq!(moved.vertices.first(), wire.vertices.first());
+    assert_eq!(moved.vertices.last(), wire.vertices.last());
+    assert_eq!(moved.vertices.len(), 4);
+    assert!(
+        moved
+            .vertices
+            .windows(2)
+            .all(|pair| pair[0].x == pair[1].x || pair[0].y == pair[1].y)
+    );
+    assert!(checks::erc(engine.snapshot()).is_empty());
+    engine
+        .execute(
+            engine.revision(),
+            Command::Undo {
+                transaction_id: result.transaction_id.expect("wire move transaction"),
+            },
+        )
+        .expect("undo segment drag");
+    assert_eq!(engine.snapshot().schematic.wires, before.schematic.wires);
+}
+
+#[test]
+fn dragged_wire_vertex_keeps_orthogonal_edges_and_fixed_label_anchor() {
+    let state = fixture::power_io();
+    let anchor = Point::new(
+        eda_model::units::parse_length("160", Unit::Millimeter).expect("x"),
+        eda_model::units::parse_length("127.54", Unit::Millimeter).expect("y"),
+    );
+    let wire = state
+        .schematic
+        .wires
+        .iter()
+        .find(|wire| wire.vertices.len() == 2 && wire.vertices.last() == Some(&anchor))
+        .expect("J3 IO_IN stub");
+    let target = Point::new(wire.vertices[0].x, wire.vertices[0].y - 393_701);
+    let path = eda_engine::commands::orthogonal_wire_vertex_path(&wire.vertices, 0, target)
+        .expect("orthogonal endpoint drag");
+    assert_eq!(path.first(), Some(&target));
+    assert_eq!(path.last(), Some(&anchor));
+    assert!(
+        path.windows(2)
+            .all(|pair| pair[0].x == pair[1].x || pair[0].y == pair[1].y)
+    );
+    let returned = eda_engine::commands::orthogonal_wire_vertex_path(&path, 0, wire.vertices[0])
+        .expect("return endpoint");
+    assert_eq!(returned, wire.vertices);
+}
+
+#[test]
+fn segment_drag_rejects_breaking_a_branched_net() {
+    let mut state = fixture::power_io();
+    let before = state.clone();
+    let y = eda_model::units::parse_length("35", Unit::Millimeter).expect("rail y");
+    let wire = state
+        .schematic
+        .wires
+        .iter()
+        .find(|wire| {
+            wire.vertices.len() == 2
+                && wire.vertices[0].y == y
+                && wire.vertices[1].y == y
+                && (wire.vertices[0].x - wire.vertices[1].x).abs() > 20_000_000
+        })
+        .expect("branched rail");
+    let id = wire.id;
+    let result = eda_engine::commands::move_schematic_wire_segment(
+        &mut state,
+        id,
+        0,
+        Point::new(0, y + 393_701),
+    );
+    assert_eq!(result, Err(eda_engine::EngineError::ConnectivityChanged));
+    assert_eq!(state, before);
+}
+
+#[test]
+fn schematic_fanout_uses_the_requested_snap_grid() {
+    let mut engine = Engine::new(fixture::power_io());
+    let before = engine.snapshot().clone();
+    let j3 = before
+        .schematic
+        .components
+        .iter()
+        .find(|component| component.designator == "J3")
+        .expect("J3");
+    let symbol = before
+        .symbols
+        .symbols
+        .iter()
+        .find(|symbol| symbol.id == j3.symbol_id)
+        .expect("J3 symbol");
+    let pin_x = j3.position.x + symbol.pins[0].position.x;
+    let boundary = eda_model::units::parse_length("160", Unit::Millimeter).expect("fixture anchor");
+    let moved = Point::new(j3.position.x, j3.position.y - 8_000_000);
+    engine
+        .execute(
+            engine.revision(),
+            Command::MoveSchematicComponent {
+                component_id: j3.id,
+                position: Coordinate {
+                    x: moved.x.to_string(),
+                    y: moved.y.to_string(),
+                    unit: Unit::Native,
+                },
+                rotation: 0,
+                snap_grid_native: Some(393_701),
+            },
+        )
+        .expect("move J3 on 1 mm grid");
+    let mut lanes = Vec::new();
+    for wire in &engine.snapshot().schematic.wires {
+        for edge in wire.vertices.windows(2) {
+            if edge[0].x == edge[1].x
+                && edge[0].y != edge[1].y
+                && edge[0].x > boundary
+                && edge[0].x < pin_x
+            {
+                lanes.push(edge[0].x);
+                assert_eq!(edge[0].x.rem_euclid(393_701), 0);
+            }
+        }
+    }
+    lanes.sort();
+    lanes.dedup();
+    assert_eq!(lanes.len(), 4);
+    assert!(checks::erc(engine.snapshot()).is_empty());
+}
+
+#[test]
+fn schematic_wire_can_be_reshaped_deleted_and_restored() {
+    let mut engine = Engine::new(fixture::power_io());
+    let original = engine.snapshot().schematic.wires[0].clone();
+    let start = original.vertices[0];
+    let end = *original.vertices.last().expect("wire end");
+    let first_bend = Point::new(start.x, start.y + 250_000);
+    let second_bend = Point::new(end.x, end.y + 250_000);
+    let coordinate = |point: Point| Coordinate {
+        x: point.x.to_string(),
+        y: point.y.to_string(),
+        unit: Unit::Native,
+    };
+    let diagonal = engine.execute(
+        engine.revision(),
+        Command::SetWireVertices {
+            wire_id: original.id,
+            vertices: vec![coordinate(start), coordinate(first_bend), coordinate(end)],
+        },
+    );
+    assert_eq!(diagonal, Err(eda_engine::EngineError::InvalidGeometry));
+    assert_eq!(engine.snapshot().schematic.wires[0], original);
+    engine
+        .execute(
+            engine.revision(),
+            Command::SetWireVertices {
+                wire_id: original.id,
+                vertices: vec![
+                    coordinate(start),
+                    coordinate(first_bend),
+                    coordinate(second_bend),
+                    coordinate(end),
+                ],
+            },
+        )
+        .expect("reshape wire");
+    assert_eq!(
+        engine.snapshot().schematic.wires[0].vertices,
+        vec![start, first_bend, second_bend, end]
+    );
+    let deleted = engine
+        .execute(
+            engine.revision(),
+            Command::DeleteSchematicWire {
+                wire_id: original.id,
+            },
+        )
+        .expect("delete wire");
+    assert!(
+        engine
+            .snapshot()
+            .schematic
+            .wires
+            .iter()
+            .all(|wire| wire.id != original.id)
+    );
+    engine
+        .execute(
+            engine.revision(),
+            Command::Undo {
+                transaction_id: deleted.transaction_id.expect("delete undo item"),
+            },
+        )
+        .expect("restore wire");
+    assert_eq!(
+        engine.snapshot().schematic.wires[0].vertices,
+        vec![start, first_bend, second_bend, end]
+    );
+}
+
+#[test]
+fn deleting_a_schematic_component_removes_bindings_and_undo_restores_them() {
+    let mut engine = Engine::new(fixture::power_io());
+    let original = engine.snapshot().clone();
+    let component_id = original.schematic.components[0].id;
+    let binding_ids: Vec<_> = original
+        .schematic
+        .bindings
+        .iter()
+        .filter(|binding| binding.component_id == component_id)
+        .map(|binding| binding.id)
+        .collect();
+    assert!(!binding_ids.is_empty());
+    let result = engine
+        .execute(
+            engine.revision(),
+            Command::DeleteSchematicComponent { component_id },
+        )
+        .expect("delete component");
+    assert!(result.changed_object_ids.contains(&component_id));
+    for id in binding_ids {
+        assert!(result.changed_object_ids.contains(&id));
+    }
+    assert_eq!(engine.snapshot().schematic.components.len(), 16);
+    assert!(
+        engine
+            .snapshot()
+            .schematic
+            .bindings
+            .iter()
+            .all(|binding| binding.component_id != component_id)
+    );
+    engine
+        .execute(
+            engine.revision(),
+            Command::Undo {
+                transaction_id: result.transaction_id.expect("undo item"),
+            },
+        )
+        .expect("undo deletion");
+    let mut restored = engine.snapshot().clone();
+    restored.schematic.revision = original.schematic.revision;
+    assert_eq!(restored, original);
+}
+
+#[test]
+fn rename_eco_keeps_board_identity_placement_and_route() {
+    let mut engine = Engine::new(fixture::power_io());
+    let proposal = eco::propose(engine.snapshot(), engine.revision());
+    let rows = proposal.rows.iter().map(|row| row.id).collect();
+    engine
+        .execute(
+            engine.revision(),
+            Command::ApplyEco {
+                proposal,
+                enabled_row_ids: rows,
+            },
+        )
+        .expect("initial ECO");
+    let source = engine.snapshot().schematic.components[0].id;
+    let board = engine
+        .snapshot()
+        .pcb
+        .components
+        .iter()
+        .find(|item| item.source_component_id == source)
+        .expect("board component")
+        .clone();
+    let net = engine.snapshot().pcb.nets[0].id;
+    let coordinate = |x: &str, y: &str| Coordinate {
+        x: x.into(),
+        y: y.into(),
+        unit: Unit::Millimeter,
+    };
+    engine
+        .execute(
+            engine.revision(),
+            Command::MovePcbComponent {
+                component_id: board.id,
+                position: coordinate("10", "10"),
+                rotation: 90,
+                bottom: false,
+            },
+        )
+        .expect("place");
+    engine
+        .execute(
+            engine.revision(),
+            Command::CommitRoute {
+                push_obstacles: false,
+                net_id: net,
+                layer: Layer::TopCopper,
+                width: "0.5".into(),
+                width_unit: Unit::Millimeter,
+                vertices: vec![coordinate("5", "5"), coordinate("6", "5")],
+            },
+        )
+        .expect("route");
+    let route_id = engine.snapshot().pcb.tracks[0].id;
+    engine
+        .execute(
+            engine.revision(),
+            Command::SetComponent {
+                component_id: source,
+                designator: Some("J99".into()),
+                value: None,
+                footprint_id: None,
+            },
+        )
+        .expect("rename schematic");
+    let proposal = eco::propose(engine.snapshot(), engine.revision());
+    assert_eq!(
+        proposal.rows.len(),
+        1,
+        "rename should not recreate unrelated objects"
+    );
+    let enabled_row_ids = proposal.rows.iter().map(|row| row.id).collect();
+    engine
+        .execute(
+            engine.revision(),
+            Command::ApplyEco {
+                proposal,
+                enabled_row_ids,
+            },
+        )
+        .expect("rename ECO");
+    let same = engine
+        .snapshot()
+        .pcb
+        .components
+        .iter()
+        .find(|item| item.id == board.id)
+        .expect("same board object");
+    assert_eq!(same.designator, "J99");
+    assert_eq!(
+        same.position,
+        Point::new(
+            eda_model::units::parse_length("10", Unit::Millimeter).expect("10 mm"),
+            eda_model::units::parse_length("10", Unit::Millimeter).expect("10 mm")
+        )
+    );
+    assert_eq!(same.rotation, 90);
+    assert_eq!(engine.snapshot().pcb.tracks[0].id, route_id);
+}
+
+#[test]
+fn footprint_eco_preserves_pad_identity_and_blocks_routed_change() {
+    let mut engine = Engine::new(fixture::power_io());
+    let proposal = eco::propose(engine.snapshot(), engine.revision());
+    let enabled_row_ids = proposal.rows.iter().map(|row| row.id).collect();
+    engine
+        .execute(
+            engine.revision(),
+            Command::ApplyEco {
+                proposal,
+                enabled_row_ids,
+            },
+        )
+        .expect("initial ECO");
+    let source = engine
+        .snapshot()
+        .schematic
+        .components
+        .iter()
+        .find(|item| item.designator == "R1")
+        .expect("R1")
+        .id;
+    let board = engine
+        .snapshot()
+        .pcb
+        .components
+        .iter()
+        .find(|item| item.source_component_id == source)
+        .expect("board R1")
+        .clone();
+    let before_pads: Vec<_> = engine
+        .snapshot()
+        .pcb
+        .pads
+        .iter()
+        .filter(|pad| pad.component_id == board.id)
+        .map(|pad| (pad.number.clone(), pad.id))
+        .collect();
+    let replacement = engine
+        .snapshot()
+        .footprints
+        .footprints
+        .iter()
+        .find(|item| item.name == "LED_0603")
+        .expect("LED footprint")
+        .id;
+    engine
+        .execute(
+            engine.revision(),
+            Command::SetComponent {
+                component_id: source,
+                designator: None,
+                value: None,
+                footprint_id: Some(Some(replacement)),
+            },
+        )
+        .expect("change binding");
+    let proposal = eco::propose(engine.snapshot(), engine.revision());
+    assert_eq!(proposal.rows.len(), 1);
+    assert!(proposal.rows[0].valid);
+    assert!(matches!(
+        proposal.rows[0].operation,
+        eco::EcoOperation::UpdateFootprint { .. }
+    ));
+    let enabled_row_ids = proposal.rows.iter().map(|row| row.id).collect();
+    engine
+        .execute(
+            engine.revision(),
+            Command::ApplyEco {
+                proposal,
+                enabled_row_ids,
+            },
+        )
+        .expect("footprint ECO");
+    let changed = engine
+        .snapshot()
+        .pcb
+        .components
+        .iter()
+        .find(|item| item.id == board.id)
+        .expect("same PCB component");
+    assert_eq!(changed.footprint_id, replacement);
+    let after_pads: Vec<_> = engine
+        .snapshot()
+        .pcb
+        .pads
+        .iter()
+        .filter(|pad| pad.component_id == board.id)
+        .map(|pad| (pad.number.clone(), pad.id))
+        .collect();
+    assert_eq!(after_pads, before_pads);
+    for (_, id) in &before_pads {
+        assert!(
+            engine
+                .snapshot()
+                .pcb
+                .nets
+                .iter()
+                .any(|net| net.member_pad_ids.contains(id))
+        );
+    }
+    let net_id = engine
+        .snapshot()
+        .pcb
+        .nets
+        .iter()
+        .find(|net| net.name == "+5V")
+        .expect("+5V")
+        .id;
+    let point = |x: &str| Coordinate {
+        x: x.into(),
+        y: "1".into(),
+        unit: Unit::Millimeter,
+    };
+    engine
+        .execute(
+            engine.revision(),
+            Command::CommitRoute {
+                push_obstacles: false,
+                net_id,
+                layer: Layer::TopCopper,
+                width: "0.5".into(),
+                width_unit: Unit::Millimeter,
+                vertices: vec![point("1"), point("2")],
+            },
+        )
+        .expect("unrelated route");
+    let wider = engine
+        .snapshot()
+        .footprints
+        .footprints
+        .iter()
+        .find(|item| item.name == "PTC_1206")
+        .expect("PTC footprint")
+        .id;
+    engine
+        .execute(
+            engine.revision(),
+            Command::SetComponent {
+                component_id: source,
+                designator: None,
+                value: None,
+                footprint_id: Some(Some(wider)),
+            },
+        )
+        .expect("change binding to wider footprint");
+    let safe = eco::propose(engine.snapshot(), engine.revision());
+    assert!(
+        safe.rows[0].valid,
+        "a distant route on the same net is unaffected"
+    );
+    let pad_x =
+        board.position.x + eda_model::units::parse_length("1.6", Unit::Millimeter).expect("pitch");
+    let pad_y = board.position.y;
+    let route_point = |y: i64| Coordinate {
+        x: pad_x.to_string(),
+        y: y.to_string(),
+        unit: Unit::Native,
+    };
+    let local_net = engine
+        .snapshot()
+        .pcb
+        .nets
+        .iter()
+        .find(|net| net.name == "LED_A")
+        .expect("LED_A")
+        .id;
+    engine
+        .execute(
+            engine.revision(),
+            Command::CommitRoute {
+                push_obstacles: false,
+                net_id: local_net,
+                layer: Layer::TopCopper,
+                width: "0.25".into(),
+                width_unit: Unit::Millimeter,
+                vertices: vec![
+                    route_point(pad_y),
+                    route_point(
+                        pad_y
+                            - eda_model::units::parse_length("1", Unit::Millimeter)
+                                .expect("length"),
+                    ),
+                ],
+            },
+        )
+        .expect("route attached to old pad");
+    let blocked = eco::propose(engine.snapshot(), engine.revision());
+    assert_eq!(blocked.rows.len(), 1);
+    assert!(!blocked.rows[0].valid);
+    assert!(
+        matches!(&blocked.rows[0].operation, eco::EcoOperation::UpdateFootprint { affected_route_ids, .. } if affected_route_ids.len() == 1)
+    );
+}
+
+#[test]
+fn explicit_junction_connects_crossing_wires() {
+    let state = fixture::empty_project("Junction Test");
+    let sheet_id = state.schematic.sheets[0].id;
+    let mut engine = Engine::new(state);
+    let at = |x: &str, y: &str| Coordinate {
+        x: x.into(),
+        y: y.into(),
+        unit: Unit::Millimeter,
+    };
+    for vertices in [
+        vec![at("0", "5"), at("10", "5")],
+        vec![at("5", "0"), at("5", "10")],
+    ] {
+        engine
+            .execute(engine.revision(), Command::PlaceWire { sheet_id, vertices })
+            .expect("wire");
+    }
+    for (name, position) in [("A", at("0", "5")), ("B", at("5", "0"))] {
+        engine
+            .execute(
+                engine.revision(),
+                Command::PlaceNetLabel {
+                    sheet_id,
+                    position,
+                    name: name.into(),
+                },
+            )
+            .expect("label");
+    }
+    let before = connectivity::compile(engine.snapshot());
+    assert!(before.iter().any(|net| net.names == ["A"]));
+    assert!(before.iter().any(|net| net.names == ["B"]));
+    engine
+        .execute(
+            engine.revision(),
+            Command::PlaceJunction {
+                sheet_id,
+                position: at("5", "5"),
+            },
+        )
+        .expect("junction");
+    let after = connectivity::compile(engine.snapshot());
+    assert!(after.iter().any(|net| net.names == ["A", "B"]));
+    assert!(
+        !after
+            .iter()
+            .any(|net| net.names == ["A"] || net.names == ["B"])
+    );
+}
+
+#[test]
+fn drc_rejects_track_crossing_outline_with_midpoint_inside() {
+    let mut engine = Engine::new(fixture::power_io());
+    let proposal = eco::propose(engine.snapshot(), engine.revision());
+    let enabled_row_ids = proposal.rows.iter().map(|row| row.id).collect();
+    engine
+        .execute(
+            engine.revision(),
+            Command::ApplyEco {
+                proposal,
+                enabled_row_ids,
+            },
+        )
+        .expect("ECO");
+    let net_id = engine
+        .snapshot()
+        .pcb
+        .nets
+        .iter()
+        .find(|net| net.name == "IO_IN")
+        .expect("IO_IN")
+        .id;
+    let point = |x: &str| Coordinate {
+        x: x.into(),
+        y: "15".into(),
+        unit: Unit::Millimeter,
+    };
+    engine
+        .execute(
+            engine.revision(),
+            Command::CommitRoute {
+                push_obstacles: false,
+                net_id,
+                layer: Layer::TopCopper,
+                width: "0.25".into(),
+                width_unit: Unit::Millimeter,
+                vertices: vec![point("-1"), point("3")],
+            },
+        )
+        .expect("crossing route");
+    let track_id = engine.snapshot().pcb.tracks.last().expect("track").id;
+    assert!(
+        checks::drc(engine.snapshot())
+            .iter()
+            .any(|finding| finding.rule_id == "DRC_OUTSIDE_BOARD"
+                && finding.object_ids == [track_id])
+    );
+}
+
+#[test]
+fn schematic_constraint_reaches_pcb_only_through_eco() {
+    let mut engine = Engine::new(fixture::power_io());
+    let proposal = eco::propose(engine.snapshot(), engine.revision());
+    let enabled_row_ids = proposal.rows.iter().map(|row| row.id).collect();
+    engine
+        .execute(
+            engine.revision(),
+            Command::ApplyEco {
+                proposal,
+                enabled_row_ids,
+            },
+        )
+        .expect("initial ECO");
+    let net_id = engine
+        .snapshot()
+        .pcb
+        .nets
+        .iter()
+        .find(|net| net.name == "IO_IN")
+        .expect("IO_IN")
+        .id;
+    let at = |x: &str| Coordinate {
+        x: x.into(),
+        y: "15".into(),
+        unit: Unit::Millimeter,
+    };
+    engine
+        .execute(
+            engine.revision(),
+            Command::CommitRoute {
+                push_obstacles: false,
+                net_id,
+                layer: Layer::TopCopper,
+                width: "0.3".into(),
+                width_unit: Unit::Millimeter,
+                vertices: vec![at("10"), at("11")],
+            },
+        )
+        .expect("route");
+    let track_id = engine.snapshot().pcb.tracks[0].id;
+    let narrow = |engine: &Engine| {
+        checks::drc(engine.snapshot())
+            .iter()
+            .any(|item| item.rule_id == "DRC_TRACK_WIDTH" && item.object_ids == [track_id])
+    };
+    assert!(!narrow(&engine));
+    engine
+        .execute(
+            engine.revision(),
+            Command::SetConstraint {
+                scope_kind: "project".into(),
+                scope_id: engine.snapshot().manifest.id,
+                rule_id: "DRC_TRACK_WIDTH".into(),
+                value: "0.5".into(),
+                unit: Unit::Millimeter,
+            },
+        )
+        .expect("set schematic rule");
+    assert!(!narrow(&engine), "PCB retains its previously applied rule");
+    let proposal = eco::propose(engine.snapshot(), engine.revision());
+    assert_eq!(proposal.rows.len(), 1);
+    assert!(matches!(
+        proposal.rows[0].operation,
+        eco::EcoOperation::UpsertConstraint { .. }
+    ));
+    let enabled_row_ids = proposal.rows.iter().map(|row| row.id).collect();
+    engine
+        .execute(
+            engine.revision(),
+            Command::ApplyEco {
+                proposal,
+                enabled_row_ids,
+            },
+        )
+        .expect("constraint ECO");
+    assert!(narrow(&engine));
+    assert_eq!(engine.snapshot().pcb.applied_constraints.len(), 1);
+    let folder = std::env::temp_dir().join(format!("eda-rule-{}", Id::new_v4()));
+    let path = folder.join("rule.edaproj");
+    save_all(&path, engine.snapshot()).expect("save rule");
+    let loaded = load_project(&path).expect("load rule");
+    assert_eq!(
+        loaded.pcb.applied_constraints,
+        engine.snapshot().pcb.applied_constraints
+    );
+    std::fs::remove_dir_all(folder).expect("cleanup");
+}
+
+#[test]
+fn track_width_rule_distinguishes_below_and_at_threshold() {
+    let mut engine = Engine::new(fixture::power_io());
+    let proposal = eco::propose(engine.snapshot(), engine.revision());
+    let ids = proposal.rows.iter().map(|row| row.id).collect();
+    engine
+        .execute(
+            engine.revision(),
+            Command::ApplyEco {
+                proposal,
+                enabled_row_ids: ids,
+            },
+        )
+        .expect("ECO");
+    let net = engine
+        .snapshot()
+        .pcb
+        .nets
+        .iter()
+        .find(|net| net.name == "IO_IN")
+        .expect("IO_IN")
+        .id;
+    let coordinate = |x: &str| Coordinate {
+        x: x.into(),
+        y: "1".into(),
+        unit: Unit::Millimeter,
+    };
+    for (width, end) in [("0.249", "2"), ("0.250", "3")] {
+        engine
+            .execute(
+                engine.revision(),
+                Command::CommitRoute {
+                    push_obstacles: false,
+                    net_id: net,
+                    layer: Layer::TopCopper,
+                    width: width.into(),
+                    width_unit: Unit::Millimeter,
+                    vertices: vec![coordinate("1"), coordinate(end)],
+                },
+            )
+            .expect("route");
+    }
+    let narrow = engine.snapshot().pcb.tracks[0].id;
+    let exact = engine.snapshot().pcb.tracks[1].id;
+    let width_findings: Vec<_> = checks::drc(engine.snapshot())
+        .into_iter()
+        .filter(|item| item.rule_id == "DRC_TRACK_WIDTH")
+        .collect();
+    assert!(
+        width_findings
+            .iter()
+            .any(|item| item.object_ids == [narrow])
+    );
+    assert!(!width_findings.iter().any(|item| item.object_ids == [exact]));
+}
+
+#[test]
+fn blank_project_template_opens_with_editable_documents() {
+    let state = fixture::empty_project("New PCB Project");
+    assert!(state.schematic.components.is_empty());
+    assert!(state.pcb.components.is_empty());
+    assert!(!state.symbols.symbols.is_empty());
+    let folder = std::env::temp_dir().join(format!("eda-blank-{}", Id::new_v4()));
+    let manifest = folder.join("design.edaproj");
+    save_all(&manifest, &state).expect("save blank project");
+    let loaded = load_project(&manifest).expect("reopen blank project");
+    assert_eq!(loaded, state);
+    std::fs::remove_dir_all(folder).expect("cleanup");
+}
+
+#[test]
+fn interrupted_save_is_diagnosed_before_writable_open() {
+    use sha2::{Digest, Sha256};
+    let state = fixture::empty_project("Recovery Test");
+    let folder = std::env::temp_dir().join(format!("eda-recovery-{}", Id::new_v4()));
+    let manifest = folder.join("design.edaproj");
+    save_all(&manifest, &state).expect("initial save");
+    let reference = &state.manifest.documents[0];
+    let hash = Sha256::digest(std::fs::read(folder.join(&reference.path)).expect("read document"))
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    let entry = SaveEntry {
+        document_id: reference.id,
+        path: reference.path.clone(),
+        prior_revision: Some(0),
+        target_revision: 1,
+        prior_hash: Some(hash.clone()),
+        target_hash: "0".repeat(64),
+    };
+    let intent = SaveIntent {
+        operation: Id::new_v4(),
+        entries: vec![entry],
+    };
+    let intent_path = folder.join(".eda/save-all.intent");
+    std::fs::write(
+        &intent_path,
+        serde_json::to_vec(&intent).expect("serialize intent"),
+    )
+    .expect("write intent");
+    assert_eq!(
+        inspect_save_intent(&manifest)
+            .expect("inspect")
+            .expect("intent")[0]
+            .state,
+        "prior"
+    );
+    assert!(
+        load_project(&manifest).is_err(),
+        "mixed revision set must not open writable"
+    );
+    let mut complete = intent;
+    complete.entries[0].target_hash = hash;
+    std::fs::write(
+        &intent_path,
+        serde_json::to_vec(&complete).expect("serialize intent"),
+    )
+    .expect("write complete intent");
+    assert_eq!(
+        inspect_save_intent(&manifest)
+            .expect("inspect")
+            .expect("intent")[0]
+            .state,
+        "target"
+    );
+    assert!(load_project(&manifest).is_ok());
+    std::fs::remove_dir_all(folder).expect("cleanup");
+}
+
+#[test]
+fn populated_board_exports_copper_silkscreen_drill_and_revision_report() {
+    let mut engine = Engine::new(fixture::power_io());
+    let proposal = eco::propose(engine.snapshot(), engine.revision());
+    let ids = proposal.rows.iter().map(|row| row.id).collect();
+    engine
+        .execute(
+            engine.revision(),
+            Command::ApplyEco {
+                proposal,
+                enabled_row_ids: ids,
+            },
+        )
+        .expect("ECO");
+    let folder = std::env::temp_dir().join(format!("eda-output-{}", Id::new_v4()));
+    let manifest =
+        export::generate(engine.snapshot(), engine.revision(), &folder).expect("generate");
+    assert!(
+        manifest
+            .files
+            .iter()
+            .any(|file| file.path == "top_copper.gbr" && file.size > 100)
+    );
+    let silk = std::fs::read_to_string(folder.join("top_silkscreen.gbr")).expect("silkscreen");
+    assert!(
+        silk.contains("D01*"),
+        "designators should create silkscreen geometry"
+    );
+    let drill = std::fs::read_to_string(folder.join("plated.drl")).expect("drill");
+    assert!(drill.starts_with("M48\n"));
+    assert!(drill.contains("METRIC,TZ\n;FILE_FORMAT=4:3\nFMAT,2\nG90\n"));
+    let report: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(folder.join("drc.json")).expect("DRC report"))
+            .expect("valid JSON");
+    assert_eq!(
+        report["project_revision"]["sequence"],
+        engine.revision().sequence
+    );
+    std::fs::remove_dir_all(folder).expect("cleanup");
+}
+
+#[test]
+fn missing_footprint_stays_editable_and_ecos_partial_valid_rows() {
+    let mut engine = Engine::new(fixture::power_io());
+    let source = engine
+        .snapshot()
+        .schematic
+        .components
+        .iter()
+        .find(|component| component.designator == "D2")
+        .expect("LED")
+        .id;
+    engine
+        .execute(
+            engine.revision(),
+            Command::SetComponent {
+                component_id: source,
+                designator: None,
+                value: None,
+                footprint_id: Some(None),
+            },
+        )
+        .expect("clear footprint");
+    assert!(
+        checks::erc(engine.snapshot())
+            .iter()
+            .any(|finding| finding.rule_id == "ERC_MISSING_FOOTPRINT"
+                && finding.object_ids.contains(&source))
+    );
+    let folder = std::env::temp_dir().join(format!("eda-partial-{}", Id::new_v4()));
+    let manifest = folder.join("power_io.edaproj");
+    save_all(&manifest, engine.snapshot()).expect("save editable incomplete state");
+    assert!(
+        load_project(&manifest).is_ok(),
+        "incomplete design remains writable"
+    );
+    let proposal = eco::propose(engine.snapshot(), engine.revision());
+    assert!(proposal.rows.iter().any(|row| !row.valid));
+    let enabled_row_ids = proposal.rows.iter().map(|row| row.id).collect();
+    let result = engine
+        .execute(
+            engine.revision(),
+            Command::ApplyEco {
+                proposal,
+                enabled_row_ids,
+            },
+        )
+        .expect("partial ECO");
+    assert!(!result.pending_eco_row_ids.is_empty());
+    assert_eq!(engine.snapshot().pcb.components.len(), 16);
+    std::fs::remove_dir_all(folder).expect("cleanup");
+}
+
+#[test]
+fn output_job_settings_control_generated_files() {
+    let mut engine = Engine::new(fixture::empty_project("Outputs"));
+    engine
+        .execute(
+            engine.revision(),
+            Command::SetOutputJob {
+                gerber_layers: vec!["board_outline".into()],
+                drill_enabled: false,
+                drc_enabled: false,
+            },
+        )
+        .expect("set output job");
+    let folder = std::env::temp_dir().join(format!("eda-job-{}", Id::new_v4()));
+    let project = folder.join("design.edaproj");
+    save_all(&project, engine.snapshot()).expect("save");
+    let reopened = load_project(&project).expect("reopen");
+    assert_eq!(reopened.output_job.gerber_layers, ["board_outline"]);
+    let output = folder.join("outputs");
+    let result = export::generate(&reopened, engine.revision(), &output).expect("generate");
+    assert_eq!(result.validation_status, "not_checked");
+    assert_eq!(
+        result
+            .files
+            .iter()
+            .map(|file| file.path.as_str())
+            .collect::<Vec<_>>(),
+        ["board_outline.gbr"]
+    );
+    assert!(!output.join("drc.json").exists());
+    assert!(!output.join("plated.drl").exists());
+    std::fs::remove_dir_all(folder).expect("cleanup");
+}
+
+#[test]
+fn two_layer_route_commits_tracks_and_via_as_one_undo_item() {
+    let mut engine = Engine::new(fixture::power_io());
+    let proposal = eco::propose(engine.snapshot(), engine.revision());
+    let rows = proposal.rows.iter().map(|row| row.id).collect();
+    engine
+        .execute(
+            engine.revision(),
+            Command::ApplyEco {
+                proposal,
+                enabled_row_ids: rows,
+            },
+        )
+        .expect("ECO");
+    let net_id = engine.snapshot().pcb.nets[0].id;
+    let point = |x: &str, y: &str| Coordinate {
+        x: x.into(),
+        y: y.into(),
+        unit: Unit::Millimeter,
+    };
+    let command = Command::CommitRouteWithVias {
+        push_obstacles: false,
+        net_id,
+        width: "0.5".into(),
+        width_unit: Unit::Millimeter,
+        legs: vec![
+            RouteLeg {
+                layer: Layer::TopCopper,
+                vertices: vec![point("10", "10"), point("12", "10")],
+            },
+            RouteLeg {
+                layer: Layer::BottomCopper,
+                vertices: vec![point("12", "10"), point("14", "10")],
+            },
+        ],
+    };
+    let result = engine
+        .execute(engine.revision(), command)
+        .expect("two-layer route");
+    assert_eq!(result.changed_object_ids.len(), 3);
+    assert_eq!(engine.snapshot().pcb.tracks.len(), 2);
+    assert_eq!(engine.snapshot().pcb.vias.len(), 1);
+    assert_eq!(engine.snapshot().pcb.vias[0].layer_mask, 3);
+    engine
+        .execute(
+            engine.revision(),
+            Command::Undo {
+                transaction_id: result.transaction_id.expect("transaction"),
+            },
+        )
+        .expect("undo route");
+    assert!(engine.snapshot().pcb.tracks.is_empty());
+    assert!(engine.snapshot().pcb.vias.is_empty());
+}
+
+#[test]
+fn pcb_route_preview_checks_the_active_layer_and_rule_width() {
+    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/power_io_routed/power_io.edaproj");
+    let state = load_project(&source).unwrap();
+    let vin = state
+        .pcb
+        .nets
+        .iter()
+        .find(|n| n.name == "VIN12")
+        .unwrap()
+        .id;
+    let rules = checks::constraints(&state);
+    let width = checks::route_width(&state, vin, &rules);
+    assert_eq!(
+        width,
+        eda_model::units::parse_length("0.5", Unit::Millimeter).unwrap()
+    );
+
+    let point = |x: &str, y: &str| {
+        let mm = |value| eda_model::units::parse_length(value, Unit::Millimeter).unwrap();
+        Point::new(mm(x), mm(y))
+    };
+    let preview = |layer, a, b| checks::route_preview_warning(&state, vin, layer, width, a, &[b]);
+    assert_eq!(
+        preview(Layer::TopCopper, point("3", "12"), point("8", "12")),
+        None
+    );
+    assert_eq!(
+        preview(Layer::TopCopper, point("3", "12"), point("3", "14.54")),
+        Some("Copper clearance")
+    );
+    assert_eq!(
+        preview(Layer::TopCopper, point("10", "7"), point("11", "7")),
+        Some("Copper clearance")
+    );
+    assert_eq!(
+        preview(Layer::BottomCopper, point("10", "7"), point("11", "7")),
+        None
+    );
+    assert_eq!(
+        preview(Layer::BottomCopper, point("10", "7"), point("10", "0")),
+        Some("Board edge clearance")
+    );
+}
+
+#[test]
+fn rounded_pad_clearance_uses_the_corner_arc() {
+    use eda_engine::geometry::{P, Shape, separation};
+    let lo = P { x: 0.0, y: 0.0 };
+    let hi = P { x: 80.0, y: 100.0 };
+    let rounded = Shape::RoundedRect(lo, hi, 20.0);
+    let corner = Shape::Circle(lo, 0.0);
+    assert_eq!(separation(Shape::Rect(lo, hi), corner), 0.0);
+    assert!((separation(rounded, corner) - 20.0 * (2.0_f64.sqrt() - 1.0)).abs() < 1e-9);
+    assert_eq!(
+        separation(rounded, Shape::Circle(P { x: 0.0, y: 50.0 }, 0.0)),
+        0.0
+    );
+}
+
+#[test]
+fn gloss_collapses_a_staircase_and_preserves_a_branch_and_undo() {
+    let mut state = fixture::power_io();
+    let net = Id::new_v4();
+    let point = |x: i64, y: i64| Point::new(x * 100_000, y * 100_000);
+    let track = |vertices| eda_model::pcb::Track {
+        id: Id::new_v4(),
+        net_id: net,
+        layer: Layer::TopCopper,
+        width: 10_000,
+        vertices,
+    };
+    state.pcb.tracks.push(track(vec![
+        point(10, 10),
+        point(20, 10),
+        point(20, 20),
+        point(30, 20),
+        point(30, 30),
+        point(40, 30),
+        point(40, 40),
+    ]));
+    let branch = track(vec![point(20, 10), point(20, 5)]);
+    state.pcb.tracks.push(branch.clone());
+    let before = state.pcb.tracks.clone();
+    let mut engine = Engine::new(state);
+    let result = engine
+        .execute(engine.revision(), Command::GlossTracks)
+        .unwrap();
+    let after = &engine.snapshot().pcb.tracks;
+    assert_eq!(
+        after[0].vertices,
+        vec![point(10, 10), point(20, 10), point(40, 30), point(40, 40)]
+    );
+    assert_eq!(after[1], branch);
+    assert!(
+        engine
+            .execute(engine.revision(), Command::GlossTracks)
+            .unwrap()
+            .transaction_id
+            .is_none()
+    );
+    engine
+        .execute(
+            engine.revision(),
+            Command::Undo {
+                transaction_id: result.transaction_id.unwrap(),
+            },
+        )
+        .unwrap();
+    assert_eq!(engine.snapshot().pcb.tracks, before);
+}
+
+#[test]
+fn routed_power_io_reports_exact_faults_and_clears_after_repair() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/power_io_routed/power_io.edaproj");
+    let mut state = load_project(&path).unwrap();
+    assert!(checks::erc(&state).is_empty());
+    assert!(checks::drc(&state).is_empty());
+    let pad = |name: &str, pin: &str| {
+        let component = state
+            .pcb
+            .components
+            .iter()
+            .find(|c| c.designator == name)
+            .unwrap();
+        state
+            .pcb
+            .pads
+            .iter()
+            .find(|p| p.component_id == component.id && p.number == pin)
+            .unwrap()
+            .id
+    };
+    let r1_pad = pad("R1", "1");
+    let tp_pad = pad("TP4", "1");
+    let led_net = state
+        .pcb
+        .nets
+        .iter()
+        .find(|net| net.name == "LED_A")
+        .unwrap()
+        .id;
+    let led = state
+        .pcb
+        .tracks
+        .iter()
+        .position(|t| t.net_id == led_net)
+        .unwrap();
+    let track_id = state.pcb.tracks[led].id;
+    let original_vertices = state.pcb.tracks[led].vertices.clone();
+    let mm = |s| eda_model::units::parse_length(s, Unit::Millimeter).unwrap();
+    state.pcb.tracks[led].vertices.extend([
+        Point::new(mm("30.35"), mm("11.75")),
+        Point::new(mm("29.625"), mm("11.75")),
+    ]);
+    let revision = eda_model::ProjectRevision::new_session();
+    let root = std::env::temp_dir().join(format!("eda-gate5-{}", Id::new_v4()));
+    let report = |name, state: &eda_model::ProjectState, status| {
+        let dir = root.join(name);
+        let result = export::generate(state, revision, &dir).unwrap();
+        assert_eq!(result.validation_status, status);
+        let report: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(dir.join("drc.json")).unwrap()).unwrap();
+        assert_eq!(report["project_revision"], serde_json::json!(revision));
+        serde_json::from_value::<Vec<eda_model::Finding>>(report["findings"].clone()).unwrap()
+    };
+    let clearance = report("clearance", &state, "validation_failed");
+    assert_eq!(clearance.len(), 1, "{clearance:?}");
+    assert_eq!(clearance[0].rule_id, "DRC_CLEARANCE");
+    assert_eq!(clearance[0].object_ids, [r1_pad, track_id]);
+    state.pcb.tracks[led].vertices = original_vertices;
+    assert!(checks::drc(&state).is_empty());
+
+    // The branch from J3.3 to TP4.1 is separate from the trunk to U2.2.
+    let tp = state
+        .pcb
+        .components
+        .iter()
+        .find(|c| c.designator == "TP4")
+        .unwrap()
+        .position;
+    let index = state
+        .pcb
+        .tracks
+        .iter()
+        .position(|t| t.vertices.last() == Some(&tp))
+        .unwrap();
+    let branch = state.pcb.tracks.remove(index);
+    let disconnected = report("open", &state, "validation_failed");
+    assert_eq!(disconnected.len(), 1);
+    assert_eq!(disconnected[0].rule_id, "DRC_UNROUTED");
+    let trunk = state
+        .pcb
+        .tracks
+        .iter()
+        .find(|t| t.net_id == branch.net_id)
+        .unwrap();
+    let mut expected = [tp_pad, trunk.id];
+    expected.sort();
+    assert_eq!(disconnected[0].object_ids, expected);
+    state.pcb.tracks.insert(index, branch);
+    assert!(report("repaired", &state, "passed").is_empty());
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn mounting_hole_checks_copper_and_failed_drill_leaves_no_output_set() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/power_io_routed/power_io.edaproj");
+    let mut state = load_project(&path).unwrap();
+    let via = &state.pcb.vias[0];
+    let hole = eda_model::pcb::MountingHole {
+        id: Id::new_v4(),
+        position: via.position,
+        diameter: via.drill,
+    };
+    let pair = [hole.id, via.id];
+    state.pcb.board.mounting_holes.push(hole);
+    assert!(
+        checks::drc(&state)
+            .iter()
+            .any(|f| f.rule_id == "DRC_DRILL_COPPER" && f.object_ids == pair)
+    );
+
+    // All six Gerbers and the plated drill finish staging before the invalid
+    // mechanical drill is encountered.
+    state.pcb.board.mounting_holes[0].position.x = i64::MAX;
+    let root = std::env::temp_dir().join(format!("eda-output-failure-{}", Id::new_v4()));
+    let destination = root.join("output");
+    let revision = eda_model::ProjectRevision::new_session();
+    assert!(matches!(
+        export::generate(&state, revision, &destination),
+        Err(export::ExportError::CoordinateRange)
+    ));
+    assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0);
+    std::fs::remove_dir(&root).unwrap();
+}
+
+#[test]
+fn catalog_track_slide_preserves_contacts_and_rejects_collisions() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/catalog_power_io/design.edaproj");
+    let state = load_project(&path).unwrap();
+    let net = state.pcb.nets.iter().find(|n| n.name == "+5V").unwrap().id;
+    let track = state
+        .pcb
+        .tracks
+        .iter()
+        .find(|t| t.net_id == net)
+        .unwrap()
+        .clone();
+    let original = state.pcb.tracks.clone();
+    let slide = |i, y: &str| Command::SlideTrackSegment {
+        push_obstacles: false,
+        track_id: track.id,
+        segment_index: i,
+        offset: Coordinate {
+            x: "0".into(),
+            y: y.into(),
+            unit: Unit::Millimeter,
+        },
+    };
+    let mut engine = Engine::new(state);
+    let revision = engine.revision();
+    // The lower row of signal lands sits 2.54 mm below the selected rail.
+    assert!(engine.execute(revision, slide(0, "-2.54")).is_err());
+    assert_eq!(engine.revision(), revision);
+    assert_eq!(engine.snapshot().pcb.tracks, original);
+    assert!(
+        engine
+            .execute(revision, slide(0, "0"))
+            .unwrap()
+            .transaction_id
+            .is_none()
+    );
+    let transaction = engine
+        .execute(revision, slide(0, "3"))
+        .unwrap()
+        .transaction_id
+        .unwrap();
+    let edited = engine
+        .snapshot()
+        .pcb
+        .tracks
+        .iter()
+        .find(|t| t.id == track.id)
+        .unwrap();
+    assert_eq!(edited.vertices.len(), 4);
+    assert_eq!(edited.vertices.first(), track.vertices.first());
+    assert_eq!(edited.vertices.last(), track.vertices.last());
+    assert!(checks::drc(engine.snapshot()).is_empty());
+    let middle = &edited.vertices[1..3];
+    assert_eq!(middle[0].y, middle[1].y);
+    for pair in [&edited.vertices[0..2], &edited.vertices[2..4]] {
+        assert_eq!(pair[0].x.abs_diff(pair[1].x), pair[0].y.abs_diff(pair[1].y));
+    }
+    assert_eq!(
+        eda_engine::slide_vertices(
+            engine.snapshot(),
+            track.id,
+            1,
+            Point::new(0, track.vertices[0].y - middle[0].y)
+        )
+        .unwrap(),
+        track.vertices
+    );
+    // Sliding a diagonal shoulder also keeps the terminal positions fixed.
+    let diagonal =
+        eda_engine::slide_vertices(engine.snapshot(), track.id, 0, Point::new(0, 100_000)).unwrap();
+    assert_ne!(diagonal, edited.vertices);
+    assert_eq!(diagonal.first(), track.vertices.first());
+    assert_eq!(diagonal.last(), track.vertices.last());
+    engine
+        .execute(
+            engine.revision(),
+            Command::Undo {
+                transaction_id: transaction,
+            },
+        )
+        .unwrap();
+    assert_eq!(engine.snapshot().pcb.tracks, original);
+
+    // A same-net branch landing at the midpoint cannot be orphaned by a slide.
+    let mut branched = engine.snapshot().clone();
+    let mut branch = track.clone();
+    branch.id = Id::new_v4();
+    let mid = Point::new(
+        (track.vertices[0].x + track.vertices[1].x) / 2,
+        track.vertices[0].y,
+    );
+    branch.vertices = vec![mid, Point::new(mid.x, mid.y - 200_000)];
+    branched.pcb.tracks.push(branch);
+    assert!(eda_engine::slide_vertices(&branched, track.id, 0, Point::new(0, 900_000)).is_err());
+}
+
+#[test]
+fn sliding_led_a_past_its_pad_row_reverses_the_shoulders() {
+    let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/catalog_power_io/design.edaproj");
+    let state = load_project(&manifest).unwrap();
+    let net = state
+        .pcb
+        .nets
+        .iter()
+        .find(|n| n.name == "LED_A")
+        .unwrap()
+        .id;
+    let track = state.pcb.tracks.iter().find(|t| t.net_id == net).unwrap();
+    let [left, right] = track.vertices[..] else {
+        panic!("expected a straight fixture trace")
+    };
+    for push in [false, true] {
+        let mut engine = Engine::new(state.clone());
+        let step = 196_850; // The desktop's 0.5 mm grid in native units.
+        // Cross the row without stopping on it. Cross back again, then land exactly on it.
+        for (index, delta, height) in [(0, -4, -4_i64), (1, 5, 1), (1, -3, -2), (1, 2, 0)] {
+            engine
+                .execute(
+                    engine.revision(),
+                    Command::SlideTrackSegment {
+                        track_id: track.id,
+                        segment_index: index,
+                        push_obstacles: push,
+                        offset: Coordinate {
+                            x: "0".into(),
+                            y: (delta * step).to_string(),
+                            unit: Unit::Native,
+                        },
+                    },
+                )
+                .unwrap();
+            let mut expected = vec![left];
+            if height != 0 {
+                expected.push(Point::new(
+                    left.x + height.abs() * step,
+                    left.y + height * step,
+                ));
+                expected.push(Point::new(
+                    right.x - height.abs() * step,
+                    right.y + height * step,
+                ));
+            }
+            expected.push(right);
+            let mut all_tracks = state.pcb.tracks.clone();
+            all_tracks
+                .iter_mut()
+                .find(|t| t.id == track.id)
+                .unwrap()
+                .vertices = expected;
+            assert_eq!(engine.snapshot().pcb.tracks, all_tracks);
+            assert!(checks::drc(engine.snapshot()).is_empty());
+        }
+    }
+}
+
+#[test]
+fn crossing_the_anchor_line_matches_a_fresh_slide_in_each_orientation() {
+    let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/catalog_power_io/design.edaproj");
+    let mut state = load_project(&manifest).unwrap();
+    // Exercise all octilinear directions in an empty region of the fixture.
+    let a = Point::new(8_000_000, 4_000_000);
+    let id = state.pcb.tracks[0].id;
+    for (dx, dy) in [
+        (1, 0),
+        (0, 1),
+        (1, 1),
+        (1, -1),
+        (-1, 0),
+        (0, -1),
+        (-1, -1),
+        (-1, 1),
+    ] {
+        let b = Point::new(a.x + 1_000_000 * dx, a.y + 1_000_000 * dy);
+        state.pcb.tracks[0].vertices = vec![a, b];
+        let normal = |step| Point::new(-dy * step, dx * step);
+        let above = eda_engine::slide_vertices(&state, id, 0, normal(100_000)).unwrap();
+        state.pcb.tracks[0].vertices =
+            eda_engine::slide_vertices(&state, id, 0, normal(-200_000)).unwrap();
+        assert_eq!(
+            eda_engine::slide_vertices(&state, id, 1, normal(200_000)).unwrap(),
+            [a, b]
+        );
+        assert_eq!(
+            eda_engine::slide_vertices(&state, id, 1, normal(300_000)).unwrap(),
+            above
+        );
+    }
+}
+
+#[test]
+fn catalog_shove_propagates_and_undo_restores_every_track() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/catalog_power_io/design.edaproj");
+    let mut state = load_project(&path).unwrap();
+    let mm = |n: &str| eda_model::units::parse_length(n, Unit::Millimeter).unwrap();
+    let by_net = |name: &str| state.pcb.nets.iter().find(|n| n.name == name).unwrap().id;
+    let led = state
+        .pcb
+        .tracks
+        .iter()
+        .find(|t| t.net_id == by_net("LED_A"))
+        .unwrap()
+        .clone();
+    let rail = state
+        .pcb
+        .tracks
+        .iter()
+        .find(|t| t.net_id == by_net("+5V"))
+        .unwrap()
+        .clone();
+    let mut third = rail.clone();
+    third.net_id = by_net("GND");
+    third.id = Id::new_v4();
+    third.vertices = vec![
+        Point::new(mm("5"), mm("22")),
+        Point::new(mm("44"), mm("22")),
+    ];
+    let mut bottom = third.clone();
+    bottom.id = Id::new_v4();
+    bottom.layer = Layer::BottomCopper;
+    state.pcb.tracks.extend([third.clone(), bottom.clone()]);
+    let baseline = state.pcb.tracks.clone();
+    let expected_findings = checks::drc(&state);
+    let mut engine = Engine::new(state);
+    let command = Command::SlideTrackSegment {
+        track_id: led.id,
+        segment_index: 0,
+        push_obstacles: true,
+        offset: Coordinate {
+            x: "0".into(),
+            y: "4.5".into(),
+            unit: Unit::Millimeter,
+        },
+    };
+    let moved = engine.execute(engine.revision(), command).unwrap();
+    for id in [led.id, rail.id, third.id] {
+        assert!(moved.changed_object_ids.contains(&id));
+    }
+    assert_eq!(moved.changed_object_ids.len(), 3);
+    for (old, new) in baseline.iter().zip(&engine.snapshot().pcb.tracks) {
+        assert_eq!(new.vertices.first(), old.vertices.first());
+        assert_eq!(new.vertices.last(), old.vertices.last());
+        assert_eq!(
+            (new.id, new.net_id, new.layer, new.width),
+            (old.id, old.net_id, old.layer, old.width)
+        );
+    }
+    assert_eq!(engine.snapshot().pcb.tracks.last(), Some(&bottom));
+    assert_eq!(checks::drc(engine.snapshot()), expected_findings);
+    engine
+        .execute(
+            engine.revision(),
+            Command::Undo {
+                transaction_id: moved.transaction_id.unwrap(),
+            },
+        )
+        .unwrap();
+    assert_eq!(engine.snapshot().pcb.tracks, baseline);
+    // Reverse the gesture: the supply rail would pass fixed LED and resistor pads.
+    let revision = engine.revision();
+    let blocked = Command::SlideTrackSegment {
+        track_id: rail.id,
+        segment_index: 0,
+        push_obstacles: true,
+        offset: Coordinate {
+            x: "0".into(),
+            y: "-5".into(),
+            unit: Unit::Millimeter,
+        },
+    };
+    assert!(engine.execute(revision, blocked).is_err());
+    assert_eq!(engine.revision(), revision);
+    assert_eq!(engine.snapshot().pcb.tracks, baseline);
+}
+
+#[test]
+fn route_preview_and_commit_displace_the_same_catalog_track() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/catalog_power_io/design.edaproj");
+    let mut state = load_project(&path).unwrap();
+    let net = state
+        .pcb
+        .nets
+        .iter()
+        .find(|n| n.name == "LED_A")
+        .unwrap()
+        .id;
+    let led = state
+        .pcb
+        .tracks
+        .iter()
+        .find(|t| t.net_id == net)
+        .unwrap()
+        .clone();
+    state.pcb.tracks.retain(|t| t.id != led.id);
+    let start = led.vertices[0];
+    let end = *led.vertices.last().unwrap();
+    let d = eda_model::units::parse_length("3.25", Unit::Millimeter).unwrap();
+    let points = [
+        start,
+        Point::new(start.x + d, start.y + d),
+        Point::new(end.x - d, end.y + d),
+        end,
+    ];
+    let route = Command::CommitRoute {
+        net_id: net,
+        layer: led.layer,
+        width: led.width.to_string(),
+        width_unit: Unit::Native,
+        push_obstacles: true,
+        vertices: points
+            .map(|p| Coordinate {
+                x: p.x.to_string(),
+                y: p.y.to_string(),
+                unit: Unit::Native,
+            })
+            .to_vec(),
+    };
+    let preview = eda_engine::commands::preview_route_shove(&state, route.clone()).unwrap();
+    assert_eq!(preview.len(), 1);
+    let mut engine = Engine::new(state);
+    let applied = engine.execute(engine.revision(), route).unwrap();
+    assert_eq!(applied.changed_object_ids.len(), 2);
+    assert!(engine.snapshot().pcb.tracks.contains(&preview[0]));
+    assert!(checks::drc(engine.snapshot()).is_empty());
+    let folder = std::env::temp_dir().join(format!("eda-shove-{}", Id::new_v4()));
+    let saved = folder.join("design.edaproj");
+    save_all(&saved, engine.snapshot()).unwrap();
+    assert_eq!(
+        load_project(&saved).unwrap().pcb.tracks,
+        engine.snapshot().pcb.tracks
+    );
+    std::fs::remove_dir_all(folder).unwrap();
+    engine
+        .execute(
+            engine.revision(),
+            Command::Undo {
+                transaction_id: applied.transaction_id.unwrap(),
+            },
+        )
+        .unwrap();
+
+    // Put both layer changes directly on the old supply centerline. The supply
+    // must clear the larger annuli as well as both new top-side approaches.
+    let d = eda_model::units::parse_length("2.54", Unit::Millimeter).unwrap();
+    let v1 = Point::new(start.x + d, start.y + d);
+    let v2 = Point::new(end.x - d, end.y + d);
+    let legs = [
+        (Layer::TopCopper, [start, v1]),
+        (Layer::BottomCopper, [v1, v2]),
+        (Layer::TopCopper, [v2, end]),
+    ]
+    .into_iter()
+    .map(|(layer, pair)| RouteLeg {
+        layer,
+        vertices: pair
+            .map(|p| Coordinate {
+                x: p.x.to_string(),
+                y: p.y.to_string(),
+                unit: Unit::Native,
+            })
+            .to_vec(),
+    })
+    .collect();
+    let layered = Command::CommitRouteWithVias {
+        push_obstacles: true,
+        net_id: net,
+        width: led.width.to_string(),
+        width_unit: Unit::Native,
+        legs,
+    };
+    let preview =
+        eda_engine::commands::preview_route_shove(engine.snapshot(), layered.clone()).unwrap();
+    assert_eq!(preview.len(), 1);
+    engine.execute(engine.revision(), layered).unwrap();
+    assert!(engine.snapshot().pcb.tracks.contains(&preview[0]));
+    assert_eq!(engine.snapshot().pcb.vias.len(), 2);
+    assert!(checks::drc(engine.snapshot()).is_empty());
+}

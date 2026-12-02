@@ -1,0 +1,285 @@
+use anyhow::Result;
+use eda_engine::{Command, eco::EcoProposal};
+use eda_model::{Id, ProjectRevision};
+use eda_session::host::Host;
+use eda_session::ipc::{Client, Operation, Response};
+use eda_session::owner::{OwnerError, SessionMode};
+use rmcp::model::{
+    CallToolRequestParams, CallToolResponse, CallToolResult, InitializeResult, ListToolsResult,
+    PaginatedRequestParams, ServerCapabilities, Tool,
+};
+use rmcp::service::{RequestContext, RoleServer, ServiceExt};
+use rmcp::{ErrorData as McpError, ServerHandler};
+use serde_json::{Map, Value, json};
+use std::path::Path;
+
+#[derive(Clone)]
+struct EdaMcp {
+    client: Client,
+}
+
+fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
+    let mut properties = Map::new();
+    for name in required {
+        let kind = match *name {
+            "offset" | "expected_revision" | "position" | "proposal" => "object",
+            "vertices" | "enabled_row_ids" | "gerber_layers" | "legs" => "array",
+            "segment_index" | "rotation" | "limit" => "integer",
+            "bottom" | "drill_enabled" | "drc_enabled" => "boolean",
+            _ => "string",
+        };
+        properties.insert((*name).into(), json!({"type": kind}));
+    }
+    if matches!(
+        tool,
+        "eda.pcb_slide_track_segment" | "eda.pcb_commit_route" | "eda.pcb_commit_route_with_vias"
+    ) {
+        properties.insert("push_obstacles".into(),json!({"type":"boolean","default":false,"description":"Displace eligible neighboring tracks with clearance checks in the same transaction"}));
+    }
+    if tool == "eda.object_find" {
+        properties.insert("kind".into(), json!({"type":"string"}));
+        properties.insert(
+            "cursor".into(),
+            json!({"type":"string","description":"Revision-bound token from next_cursor"}),
+        );
+        properties.insert(
+            "limit".into(),
+            json!({"type":"integer","minimum":1,"maximum":500}),
+        );
+    }
+    if tool == "eda.schematic_add_component" {
+        properties.insert("footprint_id".into(),json!({"type":"string","description":"Optional imported footprint variant UUID; defaults to the source model"}));
+    }
+    if tool == "eda.schematic_set_component" {
+        for name in ["designator", "value", "footprint_id"] {
+            properties.insert(name.into(), json!({"type":["string","null"]}));
+        }
+    }
+    json!({"type":"object","properties":properties,"required":required,"additionalProperties":true})
+        .as_object()
+        .expect("schema object")
+        .clone()
+}
+
+fn definitions() -> Vec<Tool> {
+    [
+        ("eda.library_search", "Search an external library by device name. Use official:base for the cached official LibrePCB catalog, or a local library folder.", vec!["provider","source","query"]),
+        ("eda.library_preview", "Preview the native definitions, mapping and limitations of a library device.", vec!["provider","source","key"]),
+        ("eda.library_import", "Import a device and footprint into the project for offline placement.", vec!["expected_revision","provider","source","key"]),
+        ("eda.project_open", "Return this server's attached visible or background project session.", vec![]),
+        ("eda.project_get", "Read the project tree and revision token.", vec![]),
+        ("eda.document_get", "Read a document by persistent document_id.", vec!["document_id"]),
+        ("eda.object_get", "Read a design object by persistent object_id.", vec!["object_id"]),
+        ("eda.object_find", "Find objects in a document with kind, revision-bound cursor, and limit.", vec!["document_id"]),
+        ("eda.schematic_add_component", "Add a component; provide expected_revision, sheet_id, symbol_id, position, rotation, designator, and value.", vec!["expected_revision", "sheet_id", "symbol_id", "position", "rotation", "designator", "value"]),
+        ("eda.schematic_set_component", "Change a component designator, value, or footprint binding with expected_revision.", vec!["expected_revision", "component_id"]),
+        ("eda.schematic_move_component", "Move or rotate a placed schematic component and stretch attached wire vertices.", vec!["expected_revision", "component_id", "position", "rotation"]),
+        ("eda.schematic_set_grid", "Set a schematic sheet's snap interval and visible grid; persists with the document.", vec!["expected_revision", "sheet_id", "snap_grid_native", "visible_grid"]),
+        ("eda.schematic_delete_component", "Delete a placed schematic component and its pin bindings.", vec!["expected_revision", "component_id"]),
+        ("eda.schematic_place_wire", "Place a wire with explicit-unit vertices and expected_revision.", vec!["expected_revision", "sheet_id", "vertices"]),
+        ("eda.schematic_set_wire_vertices", "Reshape a schematic wire with ordered explicit-unit vertices.", vec!["expected_revision", "wire_id", "vertices"]),
+        ("eda.schematic_move_wire_segment", "Move a selected orthogonal wire segment perpendicular to itself, keeping its endpoints anchored.", vec!["expected_revision", "wire_id", "segment_index", "target"]),
+        ("eda.schematic_delete_wire", "Delete a schematic wire as one undoable edit.", vec!["expected_revision", "wire_id"]),
+        ("eda.schematic_place_junction", "Place an explicit schematic junction at a crossing with expected_revision.", vec!["expected_revision", "sheet_id", "position"]),
+        ("eda.schematic_place_net_label", "Place a net label with explicit-unit position and expected_revision.", vec!["expected_revision", "sheet_id", "position", "name"]),
+        ("eda.constraints_set", "Set a supported project or net constraint with expected_revision.", vec!["expected_revision", "scope_kind", "scope_id", "rule_id", "value", "unit"]),
+        ("eda.pcb_drag_component","Translate a PCB component and its attached track ends as one edit.",vec!["expected_revision","component_id","position"]),
+        ("eda.pcb_move_component", "Move or rotate a PCB component with expected_revision.", vec!["expected_revision", "component_id", "position", "rotation", "bottom"]),
+        ("eda.pcb_slide_track_segment", "Slide an existing track segment by a relative offset, keeping electrical contacts and clearance.", vec!["expected_revision","track_id","segment_index","offset"]),
+        ("eda.pcb_gloss_tracks", "Simplify PCB traces with 45-degree bends in one undoable transaction.", vec!["expected_revision"]),
+        ("eda.pcb_commit_route", "Commit a manual PCB route with expected_revision.", vec!["expected_revision", "net_id", "layer", "width", "width_unit", "vertices"]),
+        ("eda.pcb_commit_route_with_vias", "Commit one two-layer route with contiguous legs and vias as a single undoable transaction.", vec!["expected_revision", "net_id", "width", "width_unit", "legs"]),
+        ("eda.eco_propose", "Compare schematic and PCB without modifying the project.", vec![]),
+        ("eda.eco_validate", "Inspect ECO row validity and dependencies.", vec!["proposal", "enabled_row_ids"]),
+        ("eda.eco_execute", "Apply valid selected ECO rows as one transaction.", vec!["expected_revision", "proposal", "enabled_row_ids"]),
+        ("eda.erc_run", "Run schematic electrical checks on one revision.", vec![]),
+        ("eda.drc_run", "Run PCB design-rule checks on one revision.", vec![]),
+        ("eda.history_undo", "Undo the latest transaction by ID with expected_revision.", vec!["expected_revision", "transaction_id"]),
+        ("eda.history_get", "Read the current undo-tip transaction ID.", vec![]),
+        ("eda.project_save_all", "Save dirty project documents sequentially.", vec![]),
+        ("eda.document_save", "Save one document by persistent document_id.", vec!["document_id"]),
+        ("eda.outputs_set", "Configure first-slice Gerber layers, drill, and DRC report with expected_revision.", vec!["expected_revision", "gerber_layers", "drill_enabled", "drc_enabled"]),
+        ("eda.outputs_generate", "Generate Gerber, drill, DRC, and revision manifest into destination at expected_revision.", vec!["expected_revision", "destination"]),
+    ].into_iter().map(|(name, description, required)| Tool::new(name, description, schema(name, &required))).collect()
+}
+
+fn arg_id(args: &Map<String, Value>, name: &str) -> Result<Id, String> {
+    args.get(name)
+        .and_then(Value::as_str)
+        .ok_or_else(|| format!("missing {name}"))?
+        .parse()
+        .map_err(|_| format!("invalid {name}"))
+}
+
+fn arg_revision(args: &mut Map<String, Value>) -> Result<ProjectRevision, String> {
+    serde_json::from_value(
+        args.remove("expected_revision")
+            .ok_or("missing expected_revision")?,
+    )
+    .map_err(|error| error.to_string())
+}
+
+fn response_result(response: Response) -> CallToolResult {
+    let value = serde_json::to_value(response).expect("response serializable");
+    if value
+        .get("error_code")
+        .is_some_and(|value| !value.is_null())
+    {
+        CallToolResult::structured_error(value)
+    } else {
+        CallToolResult::structured(value)
+    }
+}
+
+impl EdaMcp {
+    fn call(&self, name: &str, mut args: Map<String, Value>) -> Result<CallToolResult, String> {
+        let response = match name {
+            "eda.project_open" => return Ok(CallToolResult::structured(json!({"project_id":self.client.record.project_id,"session_id":self.client.record.session_id,"manifest_path":self.client.record.manifest_path,"mode":self.client.record.mode}))),
+            "eda.library_search" | "eda.library_preview" | "eda.library_import" => {
+                let field = |name: &str| args.get(name).and_then(Value::as_str).ok_or_else(||format!("missing {name}"));
+                let source = eda_engine::library::open_source(field("provider")?, field("source")?).map_err(|e|format!("{e:#}"))?;
+                if name == "eda.library_search" {
+                    return Ok(CallToolResult::structured(json!({"devices":source.search(field("query")?).map_err(|e|format!("{e:#}"))?})));
+                }
+                let part = source.resolve(field("key")?).map_err(|e|format!("{e:#}"))?;
+                if name == "eda.library_preview" { return Ok(CallToolResult::structured(json!(part))); }
+                self.client.execute(arg_revision(&mut args)?,Command::ImportLibraryPart{part:Box::new(part)})
+            }
+            "eda.project_get" => self.client.request(Operation::ProjectGet),
+            "eda.document_get" => self.client.request(Operation::DocumentGet { document_id: arg_id(&args, "document_id")? }),
+            "eda.object_get" => self.client.request(Operation::ObjectGet { object_id: arg_id(&args, "object_id")? }),
+            "eda.object_find" => self.client.request(Operation::ObjectFind {
+                document_id: arg_id(&args, "document_id")?, kind: args.get("kind").and_then(Value::as_str).map(str::to_owned),
+                cursor: args.get("cursor").and_then(Value::as_str).map(str::to_owned),
+                limit: usize::try_from(args.get("limit").and_then(Value::as_u64).unwrap_or(100)).map_err(|_| "limit too large")?,
+            }),
+            "eda.eco_propose" => self.client.request(Operation::EcoPropose),
+            "eda.eco_validate" => {
+                let proposal: EcoProposal = serde_json::from_value(args.remove("proposal").ok_or("missing proposal")?).map_err(|error| error.to_string())?;
+                let enabled_row_ids: Vec<Id> = serde_json::from_value(args.remove("enabled_row_ids").ok_or("missing enabled_row_ids")?).map_err(|error| error.to_string())?;
+                self.client.request(Operation::EcoValidate { proposal, enabled_row_ids })
+            }
+            "eda.erc_run" => self.client.request(Operation::ErcRun),
+            "eda.pcb_gloss_tracks" => self.client.execute(arg_revision(&mut args)?, Command::GlossTracks),
+            "eda.drc_run" => self.client.request(Operation::DrcRun),
+            "eda.project_save_all" => self.client.request(Operation::SaveAll),
+            "eda.history_get" => self.client.request(Operation::HistoryGet),
+            "eda.document_save" => self.client.request(Operation::SaveDocument { document_id: arg_id(&args, "document_id")? }),
+            "eda.outputs_generate" => {
+                let checked_revision = arg_revision(&mut args)?;
+                let path = args.get("destination").and_then(Value::as_str).ok_or("missing destination")?;
+                self.client.request(Operation::OutputsGenerate { destination: path.into(), checked_revision })
+            }
+            "eda.eco_execute" => {
+                let expected_revision = arg_revision(&mut args)?;
+                let proposal = serde_json::from_value(args.remove("proposal").ok_or("missing proposal")?).map_err(|error| error.to_string())?;
+                let enabled_row_ids = serde_json::from_value(args.remove("enabled_row_ids").ok_or("missing enabled_row_ids")?).map_err(|error| error.to_string())?;
+                self.client.execute(expected_revision, Command::ApplyEco { proposal, enabled_row_ids })
+            }
+            "eda.history_undo" => {
+                let expected_revision = arg_revision(&mut args)?;
+                self.client.execute(expected_revision, Command::Undo { transaction_id: arg_id(&args, "transaction_id")? })
+            }
+            "eda.schematic_add_component" | "eda.schematic_set_component" | "eda.schematic_move_component" | "eda.schematic_set_grid" | "eda.schematic_delete_component" | "eda.schematic_place_wire" | "eda.schematic_set_wire_vertices" | "eda.schematic_move_wire_segment" | "eda.schematic_delete_wire" | "eda.schematic_place_junction" | "eda.schematic_place_net_label" | "eda.constraints_set" | "eda.outputs_set" | "eda.pcb_slide_track_segment" | "eda.pcb_drag_component" | "eda.pcb_move_component" | "eda.pcb_commit_route" | "eda.pcb_commit_route_with_vias" => {
+                let expected_revision = arg_revision(&mut args)?;
+                let command_name = match name {
+                    "eda.schematic_add_component" => "add_component",
+                    "eda.schematic_set_component" => "set_component",
+                    "eda.schematic_move_component" => "move_schematic_component",
+                    "eda.schematic_set_grid" => "set_schematic_grid",
+                    "eda.schematic_delete_component" => "delete_schematic_component",
+                    "eda.schematic_place_wire" => "place_wire",
+                    "eda.schematic_set_wire_vertices" => "set_wire_vertices",
+                    "eda.schematic_move_wire_segment" => "move_schematic_wire_segment",
+                    "eda.schematic_delete_wire" => "delete_schematic_wire",
+                    "eda.schematic_place_junction" => "place_junction",
+                    "eda.schematic_place_net_label" => "place_net_label",
+                    "eda.constraints_set" => "set_constraint",
+                    "eda.outputs_set" => "set_output_job",
+                    "eda.pcb_slide_track_segment" => "slide_track_segment",
+                    "eda.pcb_drag_component" => "drag_pcb_component",
+                    "eda.pcb_move_component" => "move_pcb_component",
+                    "eda.pcb_commit_route_with_vias" => "commit_route_with_vias",
+                    _ => "commit_route",
+                };
+                let command: Command = serde_json::from_value(json!({"operation":command_name,"args":args})).map_err(|error| error.to_string())?;
+                self.client.execute(expected_revision, command)
+            }
+            _ => return Err(format!("unknown tool {name}")),
+        }.map_err(|error| error.to_string())?;
+        Ok(response_result(response))
+    }
+}
+
+impl ServerHandler for EdaMcp {
+    fn get_info(&self) -> InitializeResult {
+        InitializeResult::new(ServerCapabilities::builder().enable_tools().build())
+            .with_instructions("Use eda.project_get and object queries to discover IDs and revisions. Every mutation requires expected_revision. The project owner serializes desktop and agent edits.")
+    }
+
+    async fn list_tools(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ListToolsResult, McpError> {
+        Ok(ListToolsResult {
+            tools: definitions(),
+            ..Default::default()
+        })
+    }
+
+    fn get_tool(&self, name: &str) -> Option<Tool> {
+        definitions().into_iter().find(|tool| tool.name == name)
+    }
+
+    async fn call_tool(
+        &self,
+        request: CallToolRequestParams,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, McpError> {
+        match self.call(&request.name, request.arguments.unwrap_or_default()) {
+            Ok(result) => Ok(result.into()),
+            Err(message) => Ok(CallToolResult::structured_error(
+                json!({"error_code":"InvalidArguments","message":message}),
+            )
+            .into()),
+        }
+    }
+}
+
+pub async fn run(path: &Path, mode: &str) -> Result<()> {
+    let _host = match mode {
+        "attach" => None,
+        "background" | "visible" => {
+            let requested = if mode == "visible" {
+                SessionMode::Visible
+            } else {
+                SessionMode::Background
+            };
+            match Host::start(path, requested) {
+                Ok(host) => Some(host),
+                Err(eda_session::host::HostError::Owner(OwnerError::AlreadyOwned)) => None,
+                Err(error) => return Err(error.into()),
+            }
+        }
+        _ => anyhow::bail!("MCP mode must be attach, background, or visible"),
+    };
+    let client = Client::attach(path)?;
+    if mode == "visible" && client.record.mode != SessionMode::Visible {
+        anyhow::bail!("background owner active; save and close it before opening visibly");
+    }
+    let server = EdaMcp { client };
+    if mode == "visible" {
+        let task = tokio::spawn(async move {
+            if let Ok(service) = server.serve(rmcp::transport::stdio()).await {
+                let _ = service.waiting().await;
+            }
+        });
+        let result = crate::desktop::run(path);
+        task.abort();
+        return result;
+    }
+    let service = server.serve(rmcp::transport::stdio()).await?;
+    service.waiting().await?;
+    Ok(())
+}

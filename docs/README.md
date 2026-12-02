@@ -15,3 +15,9 @@ The accepted [concepts brief](../concepts_brief.md) records the project directio
 The [specification index](specs/README.md) lists the first-slice contracts and fixture. The [desktop workflow reference](specs/ui.md) and [workflow matrix](specs/workflow-matrix.md) record the Altium-documented first-board journey and its evidence limits. The [implementation sequence](plans/first-slice.md) gives buildable gates. The [ADR index](adr/README.md) records accepted architecture choices.
 
 Keep the relevant specification, workflow evidence, ADR, and index current when behavior changes. Proposed contracts become released only with implementation tests and golden artifacts.
+
+## Verification
+
+The [2026-11-28 partial-board desktop journey](verification/desktop-journey-2026-11-28.md) records capture, ECO, two placements, one manual route, checks, save/reopen, outputs, and visible MCP edits. The [2026-11-29 routed-board verification](verification/desktop-routed-2026-11-29.md) records opening and inspecting a fully connected golden board, a clean DRC, passing outputs, and Save All/reopen. The [Gate 4 desktop journey](verification/gate4-power-io/README.md) records full placement and routing from the starter. The [Gate 5 verification](verification/gate5-power-io/README.md) records independent CAM geometry and matching desktop, CLI and MCP exports.
+
+The [Gate 6 record](verification/gate6/README.md) covers interrupted-save recovery, Linux high-DPI interaction, Windows packaging and the measured five-second save target.

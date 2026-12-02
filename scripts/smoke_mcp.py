@@ -1,0 +1,127 @@
+#!/usr/bin/env python3
+"""Exercise the real stdio MCP adapter against an isolated native project."""
+
+import json
+import pathlib
+import os
+import queue
+import threading
+import shutil
+import subprocess
+import tempfile
+
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+
+
+def main():
+    with tempfile.TemporaryDirectory(prefix="eda-mcp-") as temporary:
+        project = pathlib.Path(temporary) / "project"
+        shutil.copytree(
+            ROOT / "fixtures" / "power_io",
+            project,
+            ignore=shutil.ignore_patterns(".eda", "outputs"),
+        )
+        process = subprocess.Popen(
+            [str(ROOT / "target" / "debug" / ("eda.exe" if os.name == "nt" else "eda")), "mcp", str(project / "power_io.edaproj")],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            bufsize=1,
+        )
+        replies = queue.Queue()
+        def read_replies():
+            for line in process.stdout:
+                replies.put(line)
+            replies.put(None)
+        threading.Thread(target=read_replies, daemon=True).start()
+        sequence = 0
+
+        def request(method, params=None, notification=False):
+            nonlocal sequence
+            sequence += 1
+            message = {"jsonrpc": "2.0", "method": method}
+            if params is not None:
+                message["params"] = params
+            if not notification:
+                message["id"] = sequence
+            process.stdin.write(json.dumps(message) + "\n")
+            process.stdin.flush()
+            if notification:
+                return None
+            line = replies.get(timeout=10)
+            assert line is not None, f"MCP closed during {method}"
+            answer = json.loads(line)
+            assert "error" not in answer, answer
+            return answer["result"]
+
+        request(
+            "initialize",
+            {
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "clientInfo": {"name": "eda-smoke", "version": "1"},
+            },
+        )
+        request("notifications/initialized", notification=True)
+        tools = request("tools/list")["tools"]
+        names = {tool["name"] for tool in tools}
+        assert {
+            "eda.project_get", "eda.constraints_set", "eda.document_save",
+            "eda.eco_validate", "eda.outputs_generate", "eda.history_get",
+            "eda.schematic_set_grid",
+            "eda.schematic_move_wire_segment",
+        } <= names
+        for tool in tools:
+            schema = tool["inputSchema"]
+            for field in schema.get("required", []):
+                assert field in schema["properties"], (tool["name"], field)
+
+        project_result = request("tools/call", {"name": "eda.project_get", "arguments": {}})["structuredContent"]
+        revision = project_result["project_revision"]
+        gloss = request("tools/call", {"name": "eda.pcb_gloss_tracks", "arguments": {"expected_revision": revision}})["structuredContent"]
+        assert gloss["error_code"] is None and gloss["project_revision"] == revision, gloss
+        project_id = project_result["result"]["id"]
+        schematic_id = next(doc["id"] for doc in project_result["result"]["documents"] if doc["kind"] == "schematic")
+        page = request("tools/call", {"name": "eda.object_find", "arguments": {"document_id": schematic_id, "limit": 1}})["structuredContent"]
+        cursor = page["result"]["next_cursor"]
+        assert cursor
+        args = {
+            "expected_revision": revision,
+            "scope_kind": "project",
+            "scope_id": project_id,
+            "rule_id": "DRC_CLEARANCE",
+            "value": "0.20",
+            "unit": "millimeter",
+        }
+        first = request("tools/call", {"name": "eda.constraints_set", "arguments": args})["structuredContent"]
+        assert first["error_code"] is None, first
+        stale_page = request("tools/call", {"name": "eda.object_find", "arguments": {"document_id": schematic_id, "cursor": cursor, "limit": 1}})["structuredContent"]
+        assert stale_page["error_code"] == "StaleCursor", stale_page
+        stale = request("tools/call", {"name": "eda.constraints_set", "arguments": args})["structuredContent"]
+        assert stale["error_code"] == "StaleRevision", stale
+        source = {"provider": "librepcb", "source": str(ROOT / "fixtures/libraries/LibrePCB_Base.lplib")}
+        def library_call(tool, **extra):
+            return request("tools/call", {"name": "eda.library_" + tool, "arguments": {**source, **extra}})["structuredContent"]
+        key = library_call("search", query="BC817")["devices"][0]["key"]
+        preview = library_call("preview", key=key)
+        assert {p["number"] for p in preview["symbol"]["pins"]} == {"1", "2", "3"}
+        imported = library_call("import", key=key, expected_revision=first["project_revision"])
+        assert imported["error_code"] is None and len(imported["result"]["changed_document_ids"]) == 2
+        saved = request("tools/call", {"name": "eda.project_save_all", "arguments": {}})["structuredContent"]
+        assert saved["error_code"] is None, saved
+        process.stdin.close()
+        process.wait(timeout=10)
+        assert process.returncode == 0, process.stderr.read()
+        reopened = json.loads(subprocess.check_output(
+            [process.args[0], "cli", str(project / "power_io.edaproj"), "project"], timeout=15))
+        assert reopened["error_code"] is None
+        assert reopened["project_revision"]["session_id"] != revision["session_id"]
+        assert any(c["rule_id"] == "DRC_CLEARANCE" and c["value"] == "0.20"
+                   for c in reopened["result"]["constraints"]), reopened
+        print(f"MCP stdio: {len(tools)} tools, mutation, stale rejection, save and reopen passed")
+
+
+if __name__ == "__main__":
+    main()

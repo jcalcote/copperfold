@@ -1,0 +1,90 @@
+use anyhow::{Context, Result, bail};
+use eda_engine::Command;
+use eda_session::host::Host;
+use eda_session::ipc::{Client, Operation};
+use eda_session::owner::{OwnerError, SessionMode};
+use std::path::Path;
+
+pub fn run(arguments: &[String]) -> Result<()> {
+    let [path, action, rest @ ..] = arguments else {
+        bail!("expected project path and action");
+    };
+    if matches!(action.as_str(), "library-search" | "library-preview") {
+        let [provider, locator, key] = rest else {
+            bail!("expected provider, source and search text or device key")
+        };
+        let source = eda_engine::library::open_source(provider, locator)?;
+        if action == "library-search" {
+            println!("{}", serde_json::to_string_pretty(&source.search(key)?)?);
+        } else {
+            println!("{}", serde_json::to_string_pretty(&source.resolve(key)?)?);
+        }
+        return Ok(());
+    }
+    let path = Path::new(path);
+    let host = match Host::start(path, SessionMode::Background) {
+        Ok(host) => Some(host),
+        Err(eda_session::host::HostError::Owner(OwnerError::AlreadyOwned)) => None,
+        Err(error) => return Err(error.into()),
+    };
+    let client = Client::attach(path).context("attach to project owner")?;
+    let response = match action.as_str() {
+        "project" => client.request(Operation::ProjectGet)?,
+        "erc" => client.request(Operation::ErcRun)?,
+        "drc" => client.request(Operation::DrcRun)?,
+        "eco" => client.request(Operation::EcoPropose)?,
+        "library-import" => {
+            let [provider, locator, key] = rest else {
+                bail!("expected provider, source and device key")
+            };
+            let revision = client.request(Operation::ProjectGet)?.project_revision;
+            let part = eda_engine::library::open_source(provider, locator)?.resolve(key)?;
+            client.execute(
+                revision,
+                Command::ImportLibraryPart {
+                    part: Box::new(part),
+                },
+            )?
+        }
+        "apply-eco" => {
+            let proposal = client.propose_eco()?;
+            let enabled_row_ids = proposal.rows.iter().map(|row| row.id).collect();
+            client.execute(
+                proposal.project_revision,
+                Command::ApplyEco {
+                    proposal,
+                    enabled_row_ids,
+                },
+            )?
+        }
+        "save" => client.request(Operation::SaveAll)?,
+        "export" => {
+            let [destination] = rest else {
+                bail!("export requires an output directory");
+            };
+            let checked_revision = client.request(Operation::ProjectGet)?.project_revision;
+            client.request(Operation::OutputsGenerate {
+                destination: destination.into(),
+                checked_revision,
+            })?
+        }
+        _ => bail!("unknown CLI action: {action}"),
+    };
+    if matches!(action.as_str(), "apply-eco" | "library-import")
+        && host.is_some()
+        && response.error_code.is_none()
+    {
+        let saved = client.request(Operation::SaveAll)?;
+        if let Some(error) = saved.error_message {
+            bail!("edit applied but save failed: {error}");
+        }
+    }
+    println!("{}", serde_json::to_string_pretty(&response)?);
+    if action == "library-import"
+        && let Some(error) = response.error_message
+    {
+        bail!("{error}");
+    }
+    drop(host);
+    Ok(())
+}

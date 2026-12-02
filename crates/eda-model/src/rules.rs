@@ -1,0 +1,44 @@
+use crate::{Id, Point};
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Severity {
+    Error,
+    Warning,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Finding {
+    pub rule_id: String,
+    pub severity: Severity,
+    pub document_id: Id,
+    pub object_ids: Vec<Id>,
+    pub position: Option<Point>,
+    pub measured: Option<i64>,
+    pub required: Option<i64>,
+    pub explanation: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RuleSettings {
+    pub default_track_width: i64,
+    pub power_track_width: i64,
+    pub copper_clearance: i64,
+    pub drill_copper_clearance: i64,
+    pub board_edge_clearance: i64,
+}
+
+impl Default for RuleSettings {
+    fn default() -> Self {
+        use crate::units::{Unit, parse_length};
+        let mm = |value| parse_length(value, Unit::Millimeter).expect("fixed rule value");
+        Self {
+            default_track_width: mm("0.25"),
+            power_track_width: mm("0.50"),
+            copper_clearance: mm("0.20"),
+            drill_copper_clearance: mm("0.25"),
+            board_edge_clearance: mm("0.25"),
+        }
+    }
+}

@@ -1,0 +1,373 @@
+use eda_engine::library::{LibraryEntry, LibraryPart, PROVIDERS, SEARCH_LIMIT, open_source};
+use eda_model::{Footprint, Id, PadShape, Point, Symbol};
+use eframe::egui;
+use std::sync::mpsc::{self, Receiver};
+
+enum Lookup {
+    Matches(Vec<LibraryEntry>),
+    Preview(Box<LibraryPart>),
+}
+
+#[derive(Default)]
+pub(super) struct LibraryBrowser {
+    pub open: bool,
+    provider: usize,
+    initialized: bool,
+    locator: String,
+    query: String,
+    entries: Vec<LibraryEntry>,
+    loading: Option<Receiver<anyhow::Result<Lookup>>>,
+    preview: Option<LibraryPart>,
+    model: Option<Id>,
+    pin: Option<String>,
+    message: String,
+}
+
+impl LibraryBrowser {
+    fn reset(&mut self) {
+        self.loading = None;
+        self.entries.clear();
+        self.preview = None;
+        self.message.clear();
+    }
+
+    fn lookup(&mut self, ctx: &egui::Context, key: Option<String>) {
+        self.preview = None;
+        let query = self.query.clone();
+        if key.is_none() {
+            self.entries.clear();
+        }
+        self.message = if key.is_some() {
+            "Reading device…"
+        } else {
+            "Searching…"
+        }
+        .into();
+        let (send, recv) = mpsc::channel();
+        self.loading = Some(recv);
+        let locator = self.locator.clone();
+        let provider = PROVIDERS[self.provider].key;
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let result = open_source(provider, &locator).and_then(|s| match key {
+                Some(key) => s.resolve(&key).map(|part| Lookup::Preview(Box::new(part))),
+                None => s.search(&query).map(Lookup::Matches),
+            });
+            let _ = send.send(result);
+            ctx.request_repaint();
+        });
+    }
+
+    fn poll(&mut self) {
+        if let Some(rx) = &self.loading
+            && let Ok(result) = rx.try_recv()
+        {
+            self.loading = None;
+            match result {
+                Ok(Lookup::Matches(entries)) => {
+                    self.message = if entries.len() == SEARCH_LIMIT {
+                        format!("First {SEARCH_LIMIT} matches. Refine the search to see others.")
+                    } else {
+                        format!("{} devices", entries.len())
+                    };
+                    self.entries = entries;
+                }
+                Ok(Lookup::Preview(part)) => {
+                    self.model = Some(part.footprint.id);
+                    self.pin = None;
+                    self.preview = Some(*part);
+                    self.message.clear();
+                }
+                Err(error) => self.message = format!("{error:#}"),
+            }
+        }
+    }
+
+    pub fn show(&mut self, ctx: &egui::Context) -> Option<(LibraryPart, Id)> {
+        if !self.initialized {
+            self.locator = PROVIDERS[self.provider].default_locator.into();
+            self.initialized = true;
+        }
+        self.poll();
+        let mut open = self.open;
+        let mut import = None;
+        egui::Window::new("Import Library Part")
+            .open(&mut open)
+            .default_pos(egui::pos2(220., 58.))
+            .default_width(490.)
+            .vscroll(true)
+            .show(ctx, |ui| {
+                let previous = self.provider;
+                egui::ComboBox::from_label("Source")
+                    .selected_text(PROVIDERS[self.provider].name)
+                    .show_ui(ui, |ui| {
+                        for (i, p) in PROVIDERS.iter().enumerate() {
+                            ui.selectable_value(&mut self.provider, i, p.name);
+                        }
+                    });
+                if self.provider != previous {
+                    self.locator = PROVIDERS[self.provider].default_locator.into();
+                    self.reset();
+                }
+                let provider = &PROVIDERS[self.provider];
+                ui.label(provider.locator_label);
+                ui.horizontal(|ui| {
+                    if ui.text_edit_singleline(&mut self.locator).changed() {
+                        self.reset();
+                    }
+                    if self.locator != provider.default_locator
+                        && !provider.default_locator.is_empty()
+                        && ui.button("Use default").clicked()
+                    {
+                        self.locator = provider.default_locator.into();
+                        self.reset();
+                    }
+                    if provider.folder_picker
+                        && ui.button("Browse…").clicked()
+                        && let Some(path) = rfd::FileDialog::new().pick_folder()
+                    {
+                        self.reset();
+                        if let Some(path) = path.to_str() {
+                            self.locator = path.into();
+                        } else {
+                            self.message = "Library folder must have a UTF-8 path".into();
+                        }
+                    }
+                });
+                ui.horizontal(|ui| {
+                    let input = ui
+                        .add(egui::TextEdit::singleline(&mut self.query).hint_text("Device name"));
+                    if input.changed() {
+                        self.reset();
+                    }
+                    let enter = input.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    let search = ui
+                        .add_enabled(!self.locator.is_empty(), egui::Button::new("Search"))
+                        .clicked();
+                    if (enter || search) && !self.locator.is_empty() {
+                        self.lookup(ctx, None);
+                    }
+                });
+                ui.label(&self.message);
+                let mut key = None;
+                egui::ScrollArea::vertical()
+                    .max_height(150.)
+                    .show(ui, |ui| {
+                        for entry in &self.entries {
+                            let selected = self
+                                .preview
+                                .as_ref()
+                                .and_then(|p| p.symbol.import.as_ref())
+                                .is_some_and(|o| o.device_key == entry.key);
+                            if ui.selectable_label(selected, &entry.name).clicked() {
+                                key = Some(entry.key.clone());
+                            }
+                        }
+                    });
+                if key.is_some() {
+                    self.lookup(ctx, key);
+                }
+                if let Some(part) = &self.preview {
+                    ui.separator();
+                    ui.strong(&part.symbol.name);
+                    let models = || std::iter::once(&part.footprint).chain(&part.alternates);
+                    let name = models()
+                        .find(|f| Some(f.id) == self.model)
+                        .map_or("", |f| f.name.as_str());
+                    egui::ComboBox::from_label("Footprint")
+                        .selected_text(name)
+                        .show_ui(ui, |ui| {
+                            for f in models() {
+                                ui.selectable_value(&mut self.model, Some(f.id), &f.name);
+                            }
+                        });
+                    if let Some(f) = models().find(|f| Some(f.id) == self.model) {
+                        preview_models(ui, &part.symbol, f, &mut self.pin);
+                    }
+                    for notice in &part.notices {
+                        ui.label(notice);
+                    }
+                    if ui.button("Import into project").clicked() {
+                        import = self.preview.clone().zip(self.model);
+                    }
+                }
+            });
+        self.open = open;
+        import
+    }
+}
+
+pub(super) fn preview_models(
+    ui: &mut egui::Ui,
+    symbol: &Symbol,
+    fp: &Footprint,
+    selected: &mut Option<String>,
+) {
+    use egui::{Color32, Stroke};
+    ui.columns(2, |cols| {
+        for (index, col) in cols.iter_mut().enumerate() {
+            let schematic = index == 0;
+            col.label(if schematic {
+                "Schematic symbol"
+            } else {
+                "Footprint · top view"
+            });
+            let (rect, response) = col.allocate_exact_size(
+                egui::vec2(col.available_width(), 128.),
+                egui::Sense::click(),
+            );
+            let painter = col.painter_at(rect);
+            painter.rect_filled(rect, 3., Color32::from_rgb(28, 36, 43));
+            let points: Vec<Point> = if schematic {
+                symbol
+                    .pins
+                    .iter()
+                    .map(|p| p.position)
+                    .chain(
+                        symbol
+                            .artwork
+                            .iter()
+                            .flat_map(|g| g.vertices.iter().copied()),
+                    )
+                    .collect()
+            } else {
+                fp.pads
+                    .iter()
+                    .flat_map(|p| {
+                        [
+                            Point::new(p.position.x - p.width / 2, p.position.y - p.height / 2),
+                            Point::new(p.position.x + p.width / 2, p.position.y + p.height / 2),
+                        ]
+                    })
+                    .chain(fp.legend.iter().flat_map(|g| g.vertices.iter().copied()))
+                    .collect()
+            };
+            if points.is_empty() {
+                continue;
+            }
+            let minx = points.iter().map(|p| p.x).min().unwrap();
+            let maxx = points.iter().map(|p| p.x).max().unwrap();
+            let miny = points.iter().map(|p| p.y).min().unwrap();
+            let maxy = points.iter().map(|p| p.y).max().unwrap();
+            let scale = ((rect.width() - 20.) / (maxx - minx).max(1) as f32)
+                .min((rect.height() - 20.) / (maxy - miny).max(1) as f32);
+            let screen = |p: Point| {
+                rect.center()
+                    + egui::vec2(
+                        (p.x - (minx + maxx) / 2) as f32,
+                        (p.y - (miny + maxy) / 2) as f32 * if schematic { 1. } else { -1. },
+                    ) * scale
+            };
+            let color = |number: &String| {
+                if selected.as_ref() == Some(number) {
+                    Color32::YELLOW
+                } else {
+                    Color32::from_rgb(215, 130, 82)
+                }
+            };
+            if schematic {
+                for g in &symbol.artwork {
+                    let pts = g.vertices.iter().map(|&p| screen(p)).collect();
+                    let line = Stroke::new((g.width as f32 * scale).max(1.), Color32::LIGHT_BLUE);
+                    painter.add(if g.filled {
+                        egui::Shape::convex_polygon(pts, Color32::LIGHT_BLUE, line)
+                    } else {
+                        egui::Shape::line(pts, line)
+                    });
+                }
+                for p in &symbol.pins {
+                    painter.circle_filled(screen(p.position), 4., color(&p.number));
+                }
+            } else {
+                for line in &fp.legend {
+                    painter.add(egui::Shape::line(
+                        line.vertices.iter().map(|&p| screen(p)).collect(),
+                        Stroke::new((line.width as f32 * scale).max(1.), Color32::LIGHT_GRAY),
+                    ));
+                }
+                for p in &fp.pads {
+                    let size = egui::vec2(p.width as f32, p.height as f32) * scale;
+                    let r = match p.shape {
+                        PadShape::Rectangle => 0.,
+                        PadShape::RoundedRectangle => size.min_elem() / 4.,
+                        PadShape::Circle | PadShape::Obround => size.min_elem() / 2.,
+                    };
+                    painter.rect_filled(
+                        egui::Rect::from_center_size(screen(p.position), size),
+                        r,
+                        color(&p.number),
+                    );
+                    if p.drill > 0 {
+                        painter.circle_filled(
+                            screen(p.position),
+                            p.drill as f32 * scale / 2.,
+                            Color32::from_gray(28),
+                        );
+                    }
+                }
+            }
+            if response.clicked()
+                && let Some(at) = response.interact_pointer_pos()
+            {
+                let hit = if schematic {
+                    symbol
+                        .pins
+                        .iter()
+                        .filter(|pin| screen(pin.position).distance(at) <= 7.)
+                        .min_by(|a, b| {
+                            screen(a.position)
+                                .distance(at)
+                                .total_cmp(&screen(b.position).distance(at))
+                        })
+                        .map(|pin| &pin.number)
+                } else {
+                    fp.pads
+                        .iter()
+                        .find(|pad| {
+                            let size = egui::vec2(pad.width as f32, pad.height as f32) * scale;
+                            egui::Rect::from_center_size(screen(pad.position), size)
+                                .expand(2.)
+                                .contains(at)
+                        })
+                        .map(|pad| &pad.number)
+                };
+                if let Some(number) = hit {
+                    *selected = Some(number.clone());
+                }
+            }
+        }
+    });
+    ui.horizontal_wrapped(|ui| {
+        let mut pins: Vec<_> = symbol.pins.iter().collect();
+        pins.sort_by(|a, b| a.number.cmp(&b.number));
+        for pin in pins {
+            if ui
+                .selectable_label(
+                    selected.as_ref() == Some(&pin.number),
+                    format!("{} = {}", pin.name, pin.number),
+                )
+                .clicked()
+            {
+                *selected = Some(pin.number.clone());
+            }
+        }
+    });
+    if let Some(p) = fp
+        .pads
+        .iter()
+        .find(|p| Some(&p.number) == selected.as_ref())
+    {
+        let mm = |v: i64| v as f64 * 0.00000254;
+        ui.label(format!(
+            "Pad {} · {:.3} × {:.3} mm · {}",
+            p.number,
+            mm(p.width),
+            mm(p.height),
+            if p.drill > 0 {
+                format!("{:.3} mm plated drill", mm(p.drill))
+            } else {
+                "surface mount".into()
+            }
+        ));
+    }
+}

@@ -1,0 +1,13 @@
+# 0007 · Component library source adapters
+
+Accepted 2026-12-01.
+
+Users need real symbols and footprints from independently available libraries. Catalogs can contain millions of ordering codes, and providers differ in how they identify a device and associate it with an electrical model.
+
+Each provider implements the Rust `LibrarySource` interface. Search takes a query and returns display names and opaque keys. Resolve takes one key and returns a complete native symbol, footprint, source identity and import notices. The registry describes how to connect and how the desktop should present the source locator. A future service adapter owns its network and catalog details. Desktop, CLI and MCP submit the same revision-checked import command.
+
+LibrePCB is the first adapter. It fetches and caches a pinned official Base library on demand. It also reads local library folders, including collections that share package and symbol dependencies. The project stores only selected devices. Designs can reopen, place parts, and update the PCB offline. A repeated identical import is a no-op. Replacing an existing definition with different content requires a future update workflow. Catalog browsing, procurement and native model editing can evolve independently.
+
+Altium’s public importer documentation informed the preview, validation and default footprint behavior. The local project destination and available LibrePCB subset are project decisions. [Altium Library Importer](https://www.altium.com/documentation/altium-designer/components-libraries/importing-existing-libraries-workspace) · [Library import specification](../specs/library-import.md)
+
+On 2026-12-01 the catalog board established that the import transaction should retain all supported footprints sharing the device's pin-to-pad mapping. Each instance selects one footprint and the native library stores the others for offline use. Changing an instance after routing follows the existing reviewed ECO path. A second explicit import may enrich a prior subset with newly supported artwork or alternatives if the existing definitions agree.

@@ -1,0 +1,54 @@
+{
+  "project_id": "3d1c882f-49fa-449c-acf9-e93183c19e91",
+  "project_revision": {
+    "session_id": "d43391f4-7ddd-468f-978e-bf928319effe",
+    "sequence": 0
+  },
+  "document_revisions": {
+    "1baa024b-e0c9-4f34-9faf-a615f477aeb0": 1,
+    "53839d09-ab0c-4322-9083-c67b61c626eb": 1,
+    "58cde76c-1e47-4693-ae36-6c2b7fae88a2": 0,
+    "6392bb18-f18e-4aa8-81f2-d5a1737bd26d": 0,
+    "de0067d3-e365-4b78-a85d-52374a19a166": 1
+  },
+  "job_id": "58cde76c-1e47-4693-ae36-6c2b7fae88a2",
+  "job_settings_sha256": "d3057aa20d9c1e3f0f229e240d46ac781b0e23e069c57d099a619f7f23f88baf",
+  "validation_status": "passed",
+  "files": [
+    {
+      "path": "board_outline.gbr",
+      "size": 262,
+      "sha256": "6abef669287769a68cb50e87c9aea9fe400c82a3704e01f0f02d580ae781ab00"
+    },
+    {
+      "path": "bottom_copper.gbr",
+      "size": 58,
+      "sha256": "4d29ed2f5cab7ebd6a008211a4d1f687c0ef91d97b217ba9ebb3436f8e4e7b1c"
+    },
+    {
+      "path": "bottom_mask.gbr",
+      "size": 56,
+      "sha256": "0a5d988ac23d1b37c015993d70fd7531b8216c2f961c00cc0e1a278780e34767"
+    },
+    {
+      "path": "drc.json",
+      "size": 390,
+      "sha256": "d492e9fa854047629b34809d4b68d678a406c098b90870246727a84aa543c663"
+    },
+    {
+      "path": "top_copper.gbr",
+      "size": 55,
+      "sha256": "e8f553165f7c5a70a2bad8b2ec4bb2d53871b4bbee7825b9d4ec8030a60eb807"
+    },
+    {
+      "path": "top_mask.gbr",
+      "size": 53,
+      "sha256": "2fb3fcb83de1829b4fdab4f960e6de702bf3f5641fa970770ebc261daf7db75b"
+    },
+    {
+      "path": "top_silkscreen.gbr",
+      "size": 59,
+      "sha256": "d54afefa418c2cdcb8ffe52a446846afbf47c1c93a89b36a0a10a0c99166b8b7"
+    }
+  ]
+}

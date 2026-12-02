@@ -1,0 +1,1487 @@
+use eda_model::units::parse_length;
+use eda_model::{
+    Component, Constraint, Id, Junction, Layer, NetLabel, Point, ProjectRevision, ProjectState,
+    Track, Unit, Via, Wire,
+};
+use serde::{Deserialize, Serialize};
+
+fn nested_option_id<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Option<Id>>, D::Error> {
+    Option::<Id>::deserialize(deserializer).map(Some)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Coordinate {
+    pub x: String,
+    pub y: String,
+    pub unit: Unit,
+}
+
+impl Coordinate {
+    pub fn to_native(&self) -> Result<Point, EngineError> {
+        Ok(Point {
+            x: parse_length(&self.x, self.unit).map_err(|_| EngineError::InvalidGeometry)?,
+            y: parse_length(&self.y, self.unit).map_err(|_| EngineError::InvalidGeometry)?,
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RouteLeg {
+    pub layer: Layer,
+    pub vertices: Vec<Coordinate>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "operation", content = "args", rename_all = "snake_case")]
+pub enum Command {
+    ImportLibraryPart {
+        part: Box<crate::library::LibraryPart>,
+    },
+    AddComponent {
+        #[serde(default)]
+        footprint_id: Option<Id>,
+        sheet_id: Id,
+        symbol_id: Id,
+        position: Coordinate,
+        rotation: u16,
+        designator: String,
+        value: String,
+    },
+    SetComponent {
+        component_id: Id,
+        designator: Option<String>,
+        value: Option<String>,
+        #[serde(
+            default,
+            deserialize_with = "nested_option_id",
+            skip_serializing_if = "Option::is_none"
+        )]
+        footprint_id: Option<Option<Id>>,
+    },
+    MoveSchematicComponent {
+        component_id: Id,
+        position: Coordinate,
+        rotation: u16,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        snap_grid_native: Option<i64>,
+    },
+    SetSchematicGrid {
+        sheet_id: Id,
+        snap_grid_native: i64,
+        visible_grid: bool,
+    },
+    DeleteSchematicComponent {
+        component_id: Id,
+    },
+    PlaceWire {
+        sheet_id: Id,
+        vertices: Vec<Coordinate>,
+    },
+    SetWireVertices {
+        wire_id: Id,
+        vertices: Vec<Coordinate>,
+    },
+    MoveSchematicWireSegment {
+        wire_id: Id,
+        segment_index: usize,
+        target: Coordinate,
+    },
+    DeleteSchematicWire {
+        wire_id: Id,
+    },
+    PlaceJunction {
+        sheet_id: Id,
+        position: Coordinate,
+    },
+    PlaceNetLabel {
+        sheet_id: Id,
+        position: Coordinate,
+        name: String,
+    },
+    SetConstraint {
+        scope_kind: String,
+        scope_id: Id,
+        rule_id: String,
+        value: String,
+        unit: Unit,
+    },
+    SetOutputJob {
+        gerber_layers: Vec<String>,
+        drill_enabled: bool,
+        drc_enabled: bool,
+    },
+    DragPcbComponent {
+        component_id: Id,
+        position: Coordinate,
+    },
+    MovePcbComponent {
+        component_id: Id,
+        position: Coordinate,
+        rotation: u16,
+        bottom: bool,
+    },
+    GlossTracks,
+    SlideTrackSegment {
+        #[serde(default)]
+        push_obstacles: bool,
+        track_id: Id,
+        segment_index: usize,
+        offset: Coordinate,
+    },
+    CommitRoute {
+        #[serde(default)]
+        push_obstacles: bool,
+        net_id: Id,
+        layer: eda_model::Layer,
+        width: String,
+        width_unit: Unit,
+        vertices: Vec<Coordinate>,
+    },
+    CommitRouteWithVias {
+        #[serde(default)]
+        push_obstacles: bool,
+        net_id: Id,
+        width: String,
+        width_unit: Unit,
+        legs: Vec<RouteLeg>,
+    },
+    ApplyEco {
+        proposal: crate::eco::EcoProposal,
+        enabled_row_ids: Vec<Id>,
+    },
+    Undo {
+        transaction_id: Id,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommandResult {
+    pub transaction_id: Option<Id>,
+    pub previous_revision: ProjectRevision,
+    pub new_revision: ProjectRevision,
+    pub changed_object_ids: Vec<Id>,
+    pub changed_document_ids: Vec<Id>,
+    pub pending_eco_row_ids: Vec<Id>,
+}
+
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub enum EngineError {
+    #[error("library import: {0}")]
+    LibraryImport(String),
+    #[error("stale project revision")]
+    StaleRevision { actual: ProjectRevision },
+    #[error("unknown object or document ID")]
+    UnknownId,
+    #[error("invalid geometry or unit")]
+    InvalidGeometry,
+    #[error("schematic drag would change net connectivity")]
+    ConnectivityChanged,
+    #[error("Slide blocked: {0}")]
+    SlideBlocked(&'static str),
+    #[error("Component drag blocked: {0}")]
+    ComponentDragBlocked(&'static str),
+    #[error("invalid rotation")]
+    InvalidRotation,
+    #[error("missing required library object")]
+    MissingLibraryObject,
+    #[error("undo requires the current tip transaction")]
+    WrongUndoTip,
+    #[error("ECO proposal inputs changed")]
+    StaleEco,
+}
+
+impl EngineError {
+    #[must_use]
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::LibraryImport(_) => "LibraryImport",
+            Self::StaleRevision { .. } => "StaleRevision",
+            Self::UnknownId => "UnknownId",
+            Self::InvalidGeometry => "InvalidGeometry",
+            Self::ConnectivityChanged => "ConnectivityChanged",
+            Self::InvalidRotation => "InvalidRotation",
+            Self::MissingLibraryObject => "MissingLibraryObject",
+            Self::ComponentDragBlocked(_) => "ComponentDragBlocked",
+            Self::SlideBlocked(_) => "SlideBlocked",
+            Self::WrongUndoTip => "WrongUndoTip",
+            Self::StaleEco => "StaleEco",
+        }
+    }
+}
+
+struct UndoItem {
+    transaction_id: Id,
+    state: ProjectState,
+    changed_document_ids: Vec<Id>,
+}
+
+pub struct Engine {
+    state: ProjectState,
+    revision: ProjectRevision,
+    undo: Vec<UndoItem>,
+}
+
+impl Engine {
+    pub fn new(state: ProjectState) -> Self {
+        Self {
+            state,
+            revision: ProjectRevision::new_session(),
+            undo: Vec::new(),
+        }
+    }
+
+    pub fn revision(&self) -> ProjectRevision {
+        self.revision
+    }
+    pub fn snapshot(&self) -> &ProjectState {
+        &self.state
+    }
+
+    pub fn undo_tip(&self) -> Option<Id> {
+        self.undo.last().map(|item| item.transaction_id)
+    }
+
+    pub fn execute(
+        &mut self,
+        expected: ProjectRevision,
+        command: Command,
+    ) -> Result<CommandResult, EngineError> {
+        if expected != self.revision {
+            return Err(EngineError::StaleRevision {
+                actual: self.revision,
+            });
+        }
+        if let Command::ApplyEco { ref proposal, .. } = command
+            && proposal.project_revision != self.revision
+        {
+            return Err(EngineError::StaleEco);
+        }
+        let before = self.revision;
+        if let Command::Undo { transaction_id } = command {
+            if self.undo.last().map(|item| item.transaction_id) != Some(transaction_id) {
+                return Err(EngineError::WrongUndoTip);
+            }
+            let item = self.undo.pop().expect("checked tip");
+            let changed_document_ids = item.changed_document_ids;
+            let current_schematic_revision = self.state.schematic.revision;
+            let current_pcb_revision = self.state.pcb.revision;
+            let current_manifest_revision = self.state.manifest.revision;
+            let symbol_revision = self.state.symbols.revision;
+            let footprint_revision = self.state.footprints.revision;
+            self.state = item.state;
+            if changed_document_ids.contains(&self.state.symbols.id) {
+                self.state.symbols.revision = symbol_revision + 1;
+            }
+            if changed_document_ids.contains(&self.state.footprints.id) {
+                self.state.footprints.revision = footprint_revision + 1;
+            }
+            if changed_document_ids.contains(&self.state.schematic.id) {
+                self.state.schematic.revision = current_schematic_revision + 1;
+            }
+            if changed_document_ids.contains(&self.state.pcb.id) {
+                self.state.pcb.revision = current_pcb_revision + 1;
+            }
+            if changed_document_ids.contains(&self.state.manifest.id) {
+                self.state.manifest.revision = current_manifest_revision + 1;
+            }
+            self.revision = self.revision.next();
+            return Ok(CommandResult {
+                transaction_id: Some(Id::new_v4()),
+                previous_revision: before,
+                new_revision: self.revision,
+                changed_object_ids: Vec::new(),
+                changed_document_ids,
+                pending_eco_row_ids: Vec::new(),
+            });
+        }
+        let mut next = self.state.clone();
+        let (objects, documents, pending_eco_row_ids) = apply(&mut next, command)?;
+        if next == self.state {
+            return Ok(CommandResult {
+                transaction_id: None,
+                previous_revision: before,
+                new_revision: before,
+                changed_object_ids: Vec::new(),
+                changed_document_ids: Vec::new(),
+                pending_eco_row_ids,
+            });
+        }
+        for id in &documents {
+            if *id == next.symbols.id {
+                next.symbols.revision += 1;
+            }
+            if *id == next.footprints.id {
+                next.footprints.revision += 1;
+            }
+            if *id == next.schematic.id {
+                next.schematic.revision += 1;
+            }
+            if *id == next.pcb.id {
+                next.pcb.revision += 1;
+            }
+            if *id == next.manifest.id {
+                next.manifest.revision += 1;
+            }
+        }
+        let transaction_id = Id::new_v4();
+        self.undo.push(UndoItem {
+            transaction_id,
+            state: std::mem::replace(&mut self.state, next),
+            changed_document_ids: documents.clone(),
+        });
+        self.revision = self.revision.next();
+        Ok(CommandResult {
+            transaction_id: Some(transaction_id),
+            previous_revision: before,
+            new_revision: self.revision,
+            changed_object_ids: objects,
+            changed_document_ids: documents,
+            pending_eco_row_ids,
+        })
+    }
+}
+
+fn valid_rotation(rotation: u16) -> Result<(), EngineError> {
+    if matches!(rotation, 0 | 90 | 180 | 270) {
+        Ok(())
+    } else {
+        Err(EngineError::InvalidRotation)
+    }
+}
+
+fn rotated_schematic_point(point: Point, rotation: u16) -> Point {
+    match rotation {
+        90 => Point::new(-point.y, point.x),
+        180 => Point::new(-point.x, -point.y),
+        270 => Point::new(point.y, -point.x),
+        _ => point,
+    }
+}
+
+fn translated_pin(position: Point, local: Point, rotation: u16) -> Result<Point, EngineError> {
+    let local = rotated_schematic_point(local, rotation);
+    Ok(Point::new(
+        position
+            .x
+            .checked_add(local.x)
+            .ok_or(EngineError::InvalidGeometry)?,
+        position
+            .y
+            .checked_add(local.y)
+            .ok_or(EngineError::InvalidGeometry)?,
+    ))
+}
+
+fn simplify_collinear_wire(vertices: &[Point]) -> Vec<Point> {
+    let mut simple = Vec::with_capacity(vertices.len());
+    for &point in vertices {
+        if simple.last() == Some(&point) {
+            continue;
+        }
+        simple.push(point);
+        while simple.len() >= 3 {
+            let end = simple.len();
+            let (a, b, c) = (simple[end - 3], simple[end - 2], simple[end - 1]);
+            if (a.x == b.x && b.x == c.x) || (a.y == b.y && b.y == c.y) {
+                simple.remove(end - 2);
+            } else {
+                break;
+            }
+        }
+    }
+    simple
+}
+
+/// Preview path for moving one wire vertex while retaining 90-degree edges.
+/// Callers decide whether changing the endpoint's electrical attachment is
+/// intentional before committing the resulting vertices.
+pub fn orthogonal_wire_vertex_path(
+    vertices: &[Point],
+    index: usize,
+    target: Point,
+) -> Result<Vec<Point>, EngineError> {
+    if vertices.len() < 2 || index >= vertices.len() {
+        return Err(EngineError::InvalidGeometry);
+    }
+    let mut moved = vertices.to_vec();
+    moved[index] = target;
+    let mut path = vec![moved[0]];
+    for (edge_index, pair) in moved.windows(2).enumerate() {
+        let (a, b) = (pair[0], pair[1]);
+        if a.x != b.x && a.y != b.y {
+            let old = &vertices[edge_index..=edge_index + 1];
+            let bend = if old[0].x == old[1].x {
+                if edge_index == index {
+                    Point::new(a.x, b.y)
+                } else {
+                    Point::new(b.x, a.y)
+                }
+            } else if old[0].y == old[1].y {
+                if edge_index == index {
+                    Point::new(a.x, old[0].y)
+                } else {
+                    Point::new(old[1].x, a.y)
+                }
+            } else {
+                return Err(EngineError::InvalidGeometry);
+            };
+            if bend != a && bend != b {
+                path.push(bend);
+            }
+        }
+        path.push(b);
+    }
+    let path = simplify_collinear_wire(&path);
+    if path.len() < 2 || path.windows(2).any(|pair| pair[0] == pair[1]) {
+        return Err(EngineError::InvalidGeometry);
+    }
+    Ok(path)
+}
+
+#[derive(Clone)]
+struct PinWireAttachment {
+    wire_id: Id,
+    vertices: Vec<Point>,
+    pin_at_start: bool,
+    old_pin: Point,
+    new_pin: Point,
+}
+
+fn reflow_parallel_pin_wires(
+    state: &mut ProjectState,
+    attachments: &[PinWireAttachment],
+    sheet_id: Id,
+    snap_grid_native: i64,
+) {
+    let mut groups = std::collections::HashMap::<(i64, bool), Vec<&PinWireAttachment>>::new();
+    for attachment in attachments {
+        let far = if attachment.pin_at_start {
+            *attachment.vertices.last().expect("wire endpoint")
+        } else {
+            attachment.vertices[0]
+        };
+        if far.x == attachment.old_pin.x {
+            continue;
+        }
+        groups
+            .entry((attachment.old_pin.x, far.x < attachment.old_pin.x))
+            .or_default()
+            .push(attachment);
+    }
+    for ((_, far_is_left), mut group) in groups {
+        if group.len() < 2 {
+            continue;
+        }
+        group.sort_by_key(|item| item.new_pin.y);
+        if group
+            .iter()
+            .any(|item| item.new_pin.x != group[0].new_pin.x)
+        {
+            continue;
+        }
+        let boundary = group
+            .iter()
+            .map(|item| {
+                if item.pin_at_start {
+                    item.vertices.last().expect("wire endpoint").x
+                } else {
+                    item.vertices[0].x
+                }
+            })
+            .reduce(|a, b| if far_is_left { a.max(b) } else { a.min(b) })
+            .expect("nonempty group");
+        let pin_x = group[0].new_pin.x;
+        let gap = (pin_x - boundary).abs();
+        let low = pin_x.min(boundary);
+        let high = pin_x.max(boundary);
+        // A label's electrical hotspot stays on the fixed wire endpoint. Keep
+        // vertical fanout legs beyond the text that extends right from it.
+        // This uses the editor's nominal 1 mm/glyph size, plus one grid step.
+        let label_reserve = if far_is_left {
+            state
+                .schematic
+                .labels
+                .iter()
+                .filter(|label| label.sheet_id == sheet_id && label.position.x == boundary)
+                .map(|label| label.name.chars().count() as i64 * 393_701 + snap_grid_native)
+                .max()
+                .unwrap_or(0)
+        } else {
+            0
+        };
+        let first_clear_grid_index = (low + label_reserve).div_euclid(snap_grid_native) + 1;
+        let last_grid_index = (high - 1).div_euclid(snap_grid_native);
+        let first_grid_index = if last_grid_index - first_clear_grid_index + 1 >= group.len() as i64
+        {
+            first_clear_grid_index
+        } else {
+            low.div_euclid(snap_grid_native) + 1
+        };
+        let available = last_grid_index - first_grid_index + 1;
+        if gap <= group.len() as i64 + 1 || available < group.len() as i64 {
+            continue;
+        }
+        let anchor_index_for = |attachment: &PinWireAttachment| {
+            let reached_boundary = |p: &Point| {
+                if far_is_left {
+                    p.x <= boundary
+                } else {
+                    p.x >= boundary
+                }
+            };
+            if attachment.pin_at_start {
+                attachment.vertices.iter().position(reached_boundary)
+            } else {
+                attachment.vertices.iter().rposition(reached_boundary)
+            }
+        };
+        let Some(first_anchor_index) = anchor_index_for(group[0]) else {
+            continue;
+        };
+        let shift_y = group[0].new_pin.y - group[0].vertices[first_anchor_index].y;
+        let count = group.len() as i64 + 1;
+        for (index, attachment) in group.into_iter().enumerate() {
+            let rank = if shift_y < 0 {
+                index as i64 + 1
+            } else {
+                count - index as i64 - 1
+            };
+            let from_low = rank * (available + 1) / count - 1;
+            let grid_index = if boundary < pin_x {
+                first_grid_index + from_low
+            } else {
+                last_grid_index - from_low
+            };
+            let lane_x = grid_index * snap_grid_native;
+            let from_pin = &attachment.vertices[..];
+            let Some(anchor_index) = anchor_index_for(attachment) else {
+                continue;
+            };
+            let anchor = from_pin[anchor_index];
+            let mut between = if anchor.y == attachment.new_pin.y {
+                vec![anchor, attachment.new_pin]
+            } else {
+                vec![
+                    anchor,
+                    Point::new(lane_x, anchor.y),
+                    Point::new(lane_x, attachment.new_pin.y),
+                    attachment.new_pin,
+                ]
+            };
+            let path = if attachment.pin_at_start {
+                between.reverse();
+                between.extend_from_slice(&from_pin[anchor_index + 1..]);
+                between
+            } else {
+                let mut path = from_pin[..anchor_index].to_vec();
+                path.extend(between);
+                path
+            };
+            if let Some(wire) = state
+                .schematic
+                .wires
+                .iter_mut()
+                .find(|wire| wire.id == attachment.wire_id)
+            {
+                wire.vertices = simplify_collinear_wire(&path);
+            }
+        }
+    }
+}
+
+type NetMembership = Vec<(Vec<String>, Vec<(Id, Id)>)>;
+
+fn net_membership(state: &ProjectState) -> NetMembership {
+    let mut nets: Vec<_> = crate::connectivity::compile(state)
+        .into_iter()
+        .map(|net| {
+            let mut pins: Vec<_> = net
+                .pins
+                .into_iter()
+                .map(|pin| (pin.component_id, pin.symbol_pin_id))
+                .collect();
+            pins.sort();
+            (net.names, pins)
+        })
+        .collect();
+    nets.sort();
+    nets
+}
+
+/// Moves a placed part and stretches wire vertices attached exactly to its pins.
+/// The desktop uses the same operation for a live preview before committing it.
+pub fn move_schematic_component(
+    state: &mut ProjectState,
+    component_id: Id,
+    position: Point,
+    rotation: u16,
+) -> Result<Vec<Id>, EngineError> {
+    move_schematic_component_with_grid(state, component_id, position, rotation, 196_850)
+}
+
+pub fn move_schematic_component_with_grid(
+    state: &mut ProjectState,
+    component_id: Id,
+    position: Point,
+    rotation: u16,
+    snap_grid_native: i64,
+) -> Result<Vec<Id>, EngineError> {
+    if snap_grid_native <= 0 {
+        return Err(EngineError::InvalidGeometry);
+    }
+    valid_rotation(rotation)?;
+    let component = state
+        .schematic
+        .components
+        .iter()
+        .find(|component| component.id == component_id)
+        .ok_or(EngineError::UnknownId)?;
+    let symbol = state
+        .symbols
+        .symbols
+        .iter()
+        .find(|symbol| symbol.id == component.symbol_id)
+        .ok_or(EngineError::MissingLibraryObject)?;
+    let mut moved_pins = std::collections::HashMap::new();
+    for pin in &symbol.pins {
+        let from = translated_pin(component.position, pin.position, component.rotation)?;
+        let to = translated_pin(position, pin.position, rotation)?;
+        moved_pins.insert(from, to);
+    }
+    let original_nets = net_membership(state);
+    let original_schematic = state.schematic.clone();
+    let mut attachments = Vec::new();
+    for wire in &state.schematic.wires {
+        if wire.sheet_id != component.sheet_id || wire.vertices.len() < 2 {
+            continue;
+        }
+        for (&old_pin, &new_pin) in &moved_pins {
+            let pin_at_start = wire.vertices.first() == Some(&old_pin);
+            let pin_at_end = wire.vertices.last() == Some(&old_pin);
+            if pin_at_start || pin_at_end {
+                attachments.push(PinWireAttachment {
+                    wire_id: wire.id,
+                    vertices: wire.vertices.clone(),
+                    pin_at_start,
+                    old_pin,
+                    new_pin,
+                });
+            }
+        }
+    }
+    let sheet_id = component.sheet_id;
+    let component = state
+        .schematic
+        .components
+        .iter_mut()
+        .find(|component| component.id == component_id)
+        .ok_or(EngineError::UnknownId)?;
+    component.position = position;
+    component.rotation = rotation;
+    let mut changed = vec![component_id];
+    for wire in &mut state.schematic.wires {
+        if wire.sheet_id != sheet_id {
+            continue;
+        }
+        let original = wire.vertices.clone();
+        let translated: Vec<_> = original
+            .iter()
+            .map(|vertex| moved_pins.get(vertex).copied().unwrap_or(*vertex))
+            .collect();
+        if translated == original {
+            continue;
+        }
+        let mut vertices = vec![translated[0]];
+        for (index, pair) in translated.windows(2).enumerate() {
+            let (a, b) = (pair[0], pair[1]);
+            if a.x != b.x && a.y != b.y {
+                let old = &original[index..=index + 1];
+                let start_moved = a != old[0];
+                let end_moved = b != old[1];
+                let bend = if old[0].y == old[1].y {
+                    if start_moved && !end_moved {
+                        Point::new(a.x, b.y)
+                    } else {
+                        Point::new(b.x, a.y)
+                    }
+                } else if old[0].x == old[1].x {
+                    if start_moved && !end_moved {
+                        Point::new(b.x, a.y)
+                    } else {
+                        Point::new(a.x, b.y)
+                    }
+                } else {
+                    Point::new(b.x, a.y)
+                };
+                if bend != a && bend != b {
+                    vertices.push(bend);
+                }
+            }
+            vertices.push(b);
+        }
+        wire.vertices = vertices;
+        changed.push(wire.id);
+    }
+    reflow_parallel_pin_wires(state, &attachments, sheet_id, snap_grid_native);
+    // Moving a pin out and back can create collinear detours. Drop those only
+    // when the compiled net graph stays identical; a spur can touch another
+    // pin, label, junction, or wire and must not be removed silently.
+    let candidates: Vec<_> = state
+        .schematic
+        .wires
+        .iter()
+        .filter(|wire| changed.contains(&wire.id))
+        .filter_map(|wire| {
+            let simplified = simplify_collinear_wire(&wire.vertices);
+            (simplified.len() >= 2 && simplified != wire.vertices).then_some((wire.id, simplified))
+        })
+        .collect();
+    if !candidates.is_empty() {
+        let topology_before_cleanup = crate::connectivity::compile(state);
+        let mut original_paths = Vec::new();
+        for (id, simplified) in candidates {
+            if let Some(wire) = state.schematic.wires.iter_mut().find(|wire| wire.id == id) {
+                original_paths.push((wire.id, std::mem::replace(&mut wire.vertices, simplified)));
+            }
+        }
+        if crate::connectivity::compile(state) != topology_before_cleanup {
+            for (id, original) in original_paths {
+                if let Some(wire) = state.schematic.wires.iter_mut().find(|wire| wire.id == id) {
+                    wire.vertices = original;
+                }
+            }
+        }
+    }
+    if net_membership(state) != original_nets {
+        state.schematic = original_schematic;
+        return Err(EngineError::ConnectivityChanged);
+    }
+    Ok(changed)
+}
+
+/// Move one orthogonal wire segment perpendicular to itself. Its previous
+/// endpoints remain as fixed anchors, with short connecting jogs on each side.
+pub fn move_schematic_wire_segment(
+    state: &mut ProjectState,
+    wire_id: Id,
+    segment_index: usize,
+    target: Point,
+) -> Result<(), EngineError> {
+    let original_nets = net_membership(state);
+    let wire = state
+        .schematic
+        .wires
+        .iter_mut()
+        .find(|wire| wire.id == wire_id)
+        .ok_or(EngineError::UnknownId)?;
+    let end = segment_index
+        .checked_add(2)
+        .ok_or(EngineError::InvalidGeometry)?;
+    let pair = wire
+        .vertices
+        .get(segment_index..end)
+        .ok_or(EngineError::InvalidGeometry)?;
+    let (a, b) = (pair[0], pair[1]);
+    let (moved_a, moved_b) = if a.x == b.x && a.y != b.y {
+        (Point::new(target.x, a.y), Point::new(target.x, b.y))
+    } else if a.y == b.y && a.x != b.x {
+        (Point::new(a.x, target.y), Point::new(b.x, target.y))
+    } else {
+        return Err(EngineError::InvalidGeometry);
+    };
+    let original = wire.vertices.clone();
+    let mut changed = original[..segment_index].to_vec();
+    changed.extend([a, moved_a, moved_b, b]);
+    changed.extend_from_slice(&original[end..]);
+    wire.vertices = simplify_collinear_wire(&changed);
+    if wire.vertices.len() < 2 || net_membership(state) != original_nets {
+        state
+            .schematic
+            .wires
+            .iter_mut()
+            .find(|wire| wire.id == wire_id)
+            .expect("wire retained")
+            .vertices = original;
+        return Err(EngineError::ConnectivityChanged);
+    }
+    Ok(())
+}
+
+type ApplyEffects = (Vec<Id>, Vec<Id>, Vec<Id>);
+
+fn bind_library_pins(
+    symbol: &eda_model::Symbol,
+    fp: &eda_model::Footprint,
+    component: Id,
+    bindings: &mut Vec<eda_model::PinBinding>,
+    changed: &mut Vec<Id>,
+) -> Result<(), EngineError> {
+    for pin in &symbol.pins {
+        let pad = fp
+            .pads
+            .iter()
+            .find(|p| p.number == pin.number)
+            .ok_or(EngineError::MissingLibraryObject)?;
+        let binding = eda_model::PinBinding {
+            id: Id::new_v4(),
+            component_id: component,
+            symbol_pin_id: pin.id,
+            footprint_pad_id: pad.id,
+        };
+        changed.push(binding.id);
+        bindings.push(binding);
+    }
+    Ok(())
+}
+
+/// Compute only the existing tracks displaced by an uncommitted route.
+pub fn preview_route_shove(
+    state: &ProjectState,
+    command: Command,
+) -> Result<Vec<Track>, EngineError> {
+    if !matches!(
+        command,
+        Command::CommitRoute {
+            push_obstacles: true,
+            ..
+        } | Command::CommitRouteWithVias {
+            push_obstacles: true,
+            ..
+        }
+    ) {
+        return Err(EngineError::InvalidGeometry);
+    }
+    let mut trial = state.clone();
+    apply(&mut trial, command)?;
+    Ok(trial
+        .pcb
+        .tracks
+        .into_iter()
+        .zip(&state.pcb.tracks)
+        .filter_map(|(new, old)| (new != *old).then_some(new))
+        .collect())
+}
+
+fn apply(state: &mut ProjectState, command: Command) -> Result<ApplyEffects, EngineError> {
+    match command {
+        Command::ImportLibraryPart { part } => {
+            part.validate()
+                .map_err(|e| EngineError::LibraryImport(e.to_string()))?;
+            let mut documents = Vec::new();
+            let mut objects = Vec::new();
+            for footprint in std::iter::once(part.footprint).chain(part.alternates) {
+                if let Some(existing) = state
+                    .footprints
+                    .footprints
+                    .iter_mut()
+                    .find(|f| f.id == footprint.id)
+                {
+                    if existing == &footprint {
+                        continue;
+                    }
+                    if existing.legend.is_empty()
+                        && existing.name == footprint.name
+                        && existing.pads == footprint.pads
+                    {
+                        existing.legend = footprint.legend;
+                        objects.extend(existing.legend.iter().map(|l| l.id));
+                        objects.push(existing.id);
+                    } else {
+                        return Err(EngineError::LibraryImport(
+                            "existing footprint differs; explicit update required".into(),
+                        ));
+                    }
+                } else {
+                    objects.push(footprint.id);
+                    objects.extend(footprint.pads.iter().map(|p| p.id));
+                    objects.extend(footprint.legend.iter().map(|l| l.id));
+                    state.footprints.footprints.push(footprint);
+                }
+                if !documents.contains(&state.footprints.id) {
+                    documents.push(state.footprints.id);
+                }
+            }
+            if let Some(existing) = state.symbols.symbols.iter_mut().find(|s| {
+                s.id == part.symbol.id
+                    || s.import
+                        .as_ref()
+                        .zip(part.symbol.import.as_ref())
+                        .is_some_and(|(a, b)| {
+                            a.provider == b.provider && a.device_key == b.device_key
+                        })
+            }) {
+                if let (Some(old), Some(new)) = (&mut existing.import, &part.symbol.import)
+                    && old.alternate_footprint_ids.is_empty()
+                    && !new.alternate_footprint_ids.is_empty()
+                {
+                    old.alternate_footprint_ids = new.alternate_footprint_ids.clone();
+                    objects.push(existing.id);
+                    documents.push(state.symbols.id);
+                }
+                if existing != &part.symbol {
+                    return Err(EngineError::LibraryImport(
+                        "existing device differs; explicit update required".into(),
+                    ));
+                }
+            } else {
+                documents.push(state.symbols.id);
+                objects.push(part.symbol.id);
+                objects.extend(part.symbol.pins.iter().map(|p| p.id));
+                objects.extend(part.symbol.artwork.iter().map(|g| g.id));
+                state.symbols.symbols.push(part.symbol);
+            }
+            eda_format::project_io::validate_project(state)
+                .map_err(|e| EngineError::LibraryImport(e.to_string()))?;
+            Ok((objects, documents, vec![]))
+        }
+        Command::AddComponent {
+            footprint_id,
+            sheet_id,
+            symbol_id,
+            position,
+            rotation,
+            designator,
+            value,
+        } => {
+            valid_rotation(rotation)?;
+            if !state.schematic.sheets.iter().any(|s| s.id == sheet_id) {
+                return Err(EngineError::UnknownId);
+            }
+            let symbol = state
+                .symbols
+                .symbols
+                .iter()
+                .find(|s| s.id == symbol_id)
+                .ok_or(EngineError::MissingLibraryObject)?;
+            let id = Id::new_v4();
+            let mut changed = vec![id];
+            if let Some(fp) = footprint_id
+                && !symbol.import.as_ref().is_some_and(|o| {
+                    o.footprint_id == fp || o.alternate_footprint_ids.contains(&fp)
+                })
+            {
+                return Err(EngineError::MissingLibraryObject);
+            }
+            let footprint_id =
+                footprint_id.or_else(|| symbol.import.as_ref().map(|o| o.footprint_id));
+            if let Some(fp_id) = footprint_id {
+                let fp = state
+                    .footprints
+                    .footprints
+                    .iter()
+                    .find(|f| f.id == fp_id)
+                    .ok_or(EngineError::MissingLibraryObject)?;
+                bind_library_pins(symbol, fp, id, &mut state.schematic.bindings, &mut changed)?;
+            }
+            state.schematic.components.push(Component {
+                id,
+                sheet_id,
+                symbol_id,
+                position: position.to_native()?,
+                rotation,
+                designator,
+                value,
+                footprint_id,
+            });
+            Ok((changed, vec![state.schematic.id], vec![]))
+        }
+        Command::SetComponent {
+            component_id,
+            designator,
+            value,
+            footprint_id,
+        } => {
+            if let Some(Some(id)) = footprint_id
+                && !state
+                    .footprints
+                    .footprints
+                    .iter()
+                    .any(|footprint| footprint.id == id)
+            {
+                return Err(EngineError::MissingLibraryObject);
+            }
+            let component = state
+                .schematic
+                .components
+                .iter_mut()
+                .find(|c| c.id == component_id)
+                .ok_or(EngineError::UnknownId)?;
+            if let Some(name) = designator {
+                component.designator = name;
+            }
+            if let Some(value) = value {
+                component.value = value;
+            }
+            let changed_footprint =
+                footprint_id.is_some_and(|binding| binding != component.footprint_id);
+            if let Some(binding) = footprint_id {
+                component.footprint_id = binding;
+            }
+            let mut changed = vec![component_id];
+            if changed_footprint {
+                changed.extend(
+                    state
+                        .schematic
+                        .bindings
+                        .iter()
+                        .filter(|binding| binding.component_id == component_id)
+                        .map(|binding| binding.id),
+                );
+                state
+                    .schematic
+                    .bindings
+                    .retain(|binding| binding.component_id != component_id);
+                if let Some(id) = component.footprint_id
+                    && let Some(symbol) = state
+                        .symbols
+                        .symbols
+                        .iter()
+                        .find(|s| s.id == component.symbol_id)
+                    && symbol.import.as_ref().is_some_and(|o| {
+                        o.footprint_id == id || o.alternate_footprint_ids.contains(&id)
+                    })
+                {
+                    let fp = state
+                        .footprints
+                        .footprints
+                        .iter()
+                        .find(|f| f.id == id)
+                        .ok_or(EngineError::MissingLibraryObject)?;
+                    bind_library_pins(
+                        symbol,
+                        fp,
+                        component_id,
+                        &mut state.schematic.bindings,
+                        &mut changed,
+                    )?;
+                }
+            }
+            Ok((changed, vec![state.schematic.id], vec![]))
+        }
+        Command::MoveSchematicComponent {
+            component_id,
+            position,
+            rotation,
+            snap_grid_native,
+        } => {
+            valid_rotation(rotation)?;
+            let changed = move_schematic_component_with_grid(
+                state,
+                component_id,
+                position.to_native()?,
+                rotation,
+                snap_grid_native.unwrap_or(196_850),
+            )?;
+            Ok((changed, vec![state.schematic.id], vec![]))
+        }
+        Command::SetSchematicGrid {
+            sheet_id,
+            snap_grid_native,
+            visible_grid,
+        } => {
+            if !(19_685..=3_937_008).contains(&snap_grid_native) {
+                return Err(EngineError::InvalidGeometry);
+            }
+            let sheet = state
+                .schematic
+                .sheets
+                .iter_mut()
+                .find(|sheet| sheet.id == sheet_id)
+                .ok_or(EngineError::UnknownId)?;
+            sheet.snap_grid_native = snap_grid_native;
+            sheet.visible_grid = visible_grid;
+            Ok((vec![sheet_id], vec![state.schematic.id], vec![]))
+        }
+        Command::DeleteSchematicComponent { component_id } => {
+            let before = state.schematic.components.len();
+            state
+                .schematic
+                .components
+                .retain(|component| component.id != component_id);
+            if before == state.schematic.components.len() {
+                return Err(EngineError::UnknownId);
+            }
+            let mut changed = vec![component_id];
+            changed.extend(
+                state
+                    .schematic
+                    .bindings
+                    .iter()
+                    .filter(|binding| binding.component_id == component_id)
+                    .map(|binding| binding.id),
+            );
+            state
+                .schematic
+                .bindings
+                .retain(|binding| binding.component_id != component_id);
+            Ok((changed, vec![state.schematic.id], vec![]))
+        }
+        Command::PlaceWire { sheet_id, vertices } => {
+            if !state.schematic.sheets.iter().any(|s| s.id == sheet_id) {
+                return Err(EngineError::UnknownId);
+            }
+            let points = vertices
+                .iter()
+                .map(Coordinate::to_native)
+                .collect::<Result<Vec<_>, _>>()?;
+            if points.len() < 2
+                || points.windows(2).any(|pair| {
+                    pair[0] == pair[1] || (pair[0].x != pair[1].x && pair[0].y != pair[1].y)
+                })
+            {
+                return Err(EngineError::InvalidGeometry);
+            }
+            let id = Id::new_v4();
+            state.schematic.wires.push(Wire {
+                id,
+                sheet_id,
+                vertices: points,
+            });
+            Ok((vec![id], vec![state.schematic.id], vec![]))
+        }
+        Command::SetWireVertices { wire_id, vertices } => {
+            let points = vertices
+                .iter()
+                .map(Coordinate::to_native)
+                .collect::<Result<Vec<_>, _>>()?;
+            if points.len() < 2
+                || points.windows(2).any(|pair| {
+                    pair[0] == pair[1] || (pair[0].x != pair[1].x && pair[0].y != pair[1].y)
+                })
+            {
+                return Err(EngineError::InvalidGeometry);
+            }
+            let wire = state
+                .schematic
+                .wires
+                .iter_mut()
+                .find(|wire| wire.id == wire_id)
+                .ok_or(EngineError::UnknownId)?;
+            wire.vertices = points;
+            Ok((vec![wire_id], vec![state.schematic.id], vec![]))
+        }
+        Command::MoveSchematicWireSegment {
+            wire_id,
+            segment_index,
+            target,
+        } => {
+            move_schematic_wire_segment(state, wire_id, segment_index, target.to_native()?)?;
+            Ok((vec![wire_id], vec![state.schematic.id], vec![]))
+        }
+        Command::DeleteSchematicWire { wire_id } => {
+            let before = state.schematic.wires.len();
+            state.schematic.wires.retain(|wire| wire.id != wire_id);
+            if state.schematic.wires.len() == before {
+                return Err(EngineError::UnknownId);
+            }
+            Ok((vec![wire_id], vec![state.schematic.id], vec![]))
+        }
+        Command::PlaceJunction { sheet_id, position } => {
+            if !state
+                .schematic
+                .sheets
+                .iter()
+                .any(|sheet| sheet.id == sheet_id)
+            {
+                return Err(EngineError::UnknownId);
+            }
+            let point = position.to_native()?;
+            if let Some(existing) = state
+                .schematic
+                .junctions
+                .iter()
+                .find(|item| item.sheet_id == sheet_id && item.position == point)
+            {
+                return Ok((vec![existing.id], vec![], vec![]));
+            }
+            let id = Id::new_v4();
+            state.schematic.junctions.push(Junction {
+                id,
+                sheet_id,
+                position: point,
+            });
+            Ok((vec![id], vec![state.schematic.id], vec![]))
+        }
+        Command::PlaceNetLabel {
+            sheet_id,
+            position,
+            name,
+        } => {
+            if !state.schematic.sheets.iter().any(|s| s.id == sheet_id) {
+                return Err(EngineError::UnknownId);
+            }
+            if name.trim().is_empty() {
+                return Err(EngineError::InvalidGeometry);
+            }
+            let id = Id::new_v4();
+            state.schematic.labels.push(NetLabel {
+                id,
+                sheet_id,
+                position: position.to_native()?,
+                name,
+            });
+            Ok((vec![id], vec![state.schematic.id], vec![]))
+        }
+        Command::SetConstraint {
+            scope_kind,
+            scope_id,
+            rule_id,
+            value,
+            unit,
+        } => {
+            let supported = matches!(
+                rule_id.as_str(),
+                "DRC_CLEARANCE" | "DRC_TRACK_WIDTH" | "DRC_DRILL_COPPER" | "DRC_BOARD_EDGE"
+            );
+            let scoped = (scope_kind == "project" && scope_id == state.manifest.id)
+                || (scope_kind == "net"
+                    && rule_id == "DRC_TRACK_WIDTH"
+                    && state.pcb.nets.iter().any(|net| net.id == scope_id));
+            if !supported
+                || !scoped
+                || !matches!(unit, Unit::Millimeter | Unit::Mil)
+                || parse_length(&value, unit).map_or(true, |number| number <= 0)
+            {
+                return Err(EngineError::InvalidGeometry);
+            }
+            let unit = if unit == Unit::Millimeter {
+                "mm"
+            } else {
+                "mil"
+            };
+            if let Some(existing) = state.manifest.constraints.iter_mut().find(|item| {
+                item.scope_kind == scope_kind
+                    && item.scope_id == scope_id
+                    && item.rule_id == rule_id
+            }) {
+                existing.value = value;
+                existing.unit = unit.into();
+                Ok((vec![existing.id], vec![state.manifest.id], vec![]))
+            } else {
+                let id = Id::new_v4();
+                state.manifest.constraints.push(Constraint {
+                    id,
+                    rule_id,
+                    scope_kind,
+                    scope_id,
+                    value,
+                    unit: unit.into(),
+                });
+                Ok((vec![id], vec![state.manifest.id], vec![]))
+            }
+        }
+        Command::SetOutputJob {
+            gerber_layers,
+            drill_enabled,
+            drc_enabled,
+        } => {
+            let allowed = [
+                "top_copper",
+                "bottom_copper",
+                "top_mask",
+                "bottom_mask",
+                "top_silkscreen",
+                "board_outline",
+            ];
+            let unique: std::collections::HashSet<_> = gerber_layers.iter().collect();
+            if gerber_layers
+                .iter()
+                .any(|layer| !allowed.contains(&layer.as_str()))
+                || unique.len() != gerber_layers.len()
+            {
+                return Err(EngineError::InvalidGeometry);
+            }
+            state.output_job.gerber_layers = gerber_layers;
+            state.output_job.drill_enabled = drill_enabled;
+            state.output_job.drc_enabled = drc_enabled;
+            Ok((vec![state.output_job.id], vec![state.output_job.id], vec![]))
+        }
+        Command::DragPcbComponent {
+            component_id,
+            position,
+        } => {
+            let ids = crate::drag_component(state, component_id, position.to_native()?)?;
+            Ok((ids, vec![state.pcb.id], vec![]))
+        }
+        Command::MovePcbComponent {
+            component_id,
+            position,
+            rotation,
+            bottom,
+        } => {
+            valid_rotation(rotation)?;
+            let component = state
+                .pcb
+                .components
+                .iter_mut()
+                .find(|c| c.id == component_id)
+                .ok_or(EngineError::UnknownId)?;
+            component.position = position.to_native()?;
+            component.rotation = rotation;
+            component.bottom = bottom;
+            Ok((vec![component_id], vec![state.pcb.id], vec![]))
+        }
+        Command::SlideTrackSegment {
+            push_obstacles,
+            track_id,
+            segment_index,
+            offset,
+        } => {
+            if push_obstacles {
+                let edits = crate::push_slide(state, track_id, segment_index, offset.to_native()?)?;
+                let ids = edits.iter().map(|t| t.id).collect();
+                crate::shove::install_tracks(state, edits);
+                return Ok((ids, vec![state.pcb.id], vec![]));
+            }
+            let path = crate::slide_vertices(state, track_id, segment_index, offset.to_native()?)?;
+            let track = state
+                .pcb
+                .tracks
+                .iter_mut()
+                .find(|t| t.id == track_id)
+                .ok_or(EngineError::UnknownId)?;
+            if track.vertices == path {
+                return Ok((vec![], vec![], vec![]));
+            }
+            track.vertices = path;
+            Ok((vec![track_id], vec![state.pcb.id], vec![]))
+        }
+        Command::GlossTracks => Ok((crate::gloss::board(state), vec![state.pcb.id], vec![])),
+        Command::CommitRoute {
+            push_obstacles,
+            net_id,
+            layer,
+            width,
+            width_unit,
+            vertices,
+        } => {
+            if !state.pcb.nets.iter().any(|net| net.id == net_id) {
+                return Err(EngineError::UnknownId);
+            }
+            if !matches!(
+                layer,
+                eda_model::Layer::TopCopper | eda_model::Layer::BottomCopper
+            ) {
+                return Err(EngineError::InvalidGeometry);
+            }
+            let width =
+                parse_length(&width, width_unit).map_err(|_| EngineError::InvalidGeometry)?;
+            let points = vertices
+                .iter()
+                .map(Coordinate::to_native)
+                .collect::<Result<Vec<_>, _>>()?;
+            if width <= 0 || points.len() < 2 || points.windows(2).any(|pair| pair[0] == pair[1]) {
+                return Err(EngineError::InvalidGeometry);
+            }
+            let id = Id::new_v4();
+            state.pcb.tracks.push(Track {
+                id,
+                net_id,
+                layer,
+                width,
+                vertices: points,
+            });
+            let mut changed = vec![id];
+            if push_obstacles {
+                changed.extend(crate::shove::settle_route(state, &[id])?);
+            }
+            Ok((changed, vec![state.pcb.id], vec![]))
+        }
+        Command::CommitRouteWithVias {
+            push_obstacles,
+            net_id,
+            width,
+            width_unit,
+            legs,
+        } => {
+            if !state.pcb.nets.iter().any(|net| net.id == net_id) {
+                return Err(EngineError::UnknownId);
+            }
+            let width =
+                parse_length(&width, width_unit).map_err(|_| EngineError::InvalidGeometry)?;
+            if width <= 0 || legs.len() < 2 {
+                return Err(EngineError::InvalidGeometry);
+            }
+            let parsed = legs
+                .iter()
+                .map(|leg| {
+                    if !matches!(leg.layer, Layer::TopCopper | Layer::BottomCopper) {
+                        return Err(EngineError::InvalidGeometry);
+                    }
+                    let points = leg
+                        .vertices
+                        .iter()
+                        .map(Coordinate::to_native)
+                        .collect::<Result<Vec<_>, _>>()?;
+                    if points.len() < 2 || points.windows(2).any(|pair| pair[0] == pair[1]) {
+                        return Err(EngineError::InvalidGeometry);
+                    }
+                    Ok((leg.layer, points))
+                })
+                .collect::<Result<Vec<_>, EngineError>>()?;
+            if parsed
+                .windows(2)
+                .any(|pair| pair[0].0 == pair[1].0 || pair[0].1.last() != pair[1].1.first())
+            {
+                return Err(EngineError::InvalidGeometry);
+            }
+            let drill = parse_length("0.30", Unit::Millimeter).expect("fixed via drill");
+            let diameter = width
+                .checked_mul(2)
+                .ok_or(EngineError::InvalidGeometry)?
+                .max(parse_length("0.60", Unit::Millimeter).expect("fixed via diameter"));
+            let mut changed = Vec::new();
+            for (index, (layer, vertices)) in parsed.iter().enumerate() {
+                let id = Id::new_v4();
+                state.pcb.tracks.push(Track {
+                    id,
+                    net_id,
+                    layer: *layer,
+                    width,
+                    vertices: vertices.clone(),
+                });
+                changed.push(id);
+                if index + 1 < parsed.len() {
+                    let id = Id::new_v4();
+                    state.pcb.vias.push(Via {
+                        id,
+                        net_id,
+                        position: *vertices.last().expect("validated leg"),
+                        diameter,
+                        drill,
+                        layer_mask: 3,
+                    });
+                    changed.push(id);
+                }
+            }
+            if push_obstacles {
+                let edits = crate::shove::settle_route(state, &changed)?;
+                changed.extend(edits);
+            }
+            Ok((changed, vec![state.pcb.id], vec![]))
+        }
+        Command::ApplyEco {
+            proposal,
+            enabled_row_ids,
+        } => {
+            if proposal.schematic_revision != state.schematic.revision
+                || proposal.symbol_revision != state.symbols.revision
+                || proposal.footprint_revision != state.footprints.revision
+                || proposal.constraint_revision != state.manifest.revision
+                || proposal.pcb_revision != state.pcb.revision
+            {
+                return Err(EngineError::StaleEco);
+            }
+            let result = crate::eco::execute(state, &proposal, &enabled_row_ids);
+            let documents = if result.executed.is_empty() {
+                vec![]
+            } else {
+                vec![state.pcb.id]
+            };
+            Ok((result.executed, documents, result.pending))
+        }
+        Command::Undo { .. } => unreachable!("handled before apply"),
+    }
+}

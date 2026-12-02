@@ -40,7 +40,7 @@ Schematic, PCB, and library documents are CFB/OLE compound files. The first byte
 | Document kind | Required streams |
 | --- | --- |
 | Schematic | `FileHeader`, `Main`, `Integrity`; optional `Embedded/<uuid>` for first-slice embedded resources. |
-| PCB | `FileHeader`, `Board/Header`, `Board/Data`, `Components/Header`, `Components/Data`, `Pads/Header`, `Pads/Data`, `Nets/Header`, `Nets/Data`, `Tracks/Header`, `Tracks/Data`, `Vias/Header`, `Vias/Data`, `Graphics/Header`, `Graphics/Data`, `Integrity`. |
+| PCB | `FileHeader`, `Board/Header`, `Board/Data`, `Components/Header`, `Components/Data`, `Pads/Header`, `Pads/Data`, `Nets/Header`, `Nets/Data`, `Tracks/Header`, `Tracks/Data`, `Vias/Header`, `Vias/Data`, `Rules/Header`, `Rules/Data`, `Graphics/Header`, `Graphics/Data`, `Integrity`. |
 | Symbol library | `FileHeader`, `Symbols/Header`, `Symbols/Data`, `Pins/Header`, `Pins/Data`, `Graphics/Header`, `Graphics/Data`, `Integrity`. |
 | Footprint library | `FileHeader`, `Footprints/Header`, `Footprints/Data`, `Pads/Header`, `Pads/Data`, `Graphics/Header`, `Graphics/Data`, `Integrity`. |
 
@@ -54,29 +54,33 @@ The authoritative meaning of each tag is in [domain.md](domain.md). Field IDs be
 
 | Tag | Stream | Required fields (`field_id: type`) |
 | --- | --- | --- |
-| 1 Sheet | Schematic `Main` | `1: name text`, `2: width i64`, `3: height i64` |
-| 2 Component | Schematic `Main` | `1: symbol UUID`, `2: x i64`, `3: y i64`, `4: rotation u16`, `5: designator text`, `6: value text`; optional `7: footprint UUID` |
-| 3 Wire | Schematic `Main` | `1: vertices point list` |
-| 4 Junction | Schematic `Main` | `1: x i64`, `2: y i64` |
-| 5 Net label | Schematic `Main` | `1: name text`, `2: x i64`, `3: y i64` |
+| 1 Sheet | Schematic `Main` | `1: name text`, `2: width i64`, `3: height i64`; optional `4: snap grid i64`, `5: visible grid bool` |
+| 2 Component | Schematic `Main` | `1: symbol UUID`, `2: x i64`, `3: y i64`, `4: rotation u16`, `5: designator text`, `6: value text`, `8: sheet UUID`; optional `7: footprint UUID` |
+| 3 Wire | Schematic `Main` | `1: vertices point list`, `2: sheet UUID` |
+| 4 Junction | Schematic `Main` | `1: x i64`, `2: y i64`, `3: sheet UUID` |
+| 5 Net label | Schematic `Main` | `1: name text`, `2: x i64`, `3: y i64`, `4: sheet UUID` |
 | 6 Pin binding | Schematic `Main` | `1: component UUID`, `2: symbol_pin UUID`, `3: footprint_pad UUID` |
-| 20 Symbol | Symbol library `Symbols/Data` | `1: name text` |
-| 21 Pin | Symbol library `Pins/Data` | `1: symbol UUID`, `2: number text`, `3: name text`, `4: electrical_type enum`, `5: x i64`, `6: y i64` |
-| 22 Symbol graphic | Symbol library `Graphics/Data` | `1: symbol UUID`, `2: primitive enum`, `3: geometry raw bytes` |
+| 20 Symbol | Symbol library `Symbols/Data` | `1: name text`. Imported symbols also carry fields 2–6 together: provider text, device key text, source revision text, designator prefix text and default footprint UUID. Optional field 7 is an ordered UUID list of compatible alternative footprints. |
+| 21 Pin | Symbol library `Pins/Data` | `1: symbol UUID`, `2: number text`, `3: name text`, `4: electrical_type enum`, `5: x i64`, `6: y i64`, `7: required bool` |
+| 22 Symbol graphic | Symbol library `Graphics/Data` | `1: symbol UUID`, `2: primitive enum (1 polyline, 2 convex filled polygon)`, `3: local point list`, `4: stroke width in native units` |
 | 30 Footprint | Footprint library `Footprints/Data` | `1: name text` |
 | 31 Footprint pad | Footprint library `Pads/Data` | `1: footprint UUID`, `2: number text`, `3: x i64`, `4: y i64`, `5: width i64`, `6: height i64`, `7: drill i64`, `8: layer_mask u64`, `9: shape enum` |
-| 32 Footprint graphic | Footprint library `Graphics/Data` | `1: footprint UUID`, `2: primitive enum`, `3: geometry raw bytes` |
+| 32 Footprint graphic | Footprint library `Graphics/Data` | `1: footprint UUID`, `2: stroke width i64`, `3: local point list` |
 | 40 Board | PCB `Board/Data` | `1: outline point list`, `2: stack enum` |
+| 48 Round non-plated mounting hole | PCB `Board/Data` | `1: x i64`, `2: y i64`, `3: positive drill diameter i64`, all in native units. Each required record has a persistent hole ID. Zero records represents a board without mounting holes. |
 | 41 PCB component | PCB `Components/Data` | `1: source_component UUID`, `2: footprint UUID`, `3: x i64`, `4: y i64`, `5: rotation u16`, `6: side enum`, `7: designator text`; optional `8: parent_path raw bytes` |
 | 42 PCB pad | PCB `Pads/Data` | `1: pcb_component UUID`, `2: footprint_pad UUID`, `3: number text`; optional `4: net UUID` for a connected pad |
 | 43 PCB net | PCB `Nets/Data` | `1: name text`, `2: member_pads UUID list` |
 | 44 Track | PCB `Tracks/Data` | `1: net UUID`, `2: layer enum`, `3: width i64`, `4: vertices point list` |
 | 45 Via | PCB `Vias/Data` | `1: net UUID`, `2: x i64`, `3: y i64`, `4: diameter i64`, `5: drill i64`, `6: layer_mask u64` |
 | 46 PCB graphic | PCB `Graphics/Data` | `1: layer enum`, `2: primitive enum`, `3: geometry raw bytes` |
+| 47 Applied PCB constraint | PCB `Rules/Data` | `1: rule ID text`, `2: scope kind text`, `3: scope UUID`, `4: value text`, `5: unit text` |
 
-For v1, `rotation` is 0, 90, 180, or 270 degrees encoded as u16; `side` is 0 top or 1 bottom; `stack` is 1 for the supported two-copper-layer stack. A coordinate is an i64 count of 1/10000 mil. `layer_mask` bit 0 is top copper, bit 1 bottom copper, bit 2 top mask, bit 3 bottom mask, bit 4 top silkscreen, bit 5 bottom silkscreen. A through-hole pad sets both copper bits. More layer bits require a later released version. `shape` values are 1 rectangle and 2 circle; a circle requires equal width/height and all pads require positive dimensions and nonnegative drill. `electrical_type` values are 1 input, 2 output, 3 passive, 4 power input, 5 power output, and 6 no-connect. `layer` values are 1 top copper, 2 bottom copper, 3 top silkscreen, 4 bottom silkscreen, and 5 outline. `primitive` values are 1 line, 2 closed polygon, 3 circle, and 4 text.
+For v1, `rotation` is 0, 90, 180, or 270 degrees encoded as u16; `side` is 0 top or 1 bottom; `stack` is 1 for the supported two-copper-layer stack. A coordinate is an i64 count of 1/10000 mil. `layer_mask` bit 0 is top copper, bit 1 bottom copper, bit 2 top mask, bit 3 bottom mask, bit 4 top silkscreen, bit 5 bottom silkscreen. A through-hole pad sets both copper bits. More layer bits require a later released version. `shape` values are 1 rectangle, 2 circle, 3 rounded rectangle and 4 obround; a circle requires equal width/height and all pads require positive dimensions and nonnegative drill. `electrical_type` values are 1 input, 2 output, 3 passive, 4 power input, 5 power output, and 6 no-connect. `layer` values are 1 top copper, 2 bottom copper, 3 top silkscreen, 4 bottom silkscreen, and 5 outline. `primitive` values are 1 line, 2 closed polygon, 3 circle, and 4 text.
 
-Graphic `geometry` is a nested byte string. Every primitive begins with `stroke_width: i64` (native units). Line then has `x1,y1,x2,y2: i64`; polygon has a `u32` vertex count followed by that many `(x,y): i64` pairs, with at least three vertices; circle has `cx,cy,radius: i64` with positive radius; text has `x,y: i64`, `rotation: u16`, `height: i64`, `utf8_length: u32`, and that many UTF-8 bytes. `stroke_width` is nonnegative; zero means no stroke for a polygon/circle and is invalid for a line. A polygon's last vertex is implicitly connected to its first and the first vertex must not be repeated. All lengths are checked before allocation; trailing bytes are malformed. Symbol and footprint graphics use coordinates local to their parent, while PCB graphics use board coordinates. The format of graphics is deliberately project-owned; it does not claim Altium record-byte compatibility.
+Schematic sheet field 4 defaults to 196,850 native units (approximately 0.5 mm) and field 5 defaults to true when omitted. The writer omits fields holding these defaults, preserving the established fixture's record layout. The editor accepts a snap interval from 0.05 to 10 mm. These are document settings; the PCB editor maintains its own session grid.
+
+Graphic `geometry` is a nested byte string. Every primitive begins with `stroke_width: i64` (native units). Line then has `x1,y1,x2,y2: i64`; polygon has a `u32` vertex count followed by that many `(x,y): i64` pairs, with at least three vertices; circle has `cx,cy,radius: i64` with positive radius; text has `x,y: i64`, `rotation: u16`, `height: i64`, `utf8_length: u32`, and that many UTF-8 bytes. `stroke_width` is nonnegative; zero means no stroke for a polygon/circle and is invalid for a line. A polygon's last vertex is implicitly connected to its first and the first vertex must not be repeated. All lengths are checked before allocation; trailing bytes are malformed. Footprint legend records use their own polyline layout from tag 32 above. Vertices follow the stroke order and a repeated first point closes the path. Symbol and footprint graphics use coordinates local to their parent, while PCB graphics use board coordinates. The format of graphics is deliberately project-owned; it does not claim Altium record-byte compatibility.
 
 ## Released versions and migrations
 
@@ -99,4 +103,14 @@ The loader checks manifest syntax, relative paths, document kind/version, CFB in
 5. Save the schematic alone, then reopen: show pending ECO, not interrupted Save All. Interrupt Save All between schematic and PCB replacements: show the intent and both document revisions.
 6. Reject a path that escapes the project directory and two manifest entries that resolve to the same document.
 
-**Readiness note:** The record and graphic byte shapes are specified here. Golden CFB files, canonical serialization order for reproducible bytes, and a standalone text inspection grammar must be committed with the first parser implementation before calling the format released. The reference-board geometry export is also an implementation artifact. This proposal is not a claim that a parser or fixture already exists.
+**Implementation note, 2026-11-29:** The v1 manifest, output job, and CFB reader/writer are implemented. The checked-in [empty ECO fixture](../../fixtures/power_io/README.md) and separate [routed golden fixture](../../fixtures/power_io_routed/README.md) have frozen SHA-256 values in `SHA256SUMS`; tests load their exact bytes and confirm no-edit saves retain identical binary documents. The routed fixture includes readable `footprint_geometry.json` and `board_layout.json` exports. Older draft PCB files without an empty `Rules/Data` stream remain readable; new saves include it. Optional fields, records, and streams survive a model edit. An intent with prior/target hashes classifies interrupted Save All files; an incomplete set blocks writable open and `eda recover inspect` reports each file's state. A [repeatable native save benchmark](../benchmarks/reference-machine.md) measured 500,000 track records on Linux. Interactive version restoration, fault injection at each flush/replacement stage, and a standalone general text inspection grammar are still pending. The native format is not yet a released compatibility promise.
+
+Footprint pad shape field 9 uses code 1 for rectangle, 2 for circle and 3 for a rounded rectangle with corner radius equal to one quarter of its shorter side. Older rectangle and circle records retain their original meaning. The pre-release format added shape 3 on 2026-11-30.
+
+## Gate 6 recovery behavior, 2026-12-01
+
+Save All publishes a complete, flushed intent through sibling rename before document replacement. Each archive is also published after its payload flush. On Unix, the save path flushes the affected directory entries including intent publication and retirement. Windows uses file flushes and file replacement. Directory-entry durability on Windows remains unverified. A subsequent writer retires a completed intent before its next save. History pruning follows successful save completion.
+
+For an interrupted existing project, `eda recover inspect <manifest>` lists observed states and revisions. The desktop offers to open a new recovered project. The equivalent offline command is `eda recover prior-copy <manifest> <new-directory>`. Recovery holds the project lock, obtains the pre-save manifest, uses the prior SHA-256 for each affected document to select current or archived bytes, copies unaffected documents from the working project, then reopens and validates the result. Missing verified bytes stop reconstruction. This action leaves the source working documents and intent available for inspection. [Crash matrix](../verification/gate6/README.md)
+
+On 2026-12-01 the pre-release profile added obround code 4, with end radius equal to half the shorter dimension. An older symbol without field 7 has an empty alternative list.
