@@ -45,6 +45,20 @@ pub struct Copper {
     pub drill: Option<(P, f64)>,
 }
 
+pub(super) fn touches_other_net(a: Copper, b: Copper, clearance: f64, drill_gap: f64) -> bool {
+    if a.layers & b.layers == 0
+        || (a.net_id.is_some() && a.net_id == b.net_id)
+        || a.object_id == b.object_id
+    {
+        return false;
+    }
+    separation(a.shape, b.shape) < clearance
+        || a.drill
+            .is_some_and(|(p, r)| separation(Shape::Circle(p, r), b.shape) < drill_gap)
+        || b.drill
+            .is_some_and(|(p, r)| separation(Shape::Circle(p, r), a.shape) < drill_gap)
+}
+
 pub fn rotate(point: Point, rotation: u16, bottom: bool) -> Point {
     let x = if bottom { -point.x } else { point.x };
     match rotation {

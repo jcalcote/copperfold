@@ -40,3 +40,5 @@ External component libraries expose read-only search and preview, plus a revisio
 `eda.pcb_slide_track_segment`, `eda.pcb_commit_route` and `eda.pcb_commit_route_with_vias` accept `push_obstacles: true` for a revision-checked multi-track edit. The default for clients omitting the field is false.
 
 `eda.pcb_drag_component(expected_revision, component_id, position)` translates a component with attached tracks. Agents can choose `eda.pcb_move_component` for a plain move that leaves all copper in place. Both commands operate on the same PCB owner session.
+
+`eda.pcb_drag_route_junction(expected_revision, track_id, origin, position)` and `eda.pcb_drag_via(expected_revision, via_id, position)` use the desktop routing commands. Coordinates carry an explicit unit. One transaction includes the attached track edits. [Command contract](commands.md)

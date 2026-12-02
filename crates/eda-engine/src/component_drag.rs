@@ -1,5 +1,7 @@
 //! Translate a PCB footprint while reshaping the ends of physically attached tracks.
-use crate::geometry::{Copper, P, Shape, board_distance, copper, copper_groups, separation};
+use crate::geometry::{
+    Copper, P, Shape, board_distance, copper, copper_groups, separation, touches_other_net,
+};
 use crate::{EngineError, checks};
 use eda_model::{Id, Layer, Point, ProjectState, Track};
 use std::collections::{HashMap, HashSet};
@@ -151,20 +153,6 @@ fn islands(shapes: &[Copper], net: Id) -> Vec<Vec<Id>> {
     }
     result.sort_unstable();
     result
-}
-
-fn touches_other_net(a: Copper, b: Copper, clearance: f64, drill_gap: f64) -> bool {
-    if a.layers & b.layers == 0
-        || (a.net_id.is_some() && a.net_id == b.net_id)
-        || a.object_id == b.object_id
-    {
-        return false;
-    }
-    separation(a.shape, b.shape) < clearance
-        || a.drill
-            .is_some_and(|(p, r)| separation(Shape::Circle(p, r), b.shape) < drill_gap)
-        || b.drill
-            .is_some_and(|(p, r)| separation(Shape::Circle(p, r), a.shape) < drill_gap)
 }
 
 pub fn drag_component(

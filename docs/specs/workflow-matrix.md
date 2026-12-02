@@ -62,7 +62,13 @@ To verify the future mode, select HugNPush on the catalog Power IO board, grab t
 
 **Revise a routed board by adding a branch** · **Verified on Linux**, 2026-12-02. The original Power IO board gained TP6 on IO_IN through W02–W04 capture and validation, W06–W09 PCB synchronization, placement, routing and verification, and W10 fabrication. The saved board retained every original placement and track. [Desktop journey and CAM results](../verification/power-io-revision/README.md)
 
-**Continuation to verify.** After adding the branch, slide its original trunk, then move TP6. Check the branch contact, four-pad connected net, clearances, unaffected copper and undo after each gesture. Starting an interactive route from the interior of a track and landing on a via also remain open. The verified gesture starts at a pad and ends on an active-layer track.
+The routed editing continuation is verified in W08-04. Starting a new interactive route from the interior of a track and terminating a new route on a via remain open.
+
+### W08-04
+
+**Edit an existing branch and a layer transition** · **Verified on Linux**, 2026-12-02. On the TP6 revision the desktop slid the IO_IN trunk, moved the three-arm junction, relocated the test point and moved a GND via with both attached copper layers. Each successful edit passed undo/redo and DRC. The reopened board preserved unrelated copper and the regenerated drill file moved exactly one hit. [GUI, native and CAM evidence](../verification/routed-copper-edits/README.md) · [Altium interactive sliding and via dragging](https://www.altium.com/documentation/altium-designer/pcb/routing/interactive)
+
+The supported junction and via drags reshape nearby connected track segments. A clearance conflict or a connection that these bends cannot retain blocks the edit. Pushing unrelated copper during a via or junction drag, neighbor gloss controls, coincident-via movement and HugNPush remain open.
 
 ## Implementation evidence, 2026-11-28
 

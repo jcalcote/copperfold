@@ -25,4 +25,4 @@ python3 scripts/verify_outputs.py --desktop-output "$board_dir/outputs" --projec
 cmp fixtures/power_io_routed/outputs/plated.drl "$board_dir/outputs/plated.drl"
 ```
 
-The run exposed three gaps before handoff. The wire tool snapped only to existing vertices and pins, clicking routed copper added a bend, and the DRC message could take the designer to the trunk instead of the unconnected pad. The updated controls and regression cover this revision. Moving the trunk after routing the branch remains a separate verification case. [Workflow matrix](../../specs/workflow-matrix.md)
+The run exposed three gaps before handoff. The wire tool snapped only to existing vertices and pins, clicking routed copper added a bend, and the DRC message could take the designer to the trunk instead of the unconnected pad. The updated controls and regression cover this revision. The follow-up desktop run exercised moving the trunk after routing the branch. [Routed branch and via edits](../routed-copper-edits/README.md) [Workflow matrix](../../specs/workflow-matrix.md)

@@ -11,6 +11,7 @@ mod gloss;
 pub use gloss::slide_vertices;
 pub mod library;
 pub mod queries;
+pub mod route_nodes;
 mod shove;
 pub use shove::{install_tracks, push_slide};
 pub mod undo;

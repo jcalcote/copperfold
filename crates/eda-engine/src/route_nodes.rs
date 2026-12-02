@@ -1,0 +1,383 @@
+//! Edit contacts on existing tracks without splitting their persistent identities.
+use crate::geometry::{Copper, P, Shape, board_distance, copper, separation};
+use crate::{EngineError, checks};
+use eda_model::{Id, Layer, Point, ProjectState, Track};
+use std::collections::HashSet;
+
+type Result<T> = std::result::Result<T, EngineError>;
+fn blocked(message: &'static str) -> EngineError {
+    EngineError::SlideBlocked(message)
+}
+
+fn on_edge(p: Point, a: Point, b: Point) -> bool {
+    if p.x < a.x.min(b.x) || p.x > a.x.max(b.x) || p.y < a.y.min(b.y) || p.y > a.y.max(b.y) {
+        return false;
+    }
+    let dx = i128::from(b.x) - i128::from(a.x);
+    let dy = i128::from(b.y) - i128::from(a.y);
+    dx.checked_mul(i128::from(p.y) - i128::from(a.y))
+        .is_some_and(|v| Some(v) == dy.checked_mul(i128::from(p.x) - i128::from(a.x)))
+}
+
+fn contains(t: &Track, p: Point) -> bool {
+    t.vertices.windows(2).any(|s| on_edge(p, s[0], s[1]))
+}
+
+/// A branch has at least three arms on one layer and a real vertex at the contact.
+pub fn is_route_junction(state: &ProjectState, net: Id, layer: Layer, point: Point) -> bool {
+    let mut arms = HashSet::new();
+    let mut vertex = false;
+    for track in state
+        .pcb
+        .tracks
+        .iter()
+        .filter(|t| t.layer == layer && t.net_id == net)
+    {
+        for edge in track
+            .vertices
+            .windows(2)
+            .filter(|s| on_edge(point, s[0], s[1]))
+        {
+            for &end in edge {
+                if end == point {
+                    vertex = true;
+                } else {
+                    arms.insert((end.x.cmp(&point.x), end.y.cmp(&point.y)));
+                }
+            }
+        }
+    }
+    vertex && arms.len() >= 3
+}
+
+fn contacts(shapes: &[Copper], changed: &HashSet<Id>) -> HashSet<(Id, Id)> {
+    let mut result = HashSet::new();
+    for a in shapes.iter().filter(|s| changed.contains(&s.object_id)) {
+        for b in shapes.iter().filter(|b| {
+            a.object_id != b.object_id && a.layers & b.layers != 0 && a.net_id == b.net_id
+        }) {
+            if separation(a.shape, b.shape) == 0. {
+                result.insert((a.object_id.min(b.object_id), a.object_id.max(b.object_id)));
+            }
+        }
+    }
+    result
+}
+
+fn validate(original: &ProjectState, trial: &ProjectState, ids: &[Id]) -> Result<()> {
+    let changed: HashSet<_> = ids.iter().copied().collect();
+    let shapes = copper(trial);
+    let rules = checks::constraints(trial);
+    let outline: Vec<P> = trial
+        .pcb
+        .board
+        .outline
+        .iter()
+        .copied()
+        .map(Into::into)
+        .collect();
+    for a in shapes.iter().filter(|s| changed.contains(&s.object_id)) {
+        let (inside, gap) = board_distance(a.shape, &outline);
+        if !inside || gap < rules.board_edge_clearance as f64 {
+            return Err(blocked("Board edge clearance"));
+        }
+        if trial.pcb.board.mounting_holes.iter().any(|h| {
+            separation(
+                a.shape,
+                Shape::Circle(h.position.into(), h.diameter as f64 / 2.),
+            ) < rules.drill_copper_clearance as f64
+        }) {
+            return Err(blocked("Mounting hole clearance"));
+        }
+        if shapes.iter().any(|&b| {
+            crate::geometry::touches_other_net(
+                *a,
+                b,
+                rules.copper_clearance as f64,
+                rules.drill_copper_clearance as f64,
+            )
+        }) {
+            return Err(blocked("Copper or drill clearance"));
+        }
+    }
+    if !contacts(&copper(original), &changed).is_subset(&contacts(&shapes, &changed)) {
+        return Err(blocked("Move would detach connected copper"));
+    }
+    Ok(())
+}
+
+// Replace just the local arms of this polyline. If the site moves along
+// an unbroken trunk, its centerline already supplies the requested contact.
+fn paths(track: &Track, old: Point, new: Point) -> Result<Vec<Vec<Point>>> {
+    let v = &track.vertices;
+    let index = v
+        .windows(2)
+        .position(|s| on_edge(old, s[0], s[1]))
+        .ok_or(EngineError::InvalidGeometry)?;
+    if old != v[index] && old != v[index + 1] && on_edge(new, v[index], v[index + 1]) {
+        return Ok(vec![v.clone()]);
+    }
+    let left = if v[index] == old {
+        index.checked_sub(1)
+    } else {
+        Some(index)
+    };
+    let right = if v[index + 1] == old {
+        (index + 2 < v.len()).then_some(index + 2)
+    } else {
+        Some(index + 1)
+    };
+    let a = left.map_or(new, |i| v[i]);
+    let b = right.map_or(new, |i| v[i]);
+    let mut options = Vec::new();
+    // Prefer the bend lying on the old arm, so the far end of a long
+    // trace stays put when a via or junction moves by one grid step.
+    let preferred = |start, end, anchor| -> Result<[Point; 2]> {
+        let mut bends = crate::gloss::corners(start, end).ok_or(EngineError::InvalidGeometry)?;
+        if on_edge(bends[1], anchor, old) && !on_edge(bends[0], anchor, old) {
+            bends.swap(0, 1);
+        }
+        Ok(bends)
+    };
+    for l in preferred(a, new, a)? {
+        for r in preferred(new, b, b)? {
+            let mut path = Vec::new();
+            if let Some(i) = left {
+                path.extend_from_slice(&v[..=i]);
+            }
+            path.extend([l, new, r]);
+            if let Some(i) = right {
+                path.extend_from_slice(&v[i..]);
+            }
+            path.dedup();
+            // Reject a fold back over the preceding segment. A straight
+            // same-direction vertex stays available as a junction handle.
+            if path.len() >= 2
+                && !path
+                    .windows(3)
+                    .any(|s| on_edge(s[0], s[1], s[2]) || on_edge(s[2], s[0], s[1]))
+                && !options.contains(&path)
+            {
+                options.push(path);
+            }
+        }
+    }
+    if options.is_empty() {
+        return Err(blocked("No legal entry at this position"));
+    }
+    Ok(options)
+}
+
+fn fit_arms(
+    original: &ProjectState,
+    trial: &mut ProjectState,
+    moves: &[(usize, Point, Point)],
+    mut changed: Vec<Id>,
+) -> Result<Vec<Id>> {
+    let mut options = Vec::new();
+    for &(i, old, new) in moves {
+        let track = &trial.pcb.tracks[i];
+        let paths = paths(track, old, new)?;
+        if paths.len() == 1 && paths[0] == track.vertices {
+            continue;
+        }
+        changed.push(track.id);
+        options.push((i, paths));
+    }
+    let mut choice = vec![0; options.len()];
+    let mut last_error = blocked("No clear route at this position");
+    for _ in 0..256 {
+        for ((i, paths), &k) in options.iter().zip(&choice) {
+            trial.pcb.tracks[*i].vertices.clone_from(&paths[k]);
+        }
+        match validate(original, trial, &changed) {
+            Ok(()) => return Ok(changed),
+            Err(e) => last_error = e,
+        }
+        let Some(k) = (0..choice.len())
+            .rev()
+            .find(|&k| choice[k] + 1 < options[k].1.len())
+        else {
+            break;
+        };
+        choice[k] += 1;
+        choice[k + 1..].fill(0);
+    }
+    Err(last_error)
+}
+
+pub fn drag_via(state: &mut ProjectState, id: Id, position: Point) -> Result<Vec<Id>> {
+    let i = state
+        .pcb
+        .vias
+        .iter()
+        .position(|v| v.id == id)
+        .ok_or(EngineError::UnknownId)?;
+    let via = &state.pcb.vias[i];
+    if via.position == position {
+        return Ok(vec![]);
+    }
+    if state
+        .pcb
+        .vias
+        .iter()
+        .any(|v| v.id != id && v.position == via.position && v.layer_mask & via.layer_mask != 0)
+    {
+        return Err(blocked("Coincident vias must stay connected"));
+    }
+    let moves = state
+        .pcb
+        .tracks
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| {
+            t.net_id == via.net_id
+                && via.layer_mask & layer_mask(t.layer) != 0
+                && contains(t, via.position)
+        })
+        .map(|(i, _)| (i, via.position, position))
+        .collect::<Vec<_>>();
+    let mut trial = state.clone();
+    trial.pcb.vias[i].position = position;
+    let changed = fit_arms(state, &mut trial, &moves, vec![id])?;
+    *state = trial;
+    Ok(changed)
+}
+
+fn layer_mask(layer: Layer) -> u64 {
+    match layer {
+        Layer::TopCopper => 1,
+        Layer::BottomCopper => 2,
+        _ => 0,
+    }
+}
+
+pub fn drag_junction(
+    state: &mut ProjectState,
+    track_id: Id,
+    old: Point,
+    position: Point,
+) -> Result<Vec<Id>> {
+    let track = state
+        .pcb
+        .tracks
+        .iter()
+        .find(|t| t.id == track_id)
+        .ok_or(EngineError::UnknownId)?;
+    if !contains(track, old) || !is_route_junction(state, track.net_id, track.layer, old) {
+        return Err(blocked("No track junction here"));
+    }
+    if position == old {
+        return Ok(vec![]);
+    }
+    let moves = state
+        .pcb
+        .tracks
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| t.net_id == track.net_id && t.layer == track.layer && contains(t, old))
+        .map(|(i, _)| (i, old, position))
+        .collect::<Vec<_>>();
+    let mut trial = state.clone();
+    let changed = fit_arms(state, &mut trial, &moves, vec![])?;
+    if !is_route_junction(&trial, track.net_id, track.layer, position) {
+        return Err(blocked("Move would collapse the junction"));
+    }
+    *state = trial;
+    Ok(changed)
+}
+
+/// Slide the trunk with the existing solver, then land each attached branch
+/// on the displaced centerline. All coordinates come from the pre-drag state.
+pub fn slide_tracks(
+    state: &mut ProjectState,
+    id: Id,
+    index: usize,
+    offset: Point,
+    push: bool,
+) -> Result<Vec<Id>> {
+    let trunk = state
+        .pcb
+        .tracks
+        .iter()
+        .find(|t| t.id == id)
+        .ok_or(EngineError::UnknownId)?;
+    let edge = trunk
+        .vertices
+        .windows(2)
+        .nth(index)
+        .ok_or(EngineError::InvalidGeometry)?;
+    let dx = (i128::from(edge[1].x) - i128::from(edge[0].x)).signum();
+    let dy = (i128::from(edge[1].y) - i128::from(edge[0].y)).signum();
+    if dx == 0 && dy == 0 {
+        return Err(EngineError::InvalidGeometry);
+    }
+    let normal = (i128::from(offset.y) * dx - i128::from(offset.x) * dy) / (dx * dx + dy * dy);
+    if normal == 0 {
+        return Ok(vec![]);
+    }
+    let mut moves = Vec::new();
+    for (i, t) in state
+        .pcb
+        .tracks
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| t.id != id && t.layer == trunk.layer && t.net_id == trunk.net_id)
+    {
+        for p in [t.vertices.first(), t.vertices.last()]
+            .into_iter()
+            .flatten()
+        {
+            if Some(p) != trunk.vertices.first()
+                && Some(p) != trunk.vertices.last()
+                && on_edge(*p, edge[0], edge[1])
+            {
+                if moves.iter().any(|(idx, _, _)| *idx == i) {
+                    return Err(blocked("Both branch ends are anchored to this segment"));
+                }
+                let shifted = Point::new(
+                    (i128::from(p.x) - dy * normal)
+                        .try_into()
+                        .map_err(|_| EngineError::InvalidGeometry)?,
+                    (i128::from(p.y) + dx * normal)
+                        .try_into()
+                        .map_err(|_| EngineError::InvalidGeometry)?,
+                );
+                moves.push((i, *p, shifted));
+            }
+        }
+    }
+    let slide = |state: &ProjectState| -> Result<Vec<Track>> {
+        if push {
+            return crate::push_slide(state, id, index, offset);
+        }
+        let mut t = trunk.clone();
+        t.vertices = crate::slide_vertices(state, id, index, offset)?;
+        Ok(if t == *trunk { vec![] } else { vec![t] })
+    };
+    if moves.is_empty() {
+        let edits = slide(state)?;
+        let ids = edits.iter().map(|t| t.id).collect();
+        crate::install_tracks(state, edits);
+        return Ok(ids);
+    }
+    let mut trial = state.clone();
+    let branch_ids: HashSet<_> = moves
+        .iter()
+        .map(|(i, _, _)| state.pcb.tracks[*i].id)
+        .collect();
+    trial.pcb.tracks.retain(|t| !branch_ids.contains(&t.id));
+    let edits = slide(&trial)?;
+    let changed = edits.iter().map(|t| t.id).collect::<Vec<_>>();
+    if !edits
+        .iter()
+        .any(|t| t.id == id && moves.iter().all(|(_, _, new)| contains(t, *new)))
+    {
+        return Err(blocked("Junction would run past the end of the trunk"));
+    }
+    trial.pcb.tracks.clone_from(&state.pcb.tracks);
+    crate::install_tracks(&mut trial, edits);
+    let changed = fit_arms(state, &mut trial, &moves, changed)?;
+    *state = trial;
+    Ok(changed)
+}

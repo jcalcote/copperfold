@@ -123,6 +123,15 @@ pub enum Command {
         bottom: bool,
     },
     GlossTracks,
+    DragRouteJunction {
+        track_id: Id,
+        origin: Coordinate,
+        position: Coordinate,
+    },
+    DragVia {
+        via_id: Id,
+        position: Coordinate,
+    },
     SlideTrackSegment {
         #[serde(default)]
         push_obstacles: bool,
@@ -369,6 +378,41 @@ fn advance_document_revisions(previous: &ProjectState, next: &mut ProjectState, 
         ),
     ] {
         *revision = prior + u64::from(changed.contains(&id));
+    }
+}
+
+/// Shared by pointer previews and the revision-checked command handler.
+pub fn edit_routed_copper(
+    state: &mut ProjectState,
+    command: &Command,
+) -> Result<Vec<Id>, EngineError> {
+    match command {
+        Command::DragRouteJunction {
+            track_id,
+            origin,
+            position,
+        } => crate::route_nodes::drag_junction(
+            state,
+            *track_id,
+            origin.to_native()?,
+            position.to_native()?,
+        ),
+        Command::DragVia { via_id, position } => {
+            crate::route_nodes::drag_via(state, *via_id, position.to_native()?)
+        }
+        Command::SlideTrackSegment {
+            track_id,
+            segment_index,
+            offset,
+            push_obstacles,
+        } => crate::route_nodes::slide_tracks(
+            state,
+            *track_id,
+            *segment_index,
+            offset.to_native()?,
+            *push_obstacles,
+        ),
+        _ => Err(EngineError::InvalidGeometry),
     }
 }
 
@@ -1352,30 +1396,11 @@ fn apply(state: &mut ProjectState, command: Command) -> Result<ApplyEffects, Eng
             component.bottom = bottom;
             Ok((vec![component_id], vec![state.pcb.id], vec![]))
         }
-        Command::SlideTrackSegment {
-            push_obstacles,
-            track_id,
-            segment_index,
-            offset,
-        } => {
-            if push_obstacles {
-                let edits = crate::push_slide(state, track_id, segment_index, offset.to_native()?)?;
-                let ids = edits.iter().map(|t| t.id).collect();
-                crate::shove::install_tracks(state, edits);
-                return Ok((ids, vec![state.pcb.id], vec![]));
-            }
-            let path = crate::slide_vertices(state, track_id, segment_index, offset.to_native()?)?;
-            let track = state
-                .pcb
-                .tracks
-                .iter_mut()
-                .find(|t| t.id == track_id)
-                .ok_or(EngineError::UnknownId)?;
-            if track.vertices == path {
-                return Ok((vec![], vec![], vec![]));
-            }
-            track.vertices = path;
-            Ok((vec![track_id], vec![state.pcb.id], vec![]))
+        Command::DragRouteJunction { .. }
+        | Command::DragVia { .. }
+        | Command::SlideTrackSegment { .. } => {
+            let ids = edit_routed_copper(state, &command)?;
+            Ok((ids, vec![state.pcb.id], vec![]))
         }
         Command::GlossTracks => Ok((crate::gloss::board(state), vec![state.pcb.id], vec![])),
         Command::CommitRoute {

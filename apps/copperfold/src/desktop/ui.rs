@@ -18,6 +18,48 @@ fn grid_native_step(grid_mm: f32) -> i64 {
     ((f64::from(grid_mm) * f64::from(NATIVE_PER_MM)).round() as i64).max(1)
 }
 
+#[derive(Clone, Copy)]
+enum RouteHandle {
+    Segment(Id, usize),
+    Junction(Id, Point),
+    Via(Id, Point),
+}
+impl RouteHandle {
+    fn id(self) -> Id {
+        match self {
+            Self::Segment(id, _) | Self::Junction(id, _) | Self::Via(id, _) => id,
+        }
+    }
+    fn name(self) -> &'static str {
+        match self {
+            Self::Segment(..) => "Track",
+            Self::Junction(..) => "T-junction",
+            Self::Via(..) => "Via",
+        }
+    }
+
+    fn command(self, grab: Point, target: Point, push_obstacles: bool) -> Command {
+        let delta = Point::new(target.x - grab.x, target.y - grab.y);
+        match self {
+            Self::Segment(track_id, segment_index) => Command::SlideTrackSegment {
+                track_id,
+                segment_index,
+                offset: coordinate(delta),
+                push_obstacles,
+            },
+            Self::Junction(track_id, origin) => Command::DragRouteJunction {
+                track_id,
+                origin: coordinate(origin),
+                position: coordinate(Point::new(origin.x + delta.x, origin.y + delta.y)),
+            },
+            Self::Via(via_id, origin) => Command::DragVia {
+                via_id,
+                position: coordinate(if target == grab { origin } else { target }),
+            },
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tab {
     Schematic,
@@ -141,7 +183,7 @@ pub struct DesktopApp {
     dragging: bool,
     wire_vertex_drag: Option<(Id, usize)>,
     wire_segment_drag: Option<(Id, usize)>,
-    track_slide: Option<(Id, usize, Point)>,
+    route_drag: Option<(RouteHandle, Point)>,
     connected_tracks: bool,
     smart_component_snap: bool,
     drag_offset: Point,
@@ -228,7 +270,7 @@ impl DesktopApp {
             dragging: false,
             wire_vertex_drag: None,
             wire_segment_drag: None,
-            track_slide: None,
+            route_drag: None,
             connected_tracks: true,
             smart_component_snap: false,
             drag_offset: Point::new(0, 0),
@@ -300,7 +342,7 @@ impl DesktopApp {
         match self.client.request(Operation::Snapshot) {
             Ok(response) => {
                 if self.tab == Tab::Pcb && self.dragging {
-                    self.track_slide = None;
+                    self.route_drag = None;
                     self.dragging = false;
                     self.status = "Drag canceled because the project changed".into();
                 }
@@ -368,7 +410,7 @@ impl DesktopApp {
             self.tool = Tool::Select;
             self.dragging = false;
             self.wire_segment_drag = None;
-            self.track_slide = None;
+            self.route_drag = None;
             self.wire_vertex_drag = None;
         }
         self.tab = tab;
@@ -1260,6 +1302,21 @@ impl DesktopApp {
                 }
             }
             Tab::Pcb => {
+                if let Some(via) = state.pcb.vias.iter().find(|v| Some(v.id) == self.selected) {
+                    let net = state
+                        .pcb
+                        .nets
+                        .iter()
+                        .find(|n| n.id == via.net_id)
+                        .map_or("?", |n| n.name.as_str());
+                    ui.strong(format!("Via · {net}"));
+                    ui.label(format!(
+                        "Diameter {:.3} mm · Drill {:.3} mm",
+                        via.diameter as f32 / NATIVE_PER_MM,
+                        via.drill as f32 / NATIVE_PER_MM
+                    ));
+                    ui.label("Drag the via to move its connected tracks.");
+                }
                 if let Some(track) = state
                     .pcb
                     .tracks
@@ -1637,7 +1694,7 @@ impl DesktopApp {
             self.status = "Placement paused; edit Properties, then Resume Placement".into();
         }
         if self.dragging
-            && self.track_slide.is_none()
+            && self.route_drag.is_none()
             && (self.tab != Tab::Pcb || !self.connected_tracks)
             && self.wire_vertex_drag.is_none()
             && self.wire_segment_drag.is_none()
@@ -1653,7 +1710,7 @@ impl DesktopApp {
             && ui.input(|i| i.pointer.button_pressed(egui::PointerButton::Secondary))
         {
             self.dragging = false;
-            self.track_slide = None;
+            self.route_drag = None;
             self.status = "Drag canceled".into();
         }
         let mut displaced = Vec::new();
@@ -1703,25 +1760,13 @@ impl DesktopApp {
                 {
                     rejected_drag = Some((id, position, error.to_string()));
                 }
-            } else if let Some((id, index, origin)) = self.track_slide {
-                let offset = Point::new(pointer.x - origin.x, pointer.y - origin.y);
-                if self.push_obstacles {
-                    match eda_engine::push_slide(&state, id, index, offset) {
-                        Ok(edits) => {
-                            displaced.extend(edits.iter().filter(|t| t.id != id).map(|t| t.id));
-                            eda_engine::install_tracks(&mut state, edits);
-                        }
-                        Err(e) => slide_error = Some(e.to_string()),
-                    }
-                } else {
-                    match eda_engine::slide_vertices(&state, id, index, offset) {
-                        Ok(path) => {
-                            if let Some(track) = state.pcb.tracks.iter_mut().find(|t| t.id == id) {
-                                track.vertices = path;
-                            }
-                        }
-                        Err(error) => slide_error = Some(error.to_string()),
-                    }
+            } else if let Some((handle, origin)) = self.route_drag {
+                match eda_engine::commands::edit_routed_copper(
+                    &mut state,
+                    &handle.command(origin, pointer, self.push_obstacles),
+                ) {
+                    Ok(ids) => displaced.extend(ids),
+                    Err(error) => slide_error = Some(error.to_string()),
                 }
             } else if self.connected_tracks
                 && let Some(id) = self.selected
@@ -1888,8 +1933,8 @@ impl DesktopApp {
             && self.tool == Tool::Select
             && let Some(pos) = response.hover_pos()
         {
-            if self.track_slide.is_some()
-                || track_at(
+            let handle = self.route_drag.map(|(handle, _)| handle).or_else(|| {
+                route_handle_at(
                     &state,
                     &view,
                     pos,
@@ -1897,9 +1942,18 @@ impl DesktopApp {
                     self.view_bottom_copper,
                     self.layer,
                 )
-                .is_some()
-            {
+            });
+            if let Some(handle) = handle {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::Move);
+                if self.route_drag.is_none() && !matches!(handle, RouteHandle::Segment(..)) {
+                    painter.text(
+                        pos + Vec2::new(10., 10.),
+                        egui::Align2::LEFT_TOP,
+                        handle.name(),
+                        egui::FontId::proportional(13.),
+                        Color32::WHITE,
+                    );
+                }
             }
             if let Some(error) = &slide_error {
                 painter.text(
@@ -2100,7 +2154,7 @@ impl DesktopApp {
                 } else if let Some((id, _)) = pad_pickup {
                     self.selected = Some(id);
                 } else if self.tab == Tab::Pcb
-                    && let Some((id, index)) = track_at(
+                    && let Some(handle) = route_handle_at(
                         &state,
                         &view,
                         origin,
@@ -2109,11 +2163,14 @@ impl DesktopApp {
                         self.layer,
                     )
                 {
-                    self.selected = Some(id);
+                    self.selected = Some(handle.id());
                     self.dragging = true;
-                    self.track_slide = Some((id, index, view.native(origin, self.grid)));
+                    self.route_drag = Some((handle, view.native(origin, self.grid)));
                     self.drag_offset = Point::default();
-                    self.status = "Sliding track · release to place · Esc to cancel".into();
+                    self.status = format!(
+                        "Dragging {} · release to place · Esc to cancel",
+                        handle.name()
+                    );
                 } else {
                     self.selected = component_at(&state, self.tab, &view, origin);
                 }
@@ -2258,7 +2315,7 @@ impl DesktopApp {
                                 .or_else(|| component_at(&state, self.tab, &view, pointer));
                     }
                     (Tab::Pcb, Tool::Select) => {
-                        self.selected = track_at(
+                        self.selected = route_handle_at(
                             &state,
                             &view,
                             pointer,
@@ -2266,7 +2323,7 @@ impl DesktopApp {
                             self.view_bottom_copper,
                             self.layer,
                         )
-                        .map(|(id, _)| id)
+                        .map(RouteHandle::id)
                         .or_else(|| component_at(&state, self.tab, &view, pointer))
                     }
                     _ => {}
@@ -2334,23 +2391,15 @@ impl DesktopApp {
                             Err(error) => self.status = format!("Drag rejected: {error}"),
                         }
                     }
-                } else if let Some((id, index, origin)) = self.track_slide.take() {
+                } else if let Some((handle, origin)) = self.route_drag.take() {
                     if let Some(reason) = slide_error {
                         self.status = reason;
-                    } else if self.execute_result(Command::SlideTrackSegment {
-                        push_obstacles: self.push_obstacles,
-                        track_id: id,
-                        segment_index: index,
-                        offset: coordinate(Point::new(point.x - origin.x, point.y - origin.y)),
-                    }) {
-                        self.status = if displaced.is_empty() {
-                            "Track placed".into()
-                        } else {
-                            format!(
-                                "Track placed · {} neighboring track(s) pushed",
-                                displaced.len()
-                            )
-                        };
+                    } else if self.execute_result(handle.command(
+                        origin,
+                        point,
+                        self.push_obstacles,
+                    )) {
+                        self.status = format!("{} placed", handle.name());
                     }
                 } else if self.connected_tracks
                     && let Some(component_id) = self.selected
@@ -2380,7 +2429,7 @@ impl DesktopApp {
                 self.dragging = false;
                 self.wire_vertex_drag = None;
                 self.wire_segment_drag = None;
-                self.track_slide = None;
+                self.route_drag = None;
             }
             if response.clicked_by(egui::PointerButton::Secondary) {
                 match self.tool {
@@ -2498,7 +2547,7 @@ impl DesktopApp {
         self.dragging = false;
         self.wire_vertex_drag = None;
         self.wire_segment_drag = None;
-        self.track_slide = None;
+        self.route_drag = None;
         self.symbol = None;
         self.placement_footprint = None;
         self.preview_pin = None;
@@ -2676,7 +2725,7 @@ impl eframe::App for DesktopApp {
             self.dragging = false;
             self.wire_vertex_drag = None;
             self.wire_segment_drag = None;
-            self.track_slide = None;
+            self.route_drag = None;
             self.tool = Tool::Select;
             self.placement_paused = false;
         }
@@ -3296,6 +3345,47 @@ fn component_at_with_radius(
     nearest
         .filter(|(_, gap)| *gap <= radius.powi(2))
         .map(|(id, _)| id)
+}
+
+fn route_handle_at(
+    state: &ProjectState,
+    view: &View,
+    pos: Pos2,
+    top: bool,
+    bottom: bool,
+    active: Layer,
+) -> Option<RouteHandle> {
+    let mask = u64::from(top) | (u64::from(bottom) << 1);
+    let mut best = 36_f32;
+    let mut handle = None;
+    // The exact footprint origin remains a component drag handle.
+    if component_at_with_radius(state, Tab::Pcb, view, pos, 4.).is_some() {
+        return None;
+    }
+    for via in &state.pcb.vias {
+        let gap = view.screen(via.position).distance_sq(pos);
+        if via.layer_mask & mask != 0 && gap < best {
+            best = gap;
+            handle = Some(RouteHandle::Via(via.id, via.position));
+        }
+    }
+    for track in state.pcb.tracks.iter().filter(|t| {
+        t.layer == active
+            && ((top && active == Layer::TopCopper) || (bottom && active == Layer::BottomCopper))
+    }) {
+        for &p in &track.vertices {
+            let gap = view.screen(p).distance_sq(pos);
+            if gap < best
+                && eda_engine::route_nodes::is_route_junction(state, track.net_id, active, p)
+            {
+                best = gap;
+                handle = Some(RouteHandle::Junction(track.id, p));
+            }
+        }
+    }
+    handle.or_else(|| {
+        track_at(state, view, pos, top, bottom, active).map(|(id, i)| RouteHandle::Segment(id, i))
+    })
 }
 
 fn track_at(
