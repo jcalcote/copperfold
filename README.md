@@ -1,4 +1,4 @@
-![Copper traces following the bend of an amber flex circuit](docs/images/copperfold-banner.jpg)
+![Parallel copper traces form an angular fold with a jade underside](docs/images/copperfold-banner.jpg)
 
 # Copperfold
 
