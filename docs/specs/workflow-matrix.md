@@ -1,4 +1,4 @@
-# Altium Designer clone workflow matrix: first slice
+# Copperfold workflow matrix for the first slice
 
 **Status:** Draft evidence baseline  
 **Reference checked:** Altium Designer documentation available 2026-11-30

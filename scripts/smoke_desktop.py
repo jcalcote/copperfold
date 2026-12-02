@@ -9,7 +9,7 @@ import tempfile
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
-EDA = ROOT / "target/debug" / ("eda.exe" if os.name == "nt" else "eda")
+EDA = ROOT / "target/debug" / ("copperfold.exe" if os.name == "nt" else "copperfold")
 
 
 def visible_session(project):

@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/eda-model", "crates/eda-format", "crates/eda-engine", "crates/eda-session", "apps/eda"]
+members = ["crates/eda-model", "crates/eda-format", "crates/eda-engine", "crates/eda-session", "apps/copperfold"]
 resolver = "3"
 
 [workspace.package]

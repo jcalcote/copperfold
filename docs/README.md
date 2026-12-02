@@ -1,4 +1,4 @@
-# Documentation
+# Copperfold documentation
 
 The design documents explain planned changes. Specifications will define behavior that implementations and tests must satisfy. Architecture decision records (ADRs) will record choices and their reasons.
 
@@ -6,7 +6,7 @@ The design documents explain planned changes. Specifications will define behavio
 
 | Document | Status | Scope |
 | --- | --- | --- |
-| [Altium Designer clone](designs/altium-eda-application.md) | Proposed | First complete power and I/O board workflow, shared engine, native files, desktop, CLI, and MCP. |
+| [Copperfold application design](designs/altium-eda-application.md) | Proposed | First complete power and I/O board workflow, shared engine, native files, desktop, CLI, and MCP. |
 
 The accepted [concepts brief](../concepts_brief.md) records the project direction that led to this design.
 

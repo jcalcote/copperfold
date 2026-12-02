@@ -2,7 +2,9 @@
 
 **Status:** Proposed contract
 
-`eda mcp` uses local stdio MCP and forwards to the desktop-owned or background project session. It exposes the same typed queries and mutations defined by [commands.md](commands.md), with no separate model mutation path. The official [Rust MCP SDK](https://github.com/modelcontextprotocol/rust-sdk) documents local stdio transport; the project's adapter and tool schemas remain project-owned.
+`copperfold mcp` uses local stdio MCP and forwards to the desktop-owned or background project session. It exposes the same typed queries and mutations defined by [commands.md](commands.md), with no separate model mutation path. The official [Rust MCP SDK](https://github.com/modelcontextprotocol/rust-sdk) documents local stdio transport; the project's adapter and tool schemas remain project-owned.
+
+The MCP handshake identifies the server as `copperfold` and displays the title **Copperfold**. Existing client configurations can use the renamed executable with their current project arguments and `eda.*` tool names.
 
 ## Discovery and tools
 

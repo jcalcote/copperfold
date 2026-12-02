@@ -22,7 +22,7 @@ jobs:
       - name: Run Clippy
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: Build desktop and MCP executable
-        run: cargo build --locked -p eda
+        run: cargo build --locked -p copperfold
       - name: Exercise native stdio MCP, save and reopen
         run: python scripts/smoke_mcp.py
       - name: Exercise visible desktop ownership on Linux

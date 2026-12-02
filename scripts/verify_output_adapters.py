@@ -7,7 +7,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-EDA = Path(__file__).resolve().parents[1] / "target/debug/eda"
+EDA = Path(__file__).resolve().parents[1] / "target/debug/copperfold"
 
 
 def compare(project, desktop):

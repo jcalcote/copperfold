@@ -24,7 +24,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 def cli(*arguments):
     result = subprocess.run(
-        [str(ROOT / "target" / "debug" / "eda"), *map(str, arguments)],
+        [str(ROOT / "target" / "debug" / "copperfold"), *map(str, arguments)],
         check=True,
         capture_output=True,
         text=True,
@@ -49,7 +49,7 @@ def native_reference(project, new_hole_project=None):
 def build_verifiers():
     subprocess.run(["cargo", "build", "-q", "-p", "eda-engine", "--example", "cam_reference"],
                    cwd=ROOT, check=True)
-    subprocess.run(["cargo", "build", "-q", "-p", "eda"], cwd=ROOT, check=True)
+    subprocess.run(["cargo", "build", "-q", "-p", "copperfold"], cwd=ROOT, check=True)
 
 
 def main():

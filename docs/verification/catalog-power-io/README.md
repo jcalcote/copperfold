@@ -20,7 +20,7 @@ From the repository root, build the desktop and native geometry reference, then 
 cargo build --locked --workspace --all-targets
 work=$(mktemp -d)
 cp -r fixtures/catalog_power_io "$work/board"
-target/debug/eda desktop "$work/board/design.edaproj"
+target/debug/copperfold desktop "$work/board/design.edaproj"
 ```
 
 In the open desktop select the fabrication Output Job and click **Generate Outputs**. Leave the project open while comparing the three adapters. In a shell with the same `work` path, run the checks below using Python with `gerbonara==1.6.3` installed.

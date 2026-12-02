@@ -1,11 +1,11 @@
-# Altium Designer Clone — Concept Brief
+# Copperfold — Concept Brief
 
 * **Author:** John Calcote
 * **Date:** 2026-11-27
 
 ## Overview
 
-Build an Altium Designer clone: a native electronic design automation (EDA) application in Rust that becomes a practical substitute for Altium Designer. “Clone” names the product and experience goal. For a supported workflow, an Altium user should find the same or sufficiently similar functions, interface, and interaction patterns that the choice of application ceases to matter in ordinary use. Altium changes over time, so a fixed claim of complete feature coverage is not the finish line. The desktop interface, command-line interface (CLI), and built-in Model Context Protocol (MCP) API will operate through one design engine. A person or agent should be able to inspect a design, make a controlled change, understand its effects, and generate the same outputs from the same project state.
+Build an Altium Designer clone: a native electronic design automation (EDA) application in Rust that becomes a practical substitute for Altium Designer. Copperfold is the product name. “Clone” describes the workflow and experience goal. For a supported workflow, an Altium user should find the same or sufficiently similar functions, interface, and interaction patterns that the choice of application ceases to matter in ordinary use. Altium changes over time, so a fixed claim of complete feature coverage is not the finish line. The desktop interface, command-line interface (CLI), and built-in Model Context Protocol (MCP) API will operate through one design engine. A person or agent should be able to inspect a design, make a controlled change, understand its effects, and generate the same outputs from the same project state.
 
 The first slice is a small, complete two-layer board: schematic capture, footprint assignment, board layout, manual routing, basic electrical and design-rule checks (ERC and DRC), and fabrication output. The desktop application, CLI, and MCP server must run on Windows, macOS, and Linux for this slice. Each later slice should expand Altium workflow coverage without treating this first board as a universal switching threshold. Projects will use an evolvable native format.
 

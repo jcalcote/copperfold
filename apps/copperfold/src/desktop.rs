@@ -66,7 +66,7 @@ pub fn run(path: &Path) -> Result<()> {
         ..Default::default()
     };
     eframe::run_native(
-        "Altium Designer Clone",
+        "Copperfold",
         options,
         Box::new(move |_context| Ok(Box::new(ui::DesktopApp::new(client.clone(), host)))),
     )

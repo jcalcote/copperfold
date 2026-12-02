@@ -7,10 +7,10 @@ import zipfile
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 LAUNCH = """@echo off
-"%~dp0eda.exe" desktop "%~dp0Power IO\\power_io.edaproj"
+"%~dp0copperfold.exe" desktop "%~dp0Power IO\\power_io.edaproj"
 if errorlevel 1 pause
 """
-README = """EDA2 Windows x64 desktop preview
+README = """Copperfold Windows x64 desktop preview
 
 Extract the entire ZIP into a writable folder. Open Catalog Power IO.cmd launches the
 new catalog board with its embedded LED, headers and resistor. Open Power IO.cmd
@@ -20,7 +20,7 @@ board. In the PCB editor, Ctrl+W starts interactive routing and Esc cancels it.
 To reopen the project, use the same launcher. Your edits are saved in Power IO.
 
 The executable also supports CLI and stdio MCP. For example, in PowerShell in
-the extracted folder, run .\\eda.exe cli ".\\Power IO\\power_io.edaproj" drc
+the extracted folder, run .\\copperfold.exe cli ".\\Power IO\\power_io.edaproj" drc
 The supplied routed fixture starts with zero design-rule findings.
 """
 
@@ -35,7 +35,7 @@ def package(executable, destination):
             raise ValueError("expected an x86-64 Windows PE executable")
     destination.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(destination, "w", zipfile.ZIP_DEFLATED) as archive:
-        archive.write(executable, "eda.exe")
+        archive.write(executable, "copperfold.exe")
         for path in sorted((ROOT / "fixtures/power_io_routed").glob("*.eda*")):
             if path.is_file():
                 archive.write(path, f"Power IO/{path.name}")
@@ -47,7 +47,7 @@ def package(executable, destination):
         archive.writestr("README.txt", README.replace("\n", "\r\n"))
     with zipfile.ZipFile(destination) as archive:
         assert archive.testzip() is None
-        assert archive.read("eda.exe") == executable.read_bytes()
+        assert archive.read("copperfold.exe") == executable.read_bytes()
     print(f"{hashlib.sha256(destination.read_bytes()).hexdigest()}  {destination}")
 
 

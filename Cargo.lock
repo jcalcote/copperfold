@@ -372,6 +372,24 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "be95d4a884358a21a199689323c29e9256b4a1b315e22f183d155422041d3a9a"
 
 [[package]]
+name = "copperfold"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "eda-engine",
+ "eda-format",
+ "eda-model",
+ "eda-session",
+ "eframe",
+ "rfd",
+ "rmcp",
+ "serde",
+ "serde_json",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
 name = "core-foundation"
 version = "0.9.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -619,24 +637,6 @@ checksum = "31bcbef0d4263a63eb32c4834e5d711613035ce1333468e107d928923e21e6e2"
 dependencies = [
  "bytemuck",
  "emath",
-]
-
-[[package]]
-name = "eda"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "eda-engine",
- "eda-format",
- "eda-model",
- "eda-session",
- "eframe",
- "rfd",
- "rmcp",
- "serde",
- "serde_json",
- "tokio",
- "uuid",
 ]
 
 [[package]]

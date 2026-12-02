@@ -1,5 +1,6 @@
 [package]
-name = "eda"
+name = "copperfold"
+description = "Schematic capture and PCB layout with a shared desktop, CLI, and MCP engine"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

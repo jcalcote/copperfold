@@ -5,8 +5,8 @@ use eda_session::host::Host;
 use eda_session::ipc::{Client, Operation, Response};
 use eda_session::owner::{OwnerError, SessionMode};
 use rmcp::model::{
-    CallToolRequestParams, CallToolResponse, CallToolResult, InitializeResult, ListToolsResult,
-    PaginatedRequestParams, ServerCapabilities, Tool,
+    CallToolRequestParams, CallToolResponse, CallToolResult, Implementation, InitializeResult,
+    ListToolsResult, PaginatedRequestParams, ServerCapabilities, Tool,
 };
 use rmcp::service::{RequestContext, RoleServer, ServiceExt};
 use rmcp::{ErrorData as McpError, ServerHandler};
@@ -214,6 +214,7 @@ impl EdaMcp {
 impl ServerHandler for EdaMcp {
     fn get_info(&self) -> InitializeResult {
         InitializeResult::new(ServerCapabilities::builder().enable_tools().build())
+            .with_server_info(Implementation::new(env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION")).with_title("Copperfold"))
             .with_instructions("Use eda.project_get and object queries to discover IDs and revisions. Every mutation requires expected_revision. The project owner serializes desktop and agent edits.")
     }
 

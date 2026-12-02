@@ -23,7 +23,7 @@ def main():
             ignore=shutil.ignore_patterns(".eda", "outputs"),
         )
         process = subprocess.Popen(
-            [str(ROOT / "target" / "debug" / ("eda.exe" if os.name == "nt" else "eda")), "mcp", str(project / "power_io.edaproj")],
+            [str(ROOT / "target" / "debug" / ("copperfold.exe" if os.name == "nt" else "copperfold")), "mcp", str(project / "power_io.edaproj")],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -56,7 +56,7 @@ def main():
             assert "error" not in answer, answer
             return answer["result"]
 
-        request(
+        info = request(
             "initialize",
             {
                 "protocolVersion": "2025-06-18",
@@ -64,6 +64,7 @@ def main():
                 "clientInfo": {"name": "eda-smoke", "version": "1"},
             },
         )
+        assert info["serverInfo"]["name"] == "copperfold", info["serverInfo"]
         request("notifications/initialized", notification=True)
         tools = request("tools/list")["tools"]
         names = {tool["name"] for tool in tools}

@@ -1,6 +1,6 @@
 # Project instructions
 
-This repository builds an **Altium Designer clone**, not a general EDA application. The target is Altium's functions and familiar user experience for each supported workflow, expanding slice by slice. A future Altium user should be able to perform ordinary supported work without caring which application they opened.
+This repository builds **Copperfold**, an **Altium Designer clone**. The repository and executable use the lowercase name `copperfold`. The target is Altium's functions and familiar user experience for each supported workflow, expanding slice by slice. A future Altium user should be able to perform ordinary supported work without caring which application they opened.
 
 ## Decision rule
 

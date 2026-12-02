@@ -2390,7 +2390,7 @@ impl DesktopApp {
             .parent()
             .unwrap_or_else(|| std::path::Path::new("."));
         let Some(path) = rfd::FileDialog::new()
-            .add_filter("EDA project", &["edaproj"])
+            .add_filter("Copperfold project", &["edaproj"])
             .set_directory(directory)
             .pick_file()
         else {

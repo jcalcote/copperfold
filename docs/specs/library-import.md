@@ -7,9 +7,9 @@ On a schematic, open **Components → Import Library Part…**. Leave the source
 The desktop performs catalog lookups off the UI thread. Only import edits the project. Desktop, CLI and MCP use the same provider registry and project command. The following commands use the official Base catalog. For an entirely offline first run, replace `official:base` with `fixtures/libraries/LibrePCB_Base.lplib` from the repository root.
 
 ```sh
-eda cli design.edaproj library-search librepcb official:base BC817
-eda cli design.edaproj library-preview librepcb official:base a30db46d-fbc1-410c-950a-d1354cef9aa1
-eda cli design.edaproj library-import librepcb official:base a30db46d-fbc1-410c-950a-d1354cef9aa1
+copperfold cli design.edaproj library-search librepcb official:base BC817
+copperfold cli design.edaproj library-preview librepcb official:base a30db46d-fbc1-410c-950a-d1354cef9aa1
+copperfold cli design.edaproj library-import librepcb official:base a30db46d-fbc1-410c-950a-d1354cef9aa1
 ```
 
 CLI import saves when it started the project owner. When attached to an existing owner it leaves the edit in that session. MCP exposes `eda.library_search(provider, source, query)`, `eda.library_preview(provider, source, key)`, and `eda.library_import(provider, source, key, expected_revision)`. Preview returns native definitions and notices. Import returns the transaction, revision, and changed IDs.

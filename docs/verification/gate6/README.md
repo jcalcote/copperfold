@@ -31,14 +31,14 @@ On a private software-rendered Linux X11 display at 150% scaling, the app showed
 | Windows x64 GNU | Locked release `eda.exe` linked on Fedora with MinGW-w64. PE headers identify x86-64. The static import table contains Windows system DLLs. The ZIP includes the executable, six native Power IO files and a double-click launcher. | Native launch, GPU/driver behavior, named-pipe attachment, desktop interactions and storage flush measurements on Windows |
 | Apple Silicon | Workspace and all targets passed cross-target Clippy with warnings denied. The application build reached linking. Rust reported missing Xcode/macOS SDK discovery on this Linux host. | Linked macOS build, native socket and filesystem behavior, windowing and input on a Mac |
 
-On the Windows laptop, extract the entire local `dist/eda2-windows-x64.zip` into a writable folder and double-click **Open Power IO.cmd**. Choose the PCB tab to see the routed board. The launcher keeps the console open on failure so its diagnostic can be read. The package is intended for local testing.
+On the Windows laptop, extract the entire local `dist/copperfold-windows-x64.zip` into a writable folder and double-click **Open Power IO.cmd**. Choose the PCB tab to see the routed board. The launcher keeps the console open on failure so its diagnostic can be read. The package is intended for local testing.
 
 To rebuild the Windows archive from Linux with the pinned Rust toolchain and a MinGW-w64 linker on PATH:
 
 ```sh
 rustup target add x86_64-pc-windows-gnu
-cargo build --locked --release -p eda --target x86_64-pc-windows-gnu
-python3 scripts/package_windows.py target/x86_64-pc-windows-gnu/release/eda.exe dist/eda2-windows-x64.zip
+cargo build --locked --release -p copperfold --target x86_64-pc-windows-gnu
+python3 scripts/package_windows.py target/x86_64-pc-windows-gnu/release/copperfold.exe dist/copperfold-windows-x64.zip
 ```
 
 The local CI definition now includes native stdio save/reopen and visible-owner attach/DRC checks on all three runners. The visible-owner smoke verifies IPC and application liveness. The Linux walkthrough above exercises input and drawing. No hosted workflow was dispatched. [CI definition](../../../.github/workflows/ci.yml) · [Benchmark results](../../benchmarks/reference-machine.md#gate-6-mixed-object-save-all-2026-12-01) · [Rust macOS linking requirements](https://doc.rust-lang.org/rustc/platform-support/apple-darwin.html)
