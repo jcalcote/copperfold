@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-labelledby="title">
+  <title id="title">Copperfold folded circuit emblem</title>
+  <!-- Rear upper and lower ribbon surfaces -->
+  <g stroke="#F5B36D" stroke-width="1.5" stroke-linejoin="round">
+    <path fill="#A84B20" d="M43 9 H96 Q102 9 106 14 L124 36 H54 L22 65 8 51Z"/>
+    <path fill="#A84B20" d="M8 72 51 92 H117 L91 119 H43 Q36 119 31 114 L8 91Z"/>
+    <!-- Lower forward face -->
+    <path fill="#C66B32" d="M8 72 25 57 94 119 H43 Q36 119 31 114 L8 91 Q3 85 8 72Z"/>
+    <!-- Bright upper fold -->
+    <path fill="#E99650" d="M43 9 H74 L12 78 Q7 84 8 91 Q4 86 4 78 V54 Q4 47 9 42 L35 14 Q39 9 43 9Z"/>
+  </g>
+  <!-- Etched traces, with open vias -->
+  <g fill="none" stroke="#FFD095" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M73 19 H94 L102 27"/><circle cx="105" cy="30" r="3"/>
+    <path d="M65 28 H84"/><circle cx="87" cy="28" r="3"/>
+    <path d="M20 79 V88 L42 110"/><circle cx="45" cy="113" r="3"/>
+    <path d="M31 82 59 110"/><circle cx="62" cy="113" r="3"/>
+  </g>
+</svg>
