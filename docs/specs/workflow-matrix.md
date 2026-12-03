@@ -82,6 +82,12 @@ The supported junction and via drags reshape nearby connected track segments. A 
 
 To verify, activate Bottom with both layers visible on a copy of Power IO. Start a route on U2's top-only pad and confirm the active tab and first segment switch to Top. Repeat from a through-hole pad using `L` before the first segment and confirm there is no via. In a separate route, place a segment, change layers with numpad `*` or the `Ctrl+L` layer list, finish, and inspect the via and copper on both layers.
 
+### W08-07
+
+**Chamfer a committed square corner by dragging its vertex** · **Open**, 2026-12-02. Copperfold can grow the diagonal again during the original slide, and Undo restores the previous route after release. Once the square corner is committed, picking the bend selects an adjacent segment. Altium supports dragging the corner with **Vertex Action → Deform** to introduce a diagonal. [Altium interactive sliding](https://www.altium.com/documentation/altium-designer/pcb/routing/interactive)
+
+To verify, collapse the J3–U2 chamfer on a copy of routed Power IO, release, then start a new drag on the square vertex. Grow a 45° chamfer without undoing the earlier edit. Check pad connections and clearance, then undo the vertex drag and confirm the square corner returns.
+
 ### W14-01
 
 **Find the working layer and isolate it** · **Open**, 2026-12-02. Copperfold puts Top copper and Bottom copper in Properties and offers individual visibility checkboxes in View Configuration. Altium places a tab for each visible layer along the bottom edge of the PCB canvas and distinguishes the active tab. Designers can switch working layers while viewing both sides, or use `Shift+S` to cycle enabled Single Layer Modes and focus on the working layer. [Altium PCB layer tabs and display modes](https://www.altium.com/documentation/altium-designer/pcb/your-view-of-the-board)
