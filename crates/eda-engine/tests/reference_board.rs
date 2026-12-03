@@ -1202,6 +1202,13 @@ fn explicit_junction_connects_crossing_wires() {
             .iter()
             .any(|net| net.names == ["A"] || net.names == ["B"])
     );
+    let conflicts: Vec<_> = checks::erc(engine.snapshot())
+        .into_iter()
+        .filter(|f| f.rule_id == "ERC_MULTIPLE_NET_NAMES")
+        .collect();
+    assert_eq!(conflicts.len(), 1);
+    assert_eq!(conflicts[0].object_ids.len(), 2);
+    assert!(conflicts[0].position.is_some());
     let junction_id = engine.snapshot().schematic.junctions[0].id;
     for command in [
         Command::MoveJunction {

@@ -137,7 +137,27 @@ pub fn erc(state: &ProjectState) -> Vec<Finding> {
             findings.push(item);
         }
     }
+    let labels: HashMap<_, _> = state.schematic.labels.iter().map(|l| (l.id, l)).collect();
     for net in nets {
+        if net.names.len() > 1 {
+            let mut members: Vec<_> = net
+                .drawing_ids
+                .iter()
+                .filter_map(|id| labels.get(id).copied())
+                .collect();
+            members.sort_by_key(|l| (l.name.to_lowercase(), l.id));
+            if let Some(first) = members.first() {
+                findings.push(located(
+                    finding(
+                        "ERC_MULTIPLE_NET_NAMES",
+                        document_id,
+                        members.iter().map(|l| l.id).collect(),
+                        format!("Net has multiple names: {}", net.names.join(", ")),
+                    ),
+                    first.position,
+                ));
+            }
+        }
         let outputs: Vec<_> = net
             .pins
             .iter()

@@ -302,3 +302,7 @@ Component Properties lists pins with links to their transferred pads. Pad Proper
 ### Move or remove explicit schematic junctions
 
 Manual Junction Properties exposes coordinates and deletion. Delete also operates on the selected explicit junction. Automatic branch dots follow wire geometry. Public reference checked 2026-12-03. [Altium documentation](https://www.altium.com/documentation/altium-designer/schematic/creating-circuit-connectivity)
+
+### Locate and repair conflicting names on a compiled net
+
+Validate PCB Project reports distinct net names on a connected net, with links to each participating label. Case-only differences use the compiler’s existing name normalization. Public reference checked 2026-12-03. [Altium documentation](https://www.altium.com/documentation/altium-designer/schematic/design-validation)

@@ -41,3 +41,7 @@ Probed J3 pin 3 from schematic Properties, found the IO_IN pad selected on the P
 ## Move or remove explicit schematic junctions
 
 Placed and selected an explicit junction near J3, moved it to X = 150 mm, deleted it and used Undo. Session readback confirmed the junction count went from nine to eight and back to nine. A crossing-wire regression checked that both move and delete separate the two nets and undo rejoins them. [Desktop capture](junction-moved.png)
+
+## Locate and repair conflicting names on a compiled net
+
+Added 12V_INPUT to VIN12. Messages reported one conflict with both label names. Selected the new label from Messages, deleted it and reran validation. The desktop and attached session reported zero findings. [Desktop capture](erc-alias.png)
