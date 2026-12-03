@@ -33,3 +33,7 @@ Added a second instance of the C1 library component as C4 to the disposable sche
 ## Inspect and verify generated output files in the desktop
 
 Opened the 262-byte outline Gerber from the generated set. It matched the manifest. Changed the case of seven characters on disk and used Recheck File. The desktop flagged the mismatch despite the unchanged length. [Desktop capture](inspect-changed.png)
+
+## Cross-probe schematic pins and board pads in both directions
+
+Probed J3 pin 3 from schematic Properties, found the IO_IN pad selected on the PCB, and returned to the exact J3 input pin by clicking the pad's Cross Probe command. The project remained at revision zero. [Desktop capture](probe-return.png)

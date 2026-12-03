@@ -294,3 +294,7 @@ Report Outputs offers a project BOM with a grouped preview and CSV generation. I
 ### Inspect and verify generated output files in the desktop
 
 Select a generated file to inspect its first 16 KiB of text and verify its complete SHA-256 and length. Recheck rereads the file from its generated folder. Public reference checked 2026-12-03. [Altium documentation](https://www.altium.com/documentation/altium-designer/preparing-for-manufacture/output-jobs)
+
+### Cross-probe schematic pins and board pads in both directions
+
+Component Properties lists pins with links to their transferred pads. Pad Properties links back to each matching schematic pin. The lookup shares the ECO mapping and marks the terminal in the destination document. Public reference checked 2026-12-03. [Altium documentation](https://www.altium.com/documentation/altium-designer/sch-pcb/cross-probing-selecting)

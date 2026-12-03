@@ -128,7 +128,12 @@ fn detached_routes(
     affected
 }
 
-fn mapping(state: &ProjectState, component_id: Id, pin_id: Id, number: &str) -> Option<Id> {
+pub fn mapped_footprint_pad(
+    state: &ProjectState,
+    component_id: Id,
+    pin_id: Id,
+    number: &str,
+) -> Option<Id> {
     let component = state
         .schematic
         .components
@@ -236,10 +241,9 @@ pub fn propose(state: &ProjectState, revision: ProjectRevision) -> EcoProposal {
                     .iter()
                     .find(|symbol| symbol.id == source.symbol_id)
                     .is_none_or(|symbol| {
-                        symbol
-                            .pins
-                            .iter()
-                            .any(|pin| mapping(state, source.id, pin.id, &pin.number).is_none())
+                        symbol.pins.iter().any(|pin| {
+                            mapped_footprint_pad(state, source.id, pin.id, &pin.number).is_none()
+                        })
                     });
                 let connected_removed = old_pads
                     .iter()
@@ -388,7 +392,7 @@ pub fn propose(state: &ProjectState, revision: ProjectRevision) -> EcoProposal {
         let mut invalid = false;
         for pin in &net.pins {
             let Some(footprint_pad_id) =
-                mapping(state, pin.component_id, pin.symbol_pin_id, &pin.number)
+                mapped_footprint_pad(state, pin.component_id, pin.symbol_pin_id, &pin.number)
             else {
                 invalid = true;
                 continue;

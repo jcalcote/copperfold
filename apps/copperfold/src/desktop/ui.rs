@@ -1403,6 +1403,7 @@ impl DesktopApp {
                     .find(|component| Some(component.id) == self.selection.single())
                     .filter(|_| self.tool != Tool::Component)
                 {
+                    self.probe_component_pins(ui, &state, component);
                     if self.component_draft.as_ref().map(|draft| draft.id) != Some(component.id) {
                         self.component_draft = Some(ComponentDraft {
                             id: component.id,
@@ -1579,6 +1580,7 @@ impl DesktopApp {
                         .find(|p| Some(p.id) == self.selection.single())
                     {
                         ui.strong(format!("Pad {}", pad.number));
+                        self.probe_pad_pins(ui, &state, pad);
                         if let Some(net) = state.pcb.nets.iter().find(|n| Some(n.id) == pad.net_id)
                         {
                             ui.label(&net.name);
