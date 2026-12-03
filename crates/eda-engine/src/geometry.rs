@@ -426,6 +426,37 @@ pub fn copper_groups(shapes: &[&Copper]) -> Vec<usize> {
     (0..shapes.len()).map(|i| root(&mut parent, i)).collect()
 }
 
+/// Flood physically touching copper on intersecting layers, including shorts
+/// across logical net names. A multi-segment track retains one selection ID.
+pub fn connected_copper(state: &ProjectState, seed: Id) -> Vec<Id> {
+    let shapes = copper(state);
+    let mut reached: std::collections::HashSet<Id> = std::collections::HashSet::new();
+    let mut queue: Vec<usize> = Vec::new();
+    let mut by_id: HashMap<Id, Vec<usize>> = HashMap::new();
+    for (i, s) in shapes.iter().enumerate() {
+        by_id.entry(s.object_id).or_default().push(i);
+    }
+    if let Some(parts) = by_id.get(&seed) {
+        reached.insert(seed);
+        queue.extend(parts);
+    }
+    while let Some(i) = queue.pop() {
+        let a = shapes[i];
+        for b in &shapes {
+            if a.layers & b.layers != 0
+                && !reached.contains(&b.object_id)
+                && separation(a.shape, b.shape) == 0.
+            {
+                reached.insert(b.object_id);
+                queue.extend(&by_id[&b.object_id]);
+            }
+        }
+    }
+    let mut ids: Vec<_> = reached.into_iter().collect();
+    ids.sort_unstable();
+    ids
+}
+
 #[cfg(test)]
 mod diagnostic_points {
     use super::*;

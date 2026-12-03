@@ -37,3 +37,7 @@ Selected the two IO_IN tracks from the PCB panel. The measurement listed two top
 ## Measure clearance between copper primitives
 
 Clicked J1’s two 1.8 mm lands. The marker appeared between them and reported 0.740 mm, consistent with 2.540 mm pitch minus the land diameter. [Desktop capture](pad-gap.png)
+
+## Select physically connected copper
+
+Clicked J1’s GND pad. Properties counted 11 pads, 18 tracks and eight vias on the two-layer island, totaling 37 selected objects. The project revision stayed zero. [Desktop capture](connected.png)

@@ -633,6 +633,42 @@ impl Selection {
     }
 }
 
+impl DesktopApp {
+    pub(super) fn begin_copper_selection(&mut self, tool: Tool) {
+        self.reset_editor_interaction();
+        self.tool = tool;
+        self.status = "Click copper to select its physical connections · Esc to cancel".into();
+    }
+    pub(super) fn pick_copper_selection(
+        &mut self,
+        r: &egui::Response,
+        view: &View,
+        state: &ProjectState,
+    ) {
+        if r.secondary_clicked() {
+            self.reset_editor_interaction();
+            return;
+        }
+        if r.clicked()
+            && let Some(pos) = r.interact_pointer_pos()
+        {
+            let seed = self
+                .pick_candidates(state, view, pos)
+                .into_iter()
+                .find(|(id, _)| !state.pcb.components.iter().any(|c| c.id == *id));
+            if let Some((id, _)) = seed {
+                self.selection.ids = eda_engine::geometry::connected_copper(state, id);
+                self.tool = Tool::Select;
+                self.status = format!(
+                    "Selected {} connected copper objects",
+                    self.selection.ids.len()
+                );
+                self.reveal(PanelTab::Properties);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

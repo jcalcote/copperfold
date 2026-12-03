@@ -122,6 +122,7 @@ enum Tool {
     Unroute,
     Measure,
     MeasurePrimitives,
+    ConnectedCopper,
     BreakWire,
     EditOutline,
     RedefineOutline,
@@ -920,6 +921,8 @@ impl DesktopApp {
                         return;
                     }
                     ui.menu_button("Select", |ui| {
+                        if ui.button("Connected Copper    Ctrl+H").clicked(){self.begin_copper_selection(Tool::ConnectedCopper);ui.close();}
+
                         if ui
                             .add_enabled(
                                 !self.pcb_ui.popup_enabled,
@@ -2927,6 +2930,10 @@ impl DesktopApp {
             }
             return;
         }
+        if self.tool == Tool::ConnectedCopper {
+            self.pick_copper_selection(&response, &view, &state);
+            return;
+        }
         if self.tool == Tool::MeasurePrimitives {
             self.measure_primitives(&response, &painter, &view, &state);
             return;
@@ -3712,6 +3719,13 @@ impl DesktopApp {
             && ui.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::M))
         {
             self.start_measurement();
+            return;
+        }
+        if editor_shortcuts
+            && self.tab == Tab::Pcb
+            && ui.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::H))
+        {
+            self.begin_copper_selection(Tool::ConnectedCopper);
             return;
         }
         if editor_shortcuts
