@@ -43,6 +43,10 @@ pub enum Command {
     RestoreSchematic {
         schematic: Box<eda_model::Schematic>,
     },
+    SetDesignatorStyle {
+        component_id: Id,
+        style: Option<eda_model::pcb::DesignatorStyle>,
+    },
     SetViaDimensions {
         via_id: Id,
         diameter: String,
@@ -1218,6 +1222,22 @@ fn apply(state: &mut ProjectState, command: Command) -> Result<ApplyEffects, Eng
             eda_format::project_io::validate_project(state)
                 .map_err(|e| EngineError::IncompatibleHistory(e.to_string()))?;
             Ok((vec![], vec![state.schematic.id], vec![]))
+        }
+        Command::SetDesignatorStyle {
+            component_id,
+            style,
+        } => {
+            if style.is_some_and(|s| !s.valid()) {
+                return Err(EngineError::InvalidGeometry);
+            }
+            let part = state
+                .pcb
+                .components
+                .iter_mut()
+                .find(|c| c.id == component_id)
+                .ok_or(EngineError::UnknownId)?;
+            part.legend = style;
+            Ok((vec![component_id], vec![state.pcb.id], vec![]))
         }
         Command::SetViaDimensions {
             via_id,

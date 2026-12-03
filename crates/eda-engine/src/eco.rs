@@ -345,6 +345,7 @@ pub fn propose(state: &ProjectState, revision: ProjectRevision) -> EcoProposal {
         let footprint_id = source.footprint_id.unwrap_or_else(Id::nil);
         let position = Point::new(24_000_000, 2_000_000 + index as i64 * 1_500_000);
         let component = BoardComponent {
+            legend: None,
             id: pcb_id,
             source_component_id: source.id,
             footprint_id,

@@ -18,6 +18,7 @@ mod similar;
 mod vertices;
 mod zoom;
 use selection::{SchematicFilter, Selection};
+mod designators;
 mod documents;
 use documents::{CloseTarget, Documents};
 mod panel_groups;
@@ -241,6 +242,8 @@ pub struct DesktopApp {
     zoom_request: Option<f32>,
     last_canvas_pointer: Option<(Tab, Pos2)>,
     similar: similar::Similar,
+    designator_editor: Option<designators::Editor>,
+    plotted_legend: bool,
     holes: holes::HoleEditor,
     measurement: measure::Measurement,
     via_draft: Option<placement::ViaDraft>,
@@ -381,6 +384,8 @@ impl DesktopApp {
             zoom_request: None,
             last_canvas_pointer: None,
             similar: Default::default(),
+            designator_editor: None,
+            plotted_legend: false,
             holes: Default::default(),
             measurement: Default::default(),
             via_draft: None,
@@ -603,6 +608,7 @@ impl DesktopApp {
         self.page_draft = None;
         self.jump_marker = None;
         self.similar.seed = None;
+        self.designator_editor = None;
         self.jump.open = false;
         self.pcb_ui.clear_gesture();
         self.selection.replace(None);
@@ -1291,6 +1297,7 @@ impl DesktopApp {
         ui.checkbox(&mut self.show_pcb_grid, "Show Grid");
         ui.checkbox(&mut self.view_connections, "Connection lines");
         ui.checkbox(&mut self.view_designators, "Component designators");
+        ui.checkbox(&mut self.plotted_legend, "Preview plotted overlay");
         ui.checkbox(&mut self.view_comments, "Component comments");
         if let Some(state) = &self.state {
             egui::ComboBox::from_id_salt("highlight_net")
@@ -1781,6 +1788,9 @@ impl DesktopApp {
                             component.rotation,
                             component.bottom,
                         );
+                        if ui.button("Overlay Designator…").clicked() {
+                            self.designator_editor = Some(component.into());
+                        }
                         if !self.dragging
                             && ui
                                 .button("Rotate 90°")
@@ -2563,6 +2573,7 @@ impl DesktopApp {
             mode: self.pcb_ui.mode,
             connections: self.view_connections,
             designators: self.view_designators,
+            plotted: self.plotted_legend,
             comments: self.view_comments,
             highlight: self.highlight_net,
         };
@@ -4120,6 +4131,7 @@ impl eframe::App for DesktopApp {
         self.jump_dialog(ui.ctx());
         self.zoom_dialog(ui.ctx());
         self.similar_dialog(ui.ctx());
+        self.designator_dialog(ui.ctx());
     }
 }
 
@@ -5174,6 +5186,7 @@ struct PcbViewOptions {
     mask: [bool; 2],
     paste: [bool; 2],
     designators: bool,
+    plotted: bool,
     comments: bool,
     top: bool,
     bottom: bool,
@@ -5540,10 +5553,23 @@ fn draw_pcb_overlay(
                     ),
                 ));
             }
-        } else {
+        } else if !options.plotted {
             painter.rect_stroke(rect, 1.0, Stroke::new(1.0, color), egui::StrokeKind::Middle);
         }
-        if options.designators {
+        if options.designators && (component.legend.is_some() || options.plotted) {
+            let screen = |p: eda_engine::geometry::P| {
+                view.screen(Point::new(p.x.round() as i64, p.y.round() as i64))
+            };
+            for stroke in eda_engine::legend::designator(component) {
+                painter.line_segment(
+                    [screen(stroke.from), screen(stroke.to)],
+                    Stroke::new(
+                        (stroke.width as f32 / NATIVE_PER_MM * view.camera.scale).max(0.5),
+                        color,
+                    ),
+                );
+            }
+        } else if options.designators {
             painter.text(
                 rect.left_top() + Vec2::new(1.0, -7.0),
                 egui::Align2::LEFT_BOTTOM,

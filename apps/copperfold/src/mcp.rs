@@ -36,6 +36,9 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
         };
         properties.insert((*name).into(), json!({"type": kind}));
     }
+    if tool == "eda.pcb_set_designator_style" {
+        properties.insert("style".into(),json!({"type":["object","null"],"description":"Manual style in native lengths (10000 per mil). Offsets and quarter-turn rotation are footprint-local.","required":["offset","height","stroke","rotation","visible"],"properties":{"offset":{"type":"object","properties":{"x":{"type":"integer"},"y":{"type":"integer"}},"required":["x","y"]},"height":{"type":"integer","minimum":1},"stroke":{"type":"integer","minimum":1},"rotation":{"enum":[0,90,180,270]},"visible":{"type":"boolean"}}}));
+    }
     if matches!(
         tool,
         "eda.pcb_slide_track_segment" | "eda.pcb_commit_route" | "eda.pcb_commit_route_with_vias"
@@ -85,6 +88,7 @@ fn definitions() -> Vec<Tool> {
         ("eda.project_open", "Return this server's attached visible or background project session.", vec![]),
         ("eda.history_actions","Describe the undo and redo tips, including action, origin and transaction ID.",vec![]),
         ("eda.project_get", "Read the project tree and revision token.", vec![]),
+        ("eda.pcb_set_designator_style","Edit component-local PCB designator dimensions, position and visibility. Use null style to restore default artwork.",vec!["expected_revision","component_id","style"]),
         ("eda.pcb_set_via_dimensions","Set the copper diameter and drilled hole of a placed via.",vec!["expected_revision","via_id","diameter","drill","unit"]),
         ("eda.pcb_set_mounting_hole","Add a nonplated hole or edit an existing hole using optional hole_id.",vec!["expected_revision","position","diameter","unit"]),
         ("eda.pcb_remove_mounting_hole","Delete a nonplated board hole.",vec!["expected_revision","hole_id"]),
@@ -238,6 +242,7 @@ impl EdaMcp {
             _ => {
                 let command_name = match name {
                     "eda.schematic_add_component" => "add_component",
+                    "eda.pcb_set_designator_style" => "set_designator_style",
                     "eda.pcb_set_via_dimensions" => "set_via_dimensions",
                     "eda.pcb_set_mounting_hole" => "set_mounting_hole",
                     "eda.pcb_remove_mounting_hole" => "remove_mounting_hole",

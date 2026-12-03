@@ -342,3 +342,7 @@ Route → Review Duplicate Vias lists identical net, position, layer span, coppe
 ### Restore a retained design document into the live editor
 
 Project → History & Version Control → Local History lists previous saves of the active schematic or PCB. Restore to Editor stages a compatible version through the revision-checked session and supports Undo. The user can inspect before saving. Public reference checked 2026-12-03. [Altium documentation](https://www.altium.com/documentation/altium-designer/using-external-version-control/storage-manager-panel)
+
+### PCB overlay designators, 2026-12-03
+
+Select a footprint and open **Properties → Overlay Designator** to position its plotted reference relative to the footprint origin, rotate it in quarter turns, change its text height and stroke, or hide it. An explicit style follows the component across translations, rotations and side flips. Restore Default removes the override. Editing the legend leaves the schematic reference and electrical connections intact. View Configuration’s **Preview plotted overlay** shows actual designator strokes at board scale and omits synthetic footprint boxes. The standard editor retains its legible screen labels for default designators. Automatic positioning presets and alternative fonts remain open. [Altium component text properties](https://www.altium.com/documentation/altium-designer/pcb/placing-components)

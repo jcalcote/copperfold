@@ -232,7 +232,7 @@ fn known_fields(kind: u8, stream: &str, tag: u16) -> Option<&'static [u16]> {
         (1, "Main", 6) => Some(&[1, 2, 3]),
         (2, "Board/Data", 40) => Some(&[1, 2]),
         (2, "Board/Data", 48) => Some(&[1, 2, 3]),
-        (2, "Components/Data", 41) => Some(&[1, 2, 3, 4, 5, 6, 7]),
+        (2, "Components/Data", 41) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]),
         (2, "Pads/Data", 42) => Some(&[1, 2, 3, 4]),
         (2, "Nets/Data", 43) => Some(&[1, 2]),
         (2, "Tracks/Data", 44) => Some(&[1, 2, 3, 4]),
@@ -848,19 +848,29 @@ pub fn encode_pcb(model: &Pcb) -> Result<NativeDocument, FormatError> {
         ));
     }
     for component in &model.components {
-        stream_mut(&mut doc, "Components/Data").push(record(
-            41,
-            component.id,
-            vec![
-                uuid(1, component.source_component_id),
-                uuid(2, component.footprint_id),
-                number(3, component.position.x),
-                number(4, component.position.y),
-                small(5, component.rotation),
-                small(6, u16::from(component.bottom)),
-                text(7, &component.designator),
-            ],
-        ));
+        let mut fields = vec![
+            uuid(1, component.source_component_id),
+            uuid(2, component.footprint_id),
+            number(3, component.position.x),
+            number(4, component.position.y),
+            small(5, component.rotation),
+            small(6, u16::from(component.bottom)),
+            text(7, &component.designator),
+        ];
+        if let Some(style) = component.legend {
+            if !style.valid() {
+                return Err(FormatError::Invalid("designator style".into()));
+            }
+            fields.extend([
+                number(8, style.offset.x),
+                number(9, style.offset.y),
+                small(10, style.rotation),
+                number(11, style.height),
+                number(12, style.stroke),
+                boolean(13, style.visible),
+            ]);
+        }
+        stream_mut(&mut doc, "Components/Data").push(record(41, component.id, fields));
     }
     for pad in &model.pads {
         let mut fields = vec![
@@ -959,7 +969,23 @@ pub fn decode_pcb(doc: &NativeDocument) -> Result<Pcb, FormatError> {
         if side > 1 {
             return Err(FormatError::Invalid("component side".into()));
         }
+        let legend = if row.fields.iter().any(|f| (8..=13).contains(&f.id)) {
+            let style = eda_model::pcb::DesignatorStyle {
+                offset: point(row, 8, 9)?,
+                rotation: read_small(row, 10)?,
+                height: read_number(row, 11)?,
+                stroke: read_number(row, 12)?,
+                visible: read_bool(row, 13)?,
+            };
+            if !style.valid() {
+                return Err(FormatError::Invalid("designator style".into()));
+            }
+            Some(style)
+        } else {
+            None
+        };
         components.push(BoardComponent {
+            legend,
             id: row.id,
             source_component_id: read_uuid(row, 1)?,
             footprint_id: read_uuid(row, 2)?,

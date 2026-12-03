@@ -167,7 +167,7 @@ def verify_routed(routed, golden=False, state=None):
     if state is not None:
         pcb = state["pcb"]
         assert manifest["document_revisions"][pcb["id"]] == pcb["revision"]
-        verify_geometry(routed, state)
+        verify_geometry(routed, state, archived_y_down=golden)
     assert {entry["path"] for entry in manifest["files"]} | {"output_manifest.json"} == {
         path.name for path in routed.iterdir() if path.is_file()
     }

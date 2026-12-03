@@ -1,7 +1,7 @@
 use crate::geometry::P;
 use eda_model::{Id, ProjectState};
 
-pub(crate) struct LegendStroke {
+pub struct LegendStroke {
     pub owner: Id,
     pub text: bool,
     pub width: f64,
@@ -52,10 +52,7 @@ fn glyph(character: char) -> [u8; 7] {
     }
 }
 
-pub(crate) fn strokes(state: &ProjectState, bottom: bool) -> Vec<LegendStroke> {
-    let unit = 50_000_000.0 / 127.0;
-    let pixel = unit * 0.28;
-    let width = unit * 0.12;
+pub fn strokes(state: &ProjectState, bottom: bool) -> Vec<LegendStroke> {
     let mut items = Vec::new();
     for component in &state.pcb.components {
         if component.bottom != bottom {
@@ -86,27 +83,65 @@ pub(crate) fn strokes(state: &ProjectState, bottom: bool) -> Vec<LegendStroke> {
                 }
             }
         }
-        for (index, character) in component.designator.chars().enumerate() {
-            for (row, bits) in glyph(character).into_iter().enumerate() {
-                for column in 0..5 {
-                    if bits & (1 << (4 - column)) == 0 {
-                        continue;
-                    }
-                    let dir = if bottom { -1.0 } else { 1.0 };
-                    let x = component.position.x as f64
-                        + dir * (unit * 2.0 + (index * 6 + column) as f64 * pixel);
-                    let y = component.position.y as f64 + unit * 2.0 + row as f64 * pixel;
-                    items.push(LegendStroke {
-                        owner: component.id,
-                        text: true,
-                        width,
-                        from: P { x, y },
-                        to: P {
-                            x: x + dir * pixel * 0.75,
-                            y,
-                        },
-                    });
+        items.extend(designator(component));
+    }
+    items
+}
+
+fn turn(x: f64, y: f64, rotation: u16) -> (f64, f64) {
+    match rotation {
+        90 => (-y, x),
+        180 => (-x, -y),
+        270 => (y, -x),
+        _ => (x, y),
+    }
+}
+
+pub fn designator(component: &eda_model::BoardComponent) -> Vec<LegendStroke> {
+    let mut items = Vec::new();
+    if component.legend.is_some_and(|s| !s.visible) {
+        return items;
+    }
+    let unit = 50_000_000. / 127.;
+    let (pixel, width) = component.legend.map_or((unit * 0.28, unit * 0.12), |s| {
+        ((s.height - s.stroke) as f64 / 6., s.stroke as f64)
+    });
+    let world = |x, y| {
+        let (mut x, y, rotation) = if let Some(style) = component.legend {
+            let (x, y) = turn(x, y, style.rotation);
+            (
+                x + style.offset.x as f64,
+                y + style.offset.y as f64,
+                component.rotation,
+            )
+        } else {
+            (x + 2. * unit, y + 2. * unit, 0)
+        };
+        if component.bottom {
+            x = -x;
+        }
+        let (dx, dy) = turn(x, y, rotation);
+        P {
+            x: component.position.x as f64 + dx,
+            y: component.position.y as f64 + dy,
+        }
+    };
+    for (index, character) in component.designator.chars().enumerate() {
+        for (row, bits) in glyph(character).into_iter().enumerate() {
+            for column in 0..5 {
+                if bits & (1 << (4 - column)) == 0 {
+                    continue;
                 }
+                let x = (index * 6 + column) as f64 * pixel;
+                // Glyph rows start at the top. The PCB and fabrication files use Y-up.
+                let y = (6 - row) as f64 * pixel;
+                items.push(LegendStroke {
+                    owner: component.id,
+                    text: true,
+                    width,
+                    from: world(x, y),
+                    to: world(x + pixel * 0.75, y),
+                });
             }
         }
     }

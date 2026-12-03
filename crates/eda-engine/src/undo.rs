@@ -32,6 +32,7 @@ impl Command {
         match self {
             Self::RestoreBoard { .. } => "Restore board",
             Self::RestoreSchematic { .. } => "Restore schematic",
+            Self::SetDesignatorStyle { .. } => "Edit PCB designator",
             Self::SetViaDimensions { .. } => "Resize via",
             Self::SetMountingHole { .. } => "Set mounting hole",
             Self::RemoveMountingHole { .. } => "Remove mounting hole",

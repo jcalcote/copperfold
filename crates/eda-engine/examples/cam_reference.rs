@@ -31,6 +31,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .ok_or("missing R1")?;
             part.bottom = true;
             part.rotation = 90;
+            part.legend = Some(eda_model::pcb::DesignatorStyle {
+                offset: Point::new(mm("1.5")?, mm("-1")?),
+                rotation: 90,
+                height: mm("1.5")?,
+                stroke: mm("0.2")?,
+                visible: true,
+            });
             for (key, value) in [
                 ("PASTE_EXPANSION_TOP", "-0.05"),
                 ("PASTE_EXPANSION_BOTTOM", "0.08"),

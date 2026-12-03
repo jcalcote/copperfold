@@ -31,12 +31,40 @@ pub struct MountingHole {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BoardComponent {
     pub id: Id,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub legend: Option<DesignatorStyle>,
     pub source_component_id: Id,
     pub footprint_id: Id,
     pub position: Point,
     pub rotation: u16,
     pub bottom: bool,
     pub designator: String,
+}
+
+/// Manual text geometry in footprint-local coordinates and native lengths.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DesignatorStyle {
+    pub offset: Point,
+    pub rotation: u16,
+    pub height: i64,
+    pub stroke: i64,
+    pub visible: bool,
+}
+impl Default for DesignatorStyle {
+    fn default() -> Self {
+        Self {
+            offset: Point::new(787402, 787402),
+            rotation: 0,
+            height: 708661,
+            stroke: 47244,
+            visible: true,
+        }
+    }
+}
+impl DesignatorStyle {
+    pub fn valid(self) -> bool {
+        self.height > self.stroke && self.stroke > 0 && matches!(self.rotation, 0 | 90 | 180 | 270)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

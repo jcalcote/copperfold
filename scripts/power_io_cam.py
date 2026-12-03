@@ -43,7 +43,7 @@ def stroke(start, end, width):
     return item("line", *a, *b, width)
 
 
-def expected_geometry(state):
+def expected_geometry(state, *, archived_y_down=False):
     pcb = state["pcb"]
     images = {name: Counter() for name in (
         "top_copper", "bottom_copper", "top_mask", "bottom_mask", "board_outline",
@@ -121,12 +121,29 @@ def expected_geometry(state):
                 vertices.append((ox + x, oy + y))
             for a, b in pairwise(vertices):
                 images[f"{side}_silkscreen"][stroke(a, b, mm(line["width"]))] += 1
+        style = c.get("legend")
+        if style and not style["visible"]:
+            continue
+        width = mm(style["stroke"]) if style else 0.12
+        pixel = (mm(style["height"]) - width) / 6 if style else 0.28
+
+        def label_point(x, y):
+            if not style:
+                return ox + direction*(2 + x), oy + 2 + y
+            for _ in range(style["rotation"] // 90):
+                x, y = -y, x
+            dx, dy = point(style["offset"])
+            x, y = direction*(dx+x), dy+y
+            for _ in range(c["rotation"] // 90):
+                x, y = -y, x
+            return ox+x, oy+y
+
         for i, char in enumerate(c["designator"]):
             for row, bits in enumerate(GLYPHS[char]):
                 for col in range(5):
                     if bits & (16 >> col):
-                        x, y = ox + direction*(2 + (6*i + col)*0.28), oy + 2 + row*0.28
-                        images[f"{side}_silkscreen"][stroke((x, y), (x+direction*0.21, y), 0.12)] += 1
+                        x, y = (6*i + col)*pixel, (row if archived_y_down else 6-row)*pixel
+                        images[f"{side}_silkscreen"][stroke(label_point(x,y), label_point(x+0.75*pixel,y),width)] += 1
     return images
 
 
@@ -167,8 +184,8 @@ def gerber_objects(path):
             raise AssertionError(f"{path}: unexpected Gerber object {o}")
 
 
-def verify_geometry(folder, state):
-    expected = expected_geometry(state)
+def verify_geometry(folder, state, *, archived_y_down=False):
+    expected = expected_geometry(state, archived_y_down=archived_y_down)
     files = {}
     for name, objects in expected.items():
         drill = name in ("plated", "nonplated")

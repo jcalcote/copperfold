@@ -120,3 +120,5 @@ For an interrupted existing project, `copperfold recover inspect <manifest>` lis
 On 2026-12-01 the pre-release profile added obround code 4, with end radius equal to half the shorter dimension. An older symbol without field 7 has an empty alternative list.
 
 The desktop Local History dialog and session API can stage a retained schematic or PCB version in the live editor. The owner checks the requested revision, validates the archive's native integrity and identity, checks preserved extension data, and validates references against the other open documents. A successful restore uses the current revision sequence and one undo transaction. Save is a separate action. Restoring the entire project after an interrupted Save All uses the existing recovery procedure.
+
+PCB component record 41 can include a manual overlay designator. Fields 8–13 store local X and Y (native i64), quarter-turn rotation (u16), text height and stroke width (native i64), and visibility (bool). All six must agree as a set. Height must exceed a positive stroke. Absence keeps the legacy placement and encoding.

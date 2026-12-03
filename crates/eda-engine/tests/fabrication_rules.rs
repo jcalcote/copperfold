@@ -103,3 +103,57 @@ fn silk_checks_use_plotted_strokes_and_separate_board_faces() {
             .all(|f| f.explanation.starts_with("top"))
     );
 }
+
+#[test]
+fn manual_legend_round_trips_and_follows_component_without_changing_connectivity() {
+    use eda_engine::{Command, Engine, legend};
+    use eda_model::pcb::DesignatorStyle;
+    let mut state = board();
+    let id = state.pcb.components[0].id;
+    let style = DesignatorStyle {
+        offset: eda_model::Point::new(123456, 456789),
+        rotation: 90,
+        height: 600000,
+        stroke: 60000,
+        visible: true,
+    };
+    let mut engine = Engine::new(state.clone());
+    engine
+        .execute(
+            engine.revision(),
+            Command::SetDesignatorStyle {
+                component_id: id,
+                style: Some(style),
+            },
+        )
+        .unwrap();
+    let edited = &engine.snapshot().pcb;
+    assert_eq!(edited.tracks, state.pcb.tracks);
+    assert_eq!(edited.pads, state.pcb.pads);
+    assert_eq!(
+        eda_format::model_codec::decode_pcb(&eda_format::model_codec::encode_pcb(edited).unwrap())
+            .unwrap(),
+        *edited
+    );
+    state.pcb = edited.clone();
+    let part = &mut state.pcb.components[0];
+    part.rotation = 0;
+    let top = legend::designator(part);
+    part.bottom = true;
+    part.rotation = 90;
+    for (a, b) in top.iter().zip(legend::designator(part)) {
+        let x = a.from.x - part.position.x as f64;
+        let y = a.from.y - part.position.y as f64;
+        assert!(
+            (b.from.x - part.position.x as f64 + y).abs() < 0.001
+                && (b.from.y - part.position.y as f64 + x).abs() < 0.001
+        );
+    }
+    part.legend.as_mut().unwrap().visible = false;
+    assert!(legend::designator(part).is_empty());
+    assert!(
+        !check_rule(&mut state, "DRC_SILK_TEXT_WIDTH", "1")
+            .iter()
+            .any(|f| f.object_ids == [id])
+    );
+}
