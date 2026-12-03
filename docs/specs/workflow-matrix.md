@@ -215,3 +215,5 @@ The desktop also searched the cached official source and displayed the same BC81
 **2026-12-03 · W04, locate and repair conflicting names on a compiled net.** Added 12V_INPUT to VIN12. Messages reported one conflict with both label names. Selected the new label from Messages, deleted it and reran validation. The desktop and attached session reported zero findings. [Power IO desktop capture](../verification/power-io-editing/erc-alias.png)
 
 **2026-12-03 · W04, configure schematic error reporting per project.** Changed Nets with multiple names from Error to Warning in Project Options and reran the seeded conflict. Messages and MCP both reported a warning. A scoped project save recorded the override in the native manifest. [Power IO desktop capture](../verification/power-io-editing/erc-warning.png)
+
+**2026-12-03 · W02/W04/W06, review and apply schematic reference annotation.** Seeded a duplicate C1 and unset C?. The default proposal touched only C?. Selecting Reset duplicate designators offered two changes. Accept restored C1, C2 and C3 with zero ERC findings. [Power IO desktop capture](../verification/power-io-editing/annotate-proposal.png)

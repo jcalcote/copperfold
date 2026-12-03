@@ -49,3 +49,7 @@ Added 12V_INPUT to VIN12. Messages reported one conflict with both label names. 
 ## Configure schematic error reporting per project
 
 Changed Nets with multiple names from Error to Warning in Project Options and reran the seeded conflict. Messages and MCP both reported a warning. A scoped project save recorded the override in the native manifest. [Desktop capture](erc-warning.png)
+
+## Review and apply schematic reference annotation
+
+Seeded a duplicate C1 and unset C?. The default proposal touched only C?. Selecting Reset duplicate designators offered two changes. Accept restored C1, C2 and C3 with zero ERC findings. [Desktop capture](annotate-proposal.png)

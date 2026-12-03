@@ -310,3 +310,7 @@ Validate PCB Project reports distinct net names on a connected net, with links t
 ### Configure schematic error reporting per project
 
 Project → Project Options provides No Report, Warning, Error and Fatal Error for the seven supported schematic checks. The shared engine applies the chosen levels on each validation. Public reference checked 2026-12-03. [Altium documentation](https://www.altium.com/documentation/altium-designer/schematic/design-validation)
+
+### Review and apply schematic reference annotation
+
+Tools → Annotation → Annotate Schematics previews available numbers for unset designators and optionally resets duplicates, retaining an existing occurrence in schematic position order. Accept applies one schematic transaction. PCB synchronization remains a separate ECO. Public reference checked 2026-12-03. [Altium documentation](https://www.altium.com/documentation/altium-designer/schematic/annotating-design-components)

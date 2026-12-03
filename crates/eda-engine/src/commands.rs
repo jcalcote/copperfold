@@ -66,6 +66,9 @@ pub enum Command {
         rule_id: String,
         mode: crate::reporting::ReportMode,
     },
+    AnnotateSchematic {
+        reset_duplicates: bool,
+    },
     UnrouteNet {
         net_id: Id,
     },
@@ -1249,6 +1252,26 @@ fn apply(state: &mut ProjectState, command: Command) -> Result<ApplyEffects, Eng
         Command::SetErcMode { rule_id, mode } => {
             crate::reporting::set(&mut state.manifest, &rule_id, mode)?;
             Ok((vec![state.manifest.id], vec![state.manifest.id], vec![]))
+        }
+        Command::AnnotateSchematic { reset_duplicates } => {
+            let edits: std::collections::HashMap<_, _> =
+                crate::annotation::propose(state, reset_duplicates)
+                    .into_iter()
+                    .map(|r| (r.component_id, r.proposed))
+                    .collect();
+            let mut ids = Vec::new();
+            for part in &mut state.schematic.components {
+                if let Some(name) = edits.get(&part.id) {
+                    part.designator.clone_from(name);
+                    ids.push(part.id);
+                }
+            }
+            let docs = if ids.is_empty() {
+                vec![]
+            } else {
+                vec![state.schematic.id]
+            };
+            Ok((ids, docs, vec![]))
         }
         Command::UnrouteNet { net_id } => {
             if !state.pcb.nets.iter().any(|net| net.id == net_id) {

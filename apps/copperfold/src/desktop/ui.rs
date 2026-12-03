@@ -286,6 +286,7 @@ pub struct DesktopApp {
     diagnostics: diagnostics::Diagnostics,
     show_projects: bool,
     show_properties: bool,
+    annotate: Option<bool>,
     show_project_options: bool,
     show_messages: bool,
     show_status: bool,
@@ -409,6 +410,7 @@ impl DesktopApp {
             diagnostics: Default::default(),
             show_projects: true,
             show_properties: true,
+            annotate: None,
             show_project_options: false,
             show_messages: false,
             show_status: true,
@@ -954,6 +956,14 @@ impl DesktopApp {
                 });
             }
             ui.menu_button("Tools", |ui| {
+                if self.tab == Tab::Schematic && active {
+                    ui.menu_button("Annotation", |ui| {
+                        if ui.button("Annotate Schematics…").clicked() {
+                            self.annotate = Some(false);
+                            ui.close();
+                        }
+                    });
+                }
                 if active && self.tab != Tab::OutputJob {
                     ui.checkbox(&mut self.cross_select, "Cross Select Mode");
                     if ui.button("Jump to Corresponding Components").clicked() {
@@ -3892,6 +3902,7 @@ impl eframe::App for DesktopApp {
         self.close_dialog(ui.ctx());
         self.save_layout_dialog(ui.ctx());
         self.hole_dialog(ui.ctx());
+        self.annotation_dialog(ui.ctx());
         self.project_options(ui.ctx());
         self.jump_dialog(ui.ctx());
         self.zoom_dialog(ui.ctx());

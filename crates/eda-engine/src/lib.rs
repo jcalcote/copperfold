@@ -1,3 +1,4 @@
+pub mod annotation;
 pub mod assembly;
 pub mod checks;
 pub mod commands;

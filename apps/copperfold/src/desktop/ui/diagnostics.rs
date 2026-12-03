@@ -331,3 +331,55 @@ impl DesktopApp {
         }
     }
 }
+
+impl DesktopApp {
+    pub(super) fn annotation_dialog(&mut self, ctx: &egui::Context) {
+        let Some(mut duplicates) = self.annotate else {
+            return;
+        };
+        let Some(state) = &self.state else {
+            return;
+        };
+        let mut apply = false;
+        let dialog = egui::Modal::new(egui::Id::unique("annotate_schematic")).show(ctx, |ui| {
+            ui.heading("Annotate Schematics");
+            ui.checkbox(&mut duplicates, "Reset duplicate designators");
+            let rows = eda_engine::annotation::propose(state, duplicates);
+            ui.strong(format!("Proposed changes ({})", rows.len()));
+            egui::ScrollArea::vertical()
+                .max_height(300.0)
+                .show(ui, |ui| {
+                    egui::Grid::new("annotation_changes")
+                        .striped(true)
+                        .show(ui, |ui| {
+                            ui.strong("Current");
+                            ui.strong("Proposed");
+                            ui.end_row();
+                            for row in &rows {
+                                ui.label(row.current);
+                                ui.label(&row.proposed);
+                                ui.end_row();
+                            }
+                        });
+                });
+            ui.horizontal(|ui| {
+                if ui.button("Close").clicked() {
+                    ui.close();
+                }
+                if ui
+                    .add_enabled(!rows.is_empty(), egui::Button::new("Accept Changes"))
+                    .clicked()
+                {
+                    apply = true;
+                    ui.close();
+                }
+            });
+        });
+        self.annotate = (!dialog.should_close()).then_some(duplicates);
+        if apply {
+            self.execute(Command::AnnotateSchematic {
+                reset_duplicates: duplicates,
+            });
+        }
+    }
+}
