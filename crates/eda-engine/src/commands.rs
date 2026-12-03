@@ -134,6 +134,8 @@ pub enum Command {
     },
     SlideTrackSegment {
         #[serde(default)]
+        zero_miter: bool,
+        #[serde(default)]
         push_obstacles: bool,
         track_id: Id,
         segment_index: usize,
@@ -405,12 +407,14 @@ pub fn edit_routed_copper(
             segment_index,
             offset,
             push_obstacles,
-        } => crate::route_nodes::slide_tracks(
+            zero_miter,
+        } => crate::route_nodes::slide_tracks_with_miter(
             state,
             *track_id,
             *segment_index,
             offset.to_native()?,
             *push_obstacles,
+            *zero_miter,
         ),
         _ => Err(EngineError::InvalidGeometry),
     }

@@ -296,6 +296,17 @@ pub fn slide_tracks(
     offset: Point,
     push: bool,
 ) -> Result<Vec<Id>> {
+    slide_tracks_with_miter(state, id, index, offset, push, false)
+}
+
+pub(crate) fn slide_tracks_with_miter(
+    state: &mut ProjectState,
+    id: Id,
+    index: usize,
+    offset: Point,
+    push: bool,
+    zero_miter: bool,
+) -> Result<Vec<Id>> {
     let trunk = state
         .pcb
         .tracks
@@ -313,6 +324,8 @@ pub fn slide_tracks(
         return Err(EngineError::InvalidGeometry);
     }
     let normal = (i128::from(offset.y) * dx - i128::from(offset.x) * dy) / (dx * dx + dy * dy);
+    let normal = crate::gloss::MiterLimit::reached(trunk, index, normal, zero_miter)
+        .map_or(normal, |limit| limit.distance);
     if normal == 0 {
         return Ok(vec![]);
     }
@@ -349,10 +362,17 @@ pub fn slide_tracks(
     }
     let slide = |state: &ProjectState| -> Result<Vec<Track>> {
         if push {
-            return crate::push_slide(state, id, index, offset);
+            return crate::shove::push_slide_with_miter(state, id, index, offset, zero_miter);
         }
         let mut t = trunk.clone();
-        t.vertices = crate::slide_vertices(state, id, index, offset)?;
+        t.vertices = crate::gloss::slide_with_movable(
+            state,
+            id,
+            index,
+            offset,
+            &HashSet::new(),
+            zero_miter,
+        )?;
         Ok(if t == *trunk { vec![] } else { vec![t] })
     };
     if moves.is_empty() {

@@ -40,6 +40,7 @@ struct Solver {
     rules: RuleSettings,
     movable: HashSet<Id>,
     remaining: usize,
+    zero_miter: bool,
 }
 
 impl Solver {
@@ -54,6 +55,7 @@ impl Solver {
                 .filter(|id| !fixed.contains(id))
                 .collect(),
             remaining: 1024,
+            zero_miter: false,
         }
     }
 
@@ -157,8 +159,15 @@ impl Solver {
         let (nx, ny) = normal(&original, seg)?;
         let amount = (i128::from(delta.x) * i128::from(nx) + i128::from(delta.y) * i128::from(ny))
             / i128::from(nx * nx + ny * ny);
+        let amount = crate::gloss::MiterLimit::reached(&original, seg, amount, self.zero_miter)
+            .map_or(amount, |limit| limit.distance);
         if amount == 0 {
-            return Ok(());
+            // A neighbor already at its limit cannot clear the driving copper.
+            return if ancestors.is_empty() {
+                Ok(())
+            } else {
+                Err(PINNED)
+            };
         }
         let delta = Point::new(
             (amount * i128::from(nx))
@@ -198,6 +207,7 @@ impl Solver {
                 } else {
                     &intermediate
                 },
+                self.zero_miter,
             )?;
             state.pcb.tracks[index].vertices = path;
             // Only newly shaped segments can initiate a shove. An unrelated existing
@@ -276,6 +286,16 @@ fn shove_offsets(
 }
 
 pub fn push_slide(state: &ProjectState, id: Id, seg: usize, offset: Point) -> Result<Vec<Track>> {
+    push_slide_with_miter(state, id, seg, offset, false)
+}
+
+pub(super) fn push_slide_with_miter(
+    state: &ProjectState,
+    id: Id,
+    seg: usize,
+    offset: Point,
+    zero_miter: bool,
+) -> Result<Vec<Track>> {
     let index = state
         .pcb
         .tracks
@@ -284,6 +304,7 @@ pub fn push_slide(state: &ProjectState, id: Id, seg: usize, offset: Point) -> Re
         .ok_or(EngineError::UnknownId)?;
     let mut trial = state.clone();
     let mut solver = Solver::new(state, &[id]);
+    solver.zero_miter = zero_miter;
     let movable = solver.movable.clone();
     solver.advance(&mut trial, index, seg, offset, &mut Vec::new(), &movable)?;
     Ok(trial

@@ -1,6 +1,6 @@
 //! Remove redundant corners while retaining physical contacts on a routed board.
 use crate::geometry::{Copper, P, Shape, board_distance, copper, separation};
-use eda_model::{Id, Layer, Point, ProjectState, RuleSettings};
+use eda_model::{Id, Layer, Point, ProjectState, RuleSettings, Track};
 
 pub(crate) fn corners(a: Point, b: Point) -> Option<[Point; 2]> {
     let dx = b.x.checked_sub(a.x)?;
@@ -144,6 +144,61 @@ pub(crate) fn board(state: &mut ProjectState) -> Vec<Id> {
     }
 }
 
+/// Endpoint geometry at the tightest allowed chamfer between perpendicular legs.
+pub(super) struct MiterLimit {
+    pub distance: i128,
+    ends: (Point, Point),
+}
+
+impl MiterLimit {
+    pub fn reached(track: &Track, index: usize, distance: i128, zero: bool) -> Option<Self> {
+        let start = index.checked_sub(1)?;
+        let [prev, a, b, next] = *track.vertices.get(start..)?.first_chunk::<4>()?;
+        let corner = if prev.x == a.x && b.y == next.y {
+            Point::new(a.x, b.y)
+        } else if prev.y == a.y && b.x == next.x {
+            Point::new(b.x, a.y)
+        } else {
+            return None;
+        };
+        let delta = |a: i64, b: i64| i128::from(a) - i128::from(b);
+        let (dx, dy) = (delta(b.x, a.x), delta(b.y, a.y));
+        if dx == 0 || dx.abs() != dy.abs() {
+            return None;
+        }
+        // Both legs must extend toward the shared corner. A zigzag has a
+        // perpendicular pair too, but its fixed vertices lie on the other side.
+        let heading = |a: Point, b: Point| (delta(b.x, a.x).signum(), delta(b.y, a.y).signum());
+        if heading(prev, a) != heading(a, corner) || heading(corner, b) != heading(b, next) {
+            return None;
+        }
+        let normal_to_corner =
+            dx.signum() * delta(corner.y, a.y) - dy.signum() * delta(corner.x, a.x);
+        let setback = if zero {
+            0
+        } else {
+            i128::from((track.width / 2).max(1)).min(dx.abs())
+        };
+        let travel = (dx.abs() - setback + 1) / 2;
+        if distance.signum() != normal_to_corner.signum() || distance.abs() < travel {
+            return None;
+        }
+        // At most the original setback, so each coordinate is within the
+        // original leg. Compute exact ends even for an odd native-unit span.
+        let end = |p: Point| {
+            let (x, y) = heading(corner, p);
+            Point::new(
+                (i128::from(corner.x) + x * setback) as i64,
+                (i128::from(corner.y) + y * setback) as i64,
+            )
+        };
+        Some(Self {
+            distance: normal_to_corner.signum() * travel,
+            ends: (end(a), end(b)),
+        })
+    }
+}
+
 /// Slide one centerline parallel to itself; fixed ends acquire 45-degree shoulders.
 /// Adjacent shoulders shorten to zero and reverse when the moved line passes their anchor.
 pub fn slide_vertices(
@@ -158,6 +213,7 @@ pub fn slide_vertices(
         segment_index,
         offset,
         &std::collections::HashSet::new(),
+        false,
     )
 }
 
@@ -167,6 +223,7 @@ pub(super) fn slide_with_movable(
     segment_index: usize,
     offset: Point,
     movable: &std::collections::HashSet<Id>,
+    zero_miter: bool,
 ) -> Result<Vec<Point>, crate::EngineError> {
     use crate::EngineError::{InvalidGeometry, SlideBlocked, UnknownId};
     let track = state
@@ -191,6 +248,8 @@ pub(super) fn slide_with_movable(
         "Only horizontal, vertical and 45-degree segments can slide",
     ))?;
     let distance = (i128::from(offset.y) * tx - i128::from(offset.x) * ty) / (tx * tx + ty * ty);
+    let limit = MiterLimit::reached(track, segment_index, distance, zero_miter);
+    let distance = limit.as_ref().map_or(distance, |limit| limit.distance);
     if distance == 0 {
         return Ok(points.clone());
     }
@@ -276,7 +335,11 @@ pub(super) fn slide_with_movable(
     // Try following the adjacent bends first; if a bend is anchored at a branch,
     // a local dogleg may still permit the move without disconnecting that branch.
     let mut reason = "Slide would reverse the selected segment";
-    for (left, right) in [(left, right), (None, None)] {
+    let primary = limit.as_ref().map_or((left, right), |limit| {
+        (Some(limit.ends.0), Some(limit.ends.1))
+    });
+    let fallback = limit.is_none().then_some((None, None));
+    for (left, right) in std::iter::once(primary).chain(fallback) {
         let shoulders = i128::from(left.is_none()) + i128::from(right.is_none());
         let inset = if shoulders * distance.abs() < span {
             distance.abs()
@@ -285,7 +348,7 @@ pub(super) fn slide_with_movable(
         };
         let first = left.unwrap_or(shifted(a, inset)?);
         let last = right.unwrap_or(shifted(b, -inset)?);
-        if direction(first, last) != Some((tx, ty)) {
+        if !(limit.is_some() && first == last) && direction(first, last) != Some((tx, ty)) {
             continue;
         }
         let start = segment_index - usize::from(left.is_some());

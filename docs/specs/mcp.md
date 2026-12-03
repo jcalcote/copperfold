@@ -35,7 +35,7 @@ An integration test starts the real stdio server, discovers all first-slice tool
 
 External component libraries expose read-only search and preview, plus a revision-checked import command. Parameters, results and placement behavior are specified in [Library import](library-import.md).
 
-`eda.pcb_slide_track_segment(expected_revision, track_id, segment_index, offset)` uses the same constrained slide as the PCB desktop. The index refers to the centerline segment on the supplied revision and the offset has the same coordinate units as component movement.
+`eda.pcb_slide_track_segment(expected_revision, track_id, segment_index, offset)` uses the same constrained slide as the PCB desktop. The index refers to the centerline segment on the supplied revision and the offset has the same coordinate units as component movement. The optional boolean `zero_miter` defaults to false. Set it to true to allow a shrinking 45° chamfer to end at a square corner.
 
 `eda.pcb_slide_track_segment`, `eda.pcb_commit_route` and `eda.pcb_commit_route_with_vias` accept `push_obstacles: true` for a revision-checked multi-track edit. The default for clients omitting the field is false.
 

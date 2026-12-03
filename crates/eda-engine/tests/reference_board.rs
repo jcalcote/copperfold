@@ -1908,6 +1908,7 @@ fn catalog_track_slide_preserves_contacts_and_rejects_collisions() {
         .clone();
     let original = state.pcb.tracks.clone();
     let slide = |i, y: &str| Command::SlideTrackSegment {
+        zero_miter: false,
         push_obstacles: false,
         track_id: track.id,
         segment_index: i,
@@ -2015,6 +2016,7 @@ fn sliding_led_a_past_its_pad_row_reverses_the_shoulders() {
                 .execute(
                     engine.revision(),
                     Command::SlideTrackSegment {
+                        zero_miter: false,
                         track_id: track.id,
                         segment_index: index,
                         push_obstacles: push,
@@ -2121,6 +2123,7 @@ fn catalog_shove_propagates_and_undo_restores_every_track() {
     let expected_findings = checks::drc(&state);
     let mut engine = Engine::new(state);
     let command = Command::SlideTrackSegment {
+        zero_miter: false,
         track_id: led.id,
         segment_index: 0,
         push_obstacles: true,
@@ -2157,6 +2160,7 @@ fn catalog_shove_propagates_and_undo_restores_every_track() {
     // Reverse the gesture: the supply rail would pass fixed LED and resistor pads.
     let revision = engine.revision();
     let blocked = Command::SlideTrackSegment {
+        zero_miter: false,
         track_id: rail.id,
         segment_index: 0,
         push_obstacles: true,
@@ -2274,4 +2278,79 @@ fn route_preview_and_commit_displace_the_same_catalog_track() {
     assert!(engine.snapshot().pcb.tracks.contains(&preview[0]));
     assert_eq!(engine.snapshot().pcb.vias.len(), 2);
     assert!(checks::drc(engine.snapshot()).is_empty());
+}
+
+#[test]
+fn shrinking_the_j3_u2_diagonal_holds_the_corner_through_overtravel() {
+    let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/power_io_routed/power_io.edaproj");
+    let state = load_project(&manifest).unwrap();
+    let id = Id::parse_str("3604b32e-4e7b-468f-a3b3-3d9abbc1bba0").unwrap();
+    let track = state.pcb.tracks.iter().find(|t| t.id == id).unwrap();
+    let [start, a, b, next, finish] = track.vertices[..] else {
+        panic!("expected the routed J3–U2 trace");
+    };
+    let corner = Point::new(a.x, b.y);
+    let span = b.x - a.x;
+    for push in [false, true] {
+        for zero_miter in [false, true] {
+            let minimum = if zero_miter { 0 } else { track.width / 2 };
+            let threshold = (span - minimum + 1) / 2;
+            for travel in [
+                threshold - 10,
+                threshold,
+                threshold + 500_000,
+                threshold + 100_000_000,
+            ] {
+                let mut engine = Engine::new(state.clone());
+                let result = engine
+                    .execute(
+                        engine.revision(),
+                        Command::SlideTrackSegment {
+                            track_id: id,
+                            segment_index: 1,
+                            push_obstacles: push,
+                            zero_miter,
+                            offset: Coordinate {
+                                x: (-travel).to_string(),
+                                y: (-travel).to_string(),
+                                unit: Unit::Native,
+                            },
+                        },
+                    )
+                    .unwrap();
+                let setback = (span - 2 * travel).max(minimum);
+                let mut expected = vec![
+                    start,
+                    Point::new(corner.x, corner.y + setback),
+                    Point::new(corner.x + setback, corner.y),
+                    next,
+                    finish,
+                ];
+                expected.dedup();
+                assert_eq!(result.changed_object_ids, vec![id]);
+                assert_eq!(
+                    engine
+                        .snapshot()
+                        .pcb
+                        .tracks
+                        .iter()
+                        .find(|t| t.id == id)
+                        .unwrap()
+                        .vertices,
+                    expected
+                );
+                assert!(checks::drc(engine.snapshot()).is_empty());
+                engine
+                    .execute(
+                        engine.revision(),
+                        Command::Undo {
+                            transaction_id: result.transaction_id.unwrap(),
+                        },
+                    )
+                    .unwrap();
+                assert_eq!(engine.snapshot().pcb.tracks, state.pcb.tracks);
+            }
+        }
+    }
 }
