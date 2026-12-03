@@ -127,11 +127,12 @@ def verify_routed(routed, golden=False, state=None):
         "top_copper.gbr", "bottom_copper.gbr", "board_outline.gbr",
         "top_mask.gbr", "bottom_mask.gbr", "top_silkscreen.gbr",
     }
-    extents = layers["board_outline.gbr"].bounding_box(unit="mm")
-    assert all(close(actual, expected) for actual, expected in zip(
-        (*extents[0], *extents[1]), (-0.05, -0.05, 50.05, 30.05)
-    ))
-    assert len(layers["board_outline.gbr"].objects) == 4
+    if golden or state is None:
+        extents = layers["board_outline.gbr"].bounding_box(unit="mm")
+        assert all(close(actual, expected) for actual, expected in zip(
+            (*extents[0], *extents[1]), (-0.05, -0.05, 50.05, 30.05)
+        ))
+        assert len(layers["board_outline.gbr"].objects) == 4
     top = len(layers["top_copper.gbr"].objects)
     bottom = len(layers["bottom_copper.gbr"].objects)
     assert top > 35 and bottom > 11

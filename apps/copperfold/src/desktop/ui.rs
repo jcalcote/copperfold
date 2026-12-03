@@ -330,6 +330,7 @@ pub struct DesktopApp {
     library_browser: LibraryBrowser,
     component_search: String,
     hidden_connections: HashSet<Id>,
+    history_actions: [Option<eda_engine::undo::HistoryAction>; 2],
     ratsnest: Vec<(Id, Point, Point)>,
     output_dir: String,
     inspected_output: Option<(String, Result<eda_engine::export::OutputInspection, String>)>,
@@ -468,6 +469,7 @@ impl DesktopApp {
             library_browser: LibraryBrowser::default(),
             component_search: String::new(),
             hidden_connections: HashSet::new(),
+            history_actions: [None, None],
             ratsnest: Vec::new(),
             output_dir,
             inspected_output: None,
@@ -491,7 +493,7 @@ impl DesktopApp {
             self.refreshed = Instant::now();
             return;
         }
-        match self.client.request(Operation::Snapshot) {
+        match self.client.request(Operation::EditorSnapshot) {
             Ok(response) => {
                 if self.tab == Tab::Pcb && self.dragging {
                     self.route_drag = None;
@@ -502,7 +504,8 @@ impl DesktopApp {
                 self.revision = Some(response.project_revision);
                 if let Some(value) = response.result {
                     match serde_json::from_value(value) {
-                        Ok(state) => {
+                        Ok((state, history)) => {
+                            self.history_actions = history;
                             sync_component_draft(
                                 self.component_draft.as_mut(),
                                 self.state.as_ref(),
@@ -724,37 +727,20 @@ impl DesktopApp {
     }
 
     fn change_history(&mut self, redo: bool) {
-        match self.client.request(if redo {
-            Operation::RedoTip
+        if let Some(action) = &self.history_actions[usize::from(redo)] {
+            let transaction_id = action.transaction_id;
+            self.execute(if redo {
+                Command::Redo { transaction_id }
+            } else {
+                Command::Undo { transaction_id }
+            });
         } else {
-            Operation::HistoryGet
-        }) {
-            Ok(response) if response.error_code.is_none() => {
-                let tip = response
-                    .result
-                    .and_then(|value| serde_json::from_value::<Option<Id>>(value).ok())
-                    .flatten();
-                if let Some(transaction_id) = tip {
-                    self.execute(if redo {
-                        Command::Redo { transaction_id }
-                    } else {
-                        Command::Undo { transaction_id }
-                    });
-                } else {
-                    self.status = if redo {
-                        "Nothing to redo"
-                    } else {
-                        "Nothing to undo"
-                    }
-                    .into();
-                }
+            self.status = if redo {
+                "Nothing to redo"
+            } else {
+                "Nothing to undo"
             }
-            Ok(response) => {
-                self.status = response
-                    .error_message
-                    .unwrap_or_else(|| "History unavailable".into())
-            }
-            Err(error) => self.status = error.to_string(),
+            .into();
         }
     }
 
@@ -3486,7 +3472,7 @@ impl DesktopApp {
                 return;
             }
         };
-        let client = match Client::attach(&path) {
+        let client = match Client::attach_as(&path, eda_engine::undo::Origin::Desktop) {
             Ok(client) => client,
             Err(error) => {
                 self.status = format!("Created project but could not attach to it: {error}");
@@ -3531,6 +3517,7 @@ impl DesktopApp {
         self.measure_selection = false;
         self.net_status_open = false;
         self.show_board_report = false;
+        self.history_actions = [None, None];
         self.local_versions = None;
         self.review_duplicate_vias = false;
         self.wire_vertices = None;
@@ -3991,11 +3978,18 @@ impl eframe::App for DesktopApp {
                 if ui.small_button("Save All").clicked() {
                     self.request(Operation::SaveAll);
                 }
-                if ui.small_button("Undo").clicked() {
-                    self.change_history(false);
-                }
-                if ui.small_button("Redo").clicked() {
-                    self.change_history(true);
+                for (index, verb) in ["Undo", "Redo"].into_iter().enumerate() {
+                    let action = self.history_actions[index].as_ref();
+                    let label = action.map_or_else(
+                        || verb.to_string(),
+                        |a| format!("{verb} {} ({})", a.label, a.origin.name()),
+                    );
+                    if ui
+                        .add_enabled(action.is_some(), egui::Button::new(label).small())
+                        .clicked()
+                    {
+                        self.change_history(index == 1);
+                    }
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if preferences::preferences_button(ui).clicked() {

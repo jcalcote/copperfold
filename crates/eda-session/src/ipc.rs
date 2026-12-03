@@ -17,6 +17,8 @@ const MAX_MESSAGE: usize = 256 * 1024 * 1024;
 pub enum Operation {
     ProjectGet,
     Snapshot,
+    EditorSnapshot,
+    HistoryActions,
     HistoryGet,
     LocalVersions {
         document_id: Id,
@@ -68,6 +70,8 @@ pub enum Operation {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Request {
+    #[serde(default)]
+    pub origin: eda_engine::undo::Origin,
     pub request_id: Id,
     pub project_id: Id,
     pub session_id: Id,
@@ -167,21 +171,29 @@ fn connect(endpoint: &str) -> io::Result<Stream> {
 
 #[derive(Clone)]
 pub struct Client {
+    origin: eda_engine::undo::Origin,
     pub record: OwnerRecord,
 }
 
 impl Client {
     pub fn attach(manifest_path: &Path) -> Result<Self, ClientError> {
+        Self::attach_as(manifest_path, eda_engine::undo::Origin::Unspecified)
+    }
+    pub fn attach_as(
+        manifest_path: &Path,
+        origin: eda_engine::undo::Origin,
+    ) -> Result<Self, ClientError> {
         let record = read_record(manifest_path)?;
         if record.manifest_path != manifest_path.canonicalize()? {
             return Err(ClientError::WrongResponse);
         }
-        Ok(Self { record })
+        Ok(Self { record, origin })
     }
 
     pub fn request(&self, operation: Operation) -> Result<Response, ClientError> {
         let request_id = Id::new_v4();
         let request = Request {
+            origin: self.origin,
             request_id,
             project_id: self.record.project_id,
             session_id: self.record.session_id,

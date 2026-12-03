@@ -1,3 +1,4 @@
+use crate::undo::{HistoryAction, Origin};
 use eda_model::units::parse_length;
 use eda_model::{
     Component, Constraint, Id, Junction, Layer, NetLabel, Point, ProjectRevision, ProjectState,
@@ -332,7 +333,7 @@ impl EngineError {
 }
 
 struct HistoryItem {
-    transaction_id: Id,
+    action: HistoryAction,
     state: ProjectState,
     changed_document_ids: Vec<Id>,
 }
@@ -393,6 +394,13 @@ impl Engine {
     }
 
     pub fn commit_discard(&mut self, prepared: PreparedDiscard) -> Result<(), EngineError> {
+        self.commit_discard_as(prepared, Origin::Unspecified)
+    }
+    pub fn commit_discard_as(
+        &mut self,
+        prepared: PreparedDiscard,
+        origin: Origin,
+    ) -> Result<(), EngineError> {
         if self.revision != prepared.revision {
             return Err(EngineError::StaleRevision {
                 actual: self.revision,
@@ -406,7 +414,11 @@ impl Engine {
         advance_document_revisions(&self.state, &mut next, &ids);
         self.redo.clear();
         self.undo.push(HistoryItem {
-            transaction_id: Id::new_v4(),
+            action: HistoryAction {
+                transaction_id: Id::new_v4(),
+                label: "Discard document edits".into(),
+                origin,
+            },
             state: std::mem::replace(&mut self.state, next),
             changed_document_ids: ids.clone(),
         });
@@ -437,18 +449,32 @@ impl Engine {
         compare!(output_job);
     }
 
+    pub fn history_actions(&self) -> [Option<&HistoryAction>; 2] {
+        [
+            self.undo.last().map(|h| &h.action),
+            self.redo.last().map(|h| &h.action),
+        ]
+    }
     pub fn undo_tip(&self) -> Option<Id> {
-        self.undo.last().map(|item| item.transaction_id)
+        self.undo.last().map(|item| item.action.transaction_id)
     }
 
     pub fn redo_tip(&self) -> Option<Id> {
-        self.redo.last().map(|item| item.transaction_id)
+        self.redo.last().map(|item| item.action.transaction_id)
     }
 
     pub fn execute(
         &mut self,
         expected: ProjectRevision,
         command: Command,
+    ) -> Result<CommandResult, EngineError> {
+        self.execute_as(expected, command, Origin::Unspecified)
+    }
+    pub fn execute_as(
+        &mut self,
+        expected: ProjectRevision,
+        command: Command,
+        origin: Origin,
     ) -> Result<CommandResult, EngineError> {
         if expected != self.revision {
             return Err(EngineError::StaleRevision {
@@ -477,7 +503,7 @@ impl Engine {
             _ => None,
         };
         if let Some((from, to, id, error)) = history {
-            if from.last().map(|item| item.transaction_id) != Some(id) {
+            if from.last().map(|item| item.action.transaction_id) != Some(id) {
                 return Err(error);
             }
             let mut item = from.pop().expect("checked history tip");
@@ -497,6 +523,7 @@ impl Engine {
             });
         }
         let mut next = self.state.clone();
+        let label = command.history_label();
         let (objects, documents, pending_eco_row_ids) = apply(&mut next, command)?;
         if next == self.state {
             return Ok(CommandResult {
@@ -512,7 +539,11 @@ impl Engine {
         let transaction_id = Id::new_v4();
         self.redo.clear();
         self.undo.push(HistoryItem {
-            transaction_id,
+            action: HistoryAction {
+                transaction_id,
+                origin,
+                label: label.into(),
+            },
             state: std::mem::replace(&mut self.state, next),
             changed_document_ids: documents.clone(),
         });

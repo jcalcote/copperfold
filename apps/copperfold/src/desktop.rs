@@ -48,7 +48,7 @@ fn open_visible(source: &Path) -> Result<Option<(Client, Option<Host>)>> {
         }
         Err(error) => return Err(error.into()),
     };
-    let client = Client::attach(&path)?;
+    let client = Client::attach_as(&path, eda_engine::undo::Origin::Desktop)?;
     if client.record.mode != SessionMode::Visible {
         anyhow::bail!("Project is owned by a background session");
     }

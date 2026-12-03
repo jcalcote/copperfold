@@ -167,6 +167,14 @@ fn dispatch(
         Operation::ProjectGet => {
             Response::ok(request.request_id, revision, &engine.snapshot().manifest)
         }
+        Operation::EditorSnapshot => Response::ok(
+            request.request_id,
+            revision,
+            (engine.snapshot(), engine.history_actions()),
+        ),
+        Operation::HistoryActions => {
+            Response::ok(request.request_id, revision, engine.history_actions())
+        }
         Operation::Snapshot => Response::ok(request.request_id, revision, engine.snapshot()),
         Operation::RedoTip => Response::ok(request.request_id, revision, engine.redo_tip()),
         Operation::LocalVersions { document_id } => match crate::local_history::versions(
@@ -201,7 +209,7 @@ fn dispatch(
                 document_id,
                 &key,
             ) {
-                Ok(cmd) => match engine.execute(expected_revision, cmd) {
+                Ok(cmd) => match engine.execute_as(expected_revision, cmd, request.origin) {
                     Ok(result) => Response::ok(request.request_id, engine.revision(), result),
                     Err(e) => {
                         Response::error(request.request_id, revision, e.code(), e.to_string())
@@ -276,7 +284,7 @@ fn dispatch(
         Operation::Execute {
             expected_revision,
             command,
-        } => match engine.execute(expected_revision, command) {
+        } => match engine.execute_as(expected_revision, command, request.origin) {
             Ok(result) => Response::ok(request.request_id, engine.revision(), result),
             Err(error) => Response::error(
                 request.request_id,
@@ -369,7 +377,7 @@ fn dispatch(
             }
             engine.mark_saved(&save);
             if let Some(next) = restored
-                && let Err(error) = engine.commit_discard(next)
+                && let Err(error) = engine.commit_discard_as(next, request.origin)
             {
                 return Response::error(
                     request.request_id,

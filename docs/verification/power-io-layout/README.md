@@ -77,3 +77,13 @@ Opened IO_IN and VIN12 on a routed fixture copy. In Nets, Hide Connections remov
 ## Show branching connections at schematic pins
 
 Zoomed the schematic to J3, then added a short vertical stub to its wired +5V pin through the attached engine. The desktop displayed a larger branch dot at J3-1. Desktop Undo removed the stub and branch dot and restored 28 wires and eight explicit junctions. [Desktop capture](pin-branch.png)
+
+## Identify and reverse an agent edit
+
+An attached MCP client changed J3’s value to POWER IO REV B. The Linux desktop showed **Undo Edit component properties (MCP)**. Clicking it restored POWER IO. Redo showed the same originating adapter and restored POWER IO REV B. The live history query retained the transaction ID across both operations. [Desktop history capture](history-actor.png)
+
+For the final fabrication handoff, the attached client set top mask expansion to +0.10 mm and bottom to −0.05 mm and applied the ECO. The desktop saved and generated outputs at revision six. The CLI and MCP generated the same nine files byte for byte. Gerbonara 1.6.3 independently matched the saved native design to 0.001 mm across six Gerbers and 19 plated drill hits, including 43 top and 19 bottom mask apertures. DRC passed with the constraints applied in that session. The fixture’s optional drill-spacing and sliver rules were exercised separately above. [Output Job capture](final-export.png)
+
+## Verification environment
+
+Each workflow ran through the Linux desktop on a fresh disposable copy of routed Power IO, using an isolated X11 display and software rendering. The checked-in fixture stayed intact. The locked workspace passed formatting, the all-target build, tests, Clippy with warnings denied and the stdio MCP smoke test after each milestone. At the final checkpoint 111 Rust tests passed and the release binary built. Windows, macOS, hardware rendering and live Altium comparison were outside this run.

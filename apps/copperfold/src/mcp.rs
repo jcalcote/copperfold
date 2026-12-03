@@ -83,6 +83,7 @@ fn definitions() -> Vec<Tool> {
         ("eda.library_preview", "Preview the native definitions, mapping and limitations of a library device.", vec!["provider","source","key"]),
         ("eda.library_import", "Import a device and footprint into the project for offline placement.", vec!["expected_revision","provider","source","key"]),
         ("eda.project_open", "Return this server's attached visible or background project session.", vec![]),
+        ("eda.history_actions","Describe the undo and redo tips, including action, origin and transaction ID.",vec![]),
         ("eda.project_get", "Read the project tree and revision token.", vec![]),
         ("eda.pcb_set_via_dimensions","Set the copper diameter and drilled hole of a placed via.",vec!["expected_revision","via_id","diameter","drill","unit"]),
         ("eda.pcb_set_mounting_hole","Add a nonplated hole or edit an existing hole using optional hole_id.",vec!["expected_revision","position","diameter","unit"]),
@@ -211,6 +212,7 @@ impl EdaMcp {
             "eda.project_save_all" => self.client.request(Operation::SaveAll),
             "eda.local_versions"=>self.client.request(Operation::LocalVersions{document_id:arg_id(&args,"document_id")?}),
             "eda.restore_local_version"=>self.client.request(Operation::RestoreLocalVersion{expected_revision:arg_revision(&mut args)?,document_id:arg_id(&args,"document_id")?,key:args.get("key").and_then(Value::as_str).ok_or("missing version key")?.to_string()}),
+            "eda.history_actions"=>self.client.request(Operation::HistoryActions),
             "eda.history_get" => self.client.request(Operation::HistoryGet),
             "eda.document_save" => self.client.request(Operation::SaveDocument { document_id: arg_id(&args, "document_id")? }),
             "eda.outputs_generate" => {
@@ -342,7 +344,7 @@ pub async fn run(path: &Path, mode: &str) -> Result<()> {
         }
         _ => anyhow::bail!("MCP mode must be attach, background, or visible"),
     };
-    let client = Client::attach(path)?;
+    let client = Client::attach_as(path, eda_engine::undo::Origin::Mcp)?;
     if mode == "visible" && client.record.mode != SessionMode::Visible {
         anyhow::bail!("background owner active; save and close it before opening visibly");
     }

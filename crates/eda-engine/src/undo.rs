@@ -1,1 +1,84 @@
+use crate::Command;
+use eda_model::Id;
+use serde::{Deserialize, Serialize};
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Origin {
+    Desktop,
+    Cli,
+    Mcp,
+    #[default]
+    Unspecified,
+}
+impl Origin {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Desktop => "Desktop",
+            Self::Cli => "CLI",
+            Self::Mcp => "MCP",
+            Self::Unspecified => "Client",
+        }
+    }
+}
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct HistoryAction {
+    pub transaction_id: Id,
+    pub origin: Origin,
+    pub label: String,
+}
+impl Command {
+    pub(crate) fn history_label(&self) -> &'static str {
+        match self {
+            Self::RestoreBoard { .. } => "Restore board",
+            Self::RestoreSchematic { .. } => "Restore schematic",
+            Self::SetViaDimensions { .. } => "Resize via",
+            Self::SetMountingHole { .. } => "Set mounting hole",
+            Self::RemoveMountingHole { .. } => "Remove mounting hole",
+            Self::SetAssemblyOutput { .. } => "Set assembly output",
+            Self::MoveJunction { .. } => "Move junction",
+            Self::DeleteJunction { .. } => "Delete junction",
+            Self::SetErcMode { .. } => "Set ERC mode",
+            Self::AnnotateSchematic { .. } => "Annotate schematic",
+            Self::BreakWire { .. } => "Break wire",
+            Self::MoveBoardEdge { .. } => "Move board edge",
+            Self::SetBoardOutline { .. } => "Edit board shape",
+            Self::MoveBoard { .. } => "Move board",
+            Self::SetViaDrills { .. } => "Set via drills",
+            Self::UnrouteNet { .. } => "Unroute net",
+            Self::DeleteRoutedCopper { .. } => "Delete routed copper",
+            Self::SetTrackWidths { .. } => "Set track widths",
+            Self::SetComponentValues { .. } => "Set component values",
+            Self::ImportLibraryPart { .. } => "Import library part",
+            Self::AddComponent { .. } => "Add component",
+            Self::SetComponent { .. } => "Edit component properties",
+            Self::MoveSchematicComponent { .. } => "Move schematic component",
+            Self::SetSchematicPage { .. } => "Set schematic page",
+            Self::SetSchematicGrid { .. } => "Set schematic grid",
+            Self::DeleteSchematicComponent { .. } => "Delete schematic component",
+            Self::PlaceWire { .. } => "Place wire",
+            Self::SetWireVertices { .. } => "Set wire vertices",
+            Self::MoveSchematicWireSegment { .. } => "Move schematic wire segment",
+            Self::DeleteSchematicWire { .. } => "Delete schematic wire",
+            Self::PlaceJunction { .. } => "Place junction",
+            Self::PlaceNetLabel { .. } => "Place net label",
+            Self::SetNetLabel { .. } => "Set net label",
+            Self::DeleteNetLabel { .. } => "Delete net label",
+            Self::RemoveConstraint { .. } => "Remove constraint",
+            Self::SetConstraint { .. } => "Set constraint",
+            Self::SetOutputJob { .. } => "Set output job",
+            Self::DragPcbComponent { .. } => "Drag PCB component",
+            Self::MovePcbComponent { .. } => "Move PCB component",
+            Self::GlossTracks => "Gloss tracks",
+            Self::DeformRouteCorner { .. } => "Deform route corner",
+            Self::DragRouteJunction { .. } => "Drag route junction",
+            Self::DragVia { .. } => "Drag via",
+            Self::SlideTrackSegment { .. } => "Slide track segment",
+            Self::CommitRoute { .. } => "Route track",
+            Self::CommitRouteWithVias { .. } => "Commit route with vias",
+            Self::ApplyEco { .. } => "Execute ECO",
+            Self::Undo { .. } => "Undo",
+            Self::Redo { .. } => "Redo",
+        }
+    }
+}

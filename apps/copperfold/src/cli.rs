@@ -27,7 +27,8 @@ pub fn run(arguments: &[String]) -> Result<()> {
         Err(eda_session::host::HostError::Owner(OwnerError::AlreadyOwned)) => None,
         Err(error) => return Err(error.into()),
     };
-    let client = Client::attach(path).context("attach to project owner")?;
+    let client = Client::attach_as(path, eda_engine::undo::Origin::Cli)
+        .context("attach to project owner")?;
     let response = match action.as_str() {
         "project" => client.request(Operation::ProjectGet)?,
         "erc" => client.request(Operation::ErcRun)?,

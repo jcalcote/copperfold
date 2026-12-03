@@ -51,11 +51,29 @@ def expected_geometry(state):
     components = {c["id"]: c for c in pcb["components"]}
     lands = {(f["id"], p["id"]): p for f in state["footprints"] for p in f["pads"]}
 
-    def flash(geometry, layers):
+    expansion = {"top": 0.0, "bottom": 0.0}
+    for rule in pcb["applied_constraints"]:
+        for side in expansion:
+            if rule["scope_kind"] == "project" and rule["rule_id"] == f"MASK_EXPANSION_{side.upper()}":
+                expansion[side] = float(rule["value"]) * {"mm": 1.0, "mil": 0.0254}[rule["unit"]]
+
+    def flash(shape, center, dimensions, layers):
         for bit, side in ((1, "top"), (2, "bottom")):
-            if layers & bit:
-                for film in ("copper", "mask"):
-                    images[f"{side}_{film}"][geometry] += 1
+            if not layers & bit:
+                continue
+            images[f"{side}_copper"][item(shape, *center, *dimensions)] += 1
+            radial = expansion[side]
+            spans = [length + 2 * radial for length in dimensions[:2]]
+            if min(spans) <= 0:
+                continue
+            mask_shape = shape
+            if shape == "rounded_rectangle":
+                radius = dimensions[2] + radial
+                if radius > 0:
+                    spans.append(radius)
+                else:
+                    mask_shape = "rectangle"
+            images[f"{side}_mask"][item(mask_shape, *center, *spans)] += 1
 
     for binding in pcb["pads"]:
         c = components[binding["component_id"]]
@@ -73,12 +91,12 @@ def expected_geometry(state):
         y += mm(c["position"]["y"])
         shape = p["shape"]
         dims = {"circle": (w,), "rectangle": (w, h), "obround": (w, h), "rounded_rectangle": (w, h, min(w, h)/4)}
-        flash(item(shape, x, y, *dims[shape]), mask)
+        flash(shape, (x, y), dims[shape], mask)
         if p["drill"]:
             images["plated"][item("hole", x, y, mm(p["drill"]))] += 1
     for via in pcb["vias"]:
         center = point(via["position"])
-        flash(item("circle", *center, mm(via["diameter"])), via["layer_mask"])
+        flash("circle", center, (mm(via["diameter"]),), via["layer_mask"])
         images["plated"][item("hole", *center, mm(via["drill"]))] += 1
     for hole in pcb["board"]["mounting_holes"]:
         images["nonplated"][item("hole", *point(hole["position"]), mm(hole["diameter"]))] += 1

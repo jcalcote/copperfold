@@ -18,7 +18,7 @@ fn one_owner_and_stale_client_edit() {
             OwnerError::AlreadyOwned
         ))
     ));
-    let client = Client::attach(&manifest).expect("attach");
+    let client = Client::attach_as(&manifest, eda_engine::undo::Origin::Mcp).expect("attach");
     let first = client.request(Operation::ProjectGet).expect("project get");
     assert_eq!(first.project_revision.session_id, host.record.session_id);
     let expected = first.project_revision;
@@ -56,6 +56,40 @@ fn one_owner_and_stale_client_edit() {
         client.snapshot().expect("snapshot").schematic.labels.len(),
         state.schematic.labels.len() + 1
     );
+    let actions = |c: &Client| {
+        serde_json::from_value::<[Option<eda_engine::undo::HistoryAction>; 2]>(
+            c.request(Operation::HistoryActions)
+                .unwrap()
+                .result
+                .unwrap(),
+        )
+        .unwrap()
+    };
+    let [Some(tip), None] = actions(&client) else {
+        panic!("expected the MCP edit at the undo tip");
+    };
+    assert_eq!(tip.origin, eda_engine::undo::Origin::Mcp);
+    let desktop = Client::attach_as(&manifest, eda_engine::undo::Origin::Desktop).unwrap();
+    let undo = desktop
+        .execute(
+            result.project_revision,
+            Command::Undo {
+                transaction_id: tip.transaction_id,
+            },
+        )
+        .unwrap();
+    assert!(undo.error_code.is_none());
+    assert_eq!(actions(&client), [None, Some(tip.clone())]);
+    let redo = desktop
+        .execute(
+            undo.project_revision,
+            Command::Redo {
+                transaction_id: tip.transaction_id,
+            },
+        )
+        .unwrap();
+    assert!(redo.error_code.is_none());
+    assert_eq!(actions(&client), [Some(tip), None]);
     client.request(Operation::SaveAll).expect("save");
     drop(host);
     std::fs::remove_dir_all(folder).expect("cleanup");
