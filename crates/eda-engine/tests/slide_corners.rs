@@ -173,3 +173,51 @@ fn a_slide_can_pass_an_anchor_before_its_span_starts_shrinking() {
         }
     }
 }
+
+#[test]
+fn deforming_a_committed_power_io_corner_preserves_connections() {
+    let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/power_io_routed/power_io.edaproj");
+    let mut state = load_project(&manifest).unwrap();
+    let id = Id::parse_str("3604b32e-4e7b-468f-a3b3-3d9abbc1bba0").unwrap();
+    let at = state.pcb.tracks.iter().position(|t| t.id == id).unwrap();
+    edit_routed_copper(
+        &mut state,
+        &slide(id, 1, Point::new(-1_000_000, -1_000_000), true, true),
+    )
+    .unwrap();
+    let square = state.clone();
+    let corner = square.pcb.tracks[at].vertices[1];
+    let deform = |index, distance: i64| Command::DeformRouteCorner {
+        track_id: id,
+        vertex_index: index,
+        offset: Coordinate {
+            x: distance.to_string(),
+            y: distance.to_string(),
+            unit: Unit::Native,
+        },
+    };
+    assert!(edit_routed_copper(&mut state, &deform(usize::MAX, 100)).is_err());
+    assert!(
+        edit_routed_copper(&mut state, &deform(1, -100))
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(state.pcb, square.pcb);
+    assert_eq!(
+        edit_routed_copper(&mut state, &deform(1, 100_000)).unwrap(),
+        [id]
+    );
+    let mut expected = square.pcb.tracks[at].clone();
+    expected.vertices.splice(
+        1..=1,
+        [
+            Point::new(corner.x, corner.y + 200_000),
+            Point::new(corner.x + 200_000, corner.y),
+        ],
+    );
+    assert_eq!(state.pcb.tracks[at], expected);
+    assert!(checks::drc(&state).is_empty());
+    state.pcb.tracks[at] = square.pcb.tracks[at].clone();
+    assert_eq!(state.pcb, square.pcb);
+}

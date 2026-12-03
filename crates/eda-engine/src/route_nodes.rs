@@ -50,6 +50,87 @@ pub fn is_route_junction(state: &ProjectState, net: Id, layer: Layer, point: Poi
     vertex && arms.len() >= 3
 }
 
+/// Return unit directions along the two perpendicular octilinear legs.
+fn square_legs(track: &Track, index: usize) -> Option<[(i128, i128, i128); 2]> {
+    let [left, origin, right] = *track
+        .vertices
+        .get(index.checked_sub(1)?..)?
+        .first_chunk::<3>()?;
+    let leg = |p: Point| {
+        let x = i128::from(p.x) - i128::from(origin.x);
+        let y = i128::from(p.y) - i128::from(origin.y);
+        let length = x.abs().max(y.abs());
+        (length > 0 && (x == 0 || y == 0 || x.abs() == y.abs())).then_some((
+            x.signum(),
+            y.signum(),
+            length,
+        ))
+    };
+    let [a, b] = [leg(left)?, leg(right)?];
+    (a.0 * b.0 + a.1 * b.1 == 0).then_some([a, b])
+}
+
+pub fn is_square_corner(track: &Track, index: usize) -> bool {
+    square_legs(track, index).is_some()
+}
+
+pub fn deform_corner(
+    state: &mut ProjectState,
+    id: Id,
+    index: usize,
+    offset: Point,
+) -> Result<Vec<Id>> {
+    let i = state
+        .pcb
+        .tracks
+        .iter()
+        .position(|t| t.id == id)
+        .ok_or(EngineError::UnknownId)?;
+    let track = &state.pcb.tracks[i];
+    let [a, b] = square_legs(track, index).ok_or(EngineError::InvalidGeometry)?;
+    let p = track.vertices[index];
+    if is_route_junction(state, track.net_id, track.layer, p) {
+        return Err(blocked("Drag the junction to move attached branches"));
+    }
+    // Project the pointer onto the bisector so the new segment's midpoint
+    // follows the drag. Keep its endpoints on the two original legs.
+    let inset = ((i128::from(offset.x) * (a.0 + b.0) + i128::from(offset.y) * (a.1 + b.1))
+        / (a.0 * a.0 + a.1 * a.1))
+        .clamp(0, a.2.min(b.2));
+    if inset == 0 {
+        return Ok(vec![]);
+    }
+    let endpoint = |(x, y, _)| {
+        Point::new(
+            (i128::from(p.x) + x * inset) as i64,
+            (i128::from(p.y) + y * inset) as i64,
+        )
+    };
+    let mut trial = state.clone();
+    let changed = &mut trial.pcb.tracks[i];
+    changed
+        .vertices
+        .splice(index..=index, [endpoint(a), endpoint(b)]);
+    changed.vertices.dedup();
+    for other in state
+        .pcb
+        .tracks
+        .iter()
+        .filter(|t| t.id != id && t.net_id == track.net_id && t.layer == track.layer)
+    {
+        if other
+            .vertices
+            .iter()
+            .any(|&pt| contains(track, pt) && !contains(changed, pt))
+        {
+            return Err(blocked("Corner would detach a track junction"));
+        }
+    }
+    validate(state, &trial, &[id])?;
+    *state = trial;
+    Ok(vec![id])
+}
+
 fn contacts(shapes: &[Copper], changed: &HashSet<Id>) -> HashSet<(Id, Id)> {
     let mut result = HashSet::new();
     for a in shapes.iter().filter(|s| changed.contains(&s.object_id)) {

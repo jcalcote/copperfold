@@ -1,0 +1,16 @@
+# Power IO desktop workspace
+
+On 2026-12-02 the Linux desktop opened a working copy of the routed Power IO project in a 1280 × 800 X11 window. Pointer and keyboard input drove the editor. The attached session supplied track, via and revision readback. The reference for the shell was Altium’s public design-environment illustration and panel documentation. [Power IO fixture](../../../fixtures/power_io_routed/power_io.edaproj) · [Main UI elements](https://www.altium.com/documentation/altium-designer/design-environment#main-ui-elements) · [Working with panels](https://www.altium.com/documentation/altium-designer/working-with-panels)
+
+| Interaction | Observed result |
+| --- | --- |
+| Pin Properties on the right. Select Navigator from the bottom tabs on the left. Unpin both groups. | The schematic canvas widened from 784 to 1,216 pixels. Both groups remained accessible by named vertical tabs. [Both groups pinned](both-docked.png) · [Both groups collapsed](schematic-max.png) |
+| Hover a PCB edge tab and move away. Click the Properties edge tab, leave it, then click the canvas. | The hover panel retracted. The clicked panel stayed open until the outside click. The board outline stayed at the same coordinates during the pop-out. |
+| Click the tracks at (42.42, 13.08) mm. | The chooser offered IO_IN on Top and GND on Bottom. Each selection showed its net, copper side and 0.250 mm width. With the popup disabled, repeated Shift+Tab selected Top, Bottom, Top. Edit → Select → Select overlapped also advanced the choice after moving the pointer into the menu. [Crossing and layer tabs](crossing-final.png) |
+| Activate Bottom. Hide and restore Top in View Configuration. Enable all three single-layer modes. | Hiding Top removed its tab and left GND selectable at the crossing. Shift+S cycled Hide, Gray Scale, Monochrome and back to Multilayer. |
+| Start on a top-only U2 pad while Bottom is active. Press Tab. | The working tab switched to Top. Interactive Routing Properties showed +5V and its rule width of 0.5 mm. Resume returned to routing. |
+| Start at the J1 VIN12 through-hole pad. Press L, place a segment, select Top with Ctrl+L, place the second leg and finish. | The route added two tracks and one via. The first track was on Bottom and began at the original pad center. The second began on Top at the via. DRC returned zero findings. A separate tentative route changed layer with numpad * and was canceled. |
+| Allow 90° slide corners. Slide the U2–J3 diagonal down and left, release, save and restart. Drag the saved square corner inward. | The square vertex reopened at (38.05, 7.00) mm. The new drag reintroduced a diagonal. Only the +5V track changed. DRC was clean. Undo restored the square and Redo restored the chamfer. |
+| Pause a corner drag with Tab and release the mouse. Resume from Interactive Sliding Properties and click to place. | The preview survived the mouse release. The placement changed one track and passed DRC. The attached MCP client could also deform the restored square by track ID and vertex index. |
+
+The dock groups and their pin state are session-local. Arbitrary regrouping, saved layouts, additional routing vertex actions and routing starts directly on existing vias or tracks remain open. Windows and macOS interaction checks for this change are pending.

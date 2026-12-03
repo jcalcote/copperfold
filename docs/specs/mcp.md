@@ -42,3 +42,5 @@ External component libraries expose read-only search and preview, plus a revisio
 `eda.pcb_drag_component(expected_revision, component_id, position)` translates a component with attached tracks. Agents can choose `eda.pcb_move_component` for a plain move that leaves all copper in place. Both commands operate on the same PCB owner session.
 
 `eda.pcb_drag_route_junction(expected_revision, track_id, origin, position)` and `eda.pcb_drag_via(expected_revision, via_id, position)` use the desktop routing commands. Coordinates carry an explicit unit. One transaction includes the attached track edits. [Command contract](commands.md)
+
+`eda.pcb_deform_route_corner(expected_revision, track_id, vertex_index, offset)` uses the desktop corner drag command. The zero-based index identifies the square vertex in the current track. The signed offset uses the same coordinate object as a segment slide. [Command behavior](commands.md)

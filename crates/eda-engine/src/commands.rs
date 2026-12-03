@@ -123,6 +123,11 @@ pub enum Command {
         bottom: bool,
     },
     GlossTracks,
+    DeformRouteCorner {
+        track_id: Id,
+        vertex_index: usize,
+        offset: Coordinate,
+    },
     DragRouteJunction {
         track_id: Id,
         origin: Coordinate,
@@ -389,6 +394,13 @@ pub fn edit_routed_copper(
     command: &Command,
 ) -> Result<Vec<Id>, EngineError> {
     match command {
+        Command::DeformRouteCorner {
+            track_id,
+            vertex_index,
+            offset,
+        } => {
+            crate::route_nodes::deform_corner(state, *track_id, *vertex_index, offset.to_native()?)
+        }
         Command::DragRouteJunction {
             track_id,
             origin,
@@ -1400,7 +1412,8 @@ fn apply(state: &mut ProjectState, command: Command) -> Result<ApplyEffects, Eng
             component.bottom = bottom;
             Ok((vec![component_id], vec![state.pcb.id], vec![]))
         }
-        Command::DragRouteJunction { .. }
+        Command::DeformRouteCorner { .. }
+        | Command::DragRouteJunction { .. }
         | Command::DragVia { .. }
         | Command::SlideTrackSegment { .. } => {
             let ids = edit_routed_copper(state, &command)?;

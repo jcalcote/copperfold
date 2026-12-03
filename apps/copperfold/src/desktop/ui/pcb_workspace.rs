@@ -1,0 +1,477 @@
+use super::*;
+
+pub(super) const COPPER_LAYERS: [Layer; 2] = [Layer::TopCopper, Layer::BottomCopper];
+
+pub(super) fn other_layer(layer: Layer) -> Layer {
+    if layer == Layer::TopCopper {
+        Layer::BottomCopper
+    } else {
+        Layer::TopCopper
+    }
+}
+pub(super) fn layer_name(layer: Layer) -> &'static str {
+    if layer == Layer::TopCopper {
+        "Top Layer"
+    } else {
+        "Bottom Layer"
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub(super) enum LayerMode {
+    #[default]
+    Normal,
+    Hide,
+    Gray,
+    Mono,
+}
+impl LayerMode {
+    const MODES: [Self; 4] = [Self::Normal, Self::Hide, Self::Gray, Self::Mono];
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Self::Normal => "Multilayer",
+            Self::Hide => "Hide Other Layers",
+            Self::Gray => "Gray Scale Other Layers",
+            Self::Mono => "Monochrome Other Layers",
+        }
+    }
+    pub(super) fn color(self, color: Color32) -> Color32 {
+        match self {
+            Self::Gray => Color32::from_gray(
+                ((u16::from(color.r()) * 3 + u16::from(color.g()) * 6 + u16::from(color.b())) / 14)
+                    as u8,
+            ),
+            Self::Mono => Color32::from_gray(75),
+            _ => color,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct SelectionFilter {
+    pub tracks: bool,
+    pub components: bool,
+    pub vias: bool,
+    pub pads: bool,
+}
+impl Default for SelectionFilter {
+    fn default() -> Self {
+        Self {
+            tracks: true,
+            components: true,
+            vias: true,
+            pads: true,
+        }
+    }
+}
+
+pub(super) struct PcbWorkspace {
+    pub mode: LayerMode,
+    pub enabled_modes: [bool; 3],
+    pub filter: SelectionFilter,
+    pub popup_enabled: bool,
+    pub picker: Option<(Pos2, Vec<(Id, String)>)>,
+    pub cycle: bool,
+    pub last_pick: Option<Point>,
+    pub layer_list: bool,
+    pub paused: Option<Pos2>,
+    pub click_to_place: bool,
+}
+impl Default for PcbWorkspace {
+    fn default() -> Self {
+        Self {
+            mode: LayerMode::Normal,
+            enabled_modes: [true, false, false],
+            filter: SelectionFilter::default(),
+            popup_enabled: true,
+            picker: None,
+            cycle: false,
+            last_pick: None,
+            layer_list: false,
+            paused: None,
+            click_to_place: false,
+        }
+    }
+}
+impl PcbWorkspace {
+    pub fn clear_gesture(&mut self) {
+        self.picker = None;
+        self.cycle = false;
+        self.last_pick = None;
+        self.paused = None;
+        self.click_to_place = false;
+        self.layer_list = false;
+    }
+    fn cycle_mode(&mut self) {
+        let start = LayerMode::MODES
+            .iter()
+            .position(|m| *m == self.mode)
+            .unwrap();
+        for step in 1..=4 {
+            let i = (start + step) % 4;
+            if i == 0 || self.enabled_modes[i - 1] {
+                self.mode = LayerMode::MODES[i];
+                break;
+            }
+        }
+    }
+    pub fn mode_config(&mut self, ui: &mut egui::Ui) {
+        ui.collapsing("Single Layer Modes", |ui| {
+            for (enabled, mode) in self.enabled_modes.iter_mut().zip(&LayerMode::MODES[1..]) {
+                if ui.checkbox(enabled, mode.name()).changed() && !*enabled && self.mode == *mode {
+                    self.mode = LayerMode::Normal;
+                }
+            }
+        });
+    }
+}
+
+impl DesktopApp {
+    pub(super) fn layer_shown(&self, layer: Layer) -> bool {
+        if layer == Layer::TopCopper {
+            self.view_top_copper
+        } else {
+            self.view_bottom_copper
+        }
+    }
+    pub(super) fn pick_layer(&self, layer: Layer) -> bool {
+        self.layer_shown(layer) && (self.pcb_ui.mode == LayerMode::Normal || layer == self.layer)
+    }
+    pub(super) fn activate_layer(&mut self, layer: Layer) {
+        if self.layer == layer {
+            return;
+        }
+        if self.path.is_empty() {
+            self.layer = layer;
+        } else {
+            self.switch_route_layer();
+        }
+        if self.layer == layer {
+            if layer == Layer::TopCopper {
+                self.view_top_copper = true;
+            } else {
+                self.view_bottom_copper = true;
+            }
+            self.pcb_ui.picker = None;
+        }
+    }
+    pub(super) fn layer_tabs(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            for layer in COPPER_LAYERS {
+                if !self.layer_shown(layer) {
+                    continue;
+                }
+                let active = self.layer == layer;
+                let text = egui::RichText::new(layer_name(layer));
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 2.;
+                    let color = pcb_copper_color(layer, None, None);
+                    let (swatch, response) =
+                        ui.allocate_exact_size(Vec2::splat(9.), Sense::click());
+                    ui.painter().rect_filled(swatch, 1., color);
+                    if ui
+                        .selectable_label(active, if active { text.strong() } else { text })
+                        .union(response)
+                        .clicked()
+                    {
+                        self.activate_layer(layer);
+                    }
+                });
+            }
+            if self.pcb_ui.mode != LayerMode::Normal {
+                ui.separator();
+                ui.label(self.pcb_ui.mode.name());
+            }
+        });
+    }
+
+    pub(super) fn layer_visibility(&mut self, ui: &mut egui::Ui) {
+        for layer in COPPER_LAYERS {
+            let mut shown = self.layer_shown(layer);
+            let can_change = shown && self.layer != layer || self.path.is_empty() || !shown;
+            if ui
+                .add_enabled(
+                    can_change,
+                    egui::Checkbox::new(&mut shown, layer_name(layer)),
+                )
+                .changed()
+            {
+                if layer == Layer::TopCopper {
+                    self.view_top_copper = shown;
+                } else {
+                    self.view_bottom_copper = shown;
+                }
+                if !shown && self.layer == layer && self.layer_shown(other_layer(layer)) {
+                    self.activate_layer(other_layer(layer));
+                }
+                if shown && !self.layer_shown(self.layer) {
+                    self.activate_layer(layer);
+                }
+                self.pcb_ui.picker = None;
+            }
+        }
+    }
+
+    pub(super) fn pcb_shortcuts(&mut self, ui: &mut egui::Ui) {
+        let key = |mods, k| ui.input_mut(|i| i.consume_key(mods, k));
+        if key(egui::Modifiers::SHIFT, egui::Key::S) {
+            self.pcb_ui.cycle_mode();
+            self.pcb_ui.picker = None;
+        }
+        if key(egui::Modifiers::CTRL, egui::Key::L) {
+            self.pcb_ui.layer_list = true;
+        } else if key(egui::Modifiers::NONE, egui::Key::L) {
+            if self.tool == Tool::Route && !self.path.is_empty() {
+                if self.path.len() == 1 && self.route_legs.is_empty() {
+                    self.activate_layer(other_layer(self.layer));
+                } else {
+                    self.status = "Use Ctrl+L or numpad * to change layers with a via".into();
+                }
+            } else {
+                self.reveal(PanelTab::View);
+            }
+        }
+        if ui.input(|i| {
+            i.events
+                .iter()
+                .any(|e| matches!(e, egui::Event::Text(t) if t=="*"))
+        }) {
+            self.activate_layer(other_layer(self.layer));
+        }
+        if (self.tool == Tool::Route || self.route_drag.is_some())
+            && self.pcb_ui.paused.is_none()
+            && key(egui::Modifiers::NONE, egui::Key::Tab)
+            && let Some((Tab::Pcb, pos)) = self.last_canvas_pointer
+        {
+            self.pcb_ui.paused = Some(pos);
+            self.reveal(PanelTab::Properties);
+            self.pcb_ui.click_to_place = self.route_drag.is_some();
+        }
+    }
+
+    pub(super) fn choose_object(
+        &mut self,
+        state: &ProjectState,
+        view: &View,
+        pos: Pos2,
+        cycle: bool,
+    ) {
+        self.pcb_ui.last_pick = Some(view.native(pos, 0.));
+        let candidates = self.pick_candidates(state, view, pos);
+        if candidates.len() > 1 && !cycle && self.pcb_ui.popup_enabled {
+            self.pcb_ui.picker = Some((pos, candidates));
+        } else {
+            let next = if cycle {
+                candidates
+                    .iter()
+                    .position(|(id, _)| Some(*id) == self.selected)
+                    .map_or(0, |i| (i + 1) % candidates.len())
+            } else {
+                0
+            };
+            self.selected = candidates.get(next).map(|c| c.0);
+            self.pcb_ui.picker = None;
+        }
+    }
+
+    fn pick_candidates(&self, state: &ProjectState, view: &View, pos: Pos2) -> Vec<(Id, String)> {
+        let filter = self.pcb_ui.filter;
+        let top = self.pick_layer(Layer::TopCopper);
+        let bottom = self.pick_layer(Layer::BottomCopper);
+        let mask = u64::from(top) | u64::from(bottom) << 1;
+        let net_name = |id| {
+            state
+                .pcb
+                .nets
+                .iter()
+                .find(|n| Some(n.id) == id)
+                .map_or("No Net", |n| n.name.as_str())
+        };
+        let mut hits = Vec::new();
+        if filter.pads {
+            let p = view.native(pos, 0.);
+            let pointer = eda_engine::geometry::Shape::Circle(p.into(), 0.);
+            let pads: HashMap<_, _> = state.pcb.pads.iter().map(|p| (p.id, p)).collect();
+            for shape in eda_engine::geometry::copper(state) {
+                if shape.layers & mask != 0
+                    && let Some(pad) = pads.get(&shape.object_id)
+                    && eda_engine::geometry::separation(shape.shape, pointer) == 0.
+                {
+                    let designator = state
+                        .pcb
+                        .components
+                        .iter()
+                        .find(|c| c.id == pad.component_id)
+                        .map_or("?", |c| c.designator.as_str());
+                    hits.push((
+                        pad.id,
+                        format!("Pad {designator}-{} · {}", pad.number, net_name(pad.net_id)),
+                    ));
+                }
+            }
+        }
+        if filter.vias {
+            for via in &state.pcb.vias {
+                if via.layer_mask & mask != 0
+                    && view.screen(via.position).distance(pos)
+                        <= (via.diameter as f32 / NATIVE_PER_MM * view.camera.scale * 0.5).max(5.)
+                {
+                    hits.push((via.id, format!("Via · {}", net_name(Some(via.net_id)))));
+                }
+            }
+        }
+        if filter.tracks {
+            for (track, _, _) in track_hits(state, view, pos, top, bottom, self.layer) {
+                hits.push((
+                    track.id,
+                    format!(
+                        "Track · {} · {}",
+                        net_name(Some(track.net_id)),
+                        layer_name(track.layer)
+                    ),
+                ));
+            }
+        }
+        if filter.components {
+            let mut components = state
+                .pcb
+                .components
+                .iter()
+                .filter(|c| {
+                    self.pick_layer(if c.bottom {
+                        Layer::BottomCopper
+                    } else {
+                        Layer::TopCopper
+                    })
+                })
+                .map(|c| (view.screen(c.position).distance(pos), c))
+                .collect::<Vec<_>>();
+            components.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let tolerance = if hits.is_empty() { 24. } else { 6. };
+            hits.extend(
+                components
+                    .into_iter()
+                    .take_while(|(d, _)| *d < tolerance)
+                    .map(|(_, c)| (c.id, format!("Component · {}", c.designator))),
+            );
+        }
+        hits
+    }
+    pub(super) fn workspace_dialogs(&mut self, ctx: &egui::Context) {
+        if self.pcb_ui.layer_list {
+            let mut open = true;
+            egui::Window::new("Choose Routing Layer")
+                .open(&mut open)
+                .collapsible(false)
+                .resizable(false)
+                .show(ctx, |ui| {
+                    for layer in COPPER_LAYERS {
+                        if ui
+                            .selectable_label(self.layer == layer, layer_name(layer))
+                            .clicked()
+                        {
+                            self.activate_layer(layer);
+                            self.pcb_ui.layer_list = false;
+                        }
+                    }
+                });
+            self.pcb_ui.layer_list &= open;
+        }
+        if let Some((pos, items)) = &self.pcb_ui.picker {
+            let mut open = true;
+            let mut chosen = None;
+            let popup = egui::Window::new("Select Object")
+                .open(&mut open)
+                .fixed_pos(*pos)
+                .collapsible(false)
+                .resizable(false)
+                .show(ctx, |ui| {
+                    for (id, label) in items {
+                        if ui.button(label).clicked() {
+                            chosen = Some(*id);
+                        }
+                    }
+                });
+            if let Some(id) = chosen {
+                self.selected = Some(id);
+            }
+            if !open
+                || chosen.is_some()
+                || popup.is_some_and(|w| {
+                    ctx.input(|i| {
+                        i.pointer.any_pressed()
+                            && i.pointer
+                                .interact_pos()
+                                .is_some_and(|pos| !w.response.rect.contains(pos))
+                    })
+                })
+            {
+                self.pcb_ui.picker = None;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn single_layer_cycle_skips_disabled_modes_and_can_return_to_multilayer() {
+        let mut workspace = PcbWorkspace {
+            enabled_modes: [false, true, true],
+            ..Default::default()
+        };
+        for mode in [LayerMode::Gray, LayerMode::Mono, LayerMode::Normal] {
+            workspace.cycle_mode();
+            assert!(workspace.mode == mode);
+        }
+        workspace.enabled_modes = [false; 3];
+        workspace.cycle_mode();
+        assert!(workspace.mode == LayerMode::Normal);
+    }
+
+    #[test]
+    fn power_io_crossing_hits_both_tracks_and_respects_each_layer_mask() {
+        let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/power_io_routed/power_io.edaproj");
+        let state = eda_format::project_io::load_project(&manifest).unwrap();
+        let view = View {
+            rect: Rect::from_min_size(Pos2::ZERO, Vec2::new(800., 600.)),
+            camera: Camera {
+                center: Vec2::new(42.42, 13.08),
+                vertical: -1.,
+                scale: 25.,
+            },
+        };
+        for (top, bottom, count) in [
+            (true, true, 2),
+            (true, false, 1),
+            (false, true, 1),
+            (false, false, 0),
+        ] {
+            let hits = track_hits(
+                &state,
+                &view,
+                view.rect.center(),
+                top,
+                bottom,
+                Layer::TopCopper,
+            );
+            assert_eq!(hits.len(), count);
+            for (track, _, _) in hits {
+                let net = state
+                    .pcb
+                    .nets
+                    .iter()
+                    .find(|n| n.id == track.net_id)
+                    .unwrap();
+                match track.layer {
+                    Layer::TopCopper => assert!(top && net.name == "IO_IN"),
+                    Layer::BottomCopper => assert!(bottom && net.name == "GND"),
+                    _ => unreachable!(),
+                }
+            }
+        }
+    }
+}
