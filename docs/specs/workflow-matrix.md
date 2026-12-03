@@ -177,3 +177,5 @@ The desktop also searched the cached official source and displayed the same BC81
 **2026-12-03 · W02/W07/W14, jump to a designator, pad or coordinate.** In the routed PCB, entering u2-3 located and selected pad 3. Properties identified GND. A second jump to (25, 15) mm centered the coordinate ring and cleared the selection. Both operations left revision zero. [Power IO desktop capture](../verification/power-io-workflows/jump-pad.png)
 
 **2026-12-03 · W02/W07/W14, inspect a selection and recover the previous view.** On the complete schematic sheet, Z » Selected Objects fitted U1 and its pin tips. Z » Zoom Last restored the original page frame with U1 still selected. The document remained clean. [Power IO desktop capture](../verification/power-io-workflows/zoom-selection.png)
+
+**2026-12-03 · W02/W07/W14, find and edit similar objects.** Starting from C1 and requiring the same footprint matched C1, C2 and C3. Applying 220n in Properties changed precisely those three values in the shared schematic. One Undo restored the original values. [Power IO desktop capture](../verification/power-io-workflows/similar-matches.png)

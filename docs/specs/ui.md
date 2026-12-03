@@ -234,3 +234,7 @@ View » Jump or J opens a destination chooser in the active drawing. Type a comp
 ### Inspect a selection and recover the previous view
 
 View » Selected Objects fits the visible geometry of the selection. Zoom Last restores the previous center and scale. Each editor keeps its own last 32 views and groups continuous pan or wheel motion. Z opens a compact zoom menu. Public reference checked 2026-12-03. [Altium documentation](https://www.altium.com/documentation/altium-designer/navigating-document)
+
+### Find and edit similar objects
+
+Select one schematic component or PCB track and use Edit » Find Similar Objects. Any, Same and Different criteria combine across three attributes. The live count precedes selection. Select Matches opens shared Properties. PCB matches respect the visible and selectable layers. Full query syntax and additional object types remain open. Public reference checked 2026-12-03. [Altium documentation](https://www.altium.com/documentation/altium-designer/find-similar-objects-tools)

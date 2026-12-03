@@ -4,6 +4,7 @@ mod jump;
 mod net_labels;
 mod route_pick;
 mod selection;
+mod similar;
 mod zoom;
 use selection::{SchematicFilter, Selection};
 mod documents;
@@ -218,6 +219,7 @@ pub struct DesktopApp {
     zoom_history: [zoom::ZoomHistory; 2],
     zoom_request: Option<f32>,
     last_canvas_pointer: Option<(Tab, Pos2)>,
+    similar: similar::Similar,
     jump: jump::Jump,
     jump_marker: Option<(Tab, Point)>,
     focused: Option<(Tab, Point)>,
@@ -325,6 +327,7 @@ impl DesktopApp {
             fit_view: None,
             zoom_request: None,
             last_canvas_pointer: None,
+            similar: Default::default(),
             jump: Default::default(),
             jump_marker: None,
             focused: None,
@@ -509,6 +512,7 @@ impl DesktopApp {
         self.component_draft = None;
         self.page_draft = None;
         self.jump_marker = None;
+        self.similar.seed = None;
         self.jump.open = false;
         self.pcb_ui.clear_gesture();
         self.selection.replace(None);
@@ -818,8 +822,15 @@ impl DesktopApp {
                     ui.close();
                 }
             });
-            if active && self.tab == Tab::Pcb {
+            if active && self.tab != Tab::OutputJob {
                 ui.menu_button("Edit", |ui| {
+                    if ui.button("Find Similar Objects…").clicked() {
+                        self.begin_similar();
+                        ui.close();
+                    }
+                    if self.tab != Tab::Pcb {
+                        return;
+                    }
                     ui.menu_button("Select", |ui| {
                         if ui
                             .add_enabled(
@@ -3175,7 +3186,7 @@ impl DesktopApp {
             self.tool = Tool::Select;
             self.placement_paused = false;
         }
-        if self.jump.open || self.zoom_open {
+        if self.jump.open || self.zoom_open || self.similar.seed.is_some() {
             return;
         }
         let editor_shortcuts = !ui.ctx().egui_wants_keyboard_input() && self.tab != Tab::OutputJob;
@@ -3513,6 +3524,7 @@ impl eframe::App for DesktopApp {
         self.close_dialog(ui.ctx());
         self.jump_dialog(ui.ctx());
         self.zoom_dialog(ui.ctx());
+        self.similar_dialog(ui.ctx());
     }
 }
 

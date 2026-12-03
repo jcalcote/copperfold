@@ -13,3 +13,7 @@ In the routed PCB, entering u2-3 located and selected pad 3. Properties identifi
 ## Inspect a selection and recover the previous view
 
 On the complete schematic sheet, Z » Selected Objects fitted U1 and its pin tips. Z » Zoom Last restored the original page frame with U1 still selected. The document remained clean. [Desktop capture](zoom-selection.png)
+
+## Find and edit similar objects
+
+Starting from C1 and requiring the same footprint matched C1, C2 and C3. Applying 220n in Properties changed precisely those three values in the shared schematic. One Undo restored the original values. [Desktop capture](similar-matches.png)
