@@ -168,6 +168,14 @@ fn items_for_layer(state: &ProjectState, layer: &str) -> Vec<Item> {
             rules.bottom_mask_expansion
         };
         crate::solder_mask::openings(state, &shapes, bit, expansion.unwrap_or_default())
+    } else if layer.ends_with("_paste") {
+        let rules = crate::checks::constraints(state);
+        let expansion = if bit == 1 {
+            rules.top_paste_expansion
+        } else {
+            rules.bottom_paste_expansion
+        };
+        crate::solder_mask::paste_openings(state, &shapes, bit, expansion.unwrap_or_default())
     } else {
         shapes
     };
@@ -229,107 +237,6 @@ fn outline_items(state: &ProjectState) -> Vec<Item> {
         .collect()
 }
 
-fn glyph(character: char) -> [u8; 7] {
-    match character.to_ascii_uppercase() {
-        '0' => [14, 17, 19, 21, 25, 17, 14],
-        '1' => [4, 12, 4, 4, 4, 4, 14],
-        '2' => [14, 17, 1, 2, 4, 8, 31],
-        '3' => [30, 1, 1, 14, 1, 1, 30],
-        '4' => [2, 6, 10, 18, 31, 2, 2],
-        '5' => [31, 16, 16, 30, 1, 1, 30],
-        '6' => [14, 16, 16, 30, 17, 17, 14],
-        '7' => [31, 1, 2, 4, 8, 8, 8],
-        '8' => [14, 17, 17, 14, 17, 17, 14],
-        '9' => [14, 17, 17, 15, 1, 1, 14],
-        'A' => [14, 17, 17, 31, 17, 17, 17],
-        'B' => [30, 17, 17, 30, 17, 17, 30],
-        'C' => [14, 17, 16, 16, 16, 17, 14],
-        'D' => [30, 17, 17, 17, 17, 17, 30],
-        'E' => [31, 16, 16, 30, 16, 16, 31],
-        'F' => [31, 16, 16, 30, 16, 16, 16],
-        'G' => [14, 17, 16, 23, 17, 17, 14],
-        'H' => [17, 17, 17, 31, 17, 17, 17],
-        'I' => [14, 4, 4, 4, 4, 4, 14],
-        'J' => [7, 2, 2, 2, 18, 18, 12],
-        'K' => [17, 18, 20, 24, 20, 18, 17],
-        'L' => [16, 16, 16, 16, 16, 16, 31],
-        'M' => [17, 27, 21, 21, 17, 17, 17],
-        'N' => [17, 25, 21, 19, 17, 17, 17],
-        'O' => [14, 17, 17, 17, 17, 17, 14],
-        'P' => [30, 17, 17, 30, 16, 16, 16],
-        'Q' => [14, 17, 17, 17, 21, 18, 13],
-        'R' => [30, 17, 17, 30, 20, 18, 17],
-        'S' => [15, 16, 16, 14, 1, 1, 30],
-        'T' => [31, 4, 4, 4, 4, 4, 4],
-        'U' => [17, 17, 17, 17, 17, 17, 14],
-        'V' => [17, 17, 17, 17, 17, 10, 4],
-        'W' => [17, 17, 17, 21, 21, 21, 10],
-        'X' => [17, 17, 10, 4, 10, 17, 17],
-        'Y' => [17, 17, 10, 4, 4, 4, 4],
-        'Z' => [31, 1, 2, 4, 8, 16, 31],
-        '-' => [0, 0, 0, 31, 0, 0, 0],
-        '_' => [0, 0, 0, 0, 0, 0, 31],
-        _ => [14, 17, 1, 2, 4, 0, 4],
-    }
-}
-
-fn silkscreen_items(state: &ProjectState) -> Vec<Item> {
-    let unit = 50_000_000.0 / 127.0;
-    let pixel = unit * 0.28;
-    let width = unit * 0.12;
-    let mut items = Vec::new();
-    for component in &state.pcb.components {
-        if component.bottom {
-            continue;
-        }
-        if let Some(fp) = state
-            .footprints
-            .footprints
-            .iter()
-            .find(|f| f.id == component.footprint_id)
-        {
-            for line in &fp.legend {
-                for edge in line.vertices.windows(2) {
-                    let world = |p| {
-                        let q = crate::geometry::rotate(p, component.rotation, component.bottom);
-                        P {
-                            x: (component.position.x + q.x) as f64,
-                            y: (component.position.y + q.y) as f64,
-                        }
-                    };
-                    items.push(Item::Draw {
-                        width: line.width as f64,
-                        from: world(edge[0]),
-                        to: world(edge[1]),
-                    });
-                }
-            }
-        }
-        for (index, character) in component.designator.chars().enumerate() {
-            for (row, bits) in glyph(character).into_iter().enumerate() {
-                for column in 0..5 {
-                    if bits & (1 << (4 - column)) == 0 {
-                        continue;
-                    }
-                    let x = component.position.x as f64
-                        + unit * 2.0
-                        + (index * 6 + column) as f64 * pixel;
-                    let y = component.position.y as f64 + unit * 2.0 + row as f64 * pixel;
-                    items.push(Item::Draw {
-                        width,
-                        from: P { x, y },
-                        to: P {
-                            x: x + pixel * 0.75,
-                            y,
-                        },
-                    });
-                }
-            }
-        }
-    }
-    items
-}
-
 fn gerber(items: &[Item], title: &str) -> Result<Vec<u8>, ExportError> {
     let mut keys = BTreeSet::new();
     for item in items {
@@ -374,7 +281,9 @@ fn gerber(items: &[Item], title: &str) -> Result<Vec<u8>, ExportError> {
     Ok(output.into_bytes())
 }
 
-fn drill(bores: impl Iterator<Item = (P, f64)>) -> Result<Option<Vec<u8>>, ExportError> {
+fn drill_tools(
+    bores: impl Iterator<Item = (P, f64)>,
+) -> Result<BTreeMap<i64, Vec<P>>, ExportError> {
     let mut holes = BTreeMap::<i64, Vec<P>>::new();
     for (center, diameter) in bores {
         let microns = to_um(diameter)?;
@@ -383,9 +292,10 @@ fn drill(bores: impl Iterator<Item = (P, f64)>) -> Result<Option<Vec<u8>>, Expor
         }
         holes.entry(microns).or_default().push(center);
     }
-    if holes.is_empty() {
-        return Ok(None);
-    }
+    Ok(holes)
+}
+
+fn drill(holes: &BTreeMap<i64, Vec<P>>) -> Result<Vec<u8>, ExportError> {
     let mut output = String::from("M48\nMETRIC,TZ\n;FILE_FORMAT=4:3\nFMAT,2\nG90\n");
     for (index, diameter) in holes.keys().enumerate() {
         output.push_str(&format!(
@@ -402,7 +312,55 @@ fn drill(bores: impl Iterator<Item = (P, f64)>) -> Result<Option<Vec<u8>>, Expor
         }
     }
     output.push_str("M30\n");
-    Ok(Some(output.into_bytes()))
+    Ok(output.into_bytes())
+}
+
+type DrillFiles = [(&'static str, BTreeMap<i64, Vec<P>>); 2];
+
+fn board_drills(state: &ProjectState) -> Result<DrillFiles, ExportError> {
+    let plated = copper(state)
+        .into_iter()
+        .filter_map(|s| s.drill)
+        .map(|(p, r)| (p, r * 2.));
+    let nonplated = state
+        .pcb
+        .board
+        .mounting_holes
+        .iter()
+        .map(|h| (P::from(h.position), h.diameter as f64));
+    Ok([
+        ("plated", drill_tools(plated)?),
+        ("nonplated", drill_tools(nonplated)?),
+    ])
+}
+
+fn tool_report(files: &DrillFiles) -> Result<String, ExportError> {
+    let mut out = String::from("Program,Tool,Diameter (mm),Hits,Travel between hits (mm)\r\n");
+    for (name, tools) in files {
+        for (index, (diameter, hits)) in tools.iter().enumerate() {
+            let mut travel = 0.;
+            let mut last: Option<(i64, i64)> = None;
+            for p in hits {
+                let (x, y) = (to_um(p.x)?, to_um(p.y)?);
+                if let Some((a, b)) = last {
+                    travel += ((x - a) as f64).hypot((y - b) as f64);
+                }
+                last = Some((x, y));
+            }
+            out.push_str(&format!(
+                "{name},T{:02},{:.3},{},{:.3}\r\n",
+                index + 1,
+                *diameter as f64 / 1000.,
+                hits.len(),
+                travel / 1000.
+            ));
+        }
+    }
+    Ok(out)
+}
+
+pub fn drill_report(state: &ProjectState) -> Result<String, ExportError> {
+    tool_report(&board_drills(state)?)
 }
 
 pub fn generate(
@@ -434,8 +392,15 @@ pub fn generate(
         for layer in &state.output_job.gerber_layers {
             let items = if layer == "board_outline" {
                 outline_items(state)
-            } else if layer == "top_silkscreen" {
-                silkscreen_items(state)
+            } else if matches!(layer.as_str(), "top_silkscreen" | "bottom_silkscreen") {
+                crate::legend::strokes(state, layer == "bottom_silkscreen")
+                    .into_iter()
+                    .map(|s| Item::Draw {
+                        width: s.width,
+                        from: s.from,
+                        to: s.to,
+                    })
+                    .collect()
             } else {
                 items_for_layer(state, layer)
             };
@@ -460,21 +425,14 @@ pub fn generate(
             )?;
         }
         if state.output_job.drill_enabled {
-            let plated = copper(state)
-                .into_iter()
-                .filter_map(|shape| shape.drill)
-                .map(|(center, radius)| (center, radius * 2.0));
-            if let Some(bytes) = drill(plated)? {
-                add("plated.drl", &bytes)?;
+            let tools = board_drills(state)?;
+            for (name, holes) in &tools {
+                if !holes.is_empty() {
+                    add(&format!("{name}.drl"), &drill(holes)?)?;
+                }
             }
-            let mechanical = state
-                .pcb
-                .board
-                .mounting_holes
-                .iter()
-                .map(|hole| (P::from(hole.position), hole.diameter as f64));
-            if let Some(bytes) = drill(mechanical)? {
-                add("nonplated.drl", &bytes)?;
+            if tools.iter().any(|(_, holes)| !holes.is_empty()) {
+                add("drill-report.csv", tool_report(&tools)?.as_bytes())?;
             }
         }
         let findings = if state.output_job.drc_enabled {

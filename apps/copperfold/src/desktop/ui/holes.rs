@@ -161,6 +161,15 @@ impl DesktopApp {
         let Some(s) = &self.state else {
             return;
         };
+        if ui.button("Copy NC Drill Tool Report").clicked() {
+            match eda_engine::export::drill_report(s) {
+                Ok(report) => {
+                    ui.ctx().copy_text(report);
+                    self.status = "Copied NC drill tools, hit counts and travel (mm)".into();
+                }
+                Err(error) => self.status = error.to_string(),
+            }
+        }
         let mut groups = std::collections::BTreeMap::new();
         let components: HashMap<_, _> = s
             .pcb

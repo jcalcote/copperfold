@@ -70,3 +70,36 @@ fn mask_sliver_uses_each_sides_actual_openings() {
             .count()
     );
 }
+
+#[test]
+fn silk_checks_use_plotted_strokes_and_separate_board_faces() {
+    let mut s = board();
+    let issues = check_rule(&mut s, "DRC_SILK_TEXT_WIDTH", "0.13");
+    assert_eq!(issues.len(), s.pcb.components.len());
+    assert!(check_rule(&mut s, "DRC_SILK_TEXT_WIDTH", "0.12").is_empty());
+    let p = s.pcb.components[0].position;
+    s.pcb.components[1].position = p;
+    let mut owners = vec![s.pcb.components[0].id, s.pcb.components[1].id];
+    owners.sort_unstable();
+    assert!(
+        check_rule(&mut s, "DRC_SILK_CLEARANCE", "0.1")
+            .iter()
+            .any(|f| f.object_ids == owners && f.measured == Some(0))
+    );
+    s.pcb.components[1].bottom = true;
+    assert!(
+        !check_rule(&mut s, "DRC_SILK_CLEARANCE", "0.1")
+            .iter()
+            .any(|f| f.object_ids == owners)
+    );
+    let issues = check_rule(&mut s, "DRC_SILK_MASK", "2.0");
+    assert!(issues.iter().any(|f| f.explanation.starts_with("bottom")
+        && f.position.is_some()
+        && f.object_ids.len() == 2));
+    check_rule(&mut s, "MASK_EXPANSION_BOTTOM", "-3");
+    assert!(
+        check_rule(&mut s, "DRC_SILK_MASK", "2.0")
+            .iter()
+            .all(|f| f.explanation.starts_with("top"))
+    );
+}

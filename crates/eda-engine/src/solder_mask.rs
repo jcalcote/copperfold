@@ -16,9 +16,31 @@ pub fn openings(
         .map(|p| p.id)
         .chain(state.pcb.vias.iter().map(|v| v.id))
         .collect();
+    offset_lands(shapes, layer, expansion, |s| lands.contains(&s.object_id))
+}
+
+/// Stencil apertures belong to single-sided, undrilled surface-mount pads.
+pub fn paste_openings(
+    state: &ProjectState,
+    shapes: &[Copper],
+    layer: u64,
+    expansion: i64,
+) -> Vec<Copper> {
+    let pads: HashSet<_> = state.pcb.pads.iter().map(|p| p.id).collect();
+    offset_lands(shapes, layer, expansion, |s| {
+        s.layers == layer && s.drill.is_none() && pads.contains(&s.object_id)
+    })
+}
+
+fn offset_lands(
+    shapes: &[Copper],
+    layer: u64,
+    expansion: i64,
+    include: impl Fn(&Copper) -> bool,
+) -> Vec<Copper> {
     shapes
         .iter()
-        .filter(|s| s.layers & layer != 0 && lands.contains(&s.object_id))
+        .filter(|s| s.layers & layer != 0 && include(s))
         .filter_map(|s| {
             let shape = offset(s.shape, expansion as f64)?;
             Some(Copper {

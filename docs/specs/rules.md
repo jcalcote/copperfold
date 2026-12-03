@@ -65,3 +65,7 @@ DRC_HOLE_CLEARANCE checks the finished circular bores of through-hole pads, vias
 ### Plated annular ring
 
 A positive project-level `DRC_ANNULAR_RING` constraint participates in ECO and applies to concentric through-hole pads and vias on the board. The engine measures half the smaller land span minus the drill radius. Equality passes. Each failing plated object contributes one located finding. Nonplated holes have no annular ring.
+
+### Plotted legend checks, 2026-12-03
+
+Project rules may specify minimum designator stroke width, clearance between different components’ legends, and clearance from legend to an actual solder mask opening. Batch DRC uses the same plotted strokes as Gerber generation, checks each face independently and marks the closest failing location for each owner or pair. Solder mask expansion affects the clearance calculation. Intra-footprint graphic collisions, font options, and extended object scoping remain open. [Altium manufacturing rules](https://www.altium.com/documentation/altium-designer/pcb/design-rule-types/manufacturing)

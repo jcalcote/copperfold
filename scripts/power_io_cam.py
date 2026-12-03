@@ -47,33 +47,34 @@ def expected_geometry(state):
     pcb = state["pcb"]
     images = {name: Counter() for name in (
         "top_copper", "bottom_copper", "top_mask", "bottom_mask", "board_outline",
-        "top_silkscreen", "plated", "nonplated")}
+        "top_silkscreen", "bottom_silkscreen", "top_paste", "bottom_paste", "plated", "nonplated")}
     components = {c["id"]: c for c in pcb["components"]}
     lands = {(f["id"], p["id"]): p for f in state["footprints"] for p in f["pads"]}
 
-    expansion = {"top": 0.0, "bottom": 0.0}
+    radial_offsets = {(kind, side): 0.0 for kind in ("mask", "paste") for side in ("top", "bottom")}
     for rule in pcb["applied_constraints"]:
-        for side in expansion:
-            if rule["scope_kind"] == "project" and rule["rule_id"] == f"MASK_EXPANSION_{side.upper()}":
-                expansion[side] = float(rule["value"]) * {"mm": 1.0, "mil": 0.0254}[rule["unit"]]
+        for kind, side in radial_offsets:
+            if rule["scope_kind"] == "project" and rule["rule_id"] == f"{kind.upper()}_EXPANSION_{side.upper()}":
+                radial_offsets[kind, side] = float(rule["value"]) * {"mm": 1.0, "mil": 0.0254}[rule["unit"]]
 
-    def flash(shape, center, dimensions, layers):
+    def flash(shape, center, dimensions, layers, paste=False):
         for bit, side in ((1, "top"), (2, "bottom")):
             if not layers & bit:
                 continue
             images[f"{side}_copper"][item(shape, *center, *dimensions)] += 1
-            radial = expansion[side]
-            spans = [length + 2 * radial for length in dimensions[:2]]
-            if min(spans) <= 0:
-                continue
-            mask_shape = shape
-            if shape == "rounded_rectangle":
-                radius = dimensions[2] + radial
-                if radius > 0:
-                    spans.append(radius)
-                else:
-                    mask_shape = "rectangle"
-            images[f"{side}_mask"][item(mask_shape, *center, *spans)] += 1
+            for kind in ("mask", "paste") if paste else ("mask",):
+                radial = radial_offsets[kind, side]
+                spans = [length + 2 * radial for length in dimensions[:2]]
+                if min(spans) <= 0:
+                    continue
+                opening = shape
+                if shape == "rounded_rectangle":
+                    radius = dimensions[2] + radial
+                    if radius > 0:
+                        spans.append(radius)
+                    else:
+                        opening = "rectangle"
+                images[f"{side}_{kind}"][item(opening, *center, *spans)] += 1
 
     for binding in pcb["pads"]:
         c = components[binding["component_id"]]
@@ -91,7 +92,7 @@ def expected_geometry(state):
         y += mm(c["position"]["y"])
         shape = p["shape"]
         dims = {"circle": (w,), "rectangle": (w, h), "obround": (w, h), "rounded_rectangle": (w, h, min(w, h)/4)}
-        flash(shape, (x, y), dims[shape], mask)
+        flash(shape, (x, y), dims[shape], mask, paste=not p["drill"] and mask in (1, 2))
         if p["drill"]:
             images["plated"][item("hole", x, y, mm(p["drill"]))] += 1
     for via in pcb["vias"]:
@@ -107,24 +108,25 @@ def expected_geometry(state):
     for a, b in pairwise(outline + outline[:1]):
         images["board_outline"][stroke(a, b, 0.1)] += 1
     for c in components.values():
-        if c["bottom"]:
-            continue
+        side = "bottom" if c["bottom"] else "top"
+        direction = -1 if c["bottom"] else 1
         ox, oy = point(c["position"])
         fp = next(f for f in state["footprints"] if f["id"] == c["footprint_id"])
         for line in fp.get("legend", []):
             vertices = []
             for x, y in map(point, line["vertices"]):
+                x *= direction
                 for _ in range(c["rotation"] // 90):
                     x, y = -y, x
                 vertices.append((ox + x, oy + y))
             for a, b in pairwise(vertices):
-                images["top_silkscreen"][stroke(a, b, mm(line["width"]))] += 1
+                images[f"{side}_silkscreen"][stroke(a, b, mm(line["width"]))] += 1
         for i, char in enumerate(c["designator"]):
             for row, bits in enumerate(GLYPHS[char]):
                 for col in range(5):
                     if bits & (16 >> col):
-                        x, y = ox + 2 + (6*i + col)*0.28, oy + 2 + row*0.28
-                        images["top_silkscreen"][stroke((x, y), (x+0.21, y), 0.12)] += 1
+                        x, y = ox + direction*(2 + (6*i + col)*0.28), oy + 2 + row*0.28
+                        images[f"{side}_silkscreen"][stroke((x, y), (x+direction*0.21, y), 0.12)] += 1
     return images
 
 
@@ -170,6 +172,8 @@ def verify_geometry(folder, state):
     files = {}
     for name, objects in expected.items():
         drill = name in ("plated", "nonplated")
+        if not drill and name not in state["gerber_layers"]:
+            continue
         if drill and not objects:
             continue
         path = folder / (name + (".drl" if drill else ".gbr"))
@@ -186,3 +190,4 @@ def verify_geometry(folder, state):
                                  f"unexpected {list((actual-objects).items())[:3]}")
     assert set(files) == {p.name for p in folder.iterdir() if p.suffix in (".drl", ".gbr")}
     print(f"Native geometry matched at 0.001 mm in {folder}: {files}")
+    return files

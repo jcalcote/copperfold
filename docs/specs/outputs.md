@@ -59,3 +59,9 @@ The optional project BOM groups schematic parts by library symbol, comment and f
 ### Mask expansion per side
 
 The applied project rules `MASK_EXPANSION_TOP` and `MASK_EXPANSION_BOTTOM` give independent radial offsets in mm or mil. Missing or zero offsets reproduce the original land contours. Negative offsets contract openings and suppress fully closed apertures. Rounded lands retain their offset corner radius down to zero. Copper and drills keep their native geometry. Per-pad overrides and via tenting switches remain open.
+
+### Two-sided assembly artwork and drill tooling, 2026-12-03
+
+The Output Job offers top and bottom paste and bottom silkscreen alongside the existing layers. Each stencil flashes the undrilled, single-sided component lands on its face. The project’s signed paste expansion transfers through ECO independently for each side. A closed aperture drops out. Footprint graphics follow placement, and bottom designators are mirrored in board coordinates. View Configuration can overlay each stencil on the board. [Altium mask rules](https://www.altium.com/documentation/altium-designer/pcb/design-rule-types/mask) · [Altium fabrication outputs](https://www.altium.com/documentation/altium-designer/preparing-for-manufacture/output-jobs/fabrication-data)
+
+When NC Drill produces a program it also writes `drill-report.csv`. Each program numbers its own tools in ascending diameter. The report lists diameter, hits, and XY travel between consecutive rounded hit coordinates for each tool, excluding tool changes. The PCB Hole Size Editor can copy the same report before export. [Altium NC Drill report](https://www.altium.com/documentation/altium-designer/preparing-for-manufacture/output-jobs/fabrication-data)

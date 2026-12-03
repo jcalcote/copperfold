@@ -6,6 +6,9 @@ repository. The Power IO profile compares parsed CAM primitives against saved na
 """
 
 import argparse
+from collections import Counter
+import csv
+import math
 import hashlib
 import importlib.metadata
 import json
@@ -38,11 +41,13 @@ def close(actual, expected):
     return abs(actual - expected) <= 0.001
 
 
-def native_reference(project, new_hole_project=None):
+def native_reference(project, new_hole_project=None, profile=None):
     binary = ROOT / "target/debug/examples/cam_reference"
     args = [binary, project]
     if new_hole_project is not None:
         args.append(new_hole_project)
+    if profile:
+        args.append(profile)
     return json.loads(subprocess.check_output(args))
 
 
@@ -104,6 +109,26 @@ def main():
         output = variant / "generated"
         cli("cli", variant / source.name, "export", output)
         verify_routed(output, state=state)
+        assembly = pathlib.Path(folder) / "two-sided"
+        assembly_state = native_reference(source, assembly, "assembly")
+        generated = assembly / "generated"
+        cli("cli", assembly / source.name, "export", generated)
+        counts = verify_geometry(generated, assembly_state)
+        assert counts["bottom_paste.gbr"] == 2 and counts["top_paste.gbr"] > 2
+        assert counts["bottom_silkscreen.gbr"] > 0
+        with (generated / "drill-report.csv").open(newline="") as f:
+            tools = list(csv.DictReader(f))
+        for program in ("plated", "nonplated"):
+            hits = ExcellonFile.open(generated / f"{program}.drl").objects
+            diameters = Counter(round(h.tool.diameter, 3) for h in hits)
+            rows = [r for r in tools if r["Program"] == program]
+            assert [(r["Tool"], float(r["Diameter (mm)"]), int(r["Hits"])) for r in rows] == [
+                (f"T{i:02}", size, diameters[size]) for i, size in enumerate(sorted(diameters), 1)]
+            for r in rows:
+                path = [(h.x, h.y) for h in hits if round(h.tool.diameter, 3) == float(r["Diameter (mm)"])]
+                travel = sum(math.dist(a, b) for a, b in zip(path, path[1:]))
+                assert abs(travel - float(r["Travel between hits (mm)"])) <= 0.00051
+        print("Two-sided stencil, mirrored legend and NC tool report match independently decoded geometry")
         # A shifted hit preserves the tool and hit counts but must fail comparison.
         drill = output / "nonplated.drl"
         shifted = drill.read_bytes().replace(b"X0003000", b"X0003002")
@@ -123,10 +148,11 @@ def verify_routed(routed, golden=False, state=None):
     report = json.loads((routed / "drc.json").read_text())
     assert report["findings"] == [], report
     layers = {path.name: GerberFile.open(path) for path in sorted(routed.glob("*.gbr"))}
-    assert set(layers) == {
+    expected_layers = {f"{layer}.gbr" for layer in state["gerber_layers"]} if state is not None else {
         "top_copper.gbr", "bottom_copper.gbr", "board_outline.gbr",
         "top_mask.gbr", "bottom_mask.gbr", "top_silkscreen.gbr",
     }
+    assert set(layers) == expected_layers
     if golden or state is None:
         extents = layers["board_outline.gbr"].bounding_box(unit="mm")
         assert all(close(actual, expected) for actual, expected in zip(

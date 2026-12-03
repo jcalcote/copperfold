@@ -1952,6 +1952,11 @@ fn apply(state: &mut ProjectState, command: Command) -> Result<ApplyEffects, Eng
                     | "DRC_MAX_HOLE_SIZE"
                     | "MASK_EXPANSION_TOP"
                     | "MASK_EXPANSION_BOTTOM"
+                    | "PASTE_EXPANSION_TOP"
+                    | "PASTE_EXPANSION_BOTTOM"
+                    | "DRC_SILK_MASK"
+                    | "DRC_SILK_CLEARANCE"
+                    | "DRC_SILK_TEXT_WIDTH"
                     | "DRC_MASK_SLIVER"
                     | "DRC_HOLE_CLEARANCE"
             );
@@ -1966,7 +1971,10 @@ fn apply(state: &mut ProjectState, command: Command) -> Result<ApplyEffects, Eng
                     number <= 0
                         && !matches!(
                             rule_id.as_str(),
-                            "MASK_EXPANSION_TOP" | "MASK_EXPANSION_BOTTOM"
+                            "MASK_EXPANSION_TOP"
+                                | "MASK_EXPANSION_BOTTOM"
+                                | "PASTE_EXPANSION_TOP"
+                                | "PASTE_EXPANSION_BOTTOM"
                         )
                 })
             {
@@ -2037,6 +2045,9 @@ fn apply(state: &mut ProjectState, command: Command) -> Result<ApplyEffects, Eng
                 "bottom_copper",
                 "top_mask",
                 "bottom_mask",
+                "top_paste",
+                "bottom_paste",
+                "bottom_silkscreen",
                 "top_silkscreen",
                 "board_outline",
             ];

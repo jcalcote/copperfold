@@ -10,7 +10,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut state = load_project(&path)?;
     if let Some(folder) = args.next() {
         let folder = PathBuf::from(folder);
-        if args.next().is_some() {
+        let assembly = args.next();
+        if assembly.as_ref().is_some_and(|s| s != "assembly") || args.next().is_some() {
             return Err("expected at most one new project directory".into());
         }
         fs::create_dir(&folder)?;
@@ -21,6 +22,36 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             position: Point::new(mm("3")?, mm("3")?),
             diameter: mm("3.2")?,
         });
+        if assembly.is_some() {
+            let part = state
+                .pcb
+                .components
+                .iter_mut()
+                .find(|c| c.designator == "R1")
+                .ok_or("missing R1")?;
+            part.bottom = true;
+            part.rotation = 90;
+            for (key, value) in [
+                ("PASTE_EXPANSION_TOP", "-0.05"),
+                ("PASTE_EXPANSION_BOTTOM", "0.08"),
+            ] {
+                state
+                    .pcb
+                    .applied_constraints
+                    .push(eda_model::project::Constraint {
+                        id: Id::new_v4(),
+                        rule_id: key.into(),
+                        value: value.into(),
+                        unit: "mm".into(),
+                        scope_id: state.manifest.id,
+                        scope_kind: "project".into(),
+                    });
+            }
+            state
+                .output_job
+                .gerber_layers
+                .extend(["top_paste", "bottom_paste", "bottom_silkscreen"].map(String::from));
+        }
         state.pcb.revision += 1;
         save_all(&copy, &state)?;
         let reopened = load_project(&copy)?;
@@ -30,7 +61,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     serde_json::to_writer(
         std::io::stdout().lock(),
         &serde_json::json!({
-            "pcb": state.pcb, "footprints": state.footprints.footprints,
+            "gerber_layers":state.output_job.gerber_layers, "pcb": state.pcb, "footprints": state.footprints.footprints,
         }),
     )?;
     Ok(())

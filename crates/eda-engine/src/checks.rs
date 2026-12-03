@@ -260,6 +260,11 @@ pub fn constraints(state: &ProjectState) -> RuleSettings {
             "DRC_MAX_HOLE_SIZE" => settings.maximum_hole = Some(value),
             "MASK_EXPANSION_TOP" => settings.top_mask_expansion = Some(value),
             "MASK_EXPANSION_BOTTOM" => settings.bottom_mask_expansion = Some(value),
+            "PASTE_EXPANSION_TOP" => settings.top_paste_expansion = Some(value),
+            "PASTE_EXPANSION_BOTTOM" => settings.bottom_paste_expansion = Some(value),
+            "DRC_SILK_MASK" => settings.silk_mask_clearance = Some(value),
+            "DRC_SILK_CLEARANCE" => settings.silk_clearance = Some(value),
+            "DRC_SILK_TEXT_WIDTH" => settings.silk_text_width = Some(value),
             "DRC_MASK_SLIVER" => settings.mask_sliver = Some(value),
             "DRC_HOLE_CLEARANCE" => settings.hole_clearance = Some(value),
             _ => {}
@@ -343,6 +348,120 @@ pub fn route_preview_warning(
     None
 }
 
+fn legend_findings(
+    state: &ProjectState,
+    rules: &RuleSettings,
+    shapes: &[crate::geometry::Copper],
+) -> Vec<Finding> {
+    if rules.silk_clearance.is_none()
+        && rules.silk_mask_clearance.is_none()
+        && rules.silk_text_width.is_none()
+    {
+        return Vec::new();
+    }
+    let mut result = Vec::new();
+    for bottom in [false, true] {
+        let strokes = crate::legend::strokes(state, bottom);
+        let layer = if bottom { 2 } else { 1 };
+        let expansion = if bottom {
+            rules.bottom_mask_expansion
+        } else {
+            rules.top_mask_expansion
+        };
+        let apertures = if rules.silk_mask_clearance.is_some() {
+            crate::solder_mask::openings(state, shapes, layer, expansion.unwrap_or_default())
+        } else {
+            Vec::new()
+        };
+        // Keep the closest witness for each pair of editable objects on this side.
+        let mut closest = std::collections::BTreeMap::new();
+        let mut record = |rule, ids: Vec<Id>, distance: f64, limit: i64, pos, message| {
+            let key = (rule, ids);
+            if distance < limit as f64
+                && closest
+                    .get(&key)
+                    .is_none_or(|&(old, _, _, _)| distance < old)
+            {
+                closest.insert(key, (distance, limit, pos, message));
+            }
+        };
+        for (i, stroke) in strokes.iter().enumerate() {
+            let a = Shape::Capsule(stroke.from, stroke.to, stroke.width / 2.);
+            if stroke.text
+                && let Some(min) = rules.silk_text_width
+            {
+                record(
+                    "DRC_SILK_TEXT_WIDTH",
+                    vec![stroke.owner],
+                    stroke.width.round(),
+                    min,
+                    a.center(),
+                    "designator stroke is narrower than the minimum silk text width",
+                );
+            }
+            if let Some(min) = rules.silk_mask_clearance {
+                for opening in &apertures {
+                    let gap = separation(a, opening.shape);
+                    if gap < min as f64 {
+                        record(
+                            "DRC_SILK_MASK",
+                            vec![stroke.owner, opening.object_id],
+                            gap,
+                            min,
+                            gap_position(a, opening.shape),
+                            "legend is too close to a solder mask opening",
+                        );
+                    }
+                }
+            }
+            if let Some(min) = rules.silk_clearance {
+                for other in &strokes[i + 1..] {
+                    if stroke.owner == other.owner {
+                        continue;
+                    }
+                    let reach = (stroke.width + other.width) / 2. + min as f64;
+                    if stroke.from.x.min(stroke.to.x) > other.from.x.max(other.to.x) + reach
+                        || other.from.x.min(other.to.x) > stroke.from.x.max(stroke.to.x) + reach
+                        || stroke.from.y.min(stroke.to.y) > other.from.y.max(other.to.y) + reach
+                        || other.from.y.min(other.to.y) > stroke.from.y.max(stroke.to.y) + reach
+                    {
+                        continue;
+                    }
+                    let b = Shape::Capsule(other.from, other.to, other.width / 2.);
+                    let gap = separation(a, b);
+                    if gap < min as f64 {
+                        let mut ids = vec![stroke.owner, other.owner];
+                        ids.sort_unstable();
+                        record(
+                            "DRC_SILK_CLEARANCE",
+                            ids,
+                            gap,
+                            min,
+                            gap_position(a, b),
+                            "component legends are too close",
+                        );
+                    }
+                }
+            }
+        }
+        for ((rule, ids), (distance, min, pos, message)) in closest {
+            let side = if bottom { "bottom" } else { "top" };
+            result.push(located(
+                measured_finding(
+                    rule,
+                    state.pcb.id,
+                    ids,
+                    distance,
+                    min,
+                    &format!("{side} {message}"),
+                ),
+                pos,
+            ));
+        }
+    }
+    result
+}
+
 pub fn drc(state: &ProjectState) -> Vec<Finding> {
     let document_id = state.pcb.id;
     let rules = constraints(state);
@@ -357,7 +476,7 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
         .collect();
     let track_ids: HashSet<_> = state.pcb.tracks.iter().map(|track| track.id).collect();
     let via_ids: HashSet<_> = state.pcb.vias.iter().map(|via| via.id).collect();
-    let mut findings = Vec::new();
+    let mut findings = legend_findings(state, &rules, &shapes);
     for track in &state.pcb.tracks {
         let required = route_width(state, track.net_id, &rules);
         if track.width < required {

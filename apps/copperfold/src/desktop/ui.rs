@@ -323,6 +323,7 @@ pub struct DesktopApp {
     panel_mode: holes::PcbPanelMode,
     assembly_search: String,
     mask_visible: [bool; 2],
+    paste_visible: [bool; 2],
     view_connections: bool,
     sch_nets: schematic_nets::NetNavigator,
     board_net_search: String,
@@ -462,6 +463,7 @@ impl DesktopApp {
             panel_mode: Default::default(),
             assembly_search: String::new(),
             mask_visible: [false; 2],
+            paste_visible: [false; 2],
             view_connections: true,
             sch_nets: Default::default(),
             board_net_search: String::new(),
@@ -1281,6 +1283,8 @@ impl DesktopApp {
         self.layer_visibility(ui);
         ui.checkbox(&mut self.mask_visible[0], "Top Solder Mask");
         ui.checkbox(&mut self.mask_visible[1], "Bottom Solder Mask");
+        ui.checkbox(&mut self.paste_visible[0], "Top Paste");
+        ui.checkbox(&mut self.paste_visible[1], "Bottom Paste");
         self.pcb_ui.mode_config(ui);
         ui.separator();
         ui.heading("View Options");
@@ -1892,6 +1896,9 @@ impl DesktopApp {
                 "bottom_copper",
                 "top_mask",
                 "bottom_mask",
+                "top_paste",
+                "bottom_paste",
+                "bottom_silkscreen",
                 "top_silkscreen",
                 "board_outline",
             ] {
@@ -2191,6 +2198,11 @@ impl DesktopApp {
                     "DRC_MAX_HOLE_SIZE",
                     "MASK_EXPANSION_TOP",
                     "MASK_EXPANSION_BOTTOM",
+                    "PASTE_EXPANSION_TOP",
+                    "PASTE_EXPANSION_BOTTOM",
+                    "DRC_SILK_MASK",
+                    "DRC_SILK_CLEARANCE",
+                    "DRC_SILK_TEXT_WIDTH",
                     "DRC_MASK_SLIVER",
                     "DRC_HOLE_CLEARANCE",
                     "DRC_BOARD_EDGE",
@@ -2542,6 +2554,7 @@ impl DesktopApp {
         );
         let pcb_options = PcbViewOptions {
             mask: self.mask_visible,
+            paste: self.paste_visible,
             top: self.view_top_copper
                 && (self.pcb_ui.mode != LayerMode::Hide || self.layer == Layer::TopCopper),
             bottom: self.view_bottom_copper
@@ -5159,6 +5172,7 @@ fn draw_schematic(
 #[derive(Clone, Copy)]
 struct PcbViewOptions {
     mask: [bool; 2],
+    paste: [bool; 2],
     designators: bool,
     comments: bool,
     top: bool,
@@ -5282,39 +5296,55 @@ fn draw_pcb_components(
             );
         }
     }
-    if options.mask.iter().any(|v| *v) {
+    if options.mask.iter().chain(&options.paste).any(|v| *v) {
         let rules = eda_engine::checks::constraints(state);
-        for (i, expansion, color) in [
+        for (i, visible, expansion, paste, color) in [
             (
                 1,
+                options.mask[1],
                 rules.bottom_mask_expansion,
+                false,
                 Color32::from_rgb(107, 181, 255),
             ),
             (
                 0,
+                options.mask[0],
                 rules.top_mask_expansion,
+                false,
                 Color32::from_rgb(210, 105, 230),
             ),
+            (
+                1,
+                options.paste[1],
+                rules.bottom_paste_expansion,
+                true,
+                Color32::from_rgb(120, 213, 183),
+            ),
+            (
+                0,
+                options.paste[0],
+                rules.top_paste_expansion,
+                true,
+                Color32::from_rgb(220, 220, 210),
+            ),
         ] {
-            if options.mask[i]
-                && (options.mode != LayerMode::Hide || COPPER_LAYERS[i] == options.active)
-            {
-                let openings = eda_engine::solder_mask::openings(
-                    state,
-                    &shapes,
-                    1 << i,
-                    expansion.unwrap_or_default(),
+            if !visible || (options.mode == LayerMode::Hide && COPPER_LAYERS[i] != options.active) {
+                continue;
+            }
+            let openings = if paste {
+                eda_engine::solder_mask::paste_openings
+            } else {
+                eda_engine::solder_mask::openings
+            };
+            for land in openings(state, &shapes, 1 << i, expansion.unwrap_or_default()) {
+                draw_land(
+                    painter,
+                    view,
+                    land.shape,
+                    color.gamma_multiply(0.22),
+                    Stroke::new(1., color),
+                    0.,
                 );
-                for land in openings {
-                    draw_land(
-                        painter,
-                        view,
-                        land.shape,
-                        color.gamma_multiply(0.22),
-                        Stroke::new(1., color),
-                        0.,
-                    );
-                }
             }
         }
     }
