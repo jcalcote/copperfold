@@ -6,6 +6,7 @@ use super::*;
 pub(super) enum PanelTab {
     Projects,
     Navigator,
+    Violations,
     Pcb,
     Properties,
     Components,
@@ -14,6 +15,7 @@ pub(super) enum PanelTab {
 impl PanelTab {
     fn label(self) -> &'static str {
         match self {
+            Self::Violations => "PCB Rules and Violations",
             Self::Projects => "Projects",
             Self::Navigator => "Navigator",
             Self::Pcb => "PCB",
@@ -36,6 +38,7 @@ pub(super) struct DockState {
     latched: [bool; 2],
     hold_until: [f64; 2],
     pub(super) width: [f32; 2],
+    pub violations: bool,
     pub navigator: bool,
     pub pcb: bool,
     pub(super) float: Option<PanelTab>,
@@ -49,6 +52,7 @@ impl Default for DockState {
             latched: [false; 2],
             hold_until: [0.; 2],
             width: [220., 260.],
+            violations: false,
             navigator: true,
             pcb: true,
             float: None,
@@ -80,6 +84,7 @@ impl DesktopApp {
             PanelTab::Projects,
             PanelTab::Navigator,
             PanelTab::Pcb,
+            PanelTab::Violations,
             PanelTab::Properties,
             PanelTab::Components,
             PanelTab::View,
@@ -98,7 +103,7 @@ impl DesktopApp {
             return matches!(t, PanelTab::Projects | PanelTab::Properties);
         }
         match t {
-            PanelTab::View | PanelTab::Pcb => self.tab == Tab::Pcb,
+            PanelTab::Violations | PanelTab::View | PanelTab::Pcb => self.tab == Tab::Pcb,
             PanelTab::Navigator => self.tab == Tab::Schematic,
             _ => true,
         }
@@ -108,6 +113,7 @@ impl DesktopApp {
             PanelTab::Projects => self.show_projects,
             PanelTab::Navigator => self.docks.navigator,
             PanelTab::Pcb => self.docks.pcb,
+            PanelTab::Violations => self.docks.violations,
             PanelTab::Properties => self.show_properties,
             PanelTab::Components => self.show_components,
             PanelTab::View => self.show_view_configuration,
@@ -118,6 +124,7 @@ impl DesktopApp {
             PanelTab::Projects => self.show_projects = open,
             PanelTab::Navigator => self.docks.navigator = open,
             PanelTab::Pcb => self.docks.pcb = open,
+            PanelTab::Violations => self.docks.violations = open,
             PanelTab::Properties => self.show_properties = open,
             PanelTab::Components => self.show_components = open,
             PanelTab::View => self.show_view_configuration = open,
@@ -134,6 +141,7 @@ impl DesktopApp {
             PanelTab::Projects,
             PanelTab::Navigator,
             PanelTab::Pcb,
+            PanelTab::Violations,
             PanelTab::Properties,
             PanelTab::Components,
             PanelTab::View,
@@ -149,6 +157,7 @@ impl DesktopApp {
     fn panel_body(&mut self, ui: &mut egui::Ui, t: PanelTab) {
         match t {
             PanelTab::Projects => self.projects(ui),
+            PanelTab::Violations => self.violations_panel(ui),
             PanelTab::Properties => self.properties(ui),
             PanelTab::View => self.view_settings(ui),
             PanelTab::Components => self.component_browser(ui),

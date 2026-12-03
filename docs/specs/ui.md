@@ -330,3 +330,7 @@ Design → Edit Board Shape shows four draggable edge handles on a rectangular b
 ### Check drill spacing and mechanical hole edge clearance
 
 New projects carry a 0.25 mm hole-to-hole rule. Existing projects enable it through the project constraints and Update PCB. Batch DRC checks same-net drills as well as different nets. Nonplated bores also participate in the board-edge check. Public reference checked 2026-12-03. [Altium documentation](https://www.altium.com/documentation/altium-designer/pcb-manufacturing-rules)
+
+### Browse PCB rule violations and locate offending copper
+
+The dockable PCB Rules and Violations panel groups the last DRC run by rule. A selected violation locates its objects and shows measured and required distances. Stale results require a rerun before navigation. New named layouts retain this panel’s visibility. Public reference checked 2026-12-03. [Altium documentation](https://www.altium.com/documentation/altium-designer/pcb/drc/interrogating-resolving-design-violations)

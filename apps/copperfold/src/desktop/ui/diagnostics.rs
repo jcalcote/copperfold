@@ -383,3 +383,75 @@ impl DesktopApp {
         }
     }
 }
+
+impl DesktopApp {
+    pub(super) fn violations_panel(&mut self, ui: &mut egui::Ui) {
+        if ui.button("Run Design Rule Check").clicked() {
+            let messages = self.show_messages;
+            self.check(Operation::DrcRun);
+            self.show_messages = messages;
+        }
+        let Some(report) = &mut self.diagnostics.reports[Check::Drc as usize] else {
+            ui.label("Run DRC to inspect violations.");
+            return;
+        };
+        let fresh = Some(report.revision) == self.revision;
+        ui.label(format!(
+            "{} violations · revision {}",
+            report.findings.len(),
+            report.revision.sequence
+        ));
+        if !fresh {
+            ui.colored_label(
+                Color32::YELLOW,
+                "Board changed. Rerun DRC to locate violations.",
+            );
+        }
+        let mut groups = std::collections::BTreeMap::new();
+        for (index, finding) in report.findings.iter().enumerate() {
+            groups
+                .entry(&finding.rule_id)
+                .or_insert_with(Vec::new)
+                .push((index, finding));
+        }
+        let mut jump = None;
+        for (rule, items) in groups {
+            egui::CollapsingHeader::new(format!("{rule} ({})", items.len()))
+                .id_salt(rule)
+                .show(ui, |ui| {
+                    for (i, f) in items {
+                        ui.push_id(i, |ui| {
+                            let selected = report.selected == Some(i);
+                            if ui
+                                .add_enabled(
+                                    fresh,
+                                    egui::Button::selectable(selected, &f.explanation),
+                                )
+                                .clicked()
+                            {
+                                report.selected = Some(i);
+                                jump = Some(f.clone());
+                            }
+                            if report.selected == Some(i) {
+                                if let (Some(m), Some(r)) = (f.measured, f.required) {
+                                    ui.label(format!(
+                                        "Measured {} mm · required {} mm",
+                                        selection::width_mm(m),
+                                        selection::width_mm(r)
+                                    ));
+                                }
+                                if let Some(state) = &self.state {
+                                    for &id in &f.object_ids {
+                                        ui.label(object_name(state, id));
+                                    }
+                                }
+                            }
+                        });
+                    }
+                });
+        }
+        if let Some(f) = jump {
+            self.locate_finding(Check::Drc, &f, None);
+        }
+    }
+}

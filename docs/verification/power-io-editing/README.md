@@ -69,3 +69,7 @@ Dragged the right edge of the routed Power IO board from 50 mm to 55 mm. DRC sta
 ## Check drill spacing and mechanical hole edge clearance
 
 Applied the 0.25 mm drill-spacing constraint to the legacy Power IO copy and ran DRC in the desktop. It exposed four previously unreported pairs of GND vias. Two pairs are coincident, and two measure 0.20 mm. Locating a finding marked both overlapping vias at D2. Earlier clean results covered the earlier rule set. [Desktop capture](drilled-overlap.png)
+
+## Browse PCB rule violations and locate offending copper
+
+Opened the panel from Panels, ran DRC, expanded the four hole-clearance findings and selected a pair. The board zoomed to U2 and the panel showed both GND vias, 0.200002 mm measured and 0.25 mm required. [Desktop capture](violation-detail.png)
