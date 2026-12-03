@@ -118,6 +118,7 @@ enum Tool {
     Route,
     Unroute,
     Measure,
+    BreakWire,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -880,6 +881,13 @@ impl DesktopApp {
                         ui.close();
                     }
                     if self.tab != Tab::Pcb {
+                        if ui.button("Break Wire").clicked() {
+                            self.reset_editor_interaction();
+                            self.tool = Tool::BreakWire;
+                            self.status =
+                                "Break Wire · click to cut two snap steps · Esc to finish".into();
+                            ui.close();
+                        }
                         return;
                     }
                     ui.menu_button("Select", |ui| {
@@ -2800,6 +2808,41 @@ impl DesktopApp {
                 .and_then(|p| wire_at(&state, &view, p))
         {
             self.navigate_wire(&state, id);
+            return;
+        }
+        if self.tool == Tool::BreakWire {
+            if response.secondary_clicked() {
+                self.tool = Tool::Select;
+                return;
+            }
+            if let Some(cursor) = response.hover_pos()
+                && let Some(id) = wire_at(&state, &view, cursor)
+                && let Some((_, index)) = wire_segment_at(&state, &view, cursor, id)
+                && let Some(w) = state.schematic.wires.iter().find(|w| w.id == id)
+            {
+                let center = view.native(cursor, self.grid);
+                let half = grid_native_step(self.grid);
+                if let Some((a, b)) = eda_engine::connectivity::cut_ends(
+                    w.vertices[index],
+                    w.vertices[index + 1],
+                    center,
+                    half,
+                ) {
+                    let color = Color32::from_rgb(220, 55, 32);
+                    painter.line_segment([view.screen(a), view.screen(b)], Stroke::new(4., color));
+                    for p in [a, b] {
+                        painter.circle_stroke(view.screen(p), 4., Stroke::new(1., color));
+                    }
+                    if response.clicked() {
+                        self.execute(Command::BreakWire {
+                            wire_id: id,
+                            segment_index: index,
+                            position: coordinate(center),
+                            half_gap_native: half,
+                        });
+                    }
+                }
+            }
             return;
         }
         if self.tool == Tool::Measure {

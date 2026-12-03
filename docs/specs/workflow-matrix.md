@@ -219,3 +219,5 @@ The desktop also searched the cached official source and displayed the same BC81
 **2026-12-03 · W02/W04/W06, review and apply schematic reference annotation.** Seeded a duplicate C1 and unset C?. The default proposal touched only C?. Selecting Reset duplicate designators offered two changes. Accept restored C1, C2 and C3 with zero ERC findings. [Power IO desktop capture](../verification/power-io-editing/annotate-proposal.png)
 
 **2026-12-03 · W03, edit schematic wire vertices in a coordinate grid.** Inserted a vertex into the IO_IN wire at J3. Apply was disabled for the duplicate point and enabled at X = 164 mm. Session readback showed three vertices on the same horizontal line and ERC stayed clear. [Power IO desktop capture](../verification/power-io-editing/wire-revised.png)
+
+**2026-12-03 · W03, cut an interior gap with the schematic break wire tool.** Cut the IO_IN wire on a 0.5 mm snap grid. Session geometry showed the two ends 393700 native units apart (1 mm) on the original row. The wire count changed from 28 to 29. One desktop Undo restored 28 wires. [Power IO desktop capture](../verification/power-io-editing/wire-cut.png)

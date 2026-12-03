@@ -69,6 +69,12 @@ pub enum Command {
     AnnotateSchematic {
         reset_duplicates: bool,
     },
+    BreakWire {
+        wire_id: Id,
+        segment_index: usize,
+        position: Coordinate,
+        half_gap_native: i64,
+    },
     UnrouteNet {
         net_id: Id,
     },
@@ -1272,6 +1278,42 @@ fn apply(state: &mut ProjectState, command: Command) -> Result<ApplyEffects, Eng
                 vec![state.schematic.id]
             };
             Ok((ids, docs, vec![]))
+        }
+        Command::BreakWire {
+            wire_id,
+            segment_index,
+            position,
+            half_gap_native,
+        } => {
+            let w = state
+                .schematic
+                .wires
+                .iter_mut()
+                .find(|w| w.id == wire_id)
+                .ok_or(EngineError::UnknownId)?;
+            let edge = w
+                .vertices
+                .windows(2)
+                .nth(segment_index)
+                .ok_or(EngineError::InvalidGeometry)?;
+            let (left, right) = crate::connectivity::cut_ends(
+                edge[0],
+                edge[1],
+                position.to_native()?,
+                half_gap_native,
+            )
+            .ok_or(EngineError::InvalidGeometry)?;
+            let mut tail = w.vertices.split_off(segment_index + 1);
+            w.vertices.push(left);
+            tail.insert(0, right);
+            let sheet_id = w.sheet_id;
+            let id = Id::new_v4();
+            state.schematic.wires.push(Wire {
+                id,
+                sheet_id,
+                vertices: tail,
+            });
+            Ok((vec![wire_id, id], vec![state.schematic.id], vec![]))
         }
         Command::UnrouteNet { net_id } => {
             if !state.pcb.nets.iter().any(|net| net.id == net_id) {

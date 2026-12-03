@@ -27,8 +27,8 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
             }
             "object_ids" | "track_ids" | "component_ids" | "vertices" | "enabled_row_ids"
             | "gerber_layers" | "legs" => "array",
-            "width_native" | "height_native" | "vertex_index" | "segment_index" | "rotation"
-            | "limit" => "integer",
+            "half_gap_native" | "width_native" | "height_native" | "vertex_index"
+            | "segment_index" | "rotation" | "limit" => "integer",
             "reset_duplicates" | "enabled" | "bottom" | "drill_enabled" | "drc_enabled" => {
                 "boolean"
             }
@@ -89,6 +89,7 @@ fn definitions() -> Vec<Tool> {
         ("eda.schematic_delete_junction","Remove an explicit schematic junction.",vec!["expected_revision","junction_id"]),
         ("eda.project_set_erc_mode","Set one supported ERC rule to no_report, warning, error or fatal.",vec!["expected_revision","rule_id","mode"]),
         ("eda.schematic_annotate","Assign available references to unannotated components and optionally duplicate designators in one transaction.",vec!["expected_revision","reset_duplicates"]),
+        ("eda.schematic_break_wire","Open an interior gap in a wire segment using the specified center and positive half-gap in native units.",vec!["expected_revision","wire_id","segment_index","position","half_gap_native"]),
         ("eda.pcb_unroute_net","Remove tracks and vias of one net together, retaining logical connections.",vec!["expected_revision","net_id"]),
         ("eda.pcb_delete_routed_copper","Remove selected tracks and vias as one reversible edit.",vec!["expected_revision","object_ids"]),
         ("eda.document_status","List document IDs with unsaved changes in the shared session.",vec![]),
@@ -232,6 +233,7 @@ impl EdaMcp {
                     "eda.schematic_delete_junction" => "delete_junction",
                     "eda.project_set_erc_mode" => "set_erc_mode",
                     "eda.schematic_annotate" => "annotate_schematic",
+                    "eda.schematic_break_wire" => "break_wire",
                     "eda.pcb_unroute_net" => "unroute_net",
                     "eda.pcb_delete_routed_copper" => "delete_routed_copper",
                     "eda.schematic_set_component_values" => "set_component_values",

@@ -233,3 +233,36 @@ pub fn valid_wire(points: &[Point]) -> bool {
             .windows(2)
             .all(|p| p[0] != p[1] && (p[0].x == p[1].x || p[0].y == p[1].y))
 }
+
+/// Return the two interior cut ends in the direction of the wire segment.
+pub fn cut_ends(a: Point, b: Point, center: Point, half_gap: i64) -> Option<(Point, Point)> {
+    if half_gap <= 0 {
+        return None;
+    }
+    let vertical = a.x == b.x;
+    if !vertical && a.y != b.y {
+        return None;
+    }
+    let (from, to, at) = if vertical {
+        (a.y, b.y, center.y)
+    } else {
+        (a.x, b.x, center.x)
+    };
+    let low = at.checked_sub(half_gap)?;
+    let high = at.checked_add(half_gap)?;
+    if low <= from.min(to) || high >= from.max(to) {
+        return None;
+    }
+    let point = |v| {
+        if vertical {
+            Point::new(a.x, v)
+        } else {
+            Point::new(v, a.y)
+        }
+    };
+    Some(if from < to {
+        (point(low), point(high))
+    } else {
+        (point(high), point(low))
+    })
+}

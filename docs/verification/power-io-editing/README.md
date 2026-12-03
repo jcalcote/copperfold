@@ -57,3 +57,7 @@ Seeded a duplicate C1 and unset C?. The default proposal touched only C?. Select
 ## Edit schematic wire vertices in a coordinate grid
 
 Inserted a vertex into the IO_IN wire at J3. Apply was disabled for the duplicate point and enabled at X = 164 mm. Session readback showed three vertices on the same horizontal line and ERC stayed clear. [Desktop capture](wire-revised.png)
+
+## Cut an interior gap with the schematic Break Wire tool
+
+Cut the IO_IN wire on a 0.5 mm snap grid. Session geometry showed the two ends 393700 native units apart (1 mm) on the original row. The wire count changed from 28 to 29. One desktop Undo restored 28 wires. [Desktop capture](wire-cut.png)

@@ -318,3 +318,7 @@ Tools → Annotation → Annotate Schematics previews available numbers for unse
 ### Edit schematic wire vertices in a coordinate grid
 
 Wire Properties opens an indexed X/Y table in millimeters. Select a row to insert or remove a vertex. Apply checks orthogonality and coincident neighbors, and detects changes to the wire from another session client. Public reference checked 2026-12-03. [Altium documentation](https://www.altium.com/documentation/altium-designer/schematic/creating-circuit-connectivity)
+
+### Cut an interior gap with the schematic Break Wire tool
+
+Edit → Break Wire previews both ends of a two-snap-step cut. Clicking splits an interior horizontal or vertical segment, retains the first wire identity, and creates a new wire for the far portion. Esc ends cutting. Public reference checked 2026-12-03. [Altium documentation](https://www.altium.com/documentation/altium-designer/schematic/placement-editing-techniques)
