@@ -94,6 +94,9 @@ impl DesktopApp {
         .collect()
     }
     fn panel_available(&self, t: PanelTab) -> bool {
+        if self.documents.tabs.is_empty() {
+            return matches!(t, PanelTab::Projects | PanelTab::Properties);
+        }
         match t {
             PanelTab::View | PanelTab::Pcb => self.tab == Tab::Pcb,
             PanelTab::Navigator => self.tab == Tab::Schematic,
@@ -186,10 +189,10 @@ impl DesktopApp {
                     };
                     for (name, id, p) in parts {
                         if ui
-                            .selectable_label(self.selected == Some(id), name)
+                            .selectable_label(self.selection.ids.contains(&id), name)
                             .clicked()
                         {
-                            self.selected = Some(id);
+                            self.selection.replace(Some(id));
                             self.focused = Some((self.tab, p));
                         }
                     }

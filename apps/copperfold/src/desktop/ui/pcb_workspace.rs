@@ -47,7 +47,7 @@ impl LayerMode {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub(super) struct SelectionFilter {
     pub tracks: bool,
     pub components: bool,
@@ -72,6 +72,7 @@ pub(super) struct PcbWorkspace {
     pub popup_enabled: bool,
     pub picker: Option<(Pos2, Vec<(Id, String)>)>,
     pub cycle: bool,
+    picker_toggle: bool,
     pub last_pick: Option<Point>,
     pub layer_list: bool,
     pub paused: Option<Pos2>,
@@ -86,6 +87,7 @@ impl Default for PcbWorkspace {
             popup_enabled: true,
             picker: None,
             cycle: false,
+            picker_toggle: false,
             last_pick: None,
             layer_list: false,
             paused: None,
@@ -255,21 +257,24 @@ impl DesktopApp {
         view: &View,
         pos: Pos2,
         cycle: bool,
+        toggle: bool,
     ) {
         self.pcb_ui.last_pick = Some(view.native(pos, 0.));
         let candidates = self.pick_candidates(state, view, pos);
         if candidates.len() > 1 && !cycle && self.pcb_ui.popup_enabled {
+            self.pcb_ui.picker_toggle = toggle;
             self.pcb_ui.picker = Some((pos, candidates));
         } else {
             let next = if cycle {
                 candidates
                     .iter()
-                    .position(|(id, _)| Some(*id) == self.selected)
+                    .position(|(id, _)| Some(*id) == self.selection.single())
                     .map_or(0, |i| (i + 1) % candidates.len())
             } else {
                 0
             };
-            self.selected = candidates.get(next).map(|c| c.0);
+            self.selection
+                .pick(candidates.get(next).map(|c| c.0), toggle);
             self.pcb_ui.picker = None;
         }
     }
@@ -393,7 +398,7 @@ impl DesktopApp {
                     }
                 });
             if let Some(id) = chosen {
-                self.selected = Some(id);
+                self.selection.pick(Some(id), self.pcb_ui.picker_toggle);
             }
             if !open
                 || chosen.is_some()

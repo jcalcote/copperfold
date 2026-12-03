@@ -1,3 +1,7 @@
+mod selection;
+use selection::{SchematicFilter, Selection};
+mod documents;
+use documents::{CloseTarget, Documents};
 mod panel_groups;
 mod pcb_workspace;
 mod preferences;
@@ -83,7 +87,7 @@ impl RouteHandle {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Tab {
     Schematic,
     Pcb,
@@ -196,6 +200,7 @@ pub struct DesktopApp {
     revision: Option<ProjectRevision>,
     refreshed: Instant,
     tab: Tab,
+    documents: Documents,
     preferences: preferences::Preferences,
     preferences_dialog: preferences::PreferencesDialog,
     page_draft: Option<sheet_page::PageDraft>,
@@ -206,7 +211,8 @@ pub struct DesktopApp {
     last_canvas_pointer: Option<(Tab, Pos2)>,
     focused: Option<(Tab, Point)>,
     tool: Tool,
-    selected: Option<Id>,
+    selection: Selection,
+    sch_filter: SchematicFilter,
     component_draft: Option<ComponentDraft>,
     dragging: bool,
     wire_vertex_drag: Option<(Id, usize)>,
@@ -288,6 +294,7 @@ impl DesktopApp {
         let mut app = Self {
             preferences: loaded_preferences.unwrap_or_default(),
             preferences_dialog: Default::default(),
+            documents: Default::default(),
             page_draft: None,
             pcb_ui: PcbWorkspace::default(),
             docks: DockState::default(),
@@ -304,7 +311,8 @@ impl DesktopApp {
             last_canvas_pointer: None,
             focused: None,
             tool: Tool::Select,
-            selected: None,
+            selection: Default::default(),
+            sch_filter: Default::default(),
             component_draft: None,
             dragging: false,
             wire_vertex_drag: None,
@@ -372,8 +380,8 @@ impl DesktopApp {
     }
 
     fn refresh(&mut self) {
-        if let Ok(head) = self.client.request(Operation::ProjectGet)
-            && self.revision == Some(head.project_revision)
+        if let Some(head) = self.document_status()
+            && self.revision == Some(head)
             && self.state.is_some()
         {
             self.refreshed = Instant::now();
@@ -396,6 +404,10 @@ impl DesktopApp {
                                 self.state.as_ref(),
                                 &state,
                             );
+                            selection::retain_present(&mut self.selection.ids, &state, self.tab);
+                            for (&tab, ids) in &mut self.documents.selections {
+                                selection::retain_present(ids, &state, tab);
+                            }
                             self.ratsnest = ratsnest(&state);
                             self.state = Some(state);
                             if self.tab == Tab::Schematic {
@@ -445,23 +457,41 @@ impl DesktopApp {
         if self.tab == Tab::Pcb {
             self.pcb_grid = self.grid;
         }
-        if self.tab != tab {
-            self.pcb_ui.clear_gesture();
-            self.selected = None;
-            self.path.clear();
-            self.route_legs.clear();
-            self.tool = Tool::Select;
-            self.dragging = false;
-            self.wire_segment_drag = None;
-            self.route_drag = None;
-            self.wire_vertex_drag = None;
+        if self.tab != tab || self.documents.tabs.is_empty() {
+            if self.documents.tabs.contains(&self.tab) {
+                self.documents
+                    .selections
+                    .insert(self.tab, self.selection.ids.clone());
+            }
+            self.reset_editor_interaction();
+            self.selection.ids = self.documents.selections.remove(&tab).unwrap_or_default();
         }
+        if !self.documents.tabs.contains(&tab) {
+            self.documents.tabs.push(tab);
+        }
+        self.documents.focus = Some(tab);
         self.tab = tab;
         match tab {
             Tab::Schematic => self.load_schematic_grid(),
             Tab::Pcb => self.grid = self.pcb_grid,
             Tab::OutputJob => {}
         }
+    }
+
+    fn reset_editor_interaction(&mut self) {
+        self.placement_paused = false;
+        self.selection.origin = None;
+        self.component_draft = None;
+        self.page_draft = None;
+        self.pcb_ui.clear_gesture();
+        self.selection.replace(None);
+        self.path.clear();
+        self.route_legs.clear();
+        self.tool = Tool::Select;
+        self.dragging = false;
+        self.wire_segment_drag = None;
+        self.route_drag = None;
+        self.wire_vertex_drag = None;
     }
 
     fn execute_result(&mut self, command: Command) -> bool {
@@ -796,6 +826,7 @@ impl DesktopApp {
     }
 
     fn menu(&mut self, ui: &mut egui::Ui) {
+        let active = !self.documents.tabs.is_empty();
         egui::MenuBar::new().ui(ui, |ui| {
             ui.menu_button("File", |ui| {
                 ui.menu_button("New", |ui| {
@@ -806,7 +837,31 @@ impl DesktopApp {
                 });
                 if ui.button("Open Project…").clicked() {
                     ui.close();
-                    self.open_project();
+                    self.open_project(ui.ctx());
+                }
+                if ui
+                    .add_enabled(
+                        !self.documents.tabs.is_empty(),
+                        egui::Button::new("Save    Ctrl+S"),
+                    )
+                    .clicked()
+                {
+                    self.save_tab(self.tab);
+                    ui.close();
+                }
+                if ui
+                    .add_enabled(
+                        !self.documents.tabs.is_empty(),
+                        egui::Button::new("Close Document    Ctrl+F4"),
+                    )
+                    .clicked()
+                {
+                    self.start_close(ui.ctx(), CloseTarget::Tab(self.tab));
+                    ui.close();
+                }
+                if ui.button("Close Project").clicked() {
+                    self.start_close(ui.ctx(), CloseTarget::Window);
+                    ui.close();
                 }
                 if ui.button("Save All").clicked() {
                     self.request(Operation::SaveAll);
@@ -817,7 +872,7 @@ impl DesktopApp {
                     ui.close();
                 }
             });
-            if self.tab == Tab::Pcb {
+            if active && self.tab == Tab::Pcb {
                 ui.menu_button("Edit", |ui| {
                     ui.menu_button("Select", |ui| {
                         if ui
@@ -849,7 +904,7 @@ impl DesktopApp {
                     ui.close();
                 }
             });
-            if self.tab == Tab::Pcb {
+            if active && self.tab == Tab::Pcb {
                 ui.menu_button("Route", |ui| {
                     if ui.button("Interactive Routing    Ctrl+W").clicked() {
                         self.tool = Tool::Route;
@@ -872,24 +927,27 @@ impl DesktopApp {
                 }
             });
             ui.menu_button("View", |ui| {
-                if self.tab != Tab::OutputJob && ui.button("Zoom In").clicked() {
+                if active && self.tab != Tab::OutputJob && ui.button("Zoom In").clicked() {
                     self.zoom_request = Some(1.5);
                     ui.close();
                 }
-                if self.tab != Tab::OutputJob && ui.button("Zoom Out").clicked() {
+                if active && self.tab != Tab::OutputJob && ui.button("Zoom Out").clicked() {
                     self.zoom_request = Some(1.0 / 1.5);
                     ui.close();
                 }
-                if self.tab != Tab::OutputJob && ui.button("Fit Document  (Ctrl+PgDn)").clicked() {
+                if active
+                    && self.tab != Tab::OutputJob
+                    && ui.button("Fit Document  (Ctrl+PgDn)").clicked()
+                {
                     self.fit_view = Some(FitTarget::Document);
                     ui.close();
                 }
-                if self.tab == Tab::Schematic && ui.button("Fit All Objects").clicked() {
+                if active && self.tab == Tab::Schematic && ui.button("Fit All Objects").clicked() {
                     self.fit_view = Some(FitTarget::Objects);
                     ui.close();
                 }
                 ui.menu_button("Panels", |ui| self.panel_menu(ui));
-                if self.tab == Tab::Schematic {
+                if active && self.tab == Tab::Schematic {
                     ui.menu_button("Grids", |ui| {
                         let mut changed = ui
                             .checkbox(
@@ -908,7 +966,8 @@ impl DesktopApp {
                         }
                     });
                 }
-                if self.tab == Tab::Pcb && ui.button("View Configuration  (L)").clicked() {
+                if active && self.tab == Tab::Pcb && ui.button("View Configuration  (L)").clicked()
+                {
                     self.reveal(PanelTab::View);
                     ui.close();
                 }
@@ -929,7 +988,28 @@ impl DesktopApp {
             let schematic_count = state.schematic.components.len();
             let pcb_count = state.pcb.components.len();
             let net_count = state.pcb.nets.len();
-            ui.strong(project_name);
+            let project_id = state.manifest.id;
+            let label = if self.documents.dirty.contains(&project_id) {
+                format!("{project_name} *")
+            } else {
+                project_name
+            };
+            let project = ui.selectable_label(
+                self.documents.focus.is_none(),
+                egui::RichText::new(label).strong(),
+            );
+            if project.clicked() || project.secondary_clicked() {
+                self.documents.focus = None;
+            }
+            project.context_menu(|ui| {
+                if ui.button("Save Project").clicked() {
+                    self.request(Operation::SaveDocument {
+                        document_id: project_id,
+                    });
+                    ui.close();
+                }
+            });
+
             ui.separator();
             egui::CollapsingHeader::new("Source Documents")
                 .default_open(true)
@@ -940,14 +1020,8 @@ impl DesktopApp {
                             DocumentKind::Pcb => Some(Tab::Pcb),
                             _ => None,
                         };
-                        if let Some(tab) = tab
-                            && ui
-                                .selectable_label(self.tab == tab, file_name(&document.path))
-                                .clicked()
-                        {
-                            self.select_tab(tab);
-                            self.tool = Tool::Select;
-                            self.path.clear();
+                        if let Some(tab) = tab {
+                            self.document_entry(ui, tab);
                         }
                     }
                 });
@@ -955,16 +1029,8 @@ impl DesktopApp {
                 .default_open(true)
                 .show(ui, |ui| {
                     for document in &documents {
-                        if document.kind == DocumentKind::OutputJob
-                            && ui
-                                .selectable_label(
-                                    self.tab == Tab::OutputJob,
-                                    file_name(&document.path),
-                                )
-                                .clicked()
-                        {
-                            self.select_tab(Tab::OutputJob);
-                            self.tool = Tool::Select;
+                        if document.kind == DocumentKind::OutputJob {
+                            self.document_entry(ui, Tab::OutputJob);
                         }
                     }
                 });
@@ -976,7 +1042,12 @@ impl DesktopApp {
                             document.kind,
                             DocumentKind::SymbolLibrary | DocumentKind::FootprintLibrary
                         ) {
-                            ui.label(file_name(&document.path));
+                            let marker = if self.documents.dirty.contains(&document.id) {
+                                " *"
+                            } else {
+                                ""
+                            };
+                            ui.label(format!("{}{marker}", file_name(&document.path)));
                         }
                     }
                 });
@@ -1127,7 +1198,7 @@ impl DesktopApp {
                     }
                     if response.double_clicked() {
                         self.tool = Tool::Component;
-                        self.selected = None;
+                        self.selection.replace(None);
                         self.placement_paused = false;
                     }
                 }
@@ -1170,12 +1241,15 @@ impl DesktopApp {
                 }
             }
             if ui
-                .add_enabled(self.tab == Tab::Schematic, egui::Button::new("Place"))
+                .add_enabled(
+                    self.documents.tabs.contains(&Tab::Schematic) && self.tab == Tab::Schematic,
+                    egui::Button::new("Place"),
+                )
                 .on_disabled_hover_text("Open a schematic to place this component")
                 .clicked()
             {
                 self.tool = Tool::Component;
-                self.selected = None;
+                self.selection.replace(None);
                 self.placement_paused = false;
                 self.status = format!("Click the schematic to place {}", symbol.name);
             }
@@ -1183,7 +1257,18 @@ impl DesktopApp {
     }
 
     fn properties(&mut self, ui: &mut egui::Ui) {
-        let board = self.tab == Tab::Pcb && self.tool == Tool::Select && self.selected.is_none();
+        if self.documents.tabs.is_empty() {
+            ui.label("No active document");
+            return;
+        }
+        let Some(state) = self.state.clone() else {
+            return;
+        };
+        if self.selection_properties(ui, &state) {
+            return;
+        }
+        let board =
+            self.tab == Tab::Pcb && self.tool == Tool::Select && self.selection.ids.is_empty();
         let sliding = self.tab == Tab::Pcb && self.route_drag.is_some();
         if self.tab == Tab::Pcb {
             if sliding {
@@ -1245,16 +1330,13 @@ impl DesktopApp {
                 self.commit_schematic_grid();
             }
         }
-        let Some(state) = self.state.clone() else {
-            return;
-        };
         match self.tab {
             Tab::Schematic => {
                 if let Some(component) = state
                     .schematic
                     .components
                     .iter()
-                    .find(|component| Some(component.id) == self.selected)
+                    .find(|component| Some(component.id) == self.selection.single())
                     .filter(|_| self.tool != Tool::Component)
                 {
                     if self.component_draft.as_ref().map(|draft| draft.id) != Some(component.id) {
@@ -1335,26 +1417,49 @@ impl DesktopApp {
                         self.execute(Command::DeleteSchematicComponent {
                             component_id: component.id,
                         });
-                        self.selected = None;
+                        self.selection.replace(None);
                         self.component_draft = None;
                     }
                 } else if let Some(wire) = state
                     .schematic
                     .wires
                     .iter()
-                    .find(|wire| Some(wire.id) == self.selected)
+                    .find(|wire| Some(wire.id) == self.selection.single())
                 {
                     ui.strong("Wire");
                     ui.label(format!("{} vertices", wire.vertices.len()));
                     ui.label("Drag a vertex or segment to reshape this wire.");
                     if ui.button("Delete Wire").clicked() {
                         self.execute(Command::DeleteSchematicWire { wire_id: wire.id });
-                        self.selected = None;
+                        self.selection.replace(None);
                     }
-                } else if self.selected.is_none()
+                } else if let Some(label) = state
+                    .schematic
+                    .labels
+                    .iter()
+                    .find(|l| Some(l.id) == self.selection.single())
+                {
+                    ui.strong("Net Label");
+                    ui.label(&label.name);
+                } else if state
+                    .schematic
+                    .junctions
+                    .iter()
+                    .any(|j| Some(j.id) == self.selection.single())
+                {
+                    ui.strong("Junction");
+                } else if self.selection.single().is_none()
                     && self.tool == Tool::Select
                     && let Some(sheet) = state.schematic.sheets.first()
                 {
+                    ui.collapsing("Selection Filter", |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.checkbox(&mut self.sch_filter.components, "Components");
+                            ui.checkbox(&mut self.sch_filter.wires, "Wires");
+                            ui.checkbox(&mut self.sch_filter.junctions, "Junctions");
+                            ui.checkbox(&mut self.sch_filter.labels, "Net Labels");
+                        });
+                    });
                     self.document_options(ui, sheet);
                 } else {
                     if self.tool == Tool::Component {
@@ -1399,14 +1504,24 @@ impl DesktopApp {
                     );
                 }
                 if self.tool == Tool::Select {
-                    if let Some(pad) = state.pcb.pads.iter().find(|p| Some(p.id) == self.selected) {
+                    if let Some(pad) = state
+                        .pcb
+                        .pads
+                        .iter()
+                        .find(|p| Some(p.id) == self.selection.single())
+                    {
                         ui.strong(format!("Pad {}", pad.number));
                         if let Some(net) = state.pcb.nets.iter().find(|n| Some(n.id) == pad.net_id)
                         {
                             ui.label(&net.name);
                         }
                     }
-                    if let Some(via) = state.pcb.vias.iter().find(|v| Some(v.id) == self.selected) {
+                    if let Some(via) = state
+                        .pcb
+                        .vias
+                        .iter()
+                        .find(|v| Some(v.id) == self.selection.single())
+                    {
                         let net = state
                             .pcb
                             .nets
@@ -1425,7 +1540,7 @@ impl DesktopApp {
                         .pcb
                         .tracks
                         .iter()
-                        .find(|track| Some(track.id) == self.selected)
+                        .find(|track| Some(track.id) == self.selection.single())
                     {
                         let net = state
                             .pcb
@@ -1449,7 +1564,7 @@ impl DesktopApp {
                         .pcb
                         .components
                         .iter()
-                        .find(|component| Some(component.id) == self.selected)
+                        .find(|component| Some(component.id) == self.selection.single())
                     {
                         ui.label(format!(
                             "{} at {:.2}, {:.2} mm",
@@ -1477,7 +1592,7 @@ impl DesktopApp {
                         .pcb
                         .components
                         .iter()
-                        .any(|c| Some(c.id) == self.selected)
+                        .any(|c| Some(c.id) == self.selection.single())
                 {
                     egui::ComboBox::from_label("Comp Drag")
                         .selected_text(if self.connected_tracks {
@@ -1496,7 +1611,11 @@ impl DesktopApp {
                 }
                 if sliding
                     || self.tool == Tool::Route
-                    || state.pcb.tracks.iter().any(|t| Some(t.id) == self.selected)
+                    || state
+                        .pcb
+                        .tracks
+                        .iter()
+                        .any(|t| Some(t.id) == self.selection.single())
                 {
                     if self.tool == Tool::Route {
                         ui.label("Route net");
@@ -1711,7 +1830,7 @@ impl DesktopApp {
                     .clicked()
                 {
                     self.reveal(PanelTab::Components);
-                    self.selected = None;
+                    self.selection.replace(None);
                     self.placement_paused = false;
                 }
                 ui.selectable_value(&mut self.tool, Tool::Wire, "Wire (Ctrl+W)");
@@ -1816,12 +1935,12 @@ impl DesktopApp {
             && ui.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::Tab))
         {
             ui.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
-            self.choose_object(&state, &view, pos, true);
+            self.choose_object(&state, &view, pos, true, false);
         }
         if self.pcb_ui.cycle {
             self.pcb_ui.cycle = false;
             if let Some(pos) = self.pcb_ui.last_pick.map(|p| view.screen(p)) {
-                self.choose_object(&state, &view, pos, true);
+                self.choose_object(&state, &view, pos, true, false);
             }
         }
         let preview_pointer = self.pcb_ui.paused.or_else(|| response.hover_pos());
@@ -1908,7 +2027,7 @@ impl DesktopApp {
                     ) {
                         rejected_wire_drag = Some((position, error.to_string()));
                     }
-                } else if let Some(id) = self.selected
+                } else if let Some(id) = self.selection.single()
                     && let Err(error) = eda_engine::commands::move_schematic_component_with_grid(
                         &mut state,
                         id,
@@ -1928,7 +2047,7 @@ impl DesktopApp {
                     Err(error) => slide_error = Some(error.to_string()),
                 }
             } else if self.connected_tracks
-                && let Some(id) = self.selected
+                && let Some(id) = self.selection.single()
             {
                 match eda_engine::drag_component(&mut state, id, position) {
                     Ok(ids) => displaced.extend(ids.into_iter().filter(|&changed| changed != id)),
@@ -1938,7 +2057,7 @@ impl DesktopApp {
                 .pcb
                 .components
                 .iter_mut()
-                .find(|component| Some(component.id) == self.selected)
+                .find(|component| Some(component.id) == self.selection.single())
             {
                 component.position = position;
                 component.rotation = self.preview_rotation;
@@ -1995,6 +2114,7 @@ impl DesktopApp {
             connections: self.view_connections,
             highlight: self.highlight_net,
         };
+        let mut label_rects = Vec::new();
         if self.tab == Tab::Schematic {
             if let Some(sheet) = state.schematic.sheets.first() {
                 sheet_page::draw(
@@ -2006,7 +2126,7 @@ impl DesktopApp {
                     self.show_schematic_grid.then_some(self.grid),
                 );
             }
-            draw_schematic(&painter, &state, &view, self.selected);
+            label_rects = draw_schematic(&painter, &state, &view, &self.selection);
             if let Some((position, reason)) = rejected_wire_drag {
                 painter.text(
                     view.screen(position) + Vec2::new(12.0, 12.0),
@@ -2069,7 +2189,7 @@ impl DesktopApp {
                 &painter,
                 &state,
                 &view,
-                self.selected,
+                &self.selection,
                 &preview_ratsnest,
                 pcb_options,
             );
@@ -2217,7 +2337,7 @@ impl DesktopApp {
             }
         }
         if self.tab == Tab::Pcb {
-            draw_pcb_components(&painter, &state, &view, self.selected, pcb_options);
+            draw_pcb_components(&painter, &state, &view, &self.selection, pcb_options);
         }
         if self.tab == Tab::Pcb
             && self.tool == Tool::Select
@@ -2233,7 +2353,7 @@ impl DesktopApp {
                     PcbPick {
                         active: self.layer,
                         filter: self.pcb_ui.filter,
-                        selected: self.selected,
+                        selected: self.selection.single(),
                     },
                 )
             });
@@ -2259,7 +2379,7 @@ impl DesktopApp {
                 );
             }
         }
-        if let Some(id) = self.selected
+        if let Some(id) = self.selection.single()
             && !(self.tab == Tab::Pcb && state.pcb.tracks.iter().any(|t| t.id == id))
             && let Some(position) = object_position(&state, self.tab, id)
         {
@@ -2295,7 +2415,9 @@ impl DesktopApp {
             self.show_sheet_options();
             return;
         }
-        if self.pcb_ui.paused.is_some() {
+        if self.pcb_ui.paused.is_some()
+            || self.selection_gesture(ui, &response, &painter, &state, &view, &label_rects)
+        {
             return;
         }
         if let Some(pointer) = response.interact_pointer_pos() {
@@ -2331,10 +2453,12 @@ impl DesktopApp {
                 };
                 if self.tab == Tab::Schematic {
                     self.wire_vertex_drag = self
-                        .selected
+                        .selection
+                        .single()
                         .and_then(|id| wire_vertex_at(&state, &view, origin, id));
                     self.wire_segment_drag = if self.wire_vertex_drag.is_none() {
-                        self.selected
+                        self.selection
+                            .single()
                             .and_then(|id| wire_segment_at(&state, &view, origin, id))
                     } else {
                         None
@@ -2356,7 +2480,7 @@ impl DesktopApp {
                         };
                     }
                 } else if let Some((id, _)) = pad_pickup {
-                    self.selected = Some(id);
+                    self.selection.replace(Some(id));
                 } else if self.tab == Tab::Pcb
                     && let Some(handle) = route_handle_at(
                         &state,
@@ -2367,11 +2491,11 @@ impl DesktopApp {
                         PcbPick {
                             active: self.layer,
                             filter: self.pcb_ui.filter,
-                            selected: self.selected,
+                            selected: self.selection.single(),
                         },
                     )
                 {
-                    self.selected = Some(handle.id());
+                    self.selection.replace(Some(handle.id()));
                     self.dragging = true;
                     self.route_drag = Some((handle, view.native(origin, self.grid)));
                     self.drag_offset = Point::default();
@@ -2380,7 +2504,17 @@ impl DesktopApp {
                         handle.name()
                     );
                 } else {
-                    self.selected = component_at(&state, self.tab, &view, origin).filter(|id| {
+                    let hit = component_at_with_radius(
+                        &state,
+                        self.tab,
+                        &view,
+                        origin,
+                        if self.tab == Tab::Schematic { 8. } else { 24. },
+                    )
+                    .filter(|id| {
+                        if self.tab == Tab::Schematic {
+                            return self.sch_filter.components;
+                        }
                         self.tab != Tab::Pcb
                             || self.pcb_ui.filter.components
                                 && state.pcb.components.iter().any(|c| {
@@ -2392,19 +2526,20 @@ impl DesktopApp {
                                         })
                                 })
                     });
+                    self.selection.replace(hit);
                 }
                 let component = match self.tab {
                     Tab::Schematic => state
                         .schematic
                         .components
                         .iter()
-                        .find(|item| Some(item.id) == self.selected)
+                        .find(|item| Some(item.id) == self.selection.single())
                         .map(|item| (item.position, item.rotation)),
                     Tab::Pcb => state
                         .pcb
                         .components
                         .iter()
-                        .find(|item| Some(item.id) == self.selected)
+                        .find(|item| Some(item.id) == self.selection.single())
                         .map(|item| (item.position, item.rotation)),
                     Tab::OutputJob => None,
                 };
@@ -2491,7 +2626,7 @@ impl DesktopApp {
                                     self.layer = layer;
                                 }
                                 self.net = Some(target_net);
-                                self.selected = None;
+                                self.selection.replace(None);
                                 self.status = if self.push_obstacles {
                                     "Routing · Push Obstacles"
                                 } else {
@@ -2502,20 +2637,7 @@ impl DesktopApp {
                                     let rules = eda_engine::checks::constraints(&state);
                                     let width =
                                         eda_engine::checks::route_width(&state, target_net, &rules);
-                                    let mm = width as f64 * 0.00000254;
-                                    let display = format!("{mm:.3}");
-                                    self.width = if eda_model::units::parse_length(
-                                        &display,
-                                        Unit::Millimeter,
-                                    ) == Ok(width)
-                                    {
-                                        display
-                                            .trim_end_matches('0')
-                                            .trim_end_matches('.')
-                                            .to_owned()
-                                    } else {
-                                        format!("{mm:.8}")
-                                    };
+                                    self.width = selection::width_mm(width);
                                 }
                                 self.path.push(target_point);
                             } else if self.net == Some(target_net)
@@ -2533,13 +2655,59 @@ impl DesktopApp {
                         }
                     }
                     (Tab::Schematic, Tool::Select) => {
-                        self.selected =
-                            component_at_with_radius(&state, self.tab, &view, pointer, 8.0)
-                                .or_else(|| wire_at(&state, &view, pointer))
-                                .or_else(|| component_at(&state, self.tab, &view, pointer));
+                        let hit = self
+                            .sch_filter
+                            .components
+                            .then(|| component_at_with_radius(&state, self.tab, &view, pointer, 8.))
+                            .flatten()
+                            .or_else(|| {
+                                self.sch_filter
+                                    .junctions
+                                    .then(|| {
+                                        state
+                                            .schematic
+                                            .junctions
+                                            .iter()
+                                            .find(|j| {
+                                                view.screen(j.position).distance(pointer) <= 4.
+                                            })
+                                            .map(|j| j.id)
+                                    })
+                                    .flatten()
+                            })
+                            .or_else(|| {
+                                self.sch_filter
+                                    .labels
+                                    .then(|| {
+                                        label_rects
+                                            .iter()
+                                            .find(|(_, r)| r.contains(pointer))
+                                            .map(|(id, _)| *id)
+                                    })
+                                    .flatten()
+                            })
+                            .or_else(|| {
+                                self.sch_filter
+                                    .wires
+                                    .then(|| wire_at(&state, &view, pointer))
+                                    .flatten()
+                            });
+                        self.selection.pick(hit, ui.input(|i| i.modifiers.shift));
+                        if hit.is_some() && response.double_clicked() {
+                            self.reveal(PanelTab::Properties);
+                        }
                     }
                     (Tab::Pcb, Tool::Select) => {
-                        self.choose_object(&state, &view, pointer, false);
+                        self.choose_object(
+                            &state,
+                            &view,
+                            pointer,
+                            false,
+                            ui.input(|i| i.modifiers.shift),
+                        );
+                        if response.double_clicked() {
+                            self.reveal(PanelTab::Properties);
+                        }
                     }
                     _ => {}
                 }
@@ -2590,7 +2758,7 @@ impl DesktopApp {
                             }),
                             Err(error) => self.status = format!("Wire drag rejected: {error}"),
                         }
-                    } else if let Some(component_id) = self.selected {
+                    } else if let Some(component_id) = self.selection.single() {
                         let mut candidate = self.state.clone().expect("open schematic state");
                         match eda_engine::commands::move_schematic_component_with_grid(
                             &mut candidate,
@@ -2620,7 +2788,7 @@ impl DesktopApp {
                         self.status = format!("{} placed", handle.name());
                     }
                 } else if self.connected_tracks
-                    && let Some(component_id) = self.selected
+                    && let Some(component_id) = self.selection.single()
                 {
                     self.dragging = false;
                     if let Some(error) = slide_error {
@@ -2635,7 +2803,7 @@ impl DesktopApp {
                     .pcb
                     .components
                     .iter()
-                    .find(|component| Some(component.id) == self.selected)
+                    .find(|component| Some(component.id) == self.selection.single())
                 {
                     self.execute(Command::MovePcbComponent {
                         component_id: component.id,
@@ -2670,23 +2838,31 @@ impl DesktopApp {
         }
     }
 
-    fn create_project(&mut self) {
-        let name = self.new_project_name.trim().to_owned();
-        let folder_name = self.new_project_folder.trim();
-        if name.is_empty() || folder_name.is_empty() {
-            self.status = "Enter a project name and a new project folder".into();
-            return;
+    fn new_project_destination(&self) -> Result<std::path::PathBuf, String> {
+        let folder = self.new_project_folder.trim();
+        if folder.is_empty() || self.new_project_name.trim().is_empty() {
+            return Err("Enter a project name and a new project folder".into());
         }
-        let folder = std::path::PathBuf::from(folder_name);
+        let folder = std::path::PathBuf::from(folder);
         if folder.exists() {
-            self.status = format!("Project folder already exists: {}", folder.display());
-            return;
+            return Err(format!(
+                "Project folder already exists: {}",
+                folder.display()
+            ));
         }
-        if !self.save_before_switch() {
-            return;
-        }
-        let path = folder.join("design.edaproj");
-        let mut state = eda_engine::fixture::empty_project(&name);
+        Ok(folder.join("design.edaproj"))
+    }
+
+    fn create_project_files(&mut self) {
+        let path = match self.new_project_destination() {
+            Ok(path) => path,
+            Err(error) => {
+                self.status = error;
+                return;
+            }
+        };
+        let name = self.new_project_name.trim();
+        let mut state = eda_engine::fixture::empty_project(name);
         let format = &self.preferences.new_sheet;
         let sheet = &mut state.schematic.sheets[0];
         sheet.width = format.width;
@@ -2713,7 +2889,7 @@ impl DesktopApp {
         self.activate_project(path, client, Some(host));
     }
 
-    fn open_project(&mut self) {
+    fn open_project(&mut self, ctx: &egui::Context) {
         let directory = self
             .client
             .record
@@ -2731,31 +2907,16 @@ impl DesktopApp {
             self.status = format!("Already open: {}", path.display());
             return;
         }
-        if !self.save_before_switch() {
-            return;
-        }
-        match super::open_visible(&path) {
+        self.start_close(ctx, CloseTarget::Open(path));
+    }
+
+    fn open_path(&mut self, path: &std::path::Path) {
+        match super::open_visible(path) {
             Ok(Some((client, host))) => {
                 self.activate_project(client.record.manifest_path.clone(), client, host);
             }
             Ok(None) => self.status = "Open cancelled".into(),
             Err(error) => self.status = format!("Could not open project: {error}"),
-        }
-    }
-
-    fn save_before_switch(&mut self) -> bool {
-        match self.client.request(Operation::SaveAll) {
-            Ok(response) if response.error_code.is_none() => true,
-            Ok(response) => {
-                self.status = response
-                    .error_message
-                    .unwrap_or_else(|| "Could not save the open project".into());
-                false
-            }
-            Err(error) => {
-                self.status = format!("Could not save the open project: {error}");
-                false
-            }
         }
     }
 
@@ -2768,7 +2929,7 @@ impl DesktopApp {
         self.revision = None;
         self.eco = None;
         self.messages.clear();
-        self.selected = None;
+        self.selection.replace(None);
         self.component_draft = None;
         self.dragging = false;
         self.wire_vertex_drag = None;
@@ -2780,6 +2941,8 @@ impl DesktopApp {
         self.path.clear();
         self.route_legs.clear();
         self.tab = Tab::Schematic;
+        self.documents = Documents::default();
+        self.reset_editor_interaction();
         self.schematic_camera = None;
         self.pcb_camera = None;
         self.focused = None;
@@ -2818,7 +2981,10 @@ impl DesktopApp {
             });
         self.new_project_open = open;
         if create {
-            self.create_project();
+            match self.new_project_destination() {
+                Ok(_) => self.start_close(ui.ctx(), CloseTarget::New),
+                Err(error) => self.status = error,
+            }
         }
     }
 
@@ -2942,6 +3108,7 @@ impl DesktopApp {
 impl DesktopApp {
     fn editor_keys(&mut self, ui: &mut egui::Ui) {
         if ui.input(|input| input.key_pressed(egui::Key::Escape)) {
+            self.selection.origin = None;
             self.pcb_ui.clear_gesture();
             self.path.clear();
             self.route_legs.clear();
@@ -2953,6 +3120,11 @@ impl DesktopApp {
             self.placement_paused = false;
         }
         let editor_shortcuts = !ui.ctx().egui_wants_keyboard_input() && self.tab != Tab::OutputJob;
+        if editor_shortcuts
+            && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F11))
+        {
+            self.reveal(PanelTab::Properties);
+        }
         if editor_shortcuts
             && self.tab == Tab::Pcb
             && ui.input_mut(|input| input.consume_key(egui::Modifiers::SHIFT, egui::Key::R))
@@ -3023,7 +3195,7 @@ impl DesktopApp {
                         .schematic
                         .components
                         .iter()
-                        .find(|component| Some(component.id) == self.selected)
+                        .find(|component| Some(component.id) == self.selection.single())
                 })
                 && let (Some(x), Some(y)) = (
                     component.position.x.checked_add(dx),
@@ -3077,7 +3249,7 @@ impl DesktopApp {
         if self.tab == Tab::Schematic
             && !ui.ctx().egui_wants_keyboard_input()
             && ui.input(|input| input.key_pressed(egui::Key::Delete))
-            && let Some(id) = self.selected
+            && let Some(id) = self.selection.single()
         {
             let command = self.state.as_ref().and_then(|state| {
                 if state.schematic.wires.iter().any(|wire| wire.id == id) {
@@ -3095,7 +3267,7 @@ impl DesktopApp {
             });
             if let Some(command) = command {
                 self.execute(command);
-                self.selected = None;
+                self.selection.replace(None);
                 self.component_draft = None;
             }
         }
@@ -3113,11 +3285,24 @@ impl eframe::App for DesktopApp {
             self.refresh();
         }
         ui.ctx().request_repaint_after(Duration::from_millis(500));
-        if self.preferences_dialog.draft.is_none() {
-            self.editor_keys(ui);
+        self.window_close(ui.ctx());
+        if !self.closing() && self.preferences_dialog.draft.is_none() {
+            self.document_keys(ui);
+            if !self.documents.tabs.is_empty() && !self.closing() {
+                self.editor_keys(ui);
+            }
         }
         egui::Panel::top("menu").show(ui, |ui| {
             ui.horizontal(|ui| {
+                if ui
+                    .add_enabled(
+                        !self.documents.tabs.is_empty(),
+                        egui::Button::new("Save").small(),
+                    )
+                    .clicked()
+                {
+                    self.save_tab(self.tab);
+                }
                 if ui.small_button("Save All").clicked() {
                     self.request(Operation::SaveAll);
                 }
@@ -3170,13 +3355,13 @@ impl eframe::App for DesktopApp {
                                 };
                                 ui.colored_label(color, severity);
                                 if ui.selectable_label(false, title).double_clicked() {
-                                    self.selected = finding.object_ids.first().copied();
                                     if let Some(state) = &self.state {
-                                        self.tab = if finding.document_id == state.pcb.id {
+                                        self.select_tab(if finding.document_id == state.pcb.id {
                                             Tab::Pcb
                                         } else {
                                             Tab::Schematic
-                                        };
+                                        });
+                                        self.selection.replace(finding.object_ids.first().copied());
                                     }
                                     if let Some(position) = finding.position.or_else(|| {
                                         self.state.as_ref().and_then(|state| {
@@ -3188,7 +3373,7 @@ impl eframe::App for DesktopApp {
                                         if let Some(state) = &self.state
                                             && let Some(id) = finding.object_ids.iter().find(|id| object_position(state, self.tab, **id) == Some(position))
                                         {
-                                            self.selected = Some(*id);
+                                            self.selection.replace(Some(*id));
                                         }
                                         self.focused = Some((self.tab, position));
                                     }
@@ -3201,11 +3386,24 @@ impl eframe::App for DesktopApp {
         self.side_group(ui, 0);
         self.side_group(ui, 1);
         egui::CentralPanel::default().show(ui, |ui| {
+            if self.documents.tabs.is_empty() {
+                ui.centered_and_justified(|ui| {
+                    ui.label("Double-click a document in Projects to open it.")
+                });
+                return;
+            }
             ui.horizontal(|ui| {
-                for tab in [Tab::Schematic, Tab::Pcb, Tab::OutputJob] {
-                    let name = self.document_name(tab);
-                    if ui.selectable_label(self.tab == tab, name).clicked() && self.tab != tab {
+                for tab in self.documents.tabs.clone() {
+                    let name = self.document_label(tab);
+                    if ui.selectable_label(self.tab == tab, name).clicked() {
                         self.select_tab(tab);
+                    }
+                    if ui
+                        .small_button("×")
+                        .on_hover_text("Close document")
+                        .clicked()
+                    {
+                        self.start_close(ui.ctx(), CloseTarget::Tab(tab));
                     }
                 }
                 if self.tab != Tab::OutputJob {
@@ -3269,6 +3467,7 @@ impl eframe::App for DesktopApp {
         }
         self.eco_dialog(ui);
         self.new_project_dialog(ui);
+        self.close_dialog(ui.ctx());
     }
 }
 
@@ -3329,7 +3528,7 @@ fn coordinate(point: Point) -> Coordinate {
         unit: Unit::Native,
     }
 }
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 struct Camera {
     vertical: f32,
     center: Vec2,
@@ -3366,6 +3565,7 @@ impl Camera {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
 struct View {
     rect: Rect,
     camera: Camera,
@@ -3601,10 +3801,6 @@ fn component_pad_pickup(
         }
     }
     nearest
-}
-
-fn component_at(state: &ProjectState, tab: Tab, view: &View, pointer: Pos2) -> Option<Id> {
-    component_at_with_radius(state, tab, view, pointer, 24.0)
 }
 
 fn component_at_with_radius(
@@ -4236,10 +4432,10 @@ fn draw_schematic(
     painter: &egui::Painter,
     state: &ProjectState,
     view: &View,
-    selected: Option<Id>,
-) {
+    selected: &Selection,
+) -> Vec<(Id, Rect)> {
     for wire in &state.schematic.wires {
-        let selected_wire = selected == Some(wire.id);
+        let selected_wire = selected.contains(wire.id);
         for pair in wire.vertices.windows(2) {
             painter.line_segment(
                 [view.screen(pair[0]), view.screen(pair[1])],
@@ -4270,7 +4466,7 @@ fn draw_schematic(
         );
     }
     for component in &state.schematic.components {
-        let color = if selected == Some(component.id) {
+        let color = if selected.contains(component.id) {
             Color32::from_rgb(203, 92, 0)
         } else {
             Color32::from_rgb(44, 70, 119)
@@ -4311,6 +4507,13 @@ fn draw_schematic(
         painter.galley(rect.min, galley, label_color);
         placed_labels.push(rect);
     }
+    state
+        .schematic
+        .labels
+        .iter()
+        .map(|l| l.id)
+        .zip(placed_labels)
+        .collect()
 }
 
 #[derive(Clone, Copy)]
@@ -4344,7 +4547,7 @@ fn draw_pcb(
     painter: &egui::Painter,
     state: &ProjectState,
     view: &View,
-    selected: Option<Id>,
+    selected: &Selection,
     ratsnest: &[(Point, Point)],
     options: PcbViewOptions,
 ) {
@@ -4378,7 +4581,7 @@ fn draw_pcb(
             continue;
         }
         for track in state.pcb.tracks.iter().filter(|track| track.layer == layer) {
-            let color = if selected == Some(track.id) {
+            let color = if selected.contains(track.id) {
                 Color32::YELLOW
             } else {
                 options.color(
@@ -4403,7 +4606,7 @@ fn draw_pcb_components(
     painter: &egui::Painter,
     state: &ProjectState,
     view: &View,
-    selected: Option<Id>,
+    selected: &Selection,
     options: PcbViewOptions,
 ) {
     let by_id: HashMap<_, _> = eda_engine::geometry::copper(state)
@@ -4442,7 +4645,7 @@ fn draw_pcb_components(
             Color32::from_rgb(25, 47, 42),
             Stroke::new(
                 1.0,
-                if selected == Some(hole.id) {
+                if selected.contains(hole.id) {
                     Color32::YELLOW
                 } else {
                     Color32::LIGHT_GRAY
@@ -4517,7 +4720,7 @@ fn draw_pcb_overlay(
     painter: &egui::Painter,
     state: &ProjectState,
     view: &View,
-    selected: Option<Id>,
+    selected: &Selection,
     by_id: &HashMap<Id, eda_engine::geometry::Copper>,
     options: PcbViewOptions,
 ) {
@@ -4574,7 +4777,7 @@ fn draw_pcb_overlay(
                 (bottom + margin) as i64,
             )),
         );
-        let color = if selected == Some(component.id) {
+        let color = if selected.contains(component.id) {
             Color32::YELLOW
         } else {
             options.color(side, Color32::from_rgb(230, 170, 80))
@@ -4701,10 +4904,10 @@ fn pad_at(state: &ProjectState, view: &View, pointer: Pos2, layer: Layer) -> Opt
 #[cfg(test)]
 mod workspace_tests {
     use super::{
-        Camera, ComponentDraft, CornerStyle, Tab, View, bounds, component_at, corner_path,
-        grid_display_stride, grid_native_step, label_ink_penalty, next_designator, object_position,
-        ratsnest, schematic_hotspot_at, symbol_body_corners, symbol_world, sync_component_draft,
-        visible_canvas, wire_segment_at, wire_vertex_at,
+        Camera, ComponentDraft, CornerStyle, Tab, View, bounds, component_at_with_radius,
+        corner_path, grid_display_stride, grid_native_step, label_ink_penalty, next_designator,
+        object_position, ratsnest, schematic_hotspot_at, symbol_body_corners, symbol_world,
+        sync_component_draft, visible_canvas, wire_segment_at, wire_vertex_at,
     };
     use eda_model::Point;
     use eframe::egui::{Pos2, Rect, Vec2};
@@ -4771,7 +4974,7 @@ mod workspace_tests {
             .expect("fixture component");
         let original = View { rect, camera }.screen(component.position);
         assert_eq!(
-            component_at(&state, Tab::Schematic, &View { rect, camera }, original),
+            component_at_with_radius(&state, Tab::Schematic, &View { rect, camera }, original, 8.),
             Some(component.id)
         );
         let pan = Vec2::new(40.0, -25.0);
@@ -5084,7 +5287,7 @@ mod workspace_tests {
         };
         let pointer = view.screen(symbol_world(component.position, center, component.rotation));
         assert_eq!(
-            component_at(&state, Tab::Schematic, &view, pointer),
+            component_at_with_radius(&state, Tab::Schematic, &view, pointer, 8.),
             Some(component.id)
         );
     }

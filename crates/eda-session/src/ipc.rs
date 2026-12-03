@@ -42,6 +42,12 @@ pub enum Operation {
     },
     ErcRun,
     DrcRun,
+    DocumentStatus,
+    ResolveDocuments {
+        expected_revision: ProjectRevision,
+        save: Vec<Id>,
+        discard: Vec<Id>,
+    },
     SaveAll,
     SaveDocument {
         document_id: Id,

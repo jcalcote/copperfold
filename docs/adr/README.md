@@ -13,3 +13,4 @@ Each dated ADR records a decision, its reason, consequences, and the specificati
 | [0007](0007-library-sources.md) | Component catalog adapters resolve devices into project-owned library definitions. |
 | [0008](0008-routing-displacement.md) | Route placement and track displacement share one preview computation and undo transaction. |
 | [0009](0009-sheet-and-user-settings.md) | Schematic pages travel with the document. User defaults and mouse bindings use the platform configuration directory. |
+| [0010](0010-document-save-state.md) | The project owner tracks saved contents and resolves desktop save/discard choices. |

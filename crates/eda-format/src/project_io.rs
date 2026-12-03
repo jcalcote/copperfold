@@ -557,6 +557,16 @@ struct Pending {
 }
 
 pub fn save_all(manifest_path: &Path, state: &ProjectState) -> Result<(), FormatError> {
+    save_documents(manifest_path, state, None)
+}
+
+/// Use the existing journal for a chosen group of dirty documents.
+pub fn save_documents(
+    manifest_path: &Path,
+    state: &ProjectState,
+    ids: Option<&[Id]>,
+) -> Result<(), FormatError> {
+    let includes = |id| ids.is_none_or(|ids| ids.contains(&id));
     let root = manifest_path
         .parent()
         .ok_or_else(|| FormatError::Invalid("project folder".into()))?;
@@ -564,6 +574,9 @@ pub fn save_all(manifest_path: &Path, state: &ProjectState) -> Result<(), Format
     prepare_save(manifest_path)?;
     let mut pending = Vec::new();
     for reference in &state.manifest.documents {
+        if !includes(reference.id) {
+            continue;
+        }
         let (path, revision, bytes, binary) = render_reference(root, reference, state)?;
         pending.push(Pending {
             id: reference.id,
@@ -574,14 +587,16 @@ pub fn save_all(manifest_path: &Path, state: &ProjectState) -> Result<(), Format
             kind: Some(reference.kind),
         });
     }
-    pending.push(Pending {
-        id: state.manifest.id,
-        path: manifest_path.to_path_buf(),
-        revision: state.manifest.revision,
-        bytes: write_project(&state.manifest)?.into_bytes(),
-        binary: false,
-        kind: None,
-    });
+    if includes(state.manifest.id) {
+        pending.push(Pending {
+            id: state.manifest.id,
+            path: manifest_path.to_path_buf(),
+            revision: state.manifest.revision,
+            bytes: write_project(&state.manifest)?.into_bytes(),
+            binary: false,
+            kind: None,
+        });
+    }
     let mut changed = Vec::new();
     for item in pending {
         if !item.path.try_exists()? || fs::read(&item.path)? != item.bytes {

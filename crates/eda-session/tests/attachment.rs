@@ -60,3 +60,149 @@ fn one_owner_and_stale_client_edit() {
     drop(host);
     std::fs::remove_dir_all(folder).expect("cleanup");
 }
+
+#[test]
+fn save_active_discard_other_and_observe_from_second_client() {
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/power_io_routed/power_io.edaproj");
+    let state = eda_format::project_io::load_project(&fixture).unwrap();
+    let folder = std::env::temp_dir().join(format!("copperfold-save-{}", Id::new_v4()));
+    let manifest = folder.join("power_io.edaproj");
+    save_all(&manifest, &state).unwrap();
+    let sheet_path = folder.join("power_io.edasch");
+    let original_sheet = std::fs::read(&sheet_path).unwrap();
+    let host = Host::start(&manifest, SessionMode::Visible).unwrap();
+    let editor = Client::attach(&manifest).unwrap();
+    let observer = Client::attach(&manifest).unwrap();
+    let dirty = || -> Vec<Id> {
+        serde_json::from_value(
+            observer
+                .request(Operation::DocumentStatus)
+                .unwrap()
+                .result
+                .unwrap(),
+        )
+        .unwrap()
+    };
+    let rev = || {
+        editor
+            .request(Operation::ProjectGet)
+            .unwrap()
+            .project_revision
+    };
+    let parts = state
+        .schematic
+        .components
+        .iter()
+        .take(2)
+        .map(|c| c.id)
+        .collect();
+    editor
+        .execute(
+            rev(),
+            Command::SetComponentValues {
+                component_ids: parts,
+                value: "changed".into(),
+            },
+        )
+        .unwrap();
+    let after_sheet = rev();
+    let tracks: Vec<_> = state.pcb.tracks.iter().take(2).map(|t| t.id).collect();
+    let width = |ids| Command::SetTrackWidths {
+        track_ids: ids,
+        width: "0.31".into(),
+        unit: Unit::Millimeter,
+    };
+    let bad = editor
+        .execute(rev(), width(vec![tracks[0], Id::new_v4()]))
+        .unwrap();
+    assert!(bad.error_code.is_some());
+    assert_eq!(after_sheet, rev());
+    editor.execute(rev(), width(tracks.clone())).unwrap();
+    assert_eq!(dirty().len(), 2);
+    // A failed grouped save must retain both pending edits, including the discard choice.
+    let intent = folder.join(".eda/save-all.intent");
+    std::fs::write(&intent, b"incomplete journal").unwrap();
+    let at = rev();
+    let failed = observer
+        .request(Operation::ResolveDocuments {
+            expected_revision: at,
+            save: vec![state.pcb.id],
+            discard: vec![state.schematic.id],
+        })
+        .unwrap();
+    assert_eq!(failed.error_code.as_deref(), Some("SaveFailed"));
+    assert_eq!(rev(), at);
+    assert_eq!(dirty().len(), 2);
+    std::fs::remove_file(intent).unwrap();
+    let discard = |rev| Operation::ResolveDocuments {
+        expected_revision: rev,
+        save: vec![],
+        discard: vec![state.schematic.id],
+    };
+    assert_eq!(
+        observer
+            .request(discard(after_sheet))
+            .unwrap()
+            .error_code
+            .as_deref(),
+        Some("StaleRevision")
+    );
+    assert!(
+        editor
+            .request(Operation::SaveDocument {
+                document_id: state.pcb.id
+            })
+            .unwrap()
+            .error_code
+            .is_none()
+    );
+    assert_eq!(dirty(), vec![state.schematic.id]);
+    assert!(
+        observer
+            .request(discard(rev()))
+            .unwrap()
+            .error_code
+            .is_none()
+    );
+    assert!(dirty().is_empty());
+    let undo = editor
+        .request(Operation::HistoryGet)
+        .unwrap()
+        .result
+        .unwrap();
+    editor
+        .execute(
+            rev(),
+            Command::Undo {
+                transaction_id: serde_json::from_value(undo).unwrap(),
+            },
+        )
+        .unwrap();
+    assert_eq!(dirty(), vec![state.schematic.id]);
+    let redo = editor.request(Operation::RedoTip).unwrap().result.unwrap();
+    editor
+        .execute(
+            rev(),
+            Command::Redo {
+                transaction_id: serde_json::from_value(redo).unwrap(),
+            },
+        )
+        .unwrap();
+    assert!(dirty().is_empty());
+    editor.request(Operation::SaveAll).unwrap();
+    drop(host);
+    let reopened = eda_format::project_io::load_project(&manifest).unwrap();
+    assert_eq!(std::fs::read(&sheet_path).unwrap(), original_sheet);
+    assert_eq!(reopened.schematic, state.schematic);
+    let changed: Vec<_> = reopened
+        .pcb
+        .tracks
+        .iter()
+        .zip(&state.pcb.tracks)
+        .filter(|(a, b)| a != b)
+        .map(|(t, _)| t.id)
+        .collect();
+    assert_eq!(changed, tracks);
+    std::fs::remove_dir_all(folder).unwrap();
+}

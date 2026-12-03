@@ -22,7 +22,7 @@ A successful query returns `request_id`, `project_revision`, `document_revisions
 
 | Operation | Required arguments beyond envelope | Result / effect |
 | --- | --- | --- |
-| `project.get` | None | Project and document tree, IDs, types, paths, dirty flags, revisions. |
+| `project.get` | None | Project and document tree, IDs, types, paths and revisions. Query document status for modified IDs. |
 | `document.get` | `document_id` | Document metadata and typed objects, paged when requested. |
 | `object.get` | `object_id` | Object properties, location, relationships, and revision. |
 | `object.find` | `document_id`, type/filter, page cursor | Stable-ID discovery for people and agents. |

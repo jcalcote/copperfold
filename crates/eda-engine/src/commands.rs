@@ -36,6 +36,15 @@ pub struct RouteLeg {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "operation", content = "args", rename_all = "snake_case")]
 pub enum Command {
+    SetTrackWidths {
+        track_ids: Vec<Id>,
+        width: String,
+        unit: Unit,
+    },
+    SetComponentValues {
+        component_ids: Vec<Id>,
+        value: String,
+    },
     ImportLibraryPart {
         part: Box<crate::library::LibraryPart>,
     },
@@ -245,7 +254,15 @@ struct HistoryItem {
     changed_document_ids: Vec<Id>,
 }
 
+pub struct PreparedDiscard {
+    state: ProjectState,
+    revision: ProjectRevision,
+    ids: Vec<Id>,
+}
+
 pub struct Engine {
+    saved: ProjectState,
+    dirty: std::collections::BTreeSet<Id>,
     state: ProjectState,
     revision: ProjectRevision,
     undo: Vec<HistoryItem>,
@@ -255,6 +272,8 @@ pub struct Engine {
 impl Engine {
     pub fn new(state: ProjectState) -> Self {
         Self {
+            saved: state.clone(),
+            dirty: Default::default(),
             state,
             revision: ProjectRevision::new_session(),
             undo: Vec::new(),
@@ -267,6 +286,72 @@ impl Engine {
     }
     pub fn snapshot(&self) -> &ProjectState {
         &self.state
+    }
+
+    pub fn dirty_documents(&self) -> &std::collections::BTreeSet<Id> {
+        &self.dirty
+    }
+
+    pub fn mark_saved(&mut self, ids: &[Id]) {
+        copy_documents(&self.state, &mut self.saved, ids);
+        self.dirty.retain(|id| !ids.contains(id));
+    }
+
+    /// Validate the entire proposed discard together, including cross-document references.
+    pub fn prepare_discard(&self, ids: &[Id]) -> Result<PreparedDiscard, String> {
+        let mut next = self.state.clone();
+        copy_documents(&self.saved, &mut next, ids);
+        eda_format::project_io::validate_project(&next).map_err(|e| e.to_string())?;
+        Ok(PreparedDiscard {
+            state: next,
+            revision: self.revision,
+            ids: ids.to_vec(),
+        })
+    }
+
+    pub fn commit_discard(&mut self, prepared: PreparedDiscard) -> Result<(), EngineError> {
+        if self.revision != prepared.revision {
+            return Err(EngineError::StaleRevision {
+                actual: self.revision,
+            });
+        }
+        let PreparedDiscard {
+            state: mut next,
+            ids,
+            ..
+        } = prepared;
+        advance_document_revisions(&self.state, &mut next, &ids);
+        self.redo.clear();
+        self.undo.push(HistoryItem {
+            transaction_id: Id::new_v4(),
+            state: std::mem::replace(&mut self.state, next),
+            changed_document_ids: ids.clone(),
+        });
+        self.dirty.retain(|id| !ids.contains(id));
+        self.revision = self.revision.next();
+        Ok(())
+    }
+
+    fn update_dirty(&mut self, changed: &[Id]) {
+        // Revision numbers are concurrency stamps. Undoing back to saved contents is clean.
+        macro_rules! compare {
+            ($field:ident) => {
+                if changed.contains(&self.state.$field.id) {
+                    self.saved.$field.revision = self.state.$field.revision;
+                    if self.saved.$field == self.state.$field {
+                        self.dirty.remove(&self.state.$field.id);
+                    } else {
+                        self.dirty.insert(self.state.$field.id);
+                    }
+                }
+            };
+        }
+        compare!(manifest);
+        compare!(schematic);
+        compare!(pcb);
+        compare!(symbols);
+        compare!(footprints);
+        compare!(output_job);
     }
 
     pub fn undo_tip(&self) -> Option<Id> {
@@ -317,6 +402,7 @@ impl Engine {
             std::mem::swap(&mut self.state, &mut item.state);
             let changed_document_ids = item.changed_document_ids.clone();
             to.push(item);
+            self.update_dirty(&changed_document_ids);
             self.revision = self.revision.next();
             return Ok(CommandResult {
                 transaction_id: Some(Id::new_v4()),
@@ -347,6 +433,7 @@ impl Engine {
             state: std::mem::replace(&mut self.state, next),
             changed_document_ids: documents.clone(),
         });
+        self.update_dirty(&documents);
         self.revision = self.revision.next();
         Ok(CommandResult {
             transaction_id: Some(transaction_id),
@@ -357,6 +444,22 @@ impl Engine {
             pending_eco_row_ids,
         })
     }
+}
+
+fn copy_documents(src: &ProjectState, dst: &mut ProjectState, ids: &[Id]) {
+    macro_rules! copy {
+        ($field:ident) => {
+            if ids.contains(&src.$field.id) {
+                dst.$field.clone_from(&src.$field);
+            }
+        };
+    }
+    copy!(manifest);
+    copy!(schematic);
+    copy!(pcb);
+    copy!(symbols);
+    copy!(footprints);
+    copy!(output_job);
 }
 
 // Project history restores document contents. Revision counters always advance
@@ -959,8 +1062,58 @@ pub fn preview_route_shove(
         .collect())
 }
 
+fn edit_members<T>(
+    items: &mut [T],
+    ids: Vec<Id>,
+    id_of: impl Fn(&T) -> Id,
+    mut edit: impl FnMut(&mut T),
+) -> Result<Vec<Id>, EngineError> {
+    let mut pending: std::collections::HashSet<_> = ids.iter().copied().collect();
+    if pending.is_empty() || pending.len() != ids.len() {
+        return Err(EngineError::UnknownId);
+    }
+    for item in items {
+        if pending.remove(&id_of(item)) {
+            edit(item);
+        }
+    }
+    if !pending.is_empty() {
+        return Err(EngineError::UnknownId);
+    }
+    Ok(ids)
+}
+
 fn apply(state: &mut ProjectState, command: Command) -> Result<ApplyEffects, EngineError> {
     match command {
+        Command::SetTrackWidths {
+            track_ids,
+            width,
+            unit,
+        } => {
+            let width = parse_length(&width, unit).map_err(|_| EngineError::InvalidGeometry)?;
+            if width <= 0 {
+                return Err(EngineError::InvalidGeometry);
+            }
+            let ids = edit_members(
+                &mut state.pcb.tracks,
+                track_ids,
+                |t| t.id,
+                |t| t.width = width,
+            )?;
+            Ok((ids, vec![state.pcb.id], vec![]))
+        }
+        Command::SetComponentValues {
+            component_ids,
+            value,
+        } => {
+            let ids = edit_members(
+                &mut state.schematic.components,
+                component_ids,
+                |c| c.id,
+                |c| c.value.clone_from(&value),
+            )?;
+            Ok((ids, vec![state.schematic.id], vec![]))
+        }
         Command::ImportLibraryPart { part } => {
             part.validate()
                 .map_err(|e| EngineError::LibraryImport(e.to_string()))?;

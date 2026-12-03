@@ -3,11 +3,21 @@ use super::*;
 use serde::{Deserialize, Serialize};
 use std::{io::Write, path::PathBuf};
 
-#[derive(Clone, Default, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub(super) struct Preferences {
+    pub directional_selection: bool,
     pub wheel: WheelBindings,
     pub new_sheet: sheet_page::PageFormat,
+}
+impl Default for Preferences {
+    fn default() -> Self {
+        Self {
+            directional_selection: true,
+            wheel: Default::default(),
+            new_sheet: Default::default(),
+        }
+    }
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct WheelBindings {
@@ -141,8 +151,15 @@ impl Preferences {
 #[derive(Default)]
 pub(super) struct PreferencesDialog {
     pub draft: Option<Preferences>,
-    sheet_tab: bool,
+    page: PreferencePage,
     error: Option<String>,
+}
+#[derive(Default, PartialEq, Clone, Copy)]
+enum PreferencePage {
+    #[default]
+    Wheel,
+    General,
+    Sheet,
 }
 impl DesktopApp {
     pub(super) fn open_preferences(&mut self) {
@@ -165,16 +182,21 @@ impl DesktopApp {
                 ui.vertical(|ui| {
                     ui.set_width(150.);
                     ui.strong("System");
-                    ui.selectable_value(&mut dialog.sheet_tab, false, "Mouse Wheel Configuration");
+                    ui.selectable_value(&mut dialog.page, PreferencePage::General, "General");
+                    ui.selectable_value(
+                        &mut dialog.page,
+                        PreferencePage::Wheel,
+                        "Mouse Wheel Configuration",
+                    );
                     ui.strong("Schematic");
-                    ui.selectable_value(&mut dialog.sheet_tab, true, "Default sheet");
+                    ui.selectable_value(&mut dialog.page, PreferencePage::Sheet, "Default sheet");
                 });
                 ui.add_space(4.);
                 ui.vertical(|ui| {
                     egui::ScrollArea::vertical()
                         .max_height((ctx.content_rect().height() * 0.60).min(530.))
                         .show(ui, |ui| {
-                            if dialog.sheet_tab {
+                            if dialog.page == PreferencePage::Sheet {
                                 ui.heading("Default sheet");
                                 ui.label("Used for new desktop projects.");
                                 draft.new_sheet.controls(ui);
@@ -193,6 +215,12 @@ impl DesktopApp {
                                 {
                                     edit_sheet = true;
                                 }
+                            } else if dialog.page == PreferencePage::General {
+                                ui.heading("General");
+                                ui.checkbox(
+                                    &mut draft.directional_selection,
+                                    "Use Left/Right Selection",
+                                );
                             } else {
                                 ui.heading("Mouse Wheel Configuration");
                                 draft.wheel.controls(ui);
@@ -206,8 +234,10 @@ impl DesktopApp {
             }
             ui.horizontal(|ui| {
                 if ui.button("Restore page defaults").clicked() {
-                    if dialog.sheet_tab {
+                    if dialog.page == PreferencePage::Sheet {
                         draft.new_sheet = Default::default();
+                    } else if dialog.page == PreferencePage::General {
+                        draft.directional_selection = true;
                     } else {
                         draft.wheel = Default::default();
                     }
@@ -239,7 +269,7 @@ impl DesktopApp {
         }
     }
     pub(super) fn show_sheet_options(&mut self) {
-        self.selected = None;
+        self.selection.replace(None);
         self.tool = Tool::Select;
         self.path.clear();
         self.placement_paused = false;

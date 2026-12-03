@@ -1,0 +1,635 @@
+use super::*;
+use eda_engine::geometry::{P, Shape, separation};
+use std::collections::BTreeMap;
+
+#[derive(Default)]
+pub(super) struct Selection {
+    pub ids: Vec<Id>,
+    pub origin: Option<Pos2>,
+    geometry: Option<(GeometryKey, PickGeometry)>,
+    draft: Option<PropertyDraft>,
+}
+struct PropertyDraft {
+    ids: Vec<Id>,
+    values: Vec<String>,
+    text: String,
+    baseline: String,
+    conflicted: bool,
+}
+pub(super) fn retain_present(ids: &mut Vec<Id>, state: &ProjectState, tab: Tab) {
+    if ids.is_empty() {
+        return;
+    }
+    let mut found = HashSet::new();
+    macro_rules! include {
+        ($items:expr) => {
+            found.extend($items.iter().map(|item| item.id))
+        };
+    }
+    match tab {
+        Tab::Schematic => {
+            include!(state.schematic.components);
+            include!(state.schematic.wires);
+            include!(state.schematic.labels);
+            include!(state.schematic.junctions);
+        }
+        Tab::Pcb => {
+            include!(state.pcb.components);
+            include!(state.pcb.tracks);
+            include!(state.pcb.pads);
+            include!(state.pcb.vias);
+            include!(state.pcb.board.mounting_holes);
+        }
+        Tab::OutputJob => {}
+    }
+    ids.retain(|id| found.contains(id));
+}
+
+pub(super) fn width_mm(width: i64) -> String {
+    let mm = width as f64 * 0.00000254;
+    for precision in 0..8 {
+        let text = format!("{mm:.precision$}");
+        if eda_model::units::parse_length(&text, Unit::Millimeter) == Ok(width) {
+            return text;
+        }
+    }
+    format!("{mm:.8}")
+}
+
+impl Selection {
+    pub fn contains(&self, id: Id) -> bool {
+        self.ids.binary_search(&id).is_ok()
+    }
+    pub fn single(&self) -> Option<Id> {
+        match self.ids.as_slice() {
+            [id] => Some(*id),
+            _ => None,
+        }
+    }
+    pub fn replace(&mut self, id: Option<Id>) {
+        self.ids.clear();
+        self.ids.extend(id);
+        self.draft = None;
+    }
+    pub fn pick(&mut self, hit: Option<Id>, toggle: bool) {
+        if toggle {
+            if let Some(id) = hit {
+                if self.ids.contains(&id) {
+                    self.ids.retain(|&i| i != id);
+                } else {
+                    self.ids.push(id);
+                    self.ids.sort_unstable();
+                }
+            }
+        } else {
+            self.replace(hit);
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct SchematicFilter {
+    pub components: bool,
+    pub wires: bool,
+    pub labels: bool,
+    pub junctions: bool,
+}
+impl Default for SchematicFilter {
+    fn default() -> Self {
+        Self {
+            components: true,
+            wires: true,
+            labels: true,
+            junctions: true,
+        }
+    }
+}
+
+// Work in screen coordinates so line widths, pin tips and text agree at any zoom.
+fn p(point: Pos2) -> P {
+    P {
+        x: point.x.into(),
+        y: point.y.into(),
+    }
+}
+fn rect_shape(rect: Rect) -> Shape {
+    Shape::Rect(p(rect.min), p(rect.max))
+}
+fn extent(shape: Shape) -> Rect {
+    let (a, b, r) = match shape {
+        Shape::Circle(c, r) => (c, c, r),
+        Shape::Rect(a, b) | Shape::RoundedRect(a, b, _) => (a, b, 0.),
+        Shape::Capsule(a, b, r) => (a, b, r),
+    };
+    Rect::from_two_pos(
+        Pos2::new(a.x as f32, a.y as f32),
+        Pos2::new(b.x as f32, b.y as f32),
+    )
+    .expand(r as f32)
+}
+fn screen_shape(view: &View, shape: Shape) -> Shape {
+    let map = |q: P| p(view.screen(Point::new(q.x.round() as i64, q.y.round() as i64)));
+    let scale = f64::from(view.camera.scale / NATIVE_PER_MM);
+    match shape {
+        Shape::Circle(c, r) => Shape::Circle(map(c), r * scale),
+        Shape::Capsule(a, b, r) => Shape::Capsule(map(a), map(b), r * scale),
+        Shape::Rect(a, b) | Shape::RoundedRect(a, b, _) => {
+            let (a, b) = (map(a), map(b));
+            let lo = P {
+                x: a.x.min(b.x),
+                y: a.y.min(b.y),
+            };
+            let hi = P {
+                x: a.x.max(b.x),
+                y: a.y.max(b.y),
+            };
+            if let Shape::RoundedRect(_, _, r) = shape {
+                Shape::RoundedRect(lo, hi, r * scale)
+            } else {
+                Shape::Rect(lo, hi)
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+struct PickGeometry(BTreeMap<Id, Vec<Shape>>);
+
+#[derive(PartialEq)]
+struct GeometryKey {
+    revision: Option<ProjectRevision>,
+    editor: Tab,
+    view: View,
+    pixels_per_point: f32,
+    schematic: SchematicFilter,
+    board: SelectionFilter,
+    top: bool,
+    bottom: bool,
+}
+impl PickGeometry {
+    fn add(&mut self, id: Id, part: Shape) {
+        self.0.entry(id).or_default().push(part);
+    }
+    fn matching(&self, rect: Rect, crossing: bool) -> Vec<Id> {
+        self.0
+            .iter()
+            .filter(|(_, shapes)| {
+                if crossing {
+                    shapes
+                        .iter()
+                        .any(|&s| separation(s, rect_shape(rect)) <= 0.)
+                } else {
+                    shapes.iter().all(|&s| rect.contains_rect(extent(s)))
+                }
+            })
+            .map(|(&id, _)| id)
+            .collect()
+    }
+    fn handles(&self, painter: &egui::Painter, ids: &[Id], color: Color32) {
+        for shapes in ids.iter().filter_map(|id| self.0.get(id)) {
+            let bounds = shapes
+                .iter()
+                .fold(Rect::NOTHING, |r, &s| r.union(extent(s)));
+            for point in [
+                bounds.left_top(),
+                bounds.right_top(),
+                bounds.left_bottom(),
+                bounds.right_bottom(),
+            ] {
+                painter.rect_filled(Rect::from_center_size(point, Vec2::splat(4.)), 0., color);
+            }
+        }
+    }
+}
+
+impl DesktopApp {
+    fn selection_geometry(
+        &self,
+        state: &ProjectState,
+        view: &View,
+        labels: &[(Id, Rect)],
+    ) -> PickGeometry {
+        let mut geom = PickGeometry::default();
+        if self.tab == Tab::Schematic {
+            let f = self.sch_filter;
+            if f.wires {
+                for wire in &state.schematic.wires {
+                    for edge in wire.vertices.windows(2) {
+                        geom.add(
+                            wire.id,
+                            Shape::Capsule(p(view.screen(edge[0])), p(view.screen(edge[1])), 1.),
+                        );
+                    }
+                }
+            }
+            if f.components {
+                for c in &state.schematic.components {
+                    if let Some(symbol) = state.symbols.symbols.iter().find(|s| s.id == c.symbol_id)
+                    {
+                        let at = |q| view.screen(symbol_world(c.position, q, c.rotation));
+                        let bounds = Rect::from_points(&symbol_body_corners(symbol).map(at));
+                        geom.add(c.id, rect_shape(bounds));
+                        for pin in &symbol.pins {
+                            let tip = at(pin.position);
+                            geom.add(c.id, Shape::Capsule(p(tip), p(bounds.clamp(tip)), 1.));
+                            geom.add(c.id, Shape::Circle(p(tip), 2.));
+                        }
+                    }
+                }
+            }
+            if f.labels {
+                for &(id, rect) in labels {
+                    geom.add(id, rect_shape(rect));
+                }
+            }
+            if f.junctions {
+                for j in &state.schematic.junctions {
+                    geom.add(j.id, Shape::Circle(p(view.screen(j.position)), 4.));
+                }
+            }
+        } else {
+            let filter = self.pcb_ui.filter;
+            let mask = u64::from(self.pick_layer(Layer::TopCopper))
+                | u64::from(self.pick_layer(Layer::BottomCopper)) << 1;
+            let pads: HashMap<_, _> = state
+                .pcb
+                .pads
+                .iter()
+                .map(|p| (p.id, p.component_id))
+                .collect();
+            let vias: HashSet<_> = state.pcb.vias.iter().map(|v| v.id).collect();
+            let mut footprints: HashMap<Id, Rect> = HashMap::new();
+            for copper in eda_engine::geometry::copper(state) {
+                let shape = screen_shape(view, copper.shape);
+                let enabled = if let Some(owner) = pads.get(&copper.object_id) {
+                    let bounds = footprints.entry(*owner).or_insert(Rect::NOTHING);
+                    *bounds = bounds.union(extent(shape));
+                    filter.pads
+                } else if vias.contains(&copper.object_id) {
+                    filter.vias
+                } else {
+                    filter.tracks
+                };
+                if enabled && copper.layers & mask != 0 {
+                    geom.add(copper.object_id, shape);
+                }
+            }
+            if filter.components {
+                for c in &state.pcb.components {
+                    if self.pick_layer(if c.bottom {
+                        Layer::BottomCopper
+                    } else {
+                        Layer::TopCopper
+                    }) {
+                        let mut r = footprints
+                            .get(&c.id)
+                            .copied()
+                            .unwrap_or_else(|| {
+                                Rect::from_center_size(view.screen(c.position), Vec2::ZERO)
+                            })
+                            .expand(view.camera.scale * 0.45);
+                        if let Some(fp) = state
+                            .footprints
+                            .footprints
+                            .iter()
+                            .find(|f| f.id == c.footprint_id)
+                        {
+                            for pt in fp.legend.iter().flat_map(|stroke| &stroke.vertices) {
+                                let off = eda_engine::geometry::rotate(*pt, c.rotation, c.bottom);
+                                r.extend_with(view.screen(Point::new(
+                                    c.position.x + off.x,
+                                    c.position.y + off.y,
+                                )));
+                            }
+                        }
+                        geom.add(c.id, rect_shape(r));
+                    }
+                }
+            }
+        }
+        geom
+    }
+
+    pub(super) fn selection_gesture(
+        &mut self,
+        ui: &egui::Ui,
+        response: &egui::Response,
+        painter: &egui::Painter,
+        state: &ProjectState,
+        view: &View,
+        labels: &[(Id, Rect)],
+    ) -> bool {
+        if self.tool != Tool::Select || self.pcb_ui.click_to_place || self.dragging {
+            return false;
+        }
+        let started = response.drag_started_by(egui::PointerButton::Primary);
+        if !(started || self.selection.origin.is_some() || !self.selection.ids.is_empty()) {
+            return false;
+        }
+        let key = GeometryKey {
+            revision: self.revision,
+            editor: self.tab,
+            view: *view,
+            pixels_per_point: ui.ctx().pixels_per_point(),
+            schematic: self.sch_filter,
+            board: self.pcb_ui.filter,
+            top: self.pick_layer(Layer::TopCopper),
+            bottom: self.pick_layer(Layer::BottomCopper),
+        };
+        if self
+            .selection
+            .geometry
+            .as_ref()
+            .is_none_or(|(cached, _)| *cached != key)
+        {
+            self.selection.geometry = Some((key, self.selection_geometry(state, view, labels)));
+        }
+        let geom = &self
+            .selection
+            .geometry
+            .as_ref()
+            .expect("current pick geometry")
+            .1;
+        let color = if self.tab == Tab::Pcb {
+            Color32::YELLOW
+        } else {
+            Color32::from_rgb(190, 78, 0)
+        };
+        geom.handles(painter, &self.selection.ids, color);
+        if started && let Some(origin) = ui.input(|i| i.pointer.press_origin()) {
+            let target = Rect::from_center_size(origin, Vec2::splat(7.));
+            let hits = geom.matching(target, true);
+            if self.selection.ids.len() > 1 && hits.iter().any(|id| self.selection.ids.contains(id))
+            {
+                self.status = "Select one object to drag its geometry".into();
+                return true;
+            }
+            if hits.is_empty() {
+                self.selection.origin = Some(origin);
+            }
+        }
+        let Some(origin) = self.selection.origin else {
+            return false;
+        };
+        if let Some(end) = ui.input(|i| i.pointer.interact_pos()) {
+            let rect = Rect::from_two_pos(origin, end);
+            let crossing = self.preferences.directional_selection && end.x < origin.x;
+            let color = if crossing {
+                Color32::from_rgb(45, 185, 95)
+            } else {
+                Color32::from_rgb(50, 140, 250)
+            };
+            painter.rect_filled(rect, 0., color.gamma_multiply(0.18));
+            painter.rect_stroke(rect, 0., Stroke::new(1., color), egui::StrokeKind::Inside);
+            if response.drag_stopped_by(egui::PointerButton::Primary) {
+                let ids = geom.matching(rect, crossing);
+                if ui.input(|i| i.modifiers.shift) {
+                    self.selection.ids.extend(ids);
+                    self.selection.ids.sort_unstable();
+                    self.selection.ids.dedup();
+                } else {
+                    self.selection.ids = ids;
+                }
+            }
+        }
+        if !ui.input(|i| i.pointer.primary_down()) {
+            self.selection.origin = None;
+        }
+        true
+    }
+
+    pub(super) fn selection_properties(&mut self, ui: &mut egui::Ui, state: &ProjectState) -> bool {
+        let ids = &self.selection.ids;
+        if ids.is_empty() || self.tool != Tool::Select {
+            return false;
+        }
+        let multiple = ids.len() > 1;
+        let selected: HashSet<_> = ids.iter().copied().collect();
+        let tracks: Vec<_> = state
+            .pcb
+            .tracks
+            .iter()
+            .filter(|t| selected.contains(&t.id))
+            .collect();
+        let parts: Vec<_> = state
+            .schematic
+            .components
+            .iter()
+            .filter(|c| selected.contains(&c.id))
+            .collect();
+        if multiple {
+            ui.strong(format!("{} objects selected", ids.len()));
+            let names = parts
+                .iter()
+                .map(|c| c.designator.as_str())
+                .collect::<Vec<_>>();
+            if !names.is_empty() {
+                ui.label(names.join(", "));
+            }
+            let mut counts = BTreeMap::new();
+            for (kind, count) in [
+                ("tracks", tracks.len()),
+                (
+                    "pads",
+                    state
+                        .pcb
+                        .pads
+                        .iter()
+                        .filter(|p| selected.contains(&p.id))
+                        .count(),
+                ),
+                (
+                    "vias",
+                    state
+                        .pcb
+                        .vias
+                        .iter()
+                        .filter(|v| selected.contains(&v.id))
+                        .count(),
+                ),
+                (
+                    "footprints",
+                    state
+                        .pcb
+                        .components
+                        .iter()
+                        .filter(|c| selected.contains(&c.id))
+                        .count(),
+                ),
+                (
+                    "wires",
+                    state
+                        .schematic
+                        .wires
+                        .iter()
+                        .filter(|w| selected.contains(&w.id))
+                        .count(),
+                ),
+                (
+                    "net labels",
+                    state
+                        .schematic
+                        .labels
+                        .iter()
+                        .filter(|l| selected.contains(&l.id))
+                        .count(),
+                ),
+                (
+                    "junctions",
+                    state
+                        .schematic
+                        .junctions
+                        .iter()
+                        .filter(|j| selected.contains(&j.id))
+                        .count(),
+                ),
+            ] {
+                if count > 0 {
+                    counts.insert(kind, count);
+                }
+            }
+            if !counts.is_empty() {
+                ui.label(
+                    counts
+                        .into_iter()
+                        .map(|(kind, n)| format!("{kind} ({n})"))
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                );
+            }
+        }
+        let track_width = tracks.len() == ids.len();
+        if track_width || (multiple && parts.len() == ids.len()) {
+            let (label, value, mixed) = if track_width {
+                let width = tracks[0].width;
+                (
+                    "Track width (mm)",
+                    width_mm(width),
+                    tracks.iter().any(|t| t.width != width),
+                )
+            } else {
+                (
+                    "Component value",
+                    parts[0].value.clone(),
+                    parts.iter().any(|c| c.value != parts[0].value),
+                )
+            };
+            let values: Vec<_> = if track_width {
+                tracks.iter().map(|t| t.width.to_string()).collect()
+            } else {
+                parts.iter().map(|c| c.value.clone()).collect()
+            };
+            let baseline = if mixed { String::new() } else { value.clone() };
+            let draft = self.selection.draft.get_or_insert_with(|| PropertyDraft {
+                ids: ids.clone(),
+                values: values.clone(),
+                text: baseline.clone(),
+                baseline: baseline.clone(),
+                conflicted: false,
+            });
+            if draft.ids != *ids {
+                *draft = PropertyDraft {
+                    ids: ids.clone(),
+                    values,
+                    text: baseline.clone(),
+                    baseline: baseline.clone(),
+                    conflicted: false,
+                };
+            } else if draft.values != values {
+                draft.conflicted = draft.text != draft.baseline && draft.text != baseline;
+                if !draft.conflicted {
+                    draft.text = baseline.clone();
+                }
+                draft.baseline = baseline.clone();
+                draft.values = values;
+            }
+            if draft.conflicted {
+                ui.label("Selected properties changed in the session.");
+                if ui.button("Reload values").clicked() {
+                    draft.text = baseline.clone();
+                    draft.conflicted = false;
+                }
+            }
+            ui.label(label);
+            let response = ui.add(
+                egui::TextEdit::singleline(&mut draft.text).hint_text(if mixed {
+                    "Multiple values"
+                } else {
+                    ""
+                }),
+            );
+            let changed = if mixed {
+                !draft.text.is_empty()
+            } else {
+                draft.text != value
+            };
+            let valid = !track_width
+                || eda_model::units::parse_length(&draft.text, Unit::Millimeter)
+                    .is_ok_and(|v| v > 0);
+            if ui
+                .add_enabled(
+                    changed && valid && !draft.conflicted,
+                    egui::Button::new(if track_width {
+                        "Apply Width"
+                    } else {
+                        "Apply Value"
+                    }),
+                )
+                .clicked()
+            {
+                let command = if track_width {
+                    Command::SetTrackWidths {
+                        track_ids: ids.clone(),
+                        width: draft.text.clone(),
+                        unit: Unit::Millimeter,
+                    }
+                } else {
+                    Command::SetComponentValues {
+                        component_ids: ids.clone(),
+                        value: draft.text.clone(),
+                    }
+                };
+                self.execute(command);
+            }
+            response.on_hover_text("Applies to every selected object");
+        } else if multiple {
+            ui.label("These objects have no shared editable property.");
+        }
+        multiple
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn directional_box_uses_all_segments_for_enclosure_and_real_ink_for_crossing() {
+        let diagonal = Id::new_v4();
+        let part = Id::new_v4();
+        let rect = |x, y, a, b| Rect::from_two_pos(Pos2::new(x, y), Pos2::new(a, b));
+        let mut geometry = PickGeometry::default();
+        geometry.add(
+            diagonal,
+            Shape::Capsule(p(Pos2::new(0., 0.)), p(Pos2::new(30., 30.)), 1.),
+        );
+        geometry.add(
+            diagonal,
+            Shape::Capsule(p(Pos2::new(30., 30.)), p(Pos2::new(40., 30.)), 1.),
+        );
+        geometry.add(part, rect_shape(rect(3., 15., 8., 20.)));
+        assert_eq!(geometry.matching(rect(2., 14., 10., 21.), true), vec![part]);
+        assert_eq!(geometry.matching(rect(1., 1., 20., 21.), false), vec![part]);
+        assert_eq!(geometry.matching(rect(1., 1., 20., 21.), true).len(), 2);
+        assert!(
+            geometry
+                .matching(rect(-1., -1., 40., 10.), false)
+                .is_empty()
+        );
+        let mut selection = Selection::default();
+        selection.pick(Some(diagonal), false);
+        selection.pick(Some(part), true);
+        assert!(selection.single().is_none() && selection.contains(diagonal));
+        selection.pick(Some(diagonal), true);
+        assert_eq!(selection.single(), Some(part));
+    }
+}

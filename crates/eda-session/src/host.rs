@@ -1,7 +1,7 @@
 use crate::ipc::{Operation, Request, Response, read_line_bounded, socket_name};
 use crate::owner::{OwnerError, OwnerRecord, ProjectOwner, SessionMode};
 use eda_engine::{checks, eco, export, queries};
-use eda_format::project_io::{save_all, save_one};
+use eda_format::project_io::{save_documents, save_one};
 use eda_model::ProjectRevision;
 use interprocess::local_socket::{ListenerOptions, prelude::*};
 use std::io::{self, Write};
@@ -283,26 +283,93 @@ fn dispatch(
         Operation::DrcRun => {
             Response::ok(request.request_id, revision, checks::drc(engine.snapshot()))
         }
-        Operation::SaveAll => match save_all(manifest_path, engine.snapshot()) {
-            Ok(()) => Response::ok(
-                request.request_id,
-                revision,
-                serde_json::json!({"saved": true}),
-            ),
-            Err(error) => Response::error(
-                request.request_id,
-                revision,
-                "SaveFailed",
-                error.to_string(),
-            ),
-        },
-        Operation::SaveDocument { document_id } => {
-            match save_one(manifest_path, engine.snapshot(), document_id) {
-                Ok(()) => Response::ok(
+        Operation::DocumentStatus => {
+            Response::ok(request.request_id, revision, engine.dirty_documents())
+        }
+        Operation::ResolveDocuments {
+            expected_revision,
+            save,
+            discard,
+        } => {
+            let mut seen = std::collections::HashSet::new();
+            if expected_revision != revision
+                || !save
+                    .iter()
+                    .chain(&discard)
+                    .all(|id| engine.dirty_documents().contains(id) && seen.insert(*id))
+            {
+                return Response::error(
                     request.request_id,
                     revision,
-                    serde_json::json!({"saved_document_id": document_id}),
+                    "StaleRevision",
+                    "Document state changed. Review the close choices again.",
+                );
+            }
+            let restored = if discard.is_empty() {
+                None
+            } else {
+                match engine.prepare_discard(&discard) {
+                    Ok(next) => Some(next),
+                    Err(error) => {
+                        return Response::error(
+                            request.request_id,
+                            revision,
+                            "DiscardFailed",
+                            error,
+                        );
+                    }
+                }
+            };
+            if let Err(error) = save_documents(manifest_path, engine.snapshot(), Some(&save)) {
+                return Response::error(
+                    request.request_id,
+                    revision,
+                    "SaveFailed",
+                    error.to_string(),
+                );
+            }
+            engine.mark_saved(&save);
+            if let Some(next) = restored
+                && let Err(error) = engine.commit_discard(next)
+            {
+                return Response::error(
+                    request.request_id,
+                    engine.revision(),
+                    error.code(),
+                    error.to_string(),
+                );
+            }
+            Response::ok(request.request_id, engine.revision(), true)
+        }
+        Operation::SaveAll => {
+            let dirty: Vec<_> = engine.dirty_documents().iter().copied().collect();
+            match save_documents(manifest_path, engine.snapshot(), Some(&dirty)) {
+                Ok(()) => {
+                    engine.mark_saved(&dirty);
+                    Response::ok(
+                        request.request_id,
+                        revision,
+                        serde_json::json!({"saved":true}),
+                    )
+                }
+                Err(error) => Response::error(
+                    request.request_id,
+                    revision,
+                    "SaveFailed",
+                    error.to_string(),
                 ),
+            }
+        }
+        Operation::SaveDocument { document_id } => {
+            match save_one(manifest_path, engine.snapshot(), document_id) {
+                Ok(()) => {
+                    engine.mark_saved(&[document_id]);
+                    Response::ok(
+                        request.request_id,
+                        revision,
+                        serde_json::json!({"saved_document_id":document_id}),
+                    )
+                }
                 Err(error) => Response::error(
                     request.request_id,
                     revision,

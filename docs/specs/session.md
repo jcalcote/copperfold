@@ -41,3 +41,5 @@ Long operations run against a pinned snapshot. A client can cancel before commit
 | Crash during per-document save | Release OS lock through process death; next owner runs [recovery](native-files.md). |
 
 Tests run these cases on Windows, macOS, and Linux with real processes and the platform's actual IPC primitive. The exact retry deadline is an implementation parameter recorded in the test harness; it must be bounded and not change the one-owner guarantee.
+
+The owner returns modified document IDs from `DocumentStatus`. A close review submits `ResolveDocuments` with its observed project revision and disjoint arrays of dirty IDs to save and discard. The owner holds the project lock across validation, the selected save, and restoration. Cancel sends no operation. A disk error leaves pending discard choices unapplied. [Save-state decision](../adr/0010-document-save-state.md)
