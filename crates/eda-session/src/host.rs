@@ -262,14 +262,7 @@ fn dispatch(
                     "ECO proposal inputs changed",
                 )
             } else {
-                let selected: std::collections::HashSet<_> = enabled_row_ids.into_iter().collect();
-                let rows: Vec<_> = proposal.rows.iter().map(|row| serde_json::json!({
-                    "row_id": row.id,
-                    "valid": row.valid && row.dependencies.iter().all(|id| selected.contains(id)),
-                    "enabled": row.enabled && selected.contains(&row.id),
-                    "reason": row.reason,
-                    "dependencies": row.dependencies,
-                })).collect();
+                let rows = eco::validate_rows(&proposal, &enabled_row_ids);
                 Response::ok(
                     request.request_id,
                     revision,

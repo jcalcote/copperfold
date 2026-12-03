@@ -545,16 +545,45 @@ pub fn propose(state: &ProjectState, revision: ProjectRevision) -> EcoProposal {
     }
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RowCheck {
+    pub row_id: Id,
+    pub valid: bool,
+    pub enabled: bool,
+    pub reason: Option<String>,
+    pub dependencies: Vec<Id>,
+}
+pub fn validate_rows(proposal: &EcoProposal, enabled: &[Id]) -> Vec<RowCheck> {
+    let selected: HashSet<_> = enabled.iter().copied().collect();
+    let mut executable = HashSet::new();
+    proposal
+        .rows
+        .iter()
+        .map(|row| {
+            let enabled = row.enabled && selected.contains(&row.id);
+            let blocked = row.dependencies.iter().find(|id| !executable.contains(*id));
+            let valid = row.valid && blocked.is_none();
+            if enabled && valid {
+                executable.insert(row.id);
+            }
+            RowCheck {
+                row_id: row.id,
+                valid,
+                enabled,
+                reason: row.reason.clone().or_else(|| {
+                    blocked.map(|id| format!("Requires enabled and valid change {id}"))
+                }),
+                dependencies: row.dependencies.clone(),
+            }
+        })
+        .collect()
+}
+
 pub fn execute(state: &mut ProjectState, proposal: &EcoProposal, enabled: &[Id]) -> EcoExecution {
-    let allowed: HashSet<_> = enabled.iter().copied().collect();
     let mut executed = Vec::new();
     let mut pending = Vec::new();
-    for row in &proposal.rows {
-        if !row.enabled
-            || !allowed.contains(&row.id)
-            || !row.valid
-            || row.dependencies.iter().any(|id| !executed.contains(id))
-        {
+    for (row, check) in proposal.rows.iter().zip(validate_rows(proposal, enabled)) {
+        if !check.valid || !check.enabled {
             pending.push(row.id);
             continue;
         }

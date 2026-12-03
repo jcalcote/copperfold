@@ -33,3 +33,7 @@ Alt-clicking the IO_IN wire at TP4 highlighted both separated drawing regions. N
 ## Set and release a net-specific width constraint
 
 The +5V override showed 0.60 mm on the source and 0.50 mm applied until ECO execution. DRC then reported seven narrow tracks. Use Inherited Width, save and a second ECO restored the original rule, zero findings and an empty ECO. [Desktop capture](rule-after.png)
+
+## Review and complete a partial engineering change order
+
+A third test-point rename arrived while two rows were open. The stale dialog disabled execution. After refresh, executing two checked renames left TP40 skipped. Refresh and execution transferred the remaining rename. Save All left no further ECO rows and DRC was clean. [Desktop capture](eco-result.png)

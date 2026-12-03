@@ -269,6 +269,8 @@ pub struct DesktopApp {
     corner_style: CornerStyle,
     corner_forward: bool,
     eco: Option<EcoProposal>,
+    eco_checks: HashMap<Id, eda_engine::eco::RowCheck>,
+    eco_done: Option<eda_engine::CommandResult>,
     enabled: HashSet<Id>,
     diagnostics: diagnostics::Diagnostics,
     show_projects: bool,
@@ -380,6 +382,8 @@ impl DesktopApp {
             corner_style: CornerStyle::Track45,
             corner_forward: true,
             eco: None,
+            eco_checks: HashMap::new(),
+            eco_done: None,
             enabled: HashSet::new(),
             diagnostics: Default::default(),
             show_projects: true,
@@ -542,6 +546,8 @@ impl DesktopApp {
                 Ok(response) => {
                     succeeded = response.error_code.is_none();
                     if applied_eco && response.error_code.is_none() {
+                        self.eco_done =
+                            response.result.and_then(|v| serde_json::from_value(v).ok());
                         self.pcb_camera = None;
                         self.select_tab(Tab::Pcb);
                         self.tool = Tool::Select;
@@ -630,6 +636,8 @@ impl DesktopApp {
     fn propose(&mut self) {
         match self.client.propose_eco() {
             Ok(proposal) => {
+                self.eco_checks.clear();
+                self.eco_done = None;
                 self.enabled = proposal
                     .rows
                     .iter()
@@ -3229,10 +3237,14 @@ impl DesktopApp {
             return;
         };
         let mut open = true;
+        let stale = self.revision != Some(proposal.project_revision);
+        let editable = !stale && self.eco_done.is_none();
         egui::Window::new("Engineering Change Order")
             .open(&mut open)
             .default_width(600.0)
             .show(ui.ctx(), |ui| {
+                if let Some(done)=&self.eco_done {ui.label(format!("{} executed · {} pending",done.changed_object_ids.len(),done.pending_eco_row_ids.len()));}
+                else if stale {ui.colored_label(Color32::YELLOW,"Project changed. Refresh the comparison before execution.");}
                 egui::ScrollArea::vertical()
                     .max_height(350.0)
                     .show(ui, |ui| {
@@ -3240,7 +3252,8 @@ impl DesktopApp {
                         for row in &proposal.rows {
                             ui.horizontal(|ui| {
                                 let mut enabled = self.enabled.contains(&row.id);
-                                if ui.checkbox(&mut enabled, "").changed() {
+                                if ui.add_enabled(editable && row.enabled,egui::Checkbox::new(&mut enabled,"")).changed() {
+                                    self.eco_checks.clear();
                                     if enabled {
                                         self.enabled.insert(row.id);
                                     } else {
@@ -3283,40 +3296,29 @@ impl DesktopApp {
                                     EcoOperation::RemoveConstraint { .. } => "Remove PCB rule".into(),
                                 };
                                 ui.label(label);
-                                ui.colored_label(
-                                    if row.valid {
-                                        Color32::LIGHT_GREEN
-                                    } else {
-                                        Color32::LIGHT_RED
-                                    },
-                                    if row.valid { "Valid" } else { "Invalid" },
-                                );
-                                if let Some(reason) = &row.reason {
-                                    ui.label(reason);
-                                }
+                                if let Some(done)=&self.eco_done {
+                                    if done.changed_object_ids.contains(&row.id){ui.colored_label(Color32::LIGHT_GREEN,"Done");}
+                                    else {ui.colored_label(Color32::YELLOW,if enabled{"Pending"}else{"Skipped"});}
+                                }else if let Some(check)=self.eco_checks.get(&row.id){
+                                    ui.label(if !check.enabled{"Skipped"}else if check.valid{"Checked"}else{"Blocked"});
+                                }else{ui.label(if row.valid {"Ready"} else {"Invalid"});}
+                                if let Some(reason)=self.eco_checks.get(&row.id).and_then(|check|check.reason.as_ref()).or(row.reason.as_ref()){ui.label(reason);}
+
                             });
                         }
                     });
-                if ui.button("Validate Changes").clicked() {
+                if ui.add_enabled(editable && !proposal.rows.is_empty(),egui::Button::new("Validate Changes")).clicked() {
                     let enabled_row_ids = self.enabled.iter().copied().collect();
                     match self.client.request(Operation::EcoValidate {
                         proposal: proposal.clone(),
                         enabled_row_ids,
                     }) {
                         Ok(response) if response.error_code.is_none() => {
-                            let valid = response
-                                .result
-                                .as_ref()
-                                .and_then(|result| result["rows"].as_array())
-                                .map_or(0, |rows| {
-                                    rows.iter()
-                                        .filter(|row| {
-                                            row["valid"] == true && row["enabled"] == true
-                                        })
-                                        .count()
-                                });
-                            self.status =
-                                format!("{valid} ECO rows valid with selected dependencies");
+                            if let Some(rows)=response.result.and_then(|v|serde_json::from_value::<Vec<eda_engine::eco::RowCheck>>(v["rows"].clone()).ok()){
+                                self.eco_checks=rows.into_iter().map(|row|(row.row_id,row)).collect();
+                                self.status="Validation complete".into();
+                            }else{self.status="Could not read row validation".into();}
+
                         }
                         Ok(response) => {
                             self.status = response
@@ -3326,14 +3328,14 @@ impl DesktopApp {
                         Err(error) => self.status = error.to_string(),
                     }
                 }
-                if ui.button("Execute Changes").clicked() {
+                if ui.add_enabled(editable && !self.enabled.is_empty(),egui::Button::new("Execute Changes")).clicked() {
                     let ids = self.enabled.iter().copied().collect();
                     self.execute(Command::ApplyEco {
                         proposal: proposal.clone(),
                         enabled_row_ids: ids,
                     });
-                    self.eco = None;
                 }
+                if ui.button("Refresh Comparison").clicked(){self.propose();}
             });
         if !open {
             self.eco = None;
