@@ -282,7 +282,7 @@ pub fn separation(a: Shape, b: Shape) -> f64 {
 
 // For reporting only. Each copper primitive is a point, line or rectangle
 // expanded by a radius. Find the nearest core points, then the facing surfaces.
-pub(crate) fn gap_position(a: Shape, b: Shape) -> Point {
+pub fn gap_position(a: Shape, b: Shape) -> Point {
     fn core(shape: Shape) -> (Vec<(P, P)>, f64) {
         match shape {
             Shape::Circle(p, r) => (vec![(p, p)], r),

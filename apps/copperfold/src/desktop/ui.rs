@@ -121,6 +121,7 @@ enum Tool {
     Route,
     Unroute,
     Measure,
+    MeasurePrimitives,
     BreakWire,
     EditOutline,
     RedefineOutline,
@@ -295,6 +296,7 @@ pub struct DesktopApp {
     diagnostics: diagnostics::Diagnostics,
     show_projects: bool,
     show_properties: bool,
+    primitive_pair: Vec<(Id, String)>,
     measure_selection: bool,
     net_status_open: bool,
     report_mils: bool,
@@ -428,6 +430,7 @@ impl DesktopApp {
             diagnostics: Default::default(),
             show_projects: true,
             show_properties: true,
+            primitive_pair: Vec::new(),
             measure_selection: false,
             net_status_open: false,
             report_mils: false,
@@ -574,6 +577,7 @@ impl DesktopApp {
     }
 
     fn reset_editor_interaction(&mut self) {
+        self.primitive_pair.clear();
         self.original_outline.clear();
         self.board_edge = None;
         self.label_draft = None;
@@ -1021,6 +1025,7 @@ impl DesktopApp {
                     if ui.button("Board Information…").clicked(){self.show_board_report=true;ui.close();}
                     if ui.button("Netlist Status…").clicked(){self.report_mils=self.pcb_grid_mils;self.net_status_open=true;ui.close();}
                     if ui.add_enabled(!self.selection.ids.is_empty(),egui::Button::new("Measure Selected Objects")).clicked(){self.report_mils=self.pcb_grid_mils;self.measure_selection=true;ui.close();}
+                    if ui.button("Measure Primitives").clicked(){self.reset_editor_interaction();self.tool=Tool::MeasurePrimitives;self.status="Click two copper primitives to measure their edge clearance".into();ui.close();}
                     if ui.button("Measure Distance    Ctrl+M").clicked() {
                         self.start_measurement();
                         ui.close();
@@ -2920,6 +2925,10 @@ impl DesktopApp {
                     }
                 }
             }
+            return;
+        }
+        if self.tool == Tool::MeasurePrimitives {
+            self.measure_primitives(&response, &painter, &view, &state);
             return;
         }
         if self.tool == Tool::Measure {

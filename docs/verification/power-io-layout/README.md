@@ -33,3 +33,7 @@ The report listed all seven nets. GND used 47.011 mm on top and 49.375 mm on bot
 ## Measure a selected copper path
 
 Selected the two IO_IN tracks from the PCB panel. The measurement listed two top-layer tracks totaling 16.061 mm, matching the independent whole-net view. [Desktop capture](measure-selected.png)
+
+## Measure clearance between copper primitives
+
+Clicked J1’s two 1.8 mm lands. The marker appeared between them and reported 0.740 mm, consistent with 2.540 mm pitch minus the land diameter. [Desktop capture](pad-gap.png)

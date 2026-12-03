@@ -279,7 +279,12 @@ impl DesktopApp {
         }
     }
 
-    fn pick_candidates(&self, state: &ProjectState, view: &View, pos: Pos2) -> Vec<(Id, String)> {
+    pub(super) fn pick_candidates(
+        &self,
+        state: &ProjectState,
+        view: &View,
+        pos: Pos2,
+    ) -> Vec<(Id, String)> {
         let filter = self.pcb_ui.filter;
         let top = self.pick_layer(Layer::TopCopper);
         let bottom = self.pick_layer(Layer::BottomCopper);
