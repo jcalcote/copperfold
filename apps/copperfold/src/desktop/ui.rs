@@ -948,7 +948,7 @@ impl DesktopApp {
                 if active && self.tab == Tab::Pcb && ui.button("Edit Board Shape").clicked() {
                     self.reset_editor_interaction();
                     self.tool = Tool::EditOutline;
-                    self.status = "Drag a corner or rectangular edge handle · Esc to finish".into();
+                    self.status = "Drag a handle · Ctrl+drag an edge to add a corner · hold a corner and press Delete".into();
                     ui.close();
                 }
                 if active && self.tab == Tab::Pcb && ui.button("Mounting Holes…").clicked() {

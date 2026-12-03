@@ -5,3 +5,7 @@ Linux desktop, December 3, 2026. Each check used a disposable copy of the routed
 ## Reshape a board corner
 
 Dragged the upper right corner from (50, 30) to (48, 28) mm. The attached session reported the other three vertices unchanged. The 17 placements remained visible in the PCB editor. [Desktop capture](corner.png)
+
+## Insert and remove perimeter vertices
+
+On the 50 × 30 mm board, dragged the midpoint of the top edge outward 2 mm. The session returned a five-point perimeter. Holding the new corner and pressing Delete restored the original four vertices. [Desktop capture](insert.png)

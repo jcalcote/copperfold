@@ -5,12 +5,18 @@ use eda_engine::board_shape::{move_edge, valid_outline};
 pub(super) enum Handle {
     Corner(usize),
     Edge(usize),
+    Insert(usize),
 }
 
 impl Handle {
     fn preview(self, outline: &[Point], at: Point) -> Option<Vec<Point>> {
         match self {
             Self::Edge(i) => move_edge(outline, i, at),
+            Self::Insert(i) => {
+                let mut points = outline.to_vec();
+                points.insert(i + 1, at);
+                valid_outline(&points).then_some(points)
+            }
             Self::Corner(i) => {
                 let mut points = outline.to_vec();
                 *points.get_mut(i)? = at;
@@ -68,6 +74,54 @@ impl DesktopApp {
                 {
                     closest = Some((distance, handle));
                 }
+            }
+        }
+        let pressed = ui.input(|i| i.pointer.primary_down());
+        if pressed
+            && ui.input(|i| i.key_pressed(egui::Key::Delete))
+            && let Some((_, Handle::Corner(i))) = closest
+        {
+            let mut changed = outline.clone();
+            changed.remove(i);
+            self.board_edge = None;
+            if valid_outline(&changed) {
+                self.execute(Command::SetBoardOutline {
+                    vertices: changed.into_iter().map(coordinate).collect(),
+                });
+            } else {
+                self.status = "Removing this corner would invalidate the board shape".into();
+            }
+            return;
+        }
+        if ui.input(|i| i.modifiers.ctrl)
+            && let Some(cursor) = r.hover_pos()
+        {
+            let pick = if pressed {
+                origin.unwrap_or(cursor)
+            } else {
+                cursor
+            };
+            let mut nearest = None;
+            for (i, (a, b)) in outline
+                .iter()
+                .zip(outline.iter().cycle().skip(1))
+                .enumerate()
+            {
+                let (a, b) = (view.screen(*a), view.screen(*b));
+                let edge = b - a;
+                let t = (pick - a).dot(edge) / edge.length_sq();
+                if !(0.0..1.0).contains(&t) {
+                    continue;
+                }
+                let on = a + t * edge;
+                let distance = on.distance(pick);
+                if distance <= 9. && nearest.is_none_or(|(d, _, _)| distance < d) {
+                    nearest = Some((distance, i, on));
+                }
+            }
+            if let Some((_, i, on)) = nearest {
+                p.circle_filled(on, 5., Color32::LIGHT_GREEN);
+                closest = Some((0., Handle::Insert(i)));
             }
         }
         if r.drag_started_by(egui::PointerButton::Primary)
