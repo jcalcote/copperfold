@@ -305,6 +305,7 @@ pub struct DesktopApp {
     component_search: String,
     ratsnest: Vec<(Point, Point)>,
     output_dir: String,
+    inspected_output: Option<(String, Result<eda_engine::export::OutputInspection, String>)>,
     output_result: Option<eda_engine::export::OutputManifest>,
     output_generated_dir: Option<std::path::PathBuf>,
     new_project_open: bool,
@@ -426,6 +427,7 @@ impl DesktopApp {
             component_search: String::new(),
             ratsnest: Vec::new(),
             output_dir,
+            inspected_output: None,
             output_result: None,
             output_generated_dir: None,
             new_project_open: false,
@@ -607,6 +609,7 @@ impl DesktopApp {
             self.status = "Project is still opening".into();
             return;
         };
+        self.inspected_output = None;
         self.output_result = None;
         self.output_generated_dir = None;
         let base = std::path::PathBuf::from(&self.output_dir);
@@ -1886,7 +1889,61 @@ impl DesktopApp {
                 );
             }
             for file in &result.files {
-                ui.label(format!("{}  ({} bytes)", file.path, file.size));
+                if ui
+                    .link(format!("{}  ({} bytes)", file.path, file.size))
+                    .clicked()
+                    && let Some(dir) = &self.output_generated_dir
+                {
+                    self.inspected_output = Some((
+                        file.path.clone(),
+                        file.inspect(dir).map_err(|e| e.to_string()),
+                    ));
+                }
+            }
+        }
+        if let Some((name, result)) = &mut self.inspected_output {
+            let mut open = true;
+            egui::Window::new(format!("Generated Output · {name}"))
+                .id(egui::Id::unique("output_inspector"))
+                .open(&mut open)
+                .default_width(600.0)
+                .show(ui.ctx(), |ui| {
+                    if ui.button("Recheck File").clicked()
+                        && let Some(dir) = &self.output_generated_dir
+                        && let Some(file) = self
+                            .output_result
+                            .as_ref()
+                            .and_then(|m| m.files.iter().find(|f| &f.path == name))
+                    {
+                        *result = file.inspect(dir).map_err(|e| e.to_string());
+                    }
+                    match result {
+                        Ok(info) => {
+                            if info.matches_manifest {
+                                ui.label(format!(
+                                    "Matches generated SHA-256 · {} bytes",
+                                    info.size
+                                ));
+                            } else {
+                                ui.colored_label(
+                                    Color32::YELLOW,
+                                    "File differs from the generated manifest",
+                                );
+                            }
+                            if info.truncated {
+                                ui.label("Showing first 16 KiB");
+                            }
+                            egui::ScrollArea::both()
+                                .max_height(350.0)
+                                .show(ui, |ui| ui.monospace(&info.preview));
+                        }
+                        Err(error) => {
+                            ui.colored_label(Color32::YELLOW, format!("Cannot read file: {error}"));
+                        }
+                    }
+                });
+            if !open {
+                self.inspected_output = None;
             }
         }
     }
@@ -3303,6 +3360,7 @@ impl DesktopApp {
             .join("outputs")
             .display()
             .to_string();
+        self.inspected_output = None;
         self.output_result = None;
         self.output_generated_dir = None;
         self.new_project_open = false;

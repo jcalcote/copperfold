@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::Path;
 
 #[derive(Debug, thiserror::Error)]
@@ -38,6 +38,47 @@ pub struct OutputManifest {
     pub job_settings_sha256: String,
     pub validation_status: String,
     pub files: Vec<GeneratedFile>,
+}
+
+pub struct OutputInspection {
+    pub matches_manifest: bool,
+    pub size: u64,
+    pub preview: String,
+    pub truncated: bool,
+}
+
+impl GeneratedFile {
+    pub fn inspect(&self, directory: &Path) -> std::io::Result<OutputInspection> {
+        let name = Path::new(&self.path);
+        if name.file_name().is_none_or(|n| n != name.as_os_str()) {
+            return Err(std::io::Error::other("Invalid output file name"));
+        }
+        let path = directory.join(name);
+        if !fs::symlink_metadata(&path)?.is_file() {
+            return Err(std::io::Error::other("Expected a regular output file"));
+        }
+        let mut file = fs::File::open(path)?;
+        let mut digest = Sha256::new();
+        let mut size = 0_u64;
+        let mut preview = Vec::new();
+        let mut buf = [0; 8192];
+        const LIMIT: usize = 16 * 1024;
+        loop {
+            let n = file.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            size += n as u64;
+            digest.update(&buf[..n]);
+            preview.extend_from_slice(&buf[..n.min(LIMIT - preview.len())]);
+        }
+        Ok(OutputInspection {
+            matches_manifest: size == self.size as u64 && hex(&digest.finalize()) == self.sha256,
+            size,
+            preview: String::from_utf8_lossy(&preview).into_owned(),
+            truncated: size > LIMIT as u64,
+        })
+    }
 }
 
 fn hex(bytes: &[u8]) -> String {

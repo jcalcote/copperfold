@@ -29,3 +29,7 @@ Enabled Pick and Place in the desktop and generated a passed set containing 17 p
 ## Preview and generate the project bill of materials
 
 Added a second instance of the C1 library component as C4 to the disposable schematic. The preview and new CSV both showed quantity two for C1 and C4, with 18 schematic parts and 17 PCB placements. [Desktop capture](bom-table.png)
+
+## Inspect and verify generated output files in the desktop
+
+Opened the 262-byte outline Gerber from the generated set. It matched the manifest. Changed the case of seven characters on disk and used Recheck File. The desktop flagged the mismatch despite the unchanged length. [Desktop capture](inspect-changed.png)
