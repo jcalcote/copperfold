@@ -169,6 +169,52 @@ fn dispatch(
         }
         Operation::Snapshot => Response::ok(request.request_id, revision, engine.snapshot()),
         Operation::RedoTip => Response::ok(request.request_id, revision, engine.redo_tip()),
+        Operation::LocalVersions { document_id } => match crate::local_history::versions(
+            manifest_path,
+            &engine.snapshot().manifest,
+            document_id,
+        ) {
+            Ok(versions) => Response::ok(request.request_id, revision, versions),
+            Err(e) => Response::error(
+                request.request_id,
+                revision,
+                "HistoryReadFailed",
+                e.to_string(),
+            ),
+        },
+        Operation::RestoreLocalVersion {
+            document_id,
+            key,
+            expected_revision,
+        } => {
+            if expected_revision != revision {
+                return Response::error(
+                    request.request_id,
+                    revision,
+                    "StaleRevision",
+                    "Project changed since reviewing local history",
+                );
+            }
+            match crate::local_history::restore(
+                manifest_path,
+                &engine.snapshot().manifest,
+                document_id,
+                &key,
+            ) {
+                Ok(cmd) => match engine.execute(expected_revision, cmd) {
+                    Ok(result) => Response::ok(request.request_id, engine.revision(), result),
+                    Err(e) => {
+                        Response::error(request.request_id, revision, e.code(), e.to_string())
+                    }
+                },
+                Err(e) => Response::error(
+                    request.request_id,
+                    revision,
+                    "HistoryReadFailed",
+                    e.to_string(),
+                ),
+            }
+        }
         Operation::HistoryGet => Response::ok(request.request_id, revision, engine.undo_tip()),
         Operation::DocumentGet { document_id } => {
             match queries::document_get(engine.snapshot(), document_id) {

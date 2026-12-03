@@ -56,6 +56,9 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
             json!({"type":"integer","minimum":1,"maximum":500}),
         );
     }
+    if tool == "eda.pcb_set_mounting_hole" {
+        properties.insert("hole_id".into(),json!({"type":"string","description":"Existing hole UUID to edit; omit to create a new hole"}));
+    }
     if tool == "eda.schematic_add_component" {
         properties.insert("footprint_id".into(),json!({"type":"string","description":"Optional imported footprint variant UUID; defaults to the source model"}));
     }
@@ -132,6 +135,8 @@ fn definitions() -> Vec<Tool> {
         ("eda.history_undo", "Undo the latest transaction by ID with expected_revision.", vec!["expected_revision", "transaction_id"]),
         ("eda.history_redo", "Redo the most recently undone transaction by ID with expected_revision.", vec!["expected_revision", "transaction_id"]),
         ("eda.history_redo_tip", "Read the current redo-tip transaction ID.", vec![]),
+        ("eda.local_versions","List retained saves for a schematic or PCB.",vec!["document_id"]),
+        ("eda.restore_local_version","Restore a retained schematic or PCB version into the editor for review and save.",vec!["document_id","key","expected_revision"]),
         ("eda.history_get", "Read the current undo-tip transaction ID.", vec![]),
         ("eda.project_save_all", "Save dirty project documents sequentially.", vec![]),
         ("eda.document_save", "Save one document by persistent document_id.", vec!["document_id"]),
@@ -201,6 +206,8 @@ impl EdaMcp {
             "eda.pcb_gloss_tracks" => self.client.execute(arg_revision(&mut args)?, Command::GlossTracks),
             "eda.drc_run" => self.client.request(Operation::DrcRun),
             "eda.project_save_all" => self.client.request(Operation::SaveAll),
+            "eda.local_versions"=>self.client.request(Operation::LocalVersions{document_id:arg_id(&args,"document_id")?}),
+            "eda.restore_local_version"=>self.client.request(Operation::RestoreLocalVersion{expected_revision:arg_revision(&mut args)?,document_id:arg_id(&args,"document_id")?,key:args.get("key").and_then(Value::as_str).ok_or("missing version key")?.to_string()}),
             "eda.history_get" => self.client.request(Operation::HistoryGet),
             "eda.document_save" => self.client.request(Operation::SaveDocument { document_id: arg_id(&args, "document_id")? }),
             "eda.outputs_generate" => {

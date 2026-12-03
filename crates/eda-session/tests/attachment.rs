@@ -206,3 +206,92 @@ fn save_active_discard_other_and_observe_from_second_client() {
     assert_eq!(changed, tracks);
     std::fs::remove_dir_all(folder).unwrap();
 }
+
+#[test]
+fn historical_schematic_restores_in_session_and_can_be_undone_before_save() {
+    let dir = std::env::temp_dir().join(format!("copperfold-version-{}", Id::new_v4()));
+    let path = dir.join("test.edaproj");
+    let state = fixture::power_io();
+    let id = state.schematic.id;
+    save_all(&path, &state).unwrap();
+    let host = Host::start(&path, SessionMode::Background).unwrap();
+    let client = Client::attach(&path).unwrap();
+    let initial = client
+        .request(Operation::ProjectGet)
+        .unwrap()
+        .project_revision;
+    let edit = client
+        .execute(
+            initial,
+            Command::SetComponent {
+                component_id: state.schematic.components[0].id,
+                designator: None,
+                value: Some("revised".into()),
+                footprint_id: None,
+            },
+        )
+        .unwrap();
+    assert!(edit.error_code.is_none());
+    assert!(
+        client
+            .request(Operation::SaveDocument { document_id: id })
+            .unwrap()
+            .error_code
+            .is_none()
+    );
+    let r = client
+        .request(Operation::LocalVersions { document_id: id })
+        .unwrap();
+    let versions: Vec<eda_session::local_history::Version> =
+        serde_json::from_value(r.result.unwrap()).unwrap();
+    let restore = |expected_revision, key| {
+        client
+            .request(Operation::RestoreLocalVersion {
+                document_id: id,
+                key,
+                expected_revision,
+            })
+            .unwrap()
+    };
+    assert_eq!(
+        restore(initial, versions[0].key.clone())
+            .error_code
+            .as_deref(),
+        Some("StaleRevision")
+    );
+    assert!(
+        restore(edit.project_revision, "invalid.bak".into())
+            .error_code
+            .is_some()
+    );
+    let restored = restore(edit.project_revision, versions[0].key.clone());
+    assert!(restored.error_code.is_none());
+    assert_eq!(
+        client.snapshot().unwrap().schematic.components,
+        state.schematic.components
+    );
+    assert_eq!(
+        eda_format::project_io::load_project(&path)
+            .unwrap()
+            .schematic
+            .components[0]
+            .value,
+        "revised"
+    );
+    let result: eda_engine::CommandResult =
+        serde_json::from_value(restored.result.unwrap()).unwrap();
+    client
+        .execute(
+            restored.project_revision,
+            Command::Undo {
+                transaction_id: result.transaction_id.unwrap(),
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        client.snapshot().unwrap().schematic.components[0].value,
+        "revised"
+    );
+    drop(host);
+    std::fs::remove_dir_all(dir).unwrap();
+}

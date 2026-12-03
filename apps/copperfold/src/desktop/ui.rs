@@ -3,6 +3,7 @@ mod board_nets;
 mod board_shape;
 mod cross_select;
 mod diagnostics;
+mod history;
 mod holes;
 mod jump;
 mod layouts;
@@ -293,6 +294,7 @@ pub struct DesktopApp {
     board_edge: Option<(usize, Vec<Point>)>,
     wire_vertices: Option<vertices::Vertices>,
     annotate: Option<bool>,
+    local_versions: Option<history::Versions>,
     review_duplicate_vias: bool,
     show_project_options: bool,
     show_messages: bool,
@@ -420,6 +422,7 @@ impl DesktopApp {
             board_edge: None,
             wire_vertices: None,
             annotate: None,
+            local_versions: None,
             review_duplicate_vias: false,
             show_project_options: false,
             show_messages: false,
@@ -920,6 +923,14 @@ impl DesktopApp {
                 });
             }
             ui.menu_button("Project", |ui| {
+                if active && self.tab != Tab::OutputJob {
+                    ui.menu_button("History & Version Control", |ui| {
+                        if ui.button("Local History…").clicked() {
+                            self.open_local_history();
+                            ui.close();
+                        }
+                    });
+                }
                 if ui.button("Validate PCB Project").clicked() {
                     self.check(Operation::ErcRun);
                     ui.close();
@@ -3434,6 +3445,11 @@ impl DesktopApp {
     }
 
     fn activate_project(&mut self, path: std::path::PathBuf, client: Client, host: Option<Host>) {
+        self.local_versions = None;
+        self.review_duplicate_vias = false;
+        self.wire_vertices = None;
+        self.annotate = None;
+        self.board_edge = None;
         self.pcb_ui.clear_gesture();
         self.page_draft = None;
         self.client = client;
@@ -3986,6 +4002,7 @@ impl eframe::App for DesktopApp {
         self.hole_dialog(ui.ctx());
         self.vertex_dialog(ui.ctx());
         self.annotation_dialog(ui.ctx());
+        self.history_dialog(ui.ctx());
         self.duplicate_via_dialog(ui.ctx());
         self.project_options(ui.ctx());
         self.jump_dialog(ui.ctx());

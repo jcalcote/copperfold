@@ -77,3 +77,11 @@ Opened the panel from Panels, ran DRC, expanded the four hole-clearance findings
 ## Remove exact duplicate vias and reuse existing layer transitions
 
 Removed two exact duplicates on the disposable routed board. DRC went from four drill-spacing findings to one, Undo restored four, and Redo returned to one. On this fixture only, changed the two remaining adjacent GND drills from 0.30 to 0.25 mm using the session API, retaining 0.60 mm lands. Batch DRC then passed. The original golden fixture retains its historical geometry. [Desktop capture](via-cleanup.png)
+
+## Release build and fabrication check
+
+The optimized Linux executable reopened the repaired Power IO copy and generated its fabrication outputs from the desktop. Gerbonara 1.6.3 checked all six Gerbers and the Excellon file against the saved native geometry at 0.001 mm precision. It found 99 top and 28 bottom copper primitives, 17 plated hits, matching manifest hashes, and a passed DRC. The final locked workspace build, 104 tests, formatting, Clippy with warnings denied, and the 63-tool MCP smoke test passed. [Release desktop output](release-cam.png)
+
+## Restore a retained design document into the live editor
+
+Restored PCB revision 47 in the desktop. The via count returned to eight and DRC reproduced the original four drill-spacing findings. The SHA-256 of the working PCB file stayed identical on disk. Undo returned to six vias and clean DRC. An integration test separately exercised schematic restoration, stale revision rejection, and Undo. [Desktop capture](board-history.png)

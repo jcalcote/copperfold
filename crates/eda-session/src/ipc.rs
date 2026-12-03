@@ -18,6 +18,14 @@ pub enum Operation {
     ProjectGet,
     Snapshot,
     HistoryGet,
+    LocalVersions {
+        document_id: Id,
+    },
+    RestoreLocalVersion {
+        document_id: Id,
+        key: String,
+        expected_revision: ProjectRevision,
+    },
     RedoTip,
     DocumentGet {
         document_id: Id,

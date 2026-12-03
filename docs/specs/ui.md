@@ -338,3 +338,7 @@ The dockable PCB Rules and Violations panel groups the last DRC run by rule. A s
 ### Remove exact duplicate vias and reuse existing layer transitions
 
 Route → Review Duplicate Vias lists identical net, position, layer span, copper size and bore. Removal retains one via and every existing track. A new routed layer transition through an existing same-net through via reuses that via. The bulk cleanup command is a Copperfold interaction. Public reference checked 2026-12-03. [Altium documentation](https://www.altium.com/documentation/altium-designer/pcb/routing/interactive)
+
+### Restore a retained design document into the live editor
+
+Project → History & Version Control → Local History lists previous saves of the active schematic or PCB. Restore to Editor stages a compatible version through the revision-checked session and supports Undo. The user can inspect before saving. Public reference checked 2026-12-03. [Altium documentation](https://www.altium.com/documentation/altium-designer/using-external-version-control/storage-manager-panel)

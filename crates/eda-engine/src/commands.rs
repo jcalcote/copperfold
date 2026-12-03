@@ -36,6 +36,12 @@ pub struct RouteLeg {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "operation", content = "args", rename_all = "snake_case")]
 pub enum Command {
+    RestoreBoard {
+        board: Box<eda_model::Pcb>,
+    },
+    RestoreSchematic {
+        schematic: Box<eda_model::Schematic>,
+    },
     SetViaDimensions {
         via_id: Id,
         diameter: String,
@@ -270,6 +276,8 @@ pub enum EngineError {
     StaleRevision { actual: ProjectRevision },
     #[error("unknown object or document ID")]
     UnknownId,
+    #[error("Archived document is incompatible with the current project: {0}")]
+    IncompatibleHistory(String),
     #[error("invalid geometry or unit")]
     InvalidGeometry,
     #[error("schematic drag would change net connectivity")]
@@ -298,6 +306,7 @@ impl EngineError {
             Self::StaleRevision { .. } => "StaleRevision",
             Self::InvalidCopperSelection => "InvalidCopperSelection",
             Self::UnknownId => "UnknownId",
+            Self::IncompatibleHistory(_) => "IncompatibleHistory",
             Self::InvalidGeometry => "InvalidGeometry",
             Self::ConnectivityChanged => "ConnectivityChanged",
             Self::InvalidRotation => "InvalidRotation",
@@ -1148,6 +1157,26 @@ fn edit_members<T>(
 
 fn apply(state: &mut ProjectState, command: Command) -> Result<ApplyEffects, EngineError> {
     match command {
+        Command::RestoreBoard { mut board } => {
+            if board.id != state.pcb.id {
+                return Err(EngineError::UnknownId);
+            }
+            board.revision = state.pcb.revision;
+            state.pcb = *board;
+            eda_format::project_io::validate_project(state)
+                .map_err(|e| EngineError::IncompatibleHistory(e.to_string()))?;
+            Ok((vec![], vec![state.pcb.id], vec![]))
+        }
+        Command::RestoreSchematic { mut schematic } => {
+            if schematic.id != state.schematic.id {
+                return Err(EngineError::UnknownId);
+            }
+            schematic.revision = state.schematic.revision;
+            state.schematic = *schematic;
+            eda_format::project_io::validate_project(state)
+                .map_err(|e| EngineError::IncompatibleHistory(e.to_string()))?;
+            Ok((vec![], vec![state.schematic.id], vec![]))
+        }
         Command::SetViaDimensions {
             via_id,
             diameter,
