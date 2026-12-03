@@ -195,3 +195,5 @@ The desktop also searched the cached official source and displayed the same BC81
 **2026-12-03 · W02/W07, place components at exact coordinates.** The Linux desktop moved routed TP4 from (42, 8) to (42, 8.5) mm with Connected Tracks. DRC returned zero findings. [Power IO desktop capture](../verification/power-io-editing/tp4-position.png)
 
 **2026-12-03 · W08/W14, inspect and resize a routed via.** At (24.5, 20) mm the desktop changed a GND via from 0.60/0.30 to 0.70/0.35 mm. The board retained connectivity and passed DRC. [Power IO desktop capture](../verification/power-io-editing/via-resized.png)
+
+**2026-12-03 · W07/W09/W14, measure pcb distances between snapped points.** On Power IO, the two through-hole pads of J1 measured 2.540 mm apart vertically. Moving the pointer after the second click preserved the reading. The project stayed at revision zero. [Power IO desktop capture](../verification/power-io-editing/measure-j1.png)

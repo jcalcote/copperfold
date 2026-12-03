@@ -270,3 +270,7 @@ Location in component Properties accepts explicit X and Y values in millimeters.
 ### Inspect and resize a routed via
 
 The PCB net panel lists vias by position. Selecting one exposes its copper and hole sizes in Properties. Apply Via Sizes commits both together. The hole must be positive and smaller than the copper diameter. Public reference checked 2026-12-03. [Altium documentation](https://www.altium.com/documentation/altium-designer/pcb/pads-vias)
+
+### Measure PCB distances between snapped points
+
+Reports » Measure Distance or Ctrl+M measures between two points on the board. The tool snaps to copper contacts or the active grid and shows the distance and signed X/Y offsets in board units. Click again to begin another measurement. Public reference checked 2026-12-03. [Altium documentation](https://www.altium.com/documentation/altium-designer/shortcut-keys/pcb-editors)

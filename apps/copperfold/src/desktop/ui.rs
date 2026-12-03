@@ -3,6 +3,7 @@ mod cross_select;
 mod diagnostics;
 mod jump;
 mod layouts;
+mod measure;
 mod net_labels;
 mod placement;
 mod route_pick;
@@ -113,6 +114,7 @@ enum Tool {
     Label,
     Route,
     Unroute,
+    Measure,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -226,6 +228,7 @@ pub struct DesktopApp {
     zoom_request: Option<f32>,
     last_canvas_pointer: Option<(Tab, Pos2)>,
     similar: similar::Similar,
+    measurement: measure::Measurement,
     via_draft: Option<placement::ViaDraft>,
     position_draft: Option<placement::PositionDraft>,
     jump: jump::Jump,
@@ -342,6 +345,7 @@ impl DesktopApp {
             zoom_request: None,
             last_canvas_pointer: None,
             similar: Default::default(),
+            measurement: Default::default(),
             via_draft: None,
             position_draft: None,
             jump: Default::default(),
@@ -914,6 +918,14 @@ impl DesktopApp {
                     }
                     if ui.button("Gloss All Tracks").clicked() {
                         self.execute(Command::GlossTracks);
+                        ui.close();
+                    }
+                });
+            }
+            if active && self.tab == Tab::Pcb {
+                ui.menu_button("Reports", |ui| {
+                    if ui.button("Measure Distance    Ctrl+M").clicked() {
+                        self.start_measurement();
                         ui.close();
                     }
                 });
@@ -2631,6 +2643,10 @@ impl DesktopApp {
             self.navigate_wire(&state, id);
             return;
         }
+        if self.tool == Tool::Measure {
+            self.measure_canvas(&response, &painter, &view, &state);
+            return;
+        }
         if self.tool == Tool::Unroute {
             if response.secondary_clicked() {
                 self.tool = Tool::Select;
@@ -3389,6 +3405,13 @@ impl DesktopApp {
             return;
         }
         let editor_shortcuts = !ui.ctx().egui_wants_keyboard_input() && self.tab != Tab::OutputJob;
+        if editor_shortcuts
+            && self.tab == Tab::Pcb
+            && ui.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::M))
+        {
+            self.start_measurement();
+            return;
+        }
         if editor_shortcuts
             && self.tool == Tool::Select
             && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Z))

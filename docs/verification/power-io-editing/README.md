@@ -9,3 +9,7 @@ The Linux desktop moved routed TP4 from (42, 8) to (42, 8.5) mm with Connected T
 ## Inspect and resize a routed via
 
 At (24.5, 20) mm the desktop changed a GND via from 0.60/0.30 to 0.70/0.35 mm. The board retained connectivity and passed DRC. [Desktop capture](via-resized.png)
+
+## Measure PCB distances between snapped points
+
+On Power IO, the two through-hole pads of J1 measured 2.540 mm apart vertically. Moving the pointer after the second click preserved the reading. The project stayed at revision zero. [Desktop capture](measure-j1.png)
