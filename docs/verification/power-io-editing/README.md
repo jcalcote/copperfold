@@ -45,3 +45,7 @@ Placed and selected an explicit junction near J3, moved it to X = 150 mm, delete
 ## Locate and repair conflicting names on a compiled net
 
 Added 12V_INPUT to VIN12. Messages reported one conflict with both label names. Selected the new label from Messages, deleted it and reran validation. The desktop and attached session reported zero findings. [Desktop capture](erc-alias.png)
+
+## Configure schematic error reporting per project
+
+Changed Nets with multiple names from Error to Warning in Project Options and reran the seeded conflict. Messages and MCP both reported a warning. A scoped project save recorded the override in the native manifest. [Desktop capture](erc-warning.png)

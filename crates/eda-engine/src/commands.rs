@@ -62,6 +62,10 @@ pub enum Command {
     DeleteJunction {
         junction_id: Id,
     },
+    SetErcMode {
+        rule_id: String,
+        mode: crate::reporting::ReportMode,
+    },
     UnrouteNet {
         net_id: Id,
     },
@@ -1241,6 +1245,10 @@ fn apply(state: &mut ProjectState, command: Command) -> Result<ApplyEffects, Eng
                 .ok_or(EngineError::UnknownId)?;
             state.schematic.junctions.remove(index);
             Ok((vec![junction_id], vec![state.schematic.id], vec![]))
+        }
+        Command::SetErcMode { rule_id, mode } => {
+            crate::reporting::set(&mut state.manifest, &rule_id, mode)?;
+            Ok((vec![state.manifest.id], vec![state.manifest.id], vec![]))
         }
         Command::UnrouteNet { net_id } => {
             if !state.pcb.nets.iter().any(|net| net.id == net_id) {

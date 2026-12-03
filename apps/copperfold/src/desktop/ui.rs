@@ -286,6 +286,7 @@ pub struct DesktopApp {
     diagnostics: diagnostics::Diagnostics,
     show_projects: bool,
     show_properties: bool,
+    show_project_options: bool,
     show_messages: bool,
     show_status: bool,
     show_schematic_grid: bool,
@@ -408,6 +409,7 @@ impl DesktopApp {
             diagnostics: Default::default(),
             show_projects: true,
             show_properties: true,
+            show_project_options: false,
             show_messages: false,
             show_status: true,
             show_schematic_grid: true,
@@ -900,6 +902,10 @@ impl DesktopApp {
             ui.menu_button("Project", |ui| {
                 if ui.button("Validate PCB Project").clicked() {
                     self.check(Operation::ErcRun);
+                    ui.close();
+                }
+                if ui.button("Project Options…").clicked() {
+                    self.show_project_options = true;
                     ui.close();
                 }
                 if ui.button("Update PCB Document").clicked() {
@@ -3886,6 +3892,7 @@ impl eframe::App for DesktopApp {
         self.close_dialog(ui.ctx());
         self.save_layout_dialog(ui.ctx());
         self.hole_dialog(ui.ctx());
+        self.project_options(ui.ctx());
         self.jump_dialog(ui.ctx());
         self.zoom_dialog(ui.ctx());
         self.similar_dialog(ui.ctx());

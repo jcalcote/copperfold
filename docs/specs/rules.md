@@ -57,3 +57,5 @@ A schematic net label connects matching names case-insensitively within its shee
 For navigation, a width finding marks a point on the undersized track. Copper and drill clearance findings locate the facing geometry or its intersection. A board-edge finding locates the nearest outline edge relative to the affected copper. An open connection locates the isolated pad when one exists, otherwise the gap between the closest islands. Schematic pin findings locate the affected instance's transformed pin position. The desktop shows measured and required lengths in millimeters.
 
 ERC_MULTIPLE_NET_NAMES identifies the net labels on a compiled net with more than one distinct case-insensitive name. Its location and associated label IDs support navigation from Messages to the identifiers involved.
+
+Project Options → Error Reporting sets the report mode of each supported schematic rule. No Report suppresses its findings. Warning, Error and Fatal Error retain navigable findings with the chosen severity. The project manifest stores overrides in `extension.erc`. Existing projects use the original Error default.

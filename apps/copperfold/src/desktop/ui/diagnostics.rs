@@ -174,6 +174,7 @@ impl DesktopApp {
         egui::ScrollArea::vertical().show(ui, |ui| {
             for (index, finding) in report.findings.iter().enumerate() {
                 let severity = match finding.severity {
+                    Severity::Fatal => "Fatal Error",
                     Severity::Error => "Error",
                     Severity::Warning => "Warning",
                 };
@@ -276,5 +277,57 @@ impl DesktopApp {
         }
         self.focused = Some((tab, position));
         self.diagnostics.marker = self.revision.map(|revision| (tab, position, revision));
+    }
+}
+
+impl DesktopApp {
+    pub(super) fn project_options(&mut self, ctx: &egui::Context) {
+        if !self.show_project_options {
+            return;
+        }
+        let Some(state) = self.state.as_ref() else {
+            return;
+        };
+        use eda_engine::reporting::{self, ReportMode};
+        let mut change = None;
+        egui::Window::new("Options for PCB Project")
+            .open(&mut self.show_project_options)
+            .show(ctx, |ui| {
+                ui.heading("Error Reporting");
+                egui::Grid::new("report_modes")
+                    .striped(true)
+                    .show(ui, |ui| {
+                        ui.strong("Violation");
+                        ui.strong("Report Mode");
+                        ui.end_row();
+                        for &(rule, name) in reporting::ERC_RULES {
+                            let original = reporting::mode(&state.manifest, rule);
+                            let mut edited = original;
+                            ui.label(name);
+                            egui::ComboBox::from_id_salt(rule)
+                                .selected_text(edited.label())
+                                .show_ui(ui, |ui| {
+                                    for mode in [
+                                        ReportMode::NoReport,
+                                        ReportMode::Warning,
+                                        ReportMode::Error,
+                                        ReportMode::Fatal,
+                                    ] {
+                                        ui.selectable_value(&mut edited, mode, mode.label());
+                                    }
+                                });
+                            ui.end_row();
+                            if edited != original {
+                                change = Some(Command::SetErcMode {
+                                    rule_id: rule.into(),
+                                    mode: edited,
+                                });
+                            }
+                        }
+                    });
+            });
+        if let Some(change) = change {
+            self.execute(change);
+        }
     }
 }

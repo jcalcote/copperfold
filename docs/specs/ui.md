@@ -306,3 +306,7 @@ Manual Junction Properties exposes coordinates and deletion. Delete also operate
 ### Locate and repair conflicting names on a compiled net
 
 Validate PCB Project reports distinct net names on a connected net, with links to each participating label. Case-only differences use the compiler’s existing name normalization. Public reference checked 2026-12-03. [Altium documentation](https://www.altium.com/documentation/altium-designer/schematic/design-validation)
+
+### Configure schematic error reporting per project
+
+Project → Project Options provides No Report, Warning, Error and Fatal Error for the seven supported schematic checks. The shared engine applies the chosen levels on each validation. Public reference checked 2026-12-03. [Altium documentation](https://www.altium.com/documentation/altium-designer/schematic/design-validation)

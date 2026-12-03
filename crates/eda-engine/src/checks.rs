@@ -200,6 +200,14 @@ pub fn erc(state: &ProjectState) -> Vec<Finding> {
             }
         }
     }
+    findings.retain_mut(|f| {
+        if let Some(severity) = crate::reporting::mode(&state.manifest, &f.rule_id).severity() {
+            f.severity = severity;
+            true
+        } else {
+            false
+        }
+    });
     findings.sort_by(|a, b| {
         a.rule_id
             .cmp(&b.rule_id)
