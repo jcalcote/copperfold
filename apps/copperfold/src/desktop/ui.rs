@@ -1,3 +1,4 @@
+mod assembly;
 mod board_nets;
 mod cross_select;
 mod diagnostics;
@@ -293,6 +294,9 @@ pub struct DesktopApp {
     show_view_configuration: bool,
     view_top_copper: bool,
     view_bottom_copper: bool,
+    view_designators: bool,
+    view_comments: bool,
+    assembly_search: String,
     view_connections: bool,
     sch_nets: schematic_nets::NetNavigator,
     board_net_search: String,
@@ -411,6 +415,9 @@ impl DesktopApp {
             show_view_configuration: true,
             view_top_copper: true,
             view_bottom_copper: true,
+            view_designators: true,
+            view_comments: false,
+            assembly_search: String::new(),
             view_connections: true,
             sch_nets: Default::default(),
             board_net_search: String::new(),
@@ -1168,6 +1175,8 @@ impl DesktopApp {
         ui.heading("View Options");
         ui.checkbox(&mut self.show_pcb_grid, "Show Grid");
         ui.checkbox(&mut self.view_connections, "Connection lines");
+        ui.checkbox(&mut self.view_designators, "Component designators");
+        ui.checkbox(&mut self.view_comments, "Component comments");
         if let Some(state) = &self.state {
             egui::ComboBox::from_id_salt("highlight_net")
                 .selected_text(
@@ -2299,6 +2308,8 @@ impl DesktopApp {
             active: self.layer,
             mode: self.pcb_ui.mode,
             connections: self.view_connections,
+            designators: self.view_designators,
+            comments: self.view_comments,
             highlight: self.highlight_net,
         };
         let mut label_rects = Vec::new();
@@ -4807,6 +4818,8 @@ fn draw_schematic(
 
 #[derive(Clone, Copy)]
 struct PcbViewOptions {
+    designators: bool,
+    comments: bool,
     top: bool,
     bottom: bool,
     connections: bool,
@@ -5013,6 +5026,16 @@ fn draw_pcb_overlay(
     by_id: &HashMap<Id, eda_engine::geometry::Copper>,
     options: PcbViewOptions,
 ) {
+    let values: HashMap<_, _> = if options.comments {
+        state
+            .schematic
+            .components
+            .iter()
+            .map(|c| (c.id, c.value.as_str()))
+            .collect()
+    } else {
+        HashMap::new()
+    };
     for component in &state.pcb.components {
         let side = if component.bottom {
             Layer::BottomCopper
@@ -5099,13 +5122,24 @@ fn draw_pcb_overlay(
         } else {
             painter.rect_stroke(rect, 1.0, Stroke::new(1.0, color), egui::StrokeKind::Middle);
         }
-        painter.text(
-            rect.left_top() + Vec2::new(1.0, -7.0),
-            egui::Align2::LEFT_BOTTOM,
-            &component.designator,
-            egui::FontId::proportional(11.0),
-            color,
-        );
+        if options.designators {
+            painter.text(
+                rect.left_top() + Vec2::new(1.0, -7.0),
+                egui::Align2::LEFT_BOTTOM,
+                &component.designator,
+                egui::FontId::proportional(11.0),
+                color,
+            );
+        }
+        if let Some(value) = values.get(&component.source_component_id) {
+            painter.text(
+                rect.left_bottom() + Vec2::new(1., 2.),
+                egui::Align2::LEFT_TOP,
+                *value,
+                egui::FontId::proportional(11.),
+                color,
+            );
+        }
     }
 }
 

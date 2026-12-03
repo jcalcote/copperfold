@@ -17,3 +17,7 @@ On Power IO, the two through-hole pads of J1 measured 2.540 mm apart vertically.
 ## Place and revise nonplated mounting holes
 
 The desktop placed a 3.200 mm hole at (3, 3) mm. DRC stayed clear. The attached export produced one T01C3.200 hit at X0003000Y0003000 in nonplated.drl. [Desktop capture](mounting-hole.png)
+
+## Locate board components by value or footprint
+
+Searching for 7805 located U1. With Component comments enabled the selected footprint displayed LM7805CT/NOPB on the board and its neighbors showed their own values. The project stayed clean. [Desktop capture](assembly-u1.png)

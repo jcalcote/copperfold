@@ -278,3 +278,7 @@ Reports » Measure Distance or Ctrl+M measures between two points on the board. 
 ### Place and revise nonplated mounting holes
 
 Design » Mounting Holes lists the board’s nonplated bores. Enter the center and diameter to add one, or select an existing bore to relocate, resize or delete it. This project-specific dialog edits the native mounting-hole primitives. Public reference checked 2026-12-03. [Altium documentation](https://www.altium.com/documentation/altium-designer/pcb/pads-vias)
+
+### Locate board components by value or footprint
+
+The PCB Components list searches designator, schematic value and assigned footprint. Selecting a result centers its placement. View Configuration separately controls displayed designators and comments. Copperfold currently obtains the comment from the linked schematic value. Public reference checked 2026-12-03. [Altium documentation](https://www.altium.com/documentation/altium-designer/pcb/placing-components)

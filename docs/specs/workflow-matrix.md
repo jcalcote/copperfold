@@ -199,3 +199,5 @@ The desktop also searched the cached official source and displayed the same BC81
 **2026-12-03 · W07/W09/W14, measure pcb distances between snapped points.** On Power IO, the two through-hole pads of J1 measured 2.540 mm apart vertically. Moving the pointer after the second click preserved the reading. The project stayed at revision zero. [Power IO desktop capture](../verification/power-io-editing/measure-j1.png)
 
 **2026-12-03 · W07/W09/W10, place and revise nonplated mounting holes.** The desktop placed a 3.200 mm hole at (3, 3) mm. DRC stayed clear. The attached export produced one T01C3.200 hit at X0003000Y0003000 in nonplated.drl. [Power IO desktop capture](../verification/power-io-editing/mounting-hole.png)
+
+**2026-12-03 · W07/W14, locate board components by value or footprint.** Searching for 7805 located U1. With Component comments enabled the selected footprint displayed LM7805CT/NOPB on the board and its neighbors showed their own values. The project stayed clean. [Power IO desktop capture](../verification/power-io-editing/assembly-u1.png)

@@ -155,26 +155,18 @@ impl DesktopApp {
             PanelTab::Navigator | PanelTab::Pcb => {
                 if t == PanelTab::Pcb {
                     self.board_nets_panel(ui);
+                    self.assembly_panel(ui);
+                    return;
                 } else {
                     self.schematic_nets_panel(ui);
                 }
                 if let Some(state) = &self.state {
                     ui.strong("Components");
-                    let parts: Vec<_> = if t == PanelTab::Pcb {
-                        state
-                            .pcb
-                            .components
-                            .iter()
-                            .map(|c| (&c.designator, c.id, c.position))
-                            .collect()
-                    } else {
-                        state
-                            .schematic
-                            .components
-                            .iter()
-                            .map(|c| (&c.designator, c.id, c.position))
-                            .collect()
-                    };
+                    let parts = state
+                        .schematic
+                        .components
+                        .iter()
+                        .map(|c| (&c.designator, c.id, c.position));
                     for (name, id, p) in parts {
                         if ui
                             .selectable_label(self.selection.ids.contains(&id), name)
