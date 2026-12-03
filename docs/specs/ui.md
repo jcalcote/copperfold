@@ -238,3 +238,7 @@ View » Selected Objects fits the visible geometry of the selection. Zoom Last r
 ### Find and edit similar objects
 
 Select one schematic component or PCB track and use Edit » Find Similar Objects. Any, Same and Different criteria combine across three attributes. The live count precedes selection. Select Matches opens shared Properties. PCB matches respect the visible and selectable layers. Full query syntax and additional object types remain open. Public reference checked 2026-12-03. [Altium documentation](https://www.altium.com/documentation/altium-designer/find-similar-objects-tools)
+
+### Inspect a routed net and its terminals
+
+Filter the PCB panel by net name, select a net to highlight its members, then inspect pad, track and via counts. Nodes on net centers an individual terminal. Select Tracks opens the whole net’s track set in Properties. Planar track length sums placed track centerlines in millimeters. The board model provides no stack-up thickness for via length or propagation timing. Public reference checked 2026-12-03. [Altium documentation](https://www.altium.com/documentation/knowledge-base/altium-designer/signal-length-displays-as-0-or-na-for-nets-in-the-pcb-panel)

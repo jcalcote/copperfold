@@ -153,24 +153,10 @@ impl DesktopApp {
             PanelTab::View => self.view_settings(ui),
             PanelTab::Components => self.component_browser(ui),
             PanelTab::Navigator | PanelTab::Pcb => {
+                if t == PanelTab::Pcb {
+                    self.board_nets_panel(ui);
+                }
                 if let Some(state) = &self.state {
-                    if t == PanelTab::Pcb {
-                        ui.strong("Nets");
-                        if ui
-                            .selectable_label(self.highlight_net.is_none(), "All nets")
-                            .clicked()
-                        {
-                            self.highlight_net = None;
-                        }
-                        for n in &state.pcb.nets {
-                            if ui
-                                .selectable_label(self.highlight_net == Some(n.id), &n.name)
-                                .clicked()
-                            {
-                                self.highlight_net = Some(n.id);
-                            }
-                        }
-                    }
                     ui.strong("Components");
                     let parts: Vec<_> = if t == PanelTab::Pcb {
                         state

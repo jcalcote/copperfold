@@ -17,3 +17,7 @@ On the complete schematic sheet, Z » Selected Objects fitted U1 and its pin tip
 ## Find and edit similar objects
 
 Starting from C1 and requiring the same footprint matched C1, C2 and C3. Applying 220n in Properties changed precisely those three values in the shared schematic. One Undo restored the original values. [Desktop capture](similar-matches.png)
+
+## Inspect a routed net and its terminals
+
+Selecting IO_IN reported three pads, two tracks, zero vias and 16.061 mm of planar track. Selecting J3-3 centered the terminal. Select Tracks then exposed both 0.25 mm tracks together in Properties. [Desktop capture](io-tracks.png)

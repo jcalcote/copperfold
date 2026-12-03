@@ -1,3 +1,4 @@
+mod board_nets;
 mod cross_select;
 mod diagnostics;
 mod jump;
@@ -278,6 +279,7 @@ pub struct DesktopApp {
     view_top_copper: bool,
     view_bottom_copper: bool,
     view_connections: bool,
+    board_net_search: String,
     highlight_net: Option<Id>,
     library_browser: LibraryBrowser,
     component_search: String,
@@ -386,6 +388,7 @@ impl DesktopApp {
             view_top_copper: true,
             view_bottom_copper: true,
             view_connections: true,
+            board_net_search: String::new(),
             highlight_net: None,
             library_browser: LibraryBrowser::default(),
             component_search: String::new(),
@@ -2990,6 +2993,8 @@ impl DesktopApp {
         self.revision = None;
         self.eco = None;
         self.diagnostics = Default::default();
+        self.board_net_search.clear();
+        self.highlight_net = None;
         self.selection.replace(None);
         self.component_draft = None;
         self.dragging = false;
