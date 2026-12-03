@@ -8,7 +8,7 @@ enum MatchRule {
     Different,
 }
 impl MatchRule {
-    fn accepts(self, a: &str, b: &str) -> bool {
+    fn accepts(self, a: (&str, Option<Id>), b: (&str, Option<Id>)) -> bool {
         match self {
             Self::Any => true,
             Self::Same => a == b,
@@ -32,7 +32,7 @@ pub(super) struct Similar {
 impl DesktopApp {
     pub(super) fn begin_similar(&mut self) {
         let Some(id) = self.selection.single() else {
-            self.status = "Select one schematic component or PCB track first".into();
+            self.status = "Select one design object first".into();
             return;
         };
         self.similar = Similar {
@@ -44,88 +44,32 @@ impl DesktopApp {
         let Some(id) = self.similar.seed else {
             return;
         };
-        let Some(state) = self.state.as_ref() else {
+        let (Some(state), Some(revision)) = (&self.state, self.revision) else {
             return;
         };
-        let (fields, rows): ([&str; 3], Vec<(Id, [String; 3])>) =
-            if self.tab == Tab::Schematic && self.sch_filter.components {
-                (
-                    ["Symbol", "Value", "Footprint"],
-                    state
-                        .schematic
-                        .components
-                        .iter()
-                        .map(|c| {
-                            (
-                                c.id,
-                                [
-                                    c.symbol_id.to_string(),
-                                    c.value.clone(),
-                                    c.footprint_id.map_or_else(String::new, |v| v.to_string()),
-                                ],
-                            )
-                        })
-                        .collect(),
-                )
-            } else if self.tab == Tab::Pcb && self.pcb_ui.filter.tracks {
-                (
-                    ["Layer", "Net", "Width (mm)"],
-                    state
-                        .pcb
-                        .tracks
-                        .iter()
-                        .filter(|t| self.pick_layer(t.layer))
-                        .map(|t| {
-                            (
-                                t.id,
-                                [
-                                    layer_name(t.layer).to_owned(),
-                                    t.net_id.to_string(),
-                                    selection::width_mm(t.width),
-                                ],
-                            )
-                        })
-                        .collect(),
-                )
-            } else {
-                self.similar.seed = None;
-                self.status = "The selection filter excludes this object type".into();
-                return;
-            };
-        let Some((_, seed)) = rows.iter().find(|(object, _)| *object == id) else {
+        let visible = u64::from(self.pick_layer(Layer::TopCopper))
+            | (u64::from(self.pick_layer(Layer::BottomCopper)) << 1);
+        self.object_list.update(state, revision, self.tab);
+        let available = |r: &object_list::Row| {
+            r.pickable(self.tab, self.pcb_ui.filter, self.sch_filter, visible)
+        };
+        let Some(seed) = self
+            .object_list
+            .rows
+            .iter()
+            .find(|r| r.id == id && available(r))
+        else {
             self.similar.seed = None;
-            self.status = "Choose a visible PCB track or schematic component".into();
+            self.status = "Choose a visible object included in the selection filter".into();
             return;
         };
         let mut applied = None;
         let dialog = egui::Modal::new(egui::Id::unique("similar_objects")).show(ctx, |ui| {
             ui.heading("Find Similar Objects");
             egui::Grid::new("match_fields").show(ui, |ui| {
-                for (index, field) in fields.iter().enumerate() {
+                for (index, field) in seed.fields.iter().enumerate() {
                     ui.label(*field);
-                    let value = &seed[index];
-                    let name = match *field {
-                        "Symbol" => state
-                            .symbols
-                            .symbols
-                            .iter()
-                            .find(|s| s.id.to_string() == *value)
-                            .map(|s| s.name.as_str()),
-                        "Footprint" => state
-                            .footprints
-                            .footprints
-                            .iter()
-                            .find(|s| s.id.to_string() == *value)
-                            .map(|s| s.name.as_str()),
-                        "Net" => state
-                            .pcb
-                            .nets
-                            .iter()
-                            .find(|s| s.id.to_string() == *value)
-                            .map(|s| s.name.as_str()),
-                        _ => None,
-                    };
-                    ui.label(name.unwrap_or(value));
+                    ui.label(&seed.values[index]);
                     egui::ComboBox::from_id_salt(("match", index))
                         .selected_text(self.similar.rules[index].title())
                         .show_ui(ui, |ui| {
@@ -140,12 +84,21 @@ impl DesktopApp {
                     ui.end_row();
                 }
             });
-            let mut matches: Vec<_> = rows
+            let mut matches: Vec<_> = self
+                .object_list
+                .rows
                 .iter()
-                .filter(|(_, values)| {
-                    (0..3).all(|i| self.similar.rules[i].accepts(&seed[i], &values[i]))
+                .filter(|r| {
+                    r.kind == seed.kind
+                        && available(r)
+                        && (0..3).all(|i| {
+                            self.similar.rules[i].accepts(
+                                (&seed.values[i], seed.references[i]),
+                                (&r.values[i], r.references[i]),
+                            )
+                        })
                 })
-                .map(|(id, _)| *id)
+                .map(|r| r.id)
                 .collect();
             ui.label(format!("{} matching objects", matches.len()));
             ui.horizontal(|ui| {

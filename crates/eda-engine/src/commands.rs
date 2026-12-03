@@ -53,6 +53,11 @@ pub enum Command {
         mask_expansion: Option<i64>,
         paste_expansion: Option<i64>,
     },
+    SetDesignatorStroke {
+        component_ids: Vec<Id>,
+        width: String,
+        unit: Unit,
+    },
     SetDesignatorStyle {
         component_id: Id,
         style: Option<eda_model::pcb::DesignatorStyle>,
@@ -1287,6 +1292,38 @@ fn apply(state: &mut ProjectState, command: Command) -> Result<ApplyEffects, Eng
             pad.paste_expansion = paste_expansion;
             Ok((vec![pad_id], vec![state.pcb.id], vec![]))
         }
+        Command::SetDesignatorStroke {
+            component_ids,
+            width,
+            unit,
+        } => {
+            let stroke = parse_length(&width, unit).map_err(|_| EngineError::InvalidGeometry)?;
+            let ids: std::collections::HashSet<_> = component_ids.iter().copied().collect();
+            if ids.is_empty() || ids.len() != component_ids.len() {
+                return Err(EngineError::InvalidGeometry);
+            }
+            let mut found = 0;
+            for part in state
+                .pcb
+                .components
+                .iter_mut()
+                .filter(|p| ids.contains(&p.id))
+            {
+                let mut style = crate::legend::editable_style(part);
+                if style.stroke != stroke {
+                    style.stroke = stroke;
+                    if !style.valid() {
+                        return Err(EngineError::InvalidGeometry);
+                    }
+                    part.legend = Some(style);
+                }
+                found += 1;
+            }
+            if found != ids.len() {
+                return Err(EngineError::UnknownId);
+            }
+            Ok((component_ids, vec![state.pcb.id], vec![]))
+        }
         Command::SetDesignatorStyle {
             component_id,
             style,
@@ -2124,23 +2161,7 @@ fn apply(state: &mut ProjectState, command: Command) -> Result<ApplyEffects, Eng
             drill_enabled,
             drc_enabled,
         } => {
-            let allowed = [
-                "top_copper",
-                "bottom_copper",
-                "top_mask",
-                "bottom_mask",
-                "top_paste",
-                "bottom_paste",
-                "bottom_silkscreen",
-                "top_silkscreen",
-                "board_outline",
-            ];
-            let unique: std::collections::HashSet<_> = gerber_layers.iter().collect();
-            if gerber_layers
-                .iter()
-                .any(|layer| !allowed.contains(&layer.as_str()))
-                || unique.len() != gerber_layers.len()
-            {
+            if !eda_model::OutputJob::valid_layers(&gerber_layers) {
                 return Err(EngineError::InvalidGeometry);
             }
             state.output_job.gerber_layers = gerber_layers;

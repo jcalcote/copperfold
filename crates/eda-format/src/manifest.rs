@@ -299,10 +299,15 @@ pub fn parse_output_job(source: &str) -> Result<OutputJob, FormatError> {
     }
     let drill_enabled = get_u64(&drill, "enabled")? == 1;
     let drc_enabled = get_u64(&drc, "enabled")? == 1;
-    let gerber_layers = get_string(&gerber, "layers")?
-        .split(',')
-        .map(str::to_owned)
-        .collect();
+    let names = get_string(&gerber, "layers")?;
+    let gerber_layers = if names.is_empty() {
+        Vec::new()
+    } else {
+        names.split(',').map(str::to_owned).collect()
+    };
+    if !OutputJob::valid_layers(&gerber_layers) {
+        return Err(FormatError::Invalid("Gerber layer list".into()));
+    }
     if sections.keys().any(|name| !name.starts_with("extension.")) {
         return Err(FormatError::Invalid("unknown output section".into()));
     }
@@ -318,6 +323,9 @@ pub fn parse_output_job(source: &str) -> Result<OutputJob, FormatError> {
 }
 
 pub fn write_output_job(job: &OutputJob) -> Result<String, FormatError> {
+    if !OutputJob::valid_layers(&job.gerber_layers) {
+        return Err(FormatError::Invalid("Gerber layer list".into()));
+    }
     let mut sections = job.extensions.clone();
     sections.insert(
         "job".into(),

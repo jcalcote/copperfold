@@ -257,3 +257,101 @@ fn a_pad_can_inherit_or_override_each_process_independently() {
         .is_err()
     );
 }
+
+#[test]
+fn editable_legacy_designator_preserves_every_stroke_on_both_faces() {
+    use eda_engine::legend;
+    let mut part = board().pcb.components.remove(0);
+    for bottom in [false, true] {
+        for rotation in [0, 90, 180, 270] {
+            part.bottom = bottom;
+            part.rotation = rotation;
+            part.legend = None;
+            let original = legend::designator(&part);
+            part.legend = Some(legend::editable_style(&part));
+            let editable = legend::designator(&part);
+            assert_eq!(original.len(), editable.len());
+            for (old, new) in original.iter().zip(editable) {
+                for (a, b) in [(old.from, new.from), (old.to, new.to)] {
+                    assert!((a.x - b.x).abs() < 3.0 && (a.y - b.y).abs() < 3.0);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn drill_only_output_job_reopens_with_no_artwork_and_invalid_layers_fail() {
+    use eda_engine::{Engine, export};
+    use eda_format::manifest::{parse_output_job, write_output_job};
+    let mut state = board();
+    state.output_job.gerber_layers.clear();
+    state.output_job.drill_enabled = true;
+    state.output_job.drc_enabled = false;
+    state.output_job.extensions.clear();
+    let text = write_output_job(&state.output_job).unwrap();
+    state.output_job = parse_output_job(&text).unwrap();
+    assert!(state.output_job.gerber_layers.is_empty());
+    let temp = tempfile::tempdir().unwrap();
+    let revision = Engine::new(state.clone()).revision();
+    let result = export::generate(&state, revision, &temp.path().join("drill")).unwrap();
+    let names: Vec<_> = result.files.iter().map(|f| f.path.as_str()).collect();
+    assert_eq!(names, ["drill-report.csv", "plated.drl"]);
+    for bad in ["unknown", "top_mask,top_mask", "top_mask,"] {
+        let corrupted = text.replace("layers = \"\"", &format!("layers = \"{bad}\""));
+        assert_ne!(corrupted, text);
+        assert!(parse_output_job(&corrupted).is_err());
+        state.output_job.gerber_layers = bad.split(',').map(str::to_owned).collect();
+        assert!(write_output_job(&state.output_job).is_err());
+        assert!(matches!(
+            export::generate(&state, revision, &temp.path().join("bad")),
+            Err(export::ExportError::InvalidLayers)
+        ));
+        assert!(!temp.path().join("bad").exists());
+    }
+}
+
+#[test]
+fn batch_reference_stroke_rejects_partial_edits_and_undo_restores_mixed_styles() {
+    use eda_engine::{Command, Engine};
+    use eda_model::pcb::DesignatorStyle;
+    let mut state = board();
+    state.pcb.components[1].legend = Some(DesignatorStyle {
+        height: 900_000,
+        offset: eda_model::Point::new(-200_000, 300_000),
+        rotation: 270,
+        visible: false,
+        ..Default::default()
+    });
+    let original = state.pcb.components.clone();
+    let ids = vec![original[0].id, original[1].id];
+    let mut engine = Engine::new(state);
+    let stroke = |component_ids| Command::SetDesignatorStroke {
+        component_ids,
+        width: "0.20".into(),
+        unit: eda_model::Unit::Millimeter,
+    };
+    let rev = engine.revision();
+    assert!(
+        engine
+            .execute(rev, stroke(vec![ids[0], Id::new_v4()]))
+            .is_err()
+    );
+    assert_eq!(engine.revision(), rev);
+    assert_eq!(engine.snapshot().pcb.components, original);
+    let result = engine.execute(rev, stroke(ids)).unwrap();
+    let edited = &engine.snapshot().pcb.components;
+    let mut manual = original[1].legend.unwrap();
+    manual.stroke = edited[0].legend.unwrap().stroke;
+    assert_eq!(edited[1].legend, Some(manual));
+    assert_eq!(edited[2..], original[2..]);
+    engine
+        .execute(
+            engine.revision(),
+            Command::Undo {
+                transaction_id: result.transaction_id.unwrap(),
+            },
+        )
+        .unwrap();
+    assert_eq!(engine.snapshot().pcb.components, original);
+}

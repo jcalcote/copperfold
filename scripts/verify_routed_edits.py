@@ -63,7 +63,7 @@ def main():
         project = end / "power_io.edaproj"
         assert cli("cli", project, "drc") == []
         assert cli("cli", project, "eco")["rows"] == []
-        verify_routed(end / "outputs", state=reference)
+        verify_routed(end / "outputs", state=reference, archived_y_down=True)
         before, after = drill_hits(start), drill_hits(end)
         assert before - after == Counter({("hole", 33500, 10000, 300): 1})
         assert after - before == Counter({("hole", 34000, 9500, 300): 1})

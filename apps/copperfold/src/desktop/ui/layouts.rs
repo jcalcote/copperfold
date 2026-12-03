@@ -15,6 +15,8 @@ pub(super) struct Layout {
     floating: Option<PanelTab>,
     #[serde(default)]
     violations: bool,
+    #[serde(default)]
+    lists: [bool; 2],
     panels: [bool; 6],
     messages: bool,
     status: bool,
@@ -102,6 +104,7 @@ impl DesktopApp {
             width: self.docks.width,
             floating: self.docks.float,
             violations: self.docks.violations,
+            lists: self.docks.lists,
             panels: [
                 self.show_projects,
                 self.docks.navigator,
@@ -122,6 +125,7 @@ impl DesktopApp {
         self.docks.width = l.width;
         self.docks.float = l.floating;
         self.docks.violations = l.violations;
+        self.docks.lists = l.lists;
         [
             self.show_projects,
             self.docks.navigator,
@@ -165,6 +169,7 @@ impl DesktopApp {
                         width: docks.width,
                         floating: None,
                         violations: false,
+                        lists: [false; 2],
                         panels: [true; 6],
                         messages: false,
                         status: true,
@@ -230,6 +235,7 @@ mod tests {
             width: [240., 280.],
             floating: None,
             violations: false,
+            lists: [false; 2],
             panels: [true; 6],
             messages: false,
             status: true,

@@ -18,6 +18,8 @@ pub enum ExportError {
     CoordinateRange,
     #[error("drill diameter is below the NC Drill output resolution")]
     DrillDiameter,
+    #[error("unrecognized or duplicate Gerber layer")]
+    InvalidLayers,
     #[error("destination already exists and is not empty")]
     DestinationExists,
 }
@@ -368,6 +370,9 @@ pub fn generate(
     revision: ProjectRevision,
     destination: &Path,
 ) -> Result<OutputManifest, ExportError> {
+    if !eda_model::OutputJob::valid_layers(&state.output_job.gerber_layers) {
+        return Err(ExportError::InvalidLayers);
+    }
     if destination.exists() && fs::read_dir(destination)?.next().is_some() {
         return Err(ExportError::DestinationExists);
     }

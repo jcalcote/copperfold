@@ -161,3 +161,28 @@ pub fn object_find(
         next_cursor,
     })
 }
+
+/// All electrical primitives belonging to the named logical nets, including
+/// disconnected islands which remain part of their assigned net.
+pub fn net_objects(pcb: &eda_model::Pcb, nets: &std::collections::HashSet<Id>) -> Vec<Id> {
+    let mut ids: Vec<_> = pcb
+        .pads
+        .iter()
+        .filter(|p| p.net_id.is_some_and(|n| nets.contains(&n)))
+        .map(|p| p.id)
+        .chain(
+            pcb.tracks
+                .iter()
+                .filter(|t| nets.contains(&t.net_id))
+                .map(|t| t.id),
+        )
+        .chain(
+            pcb.vias
+                .iter()
+                .filter(|v| nets.contains(&v.net_id))
+                .map(|v| v.id),
+        )
+        .collect();
+    ids.sort_unstable();
+    ids
+}

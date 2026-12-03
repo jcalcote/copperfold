@@ -1,0 +1,513 @@
+use super::*;
+use std::collections::BTreeSet;
+
+pub(super) struct Row {
+    pub id: Id,
+    pub kind: &'static str,
+    pub name: String,
+    pub fields: [&'static str; 3],
+    pub values: [String; 3],
+    pub at: Point,
+    pub references: [Option<Id>; 3],
+    layers: u64,
+    search: String,
+}
+impl Row {
+    fn references(mut self, keys: [Option<Id>; 3]) -> Self {
+        self.references = keys;
+        self
+    }
+    fn new(
+        id: Id,
+        kind: &'static str,
+        name: String,
+        at: Point,
+        layers: u64,
+        fields: [&'static str; 3],
+        values: [String; 3],
+    ) -> Self {
+        let search = format!("{kind} {name} {}", values.join(" ")).to_lowercase();
+        Self {
+            id,
+            kind,
+            name,
+            at,
+            layers,
+            references: [None; 3],
+            fields,
+            values,
+            search,
+        }
+    }
+}
+fn side(mask: u64) -> &'static str {
+    match mask {
+        1 => "Top Layer",
+        2 => "Bottom Layer",
+        _ => "Multi-Layer",
+    }
+}
+fn pcb_rows(s: &ProjectState) -> Vec<Row> {
+    let pcb = &s.pcb;
+    let mut rows = Vec::new();
+    let net: HashMap<_, _> = pcb.nets.iter().map(|n| (n.id, &n.name)).collect();
+    let net_name = |id: Option<Id>| {
+        id.and_then(|id| net.get(&id).copied())
+            .cloned()
+            .unwrap_or_else(|| "No Net".into())
+    };
+    let comps: HashMap<_, _> = pcb.components.iter().map(|c| (c.id, c)).collect();
+    let fp: HashMap<_, _> = s
+        .footprints
+        .footprints
+        .iter()
+        .map(|f| (f.id, &f.name))
+        .collect();
+    let pads: HashMap<_, _> = s
+        .footprints
+        .footprints
+        .iter()
+        .flat_map(|f| &f.pads)
+        .map(|p| (p.id, p))
+        .collect();
+    for c in &pcb.components {
+        let mask = if c.bottom { 2 } else { 1 };
+        rows.push(
+            Row::new(
+                c.id,
+                "Component",
+                c.designator.clone(),
+                c.position,
+                mask,
+                ["Footprint", "Layer", "Rotation"],
+                [
+                    fp.get(&c.footprint_id).map_or("", |s| s.as_str()).into(),
+                    side(mask).into(),
+                    format!("{}°", c.rotation),
+                ],
+            )
+            .references([Some(c.footprint_id), None, None]),
+        );
+    }
+    for p in &pcb.pads {
+        let (Some(c), Some(land)) = (comps.get(&p.component_id), pads.get(&p.footprint_pad_id))
+        else {
+            continue;
+        };
+        let mask = if c.bottom {
+            ((land.layer_mask & 1) << 1) | ((land.layer_mask & 2) >> 1)
+        } else {
+            land.layer_mask
+        };
+        let local = eda_engine::geometry::rotate(land.position, c.rotation, c.bottom);
+        let at = Point::new(c.position.x + local.x, c.position.y + local.y);
+        rows.push(
+            Row::new(
+                p.id,
+                "Pad",
+                format!("{}-{}", c.designator, p.number),
+                at,
+                mask,
+                ["Layer", "Net", "Hole (mm)"],
+                [
+                    side(mask).into(),
+                    net_name(p.net_id),
+                    selection::width_mm(land.drill),
+                ],
+            )
+            .references([None, p.net_id, None]),
+        );
+    }
+    for t in &pcb.tracks {
+        if let Some(&at) = t.vertices.first() {
+            let layer = if t.layer == Layer::TopCopper { 1 } else { 2 };
+            rows.push(
+                Row::new(
+                    t.id,
+                    "Track",
+                    net_name(Some(t.net_id)),
+                    at,
+                    layer,
+                    ["Layer", "Net", "Width (mm)"],
+                    [
+                        side(layer).into(),
+                        net_name(Some(t.net_id)),
+                        selection::width_mm(t.width),
+                    ],
+                )
+                .references([None, Some(t.net_id), None]),
+            );
+        }
+    }
+    for v in &pcb.vias {
+        rows.push(
+            Row::new(
+                v.id,
+                "Via",
+                net_name(Some(v.net_id)),
+                v.position,
+                v.layer_mask,
+                ["Net", "Diameter (mm)", "Hole (mm)"],
+                [
+                    net_name(Some(v.net_id)),
+                    selection::width_mm(v.diameter),
+                    selection::width_mm(v.drill),
+                ],
+            )
+            .references([Some(v.net_id), None, None]),
+        );
+    }
+    for h in &pcb.board.mounting_holes {
+        rows.push(Row::new(
+            h.id,
+            "Mounting hole",
+            "Nonplated".into(),
+            h.position,
+            3,
+            ["Diameter (mm)", "Plating", "Layer"],
+            [
+                selection::width_mm(h.diameter),
+                "Nonplated".into(),
+                side(3).into(),
+            ],
+        ));
+    }
+    rows
+}
+fn schematic_rows(s: &ProjectState) -> Vec<Row> {
+    let mut rows = Vec::new();
+    let fp: HashMap<_, _> = s
+        .footprints
+        .footprints
+        .iter()
+        .map(|f| (f.id, &f.name))
+        .collect();
+    let symbols: HashMap<_, _> = s.symbols.symbols.iter().map(|f| (f.id, &f.name)).collect();
+    let sheets: HashMap<_, _> = s.schematic.sheets.iter().map(|f| (f.id, &f.name)).collect();
+    let sheet = |id| sheets.get(&id).map_or("", |v| v.as_str()).to_owned();
+    for c in &s.schematic.components {
+        rows.push(
+            Row::new(
+                c.id,
+                "Component",
+                c.designator.clone(),
+                c.position,
+                0,
+                ["Symbol", "Value", "Footprint"],
+                [
+                    symbols.get(&c.symbol_id).map_or("", |v| v.as_str()).into(),
+                    c.value.clone(),
+                    c.footprint_id
+                        .and_then(|id| fp.get(&id).copied())
+                        .cloned()
+                        .unwrap_or_default(),
+                ],
+            )
+            .references([Some(c.symbol_id), None, c.footprint_id]),
+        );
+    }
+    for w in &s.schematic.wires {
+        if let Some(&p) = w.vertices.first() {
+            let length: f64 = w
+                .vertices
+                .windows(2)
+                .map(|ab| {
+                    (ab[1].x.abs_diff(ab[0].x) as f64).hypot(ab[1].y.abs_diff(ab[0].y) as f64)
+                        * 0.00000254
+                })
+                .sum();
+            rows.push(
+                Row::new(
+                    w.id,
+                    "Wire",
+                    "Wire".into(),
+                    p,
+                    0,
+                    ["Sheet", "Vertices", "Length (mm)"],
+                    [
+                        sheet(w.sheet_id),
+                        w.vertices.len().to_string(),
+                        format!("{length:.6}"),
+                    ],
+                )
+                .references([Some(w.sheet_id), None, None]),
+            );
+        }
+    }
+    for j in &s.schematic.junctions {
+        rows.push(
+            Row::new(
+                j.id,
+                "Junction",
+                "Junction".into(),
+                j.position,
+                0,
+                ["Sheet", "X (mm)", "Y (mm)"],
+                [
+                    sheet(j.sheet_id),
+                    selection::width_mm(j.position.x),
+                    selection::width_mm(j.position.y),
+                ],
+            )
+            .references([Some(j.sheet_id), None, None]),
+        );
+    }
+    for l in &s.schematic.labels {
+        rows.push(
+            Row::new(
+                l.id,
+                "Net label",
+                l.name.clone(),
+                l.position,
+                0,
+                ["Sheet", "Name", "Y (mm)"],
+                [
+                    sheet(l.sheet_id),
+                    l.name.clone(),
+                    selection::width_mm(l.position.y),
+                ],
+            )
+            .references([Some(l.sheet_id), None, None]),
+        );
+    }
+    rows
+}
+
+#[derive(Default)]
+pub(super) struct ObjectList {
+    key: Option<(ProjectRevision, Tab)>,
+    pub rows: Vec<Row>,
+    kind: String,
+    query: String,
+    selected_only: bool,
+}
+impl ObjectList {
+    pub fn update(&mut self, s: &ProjectState, rev: ProjectRevision, tab: Tab) {
+        if self.key == Some((rev, tab)) {
+            return;
+        }
+        if self
+            .key
+            .is_some_and(|(r, t)| r.session_id != rev.session_id || t != tab)
+        {
+            self.query.clear();
+            self.kind.clear();
+            self.selected_only = false;
+        }
+        self.rows = match tab {
+            Tab::Pcb => pcb_rows(s),
+            Tab::Schematic => schematic_rows(s),
+            Tab::OutputJob => Vec::new(),
+        };
+        self.rows.sort_unstable_by(|a, b| {
+            (a.kind, &a.name, a.at.x, a.at.y, a.id).cmp(&(b.kind, &b.name, b.at.x, b.at.y, b.id))
+        });
+        self.key = Some((rev, tab));
+    }
+}
+impl Row {
+    pub(super) fn pickable(
+        &self,
+        tab: Tab,
+        pcb: SelectionFilter,
+        sch: SchematicFilter,
+        visible: u64,
+    ) -> bool {
+        if tab == Tab::Pcb && self.layers & visible == 0 {
+            return false;
+        }
+        match (tab, self.kind) {
+            (Tab::Pcb, "Component") => pcb.components,
+            (Tab::Pcb, "Pad") => pcb.pads,
+            (Tab::Pcb, "Via") => pcb.vias,
+            (Tab::Pcb, "Track") => pcb.tracks,
+            (Tab::Schematic, "Component") => sch.components,
+            (Tab::Schematic, "Wire") => sch.wires,
+            (Tab::Schematic, "Net label") => sch.labels,
+            (Tab::Schematic, "Junction") => sch.junctions,
+            _ => true,
+        }
+    }
+}
+impl DesktopApp {
+    pub(super) fn list_panel(&mut self, ui: &mut egui::Ui) {
+        let (Some(state), Some(revision)) = (&self.state, self.revision) else {
+            return;
+        };
+        let l = &mut self.object_list;
+        l.update(state, revision, self.tab);
+        ui.horizontal_wrapped(|ui| {
+            ui.selectable_value(&mut l.selected_only, false, "All objects");
+            ui.selectable_value(&mut l.selected_only, true, "Selected objects");
+        });
+        egui::ComboBox::from_id_salt("list_kind")
+            .selected_text(if l.kind.is_empty() {
+                "All types"
+            } else {
+                &l.kind
+            })
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut l.kind, String::new(), "All types");
+                for k in l.rows.iter().map(|r| r.kind).collect::<BTreeSet<_>>() {
+                    ui.selectable_value(&mut l.kind, k.into(), k);
+                }
+            });
+        ui.add(egui::TextEdit::singleline(&mut l.query).hint_text("Filter by name or property"));
+        let query = l.query.to_lowercase();
+        let matches: Vec<_> = l
+            .rows
+            .iter()
+            .filter(|r| {
+                (!l.selected_only || self.selection.contains(r.id))
+                    && (l.kind.is_empty() || l.kind == r.kind)
+                    && query.split_whitespace().all(|w| r.search.contains(w))
+            })
+            .collect();
+        ui.label(format!("{} objects", matches.len()));
+        let mut edit = false;
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .add_enabled(!matches.is_empty(), egui::Button::new("Edit Matches"))
+                .clicked()
+            {
+                edit = true;
+            }
+            if ui.button("Copy Table").clicked() {
+                let mut table = String::from("Type\tObject\tX (mm)\tY (mm)\tProperties\n");
+                for r in &matches {
+                    let props = r
+                        .fields
+                        .iter()
+                        .zip(&r.values)
+                        .map(|(k, v)| format!("{k}={v}"))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    let clean = |v: &str| v.replace(['\r', '\n', '\t'], " ");
+                    use std::fmt::Write;
+                    writeln!(
+                        table,
+                        "{}\t{}\t{}\t{}\t{}",
+                        r.kind,
+                        clean(&r.name),
+                        selection::width_mm(r.at.x),
+                        selection::width_mm(r.at.y),
+                        clean(&props)
+                    )
+                    .unwrap();
+                }
+                ui.ctx().copy_text(table);
+            }
+        });
+        egui::ScrollArea::both()
+            .id_salt("list_objects")
+            .max_height(420.)
+            .show_rows(ui, 20., matches.len(), |ui, range| {
+                egui::Grid::new("object_list_grid")
+                    .striped(true)
+                    .show(ui, |ui| {
+                        if range.start == 0 {
+                            ui.strong("Object");
+                            ui.strong("Type");
+                            let fields = matches
+                                .first()
+                                .filter(|first| matches.iter().all(|r| r.kind == first.kind))
+                                .map_or(["Property 1", "Property 2", "Property 3"], |r| r.fields);
+                            for f in fields {
+                                ui.strong(f);
+                            }
+                            ui.strong("X (mm)");
+                            ui.strong("Y (mm)");
+                            ui.end_row();
+                        }
+                        for r in &matches[range] {
+                            if ui
+                                .selectable_label(self.selection.contains(r.id), &r.name)
+                                .on_hover_text(r.kind)
+                                .clicked()
+                            {
+                                if !l.selected_only {
+                                    self.selection
+                                        .pick(Some(r.id), ui.input(|i| i.modifiers.shift));
+                                }
+                                self.focused = Some((self.tab, r.at));
+                                self.jump_marker = self.focused;
+                            }
+                            ui.label(r.kind);
+                            for (k, v) in r.fields.iter().zip(&r.values) {
+                                ui.label(v).on_hover_text(*k);
+                            }
+                            ui.label(selection::width_mm(r.at.x));
+                            ui.label(selection::width_mm(r.at.y));
+                            ui.end_row();
+                        }
+                    });
+            });
+        if edit {
+            let mut ids: Vec<_> = matches.iter().map(|r| r.id).collect();
+            ids.sort_unstable();
+            self.selection.replace(None);
+            self.selection.ids = ids;
+            self.reveal(PanelTab::Properties);
+        }
+    }
+}
+
+impl DesktopApp {
+    pub(super) fn select_off_grid_pads(&mut self) {
+        let (Some(s), Some(rev)) = (&self.state, self.revision) else {
+            return;
+        };
+        self.object_list.update(s, rev, self.tab);
+        let step = grid_native_step(self.grid);
+        let mut ids: Vec<_> = self
+            .object_list
+            .rows
+            .iter()
+            .filter(|r| {
+                r.kind == "Pad" && (r.at.x.rem_euclid(step) != 0 || r.at.y.rem_euclid(step) != 0)
+            })
+            .map(|r| r.id)
+            .collect();
+        ids.sort_unstable();
+        self.selection.replace(None);
+        self.selection.ids = ids;
+        self.status = format!(
+            "{} pads off the current snap grid",
+            self.selection.ids.len()
+        );
+        self.reveal(PanelTab::Properties);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn lists_resolve_transformed_pads_and_preserve_duplicate_component_values() {
+        let s = eda_format::project_io::load_project(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../fixtures/power_io_routed/power_io.edaproj"),
+        )
+        .unwrap();
+        let rows = pcb_rows(&s);
+        assert_eq!(rows.len(), 95);
+        let copper = eda_engine::geometry::copper(&s);
+        for r in rows.iter().filter(|r| r.kind == "Pad") {
+            let c = copper.iter().find(|v| v.object_id == r.id).unwrap();
+            assert_eq!(r.at, c.shape.center());
+            assert_eq!(r.layers, c.layers);
+        }
+        assert_eq!(
+            rows.iter()
+                .filter(|r| r.kind == "Via" && r.search.contains("gnd"))
+                .count(),
+            8
+        );
+        let sch = schematic_rows(&s);
+        assert_eq!(
+            sch.iter().filter(|r| r.kind == "Wire").count(),
+            s.schematic.wires.len()
+        );
+        assert_eq!(sch.iter().filter(|r| r.kind == "Component").count(), 17);
+    }
+}

@@ -58,3 +58,14 @@ External component libraries expose read-only search and preview, plus a revisio
 `eda.constraints_remove(expected_revision, constraint_id)` removes the source override. The PCB continues using its applied value until the removal ECO executes.
 
 The editing and manufacturing workflows added on 2026-12-03 share desktop transactions. `eda.pcb_set_via_dimensions`, `eda.pcb_set_mounting_hole`, `eda.pcb_remove_mounting_hole` and `eda.pcb_move_board_edge` edit board geometry. `eda.schematic_move_junction`, `eda.schematic_delete_junction`, `eda.schematic_break_wire` and `eda.schematic_annotate` revise capture. `eda.project_set_erc_mode` configures schematic validation. `eda.outputs_set_assembly` enables pick-and-place or BOM output. `eda.local_versions` lists a design document’s retained saves. Supply the returned key, document ID and expected revision to `eda.restore_local_version` to restore it into the current session. Save and Undo use their ordinary tools.
+
+### Board fabrication edits
+
+All four tools require the expected revision of the shared project session.
+
+| Tool | Editable properties |
+| --- | --- |
+| `eda.pcb_set_designator_style` | Footprint-local offset and quarter-turn rotation, plotted height, stroke and visibility for one component. A null style restores the default. |
+| `eda.pcb_set_designator_stroke` | Common stroke width and unit for a list of component IDs. A successful call produces one undoable edit. |
+| `eda.pcb_set_via_tenting` | Top and bottom tenting for a list of via IDs. A null face preserves its current setting. |
+| `eda.pcb_set_pad_expansions` | Signed radial solder-mask and paste-mask overrides for one placed pad, in native lengths. A null override restores the applied rule for that process. |

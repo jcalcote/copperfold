@@ -34,6 +34,7 @@ impl Command {
             Self::RestoreSchematic { .. } => "Restore schematic",
             Self::SetViaTenting { .. } => "Set via tenting",
             Self::SetPadExpansions { .. } => "Set pad mask expansions",
+            Self::SetDesignatorStroke { .. } => "Set designator stroke widths",
             Self::SetDesignatorStyle { .. } => "Edit PCB designator",
             Self::SetViaDimensions { .. } => "Resize via",
             Self::SetMountingHole { .. } => "Set mounting hole",

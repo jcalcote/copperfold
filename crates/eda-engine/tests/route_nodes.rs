@@ -111,3 +111,77 @@ fn via_drag_moves_both_layer_ends_and_rejects_a_blocked_drill() {
     assert!(route_nodes::drag_via(&mut s, via.id, p(14, 10)).is_err());
     assert_eq!(s, before);
 }
+
+#[test]
+fn physical_selection_stops_at_a_pad_and_only_crosses_layers_through_vias() {
+    use eda_engine::{geometry::copper, queries::net_objects, route_selection::routed_connection};
+    use std::collections::HashSet;
+    let mut s = eda_format::project_io::load_project(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/power_io_routed/power_io.edaproj"),
+    )
+    .unwrap();
+    let pad = s
+        .pcb
+        .pads
+        .iter()
+        .find(|p| p.net_id.is_some())
+        .unwrap()
+        .clone();
+    let net = pad.net_id.unwrap();
+    let origin = copper(&s)
+        .iter()
+        .find(|c| c.object_id == pad.id)
+        .unwrap()
+        .shape
+        .center();
+    s.pcb.pads = vec![pad.clone()];
+    s.pcb.tracks.clear();
+    s.pcb.vias.clear();
+    let pt = |x: i64| eda_model::Point::new(origin.x + x * 1_500_000, origin.y);
+    let mut add = |a, b, layer, n| {
+        let id = eda_model::Id::new_v4();
+        s.pcb.tracks.push(eda_model::Track {
+            id,
+            net_id: n,
+            layer,
+            width: 60_000,
+            vertices: vec![pt(a), pt(b)],
+        });
+        id
+    };
+    let left = add(-1, 0, eda_model::Layer::TopCopper, net);
+    let right = add(0, 1, eda_model::Layer::TopCopper, net);
+    let bottom = add(1, 2, eda_model::Layer::BottomCopper, net);
+    let remote = add(3, 4, eda_model::Layer::TopCopper, net);
+    add(1, 2, eda_model::Layer::TopCopper, eda_model::Id::new_v4());
+    let via = eda_model::Id::new_v4();
+    s.pcb.vias.push(eda_model::Via {
+        id: via,
+        position: pt(1),
+        net_id: net,
+        diameter: 220000,
+        drill: 100000,
+        layer_mask: 3,
+        tented: [false; 2],
+    });
+    let picked = |id, layer| {
+        routed_connection(&s, &HashSet::from([id]), layer)
+            .into_iter()
+            .collect::<HashSet<_>>()
+    };
+    assert_eq!(picked(right, None), HashSet::from([right, via, bottom]));
+    assert_eq!(picked(right, Some(1)), HashSet::from([right]));
+    assert_eq!(picked(via, Some(2)), HashSet::from([bottom]));
+    assert_eq!(picked(left, None), HashSet::from([left]));
+    assert_eq!(
+        picked(pad.id, None),
+        HashSet::from([left, right, via, bottom])
+    );
+    assert_eq!(
+        net_objects(&s.pcb, &HashSet::from([net]))
+            .into_iter()
+            .collect::<HashSet<_>>(),
+        HashSet::from([pad.id, left, right, via, bottom, remote])
+    );
+}

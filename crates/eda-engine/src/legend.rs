@@ -97,6 +97,26 @@ fn turn(x: f64, y: f64, rotation: u16) -> (f64, f64) {
     }
 }
 
+/// Represent existing plotted text in footprint-local coordinates before its first edit.
+pub fn editable_style(component: &eda_model::BoardComponent) -> eda_model::pcb::DesignatorStyle {
+    component.legend.unwrap_or_else(|| {
+        let mut style = eda_model::pcb::DesignatorStyle::default();
+        let inverse = (360 - component.rotation % 360) % 360;
+        if component.bottom {
+            style.offset.x = -style.offset.x;
+        }
+        style.offset = crate::geometry::rotate(style.offset, inverse, false);
+        if component.bottom {
+            style.offset.x = -style.offset.x;
+        }
+        style.rotation = if component.bottom {
+            component.rotation % 360
+        } else {
+            inverse
+        };
+        style
+    })
+}
 pub fn designator(component: &eda_model::BoardComponent) -> Vec<LegendStroke> {
     let mut items = Vec::new();
     if component.legend.is_some_and(|s| !s.visible) {

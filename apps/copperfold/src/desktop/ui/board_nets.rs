@@ -120,3 +120,65 @@ impl DesktopApp {
         }
     }
 }
+
+impl DesktopApp {
+    pub(super) fn select_net_ids(&mut self, nets: HashSet<Id>) {
+        let Some(s) = &self.state else {
+            return;
+        };
+        let ids = eda_engine::queries::net_objects(&s.pcb, &nets);
+        self.selection.replace(None);
+        self.selection.ids = ids;
+        self.tool = Tool::Select;
+        self.status = format!(
+            "Selected {} electrical objects in {} nets",
+            self.selection.ids.len(),
+            nets.len()
+        );
+        self.reveal(PanelTab::Properties);
+    }
+    pub(super) fn net_name_dialog(&mut self, ctx: &egui::Context) {
+        let (Some(query), Some(state)) = (&mut self.net_name_query, &self.state) else {
+            return;
+        };
+        let mut pick = None;
+        let dialog = egui::Modal::new(egui::Id::unique("select_net_name")).show(ctx, |ui| {
+            ui.heading("Net Name");
+            let edit =
+                ui.add(egui::TextEdit::singleline(query).hint_text("Net name or ? for all nets"));
+            if ctx.memory(|m| m.focused().is_none()) {
+                edit.request_focus();
+            }
+            let q = query.trim().to_lowercase();
+            let mut nets: Vec<_> = state
+                .pcb
+                .nets
+                .iter()
+                .filter(|n| q == "?" || n.name.to_lowercase().contains(&q))
+                .collect();
+            nets.sort_by_key(|n| &n.name);
+            let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+            egui::ScrollArea::vertical()
+                .max_height(240.)
+                .show(ui, |ui| {
+                    for n in &nets {
+                        if ui.button(&n.name).clicked()
+                            || (enter && (nets.len() == 1 || n.name.eq_ignore_ascii_case(&q)))
+                        {
+                            pick = Some(n.id);
+                        }
+                    }
+                });
+            if ui.button("Cancel").clicked() {
+                ui.close();
+            }
+        });
+        if let Some(id) = pick {
+            self.net_name_query = None;
+            self.select_net_ids(HashSet::from([id]));
+        } else if dialog.should_close() {
+            self.net_name_query = None;
+            self.tool = Tool::Select;
+        }
+    }
+}

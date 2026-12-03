@@ -9,7 +9,7 @@ pub(super) struct Editor {
 }
 impl From<&BoardComponent> for Editor {
     fn from(part: &BoardComponent) -> Self {
-        let style = part.legend.unwrap_or_default();
+        let style = eda_engine::legend::editable_style(part);
         Self {
             original: part.clone(),
             dimensions: [style.offset.x, style.offset.y, style.height, style.stroke]

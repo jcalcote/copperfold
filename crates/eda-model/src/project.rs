@@ -78,6 +78,25 @@ impl AssemblyOutput {
     }
 }
 impl OutputJob {
+    pub const GERBER_LAYERS: [&'static str; 9] = [
+        "top_copper",
+        "bottom_copper",
+        "top_mask",
+        "bottom_mask",
+        "top_paste",
+        "bottom_paste",
+        "bottom_silkscreen",
+        "top_silkscreen",
+        "board_outline",
+    ];
+
+    pub fn valid_layers(layers: &[String]) -> bool {
+        layers.len() <= Self::GERBER_LAYERS.len()
+            && layers.iter().enumerate().all(|(index, layer)| {
+                Self::GERBER_LAYERS.contains(&layer.as_str()) && !layers[..index].contains(layer)
+            })
+    }
+
     pub fn assembly_enabled(&self, output: AssemblyOutput) -> bool {
         self.extensions
             .get("extension.assembly")

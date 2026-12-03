@@ -499,26 +499,35 @@ impl DesktopApp {
             }
         }
         let track_width = tracks.len() == ids.len();
-        if track_width || (multiple && parts.len() == ids.len()) {
-            let (label, value, mixed) = if track_width {
-                let width = tracks[0].width;
+        let footprints: Vec<_> = state
+            .pcb
+            .components
+            .iter()
+            .filter(|p| selected.contains(&p.id))
+            .collect();
+        let legend_width = multiple && footprints.len() == ids.len();
+        if track_width || legend_width || (multiple && parts.len() == ids.len()) {
+            let (label, values): (_, Vec<_>) = if track_width {
                 (
                     "Track width (mm)",
-                    width_mm(width),
-                    tracks.iter().any(|t| t.width != width),
+                    tracks.iter().map(|t| width_mm(t.width)).collect(),
+                )
+            } else if legend_width {
+                (
+                    "Designator stroke width (mm)",
+                    footprints
+                        .iter()
+                        .map(|p| width_mm(eda_engine::legend::editable_style(p).stroke))
+                        .collect(),
                 )
             } else {
                 (
                     "Component value",
-                    parts[0].value.clone(),
-                    parts.iter().any(|c| c.value != parts[0].value),
+                    parts.iter().map(|c| c.value.clone()).collect(),
                 )
             };
-            let values: Vec<_> = if track_width {
-                tracks.iter().map(|t| t.width.to_string()).collect()
-            } else {
-                parts.iter().map(|c| c.value.clone()).collect()
-            };
+            let value = values[0].clone();
+            let mixed = values.iter().any(|v| *v != value);
             let baseline = if mixed { String::new() } else { value.clone() };
             let draft = self.selection.draft.get_or_insert_with(|| PropertyDraft {
                 ids: ids.clone(),
@@ -563,13 +572,18 @@ impl DesktopApp {
             } else {
                 draft.text != value
             };
-            let valid = !track_width
-                || eda_model::units::parse_length(&draft.text, Unit::Millimeter)
-                    .is_ok_and(|v| v > 0);
+            let valid = (!track_width && !legend_width)
+                || eda_model::units::parse_length(&draft.text, Unit::Millimeter).is_ok_and(|v| {
+                    v > 0
+                        && (!legend_width
+                            || footprints
+                                .iter()
+                                .all(|p| eda_engine::legend::editable_style(p).height > v))
+                });
             if ui
                 .add_enabled(
                     changed && valid && !draft.conflicted,
-                    egui::Button::new(if track_width {
+                    egui::Button::new(if track_width || legend_width {
                         "Apply Width"
                     } else {
                         "Apply Value"
@@ -580,6 +594,12 @@ impl DesktopApp {
                 let command = if track_width {
                     Command::SetTrackWidths {
                         track_ids: ids.clone(),
+                        width: draft.text.clone(),
+                        unit: Unit::Millimeter,
+                    }
+                } else if legend_width {
+                    Command::SetDesignatorStroke {
+                        component_ids: ids.clone(),
                         width: draft.text.clone(),
                         unit: Unit::Millimeter,
                     }
@@ -644,10 +664,34 @@ impl Selection {
 }
 
 impl DesktopApp {
+    fn finish_route_selection(
+        &mut self,
+        state: &ProjectState,
+        seeds: &HashSet<Id>,
+        layer: Option<Layer>,
+    ) {
+        let layer = layer.map(|l| if l == Layer::TopCopper { 1 } else { 2 });
+        self.selection.ids = eda_engine::route_selection::routed_connection(state, seeds, layer);
+        self.tool = Tool::Select;
+        self.status = format!(
+            "Selected {} routed objects up to terminal pads",
+            self.selection.ids.len()
+        );
+        self.reveal(PanelTab::Properties);
+    }
     pub(super) fn begin_copper_selection(&mut self, tool: Tool) {
         self.reset_editor_interaction();
         self.tool = tool;
-        self.status = "Click copper to select its physical connections · Esc to cancel".into();
+        self.status = match tool {
+            Tool::SelectNet => "Click copper, or click empty space to choose a net",
+            Tool::SelectPhysical | Tool::SelectPhysicalLayer => {
+                "Click routed copper to select its connection up to the next pad"
+            }
+            Tool::SelectComponentConnections => "Click a component to select its pad-to-pad routes",
+            Tool::SelectComponentNets => "Click a component to select the nets on its pads",
+            _ => "Click copper to select its physical connections · Esc to cancel",
+        }
+        .into();
     }
     pub(super) fn pick_copper_selection(
         &mut self,
@@ -662,11 +706,102 @@ impl DesktopApp {
         if r.clicked()
             && let Some(pos) = r.interact_pointer_pos()
         {
-            let seed = self
-                .pick_candidates(state, view, pos)
+            let hits = self.pick_candidates(state, view, pos);
+            if matches!(
+                self.tool,
+                Tool::SelectComponentNets | Tool::SelectComponentConnections
+            ) {
+                if let Some(id) = hits
+                    .iter()
+                    .find_map(|(id, _)| {
+                        state
+                            .pcb
+                            .components
+                            .iter()
+                            .find(|c| c.id == *id)
+                            .map(|c| c.id)
+                    })
+                    .or_else(|| {
+                        hits.iter().find_map(|(id, _)| {
+                            state
+                                .pcb
+                                .pads
+                                .iter()
+                                .find(|p| p.id == *id)
+                                .map(|p| p.component_id)
+                        })
+                    })
+                {
+                    if self.tool == Tool::SelectComponentConnections {
+                        let seeds = state
+                            .pcb
+                            .pads
+                            .iter()
+                            .filter(|p| p.component_id == id)
+                            .map(|p| p.id)
+                            .collect();
+                        self.finish_route_selection(state, &seeds, None);
+                        return;
+                    }
+                    let nets = state
+                        .pcb
+                        .pads
+                        .iter()
+                        .filter(|p| p.component_id == id)
+                        .filter_map(|p| p.net_id)
+                        .collect();
+                    self.select_net_ids(nets);
+                }
+                return;
+            }
+            let seed = hits
                 .into_iter()
-                .find(|(id, _)| !state.pcb.components.iter().any(|c| c.id == *id));
-            if let Some((id, _)) = seed {
+                .map(|(id, _)| id)
+                .find(|id| !state.pcb.components.iter().any(|c| c.id == *id));
+            if self.tool == Tool::SelectNet {
+                if let Some(id) = seed {
+                    let net = state
+                        .pcb
+                        .pads
+                        .iter()
+                        .find(|p| p.id == id)
+                        .and_then(|p| p.net_id)
+                        .or_else(|| {
+                            state
+                                .pcb
+                                .tracks
+                                .iter()
+                                .find(|t| t.id == id)
+                                .map(|t| t.net_id)
+                        })
+                        .or_else(|| state.pcb.vias.iter().find(|v| v.id == id).map(|v| v.net_id));
+                    if let Some(n) = net {
+                        self.select_net_ids(HashSet::from([n]));
+                    } else {
+                        self.status = "This object has no net".into();
+                    }
+                } else {
+                    self.net_name_query = Some(String::new());
+                }
+                return;
+            }
+            if let Some(id) = seed {
+                if matches!(self.tool, Tool::SelectPhysical | Tool::SelectPhysicalLayer) {
+                    let layer = if self.tool == Tool::SelectPhysicalLayer {
+                        Some(
+                            state
+                                .pcb
+                                .tracks
+                                .iter()
+                                .find(|t| t.id == id)
+                                .map_or(self.layer, |t| t.layer),
+                        )
+                    } else {
+                        None
+                    };
+                    self.finish_route_selection(state, &HashSet::from([id]), layer);
+                    return;
+                }
                 self.selection.ids = eda_engine::geometry::connected_copper(state, id);
                 self.tool = Tool::Select;
                 self.status = format!(

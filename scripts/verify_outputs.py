@@ -142,7 +142,7 @@ def main():
             raise AssertionError("accepted a mounting hole displaced by 0.002 mm")
 
 
-def verify_routed(routed, golden=False, state=None):
+def verify_routed(routed, golden=False, state=None, *, archived_y_down=False):
     manifest = json.loads((routed / "output_manifest.json").read_text())
     assert manifest["validation_status"] == "passed", manifest
     report = json.loads((routed / "drc.json").read_text())
@@ -167,7 +167,7 @@ def verify_routed(routed, golden=False, state=None):
     if state is not None:
         pcb = state["pcb"]
         assert manifest["document_revisions"][pcb["id"]] == pcb["revision"]
-        verify_geometry(routed, state, archived_y_down=golden)
+        verify_geometry(routed, state, archived_y_down=golden or archived_y_down)
     assert {entry["path"] for entry in manifest["files"]} | {"output_manifest.json"} == {
         path.name for path in routed.iterdir() if path.is_file()
     }

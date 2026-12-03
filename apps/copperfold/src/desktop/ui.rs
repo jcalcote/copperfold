@@ -10,6 +10,7 @@ mod jump;
 mod layouts;
 mod measure;
 mod net_labels;
+mod object_list;
 mod placement;
 mod route_pick;
 mod schematic_nets;
@@ -125,6 +126,12 @@ enum Tool {
     Measure,
     MeasurePrimitives,
     ConnectedCopper,
+    SelectNet,
+    SelectComponentNets,
+    SelectPhysical,
+    SelectPhysicalLayer,
+    SelectComponentConnections,
+    SelectConnection,
     BreakWire,
     EditOutline,
     RedefineOutline,
@@ -249,6 +256,7 @@ pub struct DesktopApp {
     measurement: measure::Measurement,
     via_draft: Option<placement::ViaDraft>,
     pad_masks: Option<pad_masks::PadMasks>,
+    object_list: object_list::ObjectList,
     position_draft: Option<placement::PositionDraft>,
     jump: jump::Jump,
     jump_marker: Option<(Tab, Point)>,
@@ -332,6 +340,7 @@ pub struct DesktopApp {
     view_connections: bool,
     sch_nets: schematic_nets::NetNavigator,
     board_net_search: String,
+    net_name_query: Option<String>,
     highlight_net: Option<Id>,
     library_browser: LibraryBrowser,
     component_search: String,
@@ -392,6 +401,7 @@ impl DesktopApp {
             measurement: Default::default(),
             via_draft: None,
             pad_masks: None,
+            object_list: Default::default(),
             position_draft: None,
             jump: Default::default(),
             jump_marker: None,
@@ -475,6 +485,7 @@ impl DesktopApp {
             view_connections: true,
             sch_nets: Default::default(),
             board_net_search: String::new(),
+            net_name_query: None,
             highlight_net: None,
             library_browser: LibraryBrowser::default(),
             component_search: String::new(),
@@ -613,6 +624,7 @@ impl DesktopApp {
         self.similar.seed = None;
         self.designator_editor = None;
         self.pad_masks = None;
+        self.net_name_query = None;
         self.jump.open = false;
         self.pcb_ui.clear_gesture();
         self.selection.replace(None);
@@ -917,6 +929,14 @@ impl DesktopApp {
                         ui.close();
                     }
                     if self.tab != Tab::Pcb {
+                        ui.menu_button("Select", |ui| {
+                            if ui.button("Connection").clicked() {
+                                self.reset_editor_interaction();
+                                self.tool = Tool::SelectConnection;
+                                self.status = "Click a wire or net label · Esc to cancel".into();
+                                ui.close();
+                            }
+                        });
                         if ui.button("Break Wire").clicked() {
                             self.reset_editor_interaction();
                             self.tool = Tool::BreakWire;
@@ -927,7 +947,27 @@ impl DesktopApp {
                         return;
                     }
                     ui.menu_button("Select", |ui| {
-                        if ui.button("Connected Copper    Ctrl+H").clicked(){self.begin_copper_selection(Tool::ConnectedCopper);ui.close();}
+                        for (label, tool) in [
+                            ("Net", Tool::SelectNet),
+                            ("Component Nets", Tool::SelectComponentNets),
+                            ("Physical Connection", Tool::SelectPhysical),
+                            ("Physical Connection Single Layer", Tool::SelectPhysicalLayer),
+                            ("Component Connections", Tool::SelectComponentConnections),
+                        ] {
+                            if ui.button(label).clicked() {
+                                self.begin_copper_selection(tool);
+                                ui.close();
+                            }
+                        }
+                        if ui.button("Off Grid Pads").clicked() {
+                            self.reset_editor_interaction();
+                            self.select_off_grid_pads();
+                            ui.close();
+                        }
+                        if ui.button("Connected Copper    Ctrl+H").clicked() {
+                            self.begin_copper_selection(Tool::ConnectedCopper);
+                            ui.close();
+                        }
 
                         if ui
                             .add_enabled(
@@ -1914,17 +1954,7 @@ impl DesktopApp {
         ui.heading("Fabrication Outputs");
         ui.label("Gerber Files");
         ui.indent("gerber_layers", |ui| {
-            for layer in [
-                "top_copper",
-                "bottom_copper",
-                "top_mask",
-                "bottom_mask",
-                "top_paste",
-                "bottom_paste",
-                "bottom_silkscreen",
-                "top_silkscreen",
-                "board_outline",
-            ] {
+            for layer in eda_model::OutputJob::GERBER_LAYERS {
                 let mut enabled = state
                     .output_job
                     .gerber_layers
@@ -2987,7 +3017,35 @@ impl DesktopApp {
             }
             return;
         }
-        if self.tool == Tool::ConnectedCopper {
+        if self.tool == Tool::SelectConnection {
+            if response.secondary_clicked() {
+                self.reset_editor_interaction();
+            } else if response.clicked()
+                && let Some(p) = response.interact_pointer_pos()
+                && let Some(id) = label_rects
+                    .iter()
+                    .find(|(_, r)| r.contains(p))
+                    .map(|(id, _)| *id)
+                    .or_else(|| wire_at(&state, &view, p))
+            {
+                self.navigate_wire(&state, id);
+                self.status = format!(
+                    "Selected {} schematic connection objects",
+                    self.selection.ids.len()
+                );
+                self.tool = Tool::Select;
+            }
+            return;
+        }
+        if matches!(
+            self.tool,
+            Tool::ConnectedCopper
+                | Tool::SelectNet
+                | Tool::SelectComponentNets
+                | Tool::SelectPhysical
+                | Tool::SelectPhysicalLayer
+                | Tool::SelectComponentConnections
+        ) {
             self.pick_copper_selection(&response, &view, &state);
             return;
         }
@@ -4145,6 +4203,7 @@ impl eframe::App for DesktopApp {
         self.zoom_dialog(ui.ctx());
         self.similar_dialog(ui.ctx());
         self.designator_dialog(ui.ctx());
+        self.net_name_dialog(ui.ctx());
     }
 }
 
@@ -5574,13 +5633,12 @@ fn draw_pcb_overlay(
                 view.screen(Point::new(p.x.round() as i64, p.y.round() as i64))
             };
             for stroke in eda_engine::legend::designator(component) {
-                painter.line_segment(
-                    [screen(stroke.from), screen(stroke.to)],
-                    Stroke::new(
-                        (stroke.width as f32 / NATIVE_PER_MM * view.camera.scale).max(0.5),
-                        color,
-                    ),
-                );
+                let ends = [screen(stroke.from), screen(stroke.to)];
+                let width = (stroke.width as f32 / NATIVE_PER_MM * view.camera.scale).max(0.5);
+                painter.line_segment(ends, Stroke::new(width, color));
+                for end in ends {
+                    painter.circle_filled(end, width / 2., color);
+                }
             }
         } else if options.designators {
             painter.text(
