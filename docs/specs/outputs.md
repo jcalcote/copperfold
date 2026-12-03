@@ -53,3 +53,5 @@ The JSON manifests use UTF-8, sorted keys, decimal integer native-unit coordinat
 On 2026-12-01 the catalog fixture added independent checks of obround header pads, through-hole LED polarity, post-ECO resistor lands, top legend stroke coordinates and six plated hits. [Catalog board evidence](../verification/catalog-power-io/README.md)
 
 An Output Job can include `pick-place.csv`. Each placed PCB component contributes its designator, schematic comment, footprint name, reference position in millimeters, rotation in degrees, and board side. The job includes its byte count and SHA-256 in the generated manifest.
+
+The optional project BOM groups schematic parts by library symbol, comment and footprint. The preview and `bill-of-materials.csv` share the same groups, quantities, and ordered designator lists. Components without a footprint remain in the report.

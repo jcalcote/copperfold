@@ -1798,6 +1798,43 @@ impl DesktopApp {
             self.execute(Command::SetAssemblyOutput { output, enabled });
         }
         ui.separator();
+        ui.heading("Report Outputs");
+        let output = eda_model::project::AssemblyOutput::BillOfMaterials;
+        let mut enabled = state.output_job.assembly_enabled(output);
+        if ui
+            .checkbox(&mut enabled, "Bill of Materials (CSV)")
+            .changed()
+        {
+            self.execute(Command::SetAssemblyOutput { output, enabled });
+        }
+        egui::CollapsingHeader::new("Preview Bill of Materials").show(ui, |ui| {
+            egui::ScrollArea::vertical()
+                .id_salt("bom_rows")
+                .max_height(180.0)
+                .show(ui, |ui| {
+                    egui::Grid::new("bom_preview").striped(true).show(ui, |ui| {
+                        for name in [
+                            "Qty",
+                            "Designators",
+                            "Comment",
+                            "Library Reference",
+                            "Footprint",
+                        ] {
+                            ui.strong(name);
+                        }
+                        ui.end_row();
+                        for line in eda_engine::assembly::bill_of_materials(state) {
+                            ui.label(line.designators.len().to_string());
+                            ui.label(line.designators.join(", "));
+                            ui.label(line.value);
+                            ui.label(line.library_reference);
+                            ui.label(line.footprint);
+                            ui.end_row();
+                        }
+                    });
+                });
+        });
+        ui.separator();
         ui.heading("Validation Outputs");
         let mut drc_enabled = state.output_job.drc_enabled;
         if ui
@@ -2040,7 +2077,9 @@ impl DesktopApp {
             return;
         };
         if self.tab == Tab::OutputJob {
-            self.output_job_editor(ui, &state);
+            egui::ScrollArea::both()
+                .id_salt("output_job")
+                .show(ui, |ui| self.output_job_editor(ui, &state));
             return;
         }
         let visible_area = visible_canvas(ui.available_rect_before_wrap(), ui.clip_rect());

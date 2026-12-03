@@ -25,3 +25,7 @@ Searching for 7805 located U1. With Component comments enabled the selected foot
 ## Generate reference-coordinate pick and place files
 
 Enabled Pick and Place in the desktop and generated a passed set containing 17 placement rows. J1 recorded 2.999999 mm, 11.999999 mm, 90 degrees and Top. An attached MCP client disabled the output on the same running session. [Desktop capture](pick-place.png)
+
+## Preview and generate the project bill of materials
+
+Added a second instance of the C1 library component as C4 to the disposable schematic. The preview and new CSV both showed quantity two for C1 and C4, with 18 schematic parts and 17 PCB placements. [Desktop capture](bom-table.png)

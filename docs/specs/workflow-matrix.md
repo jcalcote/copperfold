@@ -203,3 +203,5 @@ The desktop also searched the cached official source and displayed the same BC81
 **2026-12-03 · W07/W14, locate board components by value or footprint.** Searching for 7805 located U1. With Component comments enabled the selected footprint displayed LM7805CT/NOPB on the board and its neighbors showed their own values. The project stayed clean. [Power IO desktop capture](../verification/power-io-editing/assembly-u1.png)
 
 **2026-12-03 · W10, generate reference-coordinate pick and place files.** Enabled Pick and Place in the desktop and generated a passed set containing 17 placement rows. J1 recorded 2.999999 mm, 11.999999 mm, 90 degrees and Top. An attached MCP client disabled the output on the same running session. [Power IO desktop capture](../verification/power-io-editing/pick-place.png)
+
+**2026-12-03 · W10, preview and generate the project bill of materials.** Added a second instance of the C1 library component as C4 to the disposable schematic. The preview and new CSV both showed quantity two for C1 and C4, with 18 schematic parts and 17 PCB placements. [Power IO desktop capture](../verification/power-io-editing/bom-table.png)

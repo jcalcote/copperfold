@@ -67,10 +67,12 @@ pub struct ProjectState {
 #[serde(rename_all = "snake_case")]
 pub enum AssemblyOutput {
     PickPlace,
+    BillOfMaterials,
 }
 impl AssemblyOutput {
     fn key(self) -> &'static str {
         match self {
+            Self::BillOfMaterials => "bill_of_materials",
             Self::PickPlace => "pick_place",
         }
     }

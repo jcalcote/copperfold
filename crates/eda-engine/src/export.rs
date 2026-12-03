@@ -404,6 +404,15 @@ pub fn generate(
                 crate::assembly::pick_place(state).as_bytes(),
             )?;
         }
+        if state
+            .output_job
+            .assembly_enabled(eda_model::project::AssemblyOutput::BillOfMaterials)
+        {
+            add(
+                "bill-of-materials.csv",
+                crate::assembly::bom_csv(state).as_bytes(),
+            )?;
+        }
         if state.output_job.drill_enabled {
             let plated = copper(state)
                 .into_iter()

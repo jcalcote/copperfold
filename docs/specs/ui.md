@@ -286,3 +286,7 @@ The PCB Components list searches designator, schematic value and assigned footpr
 ### Generate reference-coordinate pick and place files
 
 The Output Job can include a placement CSV with the footprint reference point, rotation, side and identifying fields for each board component. Public reference checked 2026-12-03. [Altium documentation](https://www.altium.com/documentation/altium-designer/preparing-for-manufacture/output-jobs/assembly-data)
+
+### Preview and generate the project bill of materials
+
+Report Outputs offers a project BOM with a grouped preview and CSV generation. It includes schematic parts before PCB transfer. Public reference checked 2026-12-03. [Altium documentation](https://www.altium.com/documentation/altium-designer/preparing-for-manufacture/output-jobs/bom-report-manager)
