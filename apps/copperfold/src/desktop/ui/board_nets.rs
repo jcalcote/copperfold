@@ -68,6 +68,24 @@ impl DesktopApp {
                 self.reveal(PanelTab::Properties);
                 return;
             }
+            if !vias.is_empty() {
+                ui.collapsing("Vias on net", |ui| {
+                    for via in &vias {
+                        if ui
+                            .link(format!(
+                                "({}, {}) mm",
+                                selection::width_mm(via.position.x),
+                                selection::width_mm(via.position.y)
+                            ))
+                            .clicked()
+                        {
+                            self.selection.replace(Some(via.id));
+                            self.focused = Some((Tab::Pcb, via.position));
+                            self.jump_marker = self.focused;
+                        }
+                    }
+                });
+            }
             ui.strong("Nodes on net");
             let mut nodes: Vec<_> = state
                 .pcb

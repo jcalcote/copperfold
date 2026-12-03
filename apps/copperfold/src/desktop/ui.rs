@@ -226,6 +226,7 @@ pub struct DesktopApp {
     zoom_request: Option<f32>,
     last_canvas_pointer: Option<(Tab, Pos2)>,
     similar: similar::Similar,
+    via_draft: Option<placement::ViaDraft>,
     position_draft: Option<placement::PositionDraft>,
     jump: jump::Jump,
     jump_marker: Option<(Tab, Point)>,
@@ -341,6 +342,7 @@ impl DesktopApp {
             zoom_request: None,
             last_canvas_pointer: None,
             similar: Default::default(),
+            via_draft: None,
             position_draft: None,
             jump: Default::default(),
             jump_marker: None,
@@ -1569,7 +1571,7 @@ impl DesktopApp {
                             via.diameter as f32 / NATIVE_PER_MM,
                             via.drill as f32 / NATIVE_PER_MM
                         ));
-                        ui.label("Drag the via to move its connected tracks.");
+                        self.via_dimensions(ui, via);
                     }
                     if let Some(track) = state
                         .pcb

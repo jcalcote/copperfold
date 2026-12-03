@@ -36,6 +36,12 @@ pub struct RouteLeg {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "operation", content = "args", rename_all = "snake_case")]
 pub enum Command {
+    SetViaDimensions {
+        via_id: Id,
+        diameter: String,
+        drill: String,
+        unit: Unit,
+    },
     UnrouteNet {
         net_id: Id,
     },
@@ -1105,6 +1111,30 @@ fn edit_members<T>(
 
 fn apply(state: &mut ProjectState, command: Command) -> Result<ApplyEffects, EngineError> {
     match command {
+        Command::SetViaDimensions {
+            via_id,
+            diameter,
+            drill,
+            unit,
+        } => {
+            let length = |s: &str| parse_length(s, unit).map_err(|_| EngineError::InvalidGeometry);
+            let (diameter, drill) = (length(&diameter)?, length(&drill)?);
+            if drill <= 0 || diameter <= drill {
+                return Err(EngineError::InvalidGeometry);
+            }
+            let via = state
+                .pcb
+                .vias
+                .iter_mut()
+                .find(|v| v.id == via_id)
+                .ok_or(EngineError::UnknownId)?;
+            if (via.diameter, via.drill) == (diameter, drill) {
+                return Ok((vec![], vec![], vec![]));
+            }
+            via.diameter = diameter;
+            via.drill = drill;
+            Ok((vec![via_id], vec![state.pcb.id], vec![]))
+        }
         Command::UnrouteNet { net_id } => {
             if !state.pcb.nets.iter().any(|net| net.id == net_id) {
                 return Err(EngineError::UnknownId);

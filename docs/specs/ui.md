@@ -266,3 +266,7 @@ View » Desktop Layouts saves named user presets and restores either a preset or
 ### Place components at exact coordinates
 
 Location in component Properties accepts explicit X and Y values in millimeters. Schematic moves stretch attached wires. On the PCB the selected Comp Drag mode controls connected tracks. Public reference checked 2026-12-03. [Altium documentation](https://www.altium.com/documentation/altium-designer/pcb/placing-components)
+
+### Inspect and resize a routed via
+
+The PCB net panel lists vias by position. Selecting one exposes its copper and hole sizes in Properties. Apply Via Sizes commits both together. The hole must be positive and smaller than the copper diameter. Public reference checked 2026-12-03. [Altium documentation](https://www.altium.com/documentation/altium-designer/pcb/pads-vias)

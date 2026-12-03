@@ -66,3 +66,41 @@ impl DesktopApp {
         });
     }
 }
+
+pub(super) struct ViaDraft {
+    original: eda_model::Via,
+    diameter: String,
+    drill: String,
+}
+impl DesktopApp {
+    pub(super) fn via_dimensions(&mut self, ui: &mut egui::Ui, via: &eda_model::Via) {
+        if self.via_draft.as_ref().is_none_or(|d| d.original != *via) {
+            self.via_draft = Some(ViaDraft {
+                original: via.clone(),
+                diameter: selection::width_mm(via.diameter),
+                drill: selection::width_mm(via.drill),
+            });
+        }
+        let d = self.via_draft.as_mut().expect("selected via");
+        ui.label("Diameter (mm)");
+        ui.text_edit_singleline(&mut d.diameter);
+        ui.label("Hole size (mm)");
+        ui.text_edit_singleline(&mut d.drill);
+        let length = |s: &str| eda_model::units::parse_length(s, Unit::Millimeter).ok();
+        let valid = length(&d.diameter)
+            .zip(length(&d.drill))
+            .is_some_and(|(a, b)| a > b && b > 0 && (a, b) != (via.diameter, via.drill));
+        if ui
+            .add_enabled(valid, egui::Button::new("Apply Via Sizes"))
+            .clicked()
+        {
+            let cmd = Command::SetViaDimensions {
+                via_id: via.id,
+                diameter: d.diameter.clone(),
+                drill: d.drill.clone(),
+                unit: Unit::Millimeter,
+            };
+            self.execute(cmd);
+        }
+    }
+}
