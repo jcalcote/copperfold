@@ -255,6 +255,7 @@ pub fn constraints(state: &ProjectState) -> RuleSettings {
             "DRC_TRACK_WIDTH" => settings.default_track_width = value,
             "DRC_DRILL_COPPER" => settings.drill_copper_clearance = value,
             "DRC_BOARD_EDGE" => settings.board_edge_clearance = value,
+            "DRC_ANNULAR_RING" => settings.annular_ring = Some(value),
             "DRC_HOLE_CLEARANCE" => settings.hole_clearance = Some(value),
             _ => {}
         }
@@ -374,6 +375,29 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
     }
     for shape in &shapes {
         let (inside, gap) = board_distance(shape.shape, &outline);
+        if let (Some(required), Some((center, radius))) = (rules.annular_ring, shape.drill) {
+            let land_radius = match shape.shape {
+                Shape::Circle(_, r) => r,
+                Shape::Rect(lo, hi) | Shape::RoundedRect(lo, hi, _) => {
+                    (hi.x - lo.x).min(hi.y - lo.y) / 2.
+                }
+                Shape::Capsule(_, _, r) => r,
+            };
+            let ring = land_radius - radius;
+            if ring < required as f64 {
+                findings.push(located(
+                    measured_finding(
+                        "DRC_ANNULAR_RING",
+                        document_id,
+                        vec![shape.object_id],
+                        ring,
+                        required,
+                        "plated hole has insufficient annular ring",
+                    ),
+                    eda_model::Point::new(center.x as i64, center.y as i64),
+                ));
+            }
+        }
         let edge_position = || {
             outline
                 .iter()

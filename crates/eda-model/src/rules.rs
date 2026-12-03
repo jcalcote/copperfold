@@ -27,6 +27,7 @@ pub struct RuleSettings {
     pub power_track_width: i64,
     pub copper_clearance: i64,
     pub drill_copper_clearance: i64,
+    pub annular_ring: Option<i64>,
     pub hole_clearance: Option<i64>,
     pub board_edge_clearance: i64,
 }
@@ -40,6 +41,7 @@ impl Default for RuleSettings {
             power_track_width: mm("0.50"),
             copper_clearance: mm("0.20"),
             drill_copper_clearance: mm("0.25"),
+            annular_ring: None,
             hole_clearance: None,
             board_edge_clearance: mm("0.25"),
         }

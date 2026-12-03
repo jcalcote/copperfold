@@ -1916,6 +1916,7 @@ fn apply(state: &mut ProjectState, command: Command) -> Result<ApplyEffects, Eng
                     | "DRC_TRACK_WIDTH"
                     | "DRC_DRILL_COPPER"
                     | "DRC_BOARD_EDGE"
+                    | "DRC_ANNULAR_RING"
                     | "DRC_HOLE_CLEARANCE"
             );
             let scoped = (scope_kind == "project" && scope_id == state.manifest.id)

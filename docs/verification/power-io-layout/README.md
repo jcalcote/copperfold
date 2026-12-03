@@ -49,3 +49,7 @@ Power IO listed eleven plated 1 mm pad holes and eight 0.30 mm vias. Expanded th
 ## Revise a via drill group
 
 Changed all eight 0.30 mm drills to 0.25 mm in the desktop. Shared-session readback found eight 0.25 mm bores and eight unchanged 0.60 mm lands. One Undo restored all eight original bores. [Desktop capture](drills-updated.png)
+
+## Check plated annular rings
+
+Applied a 0.16 mm minimum to the running fixture through the shared session. Desktop DRC reported eight undersized rings. Every finding measured 0.15 mm. An equality regression checked the same board at 0.15 mm. [Desktop capture](annular.png)
