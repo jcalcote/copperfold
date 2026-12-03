@@ -124,6 +124,7 @@ enum Tool {
     EditOutline,
     RedefineOutline,
     MoveOutline,
+    MoveBoard,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -964,6 +965,11 @@ impl DesktopApp {
                 if active && self.tab == Tab::Pcb && ui.button("Move Board Shape").clicked(){
                     self.begin_outline_tool(Tool::MoveOutline);
                     self.status="Place the lower-left corner of the board bounds · Esc to cancel".into();
+                    ui.close();
+                }
+                if active && self.tab == Tab::Pcb && ui.button("Move Board").clicked(){
+                    self.begin_outline_tool(Tool::MoveBoard);
+                    self.status="Place the board and its contents by the lower-left corner · Esc to cancel".into();
                     ui.close();
                 }
                 if active && self.tab == Tab::Pcb && ui.button("Mounting Holes…").clicked() {
@@ -2854,7 +2860,7 @@ impl DesktopApp {
             self.navigate_wire(&state, id);
             return;
         }
-        if self.tool == Tool::MoveOutline {
+        if matches!(self.tool, Tool::MoveOutline | Tool::MoveBoard) {
             self.move_board_shape(ui, &response, &painter, &view);
             return;
         }

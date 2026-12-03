@@ -88,6 +88,9 @@ pub enum Command {
     SetBoardOutline {
         vertices: Vec<Coordinate>,
     },
+    MoveBoard {
+        offset: Coordinate,
+    },
     UnrouteNet {
         net_id: Id,
     },
@@ -1373,6 +1376,10 @@ fn apply(state: &mut ProjectState, command: Command) -> Result<ApplyEffects, Eng
             }
             state.pcb.board.outline = points;
             Ok((vec![state.pcb.board.id], vec![state.pcb.id], vec![]))
+        }
+        Command::MoveBoard { offset } => {
+            let objects = crate::board_shape::translate_board(&mut state.pcb, offset.to_native()?)?;
+            Ok((objects, vec![state.pcb.id], vec![]))
         }
         Command::UnrouteNet { net_id } => {
             if !state.pcb.nets.iter().any(|net| net.id == net_id) {

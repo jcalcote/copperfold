@@ -109,3 +109,54 @@ mod polygon_tests {
         }
     }
 }
+
+pub(crate) fn translate_board(
+    pcb: &mut eda_model::Pcb,
+    offset: Point,
+) -> Result<Vec<eda_model::Id>, crate::commands::EngineError> {
+    use crate::commands::EngineError;
+    let polygon: Vec<_> = pcb.board.outline.iter().copied().map(Into::into).collect();
+    let inside = |p: Point| crate::geometry::inside_polygon(p.into(), &polygon);
+    let translate = |p: &mut Point| -> Result<(), EngineError> {
+        *p = Point::new(
+            p.x.checked_add(offset.x)
+                .ok_or(EngineError::InvalidGeometry)?,
+            p.y.checked_add(offset.y)
+                .ok_or(EngineError::InvalidGeometry)?,
+        );
+        Ok(())
+    };
+    let mut changed = vec![pcb.board.id];
+    for p in &mut pcb.board.outline {
+        translate(p)?;
+    }
+    for (id, p) in pcb
+        .components
+        .iter_mut()
+        .map(|c| (c.id, &mut c.position))
+        .chain(pcb.vias.iter_mut().map(|v| (v.id, &mut v.position)))
+        .chain(
+            pcb.board
+                .mounting_holes
+                .iter_mut()
+                .map(|h| (h.id, &mut h.position)),
+        )
+    {
+        if inside(*p) {
+            translate(p)?;
+            changed.push(id);
+        }
+    }
+    for t in &mut pcb.tracks {
+        if t.vertices.iter().any(|p| inside(*p)) {
+            if !t.vertices.iter().all(|p| inside(*p)) {
+                return Err(EngineError::InvalidGeometry);
+            }
+            for p in &mut t.vertices {
+                translate(p)?;
+            }
+            changed.push(t.id);
+        }
+    }
+    Ok(changed)
+}

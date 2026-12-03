@@ -17,3 +17,7 @@ Drew a five-vertex outline around routed Power IO and right-clicked to finish. N
 ## Move the board shape independently
 
 Moved the lower-left corner to (2, 2) mm. Compared the live PCB before and after. Only the outline and PCB revision changed. [Desktop capture](moved-shape.png)
+
+## Move a routed board
+
+Compared every perimeter point, component position, track vertex and via position before and after a 2 mm diagonal translation. All moved by exactly (787400, 787400) native units. [Desktop capture](moved-board.png)

@@ -300,8 +300,14 @@ impl DesktopApp {
         ));
         if (r.clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter)))
             && ((dx, dy) == (0, 0)
-                || self.execute_result(Command::SetBoardOutline {
-                    vertices: points.into_iter().map(coordinate).collect(),
+                || self.execute_result(if self.tool == Tool::MoveBoard {
+                    Command::MoveBoard {
+                        offset: coordinate(Point::new(dx, dy)),
+                    }
+                } else {
+                    Command::SetBoardOutline {
+                        vertices: points.into_iter().map(coordinate).collect(),
+                    }
                 }))
         {
             self.reset_editor_interaction();
