@@ -1,5 +1,6 @@
 mod assembly;
 mod board_nets;
+mod board_reports;
 mod board_shape;
 mod cross_select;
 mod diagnostics;
@@ -294,6 +295,7 @@ pub struct DesktopApp {
     diagnostics: diagnostics::Diagnostics,
     show_projects: bool,
     show_properties: bool,
+    show_board_report: bool,
     original_outline: Vec<Point>,
     board_edge: Option<(board_shape::Handle, Vec<Point>)>,
     wire_vertices: Option<vertices::Vertices>,
@@ -423,6 +425,7 @@ impl DesktopApp {
             diagnostics: Default::default(),
             show_projects: true,
             show_properties: true,
+            show_board_report: false,
             original_outline: Vec::new(),
             board_edge: None,
             wire_vertices: None,
@@ -1009,6 +1012,7 @@ impl DesktopApp {
             }
             if active && self.tab == Tab::Pcb {
                 ui.menu_button("Reports", |ui| {
+                    if ui.button("Board Information…").clicked(){self.show_board_report=true;ui.close();}
                     if ui.button("Measure Distance    Ctrl+M").clicked() {
                         self.start_measurement();
                         ui.close();
@@ -1417,6 +1421,9 @@ impl DesktopApp {
                 ui.strong("Interactive Routing");
             } else if board {
                 ui.strong("Board");
+                if ui.button("Board Information…").clicked() {
+                    self.show_board_report = true;
+                }
             }
             if self.pcb_ui.paused.is_some() && ui.button("Resume").clicked() {
                 self.pcb_ui.paused = None;
@@ -3463,6 +3470,7 @@ impl DesktopApp {
     }
 
     fn activate_project(&mut self, path: std::path::PathBuf, client: Client, host: Option<Host>) {
+        self.show_board_report = false;
         self.local_versions = None;
         self.review_duplicate_vias = false;
         self.wire_vertices = None;
@@ -4023,6 +4031,7 @@ impl eframe::App for DesktopApp {
         self.close_dialog(ui.ctx());
         self.save_layout_dialog(ui.ctx());
         self.hole_dialog(ui.ctx());
+        self.board_report_dialog(ui.ctx());
         self.vertex_dialog(ui.ctx());
         self.annotation_dialog(ui.ctx());
         self.history_dialog(ui.ctx());

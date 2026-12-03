@@ -45,11 +45,7 @@ impl DesktopApp {
                 .collect();
             let length: f64 = tracks
                 .iter()
-                .flat_map(|t| t.vertices.windows(2))
-                .map(|pair| {
-                    ((pair[1].x - pair[0].x) as f64).hypot((pair[1].y - pair[0].y) as f64)
-                        * 0.00000254
-                })
+                .map(|t| eda_engine::board_report::track_length_mm(t))
                 .sum();
             ui.label(format!(
                 "{} pads · {} tracks · {} vias",

@@ -1,5 +1,6 @@
 pub mod annotation;
 pub mod assembly;
+pub mod board_report;
 pub mod board_shape;
 pub mod checks;
 pub mod commands;

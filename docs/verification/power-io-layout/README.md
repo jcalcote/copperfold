@@ -21,3 +21,7 @@ Moved the lower-left corner to (2, 2) mm. Compared the live PCB before and after
 ## Move a routed board
 
 Compared every perimeter point, component position, track vertex and via position before and after a 2 mm diagonal translation. All moved by exactly (787400, 787400) native units. [Desktop capture](moved-board.png)
+
+## Inspect board specifications and layer usage
+
+Power IO reported 50 × 30 mm, 1500 mm², 17 components, 35 pads and eight vias. Top copper had 29 tracks totaling 163.830 mm. Bottom copper had six totaling 49.375 mm. [Desktop capture](information.png)
