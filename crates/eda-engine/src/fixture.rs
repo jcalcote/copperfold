@@ -459,6 +459,7 @@ pub fn power_io() -> ProjectState {
         footprints: footprint_list,
     };
     let output_job = OutputJob {
+        variant_id: None,
         id: Id::new_v4(),
         revision: 0,
         name: "Fabrication".into(),
@@ -501,6 +502,7 @@ pub fn power_io() -> ProjectState {
     .collect();
     documents.sort_by_key(|doc| doc.id);
     let manifest = Manifest {
+        variants: Default::default(),
         id: Id::new_v4(),
         name: "Power IO".into(),
         format_version: 1,

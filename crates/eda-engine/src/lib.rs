@@ -25,3 +25,7 @@ pub use shove::{install_tracks, push_slide};
 pub mod undo;
 
 pub use commands::{Command, CommandResult, Coordinate, Engine, EngineError, RouteLeg};
+
+pub mod variants;
+
+pub mod assembly_drawing;

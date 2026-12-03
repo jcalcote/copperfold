@@ -1,7 +1,12 @@
-use eda_model::{Id, Point, ProjectState};
+use crate::variants::effective;
+use eda_model::{
+    Id, Point, ProjectState,
+    project::{AssemblyOutput, AssemblyVariant},
+};
 use std::collections::HashMap;
 
 pub struct Placement<'a> {
+    pub footprint_id: Id,
     pub id: Id,
     pub designator: &'a str,
     pub value: &'a str,
@@ -9,6 +14,7 @@ pub struct Placement<'a> {
     pub position: Point,
     pub rotation: u16,
     pub bottom: bool,
+    pub source_id: Id,
 }
 pub fn placements(state: &ProjectState) -> Vec<Placement<'_>> {
     let parts: HashMap<_, _> = state
@@ -29,6 +35,8 @@ pub fn placements(state: &ProjectState) -> Vec<Placement<'_>> {
         .iter()
         .map(|c| Placement {
             id: c.id,
+            footprint_id: c.footprint_id,
+            source_id: c.source_component_id,
             designator: &c.designator,
             value: parts.get(&c.source_component_id).copied().unwrap_or(""),
             footprint: footprints.get(&c.footprint_id).copied().unwrap_or(""),
@@ -57,34 +65,113 @@ pub(crate) fn csv_row(out: &mut String, fields: &[&str]) {
     out.push_str("\r\n");
 }
 
+pub struct PlacementTable {
+    pub columns: Vec<String>,
+    pub rows: Vec<(Id, Vec<String>)>,
+}
+
+pub fn placement_table(state: &ProjectState) -> PlacementTable {
+    let enabled = |key| state.output_job.assembly_enabled(key);
+    let mils = enabled(AssemblyOutput::PlacementMils);
+    let unit = if mils { "mil" } else { "mm" };
+    let format = |value: f64| format!("{:.6}", value * if mils { 0.0001 } else { 0.00000254 });
+    let centers = enabled(AssemblyOutput::PlacementCenters);
+    let pad_one = enabled(AssemblyOutput::PlacementPadOne);
+    let mut columns = vec![
+        "Designator".into(),
+        "Comment".into(),
+        "Footprint".into(),
+        format!("Ref X ({unit})"),
+        format!("Ref Y ({unit})"),
+        "Rotation (deg)".into(),
+        "Side".into(),
+    ];
+    for (show, label) in [(centers, "Center"), (pad_one, "Pad")] {
+        if show {
+            columns.extend([format!("{label} X ({unit})"), format!("{label} Y ({unit})")]);
+        }
+    }
+    let variant = job_variant(state);
+    let footprints: HashMap<_, _> = state
+        .footprints
+        .footprints
+        .iter()
+        .map(|f| (f.id, f))
+        .collect();
+    let mut rows = Vec::new();
+    for p in placements(state) {
+        let (fitted, value) = effective(variant, p.source_id, p.value);
+        if !fitted {
+            continue;
+        }
+        let y_factor = if p.bottom && enabled(AssemblyOutput::FlipBottomY) {
+            -1.
+        } else {
+            1.
+        };
+        let mut row = vec![
+            p.designator.into(),
+            value.into(),
+            p.footprint.into(),
+            format(p.position.x as f64),
+            format(p.position.y as f64 * y_factor),
+            p.rotation.to_string(),
+            if p.bottom {
+                "Bottom".into()
+            } else {
+                "Top".into()
+            },
+        ];
+        if centers || pad_one {
+            let mut extents: Option<(Point, Point)> = None;
+            let mut first = None;
+            let mut ones = 0;
+            for pad in footprints
+                .get(&p.footprint_id)
+                .into_iter()
+                .flat_map(|f| &f.pads)
+            {
+                let delta = crate::geometry::rotate(pad.position, p.rotation, p.bottom);
+                let at = Point::new(p.position.x + delta.x, p.position.y + delta.y);
+                let (lo, hi) = extents.get_or_insert((at, at));
+                lo.x = lo.x.min(at.x);
+                lo.y = lo.y.min(at.y);
+                hi.x = hi.x.max(at.x);
+                hi.y = hi.y.max(at.y);
+                if pad.number == "1" {
+                    first = Some(at);
+                    ones += 1;
+                }
+            }
+            if centers {
+                let center = extents.map(|(lo, hi)| {
+                    [
+                        format(f64::midpoint(lo.x as f64, hi.x as f64)),
+                        format(f64::midpoint(lo.y as f64, hi.y as f64)),
+                    ]
+                });
+                row.extend(center.unwrap_or_default());
+            }
+            if pad_one {
+                let pad = first
+                    .filter(|_| ones == 1)
+                    .map(|at| [format(at.x as f64), format(at.y as f64 * y_factor)]);
+                row.extend(pad.unwrap_or_default());
+            }
+        }
+        rows.push((p.id, row));
+    }
+    PlacementTable { columns, rows }
+}
+
 pub fn pick_place(state: &ProjectState) -> String {
+    let table = placement_table(state);
     let mut out = String::new();
-    csv_row(
-        &mut out,
-        &[
-            "Designator",
-            "Comment",
-            "Footprint",
-            "Ref X (mm)",
-            "Ref Y (mm)",
-            "Rotation (deg)",
-            "Side",
-        ],
-    );
-    for row in placements(state) {
-        let x = format!("{:.6}", row.position.x as f64 * 0.00000254);
-        let y = format!("{:.6}", row.position.y as f64 * 0.00000254);
+    for row in std::iter::once(table.columns).chain(table.rows.into_iter().map(|(_, cells)| cells))
+    {
         csv_row(
             &mut out,
-            &[
-                row.designator,
-                row.value,
-                row.footprint,
-                &x,
-                &y,
-                &row.rotation.to_string(),
-                if row.bottom { "Bottom" } else { "Top" },
-            ],
+            &row.iter().map(String::as_str).collect::<Vec<_>>(),
         );
     }
     out
@@ -95,9 +182,32 @@ pub struct BomLine<'a> {
     pub value: &'a str,
     pub footprint: &'a str,
     pub designators: Vec<&'a str>,
+    pub fitted: bool,
+    pub symbol_id: Id,
+    pub footprint_id: Option<Id>,
 }
 
 pub fn bill_of_materials(state: &ProjectState) -> Vec<BomLine<'_>> {
+    bom_for(
+        state,
+        job_variant(state),
+        state
+            .output_job
+            .assembly_enabled(AssemblyOutput::BomNotFitted),
+    )
+}
+
+pub fn job_variant(s: &ProjectState) -> Option<&AssemblyVariant> {
+    s.output_job
+        .variant_id
+        .and_then(|id| s.manifest.variants.get(&id))
+}
+
+pub fn bom_for<'a>(
+    state: &'a ProjectState,
+    variant: Option<&'a AssemblyVariant>,
+    include_not_fitted: bool,
+) -> Vec<BomLine<'a>> {
     let symbols: HashMap<_, _> = state
         .symbols
         .symbols
@@ -112,16 +222,23 @@ pub fn bill_of_materials(state: &ProjectState) -> Vec<BomLine<'_>> {
         .collect();
     let mut groups = std::collections::BTreeMap::new();
     for part in &state.schematic.components {
+        let (fitted, comment) = effective(variant, part.id, &part.value);
+        if !fitted && !include_not_fitted {
+            continue;
+        }
         groups
-            .entry((part.symbol_id, part.value.as_str(), part.footprint_id))
+            .entry((part.symbol_id, comment, part.footprint_id, fitted))
             .or_insert_with(Vec::new)
             .push(part.designator.as_str());
     }
     let mut lines: Vec<_> = groups
         .into_iter()
-        .map(|((symbol, value, fp), mut designators)| {
+        .map(|((symbol, value, fp, fitted), mut designators)| {
             designators.sort_unstable();
             BomLine {
+                symbol_id: symbol,
+                footprint_id: fp,
+                fitted,
                 library_reference: symbols.get(&symbol).copied().unwrap_or(""),
                 value,
                 footprint: fp.and_then(|id| footprints.get(&id).copied()).unwrap_or(""),
@@ -135,27 +252,34 @@ pub fn bill_of_materials(state: &ProjectState) -> Vec<BomLine<'_>> {
 
 pub fn bom_csv(state: &ProjectState) -> String {
     let mut out = String::new();
-    csv_row(
-        &mut out,
-        &[
-            "Quantity",
-            "Designators",
-            "Comment",
-            "Library Reference",
-            "Footprint",
-        ],
-    );
+    let annotated = state
+        .output_job
+        .assembly_enabled(AssemblyOutput::BomNotFitted);
+    let mut header = vec![
+        "Quantity",
+        "Designators",
+        "Comment",
+        "Library Reference",
+        "Footprint",
+    ];
+    if annotated {
+        header.push("Fitted");
+    }
+    csv_row(&mut out, &header);
     for line in bill_of_materials(state) {
-        csv_row(
-            &mut out,
-            &[
-                &line.designators.len().to_string(),
-                &line.designators.join(", "),
-                line.value,
-                line.library_reference,
-                line.footprint,
-            ],
-        );
+        let quantity = line.designators.len().to_string();
+        let refs = line.designators.join(", ");
+        let mut row = vec![
+            quantity.as_str(),
+            &refs,
+            line.value,
+            line.library_reference,
+            line.footprint,
+        ];
+        if annotated {
+            row.push(if line.fitted { "Fitted" } else { "Not Fitted" });
+        }
+        csv_row(&mut out, &row);
     }
     out
 }

@@ -18,6 +18,8 @@ pub enum ExportError {
     CoordinateRange,
     #[error("drill diameter is below the NC Drill output resolution")]
     DrillDiameter,
+    #[error("Assembly variant: {0}")]
+    Variant(String),
     #[error("unrecognized or duplicate Gerber layer")]
     InvalidLayers,
     #[error("destination already exists and is not empty")]
@@ -38,8 +40,17 @@ pub struct OutputManifest {
     pub document_revisions: BTreeMap<String, u64>,
     pub job_id: Id,
     pub job_settings_sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assembly_variant: Option<ReleasedVariant>,
     pub validation_status: String,
     pub files: Vec<GeneratedFile>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReleasedVariant {
+    pub id: Id,
+    pub name: String,
+    pub manifest_revision: u64,
 }
 
 pub struct OutputInspection {
@@ -370,6 +381,27 @@ pub fn generate(
     revision: ProjectRevision,
     destination: &Path,
 ) -> Result<OutputManifest, ExportError> {
+    use eda_model::project::AssemblyOutput;
+    let variant = crate::assembly::job_variant(state);
+    if state.output_job.variant_id.is_some() && variant.is_none() {
+        return Err(ExportError::Variant(
+            "The selected variant is missing. Choose another in the Output Job.".into(),
+        ));
+    }
+    if let Some(v) = variant
+        && (state.output_job.assembly_enabled(AssemblyOutput::PickPlace)
+            || state
+                .output_job
+                .assembly_enabled(AssemblyOutput::AssemblyDrawings))
+    {
+        let problems = crate::variants::placement_problems(state, v);
+        if !problems.is_empty() {
+            return Err(ExportError::Variant(format!(
+                "Update PCB before generating assembly outputs: {}",
+                problems.join(", ")
+            )));
+        }
+    }
     if !eda_model::OutputJob::valid_layers(&state.output_job.gerber_layers) {
         return Err(ExportError::InvalidLayers);
     }
@@ -429,6 +461,35 @@ pub fn generate(
                 crate::assembly::bom_csv(state).as_bytes(),
             )?;
         }
+        if state
+            .output_job
+            .assembly_enabled(AssemblyOutput::ConsolidatedBom)
+        {
+            add(
+                "consolidated-bom.csv",
+                crate::variants::consolidated_bom(state).as_bytes(),
+            )?;
+        }
+        if state
+            .output_job
+            .assembly_enabled(AssemblyOutput::VariantReport)
+        {
+            add(
+                "variant-report.html",
+                crate::variants::detail_report(state, variant).as_bytes(),
+            )?;
+        }
+        if state
+            .output_job
+            .assembly_enabled(AssemblyOutput::AssemblyDrawings)
+        {
+            for (bottom, file) in [(false, "assembly-top.svg"), (true, "assembly-bottom.svg")] {
+                add(
+                    file,
+                    crate::assembly_drawing::drawing(state, bottom).as_bytes(),
+                )?;
+            }
+        }
         if state.output_job.drill_enabled {
             let tools = board_drills(state)?;
             for (name, holes) in &tools {
@@ -469,6 +530,13 @@ pub fn generate(
             project_revision: revision,
             document_revisions,
             job_id: state.output_job.id,
+            assembly_variant: state.output_job.variant_id.zip(variant).map(|(id, v)| {
+                ReleasedVariant {
+                    id,
+                    name: v.name.clone(),
+                    manifest_revision: state.manifest.revision,
+                }
+            }),
             job_settings_sha256: hash(&serde_json::to_vec(&state.output_job)?),
             validation_status: validation_status.into(),
             files,

@@ -17,6 +17,7 @@ These specifications turn the Altium Designer clone goal into observable behavio
 | [Native files](native-files.md) | Proposed contract | Manifest, CFB records, versioning, save, and recovery. |
 | [Rules](rules.md) | Proposed contract | First-slice ERC/DRC checks and fixture thresholds. |
 | [Outputs](outputs.md) | Proposed contract | Output job, Gerber, drill, reports, and revision manifest. |
+| [Assembly variants and placement outputs](assembly-variants.md) | Implemented subset | Population management, comparison, manufacturing drawings and variant-aware purchasing and placement. |
 | [Reference board](reference-board.md) | Proposed fixture | Datasheet-backed power and I/O netlist, package mappings, board constraints, and acceptance journeys. |
 
 The [implementation sequence](../plans/first-slice.md) maps these contracts to build gates. Both the empty ECO fixture and the [routed golden board](../../fixtures/power_io_routed) have checksummed native bytes; the latter also has readable footprint geometry and board layout exports. The accepted architectural decisions are indexed in [ADRs](../adr/README.md).

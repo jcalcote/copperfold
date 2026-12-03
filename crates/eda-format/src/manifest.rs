@@ -124,6 +124,8 @@ pub fn parse_project(source: &str) -> Result<Manifest, FormatError> {
     let mut documents = Vec::new();
     let mut constraints = Vec::new();
     let mut extensions = BTreeMap::new();
+    let mut variants = BTreeMap::new();
+    let mut variant_names = HashSet::new();
     let mut paths = HashSet::new();
     for (section_name, section) in sections {
         if let Some(suffix) = section_name.strip_prefix("document.") {
@@ -171,6 +173,55 @@ pub fn parse_project(source: &str) -> Result<Manifest, FormatError> {
                 value: get_string(&section, "value")?,
                 unit: get_string(&section, "unit")?,
             });
+        } else if let Some(suffix) = section_name.strip_prefix("extension.variant.") {
+            let variant_id: Id = suffix
+                .parse()
+                .map_err(|_| FormatError::Invalid("variant ID".into()))?;
+            let name = get_string(&section, "name")?;
+            if !eda_model::project::AssemblyVariant::valid_name(&name)
+                || !variant_names.insert(name.to_lowercase())
+            {
+                return Err(FormatError::Invalid(
+                    "empty or duplicate variant name".into(),
+                ));
+            }
+            let description = get_string(&section, "description")?;
+            let mut parts = BTreeMap::<Id, eda_model::project::PartVariation>::new();
+            for key in section
+                .keys()
+                .filter(|k| k.as_str() != "name" && k.as_str() != "description")
+            {
+                let (field, suffix) = key
+                    .split_once('.')
+                    .ok_or_else(|| FormatError::Invalid("variant field".into()))?;
+                let id: Id = suffix
+                    .parse()
+                    .map_err(|_| FormatError::Invalid("variant component ID".into()))?;
+                if id.to_string() != suffix {
+                    return Err(FormatError::Invalid(
+                        "noncanonical variant component ID".into(),
+                    ));
+                }
+                let variation = parts.entry(id).or_default();
+                match field {
+                    "not_fitted" if get_u64(&section, key)? == 1 => variation.not_fitted = true,
+                    "comment" => variation.comment = Some(get_string(&section, key)?),
+                    _ => return Err(FormatError::Invalid("invalid component variation".into())),
+                }
+            }
+            if variants
+                .insert(
+                    variant_id,
+                    eda_model::project::AssemblyVariant {
+                        name,
+                        description,
+                        parts,
+                    },
+                )
+                .is_some()
+            {
+                return Err(FormatError::Invalid("duplicate variant ID".into()));
+            }
         } else if section_name.starts_with("extension.") {
             extensions.insert(section_name, section);
         } else {
@@ -194,6 +245,7 @@ pub fn parse_project(source: &str) -> Result<Manifest, FormatError> {
         revision,
         documents,
         constraints,
+        variants,
         extensions,
     })
 }
@@ -206,6 +258,29 @@ pub fn write_project(manifest: &Manifest) -> Result<String, FormatError> {
     project.insert("name".into(), q(&manifest.name));
     project.insert("document_revision".into(), manifest.revision.to_string());
     sections.insert("project".into(), project);
+    let mut names = HashSet::new();
+    for (id, variant) in &manifest.variants {
+        if !eda_model::project::AssemblyVariant::valid_name(&variant.name)
+            || !names.insert(variant.name.to_lowercase())
+        {
+            return Err(FormatError::Invalid(
+                "invalid or duplicate variant name".into(),
+            ));
+        }
+        let mut fields = BTreeMap::from([
+            ("name".into(), q(&variant.name)),
+            ("description".into(), q(&variant.description)),
+        ]);
+        for (part, variation) in &variant.parts {
+            if variation.not_fitted {
+                fields.insert(format!("not_fitted.{part}"), "1".into());
+            }
+            if let Some(value) = &variation.comment {
+                fields.insert(format!("comment.{part}"), q(value));
+            }
+        }
+        sections.insert(format!("extension.variant.{id}"), fields);
+    }
     for doc in &manifest.documents {
         if !valid_relative_path(&doc.path) || doc.format_version != 1 {
             return Err(FormatError::Invalid("document reference".into()));
@@ -311,7 +386,22 @@ pub fn parse_output_job(source: &str) -> Result<OutputJob, FormatError> {
     if sections.keys().any(|name| !name.starts_with("extension.")) {
         return Err(FormatError::Invalid("unknown output section".into()));
     }
+    let variant_id = sections
+        .get_mut("extension.assembly")
+        .and_then(|section| section.remove("variant_id"))
+        .map(|v| {
+            serde_json::from_str::<Id>(&v)
+                .map_err(|_| FormatError::Invalid("output variant ID".into()))
+        })
+        .transpose()?;
+    if sections
+        .get("extension.assembly")
+        .is_some_and(BTreeMap::is_empty)
+    {
+        sections.remove("extension.assembly");
+    }
     Ok(OutputJob {
+        variant_id,
         id: get_id(&job, "id")?,
         revision: get_u64(&job, "document_revision")?,
         name: get_string(&job, "name")?,
@@ -327,6 +417,12 @@ pub fn write_output_job(job: &OutputJob) -> Result<String, FormatError> {
         return Err(FormatError::Invalid("Gerber layer list".into()));
     }
     let mut sections = job.extensions.clone();
+    if let Some(id) = job.variant_id {
+        sections
+            .entry("extension.assembly".into())
+            .or_default()
+            .insert("variant_id".into(), q(&id.to_string()));
+    }
     sections.insert(
         "job".into(),
         BTreeMap::from([

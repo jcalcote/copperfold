@@ -16,6 +16,7 @@ mod route_pick;
 mod schematic_nets;
 mod selection;
 mod similar;
+mod variants;
 mod vertices;
 mod zoom;
 use selection::{SchematicFilter, Selection};
@@ -334,6 +335,7 @@ pub struct DesktopApp {
     view_comments: bool,
     drill_group: Option<holes::DrillGroup>,
     panel_mode: holes::PcbPanelMode,
+    variants: variants::Manager,
     assembly_search: String,
     mask_visible: [bool; 2],
     paste_visible: [bool; 2],
@@ -479,6 +481,7 @@ impl DesktopApp {
             view_comments: false,
             drill_group: None,
             panel_mode: Default::default(),
+            variants: Default::default(),
             assembly_search: String::new(),
             mask_visible: [false; 2],
             paste_visible: [false; 2],
@@ -537,6 +540,7 @@ impl DesktopApp {
                                 selection::retain_present(ids, &state, tab);
                             }
                             self.ratsnest = ratsnest(&state);
+                            self.variants.refresh(&state);
                             self.state = Some(state);
                             if self.tab == Tab::Schematic {
                                 self.load_schematic_grid();
@@ -991,6 +995,8 @@ impl DesktopApp {
                 });
             }
             ui.menu_button("Project", |ui| {
+                if ui.button("Variants…").clicked(){self.variants.open=true;ui.close();}
+
                 if active && self.tab != Tab::OutputJob {
                     ui.menu_button("History & Version Control", |ui| {
                         if ui.button("Local History…").clicked() {
@@ -1256,6 +1262,7 @@ impl DesktopApp {
                     }
                 });
             ui.separator();
+            self.variant_project_tree(ui);
             ui.small(format!("{schematic_count} schematic parts"));
             ui.small(format!("{pcb_count} PCB parts · {net_count} nets"));
         }
@@ -1985,6 +1992,7 @@ impl DesktopApp {
         });
         ui.separator();
         ui.heading("Assembly Outputs");
+        self.assembly_job_controls(ui, state);
         let output = eda_model::project::AssemblyOutput::PickPlace;
         let mut enabled = state.output_job.assembly_enabled(output);
         if ui.checkbox(&mut enabled, "Pick and Place (CSV)").changed() {
@@ -2019,7 +2027,11 @@ impl DesktopApp {
                         for line in eda_engine::assembly::bill_of_materials(state) {
                             ui.label(line.designators.len().to_string());
                             ui.label(line.designators.join(", "));
-                            ui.label(line.value);
+                            ui.label(if line.fitted {
+                                line.value.to_owned()
+                            } else {
+                                format!("{} (Not Fitted)", line.value)
+                            });
                             ui.label(line.library_reference);
                             ui.label(line.footprint);
                             ui.end_row();
@@ -2281,6 +2293,18 @@ impl DesktopApp {
     fn toolbar(&mut self, ui: &mut egui::Ui) {
         if self.tab == Tab::OutputJob {
             return;
+        }
+        if let Some(v) = self
+            .variants
+            .active
+            .and_then(|id| self.state.as_ref()?.manifest.variants.get(&id))
+        {
+            ui.horizontal(|ui| {
+                ui.strong(format!("Assembly view · {}", v.name));
+                if ui.button("Show Base Design").clicked() {
+                    self.variants.active = None;
+                }
+            });
         }
         let old_tool = self.tool;
         ui.horizontal(|ui| {
@@ -2606,6 +2630,7 @@ impl DesktopApp {
             },
         );
         let pcb_options = PcbViewOptions {
+            variant: self.variants.active,
             mask: self.mask_visible,
             paste: self.paste_visible,
             top: self.view_top_copper
@@ -2632,7 +2657,13 @@ impl DesktopApp {
                     self.show_schematic_grid.then_some(self.grid),
                 );
             }
-            label_rects = draw_schematic(&painter, &state, &view, &self.selection);
+            label_rects = draw_schematic(
+                &painter,
+                &state,
+                &view,
+                &self.selection,
+                self.variants.active,
+            );
             if let Some((position, reason)) = rejected_wire_drag {
                 painter.text(
                     view.screen(position) + Vec2::new(12.0, 12.0),
@@ -4202,6 +4233,7 @@ impl eframe::App for DesktopApp {
         self.jump_dialog(ui.ctx());
         self.zoom_dialog(ui.ctx());
         self.similar_dialog(ui.ctx());
+        self.variant_manager(ui.ctx());
         self.designator_dialog(ui.ctx());
         self.net_name_dialog(ui.ctx());
     }
@@ -5170,6 +5202,7 @@ fn draw_schematic(
     state: &ProjectState,
     view: &View,
     selected: &Selection,
+    variant_id: Option<Id>,
 ) -> Vec<(Id, Rect)> {
     for wire in &state.schematic.wires {
         let selected_wire = selected.contains(wire.id);
@@ -5199,6 +5232,7 @@ fn draw_schematic(
             Color32::from_rgb(28, 110, 68),
         );
     }
+    let variant = variant_id.and_then(|id| state.manifest.variants.get(&id));
     for component in &state.schematic.components {
         let color = if selected.contains(component.id) {
             Color32::from_rgb(203, 92, 0)
@@ -5217,9 +5251,18 @@ fn draw_schematic(
                 symbol,
                 component.position,
                 component.rotation,
-                (&component.designator, &component.value),
+                (
+                    &component.designator,
+                    eda_engine::variants::effective(variant, component.id, &component.value).1,
+                ),
                 color,
             );
+            if variant.is_some() {
+                let points = symbol_body_corners(symbol).map(|at| {
+                    view.screen(symbol_world(component.position, at, component.rotation))
+                });
+                variants::mark_absent(painter, Rect::from_points(&points), variant, component.id);
+            }
         }
     }
     for (_, point) in eda_engine::connectivity::schematic_junctions(state) {
@@ -5255,6 +5298,7 @@ fn draw_schematic(
 
 #[derive(Clone, Copy)]
 struct PcbViewOptions {
+    variant: Option<Id>,
     mask: [bool; 2],
     paste: [bool; 2],
     designators: bool,
@@ -5532,6 +5576,9 @@ fn draw_pcb_overlay(
     by_id: &HashMap<Id, eda_engine::geometry::Copper>,
     options: PcbViewOptions,
 ) {
+    let variant = options
+        .variant
+        .and_then(|id| state.manifest.variants.get(&id));
     let values: HashMap<_, _> = if options.comments {
         state
             .schematic
@@ -5649,11 +5696,16 @@ fn draw_pcb_overlay(
                 color,
             );
         }
+        if !options.plotted {
+            variants::mark_absent(painter, rect, variant, component.source_component_id);
+        }
         if let Some(value) = values.get(&component.source_component_id) {
+            let (_, value) =
+                eda_engine::variants::effective(variant, component.source_component_id, value);
             painter.text(
                 rect.left_bottom() + Vec2::new(1., 2.),
                 egui::Align2::LEFT_TOP,
-                *value,
+                value,
                 egui::FontId::proportional(11.),
                 color,
             );

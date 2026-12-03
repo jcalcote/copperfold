@@ -1,0 +1,203 @@
+use crate::EngineError;
+use eda_model::{
+    Id, ProjectState,
+    project::{AssemblyVariant, PartVariation},
+};
+use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VariationEdit {
+    NotFitted(bool),
+    Comment(Option<String>),
+    Reset,
+}
+pub(crate) fn name(
+    s: &ProjectState,
+    name: &str,
+    except: Option<Id>,
+) -> Result<String, EngineError> {
+    let name = name.trim();
+    if !AssemblyVariant::valid_name(name)
+        || s.manifest
+            .variants
+            .iter()
+            .any(|(id, v)| Some(*id) != except && v.name.to_lowercase() == name.to_lowercase())
+    {
+        return Err(EngineError::InvalidVariant(
+            "Enter a unique variant name distinct from the base design".into(),
+        ));
+    }
+    Ok(name.into())
+}
+pub(crate) fn edit_parts(
+    s: &mut ProjectState,
+    id: Id,
+    parts: &[Id],
+    edit: VariationEdit,
+) -> Result<(), EngineError> {
+    let v = s
+        .manifest
+        .variants
+        .get_mut(&id)
+        .ok_or(EngineError::UnknownId)?;
+    let ids: HashSet<_> = parts.iter().copied().collect();
+    let current = s
+        .schematic
+        .components
+        .iter()
+        .filter(|p| ids.contains(&p.id))
+        .count();
+    if ids.is_empty() || ids.len() != parts.len() || current != ids.len() {
+        return Err(EngineError::InvalidVariant(
+            "Select existing schematic components for the variation".into(),
+        ));
+    }
+    for id in parts {
+        let part = v.parts.entry(*id).or_default();
+        match &edit {
+            VariationEdit::NotFitted(value) => part.not_fitted = *value,
+            VariationEdit::Comment(value) => part.comment = value.clone(),
+            VariationEdit::Reset => *part = PartVariation::default(),
+        }
+        if *part == PartVariation::default() {
+            v.parts.remove(id);
+        }
+    }
+    Ok(())
+}
+pub fn sorted(s: &ProjectState) -> Vec<(Id, &AssemblyVariant)> {
+    let mut rows: Vec<_> = s.manifest.variants.iter().map(|(id, v)| (*id, v)).collect();
+    rows.sort_unstable_by(|a, b| a.1.name.cmp(&b.1.name));
+    rows
+}
+/// Effective assembly state. New components inherit the base design automatically.
+pub fn effective<'a>(
+    variant: Option<&'a AssemblyVariant>,
+    id: Id,
+    base: &'a str,
+) -> (bool, &'a str) {
+    let part = variant.and_then(|v| v.parts.get(&id));
+    (
+        !part.is_some_and(|p| p.not_fitted),
+        part.and_then(|p| p.comment.as_deref()).unwrap_or(base),
+    )
+}
+
+pub fn consolidated_bom(s: &ProjectState) -> String {
+    use std::collections::BTreeMap;
+    let variants = sorted(s);
+    let mut header = vec![
+        "Library Reference",
+        "Comment",
+        "Footprint",
+        "Designators",
+        "Base design",
+    ];
+    header.extend(variants.iter().map(|(_, v)| v.name.as_str()));
+    let mut out = String::new();
+    crate::assembly::csv_row(&mut out, &header);
+    let mut groups = BTreeMap::new();
+    for (col, variant) in std::iter::once(None)
+        .chain(variants.iter().map(|(_, v)| Some(*v)))
+        .enumerate()
+    {
+        for line in crate::assembly::bom_for(s, variant, false) {
+            let key = (
+                line.library_reference,
+                line.value,
+                line.footprint,
+                line.symbol_id,
+                line.footprint_id,
+            );
+            let (counts, designators) = groups.entry(key).or_insert_with(|| {
+                (
+                    vec![0; variants.len() + 1],
+                    std::collections::BTreeSet::new(),
+                )
+            });
+            counts[col] = line.designators.len();
+            designators.extend(line.designators);
+        }
+    }
+    for ((symbol, value, fp, _, _), (counts, designators)) in groups {
+        let counts: Vec<_> = counts.iter().map(usize::to_string).collect();
+        let designators = designators.into_iter().collect::<Vec<_>>().join(", ");
+        let mut cells = vec![symbol, value, fp, &designators];
+        cells.extend(counts.iter().map(String::as_str));
+        crate::assembly::csv_row(&mut out, &cells);
+    }
+    out
+}
+
+pub(crate) fn escape_markup(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+pub fn detail_report(s: &ProjectState, v: Option<&AssemblyVariant>) -> String {
+    use std::fmt::Write;
+    let title = v.map_or("Base design", |v| &v.name);
+    let mut out = format!(
+        "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>{}</title><h1>{}</h1><p>{}</p><table><thead><tr><th>Designator</th><th>Base comment</th><th>Variant comment</th><th>Assembly</th></tr></thead><tbody>",
+        escape_markup(title),
+        escape_markup(title),
+        escape_markup(v.map_or("", |v| &v.description))
+    );
+    let mut parts: Vec<_> = s.schematic.components.iter().collect();
+    parts.sort_by_key(|p| (&p.designator, p.id));
+    for p in parts {
+        let (fitted, comment) = effective(v, p.id, &p.value);
+        writeln!(
+            out,
+            "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+            escape_markup(&p.designator),
+            escape_markup(&p.value),
+            escape_markup(comment),
+            if fitted { "Fitted" } else { "Not Fitted" }
+        )
+        .unwrap();
+    }
+    out.push_str("</tbody></table></html>\n");
+    out
+}
+
+/// Placement files depend on the applied ECO. A variant cannot assign a physical
+/// placement to a missing, stale or ambiguous source footprint.
+pub fn placement_problems(s: &ProjectState, v: &AssemblyVariant) -> Vec<String> {
+    use std::collections::HashMap;
+    let mut physical = HashMap::new();
+    let mut errors = Vec::new();
+    for p in &s.pcb.components {
+        if physical.insert(p.source_component_id, p).is_some() {
+            errors.push(format!("{} has duplicate PCB placements", p.designator));
+        }
+    }
+    for p in &s.schematic.components {
+        let pcb = physical.remove(&p.id);
+        if !effective(Some(v), p.id, &p.value).0
+            && !s
+                .output_job
+                .assembly_enabled(eda_model::project::AssemblyOutput::AssemblyDrawings)
+        {
+            continue;
+        }
+        match pcb {
+            None => errors.push(format!("{} has no PCB placement", p.designator)),
+            Some(c) if c.designator != p.designator || Some(c.footprint_id) != p.footprint_id => {
+                errors.push(format!("{} has a stale PCB placement", p.designator))
+            }
+            _ => {}
+        }
+    }
+    errors.extend(
+        physical
+            .values()
+            .map(|p| format!("{} has no schematic source", p.designator)),
+    );
+    errors.sort();
+    errors
+}

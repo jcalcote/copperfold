@@ -50,6 +50,7 @@ fn empty_project() -> (ProjectState, Id, Id) {
     };
     let state = ProjectState {
         manifest: Manifest {
+            variants: Default::default(),
             id: Id::new_v4(),
             name: "Test".into(),
             format_version: 1,
@@ -77,6 +78,7 @@ fn empty_project() -> (ProjectState, Id, Id) {
             footprints: vec![],
         },
         output_job: OutputJob {
+            variant_id: None,
             id: Id::new_v4(),
             revision: 0,
             name: "Output".into(),

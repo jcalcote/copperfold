@@ -1,0 +1,135 @@
+//! Assembly-side drawings use millimetres and keep lettering legible from the viewing side.
+use crate::{
+    assembly::{job_variant, placements},
+    variants::{effective, escape_markup},
+};
+use eda_model::{PadShape, Point, ProjectState};
+use std::{collections::HashMap, fmt::Write};
+
+const MM: f64 = 0.00000254;
+
+pub fn drawing(state: &ProjectState, bottom: bool) -> String {
+    let outline = &state.pcb.board.outline;
+    let xs = outline.iter().map(|p| p.x);
+    let ys = outline.iter().map(|p| p.y);
+    let min_x = xs.clone().min().unwrap_or(0) as f64 * MM;
+    let max_x = xs.max().unwrap_or(0) as f64 * MM;
+    let min_y = ys.clone().min().unwrap_or(0) as f64 * MM;
+    let max_y = ys.max().unwrap_or(0) as f64 * MM;
+    let project = |p: Point| {
+        let x = p.x as f64 * MM;
+        (
+            if bottom { max_x + min_x - x } else { x },
+            -(p.y as f64) * MM,
+        )
+    };
+    let variant = job_variant(state);
+    let side = if bottom { "Bottom" } else { "Top" };
+    let title = format!(
+        "{side} assembly · {}",
+        escape_markup(variant.map_or("Base design", |v| &v.name))
+    );
+    let (left, top) = (min_x - 4., -max_y - 4.);
+    let width = (max_x - min_x + 8.).max(36.);
+    let height = max_y - min_y + 13.;
+    let mut svg = format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width:.6}mm\" height=\"{height:.6}mm\" viewBox=\"{left:.6} {top:.6} {width:.6} {height:.6}\"><title>{title}</title>\n"
+    );
+    let points = outline
+        .iter()
+        .map(|&at| {
+            let (x, y) = project(at);
+            format!("{x:.6},{y:.6}")
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    writeln!(
+        svg,
+        "<polygon points=\"{points}\" fill=\"white\" stroke=\"#333\" stroke-width=\"0.16\"/>"
+    )
+    .unwrap();
+    let footprints: HashMap<_, _> = state
+        .footprints
+        .footprints
+        .iter()
+        .map(|f| (f.id, f))
+        .collect();
+    for p in placements(state).into_iter().filter(|p| p.bottom == bottom) {
+        let Some(fp) = footprints.get(&p.footprint_id) else {
+            continue;
+        };
+        let (fitted, comment) = effective(variant, p.source_id, p.value);
+        let world = |at| {
+            let d = crate::geometry::rotate(at, p.rotation, p.bottom);
+            project(Point::new(p.position.x + d.x, p.position.y + d.y))
+        };
+        let (cx, cy) = project(p.position);
+        let designator = escape_markup(p.designator);
+        let status = if fitted { "Fitted" } else { "Not Fitted" };
+        writeln!(
+            svg,
+            "<g id=\"p-{}\" data-fitted=\"{fitted}\"><title>{designator} · {} · {status}</title>",
+            p.id,
+            escape_markup(comment)
+        )
+        .unwrap();
+        let mut bounds = (cx, cy, cx, cy);
+        for pad in &fp.pads {
+            let (x, y) = world(pad.position);
+            let (w, h) = if matches!(p.rotation, 90 | 270) {
+                (pad.height, pad.width)
+            } else {
+                (pad.width, pad.height)
+            };
+            let (w, h) = (w as f64 * MM, h as f64 * MM);
+            let (x0, y0) = (x - w / 2., y - h / 2.);
+            bounds = (
+                bounds.0.min(x0),
+                bounds.1.min(y0),
+                bounds.2.max(x + w / 2.),
+                bounds.3.max(y + h / 2.),
+            );
+            let r = match pad.shape {
+                PadShape::Rectangle => 0.,
+                PadShape::RoundedRectangle => w.min(h) / 4.,
+                PadShape::Obround | PadShape::Circle => w.min(h) / 2.,
+            };
+            writeln!(svg,"<rect data-pad=\"{}\" x=\"{x0:.6}\" y=\"{y0:.6}\" width=\"{w:.6}\" height=\"{h:.6}\" rx=\"{r:.6}\" fill=\"#dddddd\" stroke=\"#555\" stroke-width=\"0.09\"/>",escape_markup(&pad.number)).unwrap();
+        }
+        for line in &fp.legend {
+            let points = line
+                .vertices
+                .iter()
+                .map(|&at| {
+                    let (x, y) = world(at);
+                    bounds = (
+                        bounds.0.min(x),
+                        bounds.1.min(y),
+                        bounds.2.max(x),
+                        bounds.3.max(y),
+                    );
+                    format!("{x:.6},{y:.6}")
+                })
+                .collect::<Vec<_>>()
+                .join(" ");
+            writeln!(svg,"<polyline points=\"{points}\" fill=\"none\" stroke=\"#333\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"{:.6}\"/>",line.width as f64*MM).unwrap();
+        }
+        let (x0, y0, x1, y1) = (
+            bounds.0 - 0.2,
+            bounds.1 - 0.2,
+            bounds.2 + 0.2,
+            bounds.3 + 0.2,
+        );
+        if !fitted {
+            writeln!(svg,"<path d=\"M{x0:.6} {y0:.6}L{x1:.6} {y1:.6}M{x0:.6} {y1:.6}L{x1:.6} {y0:.6}\" stroke=\"#b52231\" stroke-width=\"0.25\"/>").unwrap();
+        }
+        writeln!(svg,"<text x=\"{x0:.6}\" y=\"{:.6}\" font-family=\"sans-serif\" font-size=\"1.1\">{designator}</text></g>",y0-0.25).unwrap();
+    }
+    // Fit even a long variant name into the margin without changing the artwork scale.
+    let caption = format!("{side} assembly");
+    writeln!(svg,"<text x=\"{min_x:.6}\" y=\"{:.6}\" font-family=\"sans-serif\" font-size=\"1.5\">{caption}</text>",-min_y+3.).unwrap();
+    let label = variant.map_or("Base design", |v| v.name.as_str());
+    let font_size = 1.4_f64.min((width - 8.) / (label.chars().count().max(1) as f64));
+    writeln!(svg,"<text x=\"{min_x:.6}\" y=\"{:.6}\" font-family=\"sans-serif\" font-size=\"{font_size:.4}\">{}</text></svg>",-min_y+5.,escape_markup(label)).unwrap();
+    svg
+}

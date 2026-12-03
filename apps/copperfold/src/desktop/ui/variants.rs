@@ -1,0 +1,491 @@
+use super::*;
+use eda_engine::variants::{VariationEdit, effective, sorted};
+use eda_model::project::{AssemblyOutput, AssemblyVariant};
+
+pub(super) const BASE: &str = "[No Variations]";
+
+#[derive(Default)]
+pub(super) struct Manager {
+    pub open: bool,
+    pub active: Option<Id>,
+    comparison: Option<Id>,
+    differences: bool,
+    filter: String,
+    selected: HashSet<Id>,
+    comment: String,
+    form: Option<Form>,
+    message: String,
+}
+impl Manager {
+    pub(super) fn refresh(&mut self, s: &ProjectState) {
+        if self
+            .active
+            .is_some_and(|id| !s.manifest.variants.contains_key(&id))
+        {
+            self.active = None;
+            self.form = None;
+            self.selected.clear();
+        }
+        if self
+            .comparison
+            .is_some_and(|id| !s.manifest.variants.contains_key(&id))
+        {
+            self.comparison = None;
+        }
+        if !self.selected.is_empty() {
+            let available: HashSet<_> = s.schematic.components.iter().map(|p| p.id).collect();
+            self.selected.retain(|id| available.contains(id));
+        }
+    }
+}
+enum Action {
+    Add,
+    Copy(Id),
+    Edit(Id),
+    Delete(Id),
+}
+struct Form {
+    action: Action,
+    name: String,
+    description: String,
+    original: Option<(String, String)>,
+}
+
+fn name(s: &ProjectState, id: Option<Id>) -> &str {
+    id.map_or(BASE, |id| {
+        s.manifest
+            .variants
+            .get(&id)
+            .map_or("Missing variant", |v| v.name.as_str())
+    })
+}
+fn choice(ui: &mut egui::Ui, s: &ProjectState, key: &str, id: &mut Option<Id>) {
+    egui::ComboBox::from_id_salt(key)
+        .selected_text(name(s, *id))
+        .show_ui(ui, |ui| {
+            ui.selectable_value(id, None, BASE);
+            for (key, v) in sorted(s) {
+                ui.selectable_value(id, Some(key), &v.name);
+            }
+        });
+}
+fn mark(p: &egui::Painter, rect: Rect) {
+    let stroke = Stroke::new(2., Color32::from_rgb(206, 60, 69));
+    p.line_segment([rect.left_top(), rect.right_bottom()], stroke);
+    p.line_segment([rect.left_bottom(), rect.right_top()], stroke);
+}
+pub(super) fn mark_absent(
+    p: &egui::Painter,
+    rect: Rect,
+    variant: Option<&AssemblyVariant>,
+    source: Id,
+) {
+    if variant
+        .and_then(|v| v.parts.get(&source))
+        .is_some_and(|p| p.not_fitted)
+    {
+        mark(p, rect);
+    }
+}
+
+impl DesktopApp {
+    pub(super) fn variant_project_tree(&mut self, ui: &mut egui::Ui) {
+        let Some(s) = &self.state else {
+            return;
+        };
+        egui::CollapsingHeader::new("Variants").show(ui, |ui| {
+            ui.selectable_value(&mut self.variants.active, None, BASE);
+            for (id, v) in sorted(s) {
+                ui.selectable_value(&mut self.variants.active, Some(id), &v.name)
+                    .on_hover_text(&v.description);
+            }
+            if ui.button("Variant Management…").clicked() {
+                self.variants.open = true;
+            }
+        });
+    }
+    pub(super) fn variant_manager(&mut self, ctx: &egui::Context) {
+        if !self.variants.open {
+            return;
+        }
+        let Some(s) = &self.state else {
+            return;
+        };
+        let m = &mut self.variants;
+        let mut open = true;
+        let mut command = None;
+        let mut select_created = None;
+        let mut locate = None;
+        egui::Window::new("Variant Management")
+            .open(&mut open)
+            .default_width(680.)
+            .show(ctx, |ui| {
+                let previous = m.active;
+                ui.horizontal_wrapped(|ui| {
+                    choice(ui, s, "edit_variant", &mut m.active);
+                    if ui.button("Add Variant").clicked() {
+                        m.form = Some(Form {
+                            action: Action::Add,
+                            name: String::new(),
+                            description: String::new(),
+                            original: None,
+                        });
+                    }
+                    if let Some(id) = m.active
+                        && let Some(v) = s.manifest.variants.get(&id)
+                    {
+                        for (label, action) in [
+                            ("Copy", Action::Copy(id)),
+                            ("Edit", Action::Edit(id)),
+                            ("Delete", Action::Delete(id)),
+                        ] {
+                            if ui.button(label).clicked() {
+                                let name = if matches!(action, Action::Copy(_)) {
+                                    format!("{} copy", v.name)
+                                } else {
+                                    v.name.clone()
+                                };
+                                m.form = Some(Form {
+                                    action,
+                                    name,
+                                    description: v.description.clone(),
+                                    original: Some((v.name.clone(), v.description.clone())),
+                                });
+                            }
+                        }
+                    }
+                });
+                if previous != m.active {
+                    m.form = None;
+                    m.selected.clear();
+                    m.comment.clear();
+                    m.message.clear();
+                }
+                if !m.message.is_empty() {
+                    ui.label(&m.message);
+                }
+                if let Some(form) = &mut m.form {
+                    let deleting = matches!(form.action, Action::Delete(_));
+                    let stale = match form.action {
+                        Action::Delete(id) | Action::Edit(id) => {
+                            s.manifest.variants.get(&id).is_none_or(|v| {
+                                form.original.as_ref()
+                                    != Some(&(v.name.clone(), v.description.clone()))
+                            })
+                        }
+                        _ => false,
+                    };
+                    if deleting {
+                        ui.label(format!("Delete assembly variant “{}”?", form.name));
+                    } else {
+                        egui::Grid::new("variant_identity").show(ui, |ui| {
+                            ui.label("Name");
+                            ui.add(egui::TextEdit::singleline(&mut form.name).desired_width(260.));
+                            ui.end_row();
+                            ui.label("Description");
+                            ui.add(
+                                egui::TextEdit::singleline(&mut form.description)
+                                    .desired_width(260.),
+                            );
+                            ui.end_row();
+                        });
+                    }
+                    if stale {
+                        ui.label("This variant changed. Cancel and reopen its details.");
+                    }
+                    let mut cancel = false;
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add_enabled(
+                                !stale && !form.name.trim().is_empty(),
+                                egui::Button::new(if deleting {
+                                    "Confirm deletion"
+                                } else {
+                                    "Save Variant"
+                                }),
+                            )
+                            .clicked()
+                        {
+                            let name = form.name.trim().to_owned();
+                            let description = form.description.clone();
+                            command = Some(match form.action {
+                                Action::Add | Action::Copy(_) => {
+                                    select_created = Some(name.clone());
+                                    Command::CreateVariant {
+                                        name,
+                                        description,
+                                        copy_from: if let Action::Copy(id) = form.action {
+                                            Some(id)
+                                        } else {
+                                            None
+                                        },
+                                    }
+                                }
+                                Action::Edit(id) => Command::EditVariant {
+                                    variant_id: id,
+                                    name,
+                                    description,
+                                },
+                                Action::Delete(id) => Command::DeleteVariant { variant_id: id },
+                            });
+                        }
+                        cancel = ui.button("Cancel").clicked();
+                    });
+                    if cancel {
+                        m.form = None;
+                        m.message.clear();
+                    }
+                    return;
+                }
+                let current = m.active.and_then(|id| s.manifest.variants.get(&id));
+                if let Some(v) = current
+                    && !v.description.is_empty()
+                {
+                    ui.label(&v.description);
+                }
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Compare with");
+                    choice(ui, s, "compare_variant", &mut m.comparison);
+                    ui.checkbox(&mut m.differences, "Differences only");
+                });
+                let comparison = m.comparison.and_then(|id| s.manifest.variants.get(&id));
+                ui.add(
+                    egui::TextEdit::singleline(&mut m.filter)
+                        .hint_text("Filter designators or comments"),
+                );
+                let query = m.filter.trim().to_lowercase();
+                let mut rows: Vec<_> = s
+                    .schematic
+                    .components
+                    .iter()
+                    .filter_map(|p| {
+                        let actual = effective(current, p.id, &p.value);
+                        let compare = effective(comparison, p.id, &p.value);
+                        ((!m.differences || actual != compare)
+                            && [p.designator.as_str(), actual.1, compare.1]
+                                .iter()
+                                .any(|v| v.to_lowercase().contains(&query)))
+                        .then_some((p, actual, compare))
+                    })
+                    .collect();
+                rows.sort_by_key(|r| (&r.0.designator, r.0.id));
+                ui.horizontal(|ui| {
+                    ui.label(format!(
+                        "{} shown · {} selected",
+                        rows.len(),
+                        m.selected.len()
+                    ));
+                    if ui.button("Select shown").clicked() {
+                        m.selected = rows.iter().map(|r| r.0.id).collect();
+                    }
+                    if ui.button("Clear selection").clicked() {
+                        m.selected.clear();
+                    }
+                });
+                egui::ScrollArea::both()
+                    .id_salt("variant_parts")
+                    .max_height(260.)
+                    .show(ui, |ui| {
+                        egui::Grid::new("variant_parts_grid")
+                            .striped(true)
+                            .show(ui, |ui| {
+                                for label in [
+                                    "Designator",
+                                    "Assembly",
+                                    "Comment",
+                                    "Compared assembly",
+                                    "Compared comment",
+                                ] {
+                                    ui.strong(label);
+                                }
+                                ui.end_row();
+                                for (p, (fitted, comment), (other, comp_comment)) in rows {
+                                    let mut selected = m.selected.contains(&p.id);
+                                    if ui.checkbox(&mut selected, &p.designator).changed() {
+                                        if selected {
+                                            m.selected.insert(p.id);
+                                            m.comment = comment.into();
+                                        } else {
+                                            m.selected.remove(&p.id);
+                                        }
+                                    }
+                                    ui.label(if fitted { "Fitted" } else { "Not Fitted" });
+                                    ui.label(comment);
+                                    ui.label(if other { "Fitted" } else { "Not Fitted" });
+                                    ui.label(comp_comment);
+                                    ui.end_row();
+                                }
+                            });
+                    });
+                if let Some(variant_id) = m.active {
+                    ui.add_enabled_ui(!m.selected.is_empty(), |ui| {
+                        let mut change = None;
+                        ui.horizontal_wrapped(|ui| {
+                            if ui.button("Not Fitted").clicked() {
+                                change = Some(VariationEdit::NotFitted(true));
+                            }
+                            if ui.button("Fitted").clicked() {
+                                change = Some(VariationEdit::NotFitted(false));
+                            }
+                            if ui.button("Reset to Base").clicked() {
+                                change = Some(VariationEdit::Reset);
+                            }
+                        });
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label("Comment");
+                            ui.text_edit_singleline(&mut m.comment);
+                            if ui.button("Set Comment").clicked() {
+                                change = Some(VariationEdit::Comment(Some(m.comment.clone())));
+                            }
+                            if ui.button("Inherit Comment").clicked() {
+                                change = Some(VariationEdit::Comment(None));
+                            }
+                        });
+                        if let Some(change) = change {
+                            let mut component_ids: Vec<_> = m.selected.iter().copied().collect();
+                            component_ids.sort_unstable();
+                            command = Some(Command::VaryComponents {
+                                variant_id,
+                                component_ids,
+                                change,
+                            });
+                        }
+                    });
+                }
+                if m.selected.len() == 1
+                    && let Some(source) = m.selected.iter().next()
+                {
+                    ui.horizontal(|ui| {
+                        if let Some(p) = s.schematic.components.iter().find(|p| p.id == *source)
+                            && ui.button("Locate on Schematic").clicked()
+                        {
+                            locate = Some((Tab::Schematic, p.id, p.position));
+                        }
+                        if let Some(p) = s
+                            .pcb
+                            .components
+                            .iter()
+                            .find(|p| p.source_component_id == *source)
+                            && ui.button("Locate on PCB").clicked()
+                        {
+                            locate = Some((Tab::Pcb, p.id, p.position));
+                        }
+                    });
+                }
+            });
+        self.variants.open = open;
+        if let Some(command) = command {
+            if self.execute_result(command) {
+                self.variants.form = None;
+                self.variants.message.clear();
+                if let Some(created) = select_created {
+                    self.variants.active = self.state.as_ref().and_then(|s| {
+                        s.manifest
+                            .variants
+                            .iter()
+                            .find(|(_, v)| v.name == created)
+                            .map(|(id, _)| *id)
+                    });
+                }
+            } else {
+                self.variants.message = self.status.clone();
+            }
+        }
+        if let Some((tab, id, at)) = locate {
+            self.select_tab(tab);
+            self.selection.replace(Some(id));
+            self.focused = Some((tab, at));
+            self.jump_marker = self.focused;
+            self.variants.open = false;
+        }
+    }
+
+    pub(super) fn assembly_job_controls(&mut self, ui: &mut egui::Ui, s: &ProjectState) {
+        let mut choice_id = s.output_job.variant_id;
+        ui.horizontal(|ui| {
+            ui.label("Assembly variant");
+            choice(ui, s, "job_variant", &mut choice_id);
+        });
+        if choice_id != s.output_job.variant_id {
+            self.execute(Command::SetOutputVariant {
+                variant_id: choice_id,
+            });
+        }
+        if let Some(id) = s.output_job.variant_id {
+            if let Some(v) = s.manifest.variants.get(&id) {
+                if s.output_job.assembly_enabled(AssemblyOutput::PickPlace)
+                    || s.output_job
+                        .assembly_enabled(AssemblyOutput::AssemblyDrawings)
+                {
+                    for message in eda_engine::variants::placement_problems(s, v) {
+                        ui.colored_label(Color32::DARK_RED, message);
+                    }
+                }
+            } else {
+                ui.label(
+                    "Selected variant is missing. Choose an available variant before generation.",
+                );
+            }
+        }
+        for (output, label) in [
+            (AssemblyOutput::AssemblyDrawings, "Assembly Drawings (SVG)"),
+            (AssemblyOutput::BomNotFitted, "Show Not Fitted in BOM"),
+            (AssemblyOutput::ConsolidatedBom, "Consolidated BOM (CSV)"),
+            (
+                AssemblyOutput::VariantReport,
+                "Detailed Variant Report (HTML)",
+            ),
+        ] {
+            let mut enabled = s.output_job.assembly_enabled(output);
+            if ui.checkbox(&mut enabled, label).changed() {
+                self.execute(Command::SetAssemblyOutput { output, enabled });
+            }
+        }
+        egui::CollapsingHeader::new("Pick and Place Setup").show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                for (output, label) in [
+                    (AssemblyOutput::PlacementCenters, "Center X/Y"),
+                    (AssemblyOutput::PlacementPadOne, "Pad 1 X/Y"),
+                    (AssemblyOutput::PlacementMils, "Imperial (mil)"),
+                    (AssemblyOutput::FlipBottomY, "Y-flip bottom Ref and Pad"),
+                ] {
+                    let mut enabled = s.output_job.assembly_enabled(output);
+                    if ui.checkbox(&mut enabled, label).changed() {
+                        self.execute(Command::SetAssemblyOutput { output, enabled });
+                    }
+                }
+            });
+            let table = eda_engine::assembly::placement_table(s);
+            ui.label(format!("{} placements", table.rows.len()));
+            egui::ScrollArea::both()
+                .id_salt("placement_preview")
+                .max_height(180.)
+                .show(ui, |ui| {
+                    egui::Grid::new("preview_placement_grid")
+                        .striped(true)
+                        .show(ui, |ui| {
+                            for title in table.columns {
+                                ui.strong(title);
+                            }
+                            ui.end_row();
+                            for (id, row) in table.rows {
+                                let mut cells = row.into_iter();
+                                if let Some(designator) = cells.next()
+                                    && ui.link(designator).clicked()
+                                    && let Some(p) = s.pcb.components.iter().find(|p| p.id == id)
+                                {
+                                    self.select_tab(Tab::Pcb);
+                                    self.selection.replace(Some(id));
+                                    self.focused = Some((Tab::Pcb, p.position));
+                                    self.jump_marker = self.focused;
+                                }
+                                for cell in cells {
+                                    ui.label(cell);
+                                }
+                                ui.end_row();
+                            }
+                        });
+                });
+        });
+    }
+}

@@ -124,3 +124,7 @@ The desktop Local History dialog and session API can stage a retained schematic 
 PCB component record 41 can include a manual overlay designator. Fields 8–13 store local X and Y (native i64), quarter-turn rotation (u16), text height and stroke width (native i64), and visibility (bool). All six must agree as a set. Height must exceed a positive stroke. Absence keeps the legacy placement and encoding.
 
 PCB pad record 42 optionally stores the placed pad’s solder and paste radial expansions in fields 5 and 6 (native i64). A missing field inherits the applicable rule. Via record 45 optionally stores top and bottom tenting in boolean fields 7 and 8. Absence means exposed. These fields leave earlier documents byte-identical until edited.
+
+### Assembly variants
+
+The optional `[extension.variant.<uuid>]` manifest section stores quoted name and description. Each exception uses `not_fitted.<schematic-component-uuid> = 1` or `comment.<schematic-component-uuid>` with a quoted UTF-8 string. Absence means inherit. The Output Job’s `extension.assembly` section optionally stores a quoted `variant_id` and independent file and placement-column flags. Old jobs keep their original columns. [Decision 0011](../adr/0011-assembly-variants.md)

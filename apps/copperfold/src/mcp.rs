@@ -36,6 +36,18 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
         };
         properties.insert((*name).into(), json!({"type": kind}));
     }
+    if tool == "eda.outputs_set_assembly" {
+        properties.insert("output".into(),json!({"enum":["pick_place","bill_of_materials","bom_not_fitted","consolidated_bom","variant_report","placement_centers","placement_pad_one","placement_mils","flip_bottom_y","assembly_drawings"]}));
+    }
+    if tool == "eda.variant_create" {
+        properties.insert("copy_from".into(), json!({"type":["string","null"]}));
+    }
+    if tool == "eda.outputs_set_variant" {
+        properties.insert("variant_id".into(), json!({"type":["string","null"]}));
+    }
+    if tool == "eda.variant_set_components" {
+        properties.insert("change".into(),json!({"oneOf":[{"const":"reset"},{"type":"object","required":["not_fitted"],"properties":{"not_fitted":{"type":"boolean"}},"additionalProperties":false},{"type":"object","required":["comment"],"properties":{"comment":{"type":["string","null"]}},"additionalProperties":false}]}));
+    }
     if tool == "eda.pcb_set_pad_expansions" {
         for key in ["mask_expansion", "paste_expansion"] {
             properties.insert(key.into(), json!({"type":["integer","null"]}));
@@ -96,6 +108,11 @@ fn definitions() -> Vec<Tool> {
         ("eda.library_preview", "Preview the native definitions, mapping and limitations of a library device.", vec!["provider","source","key"]),
         ("eda.library_import", "Import a device and footprint into the project for offline placement.", vec!["expected_revision","provider","source","key"]),
         ("eda.project_open", "Return this server's attached visible or background project session.", vec![]),
+        ("eda.variant_create","Create a named assembly variant or copy an existing population.",vec!["expected_revision","name","description"]),
+        ("eda.variant_edit","Edit variant name and description without changing its identity.",vec!["expected_revision","variant_id","name","description"]),
+        ("eda.variant_delete","Remove a variant that is not selected by the Output Job.",vec!["expected_revision","variant_id"]),
+        ("eda.variant_set_components","Edit fitted state or comment, or reset component variations by schematic ID.",vec!["expected_revision","variant_id","component_ids","change"]),
+        ("eda.outputs_set_variant","Select a saved variant for assembly outputs. Null selects the base design.",vec!["expected_revision","variant_id"]),
         ("eda.history_actions","Describe the undo and redo tips, including action, origin and transaction ID.",vec![]),
         ("eda.project_get", "Read the project tree and revision token.", vec![]),
         ("eda.pcb_set_via_tenting","Cover or expose selected vias on each face; null leaves that face unchanged.",vec!["expected_revision","via_ids","top","bottom"]),
@@ -254,6 +271,11 @@ impl EdaMcp {
             }
             _ => {
                 let command_name = match name {
+                    "eda.variant_create"=>"create_variant",
+                    "eda.variant_edit"=>"edit_variant",
+                    "eda.variant_delete"=>"delete_variant",
+                    "eda.variant_set_components"=>"vary_components",
+                    "eda.outputs_set_variant"=>"set_output_variant",
                     "eda.schematic_add_component" => "add_component",
                     "eda.pcb_set_via_tenting"=>"set_via_tenting",
                     "eda.pcb_set_pad_expansions"=>"set_pad_expansions",

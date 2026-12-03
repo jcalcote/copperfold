@@ -77,6 +77,27 @@ pub enum Command {
     RemoveMountingHole {
         hole_id: Id,
     },
+    CreateVariant {
+        name: String,
+        description: String,
+        copy_from: Option<Id>,
+    },
+    EditVariant {
+        variant_id: Id,
+        name: String,
+        description: String,
+    },
+    DeleteVariant {
+        variant_id: Id,
+    },
+    VaryComponents {
+        variant_id: Id,
+        component_ids: Vec<Id>,
+        change: crate::variants::VariationEdit,
+    },
+    SetOutputVariant {
+        variant_id: Option<Id>,
+    },
     SetAssemblyOutput {
         output: eda_model::project::AssemblyOutput,
         enabled: bool,
@@ -301,6 +322,8 @@ pub struct CommandResult {
 pub enum EngineError {
     #[error("Select only tracks and vias to remove routed copper")]
     InvalidCopperSelection,
+    #[error("{0}")]
+    InvalidVariant(String),
     #[error("library import: {0}")]
     LibraryImport(String),
     #[error("stale project revision")]
@@ -333,6 +356,7 @@ impl EngineError {
     #[must_use]
     pub fn code(&self) -> &'static str {
         match self {
+            Self::InvalidVariant(_) => "InvalidVariant",
             Self::LibraryImport(_) => "LibraryImport",
             Self::StaleRevision { .. } => "StaleRevision",
             Self::InvalidCopperSelection => "InvalidCopperSelection",
@@ -1406,6 +1430,74 @@ fn apply(state: &mut ProjectState, command: Command) -> Result<ApplyEffects, Eng
             Ok((vec![hole_id], vec![state.pcb.id], vec![]))
         }
 
+        Command::CreateVariant {
+            name,
+            description,
+            copy_from,
+        } => {
+            let name = crate::variants::name(state, &name, None)?;
+            let parts = match copy_from {
+                Some(id) => state
+                    .manifest
+                    .variants
+                    .get(&id)
+                    .ok_or(EngineError::UnknownId)?
+                    .parts
+                    .clone(),
+                None => Default::default(),
+            };
+            let id = Id::new_v4();
+            state.manifest.variants.insert(
+                id,
+                eda_model::project::AssemblyVariant {
+                    name,
+                    description,
+                    parts,
+                },
+            );
+            Ok((vec![id], vec![state.manifest.id], vec![]))
+        }
+        Command::EditVariant {
+            variant_id,
+            name,
+            description,
+        } => {
+            let name = crate::variants::name(state, &name, Some(variant_id))?;
+            let variant = state
+                .manifest
+                .variants
+                .get_mut(&variant_id)
+                .ok_or(EngineError::UnknownId)?;
+            variant.name = name;
+            variant.description = description;
+            Ok((vec![variant_id], vec![state.manifest.id], vec![]))
+        }
+        Command::DeleteVariant { variant_id } => {
+            if state.output_job.variant_id == Some(variant_id) {
+                return Err(EngineError::InvalidVariant("Select another assembly variant in the Output Job before deleting this variant".into()));
+            }
+            state
+                .manifest
+                .variants
+                .remove(&variant_id)
+                .ok_or(EngineError::UnknownId)?;
+            Ok((vec![variant_id], vec![state.manifest.id], vec![]))
+        }
+        Command::VaryComponents {
+            variant_id,
+            component_ids,
+            change,
+        } => {
+            crate::variants::edit_parts(state, variant_id, &component_ids, change)?;
+            Ok((component_ids, vec![state.manifest.id], vec![]))
+        }
+        Command::SetOutputVariant { variant_id } => {
+            if variant_id.is_some_and(|id| !state.manifest.variants.contains_key(&id)) {
+                return Err(EngineError::UnknownId);
+            }
+            state.output_job.variant_id = variant_id;
+            Ok((vec![state.output_job.id], vec![state.output_job.id], vec![]))
+        }
         Command::SetAssemblyOutput { output, enabled } => {
             if state.output_job.assembly_enabled(output) == enabled {
                 return Ok((vec![], vec![], vec![]));

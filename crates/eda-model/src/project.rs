@@ -29,7 +29,33 @@ pub struct Manifest {
     pub revision: u64,
     pub documents: Vec<DocumentRef>,
     pub constraints: Vec<Constraint>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub variants: BTreeMap<Id, AssemblyVariant>,
     pub extensions: BTreeMap<String, BTreeMap<String, String>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AssemblyVariant {
+    pub name: String,
+    pub description: String,
+    pub parts: BTreeMap<Id, PartVariation>,
+}
+
+impl AssemblyVariant {
+    pub fn valid_name(name: &str) -> bool {
+        !name.is_empty()
+            && name.trim() == name
+            && !name.chars().any(char::is_control)
+            && !["Base design", "[No Variations]"]
+                .iter()
+                .any(|base| name.eq_ignore_ascii_case(base))
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PartVariation {
+    pub not_fitted: bool,
+    pub comment: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -48,6 +74,8 @@ pub struct OutputJob {
     pub revision: u64,
     pub name: String,
     pub gerber_layers: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub variant_id: Option<Id>,
     pub drill_enabled: bool,
     pub drc_enabled: bool,
     pub extensions: BTreeMap<String, BTreeMap<String, String>>,
@@ -68,11 +96,27 @@ pub struct ProjectState {
 pub enum AssemblyOutput {
     PickPlace,
     BillOfMaterials,
+    BomNotFitted,
+    ConsolidatedBom,
+    VariantReport,
+    PlacementCenters,
+    PlacementPadOne,
+    PlacementMils,
+    FlipBottomY,
+    AssemblyDrawings,
 }
 impl AssemblyOutput {
     fn key(self) -> &'static str {
         match self {
             Self::BillOfMaterials => "bill_of_materials",
+            Self::BomNotFitted => "bom_not_fitted",
+            Self::ConsolidatedBom => "consolidated_bom",
+            Self::PlacementCenters => "placement_centers",
+            Self::PlacementPadOne => "placement_pad_one",
+            Self::PlacementMils => "placement_mils",
+            Self::AssemblyDrawings => "assembly_drawings",
+            Self::FlipBottomY => "flip_bottom_y",
+            Self::VariantReport => "variant_report",
             Self::PickPlace => "pick_place",
         }
     }
