@@ -37,7 +37,7 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
         properties.insert("push_obstacles".into(),json!({"type":"boolean","default":false,"description":"Displace eligible neighboring tracks with clearance checks in the same transaction"}));
     }
     if tool == "eda.pcb_slide_track_segment" {
-        properties.insert("zero_miter".into(), json!({"type":"boolean","default":false,"description":"Allow a diagonal between perpendicular legs to shrink to a square corner"}));
+        properties.insert("zero_miter".into(), json!({"type":"boolean","default":false,"description":"Allow a shrinking segment to disappear where its adjoining legs meet"}));
     }
     if tool == "eda.object_find" {
         properties.insert("kind".into(), json!({"type":"string"}));

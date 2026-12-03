@@ -144,59 +144,156 @@ pub(crate) fn board(state: &mut ProjectState) -> Vec<Id> {
     }
 }
 
-/// Endpoint geometry at the tightest allowed chamfer between perpendicular legs.
-pub(super) struct MiterLimit {
-    pub distance: i128,
-    ends: (Point, Point),
+fn direction(a: Point, b: Point) -> Option<(i128, i128)> {
+    let x = i128::from(b.x) - i128::from(a.x);
+    let y = i128::from(b.y) - i128::from(a.y);
+    ((x != 0 || y != 0) && (x == 0 || y == 0 || x.abs() == y.abs()))
+        .then_some((x.signum(), y.signum()))
 }
 
-impl MiterLimit {
-    pub fn reached(track: &Track, index: usize, distance: i128, zero: bool) -> Option<Self> {
-        let start = index.checked_sub(1)?;
-        let [prev, a, b, next] = *track.vertices.get(start..)?.first_chunk::<4>()?;
-        let corner = if prev.x == a.x && b.y == next.y {
-            Point::new(a.x, b.y)
-        } else if prev.y == a.y && b.x == next.x {
-            Point::new(b.x, a.y)
-        } else {
-            return None;
-        };
-        let delta = |a: i64, b: i64| i128::from(a) - i128::from(b);
-        let (dx, dy) = (delta(b.x, a.x), delta(b.y, a.y));
-        if dx == 0 || dx.abs() != dy.abs() {
+// Along-track motion at one end of a sliding segment. An existing leg follows
+// its supporting line, reflecting at its anchor if the slide passes that point.
+// A fixed terminal acquires a 45° leg. Distances are doubled here so half-grid
+// intersections can be handled without rounding either connected leg.
+#[derive(Clone, Copy)]
+struct SlideEnd {
+    point: Point,
+    rate: i128,
+    reflection: Option<i128>,
+    follows_leg: bool,
+}
+
+impl SlideEnd {
+    fn terminal(point: Point, rate: i128) -> Self {
+        Self {
+            point,
+            rate,
+            reflection: None,
+            follows_leg: false,
+        }
+    }
+
+    fn follow(mut self, neighbor: Option<&Point>, tangent: (i128, i128), sign: i128) -> Self {
+        if let Some(&p) = neighbor
+            && let Some((ux, uy)) = direction(p, self.point)
+        {
+            let (tx, ty) = tangent;
+            let cross = tx * uy - ty * ux;
+            if cross != 0 {
+                self.follows_leg = true;
+                self.rate = sign * (tx * ux + ty * uy) / cross;
+                let x = i128::from(self.point.x) - i128::from(p.x);
+                let y = i128::from(self.point.y) - i128::from(p.y);
+                let at = -2 * sign * (tx * y - ty * x) / (tx * tx + ty * ty);
+                self.reflection = (at > 0).then_some(at);
+            }
+        }
+        self
+    }
+
+    fn along(self, travel: i128) -> i128 {
+        let run = self
+            .reflection
+            .map_or(travel, |at| travel.min(at) - (travel - at).max(0));
+        self.rate * run
+    }
+
+    fn position(self, tangent: (i128, i128), sign: i128, travel: i128) -> Option<Point> {
+        let (tx, ty) = tangent;
+        let along = self.along(travel);
+        let x = tx * along - ty * sign * travel;
+        let y = ty * along + tx * sign * travel;
+        if x % 2 != 0 || y % 2 != 0 {
             return None;
         }
-        // Both legs must extend toward the shared corner. A zigzag has a
-        // perpendicular pair too, but its fixed vertices lie on the other side.
-        let heading = |a: Point, b: Point| (delta(b.x, a.x).signum(), delta(b.y, a.y).signum());
-        if heading(prev, a) != heading(a, corner) || heading(corner, b) != heading(b, next) {
-            return None;
-        }
-        let normal_to_corner =
-            dx.signum() * delta(corner.y, a.y) - dy.signum() * delta(corner.x, a.x);
-        let setback = if zero {
-            0
-        } else {
-            i128::from((track.width / 2).max(1)).min(dx.abs())
-        };
-        let travel = (dx.abs() - setback + 1) / 2;
-        if distance.signum() != normal_to_corner.signum() || distance.abs() < travel {
-            return None;
-        }
-        // At most the original setback, so each coordinate is within the
-        // original leg. Compute exact ends even for an odd native-unit span.
-        let end = |p: Point| {
-            let (x, y) = heading(corner, p);
-            Point::new(
-                (i128::from(corner.x) + x * setback) as i64,
-                (i128::from(corner.y) + y * setback) as i64,
-            )
-        };
+        Some(Point::new(
+            (i128::from(self.point.x) + x / 2).try_into().ok()?,
+            (i128::from(self.point.y) + y / 2).try_into().ok()?,
+        ))
+    }
+}
+
+struct SlideLine {
+    tangent: (i128, i128),
+    sign: i128,
+    span: i128,
+    ends: [SlideEnd; 2],
+}
+
+impl SlideLine {
+    fn new(track: &Track, index: usize, sign: i128) -> Option<Self> {
+        let points = &track.vertices;
+        let [a, b] = *points.get(index..)?.first_chunk::<2>()?;
+        let tangent = direction(a, b)?;
+        let ends = [
+            SlideEnd::terminal(a, 1).follow(
+                index.checked_sub(1).map(|i| &points[i]),
+                tangent,
+                sign,
+            ),
+            SlideEnd::terminal(b, -1).follow(points.get(index + 2), tangent, sign),
+        ];
         Some(Self {
-            distance: normal_to_corner.signum() * travel,
-            ends: (end(a), end(b)),
+            tangent,
+            sign,
+            span: i128::from(a.x.abs_diff(b.x).max(a.y.abs_diff(b.y))),
+            ends,
         })
     }
+
+    fn positions(&self, travel: i128) -> Option<[Point; 2]> {
+        Some([
+            self.ends[0].position(self.tangent, self.sign, travel)?,
+            self.ends[1].position(self.tangent, self.sign, travel)?,
+        ])
+    }
+
+    // Find the first point along the gesture where the directed span reaches
+    // its minimum. Between anchor crossings both endpoints move linearly.
+    fn limit(&self, travel: i128, width: i64, zero: bool) -> Option<i128> {
+        let (tx, ty) = self.tangent;
+        let width = i128::from(width);
+        let minimum = if zero {
+            0
+        } else if tx == 0 || ty == 0 {
+            (width * width / 2).isqrt().max(1)
+        } else {
+            (width / 2).max(1)
+        };
+        let floor = 2 * self.span.min(minimum);
+        let [left, right] = self.ends;
+        let mut stops = [
+            left.reflection.unwrap_or(travel).min(travel),
+            right.reflection.unwrap_or(travel).min(travel),
+            travel,
+        ];
+        stops.sort_unstable();
+        let mut start = 0;
+        let mut first_span = 2 * self.span;
+        for end in stops {
+            let last_span = 2 * self.span + right.along(end) - left.along(end);
+            if last_span < first_span && last_span <= floor {
+                let closing_rate = (first_span - last_span) / (end - start);
+                let at = start + (first_span - floor) / closing_rate;
+                // Two diagonal legs can intersect at a half-native coordinate.
+                // Retain the last representable sliver in that case.
+                return Some(if at % 2 != 0 && self.positions(at).is_none() {
+                    at - 1
+                } else {
+                    at
+                });
+            }
+            start = end;
+            first_span = last_span;
+        }
+        None
+    }
+}
+
+pub(super) fn limited_distance(track: &Track, index: usize, distance: i128, zero: bool) -> i128 {
+    SlideLine::new(track, index, distance.signum())
+        .and_then(|line| line.limit(distance.abs() * 2, track.width, zero))
+        .map_or(distance, |travel| distance.signum() * ((travel + 1) / 2))
 }
 
 /// Slide one centerline parallel to itself; fixed ends acquire 45-degree shoulders.
@@ -237,71 +334,21 @@ pub(super) fn slide_with_movable(
         .windows(2)
         .nth(segment_index)
         .ok_or(InvalidGeometry)?;
-    let direction = |a: Point, b: Point| {
-        let x = i128::from(b.x) - i128::from(a.x);
-        let y = i128::from(b.y) - i128::from(a.y);
-        ((x != 0 || y != 0) && (x == 0 || y == 0 || x.abs() == y.abs()))
-            .then_some((x.signum(), y.signum()))
-    };
     let (a, b) = (pair[0], pair[1]);
     let (tx, ty) = direction(a, b).ok_or(SlideBlocked(
         "Only horizontal, vertical and 45-degree segments can slide",
     ))?;
     let distance = (i128::from(offset.y) * tx - i128::from(offset.x) * ty) / (tx * tx + ty * ty);
-    let limit = MiterLimit::reached(track, segment_index, distance, zero_miter);
-    let distance = limit.as_ref().map_or(distance, |limit| limit.distance);
     if distance == 0 {
         return Ok(points.clone());
     }
-    let shifted = |p: Point, along: i128| -> Result<Point, crate::EngineError> {
-        Ok(Point::new(
-            (i128::from(p.x) - ty * distance + tx * along)
-                .try_into()
-                .map_err(|_| InvalidGeometry)?,
-            (i128::from(p.y) + tx * distance + ty * along)
-                .try_into()
-                .map_err(|_| InvalidGeometry)?,
-        ))
-    };
-    let intersection = |p: Point, neighbor: Point| -> Option<Point> {
-        let (mut ux, mut uy) = direction(neighbor, p)?;
-        let determinant = tx * uy - ty * ux;
-        if determinant == 0 {
-            return None;
-        }
-        // Intersect the moved line with the shoulder measured from its fixed end.
-        let px = i128::from(p.x) - i128::from(neighbor.x);
-        let py = i128::from(p.y) - i128::from(neighbor.y);
-        let norm_squared = tx * tx + ty * ty;
-        let gap = tx * py - ty * px + distance * norm_squared;
-        if gap % determinant != 0 {
-            return None;
-        }
-        let steps = gap / determinant;
-        if steps < 0 {
-            // Beyond the anchor, reflect the shoulder direction about the slid
-            // line's tangent. Its forward run stays on the same side of the pad.
-            let projection = 2 * (tx * ux + ty * uy) / norm_squared;
-            (ux, uy) = (projection * tx - ux, projection * ty - uy);
-        }
-        Some(Point::new(
-            (i128::from(neighbor.x) + steps.abs() * ux)
-                .try_into()
-                .ok()?,
-            (i128::from(neighbor.y) + steps.abs() * uy)
-                .try_into()
-                .ok()?,
-        ))
-    };
-    let left = segment_index
-        .checked_sub(1)
-        .and_then(|i| intersection(a, points[i]));
-    let right = points
-        .get(segment_index + 2)
-        .and_then(|p| intersection(b, *p));
-    let span = (i128::from(b.x) - i128::from(a.x))
-        .abs()
-        .max((i128::from(b.y) - i128::from(a.y)).abs());
+    let line = SlideLine::new(track, segment_index, distance.signum()).ok_or(InvalidGeometry)?;
+    let requested = distance.abs() * 2;
+    let limit = line.limit(requested, track.width, zero_miter);
+    let travel = limit.unwrap_or(requested);
+    if travel == 0 {
+        return Ok(points.clone());
+    }
     let outline: Vec<_> = state
         .pcb
         .board
@@ -335,24 +382,25 @@ pub(super) fn slide_with_movable(
     // Try following the adjacent bends first; if a bend is anchored at a branch,
     // a local dogleg may still permit the move without disconnecting that branch.
     let mut reason = "Slide would reverse the selected segment";
-    let primary = limit.as_ref().map_or((left, right), |limit| {
-        (Some(limit.ends.0), Some(limit.ends.1))
-    });
-    let fallback = limit.is_none().then_some((None, None));
-    for (left, right) in std::iter::once(primary).chain(fallback) {
-        let shoulders = i128::from(left.is_none()) + i128::from(right.is_none());
-        let inset = if shoulders * distance.abs() < span {
-            distance.abs()
-        } else {
-            0
-        };
-        let first = left.unwrap_or(shifted(a, inset)?);
-        let last = right.unwrap_or(shifted(b, -inset)?);
-        if !(limit.is_some() && first == last) && direction(first, last) != Some((tx, ty)) {
+    let local = [SlideEnd::terminal(a, 1), SlideEnd::terminal(b, -1)];
+    let fallback =
+        (limit.is_none() && line.ends.iter().any(|end| end.follows_leg)).then_some(local);
+    for ends in std::iter::once(line.ends).chain(fallback) {
+        let candidate = SlideLine { ends, ..line };
+        // A branch can require a dogleg instead of following its existing
+        // neighbor. Its endpoints obey exactly the same minimum-span rule.
+        let candidate_travel = candidate
+            .limit(travel, track.width, zero_miter)
+            .unwrap_or(travel);
+        if candidate_travel != travel {
             continue;
         }
-        let start = segment_index - usize::from(left.is_some());
-        let end = segment_index + 1 + usize::from(right.is_some());
+        let [first, last] = candidate.positions(travel).ok_or(InvalidGeometry)?;
+        if first != last && direction(first, last) != Some((tx, ty)) {
+            continue;
+        }
+        let start = segment_index - usize::from(ends[0].follows_leg);
+        let end = segment_index + 1 + usize::from(ends[1].follows_leg);
         let mut new = vec![points[start], first, last, points[end]];
         new.dedup();
         let clears_holes = state.pcb.board.mounting_holes.iter().all(|h| {

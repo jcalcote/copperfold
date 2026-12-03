@@ -159,8 +159,7 @@ impl Solver {
         let (nx, ny) = normal(&original, seg)?;
         let amount = (i128::from(delta.x) * i128::from(nx) + i128::from(delta.y) * i128::from(ny))
             / i128::from(nx * nx + ny * ny);
-        let amount = crate::gloss::MiterLimit::reached(&original, seg, amount, self.zero_miter)
-            .map_or(amount, |limit| limit.distance);
+        let amount = crate::gloss::limited_distance(&original, seg, amount, self.zero_miter);
         if amount == 0 {
             // A neighbor already at its limit cannot clear the driving copper.
             return if ancestors.is_empty() {

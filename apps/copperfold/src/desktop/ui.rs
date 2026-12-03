@@ -1408,7 +1408,7 @@ impl DesktopApp {
                         }
                     });
                 ui.checkbox(&mut self.push_obstacles,"Push Obstacles (Shift+R)").on_hover_text("Push neighboring tracks during sliding and routing. Pads and vias stay fixed.");
-                ui.checkbox(&mut self.zero_miter, "Allow 90° slide corners").on_hover_text("Shrink a diagonal miter to a square corner when sliding between perpendicular tracks.");
+                ui.checkbox(&mut self.zero_miter, "Allow 90° slide corners").on_hover_text("Let the two adjoining legs meet when a sliding segment runs out of length.");
                 ui.checkbox(&mut self.snap_to_pads, "Snap to pads and same-net tracks");
                 ui.checkbox(&mut self.rule_width, "Use net width when starting a route");
                 ui.label("Track width mm");

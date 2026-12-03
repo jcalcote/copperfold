@@ -324,8 +324,7 @@ pub(crate) fn slide_tracks_with_miter(
         return Err(EngineError::InvalidGeometry);
     }
     let normal = (i128::from(offset.y) * dx - i128::from(offset.x) * dy) / (dx * dx + dy * dy);
-    let normal = crate::gloss::MiterLimit::reached(trunk, index, normal, zero_miter)
-        .map_or(normal, |limit| limit.distance);
+    let normal = crate::gloss::limited_distance(trunk, index, normal, zero_miter);
     if normal == 0 {
         return Ok(vec![]);
     }

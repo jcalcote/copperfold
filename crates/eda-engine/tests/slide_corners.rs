@@ -1,0 +1,175 @@
+use eda_engine::{Command, Coordinate, checks, commands::edit_routed_copper, fixture};
+use eda_format::project_io::load_project;
+use eda_model::{Id, Layer, Point, Track, Unit};
+
+fn slide(id: Id, index: usize, motion: Point, push: bool, square: bool) -> Command {
+    Command::SlideTrackSegment {
+        track_id: id,
+        segment_index: index,
+        offset: Coordinate {
+            x: motion.x.to_string(),
+            y: motion.y.to_string(),
+            unit: Unit::Native,
+        },
+        push_obstacles: push,
+        zero_miter: square,
+    }
+}
+
+#[test]
+fn shrinking_corners_are_invariant_under_rotation_reflection_and_terminal_placement() {
+    // Local X follows the selected segment. Local Y points toward the common corner.
+    let mut state = fixture::empty_project("Slide geometry");
+    let mut track = Track {
+        id: Id::new_v4(),
+        net_id: Id::new_v4(),
+        layer: Layer::TopCopper,
+        width: 100_000,
+        vertices: Vec::new(),
+    };
+    for (tx, ty) in [
+        (1, 0),
+        (1, 1),
+        (0, 1),
+        (-1, 1),
+        (-1, 0),
+        (-1, -1),
+        (0, -1),
+        (1, -1),
+    ] {
+        for side in [-1, 1] {
+            let point = |x, y| {
+                Point::new(
+                    8_000_000 + tx * x - side * ty * y,
+                    6_000_000 + ty * x + side * tx * y,
+                )
+            };
+            let motion = Point::new(-side * ty * 900_000, side * tx * 900_000);
+            for (incoming, outgoing) in [(true, true), (true, false), (false, true), (false, false)]
+            {
+                let a = point(0, 0);
+                let b = point(400_000, 0);
+                let start = if incoming {
+                    point(-300_000, -300_000)
+                } else {
+                    a
+                };
+                let end = if outgoing {
+                    point(700_000, -300_000)
+                } else {
+                    b
+                };
+                track.vertices = vec![start, a, b, end];
+                track.vertices.dedup();
+                for square in [false, true] {
+                    let span = if square {
+                        0
+                    } else if tx == 0 || ty == 0 {
+                        70_710
+                    } else {
+                        50_000
+                    };
+                    let travel = (400_000 - span) / 2;
+                    let mut expected = vec![
+                        start,
+                        point(travel, travel),
+                        point(400_000 - travel, travel),
+                        end,
+                    ];
+                    expected.dedup();
+                    for push in [false, true] {
+                        state.pcb.tracks = vec![track.clone()];
+                        edit_routed_copper(
+                            &mut state,
+                            &slide(track.id, usize::from(incoming), motion, push, square),
+                        )
+                        .unwrap();
+                        assert_eq!(state.pcb.tracks[0].vertices, expected);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn power_io_j2_and_r1_slides_hold_at_the_same_limit_after_overshoot() {
+    let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/power_io_routed/power_io.edaproj");
+    let state = load_project(&manifest).unwrap();
+    for (id, index, dx, dy, corner) in [
+        (
+            "b2a0bbc0-c1be-4f9d-a849-f323035439f3",
+            1,
+            -1,
+            0,
+            Point::new(14_350_394, 6_279_527),
+        ),
+        (
+            "f6fd592a-a4c3-48fc-af29-0fcdb0e81d62",
+            0,
+            -1,
+            1,
+            Point::new(11_417_323, 5_649_606),
+        ),
+    ] {
+        let id = Id::parse_str(id).unwrap();
+        let index_in_board = state.pcb.tracks.iter().position(|t| t.id == id).unwrap();
+        let original = &state.pcb.tracks[index_in_board];
+        for push in [false, true] {
+            for square in [false, true] {
+                let mut near_limit = None;
+                for travel in [500_000, 1_000_000, 100_000_000] {
+                    let mut edited = state.clone();
+                    let motion = Point::new(dx * travel, dy * travel);
+                    assert_eq!(
+                        edit_routed_copper(&mut edited, &slide(id, index, motion, push, square))
+                            .unwrap(),
+                        vec![id]
+                    );
+                    let points = &edited.pcb.tracks[index_in_board].vertices;
+                    assert_eq!(points.first(), original.vertices.first());
+                    assert_eq!(points.last(), original.vertices.last());
+                    assert_eq!(points.contains(&corner), square);
+                    assert_eq!(points, near_limit.get_or_insert_with(|| points.clone()));
+                    assert!(checks::drc(&edited).is_empty());
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_slide_can_pass_an_anchor_before_its_span_starts_shrinking() {
+    let mut state = fixture::empty_project("Slide past anchor");
+    let p = |x: i64, y: i64| Point::new(6_000_000 + x, 6_000_000 + y);
+    // The outgoing diagonal initially shrinks. Once its fixed end is crossed,
+    // it reverses, and the horizontal segment then shrinks to the corner.
+    let mut track = Track {
+        id: Id::new_v4(),
+        net_id: Id::new_v4(),
+        layer: Layer::TopCopper,
+        width: 100_000,
+        vertices: vec![p(0, 0), p(800_000, 0), p(1_000_000, 200_000)],
+    };
+    for odd in [0, 1] {
+        track.vertices[1].x += odd;
+        track.vertices[2].x += odd;
+        for push in [false, true] {
+            state.pcb.tracks = vec![track.clone()];
+            edit_routed_copper(
+                &mut state,
+                &slide(track.id, 0, Point::new(0, 2_000_000), push, true),
+            )
+            .unwrap();
+            let mut expected = vec![
+                p(0, 0),
+                p(600_000, 600_000),
+                p(600_000 + odd, 600_000),
+                p(1_000_000 + odd, 200_000),
+            ];
+            expected.dedup();
+            assert_eq!(state.pcb.tracks[0].vertices, expected);
+        }
+    }
+}
