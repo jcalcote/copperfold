@@ -49,6 +49,8 @@ def expected_geometry(state, *, archived_y_down=False):
         "top_copper", "bottom_copper", "top_mask", "bottom_mask", "board_outline",
         "top_silkscreen", "bottom_silkscreen", "top_paste", "bottom_paste", "plated", "nonplated")}
     components = {c["id"]: c for c in pcb["components"]}
+    variant = state.get("variant") or {}
+    absent = {key for key, part in variant.get("parts", {}).items() if part["not_fitted"] and variant.get("vary_paste")}
     lands = {(f["id"], p["id"]): p for f in state["footprints"] for p in f["pads"]}
 
     radial_offsets = {(kind, side): 0.0 for kind in ("mask", "paste") for side in ("top", "bottom")}
@@ -95,7 +97,7 @@ def expected_geometry(state, *, archived_y_down=False):
         y += mm(c["position"]["y"])
         shape = p["shape"]
         dims = {"circle": (w,), "rectangle": (w, h), "obround": (w, h), "rounded_rectangle": (w, h, min(w, h)/4)}
-        flash(shape, (x, y), dims[shape], mask, paste=not p["drill"] and mask in (1, 2), pad=binding)
+        flash(shape, (x, y), dims[shape], mask, paste=not p["drill"] and mask in (1, 2) and c["source_component_id"] not in absent, pad=binding)
         if p["drill"]:
             images["plated"][item("hole", x, y, mm(p["drill"]))] += 1
     for via in pcb["vias"]:

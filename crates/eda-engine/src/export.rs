@@ -188,7 +188,13 @@ fn items_for_layer(state: &ProjectState, layer: &str) -> Vec<Item> {
         } else {
             rules.bottom_paste_expansion
         };
-        crate::solder_mask::paste_openings(state, &shapes, bit, expansion.unwrap_or_default())
+        crate::solder_mask::variant_paste_openings(
+            state,
+            &shapes,
+            bit,
+            expansion.unwrap_or_default(),
+            crate::assembly::job_variant(state),
+        )
     } else {
         shapes
     };
@@ -389,10 +395,7 @@ pub fn generate(
         ));
     }
     if let Some(v) = variant
-        && (state.output_job.assembly_enabled(AssemblyOutput::PickPlace)
-            || state
-                .output_job
-                .assembly_enabled(AssemblyOutput::AssemblyDrawings))
+        && crate::variants::physical_output_requested(state, v)
     {
         let problems = crate::variants::placement_problems(state, v);
         if !problems.is_empty() {
@@ -506,13 +509,21 @@ pub fn generate(
         } else {
             Vec::new()
         };
-        let document_revisions = BTreeMap::from([
+        let mut document_revisions = BTreeMap::from([
             (state.schematic.id.to_string(), state.schematic.revision),
             (state.pcb.id.to_string(), state.pcb.revision),
             (state.symbols.id.to_string(), state.symbols.revision),
             (state.footprints.id.to_string(), state.footprints.revision),
             (state.output_job.id.to_string(), state.output_job.revision),
         ]);
+        // A consolidated base-job BOM also consumes all manifest-owned populations.
+        if variant.is_none()
+            && state
+                .output_job
+                .assembly_enabled(AssemblyOutput::ConsolidatedBom)
+        {
+            document_revisions.insert(state.manifest.id.to_string(), state.manifest.revision);
+        }
         if state.output_job.drc_enabled {
             let report = serde_json::json!({ "project_revision": revision, "document_revisions": document_revisions, "findings": findings });
             add("drc.json", &serde_json::to_vec_pretty(&report)?)?;

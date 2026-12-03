@@ -43,6 +43,7 @@ impl Command {
             Self::EditVariant { .. } => "Edit assembly variant",
             Self::DeleteVariant { .. } => "Delete assembly variant",
             Self::VaryComponents { .. } => "Edit component variations",
+            Self::SetVariantPaste { .. } => "Set variant stencil policy",
             Self::SetOutputVariant { .. } => "Set Output Job variant",
             Self::SetAssemblyOutput { .. } => "Set assembly output",
             Self::MoveJunction { .. } => "Move junction",

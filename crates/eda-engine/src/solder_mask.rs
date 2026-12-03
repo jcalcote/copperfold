@@ -34,10 +34,36 @@ pub fn paste_openings(
     layer: u64,
     expansion: i64,
 ) -> Vec<Copper> {
+    variant_paste_openings(state, shapes, layer, expansion, None)
+}
+pub fn variant_paste_openings(
+    state: &ProjectState,
+    shapes: &[Copper],
+    layer: u64,
+    expansion: i64,
+    variant: Option<&eda_model::project::AssemblyVariant>,
+) -> Vec<Copper> {
+    let omitted: std::collections::HashSet<_> = variant
+        .filter(|v| v.vary_paste)
+        .into_iter()
+        .flat_map(|v| {
+            state
+                .pcb
+                .components
+                .iter()
+                .filter(move |c| {
+                    v.parts
+                        .get(&c.source_component_id)
+                        .is_some_and(|p| p.not_fitted)
+                })
+                .map(|c| c.id)
+        })
+        .collect();
     let pads: HashMap<_, _> = state
         .pcb
         .pads
         .iter()
+        .filter(|p| !omitted.contains(&p.component_id))
         .map(|p| (p.id, p.paste_expansion.unwrap_or(expansion)))
         .collect();
     offset_lands(shapes, layer, |s| {

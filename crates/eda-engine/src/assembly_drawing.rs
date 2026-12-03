@@ -48,6 +48,11 @@ pub fn drawing(state: &ProjectState, bottom: bool) -> String {
         "<polygon points=\"{points}\" fill=\"white\" stroke=\"#333\" stroke-width=\"0.16\"/>"
     )
     .unwrap();
+    for hole in &state.pcb.board.mounting_holes {
+        let (x, y) = project(hole.position);
+        let radius = hole.diameter as f64 * MM / 2.;
+        writeln!(svg,r##"<circle class="mounting-hole" cx="{x:.6}" cy="{y:.6}" r="{radius:.6}" fill="white" stroke="#555" stroke-width="0.1"/>"##).unwrap();
+    }
     let footprints: HashMap<_, _> = state
         .footprints
         .footprints
@@ -95,6 +100,14 @@ pub fn drawing(state: &ProjectState, bottom: bool) -> String {
                 PadShape::Obround | PadShape::Circle => w.min(h) / 2.,
             };
             writeln!(svg,"<rect data-pad=\"{}\" x=\"{x0:.6}\" y=\"{y0:.6}\" width=\"{w:.6}\" height=\"{h:.6}\" rx=\"{r:.6}\" fill=\"#dddddd\" stroke=\"#555\" stroke-width=\"0.09\"/>",escape_markup(&pad.number)).unwrap();
+            if pad.drill > 0 {
+                let radius = pad.drill as f64 * MM / 2.;
+                writeln!(svg,r##"<circle class="bore" cx="{x:.6}" cy="{y:.6}" r="{radius:.6}" fill="white" stroke="#777" stroke-width="0.06"/>"##).unwrap();
+            }
+            if pad.number == "1" {
+                let x = x0 - 0.16;
+                writeln!(svg,r##"<circle class="pin-one" cx="{x:.6}" cy="{y:.6}" r="0.10" fill="#222"><title>Pad 1</title></circle>"##).unwrap();
+            }
         }
         for line in &fp.legend {
             let points = line

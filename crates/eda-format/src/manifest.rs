@@ -186,10 +186,15 @@ pub fn parse_project(source: &str) -> Result<Manifest, FormatError> {
                 ));
             }
             let description = get_string(&section, "description")?;
+            let vary_paste = match section.get("vary_paste").map(String::as_str) {
+                None | Some("0") => false,
+                Some("1") => true,
+                _ => return Err(FormatError::Invalid("variant paste setting".into())),
+            };
             let mut parts = BTreeMap::<Id, eda_model::project::PartVariation>::new();
             for key in section
                 .keys()
-                .filter(|k| k.as_str() != "name" && k.as_str() != "description")
+                .filter(|k| !matches!(k.as_str(), "name" | "description" | "vary_paste"))
             {
                 let (field, suffix) = key
                     .split_once('.')
@@ -215,6 +220,7 @@ pub fn parse_project(source: &str) -> Result<Manifest, FormatError> {
                     eda_model::project::AssemblyVariant {
                         name,
                         description,
+                        vary_paste,
                         parts,
                     },
                 )
@@ -271,6 +277,9 @@ pub fn write_project(manifest: &Manifest) -> Result<String, FormatError> {
             ("name".into(), q(&variant.name)),
             ("description".into(), q(&variant.description)),
         ]);
+        if variant.vary_paste {
+            fields.insert("vary_paste".into(), "1".into());
+        }
         for (part, variation) in &variant.parts {
             if variation.not_fitted {
                 fields.insert(format!("not_fitted.{part}"), "1".into());

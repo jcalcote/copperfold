@@ -95,6 +95,10 @@ pub enum Command {
         component_ids: Vec<Id>,
         change: crate::variants::VariationEdit,
     },
+    SetVariantPaste {
+        variant_id: Id,
+        enabled: bool,
+    },
     SetOutputVariant {
         variant_id: Option<Id>,
     },
@@ -1436,15 +1440,16 @@ fn apply(state: &mut ProjectState, command: Command) -> Result<ApplyEffects, Eng
             copy_from,
         } => {
             let name = crate::variants::name(state, &name, None)?;
-            let parts = match copy_from {
-                Some(id) => state
-                    .manifest
-                    .variants
-                    .get(&id)
-                    .ok_or(EngineError::UnknownId)?
-                    .parts
-                    .clone(),
-                None => Default::default(),
+            let (parts, vary_paste) = match copy_from {
+                Some(id) => {
+                    let source = state
+                        .manifest
+                        .variants
+                        .get(&id)
+                        .ok_or(EngineError::UnknownId)?;
+                    (source.parts.clone(), source.vary_paste)
+                }
+                None => (Default::default(), false),
             };
             let id = Id::new_v4();
             state.manifest.variants.insert(
@@ -1452,6 +1457,7 @@ fn apply(state: &mut ProjectState, command: Command) -> Result<ApplyEffects, Eng
                 eda_model::project::AssemblyVariant {
                     name,
                     description,
+                    vary_paste,
                     parts,
                 },
             );
@@ -1490,6 +1496,18 @@ fn apply(state: &mut ProjectState, command: Command) -> Result<ApplyEffects, Eng
         } => {
             crate::variants::edit_parts(state, variant_id, &component_ids, change)?;
             Ok((component_ids, vec![state.manifest.id], vec![]))
+        }
+        Command::SetVariantPaste {
+            variant_id,
+            enabled,
+        } => {
+            let variant = state
+                .manifest
+                .variants
+                .get_mut(&variant_id)
+                .ok_or(EngineError::UnknownId)?;
+            variant.vary_paste = enabled;
+            Ok((vec![variant_id], vec![state.manifest.id], vec![]))
         }
         Command::SetOutputVariant { variant_id } => {
             if variant_id.is_some_and(|id| !state.manifest.variants.contains_key(&id)) {

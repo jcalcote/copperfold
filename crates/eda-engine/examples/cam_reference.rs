@@ -78,7 +78,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     serde_json::to_writer(
         std::io::stdout().lock(),
         &serde_json::json!({
-            "gerber_layers":state.output_job.gerber_layers, "pcb": state.pcb, "footprints": state.footprints.footprints,
+            "variant":eda_engine::assembly::job_variant(&state), "gerber_layers":state.output_job.gerber_layers, "pcb": state.pcb, "footprints": state.footprints.footprints,
         }),
     )?;
     Ok(())

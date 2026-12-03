@@ -299,3 +299,46 @@ fn rotated_bottom_placement_uses_outer_pad_centers_and_flips_only_ref_and_pad_y(
         Err(EngineError::UnknownId)
     ));
 }
+
+#[test]
+fn a_population_stencil_suppresses_only_unfitted_smd_apertures_on_the_matching_face() {
+    use eda_engine::{geometry::copper, solder_mask::variant_paste_openings};
+    let mut base = board();
+    let led = part_id(&base, "D2");
+    let r = part_id(&base, "R1");
+    base.pcb
+        .components
+        .iter_mut()
+        .find(|p| p.source_component_id == led)
+        .unwrap()
+        .bottom = true;
+    let mut e = Engine::new(base);
+    let v = create(&mut e, "economy", None);
+    change(&mut e, v, &[led, r], VariationEdit::NotFitted(true));
+    let areas = |s: &ProjectState, variant| {
+        let shapes = copper(s);
+        [1, 2].map(|face| {
+            variant_paste_openings(s, &shapes, face, 0, s.manifest.variants.get(&variant)).len()
+        })
+    };
+    assert_eq!(areas(e.snapshot(), v), [22, 2]);
+    e.execute(
+        e.revision(),
+        Command::SetVariantPaste {
+            variant_id: v,
+            enabled: true,
+        },
+    )
+    .unwrap();
+    assert_eq!(areas(e.snapshot(), v), [20, 0]);
+    let copied = create(&mut e, "other", Some(v));
+    assert_eq!(areas(e.snapshot(), copied), [20, 0]);
+    change(&mut e, copied, &[led], VariationEdit::Reset);
+    assert_eq!(areas(e.snapshot(), copied), [20, 2]);
+    let text = eda_format::manifest::write_project(&e.snapshot().manifest).unwrap();
+    assert_eq!(
+        eda_format::manifest::parse_project(&text).unwrap(),
+        e.snapshot().manifest
+    );
+    assert_eq!(areas(e.snapshot(), v), [20, 0]);
+}

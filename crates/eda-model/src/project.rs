@@ -38,6 +38,8 @@ pub struct Manifest {
 pub struct AssemblyVariant {
     pub name: String,
     pub description: String,
+    #[serde(default)]
+    pub vary_paste: bool,
     pub parts: BTreeMap<Id, PartVariation>,
 }
 

@@ -132,10 +132,16 @@ pub fn consolidated_bom(s: &ProjectState) -> String {
 }
 
 pub(crate) fn escape_markup(text: &str) -> String {
-    text.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
+    text.replace(
+        |c: char| {
+            (c < ' ' && !matches!(c, '\t' | '\n' | '\r')) || matches!(c, '\u{fffe}' | '\u{ffff}')
+        },
+        "�",
+    )
+    .replace('&', "&amp;")
+    .replace('<', "&lt;")
+    .replace('>', "&gt;")
+    .replace('"', "&quot;")
 }
 
 pub fn detail_report(s: &ProjectState, v: Option<&AssemblyVariant>) -> String {
@@ -165,6 +171,21 @@ pub fn detail_report(s: &ProjectState, v: Option<&AssemblyVariant>) -> String {
     out
 }
 
+fn variant_stencil(s: &ProjectState, v: &AssemblyVariant) -> bool {
+    v.vary_paste
+        && s.output_job
+            .gerber_layers
+            .iter()
+            .any(|l| l.ends_with("_paste"))
+}
+pub fn physical_output_requested(s: &ProjectState, v: &AssemblyVariant) -> bool {
+    use eda_model::project::AssemblyOutput;
+    s.output_job.assembly_enabled(AssemblyOutput::PickPlace)
+        || s.output_job
+            .assembly_enabled(AssemblyOutput::AssemblyDrawings)
+        || variant_stencil(s, v)
+}
+
 /// Placement files depend on the applied ECO. A variant cannot assign a physical
 /// placement to a missing, stale or ambiguous source footprint.
 pub fn placement_problems(s: &ProjectState, v: &AssemblyVariant) -> Vec<String> {
@@ -182,6 +203,7 @@ pub fn placement_problems(s: &ProjectState, v: &AssemblyVariant) -> Vec<String> 
             && !s
                 .output_job
                 .assembly_enabled(eda_model::project::AssemblyOutput::AssemblyDrawings)
+            && !variant_stencil(s, v)
         {
             continue;
         }

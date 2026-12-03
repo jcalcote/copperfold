@@ -10,13 +10,37 @@ pub(super) struct Manager {
     pub active: Option<Id>,
     comparison: Option<Id>,
     differences: bool,
+    editor_scope: Option<HashSet<Id>>,
     filter: String,
     selected: HashSet<Id>,
     comment: String,
+    mixed_comments: bool,
     form: Option<Form>,
     message: String,
 }
 impl Manager {
+    fn load_comment(&mut self, s: &ProjectState) {
+        let variant = self.active.and_then(|id| s.manifest.variants.get(&id));
+        let mut values = s
+            .schematic
+            .components
+            .iter()
+            .filter(|p| self.selected.contains(&p.id))
+            .map(|p| effective(variant, p.id, &p.value).1);
+        let first = values.next().unwrap_or_default();
+        self.mixed_comments = values.any(|v| v != first);
+        self.comment = if self.mixed_comments {
+            String::new()
+        } else {
+            first.into()
+        };
+    }
+
+    pub(super) fn open_all(&mut self) {
+        self.editor_scope = None;
+        self.open = true;
+    }
+
     pub(super) fn refresh(&mut self, s: &ProjectState) {
         if self
             .active
@@ -89,18 +113,64 @@ pub(super) fn mark_absent(
 }
 
 impl DesktopApp {
+    pub(super) fn component_variant_menu(&mut self, ui: &mut egui::Ui) {
+        let Some(s) = self.state.as_ref() else {
+            return;
+        };
+        let sources: HashSet<_> = match self.tab {
+            Tab::Schematic => s
+                .schematic
+                .components
+                .iter()
+                .filter(|p| self.selection.contains(p.id))
+                .map(|p| p.id)
+                .collect(),
+            Tab::Pcb => s
+                .pcb
+                .components
+                .iter()
+                .filter(|p| self.selection.contains(p.id))
+                .map(|p| p.source_component_id)
+                .collect(),
+            Tab::OutputJob => HashSet::new(),
+        };
+        if ui
+            .add_enabled(
+                !sources.is_empty(),
+                egui::Button::new("Selected Component Variations…"),
+            )
+            .clicked()
+        {
+            let m = &mut self.variants;
+            m.editor_scope = Some(sources.clone());
+            m.selected = sources;
+            m.filter.clear();
+            m.load_comment(s);
+            m.differences = false;
+            m.form = None;
+            m.open = true;
+            ui.close();
+        }
+    }
+
     pub(super) fn variant_project_tree(&mut self, ui: &mut egui::Ui) {
         let Some(s) = &self.state else {
             return;
         };
         egui::CollapsingHeader::new("Variants").show(ui, |ui| {
+            let previous = self.variants.active;
             ui.selectable_value(&mut self.variants.active, None, BASE);
             for (id, v) in sorted(s) {
                 ui.selectable_value(&mut self.variants.active, Some(id), &v.name)
                     .on_hover_text(&v.description);
             }
+            if previous != self.variants.active {
+                self.variants.form = None;
+                self.variants.message.clear();
+                self.variants.load_comment(s);
+            }
             if ui.button("Variant Management…").clicked() {
-                self.variants.open = true;
+                self.variants.open_all();
             }
         });
     }
@@ -157,8 +227,8 @@ impl DesktopApp {
                 });
                 if previous != m.active {
                     m.form = None;
-                    m.selected.clear();
-                    m.comment.clear();
+                    m.selected = m.editor_scope.clone().unwrap_or_default();
+                    m.load_comment(s);
                     m.message.clear();
                 }
                 if !m.message.is_empty() {
@@ -248,16 +318,46 @@ impl DesktopApp {
                     choice(ui, s, "compare_variant", &mut m.comparison);
                     ui.checkbox(&mut m.differences, "Differences only");
                 });
+                if let (Some(variant_id), Some(v)) = (m.active, current) {
+                    let mut enabled = v.vary_paste;
+                    if ui
+                        .checkbox(&mut enabled, "Allow variation for paste mask")
+                        .on_hover_text(
+                            "Omit stencil openings on Not Fitted components for this variant",
+                        )
+                        .changed()
+                    {
+                        command = Some(Command::SetVariantPaste {
+                            variant_id,
+                            enabled,
+                        });
+                    }
+                }
                 let comparison = m.comparison.and_then(|id| s.manifest.variants.get(&id));
                 ui.add(
                     egui::TextEdit::singleline(&mut m.filter)
                         .hint_text("Filter designators or comments"),
                 );
+                if let Some(scope) = &m.editor_scope {
+                    let mut show_all = false;
+                    ui.horizontal(|ui| {
+                        ui.label(format!("Drawing selection ({})", scope.len()));
+                        show_all = ui.button("Show all components").clicked();
+                    });
+                    if show_all {
+                        m.editor_scope = None;
+                    }
+                }
                 let query = m.filter.trim().to_lowercase();
                 let mut rows: Vec<_> = s
                     .schematic
                     .components
                     .iter()
+                    .filter(|p| {
+                        m.editor_scope
+                            .as_ref()
+                            .is_none_or(|scope| scope.contains(&p.id))
+                    })
                     .filter_map(|p| {
                         let actual = effective(current, p.id, &p.value);
                         let compare = effective(comparison, p.id, &p.value);
@@ -277,6 +377,27 @@ impl DesktopApp {
                     ));
                     if ui.button("Select shown").clicked() {
                         m.selected = rows.iter().map(|r| r.0.id).collect();
+                        m.load_comment(s);
+                    }
+                    if ui.button("Copy Comparison").clicked() {
+                        let mut table = String::from(
+                            "Designator\tAssembly\tComment\tCompared assembly\tCompared comment\n",
+                        );
+                        let clean = |v: &str| v.replace(['\t', '\n', '\r'], " ");
+                        for (p, (fit, value), (other, compared)) in &rows {
+                            use std::fmt::Write;
+                            writeln!(
+                                table,
+                                "{}\t{}\t{}\t{}\t{}",
+                                clean(&p.designator),
+                                if *fit { "Fitted" } else { "Not Fitted" },
+                                clean(value),
+                                if *other { "Fitted" } else { "Not Fitted" },
+                                clean(compared)
+                            )
+                            .unwrap();
+                        }
+                        ui.ctx().copy_text(table);
                     }
                     if ui.button("Clear selection").clicked() {
                         m.selected.clear();
@@ -304,10 +425,10 @@ impl DesktopApp {
                                     if ui.checkbox(&mut selected, &p.designator).changed() {
                                         if selected {
                                             m.selected.insert(p.id);
-                                            m.comment = comment.into();
                                         } else {
                                             m.selected.remove(&p.id);
                                         }
+                                        m.load_comment(s);
                                     }
                                     ui.label(if fitted { "Fitted" } else { "Not Fitted" });
                                     ui.label(comment);
@@ -333,8 +454,22 @@ impl DesktopApp {
                         });
                         ui.horizontal_wrapped(|ui| {
                             ui.label("Comment");
-                            ui.text_edit_singleline(&mut m.comment);
-                            if ui.button("Set Comment").clicked() {
+                            if ui
+                                .add(egui::TextEdit::singleline(&mut m.comment).hint_text(
+                                    if m.mixed_comments {
+                                        "Mixed comments"
+                                    } else {
+                                        ""
+                                    },
+                                ))
+                                .changed()
+                            {
+                                m.mixed_comments = false;
+                            }
+                            if ui
+                                .add_enabled(!m.mixed_comments, egui::Button::new("Set Comment"))
+                                .clicked()
+                            {
                                 change = Some(VariationEdit::Comment(Some(m.comment.clone())));
                             }
                             if ui.button("Inherit Comment").clicked() {
@@ -387,6 +522,9 @@ impl DesktopApp {
                             .map(|(id, _)| *id)
                     });
                 }
+                if let Some(s) = &self.state {
+                    self.variants.load_comment(s);
+                }
             } else {
                 self.variants.message = self.status.clone();
             }
@@ -413,10 +551,10 @@ impl DesktopApp {
         }
         if let Some(id) = s.output_job.variant_id {
             if let Some(v) = s.manifest.variants.get(&id) {
-                if s.output_job.assembly_enabled(AssemblyOutput::PickPlace)
-                    || s.output_job
-                        .assembly_enabled(AssemblyOutput::AssemblyDrawings)
-                {
+                if v.vary_paste {
+                    ui.label("Paste mask excludes Not Fitted components.");
+                }
+                if eda_engine::variants::physical_output_requested(s, v) {
                     for message in eda_engine::variants::placement_problems(s, v) {
                         ui.colored_label(Color32::DARK_RED, message);
                     }

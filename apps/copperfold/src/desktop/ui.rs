@@ -253,6 +253,7 @@ pub struct DesktopApp {
     similar: similar::Similar,
     designator_editor: Option<designators::Editor>,
     plotted_legend: bool,
+    assembly_overlay: bool,
     holes: holes::HoleEditor,
     measurement: measure::Measurement,
     via_draft: Option<placement::ViaDraft>,
@@ -399,6 +400,7 @@ impl DesktopApp {
             similar: Default::default(),
             designator_editor: None,
             plotted_legend: false,
+            assembly_overlay: false,
             holes: Default::default(),
             measurement: Default::default(),
             via_draft: None,
@@ -995,7 +997,11 @@ impl DesktopApp {
                 });
             }
             ui.menu_button("Project", |ui| {
-                if ui.button("Variants…").clicked(){self.variants.open=true;ui.close();}
+                if ui.button("Variants…").clicked(){
+                    self.variants.open_all();
+                    ui.close();
+                }
+                self.component_variant_menu(ui);
 
                 if active && self.tab != Tab::OutputJob {
                     ui.menu_button("History & Version Control", |ui| {
@@ -1349,6 +1355,7 @@ impl DesktopApp {
         ui.checkbox(&mut self.view_connections, "Connection lines");
         ui.checkbox(&mut self.view_designators, "Component designators");
         ui.checkbox(&mut self.plotted_legend, "Preview plotted overlay");
+        ui.checkbox(&mut self.assembly_overlay, "Mark Not Fitted components");
         ui.checkbox(&mut self.view_comments, "Component comments");
         if let Some(state) = &self.state {
             egui::ComboBox::from_id_salt("highlight_net")
@@ -2642,6 +2649,7 @@ impl DesktopApp {
             connections: self.view_connections,
             designators: self.view_designators,
             plotted: self.plotted_legend,
+            assembly_overlay: self.assembly_overlay,
             comments: self.view_comments,
             highlight: self.highlight_net,
         };
@@ -5303,6 +5311,7 @@ struct PcbViewOptions {
     paste: [bool; 2],
     designators: bool,
     plotted: bool,
+    assembly_overlay: bool,
     comments: bool,
     top: bool,
     bottom: bool,
@@ -5460,12 +5469,22 @@ fn draw_pcb_components(
             if !visible || (options.mode == LayerMode::Hide && COPPER_LAYERS[i] != options.active) {
                 continue;
             }
+            let expansion = expansion.unwrap_or_default();
             let openings = if paste {
-                eda_engine::solder_mask::paste_openings
+                let variant = options
+                    .variant
+                    .and_then(|id| state.manifest.variants.get(&id));
+                eda_engine::solder_mask::variant_paste_openings(
+                    state,
+                    &shapes,
+                    1 << i,
+                    expansion,
+                    variant,
+                )
             } else {
-                eda_engine::solder_mask::openings
+                eda_engine::solder_mask::openings(state, &shapes, 1 << i, expansion)
             };
-            for land in openings(state, &shapes, 1 << i, expansion.unwrap_or_default()) {
+            for land in openings {
                 draw_land(
                     painter,
                     view,
@@ -5696,7 +5715,7 @@ fn draw_pcb_overlay(
                 color,
             );
         }
-        if !options.plotted {
+        if options.assembly_overlay && !options.plotted {
             variants::mark_absent(painter, rect, variant, component.source_component_id);
         }
         if let Some(value) = values.get(&component.source_component_id) {

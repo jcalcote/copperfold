@@ -37,3 +37,4 @@ jobs:
           python3 -m venv "${{ runner.temp }}/cam"
           "${{ runner.temp }}/cam/bin/pip" install gerbonara==1.6.3
           "${{ runner.temp }}/cam/bin/python" scripts/verify_outputs.py
+          "${{ runner.temp }}/cam/bin/python" scripts/verify_variant_release.py

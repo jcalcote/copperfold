@@ -71,3 +71,5 @@ All four tools require the expected revision of the shared project session.
 | `eda.pcb_set_pad_expansions` | Signed radial solder-mask and paste-mask overrides for one placed pad, in native lengths. A null override restores the applied rule for that process. |
 
 The shared assembly commands are `eda.variant_create` (optional `copy_from`), `eda.variant_edit`, `eda.variant_delete`, `eda.variant_set_components`, and `eda.outputs_set_variant`. Project Get returns the named variants and their UUIDs. Component variation takes schematic component IDs and one change, e.g. `{"not_fitted":true}`, `{"comment":"4.7k"}`, `{"comment":null}` or `"reset"`. A null job variant selects the base population. `eda.outputs_set_assembly` configures individual outputs and placement columns. All mutations require the expected revision. [Assembly workflow](assembly-variants.md)
+
+`eda.variant_set_paste(expected_revision, variant_id, enabled)` sets the named population’s stencil policy. The same policy is used by interactive paste inspection and the job selected for export.

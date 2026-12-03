@@ -110,6 +110,7 @@ fn definitions() -> Vec<Tool> {
         ("eda.project_open", "Return this server's attached visible or background project session.", vec![]),
         ("eda.variant_create","Create a named assembly variant or copy an existing population.",vec!["expected_revision","name","description"]),
         ("eda.variant_edit","Edit variant name and description without changing its identity.",vec!["expected_revision","variant_id","name","description"]),
+        ("eda.variant_set_paste","Control whether Not Fitted components receive stencil openings in this variant.",vec!["expected_revision","variant_id","enabled"]),
         ("eda.variant_delete","Remove a variant that is not selected by the Output Job.",vec!["expected_revision","variant_id"]),
         ("eda.variant_set_components","Edit fitted state or comment, or reset component variations by schematic ID.",vec!["expected_revision","variant_id","component_ids","change"]),
         ("eda.outputs_set_variant","Select a saved variant for assembly outputs. Null selects the base design.",vec!["expected_revision","variant_id"]),
@@ -273,6 +274,7 @@ impl EdaMcp {
                 let command_name = match name {
                     "eda.variant_create"=>"create_variant",
                     "eda.variant_edit"=>"edit_variant",
+                    "eda.variant_set_paste"=>"set_variant_paste",
                     "eda.variant_delete"=>"delete_variant",
                     "eda.variant_set_components"=>"vary_components",
                     "eda.outputs_set_variant"=>"set_output_variant",

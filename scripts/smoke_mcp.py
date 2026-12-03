@@ -119,6 +119,26 @@ def main():
         assert undone["error_code"] is None and history("redo_tip")["result"] == tip
         redone = history("redo", expected_revision=undone["project_revision"], transaction_id=tip)
         assert redone["error_code"] is None and history("get")["result"] == tip
+        def variant_call(tool, revision, **arguments):
+            return request("tools/call", {"name": tool, "arguments": {
+                "expected_revision": revision, **arguments}})["structuredContent"]
+
+        created = variant_call("eda.variant_create", redone["project_revision"],
+                               name="Smoke build", description="Assembly option")
+        assert created["error_code"] is None, created
+        variant = created["result"]["changed_object_ids"][0]
+        schematic = request("tools/call", {"name": "eda.document_get", "arguments": {
+            "document_id": schematic_id}})["structuredContent"]
+        source = schematic["result"]["components"][0]["id"]
+        varied = variant_call("eda.variant_set_components", created["project_revision"],
+                              variant_id=variant, component_ids=[source], change={"not_fitted": True})
+        assert varied["error_code"] is None, varied
+        stencil = variant_call("eda.variant_set_paste", varied["project_revision"], variant_id=variant, enabled=True)
+        assert stencil["error_code"] is None, stencil
+        pinned = variant_call("eda.outputs_set_variant", stencil["project_revision"], variant_id=variant)
+        assert pinned["error_code"] is None, pinned
+        protected = variant_call("eda.variant_delete", pinned["project_revision"], variant_id=variant)
+        assert protected["error_code"] == "InvalidVariant", protected
         saved = request("tools/call", {"name": "eda.project_save_all", "arguments": {}})["structuredContent"]
         assert saved["error_code"] is None, saved
         process.stdin.close()
@@ -130,6 +150,8 @@ def main():
         assert reopened["project_revision"]["session_id"] != revision["session_id"]
         assert any(c["rule_id"] == "DRC_CLEARANCE" and c["value"] == "0.20"
                    for c in reopened["result"]["constraints"]), reopened
+        population = reopened["result"]["variants"][variant]
+        assert population["vary_paste"] and population["parts"][source]["not_fitted"]
         print(f"MCP stdio: {len(tools)} tools, mutation, stale rejection, save and reopen passed")
 
 
