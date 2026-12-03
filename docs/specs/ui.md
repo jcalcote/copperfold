@@ -258,3 +258,7 @@ Constraint Manager lists transferred nets with source overrides and effective bo
 ### Review and complete a partial engineering change order
 
 Validate Changes annotates the enabled rows using the shared dependency check. Execution keeps Done, Skipped and Pending rows visible and shows totals. Refresh Comparison displays the outstanding differences. A concurrent project edit disables the prior comparison until refresh. Public reference checked 2026-12-03. [Altium documentation](https://www.altium.com/documentation/altium-designer/sch-pcb/keeping-synchronized)
+
+### Save and recall a desktop panel layout
+
+View » Desktop Layouts saves named user presets and restores either a preset or the default arrangement. Presets remember panel visibility, active tabs, pinned state, widths, the in-window floating panel, Messages and the status bar. The last explicitly chosen layout loads at startup. Arbitrary group rearrangement and separate monitor windows remain open. Public reference checked 2026-12-03. [Altium documentation](https://www.altium.com/documentation/altium-designer/configuration-customization)

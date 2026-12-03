@@ -1,0 +1,246 @@
+use super::*;
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::BTreeMap,
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+};
+
+#[derive(Clone, Serialize, Deserialize)]
+pub(super) struct Layout {
+    active: [PanelTab; 2],
+    pinned: [bool; 2],
+    width: [f32; 2],
+    floating: Option<PanelTab>,
+    panels: [bool; 6],
+    messages: bool,
+    status: bool,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+pub(super) struct LayoutLibrary {
+    entries: BTreeMap<String, Layout>,
+    current: Option<String>,
+    #[serde(skip)]
+    pub(super) editing: bool,
+    #[serde(skip)]
+    name: String,
+    #[serde(skip)]
+    pub(super) generation: u64,
+}
+impl LayoutLibrary {
+    fn path() -> anyhow::Result<PathBuf> {
+        Ok(preferences::Preferences::path()?.with_file_name("desktop-layouts.json"))
+    }
+    fn read(path: &Path) -> anyhow::Result<Self> {
+        match fs::read(path) {
+            Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(e) => Err(e.into()),
+        }
+    }
+    // Desktop sessions for different projects may save presets concurrently.
+    fn update(&mut self, current: Option<&str>, preset: Option<Layout>) -> anyhow::Result<()> {
+        self.update_at(&Self::path()?, current, preset)
+    }
+    fn update_at(
+        &mut self,
+        path: &Path,
+        current: Option<&str>,
+        preset: Option<Layout>,
+    ) -> anyhow::Result<()> {
+        let parent = path.parent().expect("layout directory");
+        fs::create_dir_all(parent)?;
+        let lock = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(path.with_extension("lock"))?;
+        lock.lock()?;
+        let mut latest = Self::read(path)?;
+        if let Some(name) = current {
+            if let Some(layout) = preset {
+                latest.entries.insert(name.into(), layout);
+            }
+            anyhow::ensure!(latest.entries.contains_key(name), "Layout no longer exists");
+        }
+        latest.current = current.map(String::from);
+        let mut file = tempfile::NamedTempFile::new_in(parent)?;
+        file.write_all(&serde_json::to_vec_pretty(&latest)?)?;
+        file.as_file().sync_all()?;
+        file.persist(path)?;
+        self.entries = latest.entries;
+        self.current = latest.current;
+        Ok(())
+    }
+}
+impl DesktopApp {
+    pub(super) fn load_layouts(&mut self) {
+        match LayoutLibrary::path().and_then(|p| LayoutLibrary::read(&p)) {
+            Ok(lib) => {
+                let layout = lib
+                    .current
+                    .as_ref()
+                    .and_then(|name| lib.entries.get(name))
+                    .cloned();
+                self.layouts = lib;
+                if let Some(l) = layout {
+                    self.apply_layout(l);
+                }
+            }
+            Err(e) => self.status = format!("Could not read desktop layouts: {e}"),
+        }
+    }
+    fn layout(&self) -> Layout {
+        Layout {
+            active: self.docks.active,
+            pinned: self.docks.pinned,
+            width: self.docks.width,
+            floating: self.docks.float,
+            panels: [
+                self.show_projects,
+                self.docks.navigator,
+                self.docks.pcb,
+                self.show_properties,
+                self.show_components,
+                self.show_view_configuration,
+            ],
+            messages: self.show_messages,
+            status: self.show_status,
+        }
+    }
+    fn apply_layout(&mut self, l: Layout) {
+        self.layouts.generation = self.layouts.generation.wrapping_add(1);
+        self.docks = DockState::default();
+        self.docks.active = l.active;
+        self.docks.pinned = l.pinned;
+        self.docks.width = l.width;
+        self.docks.float = l.floating;
+        [
+            self.show_projects,
+            self.docks.navigator,
+            self.docks.pcb,
+            self.show_properties,
+            self.show_components,
+            self.show_view_configuration,
+        ] = l.panels;
+        self.show_messages = l.messages;
+        self.show_status = l.status;
+    }
+    pub(super) fn layouts_menu(&mut self, ui: &mut egui::Ui) {
+        if ui.button("Save Layout As…").clicked() {
+            self.layouts.name = self.layouts.current.clone().unwrap_or_default();
+            self.layouts.editing = true;
+            ui.close();
+        }
+        let names: Vec<_> = self.layouts.entries.keys().cloned().collect();
+        for name in names {
+            if ui
+                .selectable_label(
+                    self.layouts.current.as_deref() == Some(name.as_str()),
+                    &name,
+                )
+                .clicked()
+            {
+                match self.layouts.update(Some(&name), None) {
+                    Ok(()) => self.apply_layout(self.layouts.entries[&name].clone()),
+                    Err(e) => self.status = e.to_string(),
+                }
+                ui.close();
+            }
+        }
+        if ui.button("Restore Default Layout").clicked() {
+            match self.layouts.update(None, None) {
+                Ok(()) => {
+                    let docks = DockState::default();
+                    self.apply_layout(Layout {
+                        active: docks.active,
+                        pinned: docks.pinned,
+                        width: docks.width,
+                        floating: None,
+                        panels: [true; 6],
+                        messages: false,
+                        status: true,
+                    });
+                }
+                Err(e) => self.status = e.to_string(),
+            }
+            ui.close();
+        }
+    }
+    pub(super) fn save_layout_dialog(&mut self, ctx: &egui::Context) {
+        if !self.layouts.editing {
+            return;
+        }
+        let modal = egui::Modal::new(egui::Id::unique("save_desktop_layout")).show(ctx, |ui| {
+            ui.heading("Save Desktop Layout");
+            ui.label("Layout name");
+            ui.text_edit_singleline(&mut self.layouts.name);
+            let name = self.layouts.name.trim().to_owned();
+            let exists = self.layouts.entries.contains_key(&name);
+            ui.horizontal(|ui| {
+                if ui
+                    .add_enabled(
+                        !name.is_empty(),
+                        egui::Button::new(if exists {
+                            "Replace Layout"
+                        } else {
+                            "Save Layout"
+                        }),
+                    )
+                    .clicked()
+                {
+                    let layout = self.layout();
+                    match self.layouts.update(Some(&name), Some(layout)) {
+                        Ok(()) => {
+                            self.layouts.editing = false;
+                            self.status = format!("Saved desktop layout {name}");
+                        }
+                        Err(e) => self.status = e.to_string(),
+                    }
+                }
+                if ui.button("Cancel").clicked() {
+                    ui.close();
+                }
+            });
+        });
+        if modal.should_close() {
+            self.layouts.editing = false;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn saving_from_a_second_desktop_preserves_the_first_named_layout() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("desktop-layouts.json");
+        let layout = Layout {
+            active: [PanelTab::Projects, PanelTab::Properties],
+            pinned: [false, true],
+            width: [240., 280.],
+            floating: None,
+            panels: [true; 6],
+            messages: false,
+            status: true,
+        };
+        let mut first = LayoutLibrary::default();
+        let mut second = LayoutLibrary::default();
+        first
+            .update_at(&path, Some("Capture"), Some(layout.clone()))
+            .unwrap();
+        second
+            .update_at(&path, Some("Route"), Some(layout))
+            .unwrap();
+        first.update_at(&path, None, None).unwrap();
+        let restored = LayoutLibrary::read(&path).unwrap();
+        assert!(restored.current.is_none());
+        assert_eq!(restored.entries.len(), 2);
+        assert_eq!(restored.entries["Capture"].width, [240., 280.]);
+        assert_eq!(restored.entries["Route"].pinned, [false, true]);
+    }
+}

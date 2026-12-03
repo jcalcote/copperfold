@@ -37,3 +37,7 @@ The +5V override showed 0.60 mm on the source and 0.50 mm applied until ECO exec
 ## Review and complete a partial engineering change order
 
 A third test-point rename arrived while two rows were open. The stale dialog disabled execution. After refresh, executing two checked renames left TP40 skipped. Refresh and execution transferred the remaining rename. Save All left no further ECO rows and DRC was clean. [Desktop capture](eco-result.png)
+
+## Save and recall a desktop panel layout
+
+With both docks collapsed to edge tabs, Save Layout As stored capture. Restore Default Layout reopened Projects on the left. Selecting capture restored the wider schematic canvas, and a fresh desktop process reopened with both edge strips. Project data stayed clean. [Desktop capture](layout-reopen.png)

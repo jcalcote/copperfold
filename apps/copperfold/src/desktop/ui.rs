@@ -2,6 +2,7 @@ mod board_nets;
 mod cross_select;
 mod diagnostics;
 mod jump;
+mod layouts;
 mod net_labels;
 mod route_pick;
 mod schematic_nets;
@@ -203,6 +204,7 @@ fn sync_component_draft(
 
 pub struct DesktopApp {
     pcb_ui: PcbWorkspace,
+    layouts: layouts::LayoutLibrary,
     docks: DockState,
     client: Client,
     _host: Option<Host>,
@@ -320,6 +322,7 @@ impl DesktopApp {
             documents: Default::default(),
             page_draft: None,
             pcb_ui: PcbWorkspace::default(),
+            layouts: Default::default(),
             docks: DockState::default(),
             client,
             _host: host,
@@ -411,6 +414,7 @@ impl DesktopApp {
             new_project_folder: String::new(),
             status: preference_error.unwrap_or_else(|| "Ready".into()),
         };
+        app.load_layouts();
         app.refresh();
         app
     }
@@ -926,6 +930,7 @@ impl DesktopApp {
                 }
             });
             ui.menu_button("View", |ui| {
+                ui.menu_button("Desktop Layouts", |ui| self.layouts_menu(ui));
                 if active && self.tab != Tab::OutputJob {
                     self.zoom_menu(ui);
                 }
@@ -3696,6 +3701,7 @@ impl eframe::App for DesktopApp {
         self.eco_dialog(ui);
         self.new_project_dialog(ui);
         self.close_dialog(ui.ctx());
+        self.save_layout_dialog(ui.ctx());
         self.jump_dialog(ui.ctx());
         self.zoom_dialog(ui.ctx());
         self.similar_dialog(ui.ctx());

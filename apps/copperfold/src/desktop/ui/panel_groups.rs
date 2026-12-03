@@ -2,7 +2,7 @@
 //! the canvas so hovering a tab never pans or refits the board underneath it.
 use super::*;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub(super) enum PanelTab {
     Projects,
     Navigator,
@@ -30,15 +30,15 @@ impl PanelTab {
     }
 }
 pub(super) struct DockState {
-    active: [PanelTab; 2],
-    pinned: [bool; 2],
+    pub(super) active: [PanelTab; 2],
+    pub(super) pinned: [bool; 2],
     peek: [bool; 2],
     latched: [bool; 2],
     hold_until: [f64; 2],
-    width: [f32; 2],
+    pub(super) width: [f32; 2],
     pub navigator: bool,
     pub pcb: bool,
-    float: Option<PanelTab>,
+    pub(super) float: Option<PanelTab>,
 }
 impl Default for DockState {
     fn default() -> Self {
@@ -220,7 +220,6 @@ impl DesktopApp {
         let mut active = self.docks.active[side];
         if !tabs.contains(&active) {
             active = tabs[0];
-            self.docks.active[side] = active;
         }
         let panel = |id| {
             if side == 0 {
@@ -230,7 +229,7 @@ impl DesktopApp {
             }
         };
         if self.docks.pinned[side] {
-            let r = panel(["left_dock", "right_dock"][side])
+            let r = panel((["left_dock", "right_dock"][side], self.layouts.generation))
                 .resizable(true)
                 .default_size(self.docks.width[side])
                 .min_size(175.)
@@ -253,7 +252,7 @@ impl DesktopApp {
             return;
         }
         let now = ui.input(|i| i.time);
-        let rail = panel(["left_edge", "right_edge"][side])
+        let rail = panel((["left_edge", "right_edge"][side], self.layouts.generation))
             .frame(egui::Frame::side_top_panel(ui.style()).inner_margin(2))
             .resizable(false)
             .exact_size(24.)
@@ -325,7 +324,10 @@ impl DesktopApp {
         let Some(t) = self.docks.float else {
             return;
         };
-        if !self.panel_open(t) || !self.panel_available(t) {
+        if !self.panel_available(t) {
+            return;
+        }
+        if !self.panel_open(t) {
             self.docks.float = None;
             return;
         }

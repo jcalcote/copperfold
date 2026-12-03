@@ -118,7 +118,7 @@ impl WheelBindings {
     }
 }
 impl Preferences {
-    fn path() -> anyhow::Result<PathBuf> {
+    pub(super) fn path() -> anyhow::Result<PathBuf> {
         let dirs = directories::ProjectDirs::from("org", "Copperfold", "Copperfold")
             .ok_or_else(|| anyhow::anyhow!("No user configuration directory"))?;
         Ok(dirs.config_dir().join("preferences.json"))
