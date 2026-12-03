@@ -1,3 +1,4 @@
+mod cross_select;
 mod diagnostics;
 mod net_labels;
 mod route_pick;
@@ -214,6 +215,7 @@ pub struct DesktopApp {
     last_canvas_pointer: Option<(Tab, Pos2)>,
     focused: Option<(Tab, Point)>,
     tool: Tool,
+    cross_select: bool,
     selection: Selection,
     sch_filter: SchematicFilter,
     component_draft: Option<ComponentDraft>,
@@ -315,6 +317,7 @@ impl DesktopApp {
             last_canvas_pointer: None,
             focused: None,
             tool: Tool::Select,
+            cross_select: false,
             selection: Default::default(),
             sch_filter: Default::default(),
             component_draft: None,
@@ -463,13 +466,16 @@ impl DesktopApp {
             self.pcb_grid = self.grid;
         }
         if self.tab != tab || self.documents.tabs.is_empty() {
+            let linked = (self.cross_select && self.tab != Tab::OutputJob && tab != Tab::OutputJob)
+                .then(|| self.matching_components());
             if self.documents.tabs.contains(&self.tab) {
                 self.documents
                     .selections
                     .insert(self.tab, self.selection.ids.clone());
             }
             self.reset_editor_interaction();
-            self.selection.ids = self.documents.selections.remove(&tab).unwrap_or_default();
+            self.selection.ids = linked
+                .unwrap_or_else(|| self.documents.selections.remove(&tab).unwrap_or_default());
         }
         if !self.documents.tabs.contains(&tab) {
             self.documents.tabs.push(tab);
@@ -851,6 +857,13 @@ impl DesktopApp {
                 });
             }
             ui.menu_button("Tools", |ui| {
+                if active && self.tab != Tab::OutputJob {
+                    ui.checkbox(&mut self.cross_select, "Cross Select Mode");
+                    if ui.button("Jump to Corresponding Components").clicked() {
+                        self.jump_to_counterparts();
+                        ui.close();
+                    }
+                }
                 if ui.button("Preferences…").clicked() {
                     self.open_preferences();
                     ui.close();
@@ -3111,6 +3124,17 @@ impl DesktopApp {
             self.placement_paused = false;
         }
         let editor_shortcuts = !ui.ctx().egui_wants_keyboard_input() && self.tab != Tab::OutputJob;
+        if editor_shortcuts
+            && ui.input_mut(|i| {
+                i.consume_key(egui::Modifiers::CTRL | egui::Modifiers::SHIFT, egui::Key::X)
+            })
+        {
+            self.cross_select = !self.cross_select;
+            self.status = format!(
+                "Cross Select Mode {}",
+                if self.cross_select { "on" } else { "off" }
+            );
+        }
         if editor_shortcuts
             && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F11))
         {
