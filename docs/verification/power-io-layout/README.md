@@ -29,3 +29,7 @@ Power IO reported 50 × 30 mm, 1500 mm², 17 components, 35 pads and eight vias.
 ## Follow routed nets from a board-wide report
 
 The report listed all seven nets. GND used 47.011 mm on top and 49.375 mm on bottom. Switched to mil and followed IO_IN to the PCB panel, which listed its three terminals and highlighted its two tracks. [Desktop capture](net-status.png)
+
+## Measure a selected copper path
+
+Selected the two IO_IN tracks from the PCB panel. The measurement listed two top-layer tracks totaling 16.061 mm, matching the independent whole-net view. [Desktop capture](measure-selected.png)

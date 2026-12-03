@@ -295,6 +295,7 @@ pub struct DesktopApp {
     diagnostics: diagnostics::Diagnostics,
     show_projects: bool,
     show_properties: bool,
+    measure_selection: bool,
     net_status_open: bool,
     report_mils: bool,
     show_board_report: bool,
@@ -427,6 +428,7 @@ impl DesktopApp {
             diagnostics: Default::default(),
             show_projects: true,
             show_properties: true,
+            measure_selection: false,
             net_status_open: false,
             report_mils: false,
             show_board_report: false,
@@ -1018,6 +1020,7 @@ impl DesktopApp {
                 ui.menu_button("Reports", |ui| {
                     if ui.button("Board Information…").clicked(){self.show_board_report=true;ui.close();}
                     if ui.button("Netlist Status…").clicked(){self.report_mils=self.pcb_grid_mils;self.net_status_open=true;ui.close();}
+                    if ui.add_enabled(!self.selection.ids.is_empty(),egui::Button::new("Measure Selected Objects")).clicked(){self.report_mils=self.pcb_grid_mils;self.measure_selection=true;ui.close();}
                     if ui.button("Measure Distance    Ctrl+M").clicked() {
                         self.start_measurement();
                         ui.close();
@@ -3475,6 +3478,7 @@ impl DesktopApp {
     }
 
     fn activate_project(&mut self, path: std::path::PathBuf, client: Client, host: Option<Host>) {
+        self.measure_selection = false;
         self.net_status_open = false;
         self.show_board_report = false;
         self.local_versions = None;
@@ -4039,6 +4043,7 @@ impl eframe::App for DesktopApp {
         self.hole_dialog(ui.ctx());
         self.board_report_dialog(ui.ctx());
         self.net_status_dialog(ui.ctx());
+        self.selected_length_dialog(ui.ctx());
         self.vertex_dialog(ui.ctx());
         self.annotation_dialog(ui.ctx());
         self.history_dialog(ui.ctx());

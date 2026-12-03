@@ -103,3 +103,56 @@ impl DesktopApp {
         }
     }
 }
+
+impl DesktopApp {
+    pub(super) fn selected_length_dialog(&mut self, ctx: &egui::Context) {
+        if !self.measure_selection {
+            return;
+        }
+        let Some(state) = &self.state else {
+            return;
+        };
+        let selected: HashSet<_> = self.selection.ids.iter().copied().collect();
+        let mut layers = [(0, 0.); 2];
+        for t in state.pcb.tracks.iter().filter(|t| selected.contains(&t.id)) {
+            let item = &mut layers[usize::from(t.layer == Layer::BottomCopper)];
+            item.0 += 1;
+            item.1 += eda_engine::board_report::track_length_mm(t);
+        }
+        let modal = egui::Modal::new(egui::Id::unique("selected_length")).show(ctx, |ui| {
+            ui.heading("Measure Selected Objects");
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut self.report_mils, false, "mm");
+                ui.selectable_value(&mut self.report_mils, true, "mil");
+            });
+            let (scale, unit) = if self.report_mils {
+                (1. / 0.0254, "mil")
+            } else {
+                (1., "mm")
+            };
+            let count = layers[0].0 + layers[1].0;
+            let total = (layers[0].1 + layers[1].1) * scale;
+            ui.strong(format!("{count} tracks · {total:.3} {unit}"));
+            for ((n, length), name) in layers.into_iter().zip(["Top", "Bottom"]) {
+                if n != 0 {
+                    ui.label(format!(
+                        "{name} copper · {n} tracks · {:.3} {unit}",
+                        length * scale
+                    ));
+                }
+            }
+            if selected.len() != count {
+                ui.label(format!(
+                    "{} selected objects have no track length",
+                    selected.len() - count
+                ));
+            }
+            if ui.button("Close").clicked() {
+                ui.close();
+            }
+        });
+        if modal.should_close() {
+            self.measure_selection = false;
+        }
+    }
+}
