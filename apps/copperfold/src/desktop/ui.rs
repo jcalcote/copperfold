@@ -319,6 +319,7 @@ pub struct DesktopApp {
     view_bottom_copper: bool,
     view_designators: bool,
     view_comments: bool,
+    drill_group: Option<holes::DrillGroup>,
     panel_mode: holes::PcbPanelMode,
     assembly_search: String,
     view_connections: bool,
@@ -454,6 +455,7 @@ impl DesktopApp {
             view_bottom_copper: true,
             view_designators: true,
             view_comments: false,
+            drill_group: None,
             panel_mode: Default::default(),
             assembly_search: String::new(),
             view_connections: true,
@@ -3514,6 +3516,7 @@ impl DesktopApp {
         self.diagnostics = Default::default();
         self.constraint_net = None;
         self.sch_nets = Default::default();
+        self.drill_group = None;
         self.panel_mode = Default::default();
         self.board_net_search.clear();
         self.highlight_net = None;
@@ -4066,6 +4069,7 @@ impl eframe::App for DesktopApp {
         self.new_project_dialog(ui);
         self.close_dialog(ui.ctx());
         self.save_layout_dialog(ui.ctx());
+        self.drill_group_dialog(ui.ctx());
         self.hole_dialog(ui.ctx());
         self.board_report_dialog(ui.ctx());
         self.net_status_dialog(ui.ctx());

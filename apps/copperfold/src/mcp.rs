@@ -25,8 +25,8 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
             "page" | "origin" | "offset" | "expected_revision" | "position" | "proposal" => {
                 "object"
             }
-            "object_ids" | "track_ids" | "component_ids" | "vertices" | "enabled_row_ids"
-            | "gerber_layers" | "legs" => "array",
+            "object_ids" | "via_ids" | "track_ids" | "component_ids" | "vertices"
+            | "enabled_row_ids" | "gerber_layers" | "legs" => "array",
             "edge_index" | "half_gap_native" | "width_native" | "height_native"
             | "vertex_index" | "segment_index" | "rotation" | "limit" => "integer",
             "reset_duplicates" | "enabled" | "bottom" | "drill_enabled" | "drc_enabled" => {
@@ -96,6 +96,7 @@ fn definitions() -> Vec<Tool> {
         ("eda.pcb_move_board_edge","Slide one edge of a rectangular board.",vec!["expected_revision","edge_index","position"]),
         ("eda.pcb_set_board_outline","Replace the perimeter with one simple straight-edged polygon.",vec!["expected_revision","vertices"]),
         ("eda.pcb_move_board","Translate the board and on-board design objects together.",vec!["expected_revision","offset"]),
+        ("eda.pcb_set_via_drills","Change the drill size of a group of vias while retaining every copper diameter.",vec!["expected_revision","via_ids","drill","unit"]),
         ("eda.pcb_unroute_net","Remove tracks and vias of one net together, retaining logical connections.",vec!["expected_revision","net_id"]),
         ("eda.pcb_delete_routed_copper","Remove selected tracks and vias as one reversible edit.",vec!["expected_revision","object_ids"]),
         ("eda.document_status","List document IDs with unsaved changes in the shared session.",vec![]),
@@ -247,6 +248,7 @@ impl EdaMcp {
                     "eda.pcb_move_board_edge" => "move_board_edge",
                     "eda.pcb_set_board_outline" => "set_board_outline",
                     "eda.pcb_move_board" => "move_board",
+                    "eda.pcb_set_via_drills" => "set_via_drills",
                     "eda.pcb_unroute_net" => "unroute_net",
                     "eda.pcb_delete_routed_copper" => "delete_routed_copper",
                     "eda.schematic_set_component_values" => "set_component_values",

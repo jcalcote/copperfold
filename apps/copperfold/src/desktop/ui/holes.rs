@@ -202,6 +202,14 @@ impl DesktopApp {
             egui::CollapsingHeader::new(heading)
                 .id_salt((kind, size))
                 .show(ui, |ui| {
+                    if kind == "Via" && ui.button("Edit Group Drill…").clicked() {
+                        self.drill_group = Some(DrillGroup {
+                            ids: rows.iter().map(|r| r.1).collect(),
+                            old: size,
+                            text: selection::width_mm(size),
+                            revision: self.revision,
+                        });
+                    }
                     for (label, id, position) in &rows {
                         if ui
                             .selectable_label(
@@ -220,6 +228,71 @@ impl DesktopApp {
                         }
                     }
                 });
+        }
+    }
+}
+
+pub(super) struct DrillGroup {
+    ids: Vec<Id>,
+    old: i64,
+    text: String,
+    revision: Option<ProjectRevision>,
+}
+impl DesktopApp {
+    pub(super) fn drill_group_dialog(&mut self, ctx: &egui::Context) {
+        let Some(d) = &mut self.drill_group else {
+            return;
+        };
+        let mut cmd = None;
+        let modal = egui::Modal::new(egui::Id::unique("edit_via_group")).show(ctx, |ui| {
+            ui.heading("Edit Via Drill Size");
+            ui.label(format!(
+                "{} vias · current drill {} mm",
+                d.ids.len(),
+                selection::width_mm(d.old)
+            ));
+            ui.label("New drill diameter (mm)");
+            ui.text_edit_singleline(&mut d.text);
+            let fresh = d.revision == self.revision;
+            let max = self
+                .state
+                .as_ref()
+                .and_then(|s| {
+                    s.pcb
+                        .vias
+                        .iter()
+                        .filter(|v| v.drill == d.old)
+                        .map(|v| v.diameter)
+                        .min()
+                })
+                .unwrap_or_default();
+            let valid = eda_model::units::parse_length(&d.text, Unit::Millimeter)
+                .is_ok_and(|n| n > 0 && n < max && n != d.old);
+            if !fresh {
+                ui.label("Project changed. Reopen the group to edit its current members.");
+            }
+            ui.horizontal(|ui| {
+                if ui.button("Cancel").clicked() {
+                    ui.close();
+                }
+                if ui
+                    .add_enabled(valid && fresh, egui::Button::new("Apply to Group"))
+                    .clicked()
+                {
+                    cmd = Some(Command::SetViaDrills {
+                        via_ids: d.ids.clone(),
+                        drill: d.text.clone(),
+                        unit: Unit::Millimeter,
+                    });
+                    ui.close();
+                }
+            });
+        });
+        if modal.should_close() {
+            self.drill_group = None;
+        }
+        if let Some(c) = cmd {
+            self.execute(c);
         }
     }
 }

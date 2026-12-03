@@ -45,3 +45,7 @@ Clicked J1’s GND pad. Properties counted 11 pads, 18 tracks and eight vias on 
 ## Locate drilled features by hole size
 
 Power IO listed eleven plated 1 mm pad holes and eight 0.30 mm vias. Expanded the via group and selected (14, 14.5) mm. The PCB centered and marked that particular via. [Desktop capture](hole-locate.png)
+
+## Revise a via drill group
+
+Changed all eight 0.30 mm drills to 0.25 mm in the desktop. Shared-session readback found eight 0.25 mm bores and eight unchanged 0.60 mm lands. One Undo restored all eight original bores. [Desktop capture](drills-updated.png)

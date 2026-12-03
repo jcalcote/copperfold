@@ -91,6 +91,11 @@ pub enum Command {
     MoveBoard {
         offset: Coordinate,
     },
+    SetViaDrills {
+        via_ids: Vec<Id>,
+        drill: String,
+        unit: Unit,
+    },
     UnrouteNet {
         net_id: Id,
     },
@@ -1380,6 +1385,29 @@ fn apply(state: &mut ProjectState, command: Command) -> Result<ApplyEffects, Eng
         Command::MoveBoard { offset } => {
             let objects = crate::board_shape::translate_board(&mut state.pcb, offset.to_native()?)?;
             Ok((objects, vec![state.pcb.id], vec![]))
+        }
+        Command::SetViaDrills {
+            via_ids,
+            drill,
+            unit,
+        } => {
+            let drill = parse_length(&drill, unit).map_err(|_| EngineError::InvalidGeometry)?;
+            let wanted: std::collections::HashSet<_> = via_ids.iter().copied().collect();
+            if wanted.is_empty() || wanted.len() != via_ids.len() {
+                return Err(EngineError::InvalidGeometry);
+            }
+            let mut count = 0;
+            for via in state.pcb.vias.iter_mut().filter(|v| wanted.contains(&v.id)) {
+                if drill <= 0 || drill >= via.diameter {
+                    return Err(EngineError::InvalidGeometry);
+                }
+                via.drill = drill;
+                count += 1;
+            }
+            if count != wanted.len() {
+                return Err(EngineError::UnknownId);
+            }
+            Ok((via_ids, vec![state.pcb.id], vec![]))
         }
         Command::UnrouteNet { net_id } => {
             if !state.pcb.nets.iter().any(|net| net.id == net_id) {
