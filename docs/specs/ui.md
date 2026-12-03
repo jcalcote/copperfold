@@ -226,3 +226,7 @@ The two report tabs and revision check are Copperfold desktop choices. Configura
 ### Follow a component between drawings
 
 Select components and use Tools » Jump to Corresponding Components to open the opposite drawing. The command resolves source IDs across the ECO link. Cross Select Mode carries matching component selections when switching directly between editors. Continuous split-view probing and pin-level cross-selection remain open. Public reference checked 2026-12-03. [Altium documentation](https://www.altium.com/documentation/altium-designer/sch-pcb/cross-probing-selecting)
+
+### Jump to a designator, pad or coordinate
+
+View » Jump or J opens a destination chooser in the active drawing. Type a component designator, a PCB component-pad identifier, or explicit metric or imperial coordinates. The object list filters as you type. Enter accepts an exact or unique match. Escape cancels. Public reference checked 2026-12-03. [Altium documentation](https://www.altium.com/documentation/altium-designer/navigating-document)

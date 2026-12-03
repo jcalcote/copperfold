@@ -1,5 +1,6 @@
 mod cross_select;
 mod diagnostics;
+mod jump;
 mod net_labels;
 mod route_pick;
 mod selection;
@@ -213,6 +214,8 @@ pub struct DesktopApp {
     fit_view: Option<FitTarget>,
     zoom_request: Option<f32>,
     last_canvas_pointer: Option<(Tab, Pos2)>,
+    jump: jump::Jump,
+    jump_marker: Option<(Tab, Point)>,
     focused: Option<(Tab, Point)>,
     tool: Tool,
     cross_select: bool,
@@ -315,6 +318,8 @@ impl DesktopApp {
             fit_view: None,
             zoom_request: None,
             last_canvas_pointer: None,
+            jump: Default::default(),
+            jump_marker: None,
             focused: None,
             tool: Tool::Select,
             cross_select: false,
@@ -496,6 +501,8 @@ impl DesktopApp {
         self.selection.origin = None;
         self.component_draft = None;
         self.page_draft = None;
+        self.jump_marker = None;
+        self.jump.open = false;
         self.pcb_ui.clear_gesture();
         self.selection.replace(None);
         self.path.clear();
@@ -874,6 +881,10 @@ impl DesktopApp {
                 }
             });
             ui.menu_button("View", |ui| {
+                if active && self.tab != Tab::OutputJob && ui.button("Jump…    J").clicked() {
+                    self.open_jump();
+                    ui.close();
+                }
                 if active && self.tab != Tab::OutputJob && ui.button("Zoom In").clicked() {
                     self.zoom_request = Some(1.5);
                     ui.close();
@@ -1860,6 +1871,9 @@ impl DesktopApp {
             }) {
                 camera.scale = camera.scale.max(if tab == Tab::Pcb { 55. } else { 12. });
             }
+            if self.jump_marker == Some((tab, position)) {
+                camera.scale = camera.scale.max(if tab == Tab::Pcb { 35. } else { 10. });
+            }
             camera.center_on(position);
             self.focused = None;
         }
@@ -2407,6 +2421,12 @@ impl DesktopApp {
         {
             self.show_sheet_options();
             return;
+        }
+        if let Some((tab, p)) = self.jump_marker
+            && tab == self.tab
+        {
+            let at = view.screen(p);
+            painter.circle_stroke(at, 9., Stroke::new(1.5, Color32::from_rgb(218, 109, 24)));
         }
         if let Some((tab, position, revision)) = self.diagnostics.marker
             && self.revision == Some(revision)
@@ -3112,6 +3132,7 @@ impl DesktopApp {
         if ui.input(|input| input.key_pressed(egui::Key::Escape)) {
             self.selection.origin = None;
             self.label_drag = None;
+            self.jump_marker = None;
             self.diagnostics.marker = None;
             self.pcb_ui.clear_gesture();
             self.path.clear();
@@ -3123,7 +3144,17 @@ impl DesktopApp {
             self.tool = Tool::Select;
             self.placement_paused = false;
         }
+        if self.jump.open {
+            return;
+        }
         let editor_shortcuts = !ui.ctx().egui_wants_keyboard_input() && self.tab != Tab::OutputJob;
+        if editor_shortcuts
+            && self.tool == Tool::Select
+            && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::J))
+        {
+            self.open_jump();
+            return;
+        }
         if editor_shortcuts
             && ui.input_mut(|i| {
                 i.consume_key(egui::Modifiers::CTRL | egui::Modifiers::SHIFT, egui::Key::X)
@@ -3442,6 +3473,7 @@ impl eframe::App for DesktopApp {
         self.eco_dialog(ui);
         self.new_project_dialog(ui);
         self.close_dialog(ui.ctx());
+        self.jump_dialog(ui.ctx());
     }
 }
 

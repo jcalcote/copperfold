@@ -173,3 +173,5 @@ The desktop also searched the cached official source and displayed the same BC81
 **2026-12-03 · W02–W04, net label repair.** Linux Power IO exercised placement, Tab to name, floating-label diagnosis, dragging the anchor onto VIN12, delete/undo and save/reopen. The repaired label preserved its identity, cleared ERC and introduced no ECO rows. [Desktop evidence](../verification/power-io-repair/README.md#repair-a-floating-net-label)
 
 **2026-12-03 · W02/W07, follow a component between drawings.** Jumping from schematic U1 selected its footprint at (17, 18) mm. Jumping back selected U1 and exposed its LM7805CT/NOPB value and footprint in schematic Properties. The session stayed at revision zero. [Power IO desktop capture](../verification/power-io-workflows/probe-pcb.png)
+
+**2026-12-03 · W02/W07/W14, jump to a designator, pad or coordinate.** In the routed PCB, entering u2-3 located and selected pad 3. Properties identified GND. A second jump to (25, 15) mm centered the coordinate ring and cleared the selection. Both operations left revision zero. [Power IO desktop capture](../verification/power-io-workflows/jump-pad.png)

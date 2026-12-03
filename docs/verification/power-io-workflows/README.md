@@ -5,3 +5,7 @@ These December 3, 2026 checks use the Linux desktop on a disposable copy of rout
 ## Follow a component between drawings
 
 Jumping from schematic U1 selected its footprint at (17, 18) mm. Jumping back selected U1 and exposed its LM7805CT/NOPB value and footprint in schematic Properties. The session stayed at revision zero. [Desktop capture](probe-pcb.png)
+
+## Jump to a designator, pad or coordinate
+
+In the routed PCB, entering u2-3 located and selected pad 3. Properties identified GND. A second jump to (25, 15) mm centered the coordinate ring and cleared the selection. Both operations left revision zero. [Desktop capture](jump-pad.png)
