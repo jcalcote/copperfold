@@ -21,6 +21,7 @@ use selection::{SchematicFilter, Selection};
 mod designators;
 mod documents;
 use documents::{CloseTarget, Documents};
+mod pad_masks;
 mod panel_groups;
 mod pcb_workspace;
 mod preferences;
@@ -247,6 +248,7 @@ pub struct DesktopApp {
     holes: holes::HoleEditor,
     measurement: measure::Measurement,
     via_draft: Option<placement::ViaDraft>,
+    pad_masks: Option<pad_masks::PadMasks>,
     position_draft: Option<placement::PositionDraft>,
     jump: jump::Jump,
     jump_marker: Option<(Tab, Point)>,
@@ -389,6 +391,7 @@ impl DesktopApp {
             holes: Default::default(),
             measurement: Default::default(),
             via_draft: None,
+            pad_masks: None,
             position_draft: None,
             jump: Default::default(),
             jump_marker: None,
@@ -609,6 +612,7 @@ impl DesktopApp {
         self.jump_marker = None;
         self.similar.seed = None;
         self.designator_editor = None;
+        self.pad_masks = None;
         self.jump.open = false;
         self.pcb_ui.clear_gesture();
         self.selection.replace(None);
@@ -1720,6 +1724,14 @@ impl DesktopApp {
                     {
                         ui.strong(format!("Pad {}", pad.number));
                         self.probe_pad_pins(ui, &state, pad);
+                        let surface = state
+                            .footprints
+                            .footprints
+                            .iter()
+                            .flat_map(|fp| &fp.pads)
+                            .find(|p| p.id == pad.footprint_pad_id)
+                            .is_some_and(|p| p.drill == 0 && matches!(p.layer_mask, 1 | 2));
+                        ui.collapsing("Mask Expansion", |ui| self.pad_masks(ui, pad, surface));
                         if let Some(net) = state.pcb.nets.iter().find(|n| Some(n.id) == pad.net_id)
                         {
                             ui.label(&net.name);
@@ -1744,6 +1756,7 @@ impl DesktopApp {
                             via.drill as f32 / NATIVE_PER_MM
                         ));
                         self.via_dimensions(ui, via);
+                        self.via_tenting(ui, &[via]);
                     }
                     if let Some(track) = state
                         .pcb

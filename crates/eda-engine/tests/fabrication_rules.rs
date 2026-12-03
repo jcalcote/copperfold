@@ -157,3 +157,103 @@ fn manual_legend_round_trips_and_follows_component_without_changing_connectivity
             .any(|f| f.object_ids == [id])
     );
 }
+
+#[test]
+fn tenting_preserves_copper_and_checks_every_selected_via_before_editing() {
+    use eda_engine::{Command, Engine, geometry::copper, solder_mask::openings};
+    let state = board();
+    let mut engine = Engine::new(state.clone());
+    let via = &state.pcb.vias[0];
+    let tent = |ids| Command::SetViaTenting {
+        via_ids: ids,
+        top: Some(true),
+        bottom: None,
+    };
+    assert!(
+        engine
+            .execute(engine.revision(), tent(vec![via.id, Id::new_v4()]))
+            .is_err()
+    );
+    assert_eq!(engine.snapshot().pcb, state.pcb);
+    engine
+        .execute(engine.revision(), tent(vec![via.id]))
+        .unwrap();
+    let changed = engine.snapshot();
+    let shapes = copper(changed);
+    assert!(
+        shapes
+            .iter()
+            .any(|s| s.object_id == via.id && s.layers == 3 && s.drill.is_some())
+    );
+    assert!(
+        !openings(changed, &shapes, 1, 0)
+            .iter()
+            .any(|s| s.object_id == via.id)
+    );
+    assert!(
+        openings(changed, &shapes, 2, 0)
+            .iter()
+            .any(|s| s.object_id == via.id)
+    );
+    let encoded = eda_format::model_codec::encode_pcb(&changed.pcb).unwrap();
+    assert_eq!(
+        eda_format::model_codec::decode_pcb(&encoded).unwrap(),
+        changed.pcb
+    );
+}
+
+#[test]
+fn a_pad_can_inherit_or_override_each_process_independently() {
+    use eda_engine::{
+        Command, Engine,
+        geometry::copper,
+        solder_mask::{openings, paste_openings},
+    };
+    let state = board();
+    let mut e = Engine::new(state.clone());
+    let lands = copper(&state);
+    let id = paste_openings(&state, &lands, 1, 0)[0].object_id;
+    for (value, visible) in [(Some(-10000000), false), (None, true)] {
+        e.execute(
+            e.revision(),
+            Command::SetPadExpansions {
+                pad_id: id,
+                mask_expansion: Some(5000),
+                paste_expansion: value,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            paste_openings(e.snapshot(), &lands, 1, 0)
+                .iter()
+                .any(|s| s.object_id == id),
+            visible
+        );
+        assert!(
+            openings(e.snapshot(), &lands, 1, -10000000)
+                .iter()
+                .any(|s| s.object_id == id)
+        );
+    }
+    let hole = state
+        .pcb
+        .pads
+        .iter()
+        .find(|p| {
+            lands
+                .iter()
+                .any(|s| s.object_id == p.id && s.drill.is_some())
+        })
+        .unwrap();
+    assert!(
+        e.execute(
+            e.revision(),
+            Command::SetPadExpansions {
+                pad_id: hole.id,
+                mask_expansion: None,
+                paste_expansion: Some(0)
+            }
+        )
+        .is_err()
+    );
+}

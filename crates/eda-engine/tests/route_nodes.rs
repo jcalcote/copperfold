@@ -86,6 +86,7 @@ fn via_drag_moves_both_layer_ends_and_rejects_a_blocked_drill() {
         track(net, Layer::BottomCopper, &[(12, 10), (12, 20)]),
     ];
     let via = Via {
+        tented: [false; 2],
         id: Id::new_v4(),
         net_id: net,
         position: p(12, 10),

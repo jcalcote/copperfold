@@ -209,6 +209,8 @@ pub fn propose(state: &ProjectState, revision: ProjectRevision) -> EcoProposal {
                                 .find(|old| old.number == pad.number)
                                 .map_or_else(
                                     || PcbPad {
+                                        mask_expansion: None,
+                                        paste_expansion: None,
                                         id: Id::new_v4(),
                                         component_id: *existing_id,
                                         footprint_pad_id: pad.id,
@@ -361,6 +363,8 @@ pub fn propose(state: &ProjectState, revision: ProjectRevision) -> EcoProposal {
                     .iter()
                     .map(|pad| {
                         let pcb_pad = PcbPad {
+                            mask_expansion: None,
+                            paste_expansion: None,
                             id: Id::new_v4(),
                             component_id: pcb_id,
                             footprint_pad_id: pad.id,

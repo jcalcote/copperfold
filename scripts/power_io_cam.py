@@ -57,13 +57,16 @@ def expected_geometry(state, *, archived_y_down=False):
             if rule["scope_kind"] == "project" and rule["rule_id"] == f"{kind.upper()}_EXPANSION_{side.upper()}":
                 radial_offsets[kind, side] = float(rule["value"]) * {"mm": 1.0, "mil": 0.0254}[rule["unit"]]
 
-    def flash(shape, center, dimensions, layers, paste=False):
+    def flash(shape, center, dimensions, layers, paste=False, pad=None, tented=(False,False)):
         for bit, side in ((1, "top"), (2, "bottom")):
             if not layers & bit:
                 continue
             images[f"{side}_copper"][item(shape, *center, *dimensions)] += 1
             for kind in ("mask", "paste") if paste else ("mask",):
-                radial = radial_offsets[kind, side]
+                if kind == "mask" and tented[bit-1]:
+                    continue
+                local = (pad or {}).get(f"{kind}_expansion")
+                radial = radial_offsets[kind, side] if local is None else mm(local)
                 spans = [length + 2 * radial for length in dimensions[:2]]
                 if min(spans) <= 0:
                     continue
@@ -92,12 +95,12 @@ def expected_geometry(state, *, archived_y_down=False):
         y += mm(c["position"]["y"])
         shape = p["shape"]
         dims = {"circle": (w,), "rectangle": (w, h), "obround": (w, h), "rounded_rectangle": (w, h, min(w, h)/4)}
-        flash(shape, (x, y), dims[shape], mask, paste=not p["drill"] and mask in (1, 2))
+        flash(shape, (x, y), dims[shape], mask, paste=not p["drill"] and mask in (1, 2), pad=binding)
         if p["drill"]:
             images["plated"][item("hole", x, y, mm(p["drill"]))] += 1
     for via in pcb["vias"]:
         center = point(via["position"])
-        flash("circle", center, (mm(via["diameter"]),), via["layer_mask"])
+        flash("circle", center, (mm(via["diameter"]),), via["layer_mask"], tented=via.get("tented",(False,False)))
         images["plated"][item("hole", *center, mm(via["drill"]))] += 1
     for hole in pcb["board"]["mounting_holes"]:
         images["nonplated"][item("hole", *point(hole["position"]), mm(hole["diameter"]))] += 1

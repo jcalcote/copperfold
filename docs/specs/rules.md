@@ -69,3 +69,7 @@ A positive project-level `DRC_ANNULAR_RING` constraint participates in ECO and a
 ### Plotted legend checks, 2026-12-03
 
 Project rules may specify minimum designator stroke width, clearance between different components’ legends, and clearance from legend to an actual solder mask opening. Batch DRC uses the same plotted strokes as Gerber generation, checks each face independently and marks the closest failing location for each owner or pair. Solder mask expansion affects the clearance calculation. Intra-footprint graphic collisions, font options, and extended object scoping remain open. [Altium manufacturing rules](https://www.altium.com/documentation/altium-designer/pcb/design-rule-types/manufacturing)
+
+### Local pad and via mask settings, 2026-12-03
+
+A placed pad may override solder mask radial expansion and a surface-mount pad may also override stencil expansion. Clearing a field restores the corresponding rule. PCB via Properties can tent either face independently, including on a selection of multiple vias. Tenting removes the opening on that side from artwork, inspection and DRC. Drilling and copper connectivity still use the via. Exact duplicate cleanup distinguishes vias with different tenting. [Altium mask rules](https://www.altium.com/documentation/altium-designer/pcb/design-rule-types/mask)

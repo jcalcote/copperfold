@@ -233,10 +233,10 @@ fn known_fields(kind: u8, stream: &str, tag: u16) -> Option<&'static [u16]> {
         (2, "Board/Data", 40) => Some(&[1, 2]),
         (2, "Board/Data", 48) => Some(&[1, 2, 3]),
         (2, "Components/Data", 41) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]),
-        (2, "Pads/Data", 42) => Some(&[1, 2, 3, 4]),
+        (2, "Pads/Data", 42) => Some(&[1, 2, 3, 4, 5, 6]),
         (2, "Nets/Data", 43) => Some(&[1, 2]),
         (2, "Tracks/Data", 44) => Some(&[1, 2, 3, 4]),
-        (2, "Vias/Data", 45) => Some(&[1, 2, 3, 4, 5, 6]),
+        (2, "Vias/Data", 45) => Some(&[1, 2, 3, 4, 5, 6, 7, 8]),
         (2, "Rules/Data", 47) => Some(&[1, 2, 3, 4, 5]),
         (3, "Symbols/Data", 20) => Some(&[1, 2, 3, 4, 5, 6, 7]),
         (3, "Graphics/Data", 22) => Some(&[1, 2, 3, 4]),
@@ -881,6 +881,11 @@ pub fn encode_pcb(model: &Pcb) -> Result<NativeDocument, FormatError> {
         if let Some(net) = pad.net_id {
             fields.push(uuid(4, net));
         }
+        for (field, value) in [(5, pad.mask_expansion), (6, pad.paste_expansion)] {
+            if let Some(length) = value {
+                fields.push(number(field, length));
+            }
+        }
         stream_mut(&mut doc, "Pads/Data").push(record(42, pad.id, fields));
     }
     for net in &model.nets {
@@ -903,18 +908,20 @@ pub fn encode_pcb(model: &Pcb) -> Result<NativeDocument, FormatError> {
         ));
     }
     for via in &model.vias {
-        stream_mut(&mut doc, "Vias/Data").push(record(
-            45,
-            via.id,
-            vec![
-                uuid(1, via.net_id),
-                number(2, via.position.x),
-                number(3, via.position.y),
-                number(4, via.diameter),
-                number(5, via.drill),
-                unsigned(6, via.layer_mask),
-            ],
-        ));
+        let mut fields = vec![
+            uuid(1, via.net_id),
+            number(2, via.position.x),
+            number(3, via.position.y),
+            number(4, via.diameter),
+            number(5, via.drill),
+            unsigned(6, via.layer_mask),
+        ];
+        for (field, tented) in [(7, via.tented[0]), (8, via.tented[1])] {
+            if tented {
+                fields.push(boolean(field, true));
+            }
+        }
+        stream_mut(&mut doc, "Vias/Data").push(record(45, via.id, fields));
     }
     for rule in &model.applied_constraints {
         stream_mut(&mut doc, "Rules/Data").push(record(
@@ -1001,6 +1008,8 @@ pub fn decode_pcb(doc: &NativeDocument) -> Result<Pcb, FormatError> {
             continue;
         }
         pads.push(PcbPad {
+            mask_expansion: read_optional_number(row, 5)?,
+            paste_expansion: read_optional_number(row, 6)?,
             id: row.id,
             component_id: read_uuid(row, 1)?,
             footprint_pad_id: read_uuid(row, 2)?,
@@ -1038,6 +1047,10 @@ pub fn decode_pcb(doc: &NativeDocument) -> Result<Pcb, FormatError> {
             continue;
         }
         vias.push(Via {
+            tented: [
+                read_optional_bool(row, 7)?.unwrap_or(false),
+                read_optional_bool(row, 8)?.unwrap_or(false),
+            ],
             id: row.id,
             net_id: read_uuid(row, 1)?,
             position: point(row, 2, 3)?,

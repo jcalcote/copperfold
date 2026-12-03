@@ -31,6 +31,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .ok_or("missing R1")?;
             part.bottom = true;
             part.rotation = 90;
+            let pad = state
+                .pcb
+                .pads
+                .iter_mut()
+                .find(|p| p.component_id == part.id)
+                .ok_or("missing R1 pad")?;
+            pad.mask_expansion = Some(mm("0.12")?);
+            pad.paste_expansion = Some(mm("-0.1")?);
+            state.pcb.vias[0].tented = [true, false];
+            state.pcb.vias[1].tented = [false, true];
             part.legend = Some(eda_model::pcb::DesignatorStyle {
                 offset: Point::new(mm("1.5")?, mm("-1")?),
                 rotation: 90,

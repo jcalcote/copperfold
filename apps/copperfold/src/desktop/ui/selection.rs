@@ -593,7 +593,17 @@ impl DesktopApp {
             }
             response.on_hover_text("Applies to every selected object");
         } else if multiple {
-            ui.label("These objects have no shared editable property.");
+            let vias: Vec<_> = state
+                .pcb
+                .vias
+                .iter()
+                .filter(|v| selected.contains(&v.id))
+                .collect();
+            if vias.len() == ids.len() {
+                self.via_tenting(ui, &vias);
+            } else {
+                ui.label("These objects have no shared editable property.");
+            }
         }
         multiple
     }

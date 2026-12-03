@@ -43,6 +43,16 @@ pub enum Command {
     RestoreSchematic {
         schematic: Box<eda_model::Schematic>,
     },
+    SetViaTenting {
+        via_ids: Vec<Id>,
+        top: Option<bool>,
+        bottom: Option<bool>,
+    },
+    SetPadExpansions {
+        pad_id: Id,
+        mask_expansion: Option<i64>,
+        paste_expansion: Option<i64>,
+    },
     SetDesignatorStyle {
         component_id: Id,
         style: Option<eda_model::pcb::DesignatorStyle>,
@@ -1223,6 +1233,60 @@ fn apply(state: &mut ProjectState, command: Command) -> Result<ApplyEffects, Eng
                 .map_err(|e| EngineError::IncompatibleHistory(e.to_string()))?;
             Ok((vec![], vec![state.schematic.id], vec![]))
         }
+        Command::SetViaTenting {
+            via_ids,
+            top,
+            bottom,
+        } => {
+            let ids: std::collections::HashSet<_> = via_ids.iter().copied().collect();
+            if ids.is_empty() || ids.len() != via_ids.len() || (top.is_none() && bottom.is_none()) {
+                return Err(EngineError::InvalidGeometry);
+            }
+            if state
+                .pcb
+                .vias
+                .iter()
+                .filter(|v| ids.contains(&v.id))
+                .count()
+                != ids.len()
+            {
+                return Err(EngineError::UnknownId);
+            }
+            for via in state.pcb.vias.iter_mut().filter(|v| ids.contains(&v.id)) {
+                if let Some(t) = top {
+                    via.tented[0] = t;
+                }
+                if let Some(t) = bottom {
+                    via.tented[1] = t;
+                }
+            }
+            Ok((via_ids, vec![state.pcb.id], vec![]))
+        }
+        Command::SetPadExpansions {
+            pad_id,
+            mask_expansion,
+            paste_expansion,
+        } => {
+            let pad = state
+                .pcb
+                .pads
+                .iter_mut()
+                .find(|p| p.id == pad_id)
+                .ok_or(EngineError::UnknownId)?;
+            let land = state
+                .footprints
+                .footprints
+                .iter()
+                .flat_map(|fp| &fp.pads)
+                .find(|p| p.id == pad.footprint_pad_id)
+                .ok_or(EngineError::UnknownId)?;
+            if paste_expansion.is_some() && (land.drill != 0 || !matches!(land.layer_mask, 1 | 2)) {
+                return Err(EngineError::InvalidGeometry);
+            }
+            pad.mask_expansion = mask_expansion;
+            pad.paste_expansion = paste_expansion;
+            Ok((vec![pad_id], vec![state.pcb.id], vec![]))
+        }
         Command::SetDesignatorStyle {
             component_id,
             style,
@@ -2219,6 +2283,7 @@ fn apply(state: &mut ProjectState, command: Command) -> Result<ApplyEffects, Eng
                 {
                     let id = Id::new_v4();
                     state.pcb.vias.push(Via {
+                        tented: [false; 2],
                         id,
                         net_id,
                         position: transition,

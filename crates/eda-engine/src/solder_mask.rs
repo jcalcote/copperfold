@@ -1,6 +1,6 @@
 use crate::geometry::{Copper, P, Shape};
 use eda_model::ProjectState;
-use std::collections::HashSet;
+use std::collections::HashMap;
 
 /// The fabrication and inspection views use the same aperture geometry.
 pub fn openings(
@@ -9,14 +9,22 @@ pub fn openings(
     layer: u64,
     expansion: i64,
 ) -> Vec<Copper> {
-    let lands: HashSet<_> = state
+    let side = usize::from(layer == 2);
+    let lands: HashMap<_, _> = state
         .pcb
         .pads
         .iter()
-        .map(|p| p.id)
-        .chain(state.pcb.vias.iter().map(|v| v.id))
+        .map(|p| (p.id, p.mask_expansion.unwrap_or(expansion)))
+        .chain(
+            state
+                .pcb
+                .vias
+                .iter()
+                .filter(|v| !v.tented[side])
+                .map(|v| (v.id, expansion)),
+        )
         .collect();
-    offset_lands(shapes, layer, expansion, |s| lands.contains(&s.object_id))
+    offset_lands(shapes, layer, |s| lands.get(&s.object_id).copied())
 }
 
 /// Stencil apertures belong to single-sided, undrilled surface-mount pads.
@@ -26,23 +34,31 @@ pub fn paste_openings(
     layer: u64,
     expansion: i64,
 ) -> Vec<Copper> {
-    let pads: HashSet<_> = state.pcb.pads.iter().map(|p| p.id).collect();
-    offset_lands(shapes, layer, expansion, |s| {
-        s.layers == layer && s.drill.is_none() && pads.contains(&s.object_id)
+    let pads: HashMap<_, _> = state
+        .pcb
+        .pads
+        .iter()
+        .map(|p| (p.id, p.paste_expansion.unwrap_or(expansion)))
+        .collect();
+    offset_lands(shapes, layer, |s| {
+        if s.layers == layer && s.drill.is_none() {
+            pads.get(&s.object_id).copied()
+        } else {
+            None
+        }
     })
 }
 
 fn offset_lands(
     shapes: &[Copper],
     layer: u64,
-    expansion: i64,
-    include: impl Fn(&Copper) -> bool,
+    expansion: impl Fn(&Copper) -> Option<i64>,
 ) -> Vec<Copper> {
     shapes
         .iter()
-        .filter(|s| s.layers & layer != 0 && include(s))
+        .filter(|s| s.layers & layer != 0)
         .filter_map(|s| {
-            let shape = offset(s.shape, expansion as f64)?;
+            let shape = offset(s.shape, expansion(s)? as f64)?;
             Some(Copper {
                 shape,
                 layers: layer,
