@@ -75,6 +75,10 @@ pub enum Command {
         position: Coordinate,
         half_gap_native: i64,
     },
+    MoveBoardEdge {
+        edge_index: usize,
+        position: Coordinate,
+    },
     UnrouteNet {
         net_id: Id,
     },
@@ -1314,6 +1318,18 @@ fn apply(state: &mut ProjectState, command: Command) -> Result<ApplyEffects, Eng
                 vertices: tail,
             });
             Ok((vec![wire_id, id], vec![state.schematic.id], vec![]))
+        }
+        Command::MoveBoardEdge {
+            edge_index,
+            position,
+        } => {
+            state.pcb.board.outline = crate::board_shape::move_edge(
+                &state.pcb.board.outline,
+                edge_index,
+                position.to_native()?,
+            )
+            .ok_or(EngineError::InvalidGeometry)?;
+            Ok((vec![state.pcb.board.id], vec![state.pcb.id], vec![]))
         }
         Command::UnrouteNet { net_id } => {
             if !state.pcb.nets.iter().any(|net| net.id == net_id) {

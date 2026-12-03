@@ -322,3 +322,7 @@ Wire Properties opens an indexed X/Y table in millimeters. Select a row to inser
 ### Cut an interior gap with the schematic Break Wire tool
 
 Edit → Break Wire previews both ends of a two-snap-step cut. Clicking splits an interior horizontal or vertical segment, retains the first wire identity, and creates a new wire for the far portion. Esc ends cutting. Public reference checked 2026-12-03. [Altium documentation](https://www.altium.com/documentation/altium-designer/schematic/placement-editing-techniques)
+
+### Resize a rectangular PCB by dragging its edges
+
+Design → Edit Board Shape shows four draggable edge handles on a rectangular board. Drag previews the snapped perimeter, release commits, and the edge cannot cross its opposite. This subset is accessible in the 2D editor. Polygon vertex editing and a dedicated Board Planning view remain open. Public reference checked 2026-12-03. [Altium documentation](https://www.altium.com/documentation/knowledge-base/altium-designer/edit-board-shape)

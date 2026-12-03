@@ -1,5 +1,6 @@
 mod assembly;
 mod board_nets;
+mod board_shape;
 mod cross_select;
 mod diagnostics;
 mod holes;
@@ -119,6 +120,7 @@ enum Tool {
     Unroute,
     Measure,
     BreakWire,
+    EditOutline,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -288,6 +290,7 @@ pub struct DesktopApp {
     diagnostics: diagnostics::Diagnostics,
     show_projects: bool,
     show_properties: bool,
+    board_edge: Option<(usize, Vec<Point>)>,
     wire_vertices: Option<vertices::Vertices>,
     annotate: Option<bool>,
     show_project_options: bool,
@@ -413,6 +416,7 @@ impl DesktopApp {
             diagnostics: Default::default(),
             show_projects: true,
             show_properties: true,
+            board_edge: None,
             wire_vertices: None,
             annotate: None,
             show_project_options: false,
@@ -551,6 +555,7 @@ impl DesktopApp {
     }
 
     fn reset_editor_interaction(&mut self) {
+        self.board_edge = None;
         self.label_draft = None;
         self.label_drag = None;
         self.position_draft = None;
@@ -927,6 +932,23 @@ impl DesktopApp {
                 }
             });
             ui.menu_button("Design", |ui| {
+                if active && self.tab == Tab::Pcb {
+                    let rectangular = self.state.as_ref().is_some_and(|s| {
+                        s.pcb.board.outline.first().is_some_and(|p| {
+                            eda_engine::board_shape::move_edge(&s.pcb.board.outline, 0, *p)
+                                .is_some()
+                        })
+                    });
+                    if ui
+                        .add_enabled(rectangular, egui::Button::new("Edit Board Shape"))
+                        .clicked()
+                    {
+                        self.reset_editor_interaction();
+                        self.tool = Tool::EditOutline;
+                        self.status = "Drag a white edge handle · Esc to finish".into();
+                        ui.close();
+                    }
+                }
                 if active && self.tab == Tab::Pcb && ui.button("Mounting Holes…").clicked() {
                     self.holes = holes::HoleEditor::new();
                     ui.close();
@@ -2808,6 +2830,10 @@ impl DesktopApp {
                 .and_then(|p| wire_at(&state, &view, p))
         {
             self.navigate_wire(&state, id);
+            return;
+        }
+        if self.tool == Tool::EditOutline {
+            self.edit_board_shape(ui, &response, &painter, &view, &state);
             return;
         }
         if self.tool == Tool::BreakWire {

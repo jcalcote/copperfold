@@ -61,3 +61,7 @@ Inserted a vertex into the IO_IN wire at J3. Apply was disabled for the duplicat
 ## Cut an interior gap with the schematic Break Wire tool
 
 Cut the IO_IN wire on a 0.5 mm snap grid. Session geometry showed the two ends 393700 native units apart (1 mm) on the original row. The wire count changed from 28 to 29. One desktop Undo restored 28 wires. [Desktop capture](wire-cut.png)
+
+## Resize a rectangular PCB by dragging its edges
+
+Dragged the right edge of the routed Power IO board from 50 mm to 55 mm. DRC stayed clear and the newly exported outline Gerber contained the 55 mm edge at both Y = 0 and Y = 30 mm. [Desktop capture](shape-resized.png)
