@@ -1,0 +1,280 @@
+use super::*;
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum Check {
+    #[default]
+    Erc,
+    Drc,
+}
+impl Check {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Erc => "ERC",
+            Self::Drc => "DRC",
+        }
+    }
+    fn operation(self) -> Operation {
+        match self {
+            Self::Erc => Operation::ErcRun,
+            Self::Drc => Operation::DrcRun,
+        }
+    }
+    fn tab(self) -> Tab {
+        match self {
+            Self::Erc => Tab::Schematic,
+            Self::Drc => Tab::Pcb,
+        }
+    }
+}
+
+struct Report {
+    revision: ProjectRevision,
+    findings: Vec<Finding>,
+    selected: Option<usize>,
+}
+
+#[derive(Default)]
+pub(super) struct Diagnostics {
+    reports: [Option<Report>; 2],
+    active: Check,
+    pub(super) marker: Option<(Tab, Point, ProjectRevision)>,
+}
+
+fn object_name(state: &ProjectState, id: Id) -> String {
+    if let Some(part) = state.schematic.components.iter().find(|c| c.id == id) {
+        return part.designator.clone();
+    }
+    if let Some(label) = state.schematic.labels.iter().find(|l| l.id == id) {
+        return format!("Net label {}", label.name);
+    }
+    if let Some(track) = state.pcb.tracks.iter().find(|t| t.id == id) {
+        let net = state
+            .pcb
+            .nets
+            .iter()
+            .find(|n| n.id == track.net_id)
+            .map_or("?", |n| &n.name);
+        return format!("{} track · {net}", layer_name(track.layer));
+    }
+    if let Some(pad) = state.pcb.pads.iter().find(|p| p.id == id)
+        && let Some(part) = state
+            .pcb
+            .components
+            .iter()
+            .find(|c| c.id == pad.component_id)
+    {
+        return format!("{} pad {}", part.designator, pad.number);
+    }
+    if let Some(via) = state.pcb.vias.iter().find(|v| v.id == id) {
+        let net = state
+            .pcb
+            .nets
+            .iter()
+            .find(|n| n.id == via.net_id)
+            .map_or("?", |n| &n.name);
+        return format!("Via · {net}");
+    }
+    "Mounting hole".into()
+}
+
+impl DesktopApp {
+    pub(super) fn check(&mut self, operation: Operation) {
+        let check = if matches!(operation, Operation::DrcRun) {
+            Check::Drc
+        } else {
+            Check::Erc
+        };
+        match self.client.request(operation) {
+            Ok(response) if response.error_code.is_none() => {
+                let Some(findings) = response
+                    .result
+                    .and_then(|v| serde_json::from_value::<Vec<Finding>>(v).ok())
+                else {
+                    self.status = "Could not read check results".into();
+                    return;
+                };
+                self.status = format!(
+                    "{} · {} findings at revision {}",
+                    check.name(),
+                    findings.len(),
+                    response.project_revision.sequence
+                );
+                self.diagnostics.reports[check as usize] = Some(Report {
+                    revision: response.project_revision,
+                    findings,
+                    selected: None,
+                });
+                self.diagnostics.active = check;
+                self.diagnostics.marker = None;
+                self.show_messages = true;
+            }
+            Ok(response) => {
+                self.status = response
+                    .error_message
+                    .unwrap_or_else(|| "Check failed".into())
+            }
+            Err(error) => self.status = error.to_string(),
+        }
+    }
+
+    pub(super) fn messages_panel(&mut self, ui: &mut egui::Ui) {
+        // Keep the clicked row stationary when its details appear.
+        ui.set_min_height(120.0);
+        ui.horizontal(|ui| {
+            ui.heading("Messages");
+            for check in [Check::Erc, Check::Drc] {
+                if ui
+                    .selectable_value(&mut self.diagnostics.active, check, check.name())
+                    .clicked()
+                {
+                    self.diagnostics.marker = None;
+                }
+            }
+            let check = self.diagnostics.active;
+            if ui.button(format!("Run {}", check.name())).clicked() {
+                self.check(check.operation());
+            }
+            if ui
+                .small_button("×")
+                .on_hover_text("Close Messages")
+                .clicked()
+            {
+                self.show_messages = false;
+                self.diagnostics.marker = None;
+            }
+        });
+        let check = self.diagnostics.active;
+        let Some(report) = self.diagnostics.reports[check as usize].as_mut() else {
+            ui.label(format!("Run {} to check this project.", check.name()));
+            return;
+        };
+        let fresh = Some(report.revision) == self.revision;
+        if fresh {
+            ui.label(format!(
+                "{} {} at revision {}",
+                report.findings.len(),
+                if report.findings.len() == 1 {
+                    "violation"
+                } else {
+                    "violations"
+                },
+                report.revision.sequence
+            ));
+        } else {
+            ui.colored_label(
+                Color32::YELLOW,
+                format!(
+                    "Project changed since revision {}. Run {} again to locate current violations.",
+                    report.revision.sequence,
+                    check.name()
+                ),
+            );
+        }
+        let mut jump = None;
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            for (index, finding) in report.findings.iter().enumerate() {
+                let severity = match finding.severity {
+                    Severity::Error => "Error",
+                    Severity::Warning => "Warning",
+                };
+                let row = ui.selectable_label(
+                    report.selected == Some(index),
+                    format!("{severity}   {}   {}", finding.rule_id, finding.explanation),
+                );
+                if row.clicked() || row.double_clicked() {
+                    report.selected = Some(index);
+                }
+                if fresh && row.double_clicked() {
+                    jump = Some((finding.clone(), None));
+                }
+                if report.selected != Some(index) {
+                    continue;
+                }
+                ui.indent(index, |ui| {
+                    if let Some(measured) = finding.measured {
+                        let mut info = format!("Measured {} mm", selection::width_mm(measured));
+                        if let Some(required) = finding.required {
+                            info.push_str(&format!(
+                                "   Required {} mm",
+                                selection::width_mm(required)
+                            ));
+                        }
+                        ui.label(info);
+                    }
+                    ui.add_enabled_ui(fresh, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            if ui.button("Locate violation").clicked() {
+                                jump = Some((finding.clone(), None));
+                            }
+                            let Some(state) = &self.state else {
+                                return;
+                            };
+                            let mut seen = HashSet::new();
+                            for &id in &finding.object_ids {
+                                if seen.insert(id)
+                                    && object_position(state, check.tab(), id).is_some()
+                                    && ui
+                                        .link(object_name(state, id))
+                                        .on_hover_text(id.to_string())
+                                        .clicked()
+                                {
+                                    jump = Some((finding.clone(), Some(id)));
+                                }
+                            }
+                        })
+                    });
+                });
+            }
+        });
+        if let Some((finding, target)) = jump {
+            self.locate_finding(check, &finding, target);
+        }
+    }
+
+    fn locate_finding(&mut self, check: Check, finding: &Finding, target: Option<Id>) {
+        let tab = check.tab();
+        let Some(state) = &self.state else {
+            return;
+        };
+        let position_for = |id: Id| object_position(state, tab, id);
+        let mut ids = finding.object_ids.clone();
+        selection::retain_present(&mut ids, state, tab);
+        ids.sort_unstable();
+        ids.dedup();
+        let position = target
+            .and_then(position_for)
+            .or(finding.position)
+            .or_else(|| ids.first().copied().and_then(position_for));
+        let Some(position) = position else {
+            return;
+        };
+        let layer = target
+            .into_iter()
+            .chain(ids.iter().copied())
+            .find_map(|id| {
+                state
+                    .pcb
+                    .tracks
+                    .iter()
+                    .find(|t| t.id == id)
+                    .map(|t| t.layer)
+            });
+        self.select_tab(tab);
+        self.reset_editor_interaction();
+        if let Some(id) = target {
+            self.selection.replace(Some(id));
+        } else {
+            self.selection.ids = ids;
+        }
+        if let Some(layer) = layer {
+            self.activate_layer(layer);
+            if layer == Layer::TopCopper {
+                self.view_top_copper = true;
+            } else {
+                self.view_bottom_copper = true;
+            }
+        }
+        self.focused = Some((tab, position));
+        self.diagnostics.marker = self.revision.map(|revision| (tab, position, revision));
+    }
+}

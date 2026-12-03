@@ -1,5 +1,5 @@
 use crate::connectivity::compile;
-use crate::geometry::{P, Shape, board_distance, copper, separation};
+use crate::geometry::{P, Shape, board_distance, copper, gap_position, separation};
 use eda_model::units::parse_length;
 use eda_model::{ElectricalType, Finding, Id, ProjectState, RuleSettings, Severity, Unit};
 use std::collections::{HashMap, HashSet};
@@ -26,11 +26,14 @@ pub fn erc(state: &ProjectState) -> Vec<Finding> {
         if !key.is_empty()
             && let Some(previous) = designators.insert(key, component.id)
         {
-            findings.push(finding(
-                "ERC_DUPLICATE_DESIGNATOR",
-                document_id,
-                vec![previous, component.id],
-                format!("duplicate designator {}", component.designator),
+            findings.push(located(
+                finding(
+                    "ERC_DUPLICATE_DESIGNATOR",
+                    document_id,
+                    vec![previous, component.id],
+                    format!("duplicate designator {}", component.designator),
+                ),
+                component.position,
             ));
         }
         let symbol = state
@@ -42,11 +45,14 @@ pub fn erc(state: &ProjectState) -> Vec<Finding> {
             .footprint_id
             .and_then(|id| state.footprints.footprints.iter().find(|f| f.id == id));
         if footprint.is_none() {
-            findings.push(finding(
-                "ERC_MISSING_FOOTPRINT",
-                document_id,
-                vec![component.id],
-                format!("{} has no available footprint", component.designator),
+            findings.push(located(
+                finding(
+                    "ERC_MISSING_FOOTPRINT",
+                    document_id,
+                    vec![component.id],
+                    format!("{} has no available footprint", component.designator),
+                ),
+                component.position,
             ));
             continue;
         }
@@ -64,24 +70,37 @@ pub fn erc(state: &ProjectState) -> Vec<Finding> {
                 } else {
                     footprint.pads.iter().find(|pad| pad.number == pin.number)
                 };
+                let pin_position = || {
+                    let delta = crate::geometry::rotate(pin.position, component.rotation, false);
+                    eda_model::Point::new(
+                        component.position.x + delta.x,
+                        component.position.y + delta.y,
+                    )
+                };
                 if let Some(pad) = pad {
                     if !used_pads.insert(pad.id) {
-                        findings.push(finding(
-                            "ERC_UNMAPPED_PIN",
-                            document_id,
-                            vec![component.id, pin.id, pad.id],
-                            format!("{} pins share pad {}", component.designator, pad.number),
+                        findings.push(located(
+                            finding(
+                                "ERC_UNMAPPED_PIN",
+                                document_id,
+                                vec![component.id, pin.id, pad.id],
+                                format!("{} pins share pad {}", component.designator, pad.number),
+                            ),
+                            pin_position(),
                         ));
                     }
                 } else {
-                    findings.push(finding(
-                        "ERC_UNMAPPED_PIN",
-                        document_id,
-                        vec![component.id, pin.id],
-                        format!(
-                            "{} pin {} has no matching pad",
-                            component.designator, pin.number
+                    findings.push(located(
+                        finding(
+                            "ERC_UNMAPPED_PIN",
+                            document_id,
+                            vec![component.id, pin.id],
+                            format!(
+                                "{} pin {} has no matching pad",
+                                component.designator, pin.number
+                            ),
                         ),
+                        pin_position(),
                     ));
                 }
             }
@@ -130,21 +149,33 @@ pub fn erc(state: &ProjectState) -> Vec<Finding> {
             .filter(|pin| pin.electrical_type == ElectricalType::PowerOutput)
             .collect();
         if outputs.len() > 1 || power_outputs.len() > 1 {
-            findings.push(finding(
-                "ERC_OUTPUT_CONFLICT",
-                document_id,
-                net.pins.iter().map(|pin| pin.component_id).collect(),
-                "multiple driving outputs on one net".into(),
+            let drivers: Vec<_> = [&outputs, &power_outputs]
+                .into_iter()
+                .filter(|group| group.len() > 1)
+                .flatten()
+                .copied()
+                .collect();
+            findings.push(located(
+                finding(
+                    "ERC_OUTPUT_CONFLICT",
+                    document_id,
+                    drivers.iter().map(|pin| pin.component_id).collect(),
+                    "multiple driving outputs on one net".into(),
+                ),
+                drivers[0].position,
             ));
         }
         if net.pins.len() == 1 && net.names.is_empty() && !net.wired {
             let pin = &net.pins[0];
             if pin.required && pin.electrical_type != ElectricalType::NoConnect {
-                findings.push(finding(
-                    "ERC_REQUIRED_PIN_UNCONNECTED",
-                    document_id,
-                    vec![pin.component_id, pin.symbol_pin_id],
-                    format!("pin {} is unconnected", pin.number),
+                findings.push(located(
+                    finding(
+                        "ERC_REQUIRED_PIN_UNCONNECTED",
+                        document_id,
+                        vec![pin.component_id, pin.symbol_pin_id],
+                        format!("pin {} is unconnected", pin.number),
+                    ),
+                    pin.position,
                 ));
             }
         }
@@ -156,6 +187,11 @@ pub fn erc(state: &ProjectState) -> Vec<Finding> {
             .then(a.object_ids.cmp(&b.object_ids))
     });
     findings
+}
+
+fn located(mut finding: Finding, point: eda_model::Point) -> Finding {
+    finding.position = Some(point);
+    finding
 }
 
 fn measured_finding(
@@ -290,34 +326,58 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
     for track in &state.pcb.tracks {
         let required = route_width(state, track.net_id, &rules);
         if track.width < required {
-            findings.push(measured_finding(
+            let mut hit = measured_finding(
                 "DRC_TRACK_WIDTH",
                 document_id,
                 vec![track.id],
                 track.width as f64,
                 required,
                 "track is narrower than its effective rule",
-            ));
+            );
+            hit.position = track
+                .vertices
+                .windows(2)
+                .next()
+                .map(|edge| Shape::Capsule(edge[0].into(), edge[1].into(), 0.).center())
+                .or_else(|| track.vertices.first().copied());
+            findings.push(hit);
         }
     }
     for shape in &shapes {
         let (inside, gap) = board_distance(shape.shape, &outline);
+        let edge_position = || {
+            outline
+                .iter()
+                .zip(outline.iter().cycle().skip(1))
+                .map(|(&a, &b)| Shape::Capsule(a, b, 0.))
+                .min_by(|a, b| separation(shape.shape, *a).total_cmp(&separation(shape.shape, *b)))
+                .map_or_else(
+                    || shape.shape.center(),
+                    |edge| gap_position(shape.shape, edge),
+                )
+        };
         if !inside && (track_ids.contains(&shape.object_id) || via_ids.contains(&shape.object_id)) {
-            findings.push(finding(
-                "DRC_OUTSIDE_BOARD",
-                document_id,
-                vec![shape.object_id],
-                "track or via lies outside the board".into(),
+            findings.push(located(
+                finding(
+                    "DRC_OUTSIDE_BOARD",
+                    document_id,
+                    vec![shape.object_id],
+                    "track or via lies outside the board".into(),
+                ),
+                shape.shape.center(),
             ));
         }
         if !inside || gap < rules.board_edge_clearance as f64 {
-            findings.push(measured_finding(
-                "DRC_BOARD_EDGE",
-                document_id,
-                vec![shape.object_id],
-                gap,
-                rules.board_edge_clearance,
-                "copper is too close to the board edge",
+            findings.push(located(
+                measured_finding(
+                    "DRC_BOARD_EDGE",
+                    document_id,
+                    vec![shape.object_id],
+                    gap,
+                    rules.board_edge_clearance,
+                    "copper is too close to the board edge",
+                ),
+                edge_position(),
             ));
         }
     }
@@ -326,13 +386,16 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
         for other in &shapes {
             let gap = separation(bore, other.shape);
             if gap < rules.drill_copper_clearance as f64 {
-                findings.push(measured_finding(
-                    "DRC_DRILL_COPPER",
-                    document_id,
-                    vec![hole.id, other.object_id],
-                    gap,
-                    rules.drill_copper_clearance,
-                    "non-plated hole is too close to copper",
+                findings.push(located(
+                    measured_finding(
+                        "DRC_DRILL_COPPER",
+                        document_id,
+                        vec![hole.id, other.object_id],
+                        gap,
+                        rules.drill_copper_clearance,
+                        "non-plated hole is too close to copper",
+                    ),
+                    gap_position(bore, other.shape),
                 ));
             }
         }
@@ -344,13 +407,16 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
             }
             let gap = separation(a.shape, b.shape);
             if gap < rules.copper_clearance as f64 {
-                findings.push(measured_finding(
-                    "DRC_CLEARANCE",
-                    document_id,
-                    vec![a.object_id, b.object_id],
-                    gap,
-                    rules.copper_clearance,
-                    "different-net copper clearance is too small",
+                findings.push(located(
+                    measured_finding(
+                        "DRC_CLEARANCE",
+                        document_id,
+                        vec![a.object_id, b.object_id],
+                        gap,
+                        rules.copper_clearance,
+                        "different-net copper clearance is too small",
+                    ),
+                    gap_position(a.shape, b.shape),
                 ));
             }
         }
@@ -361,13 +427,16 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
                 }
                 let gap = separation(Shape::Circle(center, radius), other.shape);
                 if gap < rules.drill_copper_clearance as f64 {
-                    findings.push(measured_finding(
-                        "DRC_DRILL_COPPER",
-                        document_id,
-                        vec![a.object_id, other.object_id],
-                        gap,
-                        rules.drill_copper_clearance,
-                        "drill is too close to unrelated copper",
+                    findings.push(located(
+                        measured_finding(
+                            "DRC_DRILL_COPPER",
+                            document_id,
+                            vec![a.object_id, other.object_id],
+                            gap,
+                            rules.drill_copper_clearance,
+                            "drill is too close to unrelated copper",
+                        ),
+                        gap_position(Shape::Circle(center, radius), other.shape),
                     ));
                 }
             }
@@ -392,12 +461,14 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
                 }
                 let gap = separation(a.shape, b.shape);
                 let pair = [a.object_id.min(b.object_id), a.object_id.max(b.object_id)];
-                if closest.is_none_or(|best| (gap, pair) < best) {
-                    closest = Some((gap, pair));
+                if closest
+                    .is_none_or(|(best_gap, best_pair, _, _)| (gap, pair) < (best_gap, best_pair))
+                {
+                    closest = Some((gap, pair, a.shape, b.shape));
                 }
             }
         }
-        if let Some((gap, ids)) = closest {
+        if let Some((gap, ids, a, b)) = closest {
             let mut open = finding(
                 "DRC_UNROUTED",
                 document_id,
@@ -407,6 +478,7 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
                     net.name
                 ),
             );
+            open.position = Some(gap_position(a, b));
             // Lead a designer to the loose pad when the other end of this gap
             // is already part of a routed island. Keep both IDs in the report.
             for id in ids {

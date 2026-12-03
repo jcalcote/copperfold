@@ -280,6 +280,86 @@ pub fn separation(a: Shape, b: Shape) -> f64 {
     }
 }
 
+// For reporting only. Each copper primitive is a point, line or rectangle
+// expanded by a radius. Find the nearest core points, then the facing surfaces.
+pub(crate) fn gap_position(a: Shape, b: Shape) -> Point {
+    fn core(shape: Shape) -> (Vec<(P, P)>, f64) {
+        match shape {
+            Shape::Circle(p, r) => (vec![(p, p)], r),
+            Shape::Capsule(p, q, r) => (vec![(p, q)], r),
+            Shape::Rect(lo, hi) => (rect_edges(lo, hi).to_vec(), 0.),
+            Shape::RoundedRect(lo, hi, r) => (
+                rect_edges(
+                    P {
+                        x: lo.x + r,
+                        y: lo.y + r,
+                    },
+                    P {
+                        x: hi.x - r,
+                        y: hi.y - r,
+                    },
+                )
+                .to_vec(),
+                r,
+            ),
+        }
+    }
+    fn interpolate(p: P, q: P, t: f64) -> P {
+        P {
+            x: p.x + (q.x - p.x) * t,
+            y: p.y + (q.y - p.y) * t,
+        }
+    }
+    fn closest(p: P, a: P, b: P) -> P {
+        let length = sq(b.x - a.x) + sq(b.y - a.y);
+        if length == 0. {
+            return a;
+        }
+        interpolate(
+            a,
+            b,
+            (((p.x - a.x) * (b.x - a.x) + (p.y - a.y) * (b.y - a.y)) / length).clamp(0., 1.),
+        )
+    }
+    let (left, ar) = core(a);
+    let (right, br) = core(b);
+    let mut best = (f64::INFINITY, left[0].0, right[0].0);
+    for &(p, q) in &left {
+        for &(s, t) in &right {
+            let divisor = (q.x - p.x) * (t.y - s.y) - (q.y - p.y) * (t.x - s.x);
+            if divisor != 0. && segments_intersect(p, q, s, t) {
+                let cross = interpolate(
+                    p,
+                    q,
+                    ((s.x - p.x) * (t.y - s.y) - (s.y - p.y) * (t.x - s.x)) / divisor,
+                );
+                return Point::new(cross.x.round() as i64, cross.y.round() as i64);
+            }
+            for (l, r) in [
+                (p, closest(p, s, t)),
+                (q, closest(q, s, t)),
+                (closest(s, p, q), s),
+                (closest(t, p, q), t),
+            ] {
+                let gap = distance(l, r);
+                if gap < best.0 {
+                    best = (gap, l, r);
+                }
+            }
+        }
+    }
+    let (gap, l, r) = best;
+    // Containment has no intervening gap: mark a point in the intersection.
+    let point = if separation(Shape::Circle(l, 0.), b) == 0. {
+        l
+    } else if separation(a, Shape::Circle(r, 0.)) == 0. {
+        r
+    } else {
+        interpolate(l, r, ((gap + ar - br) / (2. * gap)).clamp(0., 1.))
+    };
+    Point::new(point.x.round() as i64, point.y.round() as i64)
+}
+
 pub fn inside_polygon(p: P, polygon: &[P]) -> bool {
     if polygon.len() < 3 {
         return false;
@@ -344,4 +424,26 @@ pub fn copper_groups(shapes: &[&Copper]) -> Vec<usize> {
         }
     }
     (0..shapes.len()).map(|i| root(&mut parent, i)).collect()
+}
+
+#[cfg(test)]
+mod diagnostic_points {
+    use super::*;
+    fn p(x: f64, y: f64) -> P {
+        P { x, y }
+    }
+    #[test]
+    fn crossing_clearance_and_containment_locate_on_the_relevant_geometry() {
+        let horizontal = Shape::Capsule(p(0., 0.), p(100., 0.), 2.);
+        let crossing = Shape::Capsule(p(75., -20.), p(75., 20.), 3.);
+        assert_eq!(gap_position(horizontal, crossing), Point::new(75, 0));
+        let hole = Shape::Circle(p(80., 10.), 4.);
+        assert_eq!(gap_position(horizontal, hole), Point::new(80, 4));
+        assert_eq!(gap_position(hole, horizontal), Point::new(80, 4));
+        let pad = Shape::RoundedRect(p(0., 0.), p(60., 60.), 10.);
+        assert_eq!(
+            gap_position(Shape::Circle(p(20., 25.), 1.), pad),
+            Point::new(20, 25)
+        );
+    }
 }

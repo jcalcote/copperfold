@@ -1,3 +1,4 @@
+mod diagnostics;
 mod net_labels;
 mod route_pick;
 mod selection;
@@ -254,8 +255,7 @@ pub struct DesktopApp {
     corner_forward: bool,
     eco: Option<EcoProposal>,
     enabled: HashSet<Id>,
-    messages: Vec<Finding>,
-    last_check: Option<(String, ProjectRevision)>,
+    diagnostics: diagnostics::Diagnostics,
     show_projects: bool,
     show_properties: bool,
     show_messages: bool,
@@ -356,8 +356,7 @@ impl DesktopApp {
             corner_forward: true,
             eco: None,
             enabled: HashSet::new(),
-            messages: Vec::new(),
-            last_check: None,
+            diagnostics: Default::default(),
             show_projects: true,
             show_properties: true,
             show_messages: false,
@@ -590,35 +589,6 @@ impl DesktopApp {
                 self.status = response
                     .error_message
                     .unwrap_or_else(|| "Output generation failed".into())
-            }
-            Err(error) => self.status = error.to_string(),
-        }
-    }
-
-    fn check(&mut self, operation: Operation) {
-        let check_name = if matches!(&operation, Operation::DrcRun) {
-            "Design Rule Check"
-        } else {
-            "Project validation"
-        };
-        match self.client.request(operation) {
-            Ok(response) if response.error_code.is_none() => {
-                self.messages = response
-                    .result
-                    .and_then(|value| serde_json::from_value(value).ok())
-                    .unwrap_or_default();
-                self.show_messages = true;
-                self.last_check = Some((check_name.into(), response.project_revision));
-                self.status = format!(
-                    "{} findings at revision {}",
-                    self.messages.len(),
-                    response.project_revision.sequence
-                );
-            }
-            Ok(response) => {
-                self.status = response
-                    .error_message
-                    .unwrap_or_else(|| "Check failed".into())
             }
             Err(error) => self.status = error.to_string(),
         }
@@ -1872,6 +1842,11 @@ impl DesktopApp {
         if let Some((tab, position)) = self.focused
             && tab == self.tab
         {
+            if self.diagnostics.marker.is_some_and(|(drawing, p, rev)| {
+                drawing == tab && p == position && Some(rev) == self.revision
+            }) {
+                camera.scale = camera.scale.max(if tab == Tab::Pcb { 55. } else { 12. });
+            }
             camera.center_on(position);
             self.focused = None;
         }
@@ -2420,6 +2395,16 @@ impl DesktopApp {
             self.show_sheet_options();
             return;
         }
+        if let Some((tab, position, revision)) = self.diagnostics.marker
+            && self.revision == Some(revision)
+            && self.tab == tab
+            && self.show_messages
+        {
+            let center = view.screen(position);
+            for (radius, color) in [(10., Color32::BLACK), (8., Color32::from_rgb(255, 144, 32))] {
+                painter.circle_stroke(center, radius, Stroke::new(2., color));
+            }
+        }
         if self.label_canvas(ui, &response, &painter, &state, &view, &label_rects)
             || self.pcb_ui.paused.is_some()
             || self.selection_gesture(ui, &response, &painter, &state, &view, &label_rects)
@@ -2932,7 +2917,7 @@ impl DesktopApp {
         self.state = None;
         self.revision = None;
         self.eco = None;
-        self.messages.clear();
+        self.diagnostics = Default::default();
         self.selection.replace(None);
         self.component_draft = None;
         self.dragging = false;
@@ -3114,6 +3099,7 @@ impl DesktopApp {
         if ui.input(|input| input.key_pressed(egui::Key::Escape)) {
             self.selection.origin = None;
             self.label_drag = None;
+            self.diagnostics.marker = None;
             self.pcb_ui.clear_gesture();
             self.path.clear();
             self.route_legs.clear();
@@ -3345,61 +3331,7 @@ impl eframe::App for DesktopApp {
             egui::Panel::bottom("messages")
                 .resizable(true)
                 .default_size(150.0)
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.heading("Messages");
-                        if ui.small_button("×").clicked() {
-                            self.show_messages = false;
-                        }
-                    });
-                    egui::ScrollArea::vertical().show(ui, |ui| {
-                        if self.messages.is_empty() {
-                            match &self.last_check {
-                                Some((check, revision)) if self.revision == Some(*revision) => {
-                                    ui.label(format!("{check} completed: no violations at revision {}.", revision.sequence));
-                                }
-                                Some((check, revision)) => {
-                                    ui.colored_label(Color32::YELLOW, format!("Last {check} found no violations at revision {}. Run it again after these edits.", revision.sequence));
-                                }
-                                None => { ui.label("Run project validation or Design Rule Check to see results."); }
-                            }
-                        }
-                        for finding in self.messages.clone() {
-                            let title = format!("{}: {}", finding.rule_id, finding.explanation);
-                            ui.horizontal(|ui| {
-                                let (severity, color) = match finding.severity {
-                                    Severity::Error => ("Error", Color32::LIGHT_RED),
-                                    Severity::Warning => ("Warning", Color32::YELLOW),
-                                };
-                                ui.colored_label(color, severity);
-                                if ui.selectable_label(false, title).double_clicked() {
-                                    if let Some(state) = &self.state {
-                                        self.select_tab(if finding.document_id == state.pcb.id {
-                                            Tab::Pcb
-                                        } else {
-                                            Tab::Schematic
-                                        });
-                                        self.selection.replace(finding.object_ids.first().copied());
-                                    }
-                                    if let Some(position) = finding.position.or_else(|| {
-                                        self.state.as_ref().and_then(|state| {
-                                            finding.object_ids.iter().find_map(|id| {
-                                                object_position(state, self.tab, *id)
-                                            })
-                                        })
-                                    }) {
-                                        if let Some(state) = &self.state
-                                            && let Some(id) = finding.object_ids.iter().find(|id| object_position(state, self.tab, **id) == Some(position))
-                                        {
-                                            self.selection.replace(Some(*id));
-                                        }
-                                        self.focused = Some((self.tab, position));
-                                    }
-                                }
-                            });
-                        }
-                    });
-                });
+                .show(ui, |ui| self.messages_panel(ui));
         }
         self.side_group(ui, 0);
         self.side_group(ui, 1);

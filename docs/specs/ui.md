@@ -216,3 +216,9 @@ In PCB Select mode, Delete removes a selection of tracks and vias as one undoabl
 ### Schematic net labels
 
 Place » Net Label and the schematic toolbar start repeated placement. Tab pauses for Net Name in Properties. Resume Placement returns to the sheet. The preview marks the electrical anchor, snapping to a pin or wire within reach and to the sheet grid elsewhere. Escape or right-click ends placement. Drag the text to move its anchor. A selected label exposes Net Name and X/Y in millimeters in Properties. Apply edits the existing object. Delete removes it. Both operations participate in session undo. Label rotation, styling and bus naming remain open. Public reference checked 2026-12-03. [Creating circuit connectivity](https://www.altium.com/documentation/altium-designer/schematic/creating-circuit-connectivity)
+
+### Locate an ERC or DRC finding
+
+Messages retains the most recent ERC and DRC reports independently for the current project. Select a row for measurements and contributor links. Double-click the row or use Locate violation to open the drawing, center and magnify the reported location and select its design objects. A track location activates its copper layer. A contributor link centers that individual object for inspection in Properties. Escape clears the location ring. Editing the project marks the prior report stale and disables navigation until Run ERC or Run DRC recomputes it.
+
+The two report tabs and revision check are Copperfold desktop choices. Configurable dimming, highlight magnification and a dedicated PCB Rules and Violations panel remain open. Public reference checked 2026-12-03. [Interrogating and resolving violations](https://www.altium.com/documentation/altium-designer/pcb/drc/interrogating-resolving-design-violations) · [Schematic validation](https://www.altium.com/documentation/altium-designer/schematic/design-validation)
