@@ -42,7 +42,7 @@ Start with **document focus, selection and Properties**. These three behaviors d
 2. In the schematic, put one part wholly inside a box and let the box clip a second. Reverse the drag direction, then Shift-click to remove one member. Repeat on the PCB with tracks excluded. Record the selected identities, visible handles and Properties target.
 3. With Properties closed, double-click a single part to edit it. Modify one schematic property and one PCB object, save the active document, then close the project. Verify the dirty markers, close choices and resulting files on reopen.
 
-Record the observed results in W01, W02, W07, W11 and W14 as appropriate. Route geometry, connectivity, ECO execution and output correctness have their own [workflow checks][matrix]. The chapter count measures the reference inventory. A percentage for UI conformance would require an enumerated denominator of behaviors and evidence for each.
+Record the observed results in W01, W02, W07, W11 and W14 as appropriate. Route geometry, connectivity, ECO execution and output correctness have their own [workflow checks][matrix].
 
 [chapter]: https://www.altium.com/documentation/altium-designer/design-environment
 [elements]: https://www.altium.com/documentation/altium-designer/design-environment-elements
