@@ -44,3 +44,5 @@ External component libraries expose read-only search and preview, plus a revisio
 `eda.pcb_drag_route_junction(expected_revision, track_id, origin, position)` and `eda.pcb_drag_via(expected_revision, via_id, position)` use the desktop routing commands. Coordinates carry an explicit unit. One transaction includes the attached track edits. [Command contract](commands.md)
 
 `eda.pcb_deform_route_corner(expected_revision, track_id, vertex_index, offset)` uses the desktop corner drag command. The zero-based index identifies the square vertex in the current track. The signed offset uses the same coordinate object as a segment slide. [Command behavior](commands.md)
+
+`eda.schematic_set_page(expected_revision, sheet_id, width_native, height_native, page)` sets the physical sheet size and page style in one undoable command. Use the sheet returned by `eda.document_get` as the editing baseline. The page object includes zone counts, origin, left/top/right/bottom margins in native units, zone and title-block visibility, and title-block parameters. User Preferences are local to the desktop account. [Sheet field definitions](native-files.md)

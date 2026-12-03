@@ -1,0 +1,406 @@
+//! Physical drawing sheet and document-level page options.
+use super::*;
+use eda_model::{
+    Sheet,
+    schematic::{PageStyle, ZoneOrigin},
+};
+use serde::{Deserialize, Serialize};
+
+const STANDARD: [(&str, f64, f64); 7] = [
+    ("A4", 297., 210.),
+    ("A3", 420., 297.),
+    ("A2", 594., 420.),
+    ("A1", 841., 594.),
+    ("A0", 1189., 841.),
+    ("Letter", 279.4, 215.9),
+    ("Tabloid", 431.8, 279.4),
+];
+fn native(mm: f64) -> i64 {
+    (mm * 50_000_000. / 127.).round() as i64
+}
+fn mm(value: i64) -> f64 {
+    value as f64 * 127. / 50_000_000.
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct PageFormat {
+    pub width: i64,
+    pub height: i64,
+    pub style: PageStyle,
+}
+impl Default for PageFormat {
+    fn default() -> Self {
+        Self {
+            width: native(297.),
+            height: native(210.),
+            style: PageStyle::default(),
+        }
+    }
+}
+impl From<&Sheet> for PageFormat {
+    fn from(sheet: &Sheet) -> Self {
+        Self {
+            width: sheet.width,
+            height: sheet.height,
+            style: sheet.page.clone(),
+        }
+    }
+}
+impl PageFormat {
+    pub fn valid(&self) -> bool {
+        self.style.fits(self.width, self.height)
+    }
+    pub fn controls(&mut self, ui: &mut egui::Ui) {
+        let portrait = self.height > self.width;
+        let long = self.width.max(self.height);
+        let short = self.width.min(self.height);
+        let name = STANDARD
+            .iter()
+            .find(|(_, w, h)| native(*w) == long && native(*h) == short)
+            .map_or("Custom", |s| s.0);
+        ui.label("Sheet size");
+        egui::ComboBox::from_id_salt("paper")
+            .selected_text(name)
+            .show_ui(ui, |ui| {
+                for (label, w, h) in STANDARD {
+                    if ui.selectable_label(name == label, label).clicked() {
+                        (self.width, self.height) = if portrait {
+                            (native(h), native(w))
+                        } else {
+                            (native(w), native(h))
+                        };
+                    }
+                }
+            });
+        ui.horizontal(|ui| {
+            for (label, vertical) in [("Landscape", false), ("Portrait", true)] {
+                if ui.selectable_label(portrait == vertical, label).clicked()
+                    && portrait != vertical
+                {
+                    std::mem::swap(&mut self.width, &mut self.height);
+                }
+            }
+        });
+        egui::Grid::new("page_dimensions").show(ui, |ui| {
+            length(ui, "Width", &mut self.width, 1.);
+            length(ui, "Height", &mut self.height, 1.);
+        });
+        ui.separator();
+        ui.checkbox(&mut self.style.show_zones, "Show Zones");
+        ui.collapsing("Margin and Zones", |ui| {
+            egui::Grid::new("zones").show(ui, |ui| {
+                ui.label("Horizontal");
+                ui.add(egui::DragValue::new(&mut self.style.columns).range(1..=99));
+                ui.end_row();
+                ui.label("Vertical");
+                ui.add(egui::DragValue::new(&mut self.style.rows).range(1..=26));
+                ui.end_row();
+                for (name, m) in ["Left", "Top", "Right", "Bottom"]
+                    .into_iter()
+                    .zip(&mut self.style.margins)
+                {
+                    length(ui, name, m, 0.);
+                }
+            });
+            let origins = [
+                (ZoneOrigin::TopLeft, "Top left"),
+                (ZoneOrigin::TopRight, "Top right"),
+                (ZoneOrigin::BottomLeft, "Bottom left"),
+                (ZoneOrigin::BottomRight, "Bottom right"),
+            ];
+            egui::ComboBox::from_label("Origin")
+                .selected_text(
+                    origins
+                        .iter()
+                        .find(|(o, _)| *o == self.style.origin)
+                        .unwrap()
+                        .1,
+                )
+                .show_ui(ui, |ui| {
+                    for (o, name) in origins {
+                        ui.selectable_value(&mut self.style.origin, o, name);
+                    }
+                });
+        });
+        ui.separator();
+        egui::ComboBox::from_label("Title block")
+            .selected_text(if self.style.title_block {
+                "Copperfold"
+            } else {
+                "None"
+            })
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut self.style.title_block, true, "Copperfold");
+                ui.selectable_value(&mut self.style.title_block, false, "None");
+            });
+        if self.style.title_block {
+            ui.collapsing("Parameters", |ui| {
+                for (label, value) in [
+                    ("Title", &mut self.style.title),
+                    ("Document number", &mut self.style.document_number),
+                    ("Revision", &mut self.style.revision),
+                    ("Drawn by", &mut self.style.drawn_by),
+                ] {
+                    ui.label(label);
+                    ui.add(egui::TextEdit::singleline(value).desired_width(ui.available_width()));
+                }
+            });
+        }
+        if !self.valid() {
+            ui.colored_label(
+                Color32::LIGHT_RED,
+                "Margins must leave a drawing area inside the page.",
+            );
+        }
+    }
+}
+fn length(ui: &mut egui::Ui, label: &str, value: &mut i64, min: f64) {
+    ui.label(label);
+    let mut v = mm(*value);
+    if ui
+        .add(
+            egui::DragValue::new(&mut v)
+                .speed(0.5)
+                .range(min..=5000.)
+                .max_decimals(3)
+                .suffix(" mm"),
+        )
+        .changed()
+    {
+        *value = native(v);
+    }
+    ui.end_row();
+}
+
+pub(super) struct PageDraft {
+    id: Id,
+    original: PageFormat,
+    edited: PageFormat,
+}
+impl DesktopApp {
+    pub(super) fn document_options(&mut self, ui: &mut egui::Ui, sheet: &Sheet) {
+        ui.strong("Document Options");
+        ui.label("Page Options");
+        let current = PageFormat::from(sheet);
+        let d = self.page_draft.get_or_insert_with(|| PageDraft {
+            id: sheet.id,
+            original: current.clone(),
+            edited: current.clone(),
+        });
+        let conflict = d.id == sheet.id
+            && current != d.original
+            && d.edited != d.original
+            && current != d.edited;
+        if conflict {
+            ui.colored_label(Color32::YELLOW, "Page options changed in another client.");
+        }
+        if d.id != sheet.id
+            || (current != d.original && (!conflict || ui.button("Reload Page Options").clicked()))
+        {
+            *d = PageDraft {
+                id: sheet.id,
+                original: current.clone(),
+                edited: current,
+            };
+        }
+        d.edited.controls(ui);
+        if ui
+            .add_enabled(
+                !conflict && d.edited != d.original && d.edited.valid(),
+                egui::Button::new("Apply Page Options"),
+            )
+            .clicked()
+        {
+            let resized =
+                (d.original.width, d.original.height) != (d.edited.width, d.edited.height);
+            let cmd = Command::SetSchematicPage {
+                sheet_id: sheet.id,
+                width_native: d.edited.width,
+                height_native: d.edited.height,
+                page: d.edited.style.clone(),
+            };
+            if self.execute_result(cmd) && resized {
+                self.fit_view = Some(FitTarget::Document);
+            }
+        }
+    }
+}
+
+fn page_rects(view: &View, sheet: &Sheet) -> (Rect, Rect) {
+    let page = Rect::from_two_pos(
+        view.screen(Point::default()),
+        view.screen(Point::new(sheet.width, sheet.height)),
+    );
+    let [l, t, r, b] = sheet.page.margins;
+    let frame = Rect::from_min_max(
+        view.screen(Point::new(l, t)),
+        view.screen(Point::new(
+            sheet.width.saturating_sub(r),
+            sheet.height.saturating_sub(b),
+        )),
+    );
+    (page, frame)
+}
+pub(super) fn on_border(view: &View, sheet: &Sheet, pos: Pos2) -> bool {
+    let (page, frame) = page_rects(view, sheet);
+    page.expand(3.).contains(pos) && !frame.shrink(3.).contains(pos)
+}
+pub(super) fn draw(
+    p: &egui::Painter,
+    view: &View,
+    sheet: &Sheet,
+    file: &str,
+    sheet_count: usize,
+    grid: Option<f32>,
+) {
+    let (paper, frame) = page_rects(view, sheet);
+    if !paper.intersects(p.clip_rect()) {
+        return;
+    }
+    let p = p.with_clip_rect(paper.intersect(p.clip_rect()));
+    p.rect_filled(paper, 0., Color32::from_rgb(250, 250, 248));
+    if let Some(grid) = grid {
+        draw_grid(
+            &p,
+            view,
+            grid,
+            Color32::from_rgb(207, 214, 219),
+            Color32::from_rgb(183, 192, 199),
+        );
+    }
+    let ink = Color32::from_rgb(55, 74, 89);
+    let stroke = Stroke::new(1., ink);
+    p.rect_stroke(paper, 0., stroke, egui::StrokeKind::Inside);
+    if !frame.is_positive() {
+        return;
+    }
+    p.rect_stroke(frame, 0., stroke, egui::StrokeKind::Inside);
+    let scale = view.camera.scale;
+    if sheet.page.show_zones {
+        let right = matches!(
+            sheet.page.origin,
+            ZoneOrigin::TopRight | ZoneOrigin::BottomRight
+        );
+        let bottom = matches!(
+            sheet.page.origin,
+            ZoneOrigin::BottomLeft | ZoneOrigin::BottomRight
+        );
+        let label = |cell: Rect, text: String| {
+            let size = (2.5 * scale)
+                .min(cell.height() * 0.8)
+                .min(cell.width() * 0.8)
+                .min(60.);
+            if size >= 4. && cell.intersects(p.clip_rect()) {
+                p.text(
+                    cell.center(),
+                    egui::Align2::CENTER_CENTER,
+                    text,
+                    egui::FontId::proportional(size),
+                    ink,
+                );
+            }
+        };
+        for i in 0..sheet.page.columns {
+            let w = frame.width() / f32::from(sheet.page.columns);
+            let x = frame.left() + f32::from(i) * w;
+            let n = if right { sheet.page.columns - i } else { i + 1 };
+            for (y0, y1) in [(paper.top(), frame.top()), (frame.bottom(), paper.bottom())] {
+                if i > 0 {
+                    p.line_segment([Pos2::new(x, y0), Pos2::new(x, y1)], stroke);
+                }
+                label(
+                    Rect::from_min_max(Pos2::new(x, y0), Pos2::new(x + w, y1)),
+                    n.to_string(),
+                );
+            }
+        }
+        for i in 0..sheet.page.rows {
+            let h = frame.height() / f32::from(sheet.page.rows);
+            let y = frame.top() + f32::from(i) * h;
+            let letter = char::from(
+                b'A' + if bottom {
+                    (sheet.page.rows - i - 1) as u8
+                } else {
+                    i as u8
+                },
+            );
+            for (x0, x1) in [(paper.left(), frame.left()), (frame.right(), paper.right())] {
+                if i > 0 {
+                    p.line_segment([Pos2::new(x0, y), Pos2::new(x1, y)], stroke);
+                }
+                label(
+                    Rect::from_min_max(Pos2::new(x0, y), Pos2::new(x1, y + h)),
+                    letter.to_string(),
+                );
+            }
+        }
+    }
+    if sheet.page.title_block {
+        let size = Vec2::new(
+            (77. * scale).min(frame.width()),
+            (14. * scale).min(frame.height()),
+        );
+        let block = Rect::from_min_max(frame.max - size, frame.max);
+        let row = block.top() + size.y * 0.5;
+        let title = if sheet.page.title.is_empty() {
+            &sheet.name
+        } else {
+            &sheet.page.title
+        };
+        let cell = |x0: f32, x1: f32, y0: f32, y1: f32, caption: &str, value: &str| {
+            let rect = Rect::from_min_max(
+                Pos2::new(block.left() + size.x * x0, y0),
+                Pos2::new(block.left() + size.x * x1, y1),
+            );
+            p.rect_filled(rect, 0., Color32::from_rgb(248, 249, 247));
+            p.rect_stroke(rect, 0., stroke, egui::StrokeKind::Inside);
+            let cp = p.with_clip_rect(p.clip_rect().intersect(rect.shrink(1.)));
+            let x = rect.left() + scale * 0.9;
+            cp.text(
+                Pos2::new(x, y0 + scale * 0.25),
+                egui::Align2::LEFT_TOP,
+                caption,
+                egui::FontId::proportional((scale * 1.8).clamp(1., 60.)),
+                ink,
+            );
+            cp.text(
+                Pos2::new(x, y0 + scale * 2.45),
+                egui::Align2::LEFT_TOP,
+                value,
+                egui::FontId::proportional((scale * 3.1).clamp(1., 100.)),
+                ink,
+            );
+        };
+        cell(0., 0.76, block.top(), row, "TITLE", title);
+        cell(0.76, 1., block.top(), row, "REVISION", &sheet.page.revision);
+        let number = &sheet.page.document_number;
+        cell(
+            0.,
+            0.47,
+            row,
+            block.bottom(),
+            if number.is_empty() {
+                "DOCUMENT"
+            } else {
+                "NUMBER"
+            },
+            if number.is_empty() { file } else { number },
+        );
+        cell(
+            0.47,
+            0.76,
+            row,
+            block.bottom(),
+            "DRAWN BY",
+            &sheet.page.drawn_by,
+        );
+        cell(
+            0.76,
+            1.,
+            row,
+            block.bottom(),
+            "SHEET",
+            &format!("1 / {sheet_count}"),
+        );
+    }
+}

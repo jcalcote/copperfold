@@ -2354,3 +2354,53 @@ fn shrinking_the_j3_u2_diagonal_holds_the_corner_through_overtravel() {
         }
     }
 }
+
+#[test]
+fn sheet_page_edit_roundtrips_and_undo_restores_the_original_drawing() {
+    use eda_model::schematic::{PageStyle, ZoneOrigin};
+    let state = fixture::power_io();
+    let sheet = state.schematic.sheets[0].clone();
+    let style = PageStyle {
+        columns: 6,
+        rows: 5,
+        origin: ZoneOrigin::BottomRight,
+        margins: [1_000_000, 2_000_000, 1_200_000, 2_500_000],
+        show_zones: false,
+        title_block: true,
+        title: "Power distribution".into(),
+        document_number: "P-24".into(),
+        revision: "C".into(),
+        drawn_by: "EE".into(),
+    };
+    let mut engine = Engine::new(state.clone());
+    let command = |w| Command::SetSchematicPage {
+        sheet_id: sheet.id,
+        width_native: w,
+        height_native: 82_677_165,
+        page: style.clone(),
+    };
+    let rev = engine.revision();
+    assert!(engine.execute(rev, command(2_000_000)).is_err());
+    assert_eq!(engine.revision(), rev);
+    let edit = engine.execute(rev, command(116_929_134)).unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("test.edaproj");
+    save_all(&path, engine.snapshot()).unwrap();
+    let reopened = load_project(&path).unwrap();
+    assert_eq!(
+        reopened.schematic.sheets,
+        engine.snapshot().schematic.sheets
+    );
+    assert_eq!(reopened.schematic.sheets[0].page, style);
+    assert_eq!(reopened.schematic.components, state.schematic.components);
+    assert_eq!(reopened.schematic.wires, state.schematic.wires);
+    engine
+        .execute(
+            engine.revision(),
+            Command::Undo {
+                transaction_id: edit.transaction_id.unwrap(),
+            },
+        )
+        .unwrap();
+    assert_eq!(engine.snapshot().schematic.sheets[0], sheet);
+}

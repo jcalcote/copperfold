@@ -22,9 +22,12 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
     let mut properties = Map::new();
     for name in required {
         let kind = match *name {
-            "origin" | "offset" | "expected_revision" | "position" | "proposal" => "object",
+            "page" | "origin" | "offset" | "expected_revision" | "position" | "proposal" => {
+                "object"
+            }
             "vertices" | "enabled_row_ids" | "gerber_layers" | "legs" => "array",
-            "vertex_index" | "segment_index" | "rotation" | "limit" => "integer",
+            "width_native" | "height_native" | "vertex_index" | "segment_index" | "rotation"
+            | "limit" => "integer",
             "bottom" | "drill_enabled" | "drc_enabled" => "boolean",
             _ => "string",
         };
@@ -77,6 +80,7 @@ fn definitions() -> Vec<Tool> {
         ("eda.schematic_add_component", "Add a component; provide expected_revision, sheet_id, symbol_id, position, rotation, designator, and value.", vec!["expected_revision", "sheet_id", "symbol_id", "position", "rotation", "designator", "value"]),
         ("eda.schematic_set_component", "Change a component designator, value, or footprint binding with expected_revision.", vec!["expected_revision", "component_id"]),
         ("eda.schematic_move_component", "Move or rotate a placed schematic component and stretch attached wire vertices.", vec!["expected_revision", "component_id", "position", "rotation"]),
+        ("eda.schematic_set_page", "Set a sheet’s physical size in native units and its page style. Read the sheet with document_get and edit its page object.", vec!["expected_revision","sheet_id","width_native","height_native","page"]),
         ("eda.schematic_set_grid", "Set a schematic sheet's snap interval and visible grid; persists with the document.", vec!["expected_revision", "sheet_id", "snap_grid_native", "visible_grid"]),
         ("eda.schematic_delete_component", "Delete a placed schematic component and its pin bindings.", vec!["expected_revision", "component_id"]),
         ("eda.schematic_place_wire", "Place a wire with explicit-unit vertices and expected_revision.", vec!["expected_revision", "sheet_id", "vertices"]),
@@ -193,12 +197,13 @@ impl EdaMcp {
                 let expected_revision = arg_revision(&mut args)?;
                 self.client.execute(expected_revision, Command::Undo { transaction_id: arg_id(&args, "transaction_id")? })
             }
-            "eda.schematic_add_component" | "eda.schematic_set_component" | "eda.schematic_move_component" | "eda.schematic_set_grid" | "eda.schematic_delete_component" | "eda.schematic_place_wire" | "eda.schematic_set_wire_vertices" | "eda.schematic_move_wire_segment" | "eda.schematic_delete_wire" | "eda.schematic_place_junction" | "eda.schematic_place_net_label" | "eda.constraints_set" | "eda.outputs_set" | "eda.pcb_slide_track_segment" | "eda.pcb_deform_route_corner" | "eda.pcb_drag_route_junction" | "eda.pcb_drag_via" | "eda.pcb_drag_component" | "eda.pcb_move_component" | "eda.pcb_commit_route" | "eda.pcb_commit_route_with_vias" => {
+            "eda.schematic_add_component" | "eda.schematic_set_component" | "eda.schematic_move_component" | "eda.schematic_set_grid" | "eda.schematic_set_page" | "eda.schematic_delete_component" | "eda.schematic_place_wire" | "eda.schematic_set_wire_vertices" | "eda.schematic_move_wire_segment" | "eda.schematic_delete_wire" | "eda.schematic_place_junction" | "eda.schematic_place_net_label" | "eda.constraints_set" | "eda.outputs_set" | "eda.pcb_slide_track_segment" | "eda.pcb_deform_route_corner" | "eda.pcb_drag_route_junction" | "eda.pcb_drag_via" | "eda.pcb_drag_component" | "eda.pcb_move_component" | "eda.pcb_commit_route" | "eda.pcb_commit_route_with_vias" => {
                 let expected_revision = arg_revision(&mut args)?;
                 let command_name = match name {
                     "eda.schematic_add_component" => "add_component",
                     "eda.schematic_set_component" => "set_component",
                     "eda.schematic_move_component" => "move_schematic_component",
+                    "eda.schematic_set_page" => "set_schematic_page",
                     "eda.schematic_set_grid" => "set_schematic_grid",
                     "eda.schematic_delete_component" => "delete_schematic_component",
                     "eda.schematic_place_wire" => "place_wire",

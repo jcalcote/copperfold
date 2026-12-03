@@ -18,6 +18,7 @@ fn empty_project() -> (ProjectState, Id, Id) {
             height: 100,
             snap_grid_native: eda_model::schematic::default_snap_grid_native(),
             visible_grid: true,
+            page: Default::default(),
         }],
         components: vec![],
         wires: vec![],

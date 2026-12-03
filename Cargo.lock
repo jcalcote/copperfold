@@ -376,6 +376,7 @@ name = "copperfold"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "directories",
  "eda-engine",
  "eda-format",
  "eda-model",
@@ -386,6 +387,7 @@ dependencies = [
  "rmcp",
  "serde",
  "serde_json",
+ "tempfile",
  "tokio",
  "uuid",
 ]

@@ -11,6 +11,8 @@ eda-engine = { path = "../../crates/eda-engine" }
 eda-format = { path = "../../crates/eda-format" }
 eda-model = { path = "../../crates/eda-model" }
 eda-session = { path = "../../crates/eda-session" }
+directories = "6.0.0"
+tempfile = "3.27.0"
 anyhow.workspace = true
 eframe.workspace = true
 rmcp.workspace = true

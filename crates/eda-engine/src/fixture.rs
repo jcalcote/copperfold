@@ -424,6 +424,7 @@ pub fn power_io() -> ProjectState {
             height: mm("200"),
             snap_grid_native: eda_model::schematic::default_snap_grid_native(),
             visible_grid: true,
+            page: Default::default(),
         }],
         components,
         wires,
@@ -703,6 +704,8 @@ pub fn empty_project(name: &str) -> ProjectState {
     let mut state = power_io();
     state.manifest.name = name.into();
     state.schematic.sheets[0].name = "Sheet1".into();
+    state.schematic.sheets[0].width = mm("297");
+    state.schematic.sheets[0].height = mm("210");
     state.schematic.components.clear();
     state.schematic.wires.clear();
     state.schematic.junctions.clear();

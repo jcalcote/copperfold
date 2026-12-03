@@ -66,6 +66,7 @@ fn optional_extensions_survive_model_edit_and_required_extensions_fail() {
             height: 100,
             snap_grid_native: eda_model::schematic::default_snap_grid_native(),
             visible_grid: true,
+            page: Default::default(),
         }],
         components: vec![],
         wires: vec![],

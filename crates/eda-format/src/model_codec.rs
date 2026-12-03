@@ -1,6 +1,8 @@
 use crate::FormatError;
 use crate::cfb::{Field, NativeDocument, Record};
-use eda_model::schematic::{PadShape, default_snap_grid_native, default_visible_grid};
+use eda_model::schematic::{
+    PadShape, PageStyle, ZoneOrigin, default_snap_grid_native, default_visible_grid,
+};
 use eda_model::{
     Board, BoardComponent, Component, Constraint, ElectricalType, Footprint, FootprintLibrary,
     FootprintPad, Id, Junction, Layer, Net, NetLabel, Pcb, PcbPad, Pin, PinBinding, Point,
@@ -220,7 +222,9 @@ fn point(record: &Record, x: u16, y: u16) -> Result<Point, FormatError> {
 
 fn known_fields(kind: u8, stream: &str, tag: u16) -> Option<&'static [u16]> {
     match (kind, stream, tag) {
-        (1, "Main", 1) => Some(&[1, 2, 3, 4, 5]),
+        (1, "Main", 1) => Some(&[
+            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18,
+        ]),
         (1, "Main", 2) => Some(&[1, 2, 3, 4, 5, 6, 7, 8]),
         (1, "Main", 3) => Some(&[1, 2]),
         (1, "Main", 4) => Some(&[1, 2, 3]),
@@ -328,6 +332,38 @@ pub fn encode_schematic(model: &Schematic) -> Result<NativeDocument, FormatError
             visible.required = false;
             fields.push(visible);
         }
+        let page = &sheet.page;
+        if *page != PageStyle::default() {
+            let origin = match page.origin {
+                ZoneOrigin::TopLeft => 0,
+                ZoneOrigin::TopRight => 1,
+                ZoneOrigin::BottomLeft => 2,
+                ZoneOrigin::BottomRight => 3,
+            };
+            let [l, t, r, b] = page.margins;
+            fields.extend(
+                [
+                    small(6, page.columns),
+                    small(7, page.rows),
+                    small(8, origin),
+                    number(9, l),
+                    number(10, t),
+                    number(11, r),
+                    number(12, b),
+                    boolean(13, page.show_zones),
+                    boolean(14, page.title_block),
+                    text(15, &page.title),
+                    text(16, &page.document_number),
+                    text(17, &page.revision),
+                    text(18, &page.drawn_by),
+                ]
+                .into_iter()
+                .map(|mut field| {
+                    field.required = false;
+                    field
+                }),
+            );
+        }
         main.push(record(1, sheet.id, fields));
     }
     for component in &model.components {
@@ -412,11 +448,43 @@ pub fn decode_schematic(doc: &NativeDocument) -> Result<Schematic, FormatError> 
                 if !(19_685..=3_937_008).contains(&snap_grid_native) {
                     return Err(FormatError::Invalid("sheet snap grid".into()));
                 }
+                let mut page = PageStyle::default();
+                for field in row.fields.iter().filter(|f| (6..=18).contains(&f.id)) {
+                    match field.id {
+                        6 => page.columns = read_small(row, 6)?,
+                        7 => page.rows = read_small(row, 7)?,
+                        8 => {
+                            page.origin = match read_small(row, 8)? {
+                                0 => ZoneOrigin::TopLeft,
+                                1 => ZoneOrigin::TopRight,
+                                2 => ZoneOrigin::BottomLeft,
+                                3 => ZoneOrigin::BottomRight,
+                                _ => return Err(FormatError::Invalid("sheet zone origin".into())),
+                            }
+                        }
+                        9..=12 => {
+                            page.margins[usize::from(field.id - 9)] = read_number(row, field.id)?
+                        }
+                        13 => page.show_zones = read_optional_bool(row, 13)?.unwrap_or(true),
+                        14 => page.title_block = read_optional_bool(row, 14)?.unwrap_or(true),
+                        15 => page.title = read_text(row, 15)?,
+                        16 => page.document_number = read_text(row, 16)?,
+                        17 => page.revision = read_text(row, 17)?,
+                        18 => page.drawn_by = read_text(row, 18)?,
+                        _ => unreachable!(),
+                    }
+                }
+                let width = read_number(row, 2)?;
+                let height = read_number(row, 3)?;
+                if page != PageStyle::default() && !page.fits(width, height) {
+                    return Err(FormatError::Invalid("sheet page options".into()));
+                }
                 model.sheets.push(Sheet {
+                    page,
                     id: row.id,
                     name: read_text(row, 1)?,
-                    width: read_number(row, 2)?,
-                    height: read_number(row, 3)?,
+                    width,
+                    height,
                     snap_grid_native,
                     visible_grid: read_optional_bool(row, 5)?.unwrap_or_else(default_visible_grid),
                 });

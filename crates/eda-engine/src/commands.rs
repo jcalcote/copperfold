@@ -67,6 +67,12 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         snap_grid_native: Option<i64>,
     },
+    SetSchematicPage {
+        sheet_id: Id,
+        width_native: i64,
+        height_native: i64,
+        page: eda_model::schematic::PageStyle,
+    },
     SetSchematicGrid {
         sheet_id: Id,
         snap_grid_native: i64,
@@ -1164,6 +1170,26 @@ fn apply(state: &mut ProjectState, command: Command) -> Result<ApplyEffects, Eng
                 snap_grid_native.unwrap_or(196_850),
             )?;
             Ok((changed, vec![state.schematic.id], vec![]))
+        }
+        Command::SetSchematicPage {
+            sheet_id,
+            width_native,
+            height_native,
+            page,
+        } => {
+            if !page.fits(width_native, height_native) {
+                return Err(EngineError::InvalidGeometry);
+            }
+            let sheet = state
+                .schematic
+                .sheets
+                .iter_mut()
+                .find(|s| s.id == sheet_id)
+                .ok_or(EngineError::UnknownId)?;
+            sheet.width = width_native;
+            sheet.height = height_native;
+            sheet.page = page;
+            Ok((vec![sheet_id], vec![state.schematic.id], vec![]))
         }
         Command::SetSchematicGrid {
             sheet_id,

@@ -23,6 +23,64 @@ pub struct Sheet {
     pub snap_grid_native: i64,
     #[serde(default = "default_visible_grid")]
     pub visible_grid: bool,
+    #[serde(default)]
+    pub page: PageStyle,
+}
+
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ZoneOrigin {
+    #[default]
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PageStyle {
+    pub columns: u16,
+    pub rows: u16,
+    pub origin: ZoneOrigin,
+    /// Native lengths in left, top, right, bottom order.
+    pub margins: [i64; 4],
+    pub show_zones: bool,
+    pub title_block: bool,
+    pub title: String,
+    pub document_number: String,
+    pub revision: String,
+    pub drawn_by: String,
+}
+
+impl Default for PageStyle {
+    fn default() -> Self {
+        Self {
+            columns: 8,
+            rows: 4,
+            origin: ZoneOrigin::TopLeft,
+            margins: [1_968_504; 4],
+            show_zones: true,
+            title_block: true,
+            title: String::new(),
+            document_number: String::new(),
+            revision: String::new(),
+            drawn_by: String::new(),
+        }
+    }
+}
+
+impl PageStyle {
+    pub fn fits(&self, width: i64, height: i64) -> bool {
+        let [l, t, r, b] = self.margins;
+        width > 0
+            && height > 0
+            && (1..=99).contains(&self.columns)
+            && (1..=26).contains(&self.rows)
+            && self.margins.iter().all(|m| *m >= 0)
+            && l.saturating_add(r) < width
+            && t.saturating_add(b) < height
+    }
 }
 
 pub const fn default_snap_grid_native() -> i64 {

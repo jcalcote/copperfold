@@ -1,0 +1,9 @@
+# Schematic sheet and preferences walkthrough
+
+On 2026-12-02, an isolated Linux desktop opened a working copy of routed Power IO at 1280 × 800. Its existing 200 × 160 mm sheet appeared with an eight-column, four-row frame and a lower-right title block. Double-clicking the left border opened Document Options. Changing the zone origin reversed the numbering and lettering while the component bodies stayed at the same screen positions. Undo restored the original frame. [Opening view](sheet.png) · [Margin and Zones controls](zone-options.png)
+
+In a separate run, selecting A4 landscape, hiding zones, entering a title and revision, and choosing Apply Page Options changed the sheet in one transaction. Save All and a desktop restart retained the title, revision, 297 × 210 mm dimensions and zone visibility. The attached session returned those same values. A regression test exercises all four margin fields, a reversed origin, save/reopen, invalid dimensions and undo. Existing fixture byte checks still pass. [Regression](../../../crates/eda-engine/tests/reference_board.rs)
+
+The upper-right Preferences button opened System → Mouse Wheel Configuration. Plain wheel moved the circuit vertically, Shift+wheel moved it horizontally, and Ctrl+wheel and middle-button drag changed its magnification. Assigning plain wheel to zoom and Ctrl+wheel to vertical scroll survived restarting the app. Assigning the same modifiers to two actions disabled OK. With a portrait default saved under Schematic → Default sheet, File → New → Project created a 210 × 297 mm page after restart. The existing Power IO document reopened in its saved landscape orientation. [Preferences dialog](preferences.png)
+
+The desktop exercise covers Linux with simulated mouse input. Other platforms and physical high-resolution pointing devices remain unverified.

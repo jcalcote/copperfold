@@ -1,0 +1,312 @@
+//! User-level defaults. Drawing sheet overrides live in the schematic document.
+use super::*;
+use serde::{Deserialize, Serialize};
+use std::{io::Write, path::PathBuf};
+
+#[derive(Clone, Default, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub(super) struct Preferences {
+    pub wheel: WheelBindings,
+    pub new_sheet: sheet_page::PageFormat,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct WheelBindings {
+    // Entries are modifier bits (Ctrl = 1, Shift = 2, Alt = 4).
+    vertical: u8,
+    horizontal: u8,
+    zoom: u8,
+    layer: u8,
+}
+impl Default for WheelBindings {
+    fn default() -> Self {
+        Self {
+            vertical: 0,
+            horizontal: 2,
+            zoom: 1,
+            layer: 3,
+        }
+    }
+}
+impl WheelBindings {
+    fn valid(&self) -> bool {
+        let mut bindings = [self.vertical, self.horizontal, self.zoom, self.layer];
+        bindings.sort_unstable();
+        bindings[3] < 8 && bindings.windows(2).all(|w| w[0] != w[1])
+    }
+    fn controls(&mut self, ui: &mut egui::Ui) {
+        egui::Grid::new("wheel bindings").show(ui, |ui| {
+            for text in ["Wheel action", "Ctrl", "Shift", "Alt"] {
+                ui.strong(text);
+            }
+            ui.end_row();
+            for (label, bits) in [
+                ("Vertical scroll", &mut self.vertical),
+                ("Horizontal scroll", &mut self.horizontal),
+                ("Zoom", &mut self.zoom),
+                ("Change PCB layer", &mut self.layer),
+            ] {
+                ui.label(label);
+                for bit in [1, 2, 4] {
+                    let mut on = *bits & bit != 0;
+                    if ui.checkbox(&mut on, "").changed() {
+                        *bits ^= bit;
+                    }
+                }
+                ui.end_row();
+            }
+        });
+        if !self.valid() {
+            ui.colored_label(
+                Color32::LIGHT_RED,
+                "Assign a different modifier combination to each action.",
+            );
+        }
+    }
+
+    /// Return whether a PCB layer step was requested. Zoom and pan affect only the view.
+    pub(super) fn navigate(
+        &self,
+        camera: &mut Camera,
+        rect: Rect,
+        pos: Pos2,
+        events: &[egui::Event],
+    ) -> bool {
+        let mut layer = false;
+        for event in events {
+            match event {
+                egui::Event::Zoom(factor) => camera.zoom_at(rect, pos, *factor),
+                egui::Event::MouseWheel {
+                    unit,
+                    delta,
+                    modifiers,
+                    ..
+                } => {
+                    // Some backends deliver a shifted vertical wheel as an X delta.
+                    let bits = u8::from(modifiers.ctrl)
+                        | u8::from(modifiers.shift) << 1
+                        | u8::from(modifiers.alt) << 2;
+                    let distance = match unit {
+                        egui::MouseWheelUnit::Point => 1.,
+                        egui::MouseWheelUnit::Line => 32.,
+                        egui::MouseWheelUnit::Page => rect.height() * 0.8,
+                    };
+                    let travel = if delta.y != 0. { delta.y } else { delta.x } * distance;
+                    if bits == self.vertical {
+                        camera.pan(*delta * distance);
+                    } else if bits == self.horizontal {
+                        camera.pan(Vec2::new(travel, 0.));
+                    } else if bits == self.zoom {
+                        camera.zoom_at(rect, pos, (travel / 175.).clamp(-4., 4.).exp());
+                    } else if bits == self.layer && travel != 0. {
+                        layer = true;
+                    }
+                }
+                _ => {}
+            }
+        }
+        layer
+    }
+}
+impl Preferences {
+    fn path() -> anyhow::Result<PathBuf> {
+        let dirs = directories::ProjectDirs::from("org", "Copperfold", "Copperfold")
+            .ok_or_else(|| anyhow::anyhow!("No user configuration directory"))?;
+        Ok(dirs.config_dir().join("preferences.json"))
+    }
+    pub(super) fn load() -> anyhow::Result<Self> {
+        match std::fs::read(Self::path()?) {
+            Ok(bytes) => {
+                let p: Self = serde_json::from_slice(&bytes)?;
+                anyhow::ensure!(
+                    p.new_sheet.valid() && p.wheel.valid(),
+                    "Invalid preferences"
+                );
+                Ok(p)
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(e) => Err(e.into()),
+        }
+    }
+    fn save(&self) -> anyhow::Result<()> {
+        let path = Self::path()?;
+        let parent = path.parent().expect("user settings folder");
+        std::fs::create_dir_all(parent)?;
+        let mut file = tempfile::NamedTempFile::new_in(parent)?;
+        file.write_all(&serde_json::to_vec_pretty(self)?)?;
+        file.as_file().sync_all()?;
+        file.persist(path)?;
+        Ok(())
+    }
+}
+#[derive(Default)]
+pub(super) struct PreferencesDialog {
+    pub draft: Option<Preferences>,
+    sheet_tab: bool,
+    error: Option<String>,
+}
+impl DesktopApp {
+    pub(super) fn open_preferences(&mut self) {
+        self.preferences_dialog.draft = Some(self.preferences.clone());
+        self.preferences_dialog.error = None;
+    }
+    pub(super) fn preferences_window(&mut self, ctx: &egui::Context) {
+        let dialog = &mut self.preferences_dialog;
+        let Some(draft) = dialog.draft.as_mut() else {
+            return;
+        };
+        let mut edit_sheet = false;
+        let mut save = false;
+        let mut cancel = false;
+        let response = egui::Modal::new(egui::Id::unique("preferences")).show(ctx, |ui| {
+            ui.set_width(500_f32.min(ctx.content_rect().width() - 32.).max(250.));
+            ui.heading("Preferences");
+            ui.separator();
+            ui.horizontal_top(|ui| {
+                ui.vertical(|ui| {
+                    ui.set_width(150.);
+                    ui.strong("System");
+                    ui.selectable_value(&mut dialog.sheet_tab, false, "Mouse Wheel Configuration");
+                    ui.strong("Schematic");
+                    ui.selectable_value(&mut dialog.sheet_tab, true, "Default sheet");
+                });
+                ui.add_space(4.);
+                ui.vertical(|ui| {
+                    egui::ScrollArea::vertical()
+                        .max_height((ctx.content_rect().height() * 0.60).min(530.))
+                        .show(ui, |ui| {
+                            if dialog.sheet_tab {
+                                ui.heading("Default sheet");
+                                ui.label("Used for new desktop projects.");
+                                draft.new_sheet.controls(ui);
+                                ui.separator();
+                                if ui
+                                    .add_enabled(
+                                        draft.new_sheet.valid() && draft.wheel.valid(),
+                                        egui::Button::new(if *draft == self.preferences {
+                                            "Edit current sheet…"
+                                        } else {
+                                            "Save defaults and edit current sheet…"
+                                        }),
+                                    )
+                                    .on_hover_text("Open the schematic’s Document Options")
+                                    .clicked()
+                                {
+                                    edit_sheet = true;
+                                }
+                            } else {
+                                ui.heading("Mouse Wheel Configuration");
+                                draft.wheel.controls(ui);
+                            }
+                        });
+                });
+            });
+            ui.separator();
+            if let Some(e) = &dialog.error {
+                ui.colored_label(Color32::LIGHT_RED, e);
+            }
+            ui.horizontal(|ui| {
+                if ui.button("Restore page defaults").clicked() {
+                    if dialog.sheet_tab {
+                        draft.new_sheet = Default::default();
+                    } else {
+                        draft.wheel = Default::default();
+                    }
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    cancel = ui.button("Cancel").clicked();
+                    save = ui
+                        .add_enabled(
+                            draft.new_sheet.valid() && draft.wheel.valid(),
+                            egui::Button::new("OK"),
+                        )
+                        .clicked();
+                });
+            });
+        });
+        if save || (edit_sheet && *draft != self.preferences) {
+            if let Err(e) = draft.save() {
+                dialog.error = Some(e.to_string());
+                return;
+            }
+            self.preferences = draft.clone();
+        }
+        if save || cancel || edit_sheet || response.should_close() {
+            dialog.draft = None;
+        }
+        if edit_sheet {
+            self.select_tab(Tab::Schematic);
+            self.show_sheet_options();
+        }
+    }
+    pub(super) fn show_sheet_options(&mut self) {
+        self.selected = None;
+        self.tool = Tool::Select;
+        self.path.clear();
+        self.placement_paused = false;
+        self.reveal(PanelTab::Properties);
+    }
+}
+
+pub(super) fn preferences_button(ui: &mut egui::Ui) -> egui::Response {
+    let r = ui.small_button("       Preferences…");
+    let center = Pos2::new(r.rect.left() + 9., r.rect.center().y);
+    let stroke = Stroke::new(1.4, ui.visuals().text_color());
+    ui.painter().circle_stroke(center, 4., stroke);
+    for i in 0..8 {
+        let axis = Vec2::angled(i as f32 * std::f32::consts::TAU / 8.);
+        ui.painter()
+            .line_segment([center + axis * 3.8, center + axis * 6.], stroke);
+    }
+    r
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn wheel_bindings_preserve_zoom_anchor_and_separate_pan_from_layer_changes() {
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(900., 600.));
+        let pos = Pos2::new(250., 200.);
+        let start = Camera {
+            center: Vec2::new(30., 15.),
+            vertical: -1.,
+            scale: 5.,
+        };
+        let wheel = |m| egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: Vec2::new(0., 1.),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: m,
+        };
+        let bindings = WheelBindings::default();
+        let mut camera = start;
+        assert!(!bindings.navigate(&mut camera, rect, pos, &[wheel(egui::Modifiers::NONE)]));
+        assert_eq!(camera.scale, start.scale);
+        assert_eq!(camera.center.x, start.center.x);
+        assert_ne!(camera.center.y, start.center.y);
+        camera = start;
+        bindings.navigate(&mut camera, rect, pos, &[wheel(egui::Modifiers::SHIFT)]);
+        assert_ne!(camera.center.x, start.center.x);
+        assert_eq!(camera.center.y, start.center.y);
+        camera = start;
+        bindings.navigate(&mut camera, rect, pos, &[wheel(egui::Modifiers::CTRL)]);
+        assert!(camera.scale > start.scale);
+        assert!(
+            (View { rect, camera }.world_mm(pos)
+                - View {
+                    rect,
+                    camera: start
+                }
+                .world_mm(pos))
+            .length()
+                < 0.001
+        );
+        assert!(bindings.navigate(
+            &mut camera,
+            rect,
+            pos,
+            &[wheel(egui::Modifiers::CTRL | egui::Modifiers::SHIFT)]
+        ));
+    }
+}

@@ -1,5 +1,7 @@
 mod panel_groups;
 mod pcb_workspace;
+mod preferences;
+mod sheet_page;
 use super::library::LibraryBrowser;
 use eda_engine::eco::{EcoOperation, EcoProposal};
 use eda_engine::{Command, Coordinate, RouteLeg};
@@ -194,9 +196,12 @@ pub struct DesktopApp {
     revision: Option<ProjectRevision>,
     refreshed: Instant,
     tab: Tab,
+    preferences: preferences::Preferences,
+    preferences_dialog: preferences::PreferencesDialog,
+    page_draft: Option<sheet_page::PageDraft>,
     schematic_camera: Option<Camera>,
     pcb_camera: Option<Camera>,
-    fit_view: bool,
+    fit_view: Option<FitTarget>,
     zoom_request: Option<f32>,
     last_canvas_pointer: Option<(Tab, Pos2)>,
     focused: Option<(Tab, Point)>,
@@ -275,7 +280,15 @@ impl DesktopApp {
             .join("outputs")
             .display()
             .to_string();
+        let loaded_preferences = preferences::Preferences::load();
+        let preference_error = loaded_preferences
+            .as_ref()
+            .err()
+            .map(|e| format!("Could not load Preferences: {e}"));
         let mut app = Self {
+            preferences: loaded_preferences.unwrap_or_default(),
+            preferences_dialog: Default::default(),
+            page_draft: None,
             pcb_ui: PcbWorkspace::default(),
             docks: DockState::default(),
             client,
@@ -286,7 +299,7 @@ impl DesktopApp {
             tab: Tab::Schematic,
             schematic_camera: None,
             pcb_camera: None,
-            fit_view: false,
+            fit_view: None,
             zoom_request: None,
             last_canvas_pointer: None,
             focused: None,
@@ -352,7 +365,7 @@ impl DesktopApp {
             new_project_open: false,
             new_project_name: "New PCB Project".into(),
             new_project_folder: String::new(),
-            status: "Ready".into(),
+            status: preference_error.unwrap_or_else(|| "Ready".into()),
         };
         app.refresh();
         app
@@ -849,6 +862,10 @@ impl DesktopApp {
                 });
             }
             ui.menu_button("Tools", |ui| {
+                if ui.button("Preferences…").clicked() {
+                    self.open_preferences();
+                    ui.close();
+                }
                 if ui.button("Design Rule Check").clicked() {
                     self.check(Operation::DrcRun);
                     ui.close();
@@ -864,7 +881,11 @@ impl DesktopApp {
                     ui.close();
                 }
                 if self.tab != Tab::OutputJob && ui.button("Fit Document  (Ctrl+PgDn)").clicked() {
-                    self.fit_view = true;
+                    self.fit_view = Some(FitTarget::Document);
+                    ui.close();
+                }
+                if self.tab == Tab::Schematic && ui.button("Fit All Objects").clicked() {
+                    self.fit_view = Some(FitTarget::Objects);
                     ui.close();
                 }
                 ui.menu_button("Panels", |ui| self.panel_menu(ui));
@@ -1330,6 +1351,11 @@ impl DesktopApp {
                         self.execute(Command::DeleteSchematicWire { wire_id: wire.id });
                         self.selected = None;
                     }
+                } else if self.selected.is_none()
+                    && self.tool == Tool::Select
+                    && let Some(sheet) = state.schematic.sheets.first()
+                {
+                    self.document_options(ui, sheet);
                 } else {
                     if self.tool == Tool::Component {
                         ui.strong("Placement Properties");
@@ -1725,14 +1751,20 @@ impl DesktopApp {
         }
         let visible_area = visible_canvas(ui.available_rect_before_wrap(), ui.clip_rect());
         let (rect, response) = ui.allocate_exact_size(visible_area.size(), Sense::click_and_drag());
+        let mut step_layer = false;
         let camera_slot = match self.tab {
             Tab::Schematic => &mut self.schematic_camera,
             Tab::Pcb => &mut self.pcb_camera,
             Tab::OutputJob => unreachable!(),
         };
-        if self.fit_view {
-            *camera_slot = None;
-            self.fit_view = false;
+        if let Some(target) = self.fit_view.take() {
+            let (min, max) = match target {
+                FitTarget::Objects if self.tab == Tab::Schematic => {
+                    schematic_object_bounds(&state).unwrap_or_else(|| bounds(&state, self.tab))
+                }
+                _ => bounds(&state, self.tab),
+            };
+            *camera_slot = Some(Camera::fit(rect, (min, max)));
         }
         let camera = camera_slot.get_or_insert_with(|| Camera::fit(rect, bounds(&state, self.tab)));
         camera.vertical = if self.tab == Tab::Pcb { -1. } else { 1. };
@@ -1747,10 +1779,20 @@ impl DesktopApp {
         }
         if let Some(pointer) = response.hover_pos().filter(|point| rect.contains(*point)) {
             self.last_canvas_pointer = Some((self.tab, pointer));
-            let zoom = ui.input(|input| input.zoom_delta());
-            if (zoom - 1.0).abs() > f32::EPSILON {
-                camera.zoom_at(rect, pointer, zoom);
-            }
+            step_layer = ui.input(|i| {
+                self.preferences
+                    .wheel
+                    .navigate(camera, rect, pointer, &i.events)
+            });
+        }
+        if response.dragged_by(egui::PointerButton::Middle)
+            && let Some(anchor) = ui.input(|i| i.pointer.press_origin())
+        {
+            camera.zoom_at(
+                rect,
+                anchor,
+                (-response.drag_delta().y / 150.).clamp(-4., 4.).exp(),
+            );
         }
         if let Some(factor) = self.zoom_request.take() {
             let anchor = self
@@ -1763,6 +1805,9 @@ impl DesktopApp {
             rect,
             camera: *camera,
         };
+        if step_layer && self.tab == Tab::Pcb && self.layer_shown(other_layer(self.layer)) {
+            self.activate_layer(other_layer(self.layer));
+        }
         if self.tab == Tab::Pcb
             && self.tool == Tool::Select
             && !self.pcb_ui.popup_enabled
@@ -1937,7 +1982,7 @@ impl DesktopApp {
             if self.tab == Tab::Pcb {
                 self.workspace_color
             } else {
-                Color32::from_rgb(250, 250, 248)
+                Color32::from_rgb(188, 196, 201)
             },
         );
         let pcb_options = PcbViewOptions {
@@ -1951,13 +1996,14 @@ impl DesktopApp {
             highlight: self.highlight_net,
         };
         if self.tab == Tab::Schematic {
-            if self.show_schematic_grid {
-                draw_grid(
+            if let Some(sheet) = state.schematic.sheets.first() {
+                sheet_page::draw(
                     &painter,
                     &view,
-                    self.grid,
-                    Color32::from_rgb(207, 214, 219),
-                    Color32::from_rgb(183, 192, 199),
+                    sheet,
+                    &self.document_name(Tab::Schematic),
+                    state.schematic.sheets.len(),
+                    self.show_schematic_grid.then_some(self.grid),
                 );
             }
             draw_schematic(&painter, &state, &view, self.selected);
@@ -2238,6 +2284,16 @@ impl DesktopApp {
                 egui::FontId::proportional(14.0),
                 color,
             );
+        }
+        if self.tab == Tab::Schematic
+            && self.tool == Tool::Select
+            && response.double_clicked()
+            && let Some(sheet) = state.schematic.sheets.first()
+            && let Some(pos) = response.interact_pointer_pos()
+            && sheet_page::on_border(&view, sheet, pos)
+        {
+            self.show_sheet_options();
+            return;
         }
         if self.pcb_ui.paused.is_some() {
             return;
@@ -2630,7 +2686,12 @@ impl DesktopApp {
             return;
         }
         let path = folder.join("design.edaproj");
-        let state = eda_engine::fixture::empty_project(&name);
+        let mut state = eda_engine::fixture::empty_project(&name);
+        let format = &self.preferences.new_sheet;
+        let sheet = &mut state.schematic.sheets[0];
+        sheet.width = format.width;
+        sheet.height = format.height;
+        sheet.page = format.style.clone();
         if let Err(error) = eda_format::project_io::save_all(&path, &state) {
             self.status = format!("Could not create project: {error}");
             return;
@@ -2700,6 +2761,7 @@ impl DesktopApp {
 
     fn activate_project(&mut self, path: std::path::PathBuf, client: Client, host: Option<Host>) {
         self.pcb_ui.clear_gesture();
+        self.page_draft = None;
         self.client = client;
         self._host = host;
         self.state = None;
@@ -2877,12 +2939,8 @@ impl DesktopApp {
     }
 }
 
-impl eframe::App for DesktopApp {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        if self.refreshed.elapsed() > Duration::from_millis(500) {
-            self.refresh();
-        }
-        ui.ctx().request_repaint_after(Duration::from_millis(500));
+impl DesktopApp {
+    fn editor_keys(&mut self, ui: &mut egui::Ui) {
         if ui.input(|input| input.key_pressed(egui::Key::Escape)) {
             self.pcb_ui.clear_gesture();
             self.path.clear();
@@ -2929,7 +2987,7 @@ impl eframe::App for DesktopApp {
             };
         }
         if ui.input(|input| input.modifiers.ctrl && input.key_pressed(egui::Key::PageDown)) {
-            self.fit_view = true;
+            self.fit_view = Some(FitTarget::Document);
         }
         if self.tab == Tab::Schematic
             && !ui.ctx().egui_wants_keyboard_input()
@@ -3046,6 +3104,18 @@ impl eframe::App for DesktopApp {
         {
             self.commit_path();
         }
+    }
+}
+
+impl eframe::App for DesktopApp {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        if self.refreshed.elapsed() > Duration::from_millis(500) {
+            self.refresh();
+        }
+        ui.ctx().request_repaint_after(Duration::from_millis(500));
+        if self.preferences_dialog.draft.is_none() {
+            self.editor_keys(ui);
+        }
         egui::Panel::top("menu").show(ui, |ui| {
             ui.horizontal(|ui| {
                 if ui.small_button("Save All").clicked() {
@@ -3057,6 +3127,11 @@ impl eframe::App for DesktopApp {
                 if ui.small_button("Redo").clicked() {
                     self.change_history(true);
                 }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if preferences::preferences_button(ui).clicked() {
+                        self.open_preferences();
+                    }
+                });
             });
             self.menu(ui);
         });
@@ -3136,7 +3211,7 @@ impl eframe::App for DesktopApp {
                 if self.tab != Tab::OutputJob {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.button("Fit").on_hover_text("Fit Document").clicked() {
-                            self.fit_view = true;
+                            self.fit_view = Some(FitTarget::Document);
                         }
                         if ui.button("+").on_hover_text("Zoom In").clicked() {
                             self.zoom_request = Some(1.5);
@@ -3170,6 +3245,7 @@ impl eframe::App for DesktopApp {
         }
         self.constraint_manager(ui);
         self.floating_panel(ui.ctx());
+        self.preferences_window(ui.ctx());
         if self.library_browser.open
             && let Some((part, chosen)) = self.library_browser.show(ui.ctx())
         {
@@ -3323,19 +3399,61 @@ impl View {
     }
 }
 
+#[derive(Clone, Copy)]
+enum FitTarget {
+    Document,
+    Objects,
+}
+
+fn schematic_object_bounds(state: &ProjectState) -> Option<(Point, Point)> {
+    let mut points = Vec::new();
+    for part in &state.schematic.components {
+        points.push(part.position);
+        if let Some(symbol) = state
+            .symbols
+            .symbols
+            .iter()
+            .find(|s| s.id == part.symbol_id)
+        {
+            points.extend(
+                symbol_body_corners(symbol)
+                    .into_iter()
+                    .chain(symbol.pins.iter().map(|p| p.position))
+                    .map(|p| symbol_world(part.position, p, part.rotation)),
+            );
+        }
+    }
+    points.extend(
+        state
+            .schematic
+            .wires
+            .iter()
+            .flat_map(|w| w.vertices.iter().copied()),
+    );
+    points.extend(state.schematic.labels.iter().map(|l| l.position));
+    points.extend(state.schematic.junctions.iter().map(|j| j.position));
+    let mut min = *points.first()?;
+    let mut max = min;
+    for p in points {
+        min.x = min.x.min(p.x);
+        min.y = min.y.min(p.y);
+        max.x = max.x.max(p.x);
+        max.y = max.y.max(p.y);
+    }
+    let pad = grid_native_step(5.);
+    Some((
+        Point::new(min.x.saturating_sub(pad), min.y.saturating_sub(pad)),
+        Point::new(max.x.saturating_add(pad), max.y.saturating_add(pad)),
+    ))
+}
+
 fn bounds(state: &ProjectState, tab: Tab) -> (Point, Point) {
     let mut points = Vec::new();
     match tab {
         Tab::Schematic => {
-            points.extend(state.schematic.components.iter().map(|item| item.position));
-            points.extend(
-                state
-                    .schematic
-                    .wires
-                    .iter()
-                    .flat_map(|item| item.vertices.iter().copied()),
-            );
-            points.extend(state.schematic.labels.iter().map(|item| item.position));
+            if let Some(sheet) = state.schematic.sheets.first() {
+                return (Point::default(), Point::new(sheet.width, sheet.height));
+            }
         }
         Tab::Pcb => {
             points.extend(state.pcb.board.outline.iter().copied());
