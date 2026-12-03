@@ -13,3 +13,7 @@ On the 50 × 30 mm board, dragged the midpoint of the top edge outward 2 mm. The
 ## Redefine a board perimeter
 
 Drew a five-vertex outline around routed Power IO and right-clicked to finish. Native readback confirmed a 2 × 2 mm chamfer at the top right. [Desktop capture](redefine.png)
+
+## Move the board shape independently
+
+Moved the lower-left corner to (2, 2) mm. Compared the live PCB before and after. Only the outline and PCB revision changed. [Desktop capture](moved-shape.png)

@@ -257,3 +257,54 @@ impl DesktopApp {
         }
     }
 }
+
+impl DesktopApp {
+    pub(super) fn move_board_shape(
+        &mut self,
+        ui: &egui::Ui,
+        r: &egui::Response,
+        p: &egui::Painter,
+        view: &View,
+    ) {
+        if !self.outline_current() {
+            return;
+        }
+        if r.secondary_clicked() {
+            self.reset_editor_interaction();
+            return;
+        }
+        let Some(cursor) = r.hover_pos() else {
+            return;
+        };
+        let at = view.native(cursor, self.grid);
+        let outline = &self.original_outline;
+        let (Some(x), Some(y)) = (
+            outline.iter().map(|p| p.x).min(),
+            outline.iter().map(|p| p.y).min(),
+        ) else {
+            return;
+        };
+        let (Some(dx), Some(dy)) = (at.x.checked_sub(x), at.y.checked_sub(y)) else {
+            return;
+        };
+        let Some(points) = outline
+            .iter()
+            .map(|p| Some(Point::new(p.x.checked_add(dx)?, p.y.checked_add(dy)?)))
+            .collect::<Option<Vec<_>>>()
+        else {
+            return;
+        };
+        p.add(egui::Shape::closed_line(
+            points.iter().map(|v| view.screen(*v)).collect(),
+            Stroke::new(2., Color32::LIGHT_GREEN),
+        ));
+        if (r.clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter)))
+            && ((dx, dy) == (0, 0)
+                || self.execute_result(Command::SetBoardOutline {
+                    vertices: points.into_iter().map(coordinate).collect(),
+                }))
+        {
+            self.reset_editor_interaction();
+        }
+    }
+}

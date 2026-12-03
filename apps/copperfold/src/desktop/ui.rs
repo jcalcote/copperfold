@@ -123,6 +123,7 @@ enum Tool {
     BreakWire,
     EditOutline,
     RedefineOutline,
+    MoveOutline,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -958,6 +959,11 @@ impl DesktopApp {
                 if active && self.tab == Tab::Pcb && ui.button("Redefine Board Shape").clicked() {
                     self.begin_outline_tool(Tool::RedefineOutline);
                     self.status="Click perimeter vertices · Backspace removes last · right-click or Esc closes".into();
+                    ui.close();
+                }
+                if active && self.tab == Tab::Pcb && ui.button("Move Board Shape").clicked(){
+                    self.begin_outline_tool(Tool::MoveOutline);
+                    self.status="Place the lower-left corner of the board bounds · Esc to cancel".into();
                     ui.close();
                 }
                 if active && self.tab == Tab::Pcb && ui.button("Mounting Holes…").clicked() {
@@ -2846,6 +2852,10 @@ impl DesktopApp {
                 .and_then(|p| wire_at(&state, &view, p))
         {
             self.navigate_wire(&state, id);
+            return;
+        }
+        if self.tool == Tool::MoveOutline {
+            self.move_board_shape(ui, &response, &painter, &view);
             return;
         }
         if self.tool == Tool::RedefineOutline {
