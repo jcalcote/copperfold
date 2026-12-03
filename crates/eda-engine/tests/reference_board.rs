@@ -1202,6 +1202,34 @@ fn explicit_junction_connects_crossing_wires() {
             .iter()
             .any(|net| net.names == ["A"] || net.names == ["B"])
     );
+    let junction_id = engine.snapshot().schematic.junctions[0].id;
+    for command in [
+        Command::MoveJunction {
+            junction_id,
+            position: at("4", "5"),
+        },
+        Command::DeleteJunction { junction_id },
+    ] {
+        let change = engine.execute(engine.revision(), command).unwrap();
+        assert!(
+            connectivity::compile(engine.snapshot())
+                .iter()
+                .any(|n| n.names == ["A"])
+        );
+        engine
+            .execute(
+                engine.revision(),
+                Command::Undo {
+                    transaction_id: change.transaction_id.unwrap(),
+                },
+            )
+            .unwrap();
+        assert!(
+            connectivity::compile(engine.snapshot())
+                .iter()
+                .any(|n| n.names == ["A", "B"])
+        );
+    }
 }
 
 #[test]

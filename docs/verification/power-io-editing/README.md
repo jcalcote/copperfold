@@ -37,3 +37,7 @@ Opened the 262-byte outline Gerber from the generated set. It matched the manife
 ## Cross-probe schematic pins and board pads in both directions
 
 Probed J3 pin 3 from schematic Properties, found the IO_IN pad selected on the PCB, and returned to the exact J3 input pin by clicking the pad's Cross Probe command. The project remained at revision zero. [Desktop capture](probe-return.png)
+
+## Move or remove explicit schematic junctions
+
+Placed and selected an explicit junction near J3, moved it to X = 150 mm, deleted it and used Undo. Session readback confirmed the junction count went from nine to eight and back to nine. A crossing-wire regression checked that both move and delete separate the two nets and undo rejoins them. [Desktop capture](junction-moved.png)

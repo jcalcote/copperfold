@@ -55,6 +55,13 @@ pub enum Command {
         output: eda_model::project::AssemblyOutput,
         enabled: bool,
     },
+    MoveJunction {
+        junction_id: Id,
+        position: Coordinate,
+    },
+    DeleteJunction {
+        junction_id: Id,
+    },
     UnrouteNet {
         net_id: Id,
     },
@@ -1196,6 +1203,44 @@ fn apply(state: &mut ProjectState, command: Command) -> Result<ApplyEffects, Eng
             }
             state.output_job.set_assembly_enabled(output, enabled);
             Ok((vec![state.output_job.id], vec![state.output_job.id], vec![]))
+        }
+        Command::MoveJunction {
+            junction_id,
+            position,
+        } => {
+            let at = position.to_native()?;
+            let junction = state
+                .schematic
+                .junctions
+                .iter()
+                .find(|j| j.id == junction_id)
+                .ok_or(EngineError::UnknownId)?;
+            if state
+                .schematic
+                .junctions
+                .iter()
+                .any(|j| j.id != junction_id && j.sheet_id == junction.sheet_id && j.position == at)
+            {
+                return Err(EngineError::InvalidGeometry);
+            }
+            state
+                .schematic
+                .junctions
+                .iter_mut()
+                .find(|j| j.id == junction_id)
+                .ok_or(EngineError::UnknownId)?
+                .position = at;
+            Ok((vec![junction_id], vec![state.schematic.id], vec![]))
+        }
+        Command::DeleteJunction { junction_id } => {
+            let index = state
+                .schematic
+                .junctions
+                .iter()
+                .position(|j| j.id == junction_id)
+                .ok_or(EngineError::UnknownId)?;
+            state.schematic.junctions.remove(index);
+            Ok((vec![junction_id], vec![state.schematic.id], vec![]))
         }
         Command::UnrouteNet { net_id } => {
             if !state.pcb.nets.iter().any(|net| net.id == net_id) {

@@ -15,6 +15,35 @@ impl DesktopApp {
         rotation: u16,
         bottom: bool,
     ) {
+        if let Some(position) = self.location_fields(ui, id, origin) {
+            let command = match self.tab {
+                Tab::Schematic => Command::MoveSchematicComponent {
+                    snap_grid_native: Some(grid_native_step(self.grid)),
+                    component_id: id,
+                    position,
+                    rotation,
+                },
+                Tab::Pcb if self.connected_tracks => Command::DragPcbComponent {
+                    component_id: id,
+                    position,
+                },
+                _ => Command::MovePcbComponent {
+                    component_id: id,
+                    position,
+                    rotation,
+                    bottom,
+                },
+            };
+            self.execute(command);
+        }
+    }
+    pub(super) fn location_fields(
+        &mut self,
+        ui: &mut egui::Ui,
+        id: Id,
+        origin: Point,
+    ) -> Option<Coordinate> {
+        let mut apply = None;
         ui.collapsing("Location", |ui| {
             if self
                 .position_draft
@@ -43,27 +72,10 @@ impl DesktopApp {
                 .add_enabled(changed, egui::Button::new("Apply Location"))
                 .clicked()
             {
-                let command = match self.tab {
-                    Tab::Schematic => Command::MoveSchematicComponent {
-                        snap_grid_native: Some(grid_native_step(self.grid)),
-                        component_id: id,
-                        position,
-                        rotation,
-                    },
-                    Tab::Pcb if self.connected_tracks => Command::DragPcbComponent {
-                        component_id: id,
-                        position,
-                    },
-                    _ => Command::MovePcbComponent {
-                        component_id: id,
-                        position,
-                        rotation,
-                        bottom,
-                    },
-                };
-                self.execute(command);
+                apply = Some(position);
             }
         });
+        apply
     }
 }
 

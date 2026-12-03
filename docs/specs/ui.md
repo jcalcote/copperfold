@@ -298,3 +298,7 @@ Select a generated file to inspect its first 16 KiB of text and verify its compl
 ### Cross-probe schematic pins and board pads in both directions
 
 Component Properties lists pins with links to their transferred pads. Pad Properties links back to each matching schematic pin. The lookup shares the ECO mapping and marks the terminal in the destination document. Public reference checked 2026-12-03. [Altium documentation](https://www.altium.com/documentation/altium-designer/sch-pcb/cross-probing-selecting)
+
+### Move or remove explicit schematic junctions
+
+Manual Junction Properties exposes coordinates and deletion. Delete also operates on the selected explicit junction. Automatic branch dots follow wire geometry. Public reference checked 2026-12-03. [Altium documentation](https://www.altium.com/documentation/altium-designer/schematic/creating-circuit-connectivity)

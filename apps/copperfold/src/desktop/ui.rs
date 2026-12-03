@@ -1512,13 +1512,27 @@ impl DesktopApp {
                     .find(|l| Some(l.id) == self.selection.single())
                 {
                     self.label_properties(ui, label);
-                } else if state
+                } else if let Some(junction) = state
                     .schematic
                     .junctions
                     .iter()
-                    .any(|j| Some(j.id) == self.selection.single())
+                    .find(|j| Some(j.id) == self.selection.single())
                 {
-                    ui.strong("Junction");
+                    ui.strong("Manual Junction");
+                    if let Some(position) = self.location_fields(ui, junction.id, junction.position)
+                    {
+                        self.execute(Command::MoveJunction {
+                            junction_id: junction.id,
+                            position,
+                        });
+                    }
+                    if ui.button("Delete Junction").clicked()
+                        && self.execute_result(Command::DeleteJunction {
+                            junction_id: junction.id,
+                        })
+                    {
+                        self.selection.replace(None);
+                    }
                 } else if self.selection.single().is_none()
                     && self.tool == Tool::Select
                     && let Some(sheet) = state.schematic.sheets.first()
@@ -3706,6 +3720,8 @@ impl DesktopApp {
             let command = self.state.as_ref().and_then(|state| {
                 if state.schematic.wires.iter().any(|wire| wire.id == id) {
                     Some(Command::DeleteSchematicWire { wire_id: id })
+                } else if state.schematic.junctions.iter().any(|j| j.id == id) {
+                    Some(Command::DeleteJunction { junction_id: id })
                 } else if state.schematic.labels.iter().any(|label| label.id == id) {
                     Some(Command::DeleteNetLabel { label_id: id })
                 } else if state
