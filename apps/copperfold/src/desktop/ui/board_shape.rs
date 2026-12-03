@@ -172,3 +172,88 @@ impl DesktopApp {
         }
     }
 }
+
+impl DesktopApp {
+    pub(super) fn begin_outline_tool(&mut self, tool: Tool) {
+        self.reset_editor_interaction();
+        if let Some(state) = &self.state {
+            self.original_outline = state.pcb.board.outline.clone();
+            self.tool = tool;
+        }
+    }
+    fn outline_current(&mut self) -> bool {
+        if self
+            .state
+            .as_ref()
+            .is_some_and(|s| s.pcb.board.outline == self.original_outline)
+        {
+            return true;
+        }
+        self.reset_editor_interaction();
+        self.status = "Board shape changed. Restart the command.".into();
+        false
+    }
+    pub(super) fn finish_outline(&mut self) {
+        if !self.outline_current() {
+            return;
+        }
+        if self.path.len() < 3 {
+            self.reset_editor_interaction();
+            self.status = "Board shape definition canceled".into();
+        } else if valid_outline(&self.path) {
+            if self.execute_result(Command::SetBoardOutline {
+                vertices: self.path.iter().copied().map(coordinate).collect(),
+            }) {
+                self.reset_editor_interaction();
+            }
+        } else {
+            self.status = "Edges cross or collapse. Backspace removes the last vertex.".into();
+        }
+    }
+    pub(super) fn redefine_board_shape(
+        &mut self,
+        r: &egui::Response,
+        p: &egui::Painter,
+        view: &View,
+    ) {
+        if !self.outline_current() {
+            return;
+        }
+        if r.secondary_clicked() {
+            self.finish_outline();
+            return;
+        }
+        let cursor = r.hover_pos().map(|p| view.native(p, self.grid));
+        if r.clicked()
+            && let Some(at) = cursor
+        {
+            if self.path.len() >= 3 && self.path.first() == Some(&at) {
+                self.finish_outline();
+                return;
+            }
+            if self.path.last() != Some(&at) {
+                self.path.push(at);
+            }
+        }
+        let mut points = self.path.clone();
+        if let Some(at) = cursor
+            && points.last() != Some(&at)
+        {
+            points.push(at);
+        }
+        let color = if points.len() < 3 || valid_outline(&points) {
+            Color32::LIGHT_GREEN
+        } else {
+            Color32::LIGHT_RED
+        };
+        if points.len() > 1 {
+            p.add(egui::Shape::closed_line(
+                points.into_iter().map(|v| view.screen(v)).collect(),
+                Stroke::new(2., color),
+            ));
+        }
+        for &at in &self.path {
+            p.circle_filled(view.screen(at), 3., color);
+        }
+    }
+}

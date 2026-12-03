@@ -122,6 +122,7 @@ enum Tool {
     Measure,
     BreakWire,
     EditOutline,
+    RedefineOutline,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -291,6 +292,7 @@ pub struct DesktopApp {
     diagnostics: diagnostics::Diagnostics,
     show_projects: bool,
     show_properties: bool,
+    original_outline: Vec<Point>,
     board_edge: Option<(board_shape::Handle, Vec<Point>)>,
     wire_vertices: Option<vertices::Vertices>,
     annotate: Option<bool>,
@@ -419,6 +421,7 @@ impl DesktopApp {
             diagnostics: Default::default(),
             show_projects: true,
             show_properties: true,
+            original_outline: Vec::new(),
             board_edge: None,
             wire_vertices: None,
             annotate: None,
@@ -560,6 +563,7 @@ impl DesktopApp {
     }
 
     fn reset_editor_interaction(&mut self) {
+        self.original_outline.clear();
         self.board_edge = None;
         self.label_draft = None;
         self.label_drag = None;
@@ -949,6 +953,11 @@ impl DesktopApp {
                     self.reset_editor_interaction();
                     self.tool = Tool::EditOutline;
                     self.status = "Drag a handle · Ctrl+drag an edge to add a corner · hold a corner and press Delete".into();
+                    ui.close();
+                }
+                if active && self.tab == Tab::Pcb && ui.button("Redefine Board Shape").clicked() {
+                    self.begin_outline_tool(Tool::RedefineOutline);
+                    self.status="Click perimeter vertices · Backspace removes last · right-click or Esc closes".into();
                     ui.close();
                 }
                 if active && self.tab == Tab::Pcb && ui.button("Mounting Holes…").clicked() {
@@ -2839,6 +2848,10 @@ impl DesktopApp {
             self.navigate_wire(&state, id);
             return;
         }
+        if self.tool == Tool::RedefineOutline {
+            self.redefine_board_shape(&response, &painter, &view);
+            return;
+        }
         if self.tool == Tool::EditOutline {
             self.edit_board_shape(ui, &response, &painter, &view, &state);
             return;
@@ -3628,6 +3641,11 @@ impl DesktopApp {
 impl DesktopApp {
     fn editor_keys(&mut self, ui: &mut egui::Ui) {
         if ui.input(|input| input.key_pressed(egui::Key::Escape)) {
+            if self.tool == Tool::RedefineOutline {
+                self.finish_outline();
+                return;
+            }
+            self.board_edge = None;
             self.selection.origin = None;
             self.label_drag = None;
             self.jump_marker = None;

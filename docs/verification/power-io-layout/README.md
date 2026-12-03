@@ -9,3 +9,7 @@ Dragged the upper right corner from (50, 30) to (48, 28) mm. The attached sessio
 ## Insert and remove perimeter vertices
 
 On the 50 × 30 mm board, dragged the midpoint of the top edge outward 2 mm. The session returned a five-point perimeter. Holding the new corner and pressing Delete restored the original four vertices. [Desktop capture](insert.png)
+
+## Redefine a board perimeter
+
+Drew a five-vertex outline around routed Power IO and right-clicked to finish. Native readback confirmed a 2 × 2 mm chamfer at the top right. [Desktop capture](redefine.png)
