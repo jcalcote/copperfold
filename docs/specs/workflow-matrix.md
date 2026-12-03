@@ -64,7 +64,7 @@ To verify the future mode, select HugNPush on the catalog Power IO board, grab t
 
 **Revise a routed board by adding a branch** · **Verified on Linux**, 2026-12-02. The original Power IO board gained TP6 on IO_IN through W02–W04 capture and validation, W06–W09 PCB synchronization, placement, routing and verification, and W10 fabrication. The saved board retained every original placement and track. [Desktop journey and CAM results](../verification/power-io-revision/README.md)
 
-The routed editing continuation is verified in W08-04. Starting a new interactive route from the interior of a track and terminating a new route on a via remain open.
+The routed editing continuation is verified in W08-04. The Linux desktop subsequently replaced an open GND connection from a track interior to an existing via. Undo reopened the gap and redo/save/reopen retained the clean repair. [Power IO repair](../verification/power-io-repair/README.md)
 
 ### W08-04
 
@@ -80,7 +80,7 @@ The supported junction and via drags reshape nearby connected track segments. A 
 
 ### W08-06
 
-**Choose the routing layer and change sides** · **Verified on Linux for pad starts**, 2026-12-02. With Bottom active, clicking U2’s top-only +5V pad started the route on Top. At J1’s through-hole VIN12 pad, `L` changed the initial layer without inserting a via. After the first segment, `Ctrl+L` selected Top and completing the route produced one Bottom track, one Top track and one via. DRC returned zero findings. Numpad `*` also switched the preview layer. Starting directly on an existing via or track remains open. [Linux walkthrough](../verification/panel-workspace/README.md) · [Altium interactive routing](https://www.altium.com/documentation/altium-designer/pcb/routing/interactive) · [PCB shortcuts](https://www.altium.com/documentation/altium-designer/shortcut-keys/pcb-editors)
+**Choose the routing layer and change sides** · **Verified on Linux for pad starts**, 2026-12-02. With Bottom active, clicking U2’s top-only +5V pad started the route on Top. At J1’s through-hole VIN12 pad, `L` changed the initial layer without inserting a via. After the first segment, `Ctrl+L` selected Top and completing the route produced one Bottom track, one Top track and one via. DRC returned zero findings. Numpad `*` also switched the preview layer. A visible track or via now supplies the start net and layer. The Power IO repair exercised a bottom-track start and via finish. [Fixture check](../verification/power-io-repair/README.md) [Linux walkthrough](../verification/panel-workspace/README.md) · [Altium interactive routing](https://www.altium.com/documentation/altium-designer/pcb/routing/interactive) · [PCB shortcuts](https://www.altium.com/documentation/altium-designer/shortcut-keys/pcb-editors)
 
 ### W08-07
 

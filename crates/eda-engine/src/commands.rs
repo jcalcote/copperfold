@@ -36,6 +36,9 @@ pub struct RouteLeg {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "operation", content = "args", rename_all = "snake_case")]
 pub enum Command {
+    DeleteRoutedCopper {
+        object_ids: Vec<Id>,
+    },
     SetTrackWidths {
         track_ids: Vec<Id>,
         width: String,
@@ -202,6 +205,8 @@ pub struct CommandResult {
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum EngineError {
+    #[error("Select only tracks and vias to remove routed copper")]
+    InvalidCopperSelection,
     #[error("library import: {0}")]
     LibraryImport(String),
     #[error("stale project revision")]
@@ -234,6 +239,7 @@ impl EngineError {
         match self {
             Self::LibraryImport(_) => "LibraryImport",
             Self::StaleRevision { .. } => "StaleRevision",
+            Self::InvalidCopperSelection => "InvalidCopperSelection",
             Self::UnknownId => "UnknownId",
             Self::InvalidGeometry => "InvalidGeometry",
             Self::ConnectivityChanged => "ConnectivityChanged",
@@ -1085,6 +1091,27 @@ fn edit_members<T>(
 
 fn apply(state: &mut ProjectState, command: Command) -> Result<ApplyEffects, EngineError> {
     match command {
+        Command::DeleteRoutedCopper { object_ids } => {
+            let ids: std::collections::HashSet<_> = object_ids.iter().copied().collect();
+            let count = state
+                .pcb
+                .tracks
+                .iter()
+                .filter(|t| ids.contains(&t.id))
+                .count()
+                + state
+                    .pcb
+                    .vias
+                    .iter()
+                    .filter(|v| ids.contains(&v.id))
+                    .count();
+            if ids.is_empty() || count != object_ids.len() {
+                return Err(EngineError::InvalidCopperSelection);
+            }
+            state.pcb.tracks.retain(|t| !ids.contains(&t.id));
+            state.pcb.vias.retain(|v| !ids.contains(&v.id));
+            Ok((object_ids, vec![state.pcb.id], vec![]))
+        }
         Command::SetTrackWidths {
             track_ids,
             width,

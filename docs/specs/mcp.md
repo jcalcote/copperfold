@@ -48,3 +48,5 @@ External component libraries expose read-only search and preview, plus a revisio
 `eda.schematic_set_page(expected_revision, sheet_id, width_native, height_native, page)` sets the physical sheet size and page style in one undoable command. Use the sheet returned by `eda.document_get` as the editing baseline. The page object includes zone counts, origin, left/top/right/bottom margins in native units, zone and title-block visibility, and title-block parameters. User Preferences are local to the desktop account. [Sheet field definitions](native-files.md)
 
 `eda.document_status` returns modified document IDs. `eda.pcb_set_track_widths(expected_revision, track_ids, width, unit)` and `eda.schematic_set_component_values(expected_revision, component_ids, value)` apply a shared property to one or more objects. Unknown, repeated or empty IDs fail the entire edit. Each successful change has one undo entry.
+
+`eda.pcb_delete_routed_copper(expected_revision, object_ids)` removes the listed tracks and vias together. Any other object type or repeated ID rejects the entire edit. Undo restores all members.

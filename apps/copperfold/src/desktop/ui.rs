@@ -1,3 +1,4 @@
+mod route_pick;
 mod selection;
 use selection::{SchematicFilter, Selection};
 mod documents;
@@ -235,7 +236,7 @@ pub struct DesktopApp {
     push_obstacles: bool,
     zero_miter: bool,
     rule_width: bool,
-    snap_to_pads: bool,
+    snap_to_copper: bool,
     constraint_rule: String,
     constraint_value: String,
     grid: f32,
@@ -335,7 +336,7 @@ impl DesktopApp {
             push_obstacles: true,
             zero_miter: false,
             rule_width: true,
-            snap_to_pads: true,
+            snap_to_copper: true,
             constraint_rule: "DRC_CLEARANCE".into(),
             constraint_value: "0.20".into(),
             grid: 0.5,
@@ -694,56 +695,6 @@ impl DesktopApp {
         self.route_legs.clear();
     }
 
-    fn starting_pad(
-        &self,
-        state: &ProjectState,
-        view: &View,
-        pos: Pos2,
-    ) -> Option<(Id, Point, Layer)> {
-        COPPER_LAYERS
-            .into_iter()
-            .filter(|&l| self.pick_layer(l))
-            .filter_map(|layer| {
-                pad_at(state, view, pos, layer).map(|(net, center)| (net, center, layer))
-            })
-            .min_by(|a, b| {
-                view.screen(a.1)
-                    .distance_sq(pos)
-                    .total_cmp(&view.screen(b.1).distance_sq(pos))
-                    .then((a.2 != self.layer).cmp(&(b.2 != self.layer)))
-            })
-    }
-    fn route_target(
-        &self,
-        state: &ProjectState,
-        view: &View,
-        pointer: Pos2,
-    ) -> Option<(Id, Point)> {
-        if self.path.is_empty() {
-            return self
-                .starting_pad(state, view, pointer)
-                .map(|(net, p, _)| (net, p));
-        }
-        if !self.snap_to_pads {
-            return None;
-        }
-        pad_at(state, view, pointer, self.layer).or_else(|| {
-            state
-                .pcb
-                .tracks
-                .iter()
-                .filter(|track| track.layer == self.layer && Some(track.net_id) == self.net)
-                .flat_map(|track| {
-                    track.vertices.windows(2).filter_map(move |edge| {
-                        segment_snap(view, pointer, self.grid, edge)
-                            .map(|(distance, point)| (distance, track.net_id, point))
-                    })
-                })
-                .min_by(|a, b| a.0.total_cmp(&b.0))
-                .map(|(_, net, point)| (net, point))
-        })
-    }
-
     fn route_command(&self, vertices: Vec<Coordinate>) -> Option<Command> {
         self.net.map(|net_id| {
             if self.route_legs.is_empty() {
@@ -796,13 +747,11 @@ impl DesktopApp {
             self.path = vec![last];
         } else if self.path.len() == 1 {
             let start = self.path[0];
-            let on_multilayer_pad = self.state.as_ref().is_some_and(|state| {
-                let pad_ids: HashSet<_> = state.pcb.pads.iter().map(|pad| pad.id).collect();
+            let on_multilayer_copper = self.state.as_ref().is_some_and(|state| {
                 eda_engine::geometry::copper(state)
                     .into_iter()
                     .any(|shape| {
-                        pad_ids.contains(&shape.object_id)
-                            && shape.net_id == self.net
+                        shape.net_id == self.net
                             && shape.layers & 3 == 3
                             && eda_engine::geometry::separation(
                                 eda_engine::geometry::Shape::Circle(start.into(), 0.0),
@@ -810,12 +759,12 @@ impl DesktopApp {
                             ) == 0.0
                     })
             });
-            if !on_multilayer_pad {
+            if !on_multilayer_copper {
                 self.status = "Place a route segment before adding a via".into();
                 return;
             }
         } else {
-            self.status = "Click a source pad to begin routing".into();
+            self.status = "Click a pad, via or track to begin routing".into();
             return;
         }
         self.layer = if self.layer == Layer::TopCopper {
@@ -1643,7 +1592,7 @@ impl DesktopApp {
                     ui.checkbox(&mut self.push_obstacles,"Push Obstacles (Shift+R)").on_hover_text("Push neighboring tracks during sliding and routing. Pads and vias stay fixed.");
                     ui.checkbox(&mut self.zero_miter, "Allow 90° slide corners").on_hover_text("Let the two adjoining legs meet when a sliding segment runs out of length.");
                     if self.tool == Tool::Route {
-                        ui.checkbox(&mut self.snap_to_pads, "Snap to pads and same-net tracks");
+                        ui.checkbox(&mut self.snap_to_copper, "Snap to routed copper and pads");
                         ui.checkbox(&mut self.rule_width, "Use net width when starting a route");
                         ui.label("Track width mm");
                         ui.text_edit_singleline(&mut self.width);
@@ -2063,6 +2012,9 @@ impl DesktopApp {
                 component.rotation = self.preview_rotation;
             }
         }
+        let copper_target = preview_pointer
+            .filter(|_| self.tab == Tab::Pcb && self.tool == Tool::Route)
+            .and_then(|pointer| self.route_target(&state, &view, pointer));
         let mut route_blocked = None;
         if self.push_obstacles
             && self.tab == Tab::Pcb
@@ -2070,9 +2022,8 @@ impl DesktopApp {
             && let Some(&last) = self.path.last()
             && let Some(pointer) = preview_pointer
         {
-            let target = self
-                .route_target(&state, &view, pointer)
-                .map_or_else(|| view.native(pointer, self.grid), |(_, p)| p);
+            let target =
+                copper_target.map_or_else(|| view.native(pointer, self.grid), |t| t.position);
             let mut path = self.path.clone();
             path.extend(corner_path(
                 last,
@@ -2289,8 +2240,7 @@ impl DesktopApp {
                     schematic_hotspot_at(&state, &view, pointer, self.grid)
                         .unwrap_or_else(|| view.native(pointer, self.grid))
                 } else {
-                    self.route_target(&state, &view, pointer)
-                        .map_or_else(|| view.native(pointer, self.grid), |(_, point)| point)
+                    copper_target.map_or_else(|| view.native(pointer, self.grid), |t| t.position)
                 };
                 let style = if self.tab == Tab::Schematic {
                     CornerStyle::Orthogonal
@@ -2338,6 +2288,28 @@ impl DesktopApp {
         }
         if self.tab == Tab::Pcb {
             draw_pcb_components(&painter, &state, &view, &self.selection, pcb_options);
+            if let Some(target) = copper_target {
+                let center = view.screen(target.position);
+                let color = if self.path.is_empty() || Some(target.net) == self.net {
+                    Color32::LIGHT_GREEN
+                } else {
+                    Color32::LIGHT_RED
+                };
+                painter.circle_stroke(center, 7., Stroke::new(1.5, color));
+                let net = state
+                    .pcb
+                    .nets
+                    .iter()
+                    .find(|n| n.id == target.net)
+                    .map_or("?", |n| n.name.as_str());
+                painter.text(
+                    center + Vec2::new(9., -6.),
+                    egui::Align2::LEFT_BOTTOM,
+                    format!("{} · {} · {}", target.kind, net, layer_name(target.layer)),
+                    egui::FontId::proportional(12.),
+                    color,
+                );
+            }
         }
         if self.tab == Tab::Pcb
             && self.tool == Tool::Select
@@ -2616,15 +2588,10 @@ impl DesktopApp {
                             self.status = error.clone();
                             return;
                         }
-                        if let Some((target_net, target_point)) =
-                            self.route_target(&state, &view, pointer)
-                        {
+                        if let Some(target) = copper_target {
+                            let (target_net, target_point) = (target.net, target.position);
                             if self.path.is_empty() {
-                                if let Some((_, _, layer)) =
-                                    self.starting_pad(&state, &view, pointer)
-                                {
-                                    self.layer = layer;
-                                }
+                                self.layer = target.layer;
                                 self.net = Some(target_net);
                                 self.selection.replace(None);
                                 self.status = if self.push_obstacles {
@@ -2646,10 +2613,10 @@ impl DesktopApp {
                                 self.append_path(target_point);
                                 self.commit_path();
                             } else if self.net != Some(target_net) {
-                                self.status = "Pad belongs to a different net".into();
+                                self.status = "Copper belongs to a different net".into();
                             }
                         } else if self.path.is_empty() {
-                            self.status = "Click a source pad to begin routing".into();
+                            self.status = "Click a pad, via or track to begin routing".into();
                         } else {
                             self.append_path(point);
                         }
@@ -3245,6 +3212,17 @@ impl DesktopApp {
             } else {
                 self.path.pop();
             }
+        }
+        if self.tab == Tab::Pcb
+            && editor_shortcuts
+            && self.tool == Tool::Select
+            && !self.selection.ids.is_empty()
+            && ui.input(|i| i.key_pressed(egui::Key::Delete))
+            && self.execute_result(Command::DeleteRoutedCopper {
+                object_ids: self.selection.ids.clone(),
+            })
+        {
+            self.selection.replace(None);
         }
         if self.tab == Tab::Schematic
             && !ui.ctx().egui_wants_keyboard_input()
@@ -4878,27 +4856,6 @@ fn ratsnest(state: &ProjectState) -> Vec<(Point, Point)> {
         }
     }
     lines
-}
-
-fn pad_at(state: &ProjectState, view: &View, pointer: Pos2, layer: Layer) -> Option<(Id, Point)> {
-    let mut nearest: Option<(f32, Id, Point)> = None;
-    for shape in eda_engine::geometry::copper(state) {
-        if shape.layers & (if layer == Layer::TopCopper { 1 } else { 2 }) == 0 {
-            continue;
-        }
-        let Some(pad) = state.pcb.pads.iter().find(|pad| pad.id == shape.object_id) else {
-            continue;
-        };
-        let Some(net_id) = pad.net_id else {
-            continue;
-        };
-        let center = shape.shape.center();
-        let gap = view.screen(center).distance_sq(pointer);
-        if gap < 12.0_f32.powi(2) && nearest.is_none_or(|(best, _, _)| gap < best) {
-            nearest = Some((gap, net_id, center));
-        }
-    }
-    nearest.map(|(_, net_id, center)| (net_id, center))
 }
 
 #[cfg(test)]

@@ -25,8 +25,8 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
             "page" | "origin" | "offset" | "expected_revision" | "position" | "proposal" => {
                 "object"
             }
-            "track_ids" | "component_ids" | "vertices" | "enabled_row_ids" | "gerber_layers"
-            | "legs" => "array",
+            "object_ids" | "track_ids" | "component_ids" | "vertices" | "enabled_row_ids"
+            | "gerber_layers" | "legs" => "array",
             "width_native" | "height_native" | "vertex_index" | "segment_index" | "rotation"
             | "limit" => "integer",
             "bottom" | "drill_enabled" | "drc_enabled" => "boolean",
@@ -75,6 +75,7 @@ fn definitions() -> Vec<Tool> {
         ("eda.library_import", "Import a device and footprint into the project for offline placement.", vec!["expected_revision","provider","source","key"]),
         ("eda.project_open", "Return this server's attached visible or background project session.", vec![]),
         ("eda.project_get", "Read the project tree and revision token.", vec![]),
+        ("eda.pcb_delete_routed_copper","Remove selected tracks and vias as one reversible edit.",vec!["expected_revision","object_ids"]),
         ("eda.document_status","List document IDs with unsaved changes in the shared session.",vec![]),
         ("eda.pcb_set_track_widths","Set the width of selected tracks in one transaction.",vec!["expected_revision","track_ids","width","unit"]),
         ("eda.schematic_set_component_values","Set the value of selected components in one transaction.",vec!["expected_revision","component_ids","value"]),
@@ -202,10 +203,11 @@ impl EdaMcp {
                 let expected_revision = arg_revision(&mut args)?;
                 self.client.execute(expected_revision, Command::Undo { transaction_id: arg_id(&args, "transaction_id")? })
             }
-            "eda.schematic_set_component_values" | "eda.pcb_set_track_widths" | "eda.schematic_add_component" | "eda.schematic_set_component" | "eda.schematic_move_component" | "eda.schematic_set_grid" | "eda.schematic_set_page" | "eda.schematic_delete_component" | "eda.schematic_place_wire" | "eda.schematic_set_wire_vertices" | "eda.schematic_move_wire_segment" | "eda.schematic_delete_wire" | "eda.schematic_place_junction" | "eda.schematic_place_net_label" | "eda.constraints_set" | "eda.outputs_set" | "eda.pcb_slide_track_segment" | "eda.pcb_deform_route_corner" | "eda.pcb_drag_route_junction" | "eda.pcb_drag_via" | "eda.pcb_drag_component" | "eda.pcb_move_component" | "eda.pcb_commit_route" | "eda.pcb_commit_route_with_vias" => {
+            "eda.pcb_delete_routed_copper" | "eda.schematic_set_component_values" | "eda.pcb_set_track_widths" | "eda.schematic_add_component" | "eda.schematic_set_component" | "eda.schematic_move_component" | "eda.schematic_set_grid" | "eda.schematic_set_page" | "eda.schematic_delete_component" | "eda.schematic_place_wire" | "eda.schematic_set_wire_vertices" | "eda.schematic_move_wire_segment" | "eda.schematic_delete_wire" | "eda.schematic_place_junction" | "eda.schematic_place_net_label" | "eda.constraints_set" | "eda.outputs_set" | "eda.pcb_slide_track_segment" | "eda.pcb_deform_route_corner" | "eda.pcb_drag_route_junction" | "eda.pcb_drag_via" | "eda.pcb_drag_component" | "eda.pcb_move_component" | "eda.pcb_commit_route" | "eda.pcb_commit_route_with_vias" => {
                 let expected_revision = arg_revision(&mut args)?;
                 let command_name = match name {
                     "eda.schematic_add_component" => "add_component",
+                    "eda.pcb_delete_routed_copper" => "delete_routed_copper",
                     "eda.schematic_set_component_values" => "set_component_values",
                     "eda.pcb_set_track_widths" => "set_track_widths",
                     "eda.schematic_set_component" => "set_component",

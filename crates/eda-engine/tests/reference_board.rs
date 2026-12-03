@@ -2404,3 +2404,50 @@ fn sheet_page_edit_roundtrips_and_undo_restores_the_original_drawing() {
         .unwrap();
     assert_eq!(engine.snapshot().schematic.sheets[0], sheet);
 }
+
+#[test]
+fn deleting_routed_copper_is_atomic_and_keeps_pad_membership() {
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/power_io_routed/power_io.edaproj");
+    let board = eda_format::project_io::load_project(&fixture).unwrap();
+    let mut engine = eda_engine::Engine::new(board.clone());
+    let track = board.pcb.tracks[0].id;
+    let via = board.pcb.vias[0].id;
+    for invalid in [
+        vec![track, track],
+        vec![track, board.pcb.pads[0].id],
+        vec![],
+    ] {
+        assert!(
+            engine
+                .execute(
+                    engine.revision(),
+                    eda_engine::Command::DeleteRoutedCopper {
+                        object_ids: invalid
+                    }
+                )
+                .is_err()
+        );
+        assert_eq!(engine.snapshot(), &board);
+    }
+    let result = engine
+        .execute(
+            engine.revision(),
+            eda_engine::Command::DeleteRoutedCopper {
+                object_ids: vec![track, via],
+            },
+        )
+        .unwrap();
+    assert_eq!(engine.snapshot().pcb.nets, board.pcb.nets);
+    assert!(!engine.snapshot().pcb.vias.iter().any(|v| v.id == via));
+    engine
+        .execute(
+            engine.revision(),
+            eda_engine::Command::Undo {
+                transaction_id: result.transaction_id.unwrap(),
+            },
+        )
+        .unwrap();
+    assert_eq!(engine.snapshot().pcb.tracks, board.pcb.tracks);
+    assert_eq!(engine.snapshot().pcb.vias, board.pcb.vias);
+}
