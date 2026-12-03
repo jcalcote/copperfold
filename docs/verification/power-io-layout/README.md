@@ -65,3 +65,7 @@ Applied +0.10 mm on top and −0.05 mm on bottom. Generated the fabrication set 
 ## Verify solder mask slivers on each side
 
 With a 0.10 mm sliver rule and +0.10 mm top expansion, Power IO produced ten top and four bottom findings. Opened a top finding in Messages. It identified C2 pad 2 and a GND via with zero mask separation. [Desktop capture](sliver.png)
+
+## Inspect solder mask apertures on the PCB
+
+Enabled top mask with a +0.30 mm expansion, then switched to bottom mask. Top-only SMD openings disappeared and bottom plated openings appeared around J1, U1 and the vias. Both views stayed at revision two. [Desktop capture](mask-top.png)

@@ -322,6 +322,7 @@ pub struct DesktopApp {
     drill_group: Option<holes::DrillGroup>,
     panel_mode: holes::PcbPanelMode,
     assembly_search: String,
+    mask_visible: [bool; 2],
     view_connections: bool,
     sch_nets: schematic_nets::NetNavigator,
     board_net_search: String,
@@ -458,6 +459,7 @@ impl DesktopApp {
             drill_group: None,
             panel_mode: Default::default(),
             assembly_search: String::new(),
+            mask_visible: [false; 2],
             view_connections: true,
             sch_nets: Default::default(),
             board_net_search: String::new(),
@@ -1273,6 +1275,8 @@ impl DesktopApp {
             ui.label("2D workspace");
         });
         self.layer_visibility(ui);
+        ui.checkbox(&mut self.mask_visible[0], "Top Solder Mask");
+        ui.checkbox(&mut self.mask_visible[1], "Bottom Solder Mask");
         self.pcb_ui.mode_config(ui);
         ui.separator();
         ui.heading("View Options");
@@ -2533,6 +2537,7 @@ impl DesktopApp {
             },
         );
         let pcb_options = PcbViewOptions {
+            mask: self.mask_visible,
             top: self.view_top_copper
                 && (self.pcb_ui.mode != LayerMode::Hide || self.layer == Layer::TopCopper),
             bottom: self.view_bottom_copper
@@ -5139,6 +5144,7 @@ fn draw_schematic(
 
 #[derive(Clone, Copy)]
 struct PcbViewOptions {
+    mask: [bool; 2],
     designators: bool,
     comments: bool,
     top: bool,
@@ -5232,8 +5238,10 @@ fn draw_pcb_components(
     selected: &Selection,
     options: PcbViewOptions,
 ) {
-    let by_id: HashMap<_, _> = eda_engine::geometry::copper(state)
-        .into_iter()
+    let shapes = eda_engine::geometry::copper(state);
+    let by_id: HashMap<_, _> = shapes
+        .iter()
+        .copied()
         .map(|shape| (shape.object_id, shape))
         .collect();
     let pads = || state.pcb.pads.iter().filter_map(|pad| by_id.get(&pad.id));
@@ -5260,6 +5268,42 @@ fn draw_pcb_components(
             );
         }
     }
+    if options.mask.iter().any(|v| *v) {
+        let rules = eda_engine::checks::constraints(state);
+        for (i, expansion, color) in [
+            (
+                1,
+                rules.bottom_mask_expansion,
+                Color32::from_rgb(107, 181, 255),
+            ),
+            (
+                0,
+                rules.top_mask_expansion,
+                Color32::from_rgb(210, 105, 230),
+            ),
+        ] {
+            if options.mask[i]
+                && (options.mode != LayerMode::Hide || COPPER_LAYERS[i] == options.active)
+            {
+                let openings = eda_engine::solder_mask::openings(
+                    state,
+                    &shapes,
+                    1 << i,
+                    expansion.unwrap_or_default(),
+                );
+                for land in openings {
+                    draw_land(
+                        painter,
+                        view,
+                        land.shape,
+                        color.gamma_multiply(0.22),
+                        Stroke::new(1., color),
+                        0.,
+                    );
+                }
+            }
+        }
+    }
     for hole in &state.pcb.board.mounting_holes {
         let radius = hole.diameter as f32 * view.camera.scale / (2.0 * NATIVE_PER_MM);
         painter.circle(
@@ -5275,6 +5319,45 @@ fn draw_pcb_components(
                 },
             ),
         );
+    }
+}
+
+fn draw_land(
+    painter: &egui::Painter,
+    view: &View,
+    shape: eda_engine::geometry::Shape,
+    color: Color32,
+    stroke: Stroke,
+    min_radius: f32,
+) {
+    match shape {
+        eda_engine::geometry::Shape::Circle(center, radius) => {
+            painter.circle(
+                view.screen(Point::new(center.x as i64, center.y as i64)),
+                (radius as f32 / NATIVE_PER_MM * view.camera.scale).max(min_radius),
+                color,
+                stroke,
+            );
+        }
+        eda_engine::geometry::Shape::Rect(min, max)
+        | eda_engine::geometry::Shape::RoundedRect(min, max, _) => {
+            let rect = Rect::from_two_pos(
+                view.screen(Point::new(min.x as i64, min.y as i64)),
+                view.screen(Point::new(max.x as i64, max.y as i64)),
+            );
+            if let eda_engine::geometry::Shape::RoundedRect(_, _, radius) = shape {
+                let radius = radius as f32 / NATIVE_PER_MM * view.camera.scale;
+                let mut points = Vec::new();
+                egui::epaint::tessellator::path::rounded_rectangle(
+                    &mut points,
+                    egui::epaint::RoundedRect::new(rect, radius),
+                );
+                painter.add(egui::Shape::convex_polygon(points, color, stroke));
+            } else {
+                painter.rect(rect, 0.0, color, stroke, egui::StrokeKind::Middle);
+            }
+        }
+        eda_engine::geometry::Shape::Capsule(..) => {}
     }
 }
 
@@ -5301,34 +5384,7 @@ fn draw_pcb_pads<'a>(
                 pcb_copper_color(layer, shape.net_id, options.highlight),
             )
         };
-        match shape.shape {
-            eda_engine::geometry::Shape::Circle(center, radius) => {
-                painter.circle_filled(
-                    view.screen(Point::new(center.x as i64, center.y as i64)),
-                    (radius as f32 / NATIVE_PER_MM * view.camera.scale).max(2.0),
-                    color,
-                );
-            }
-            eda_engine::geometry::Shape::Rect(min, max)
-            | eda_engine::geometry::Shape::RoundedRect(min, max, _) => {
-                let rect = Rect::from_two_pos(
-                    view.screen(Point::new(min.x as i64, min.y as i64)),
-                    view.screen(Point::new(max.x as i64, max.y as i64)),
-                );
-                if let eda_engine::geometry::Shape::RoundedRect(_, _, radius) = shape.shape {
-                    let radius = radius as f32 / NATIVE_PER_MM * view.camera.scale;
-                    let mut points = Vec::new();
-                    egui::epaint::tessellator::path::rounded_rectangle(
-                        &mut points,
-                        egui::epaint::RoundedRect::new(rect, radius),
-                    );
-                    painter.add(egui::Shape::convex_polygon(points, color, Stroke::NONE));
-                } else {
-                    painter.rect_filled(rect, 0.0, color);
-                }
-            }
-            eda_engine::geometry::Shape::Capsule(..) => {}
-        }
+        draw_land(painter, view, shape.shape, color, Stroke::NONE, 2.);
         if let Some((center, radius)) = shape.drill {
             painter.circle_filled(
                 view.screen(Point::new(center.x as i64, center.y as i64)),
