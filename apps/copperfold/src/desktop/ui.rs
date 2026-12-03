@@ -1791,6 +1791,13 @@ impl DesktopApp {
             }
         });
         ui.separator();
+        ui.heading("Assembly Outputs");
+        let output = eda_model::project::AssemblyOutput::PickPlace;
+        let mut enabled = state.output_job.assembly_enabled(output);
+        if ui.checkbox(&mut enabled, "Pick and Place (CSV)").changed() {
+            self.execute(Command::SetAssemblyOutput { output, enabled });
+        }
+        ui.separator();
         ui.heading("Validation Outputs");
         let mut drc_enabled = state.output_job.drc_enabled;
         if ui

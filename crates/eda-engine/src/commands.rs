@@ -51,6 +51,10 @@ pub enum Command {
     RemoveMountingHole {
         hole_id: Id,
     },
+    SetAssemblyOutput {
+        output: eda_model::project::AssemblyOutput,
+        enabled: bool,
+    },
     UnrouteNet {
         net_id: Id,
     },
@@ -1186,6 +1190,13 @@ fn apply(state: &mut ProjectState, command: Command) -> Result<ApplyEffects, Eng
             Ok((vec![hole_id], vec![state.pcb.id], vec![]))
         }
 
+        Command::SetAssemblyOutput { output, enabled } => {
+            if state.output_job.assembly_enabled(output) == enabled {
+                return Ok((vec![], vec![], vec![]));
+            }
+            state.output_job.set_assembly_enabled(output, enabled);
+            Ok((vec![state.output_job.id], vec![state.output_job.id], vec![]))
+        }
         Command::UnrouteNet { net_id } => {
             if !state.pcb.nets.iter().any(|net| net.id == net_id) {
                 return Err(EngineError::UnknownId);

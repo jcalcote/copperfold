@@ -62,3 +62,37 @@ pub struct ProjectState {
     pub footprints: FootprintLibrary,
     pub output_job: OutputJob,
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AssemblyOutput {
+    PickPlace,
+}
+impl AssemblyOutput {
+    fn key(self) -> &'static str {
+        match self {
+            Self::PickPlace => "pick_place",
+        }
+    }
+}
+impl OutputJob {
+    pub fn assembly_enabled(&self, output: AssemblyOutput) -> bool {
+        self.extensions
+            .get("extension.assembly")
+            .and_then(|s| s.get(output.key()))
+            .is_some_and(|s| s == "1")
+    }
+    pub fn set_assembly_enabled(&mut self, output: AssemblyOutput, enabled: bool) {
+        if enabled {
+            self.extensions
+                .entry("extension.assembly".into())
+                .or_default()
+                .insert(output.key().into(), "1".into());
+        } else if let Some(section) = self.extensions.get_mut("extension.assembly") {
+            section.remove(output.key());
+            if section.is_empty() {
+                self.extensions.remove("extension.assembly");
+            }
+        }
+    }
+}

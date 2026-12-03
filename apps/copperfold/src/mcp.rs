@@ -29,7 +29,7 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
             | "gerber_layers" | "legs" => "array",
             "width_native" | "height_native" | "vertex_index" | "segment_index" | "rotation"
             | "limit" => "integer",
-            "bottom" | "drill_enabled" | "drc_enabled" => "boolean",
+            "enabled" | "bottom" | "drill_enabled" | "drc_enabled" => "boolean",
             _ => "string",
         };
         properties.insert((*name).into(), json!({"type": kind}));
@@ -82,6 +82,7 @@ fn definitions() -> Vec<Tool> {
         ("eda.pcb_set_via_dimensions","Set the copper diameter and drilled hole of a placed via.",vec!["expected_revision","via_id","diameter","drill","unit"]),
         ("eda.pcb_set_mounting_hole","Add a nonplated hole or edit an existing hole using optional hole_id.",vec!["expected_revision","position","diameter","unit"]),
         ("eda.pcb_remove_mounting_hole","Delete a nonplated board hole.",vec!["expected_revision","hole_id"]),
+        ("eda.outputs_set_assembly","Enable or disable a supported assembly file in the Output Job.",vec!["expected_revision","output","enabled"]),
         ("eda.pcb_unroute_net","Remove tracks and vias of one net together, retaining logical connections.",vec!["expected_revision","net_id"]),
         ("eda.pcb_delete_routed_copper","Remove selected tracks and vias as one reversible edit.",vec!["expected_revision","object_ids"]),
         ("eda.document_status","List document IDs with unsaved changes in the shared session.",vec![]),
@@ -214,13 +215,13 @@ impl EdaMcp {
                 let expected_revision = arg_revision(&mut args)?;
                 self.client.execute(expected_revision, Command::Undo { transaction_id: arg_id(&args, "transaction_id")? })
             }
-            "eda.pcb_set_via_dimensions" | "eda.pcb_unroute_net" | "eda.pcb_delete_routed_copper" | "eda.schematic_set_component_values" | "eda.pcb_set_track_widths" | "eda.schematic_add_component" | "eda.schematic_set_component" | "eda.schematic_move_component" | "eda.schematic_set_grid" | "eda.schematic_set_page" | "eda.schematic_delete_component" | "eda.schematic_place_wire" | "eda.schematic_set_wire_vertices" | "eda.schematic_move_wire_segment" | "eda.schematic_delete_wire" | "eda.schematic_place_junction" | "eda.schematic_set_net_label" | "eda.schematic_delete_net_label" | "eda.schematic_place_net_label" | "eda.constraints_remove" | "eda.constraints_set" | "eda.outputs_set" | "eda.pcb_slide_track_segment" | "eda.pcb_deform_route_corner" | "eda.pcb_drag_route_junction" | "eda.pcb_drag_via" | "eda.pcb_drag_component" | "eda.pcb_move_component" | "eda.pcb_commit_route" | "eda.pcb_commit_route_with_vias" => {
-                let expected_revision = arg_revision(&mut args)?;
+            _ => {
                 let command_name = match name {
                     "eda.schematic_add_component" => "add_component",
                     "eda.pcb_set_via_dimensions" => "set_via_dimensions",
                     "eda.pcb_set_mounting_hole" => "set_mounting_hole",
                     "eda.pcb_remove_mounting_hole" => "remove_mounting_hole",
+                    "eda.outputs_set_assembly" => "set_assembly_output",
                     "eda.pcb_unroute_net" => "unroute_net",
                     "eda.pcb_delete_routed_copper" => "delete_routed_copper",
                     "eda.schematic_set_component_values" => "set_component_values",
@@ -248,12 +249,13 @@ impl EdaMcp {
                     "eda.pcb_drag_component" => "drag_pcb_component",
                     "eda.pcb_move_component" => "move_pcb_component",
                     "eda.pcb_commit_route_with_vias" => "commit_route_with_vias",
-                    _ => "commit_route",
+                    "eda.pcb_commit_route" => "commit_route",
+                    _ => return Err(format!("unknown tool {name}")),
                 };
+                let expected_revision = arg_revision(&mut args)?;
                 let command: Command = serde_json::from_value(json!({"operation":command_name,"args":args})).map_err(|error| error.to_string())?;
                 self.client.execute(expected_revision, command)
             }
-            _ => return Err(format!("unknown tool {name}")),
         }.map_err(|error| error.to_string())?;
         Ok(response_result(response))
     }

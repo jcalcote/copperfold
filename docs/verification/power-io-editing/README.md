@@ -21,3 +21,7 @@ The desktop placed a 3.200 mm hole at (3, 3) mm. DRC stayed clear. The attached 
 ## Locate board components by value or footprint
 
 Searching for 7805 located U1. With Component comments enabled the selected footprint displayed LM7805CT/NOPB on the board and its neighbors showed their own values. The project stayed clean. [Desktop capture](assembly-u1.png)
+
+## Generate reference-coordinate pick and place files
+
+Enabled Pick and Place in the desktop and generated a passed set containing 17 placement rows. J1 recorded 2.999999 mm, 11.999999 mm, 90 degrees and Top. An attached MCP client disabled the output on the same running session. [Desktop capture](pick-place.png)

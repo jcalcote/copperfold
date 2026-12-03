@@ -282,3 +282,7 @@ Design » Mounting Holes lists the board’s nonplated bores. Enter the center a
 ### Locate board components by value or footprint
 
 The PCB Components list searches designator, schematic value and assigned footprint. Selecting a result centers its placement. View Configuration separately controls displayed designators and comments. Copperfold currently obtains the comment from the linked schematic value. Public reference checked 2026-12-03. [Altium documentation](https://www.altium.com/documentation/altium-designer/pcb/placing-components)
+
+### Generate reference-coordinate pick and place files
+
+The Output Job can include a placement CSV with the footprint reference point, rotation, side and identifying fields for each board component. Public reference checked 2026-12-03. [Altium documentation](https://www.altium.com/documentation/altium-designer/preparing-for-manufacture/output-jobs/assembly-data)

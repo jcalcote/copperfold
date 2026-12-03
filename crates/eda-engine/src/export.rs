@@ -395,6 +395,15 @@ pub fn generate(
             };
             add(&format!("{layer}.gbr"), &gerber(&items, layer)?)?;
         }
+        if state
+            .output_job
+            .assembly_enabled(eda_model::project::AssemblyOutput::PickPlace)
+        {
+            add(
+                "pick-place.csv",
+                crate::assembly::pick_place(state).as_bytes(),
+            )?;
+        }
         if state.output_job.drill_enabled {
             let plated = copper(state)
                 .into_iter()
