@@ -9,6 +9,12 @@ This repository builds **Copperfold**, an **Altium Designer clone**. The reposit
 - The first slice is bounded, but its supported behavior should feel like Altium. Deferred features stay visible in the workflow matrix; they are not permanently excluded.
 - The implementation team creates test fixtures, including the power and I/O board. Do not ask the author to design or certify a PCB test board.
 
+## Milestone execution
+
+- When the author authorizes a run of milestones, choose the next end-to-end workflow from the accepted specs and open workflow-matrix gaps. Prioritize gaps that interrupt ordinary work on Power IO.
+- Implement, exercise the desktop workflow on a fixture copy, run the quality gates, record evidence and commit locally. Give a brief progress update and proceed directly to the next in-scope milestone. The author can inspect any checkpoint on demand.
+- End the run at its requested finish line or when the author asks to pause. Escalate a material product decision, an action requiring separate authorization, or a blocker that prevents further in-scope progress.
+
 ## Architecture and quality
 
 - Follow the accepted [design](docs/designs/altium-eda-application.md) and [specification index](docs/specs/README.md). Desktop, CLI, and built-in MCP use one Rust project engine and one desktop-owned project session, visible or background. Use upstream egui/eframe, keep the core independent of Artcraft, and target Windows, macOS, and Linux.
