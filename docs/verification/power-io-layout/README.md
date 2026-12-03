@@ -73,3 +73,7 @@ Enabled top mask with a +0.30 mm expansion, then switched to bottom mask. Top-on
 ## Control connection lines by net or component
 
 Opened IO_IN and VIN12 on a routed fixture copy. In Nets, Hide Connections removed the IO_IN lines at J3 and TP4 while the VIN12 line from J1 to F1 remained. The board stayed at revision two. [Desktop capture](hide-net.png)
+
+## Show branching connections at schematic pins
+
+Zoomed the schematic to J3, then added a short vertical stub to its wired +5V pin through the attached engine. The desktop displayed a larger branch dot at J3-1. Desktop Undo removed the stub and branch dot and restored 28 wires and eight explicit junctions. [Desktop capture](pin-branch.png)

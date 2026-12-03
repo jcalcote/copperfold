@@ -5101,9 +5101,6 @@ fn draw_schematic(
             }
         }
     }
-    for (_, point) in eda_engine::connectivity::wire_junctions(&state.schematic.wires) {
-        painter.circle_filled(view.screen(point), 4.0, Color32::from_rgb(28, 110, 68));
-    }
     for junction in &state.schematic.junctions {
         painter.circle_filled(
             view.screen(junction.position),
@@ -5133,6 +5130,9 @@ fn draw_schematic(
                 color,
             );
         }
+    }
+    for (_, point) in eda_engine::connectivity::schematic_junctions(state) {
+        painter.circle_filled(view.screen(point), 4., Color32::from_rgb(28, 110, 68));
     }
     let label_color = Color32::from_rgb(135, 46, 70);
     let font = egui::FontId::proportional((view.camera.scale * 2.0).clamp(5.0, 13.0));

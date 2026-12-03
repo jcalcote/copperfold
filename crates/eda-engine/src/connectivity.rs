@@ -64,6 +64,34 @@ pub(crate) fn on_segment(p: Point, a: Point, b: Point) -> bool {
 /// Branch dots at electrically joined vertices of orthogonal wires. A crossing
 /// without a vertex on either wire has no node in the connectivity graph.
 pub fn wire_junctions(wires: &[eda_model::Wire]) -> Vec<(Id, Point)> {
+    junctions_with_pins(wires, &HashMap::new())
+}
+
+/// Derive junction markers using the same sheet-local pin hotspots as the compiler.
+pub fn schematic_junctions(state: &ProjectState) -> Vec<(Id, Point)> {
+    let symbols: HashMap<_, _> = state.symbols.symbols.iter().map(|s| (s.id, s)).collect();
+    let mut pins = HashMap::new();
+    for c in &state.schematic.components {
+        if let Some(symbol) = symbols.get(&c.symbol_id) {
+            for pin in &symbol.pins {
+                let pos = pin_position(c, pin.position);
+                let count = pins.entry((c.sheet_id, pos)).or_insert(0u8);
+                *count = count.saturating_add(1);
+            }
+        }
+    }
+    junctions_with_pins(&state.schematic.wires, &pins)
+}
+
+fn pin_position(c: &eda_model::schematic::Component, local: Point) -> Point {
+    let delta = rotated(local, c.rotation);
+    Point::new(c.position.x + delta.x, c.position.y + delta.y)
+}
+
+fn junctions_with_pins(
+    wires: &[eda_model::Wire],
+    pins: &HashMap<(Id, Point), u8>,
+) -> Vec<(Id, Point)> {
     let mut rows = HashMap::new();
     let mut columns = HashMap::new();
     let mut vertices = std::collections::HashSet::new();
@@ -94,10 +122,13 @@ pub fn wire_junctions(wires: &[eda_model::Wire]) -> Vec<(Id, Point)> {
         }
         u8::from(left) + u8::from(right)
     };
+    vertices.extend(pins.keys().copied());
     vertices
         .into_iter()
         .filter(|(sheet, p)| {
-            rays(rows.get(&(*sheet, p.y)), p.x) + rays(columns.get(&(*sheet, p.x)), p.y) >= 3
+            let wire_arms =
+                rays(rows.get(&(*sheet, p.y)), p.x) + rays(columns.get(&(*sheet, p.x)), p.y);
+            wire_arms.saturating_add(*pins.get(&(*sheet, *p)).unwrap_or(&0)) >= 3
         })
         .collect()
 }
@@ -121,11 +152,7 @@ pub fn compile(state: &ProjectState) -> Vec<CompiledNet> {
             .find(|s| s.id == component.symbol_id)
         {
             for pin in &symbol.pins {
-                let local = rotated(pin.position, component.rotation);
-                let point = Point::new(
-                    component.position.x + local.x,
-                    component.position.y + local.y,
-                );
+                let point = pin_position(component, pin.position);
                 let node = add(component.sheet_id, point);
                 pins.push((
                     node,
@@ -265,4 +292,25 @@ pub fn cut_ends(a: Point, b: Point, center: Point, half_gap: i64) -> Option<(Poi
     } else {
         (point(high), point(low))
     })
+}
+
+#[cfg(test)]
+mod pin_junction_tests {
+    use super::*;
+    #[test]
+    fn only_branching_hotspots_receive_dots() {
+        let sheet = Id::new_v4();
+        let wire = eda_model::Wire {
+            id: Id::new_v4(),
+            sheet_id: sheet,
+            vertices: vec![Point::new(0, 0), Point::new(10, 0)],
+        };
+        let middle = Point::new(5, 0);
+        let pins = HashMap::from([
+            ((sheet, middle), 1),
+            ((sheet, Point::new(0, 0)), 1),
+            ((Id::new_v4(), middle), 1),
+        ]);
+        assert_eq!(junctions_with_pins(&[wire], &pins), vec![(sheet, middle)]);
+    }
 }
