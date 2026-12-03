@@ -36,6 +36,9 @@ pub struct RouteLeg {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "operation", content = "args", rename_all = "snake_case")]
 pub enum Command {
+    UnrouteNet {
+        net_id: Id,
+    },
     DeleteRoutedCopper {
         object_ids: Vec<Id>,
     },
@@ -1099,6 +1102,30 @@ fn edit_members<T>(
 
 fn apply(state: &mut ProjectState, command: Command) -> Result<ApplyEffects, EngineError> {
     match command {
+        Command::UnrouteNet { net_id } => {
+            if !state.pcb.nets.iter().any(|net| net.id == net_id) {
+                return Err(EngineError::UnknownId);
+            }
+            let object_ids: Vec<_> = state
+                .pcb
+                .tracks
+                .iter()
+                .filter(|t| t.net_id == net_id)
+                .map(|t| t.id)
+                .chain(
+                    state
+                        .pcb
+                        .vias
+                        .iter()
+                        .filter(|v| v.net_id == net_id)
+                        .map(|v| v.id),
+                )
+                .collect();
+            if object_ids.is_empty() {
+                return Ok((vec![], vec![], vec![]));
+            }
+            apply(state, Command::DeleteRoutedCopper { object_ids })
+        }
         Command::DeleteRoutedCopper { object_ids } => {
             let ids: std::collections::HashSet<_> = object_ids.iter().copied().collect();
             let count = state

@@ -21,3 +21,7 @@ Starting from C1 and requiring the same footprint matched C1, C2 and C3. Applyin
 ## Inspect a routed net and its terminals
 
 Selecting IO_IN reported three pads, two tracks, zero vias and 16.061 mm of planar track. Selecting J3-3 centered the terminal. Select Tracks then exposed both 0.25 mm tracks together in Properties. [Desktop capture](io-tracks.png)
+
+## Un-route one logical net across copper layers
+
+Picking U1’s ground pad previewed 18 tracks and eight vias. The click opened GND. Session readback matched every other track, pad, net and component to the baseline. One desktop Undo restored every original track and via. [Desktop capture](unroute-gnd.png)

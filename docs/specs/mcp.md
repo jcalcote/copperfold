@@ -52,3 +52,5 @@ External component libraries expose read-only search and preview, plus a revisio
 `eda.pcb_delete_routed_copper(expected_revision, object_ids)` removes the listed tracks and vias together. Any other object type or repeated ID rejects the entire edit. Undo restores all members.
 
 `eda.schematic_set_net_label(expected_revision, label_id, name?, position?)` updates spelling and/or electrical anchor in one reversible edit. The position uses explicit units. `eda.schematic_delete_net_label(expected_revision, label_id)` removes the specified label.
+
+`eda.pcb_unroute_net(expected_revision, net_id)` removes all tracks and vias on the specified logical net as one undoable edit. It preserves pads, net membership and other routing. Repeating it on an empty net makes no edit.

@@ -109,6 +109,7 @@ enum Tool {
     Junction,
     Label,
     Route,
+    Unroute,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -874,6 +875,16 @@ impl DesktopApp {
             });
             if active && self.tab == Tab::Pcb {
                 ui.menu_button("Route", |ui| {
+                    ui.menu_button("Un-Route", |ui| {
+                        if ui.button("Net").clicked() {
+                            self.reset_editor_interaction();
+                            self.tool = Tool::Unroute;
+                            self.status =
+                                "Click routed copper or a pad to un-route its net · Esc to finish"
+                                    .into();
+                            ui.close();
+                        }
+                    });
                     if ui.button("Interactive Routing    Ctrl+W").clicked() {
                         self.tool = Tool::Route;
                         ui.close();
@@ -2479,6 +2490,53 @@ impl DesktopApp {
             for (radius, color) in [(10., Color32::BLACK), (8., Color32::from_rgb(255, 144, 32))] {
                 painter.circle_stroke(center, radius, Stroke::new(2., color));
             }
+        }
+        if self.tool == Tool::Unroute {
+            if response.secondary_clicked() {
+                self.tool = Tool::Select;
+                return;
+            }
+            if let Some(pointer) = response.hover_pos()
+                && let Some(hit) = self.route_target(&state, &view, pointer)
+            {
+                let net = state
+                    .pcb
+                    .nets
+                    .iter()
+                    .find(|n| n.id == hit.net)
+                    .map_or("?", |n| n.name.as_str());
+                let tracks = state
+                    .pcb
+                    .tracks
+                    .iter()
+                    .filter(|t| t.net_id == hit.net)
+                    .count();
+                let vias = state
+                    .pcb
+                    .vias
+                    .iter()
+                    .filter(|v| v.net_id == hit.net)
+                    .count();
+                painter.circle_stroke(
+                    view.screen(hit.position),
+                    9.,
+                    Stroke::new(2., Color32::YELLOW),
+                );
+                painter.text(
+                    pointer + Vec2::new(12., 12.),
+                    egui::Align2::LEFT_TOP,
+                    format!("Un-route {net} · {tracks} tracks · {vias} vias"),
+                    egui::FontId::proportional(14.),
+                    Color32::YELLOW,
+                );
+                if response.clicked()
+                    && self.execute_result(Command::UnrouteNet { net_id: hit.net })
+                {
+                    self.status =
+                        format!("Un-routed {net} · {tracks} tracks · {vias} vias · Esc to finish");
+                }
+            }
+            return;
         }
         if self.label_canvas(ui, &response, &painter, &state, &view, &label_rects)
             || self.pcb_ui.paused.is_some()

@@ -181,3 +181,5 @@ The desktop also searched the cached official source and displayed the same BC81
 **2026-12-03 · W02/W07/W14, find and edit similar objects.** Starting from C1 and requiring the same footprint matched C1, C2 and C3. Applying 220n in Properties changed precisely those three values in the shared schematic. One Undo restored the original values. [Power IO desktop capture](../verification/power-io-workflows/similar-matches.png)
 
 **2026-12-03 · W08/W14, inspect a routed net and its terminals.** Selecting IO_IN reported three pads, two tracks, zero vias and 16.061 mm of planar track. Selecting J3-3 centered the terminal. Select Tracks then exposed both 0.25 mm tracks together in Properties. [Power IO desktop capture](../verification/power-io-workflows/io-tracks.png)
+
+**2026-12-03 · W08, un-route one logical net across copper layers.** Picking U1’s ground pad previewed 18 tracks and eight vias. The click opened GND. Session readback matched every other track, pad, net and component to the baseline. One desktop Undo restored every original track and via. [Power IO desktop capture](../verification/power-io-workflows/unroute-gnd.png)

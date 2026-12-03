@@ -242,3 +242,7 @@ Select one schematic component or PCB track and use Edit » Find Similar Objects
 ### Inspect a routed net and its terminals
 
 Filter the PCB panel by net name, select a net to highlight its members, then inspect pad, track and via counts. Nodes on net centers an individual terminal. Select Tracks opens the whole net’s track set in Properties. Planar track length sums placed track centerlines in millimeters. The board model provides no stack-up thickness for via length or propagation timing. Public reference checked 2026-12-03. [Altium documentation](https://www.altium.com/documentation/knowledge-base/altium-designer/signal-length-displays-as-0-or-na-for-nets-in-the-pcb-panel)
+
+### Un-route one logical net across copper layers
+
+Route » Un-Route » Net starts a repeated net-pick operation. Hover a pad, via or track to preview the net and the removal counts. Click to remove every track and via of that net in one transaction. Escape or right-click ends picking. Logical pad connections survive for rerouting. Public reference checked 2026-12-03. [Altium documentation](https://www.altium.com/documentation/altium-designer/pcb/routing/interactive)
