@@ -5,6 +5,8 @@
 
 This matrix tracks the first complete board journey. “Documented” means Altium's public documentation supports the reference action; it does **not** mean our application implements it. “Provisional” means the exact user experience is not established by the permitted sources. Implementation status records current code and repeatable evidence; “in progress” does not claim Altium experience parity. Live product/output comparison is outside the current [reference-use boundary](reference-provenance.md). Later Altium capabilities belong in additional rows when their slices are specified.
 
+The [design-environment contract and next desktop acceptance pass](design-environment.md#next-desktop-acceptance-pass) track cross-editor gaps in document focus, selection and Properties against the public chapter reviewed 2026-12-02.
+
 | ID | Workflow | Altium evidence | First-slice target | Reference confidence | Implementation |
 | --- | --- | --- | --- | --- | --- |
 | W01 | Create local PCB project and add documents | [Project creation](https://www.altium.com/documentation/altium-designer/creating-projects-documents), [Open Project](https://www.altium.com/documentation/altium-designer/opening-projects-documents) | Local project, schematic and PCB documents, Projects tree, separate saves | Documented; dialog details provisional | In progress: desktop startup opened a copied project, showed its tree, and reopened saved native documents; new-project and File » Open Project dialogs remain unverified. One active project and automatic save on switch remain departures. |

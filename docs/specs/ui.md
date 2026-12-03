@@ -4,6 +4,8 @@
 **Reference checked:** Altium Designer documentation available 2026-11-29
 **Scope:** A local two-layer power and I/O board, from an empty PCB project to Gerber and drill output. This is the first supported workflow of an Altium Designer clone, not a new workflow design.
 
+The [desktop design environment](design-environment.md) specifies the shared interactions used at each stage of this journey.
+
 ## Evidence rule
 
 Altium's publicly documented behavior is the first-slice reference for visible controls, interaction order, terminology, and feedback. Each requirement below has an Altium source. The source tutorial sometimes uses an Altium Workspace project; our first slice uses a local project folder, which Altium also supports. Workspace synchronization, cloud release, 3D view, assembly outputs, and broad rule coverage are later slices. Documentation establishes a working baseline; behavior that depends on Altium configuration or is not shown precisely remains **provisional**. Do not use a live Altium product, its outputs, or automated probes for this competitor project without the review or permission described in [reference provenance](reference-provenance.md). Record each source and deliberate difference in [the workflow matrix](workflow-matrix.md), with its effect on a user's task. [Project creation and local storage](https://www.altium.com/documentation/altium-designer/creating-projects-documents) · [Altium tutorial](https://www.altium.com/documentation/altium-designer/tutorial/creating-project-schematic-document)
