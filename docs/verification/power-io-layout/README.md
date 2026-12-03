@@ -61,3 +61,7 @@ Applied a 0.31–0.95 mm interval on a disposable board. Desktop DRC found 19 ho
 ## Set solder mask expansion independently per side
 
 Applied +0.10 mm on top and −0.05 mm on bottom. Generated the fabrication set in the desktop. Gerbonara independently decoded J1’s 2.000 mm top mask, 1.700 mm bottom mask and 1.800 mm copper flash at (3, 12) mm. [Desktop capture](mask-gerbers.png)
+
+## Verify solder mask slivers on each side
+
+With a 0.10 mm sliver rule and +0.10 mm top expansion, Power IO produced ten top and four bottom findings. Opened a top finding in Messages. It identified C2 pad 2 and a GND via with zero mask separation. [Desktop capture](sliver.png)

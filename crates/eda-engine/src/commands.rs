@@ -1921,6 +1921,7 @@ fn apply(state: &mut ProjectState, command: Command) -> Result<ApplyEffects, Eng
                     | "DRC_MAX_HOLE_SIZE"
                     | "MASK_EXPANSION_TOP"
                     | "MASK_EXPANSION_BOTTOM"
+                    | "DRC_MASK_SLIVER"
                     | "DRC_HOLE_CLEARANCE"
             );
             let scoped = (scope_kind == "project" && scope_id == state.manifest.id)

@@ -54,3 +54,19 @@ fn drill_range_includes_nonplated_holes_and_accepts_the_limits() {
     assert_eq!(f[0].object_ids, [id]);
     assert_eq!(check_rule(&mut s, "DRC_MIN_HOLE_SIZE", "0.31").len(), 8);
 }
+
+#[test]
+fn mask_sliver_uses_each_sides_actual_openings() {
+    let mut s = board();
+    let a = check_rule(&mut s, "DRC_MASK_SLIVER", "0.10");
+    assert!(a.iter().any(|f| f.explanation.starts_with("bottom")));
+    check_rule(&mut s, "MASK_EXPANSION_BOTTOM", "-2");
+    let b = check_rule(&mut s, "DRC_MASK_SLIVER", "0.10");
+    assert!(!b.is_empty() && b.iter().all(|f| f.explanation.starts_with("top")));
+    assert_eq!(
+        b.len(),
+        a.iter()
+            .filter(|f| f.explanation.starts_with("top"))
+            .count()
+    );
+}

@@ -32,6 +32,7 @@ pub struct RuleSettings {
     pub maximum_hole: Option<i64>,
     pub top_mask_expansion: Option<i64>,
     pub bottom_mask_expansion: Option<i64>,
+    pub mask_sliver: Option<i64>,
     pub hole_clearance: Option<i64>,
     pub board_edge_clearance: i64,
 }
@@ -50,6 +51,7 @@ impl Default for RuleSettings {
             maximum_hole: None,
             top_mask_expansion: None,
             bottom_mask_expansion: None,
+            mask_sliver: None,
             hole_clearance: None,
             board_edge_clearance: mm("0.25"),
         }

@@ -260,6 +260,7 @@ pub fn constraints(state: &ProjectState) -> RuleSettings {
             "DRC_MAX_HOLE_SIZE" => settings.maximum_hole = Some(value),
             "MASK_EXPANSION_TOP" => settings.top_mask_expansion = Some(value),
             "MASK_EXPANSION_BOTTOM" => settings.bottom_mask_expansion = Some(value),
+            "DRC_MASK_SLIVER" => settings.mask_sliver = Some(value),
             "DRC_HOLE_CLEARANCE" => settings.hole_clearance = Some(value),
             _ => {}
         }
@@ -436,6 +437,41 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
                 ),
                 edge_position(),
             ));
+        }
+    }
+    if let Some(required) = rules.mask_sliver {
+        for (layer, expansion, side) in [
+            (
+                1,
+                rules.top_mask_expansion,
+                "top solder mask openings are too close",
+            ),
+            (
+                2,
+                rules.bottom_mask_expansion,
+                "bottom solder mask openings are too close",
+            ),
+        ] {
+            let apertures =
+                crate::solder_mask::openings(state, &shapes, layer, expansion.unwrap_or_default());
+            for (i, a) in apertures.iter().enumerate() {
+                for b in &apertures[i + 1..] {
+                    let gap = separation(a.shape, b.shape);
+                    if gap < required as f64 {
+                        findings.push(located(
+                            measured_finding(
+                                "DRC_MASK_SLIVER",
+                                document_id,
+                                vec![a.object_id, b.object_id],
+                                gap,
+                                required,
+                                side,
+                            ),
+                            gap_position(a.shape, b.shape),
+                        ));
+                    }
+                }
+            }
         }
     }
     if rules.minimum_hole.is_some() || rules.maximum_hole.is_some() {

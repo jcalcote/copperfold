@@ -2183,6 +2183,7 @@ impl DesktopApp {
                     "DRC_MAX_HOLE_SIZE",
                     "MASK_EXPANSION_TOP",
                     "MASK_EXPANSION_BOTTOM",
+                    "DRC_MASK_SLIVER",
                     "DRC_HOLE_CLEARANCE",
                     "DRC_BOARD_EDGE",
                 ] {
