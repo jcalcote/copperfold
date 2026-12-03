@@ -1836,6 +1836,12 @@ impl DesktopApp {
                 Color32::from_rgb(250, 250, 248)
             },
         );
+        let pcb_options = PcbViewOptions {
+            top: self.view_top_copper,
+            bottom: self.view_bottom_copper,
+            connections: self.view_connections,
+            highlight: self.highlight_net,
+        };
         if self.tab == Tab::Schematic {
             if self.show_schematic_grid {
                 draw_grid(
@@ -1911,12 +1917,7 @@ impl DesktopApp {
                 &view,
                 self.selected,
                 &preview_ratsnest,
-                PcbViewOptions {
-                    top: self.view_top_copper,
-                    bottom: self.view_bottom_copper,
-                    connections: self.view_connections,
-                    highlight: self.highlight_net,
-                },
+                pcb_options,
             );
         }
         for track in state
@@ -1938,59 +1939,6 @@ impl DesktopApp {
                     );
                 }
             }
-        }
-        if self.tab == Tab::Pcb
-            && self.tool == Tool::Select
-            && let Some(pos) = response.hover_pos()
-        {
-            let handle = self.route_drag.map(|(handle, _)| handle).or_else(|| {
-                route_handle_at(
-                    &state,
-                    &view,
-                    pos,
-                    self.view_top_copper,
-                    self.view_bottom_copper,
-                    self.layer,
-                )
-            });
-            if let Some(handle) = handle {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::Move);
-                if self.route_drag.is_none() && !matches!(handle, RouteHandle::Segment(..)) {
-                    painter.text(
-                        pos + Vec2::new(10., 10.),
-                        egui::Align2::LEFT_TOP,
-                        handle.name(),
-                        egui::FontId::proportional(13.),
-                        Color32::WHITE,
-                    );
-                }
-            }
-            if let Some(error) = &slide_error {
-                painter.text(
-                    pos + Vec2::new(8., 12.),
-                    egui::Align2::LEFT_TOP,
-                    error,
-                    egui::FontId::proportional(13.),
-                    Color32::LIGHT_RED,
-                );
-            }
-        }
-        if let Some(id) = self.selected
-            && !(self.tab == Tab::Pcb && state.pcb.tracks.iter().any(|t| t.id == id))
-            && let Some(position) = object_position(&state, self.tab, id)
-        {
-            painter.circle_stroke(
-                view.screen(position),
-                16.0,
-                Stroke::new(
-                    2.0,
-                    if self.tab == Tab::Schematic {
-                        Color32::from_rgb(203, 92, 0)
-                    } else {
-                        Color32::YELLOW
-                    },
-                ),
-            );
         }
         let route_width = self
             .width
@@ -2030,6 +1978,7 @@ impl DesktopApp {
                 painter.circle_filled(view.screen(*via), 4.0, Color32::YELLOW);
             }
         }
+        let mut route_warning = None;
         if let Some(pointer) = response.hover_pos().filter(|point| rect.contains(*point)) {
             if self.tab == Tab::Schematic
                 && self.tool == Tool::Component
@@ -2104,15 +2053,74 @@ impl DesktopApp {
                     from = to;
                 }
                 if let Some(reason) = warning {
+                    route_warning = Some((pointer, reason.to_owned(), color));
+                }
+            }
+        }
+        if self.tab == Tab::Pcb {
+            draw_pcb_components(&painter, &state, &view, self.selected, pcb_options);
+        }
+        if self.tab == Tab::Pcb
+            && self.tool == Tool::Select
+            && let Some(pos) = response.hover_pos()
+        {
+            let handle = self.route_drag.map(|(handle, _)| handle).or_else(|| {
+                route_handle_at(
+                    &state,
+                    &view,
+                    pos,
+                    self.view_top_copper,
+                    self.view_bottom_copper,
+                    self.layer,
+                )
+            });
+            if let Some(handle) = handle {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Move);
+                if self.route_drag.is_none() && !matches!(handle, RouteHandle::Segment(..)) {
                     painter.text(
-                        pointer + Vec2::new(12.0, 10.0),
+                        pos + Vec2::new(10., 10.),
                         egui::Align2::LEFT_TOP,
-                        reason,
-                        egui::FontId::proportional(14.0),
-                        color,
+                        handle.name(),
+                        egui::FontId::proportional(13.),
+                        Color32::WHITE,
                     );
                 }
             }
+            if let Some(error) = &slide_error {
+                painter.text(
+                    pos + Vec2::new(8., 12.),
+                    egui::Align2::LEFT_TOP,
+                    error,
+                    egui::FontId::proportional(13.),
+                    Color32::LIGHT_RED,
+                );
+            }
+        }
+        if let Some(id) = self.selected
+            && !(self.tab == Tab::Pcb && state.pcb.tracks.iter().any(|t| t.id == id))
+            && let Some(position) = object_position(&state, self.tab, id)
+        {
+            painter.circle_stroke(
+                view.screen(position),
+                16.0,
+                Stroke::new(
+                    2.0,
+                    if self.tab == Tab::Schematic {
+                        Color32::from_rgb(203, 92, 0)
+                    } else {
+                        Color32::YELLOW
+                    },
+                ),
+            );
+        }
+        if let Some((pointer, reason, color)) = route_warning {
+            painter.text(
+                pointer + Vec2::new(12.0, 10.0),
+                egui::Align2::LEFT_TOP,
+                reason,
+                egui::FontId::proportional(14.0),
+                color,
+            );
         }
         if let Some(pointer) = response.interact_pointer_pos() {
             let point = if self.tab == Tab::Schematic
@@ -4034,11 +4042,145 @@ fn draw_pcb(
             Stroke::new(2.0, Color32::WHITE),
         );
     }
-    let copper = eda_engine::geometry::copper(state);
-    let by_id: HashMap<_, _> = copper
-        .iter()
+    for layer in [Layer::BottomCopper, Layer::TopCopper] {
+        if (layer == Layer::TopCopper && !options.top)
+            || (layer == Layer::BottomCopper && !options.bottom)
+        {
+            continue;
+        }
+        for track in state.pcb.tracks.iter().filter(|track| track.layer == layer) {
+            let color = if selected == Some(track.id) {
+                Color32::YELLOW
+            } else {
+                pcb_copper_color(layer, Some(track.net_id), options.highlight)
+            };
+            let width = (track.width as f32 / NATIVE_PER_MM * view.camera.scale).max(1.0);
+            for pair in track.vertices.windows(2) {
+                draw_track_segment(
+                    painter,
+                    [view.screen(pair[0]), view.screen(pair[1])],
+                    width,
+                    color,
+                );
+            }
+        }
+    }
+}
+
+fn draw_pcb_components(
+    painter: &egui::Painter,
+    state: &ProjectState,
+    view: &View,
+    selected: Option<Id>,
+    options: PcbViewOptions,
+) {
+    let by_id: HashMap<_, _> = eda_engine::geometry::copper(state)
+        .into_iter()
         .map(|shape| (shape.object_id, shape))
         .collect();
+    let pads = || state.pcb.pads.iter().filter_map(|pad| by_id.get(&pad.id));
+    draw_pcb_pads(painter, view, options, pads().filter(|pad| pad.layers != 3));
+    draw_pcb_overlay(painter, state, view, selected, &by_id);
+    draw_pcb_pads(painter, view, options, pads().filter(|pad| pad.layers == 3));
+    if options.top || options.bottom {
+        for via in &state.pcb.vias {
+            let center = view.screen(via.position);
+            let color = if options.highlight.is_some_and(|id| id != via.net_id) {
+                Color32::from_rgb(80, 75, 65)
+            } else {
+                Color32::from_rgb(235, 190, 90)
+            };
+            painter.circle_filled(
+                center,
+                (via.diameter as f32 / NATIVE_PER_MM * view.camera.scale / 2.0).max(2.0),
+                color,
+            );
+            painter.circle_filled(
+                center,
+                (via.drill as f32 / NATIVE_PER_MM * view.camera.scale / 2.0).max(1.0),
+                Color32::from_rgb(25, 47, 42),
+            );
+        }
+    }
+    for hole in &state.pcb.board.mounting_holes {
+        let radius = hole.diameter as f32 * view.camera.scale / (2.0 * NATIVE_PER_MM);
+        painter.circle(
+            view.screen(hole.position),
+            radius.max(1.0),
+            Color32::from_rgb(25, 47, 42),
+            Stroke::new(
+                1.0,
+                if selected == Some(hole.id) {
+                    Color32::YELLOW
+                } else {
+                    Color32::LIGHT_GRAY
+                },
+            ),
+        );
+    }
+}
+
+fn draw_pcb_pads<'a>(
+    painter: &egui::Painter,
+    view: &View,
+    options: PcbViewOptions,
+    pads: impl Iterator<Item = &'a eda_engine::geometry::Copper>,
+) {
+    for shape in pads {
+        let visible_layer = if options.top && shape.layers & 1 != 0 {
+            Some(Layer::TopCopper)
+        } else if options.bottom && shape.layers & 2 != 0 {
+            Some(Layer::BottomCopper)
+        } else {
+            None
+        };
+        let Some(layer) = visible_layer else { continue };
+        let color = pcb_copper_color(layer, shape.net_id, options.highlight);
+        match shape.shape {
+            eda_engine::geometry::Shape::Circle(center, radius) => {
+                painter.circle_filled(
+                    view.screen(Point::new(center.x as i64, center.y as i64)),
+                    (radius as f32 / NATIVE_PER_MM * view.camera.scale).max(2.0),
+                    color,
+                );
+            }
+            eda_engine::geometry::Shape::Rect(min, max)
+            | eda_engine::geometry::Shape::RoundedRect(min, max, _) => {
+                let rect = Rect::from_two_pos(
+                    view.screen(Point::new(min.x as i64, min.y as i64)),
+                    view.screen(Point::new(max.x as i64, max.y as i64)),
+                );
+                if let eda_engine::geometry::Shape::RoundedRect(_, _, radius) = shape.shape {
+                    let radius = radius as f32 / NATIVE_PER_MM * view.camera.scale;
+                    let mut points = Vec::new();
+                    egui::epaint::tessellator::path::rounded_rectangle(
+                        &mut points,
+                        egui::epaint::RoundedRect::new(rect, radius),
+                    );
+                    painter.add(egui::Shape::convex_polygon(points, color, Stroke::NONE));
+                } else {
+                    painter.rect_filled(rect, 0.0, color);
+                }
+            }
+            eda_engine::geometry::Shape::Capsule(..) => {}
+        }
+        if let Some((center, radius)) = shape.drill {
+            painter.circle_filled(
+                view.screen(Point::new(center.x as i64, center.y as i64)),
+                (radius as f32 / NATIVE_PER_MM * view.camera.scale).max(1.0),
+                Color32::from_rgb(25, 47, 42),
+            );
+        }
+    }
+}
+
+fn draw_pcb_overlay(
+    painter: &egui::Painter,
+    state: &ProjectState,
+    view: &View,
+    selected: Option<Id>,
+    by_id: &HashMap<Id, eda_engine::geometry::Copper>,
+) {
     for component in &state.pcb.components {
         let mut bounds: Option<(f64, f64, f64, f64)> = None;
         for pad in state
@@ -4123,115 +4265,6 @@ fn draw_pcb(
             &component.designator,
             egui::FontId::proportional(11.0),
             color,
-        );
-    }
-    for layer in [Layer::BottomCopper, Layer::TopCopper] {
-        if (layer == Layer::TopCopper && !options.top)
-            || (layer == Layer::BottomCopper && !options.bottom)
-        {
-            continue;
-        }
-        for track in state.pcb.tracks.iter().filter(|track| track.layer == layer) {
-            let color = if selected == Some(track.id) {
-                Color32::YELLOW
-            } else {
-                pcb_copper_color(layer, Some(track.net_id), options.highlight)
-            };
-            let width = (track.width as f32 / NATIVE_PER_MM * view.camera.scale).max(1.0);
-            for pair in track.vertices.windows(2) {
-                draw_track_segment(
-                    painter,
-                    [view.screen(pair[0]), view.screen(pair[1])],
-                    width,
-                    color,
-                );
-            }
-        }
-    }
-    let pad_by_id: HashMap<_, _> = state.pcb.pads.iter().map(|pad| (pad.id, pad)).collect();
-    for shape in copper
-        .iter()
-        .filter(|shape| pad_by_id.contains_key(&shape.object_id))
-    {
-        let visible_layer = if options.top && shape.layers & 1 != 0 {
-            Some(Layer::TopCopper)
-        } else if options.bottom && shape.layers & 2 != 0 {
-            Some(Layer::BottomCopper)
-        } else {
-            None
-        };
-        let Some(layer) = visible_layer else { continue };
-        let color = pcb_copper_color(layer, shape.net_id, options.highlight);
-        match shape.shape {
-            eda_engine::geometry::Shape::Circle(center, radius) => {
-                painter.circle_filled(
-                    view.screen(Point::new(center.x as i64, center.y as i64)),
-                    (radius as f32 / NATIVE_PER_MM * view.camera.scale).max(2.0),
-                    color,
-                );
-            }
-            eda_engine::geometry::Shape::Rect(min, max)
-            | eda_engine::geometry::Shape::RoundedRect(min, max, _) => {
-                let rect = Rect::from_two_pos(
-                    view.screen(Point::new(min.x as i64, min.y as i64)),
-                    view.screen(Point::new(max.x as i64, max.y as i64)),
-                );
-                if let eda_engine::geometry::Shape::RoundedRect(_, _, radius) = shape.shape {
-                    let radius = radius as f32 / NATIVE_PER_MM * view.camera.scale;
-                    let mut points = Vec::new();
-                    egui::epaint::tessellator::path::rounded_rectangle(
-                        &mut points,
-                        egui::epaint::RoundedRect::new(rect, radius),
-                    );
-                    painter.add(egui::Shape::convex_polygon(points, color, Stroke::NONE));
-                } else {
-                    painter.rect_filled(rect, 0.0, color);
-                }
-            }
-            eda_engine::geometry::Shape::Capsule(..) => {}
-        }
-        if let Some((center, radius)) = shape.drill {
-            painter.circle_filled(
-                view.screen(Point::new(center.x as i64, center.y as i64)),
-                (radius as f32 / NATIVE_PER_MM * view.camera.scale).max(1.0),
-                Color32::from_rgb(25, 47, 42),
-            );
-        }
-    }
-    if options.top || options.bottom {
-        for via in &state.pcb.vias {
-            let center = view.screen(via.position);
-            let color = if options.highlight.is_some_and(|id| id != via.net_id) {
-                Color32::from_rgb(80, 75, 65)
-            } else {
-                Color32::from_rgb(235, 190, 90)
-            };
-            painter.circle_filled(
-                center,
-                (via.diameter as f32 / NATIVE_PER_MM * view.camera.scale / 2.0).max(2.0),
-                color,
-            );
-            painter.circle_filled(
-                center,
-                (via.drill as f32 / NATIVE_PER_MM * view.camera.scale / 2.0).max(1.0),
-                Color32::from_rgb(25, 47, 42),
-            );
-        }
-    }
-    for hole in &state.pcb.board.mounting_holes {
-        let radius = hole.diameter as f32 * view.camera.scale / (2.0 * NATIVE_PER_MM);
-        painter.circle(
-            view.screen(hole.position),
-            radius.max(1.0),
-            Color32::from_rgb(25, 47, 42),
-            Stroke::new(
-                1.0,
-                if selected == Some(hole.id) {
-                    Color32::YELLOW
-                } else {
-                    Color32::LIGHT_GRAY
-                },
-            ),
         );
     }
 }
