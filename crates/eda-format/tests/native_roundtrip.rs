@@ -119,19 +119,30 @@ fn optional_extensions_survive_model_edit_and_required_extensions_fail() {
 }
 
 #[test]
-fn cfb_rejects_stream_missing_from_integrity_table() {
+fn cfb_checks_nested_streams_by_full_container_path() {
     use std::io::Write;
     let path = std::env::temp_dir().join(format!("eda-unlisted-{}.edasch", Id::new_v4()));
-    let doc = NativeDocument::new(1, Id::new_v4()).expect("new doc");
+    let mut doc = NativeDocument::new(1, Id::new_v4()).expect("new doc");
+    doc.extra_streams
+        .insert("Parts/Pins/Data".into(), b"pins".to_vec());
+    doc.extra_streams
+        .insert("Parts/Pads/Data".into(), b"pads".to_vec());
     write(&path, &doc).expect("write");
+    assert_eq!(read(&path).expect("read nested streams"), doc);
     {
         let mut compound = cfb::open_rw(&path).expect("open RW");
         compound
-            .create_stream("/Unlisted")
+            .create_storage("/Parts/Other")
+            .expect("create storage");
+        compound
+            .create_stream("/Parts/Other/Data")
             .expect("create stream")
             .write_all(b"hidden")
             .expect("write stream");
     }
-    assert!(read(&path).is_err());
+    assert!(matches!(
+        read(&path),
+        Err(eda_format::FormatError::Integrity(message)) if message == "unlisted stream Parts/Other/Data"
+    ));
     std::fs::remove_file(path).expect("cleanup");
 }

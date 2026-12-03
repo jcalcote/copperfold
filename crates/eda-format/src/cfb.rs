@@ -351,10 +351,14 @@ pub fn read(path: &Path) -> Result<NativeDocument, FormatError> {
     for entry in file.walk().filter(|entry| entry.is_stream()) {
         let name = entry
             .path()
-            .to_str()
-            .and_then(|path| path.strip_prefix('/'))
-            .ok_or_else(|| FormatError::Invalid("stream path".into()))?;
-        if name != "Integrity" && !streams.contains_key(name) {
+            .strip_prefix("/")
+            .map_err(|_| FormatError::Invalid("stream path".into()))?
+            .iter()
+            .map(|part| part.to_str())
+            .collect::<Option<Vec<_>>>()
+            .ok_or_else(|| FormatError::Invalid("stream path".into()))?
+            .join("/");
+        if name != "Integrity" && !streams.contains_key(&name) {
             return Err(FormatError::Integrity(format!("unlisted stream {name}")));
         }
     }

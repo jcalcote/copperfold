@@ -35,6 +35,8 @@ The actual fixture uses generated persistent UUIDs, not the illustration IDs. Re
 
 ## CFB document container, version 1
 
+Integrity entries identify streams by their full path relative to the CFB root. Copperfold uses `/` between storage names on every platform, including Windows. For example, `Pins/Data` and `Pads/Data` identify distinct streams. An unlisted stream fails validation even when its leaf name matches a listed stream.
+
 Schematic, PCB, and library documents are CFB/OLE compound files. The first bytes of the file are the standard CFB signature; the following are **our** streams and record schema, not Altium's bytes. Names mirror Altium's main schematic record stream and PCB object-kind grouping. All integer fields below are little-endian. All UUIDs are 16 bytes in network byte order. No native object coordinate is stored as a float. [Altium SDK schematic sample](https://docs.developer.altium.com/ad-sdk-docs/samples/SaveSchDocToAscii/) · [KiCad Altium format reference](https://dev-docs.kicad.org/en/import-formats/altium/index.html)
 
 | Document kind | Required streams |
