@@ -329,7 +329,8 @@ pub struct DesktopApp {
     highlight_net: Option<Id>,
     library_browser: LibraryBrowser,
     component_search: String,
-    ratsnest: Vec<(Point, Point)>,
+    hidden_connections: HashSet<Id>,
+    ratsnest: Vec<(Id, Point, Point)>,
     output_dir: String,
     inspected_output: Option<(String, Result<eda_engine::export::OutputInspection, String>)>,
     output_result: Option<eda_engine::export::OutputManifest>,
@@ -466,6 +467,7 @@ impl DesktopApp {
             highlight_net: None,
             library_browser: LibraryBrowser::default(),
             component_search: String::new(),
+            hidden_connections: HashSet::new(),
             ratsnest: Vec::new(),
             output_dir,
             inspected_output: None,
@@ -1067,6 +1069,22 @@ impl DesktopApp {
                 }
             });
             ui.menu_button("View", |ui| {
+                if active && self.tab==Tab::Pcb{
+                    ui.menu_button("Connections",|ui|{
+                        if ui.button("Show All").clicked(){self.view_connections=true;self.hidden_connections.clear();ui.close();}
+                        if ui.button("Hide All").clicked(){
+                            if let Some(s)=&self.state{self.hidden_connections=s.pcb.nets.iter().map(|n|n.id).collect();}
+                            ui.close();
+                        }
+                        let ids=self.state.as_ref().map(|s|s.pcb.pads.iter().filter(|p|self.selection.contains(p.component_id)).filter_map(|p|p.net_id).collect::<HashSet<_>>()).unwrap_or_default();
+                        for (label,show) in [("Show Component Nets",true),("Hide Component Nets",false)]{
+                            if ui.add_enabled(!ids.is_empty(),egui::Button::new(label)).clicked(){
+                                if show{self.view_connections=true;self.hidden_connections.retain(|id|!ids.contains(id));}else{self.hidden_connections.extend(&ids);}
+                                ui.close();
+                            }
+                        }
+                    });
+                }
                 ui.menu_button("Desktop Layouts", |ui| self.layouts_menu(ui));
                 if active && self.tab != Tab::OutputJob {
                     self.zoom_menu(ui);
@@ -2615,11 +2633,12 @@ impl DesktopApp {
                     Color32::from_rgba_unmultiplied(125, 134, 144, 200),
                 );
             }
-            let preview_ratsnest = if self.dragging {
+            let mut preview_ratsnest = if self.dragging {
                 ratsnest(&state)
             } else {
                 self.ratsnest.clone()
             };
+            preview_ratsnest.retain(|(id, _, _)| !self.hidden_connections.contains(id));
             draw_pcb(
                 &painter,
                 &state,
@@ -3530,6 +3549,7 @@ impl DesktopApp {
         self.drill_group = None;
         self.panel_mode = Default::default();
         self.board_net_search.clear();
+        self.hidden_connections.clear();
         self.highlight_net = None;
         self.selection.replace(None);
         self.component_draft = None;
@@ -5177,11 +5197,11 @@ fn draw_pcb(
     state: &ProjectState,
     view: &View,
     selected: &Selection,
-    ratsnest: &[(Point, Point)],
+    ratsnest: &[(Id, Point, Point)],
     options: PcbViewOptions,
 ) {
     if options.connections {
-        for (start, end) in ratsnest {
+        for (_, start, end) in ratsnest {
             painter.line_segment(
                 [view.screen(*start), view.screen(*end)],
                 Stroke::new(1.0, Color32::from_rgb(180, 180, 90)),
@@ -5531,7 +5551,7 @@ fn pcb_copper_color(layer: Layer, net: Option<Id>, highlighted: Option<Id>) -> C
     }
 }
 
-fn ratsnest(state: &ProjectState) -> Vec<(Point, Point)> {
+fn ratsnest(state: &ProjectState) -> Vec<(Id, Point, Point)> {
     use eda_engine::geometry::{Shape, copper, copper_groups};
     let shapes = copper(state);
     let mut lines = Vec::new();
@@ -5569,7 +5589,7 @@ fn ratsnest(state: &ProjectState) -> Vec<(Point, Point)> {
             let Some((_, a, b, g, h)) = best else {
                 break;
             };
-            lines.push((a, b));
+            lines.push((net.id, a, b));
             for (_, group) in &mut pads {
                 if *group == h {
                     *group = g;

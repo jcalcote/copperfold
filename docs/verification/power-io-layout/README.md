@@ -69,3 +69,7 @@ With a 0.10 mm sliver rule and +0.10 mm top expansion, Power IO produced ten top
 ## Inspect solder mask apertures on the PCB
 
 Enabled top mask with a +0.30 mm expansion, then switched to bottom mask. Top-only SMD openings disappeared and bottom plated openings appeared around J1, U1 and the vias. Both views stayed at revision two. [Desktop capture](mask-top.png)
+
+## Control connection lines by net or component
+
+Opened IO_IN and VIN12 on a routed fixture copy. In Nets, Hide Connections removed the IO_IN lines at J3 and TP4 while the VIN12 line from J1 to F1 remained. The board stayed at revision two. [Desktop capture](hide-net.png)

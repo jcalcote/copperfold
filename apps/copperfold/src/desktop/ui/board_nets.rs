@@ -31,6 +31,15 @@ impl DesktopApp {
         {
             ui.separator();
             ui.strong(&net.name);
+            let mut hidden = self.hidden_connections.contains(&net.id);
+            if ui.checkbox(&mut hidden, "Hide Connections").changed() {
+                if hidden {
+                    self.hidden_connections.insert(net.id);
+                } else {
+                    self.hidden_connections.remove(&net.id);
+                    self.view_connections = true;
+                }
+            }
             let tracks: Vec<_> = state
                 .pcb
                 .tracks
@@ -43,10 +52,9 @@ impl DesktopApp {
                 .iter()
                 .filter(|v| v.net_id == net.id)
                 .collect();
-            let length: f64 = tracks
-                .iter()
-                .map(|t| eda_engine::board_report::track_length_mm(t))
-                .sum();
+            let length = tracks.iter().fold(0.0, |total, track| {
+                total + eda_engine::board_report::track_length_mm(track)
+            });
             ui.label(format!(
                 "{} pads · {} tracks · {} vias",
                 net.member_pad_ids.len(),
