@@ -230,3 +230,7 @@ Select components and use Tools » Jump to Corresponding Components to open the 
 ### Jump to a designator, pad or coordinate
 
 View » Jump or J opens a destination chooser in the active drawing. Type a component designator, a PCB component-pad identifier, or explicit metric or imperial coordinates. The object list filters as you type. Enter accepts an exact or unique match. Escape cancels. Public reference checked 2026-12-03. [Altium documentation](https://www.altium.com/documentation/altium-designer/navigating-document)
+
+### Inspect a selection and recover the previous view
+
+View » Selected Objects fits the visible geometry of the selection. Zoom Last restores the previous center and scale. Each editor keeps its own last 32 views and groups continuous pan or wheel motion. Z opens a compact zoom menu. Public reference checked 2026-12-03. [Altium documentation](https://www.altium.com/documentation/altium-designer/navigating-document)

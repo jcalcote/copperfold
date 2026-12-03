@@ -9,3 +9,7 @@ Jumping from schematic U1 selected its footprint at (17, 18) mm. Jumping back se
 ## Jump to a designator, pad or coordinate
 
 In the routed PCB, entering u2-3 located and selected pad 3. Properties identified GND. A second jump to (25, 15) mm centered the coordinate ring and cleared the selection. Both operations left revision zero. [Desktop capture](jump-pad.png)
+
+## Inspect a selection and recover the previous view
+
+On the complete schematic sheet, Z » Selected Objects fitted U1 and its pin tips. Z » Zoom Last restored the original page frame with U1 still selected. The document remained clean. [Desktop capture](zoom-selection.png)

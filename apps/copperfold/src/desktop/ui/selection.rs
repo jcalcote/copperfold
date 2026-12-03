@@ -599,6 +599,40 @@ impl DesktopApp {
     }
 }
 
+impl Selection {
+    pub(super) fn visible_bounds(
+        &self,
+        tab: Tab,
+        revision: Option<ProjectRevision>,
+    ) -> Option<(Point, Point)> {
+        let (key, geometry) = self.geometry.as_ref()?;
+        if key.editor != tab || key.revision != revision {
+            return None;
+        }
+        let bounds = self
+            .ids
+            .iter()
+            .filter_map(|id| geometry.0.get(id))
+            .flatten()
+            .fold(Rect::NOTHING, |bounds, &shape| bounds.union(extent(shape)));
+        if !bounds.is_finite() {
+            return None;
+        }
+        let a = key.view.world_mm(bounds.min);
+        let b = key.view.world_mm(bounds.max);
+        let native = |v: Vec2| {
+            Point::new(
+                (v.x * NATIVE_PER_MM).round() as i64,
+                (v.y * NATIVE_PER_MM).round() as i64,
+            )
+        };
+        Some((
+            native(a.min(b) - Vec2::splat(1.)),
+            native(a.max(b) + Vec2::splat(1.)),
+        ))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

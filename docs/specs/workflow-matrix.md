@@ -175,3 +175,5 @@ The desktop also searched the cached official source and displayed the same BC81
 **2026-12-03 · W02/W07, follow a component between drawings.** Jumping from schematic U1 selected its footprint at (17, 18) mm. Jumping back selected U1 and exposed its LM7805CT/NOPB value and footprint in schematic Properties. The session stayed at revision zero. [Power IO desktop capture](../verification/power-io-workflows/probe-pcb.png)
 
 **2026-12-03 · W02/W07/W14, jump to a designator, pad or coordinate.** In the routed PCB, entering u2-3 located and selected pad 3. Properties identified GND. A second jump to (25, 15) mm centered the coordinate ring and cleared the selection. Both operations left revision zero. [Power IO desktop capture](../verification/power-io-workflows/jump-pad.png)
+
+**2026-12-03 · W02/W07/W14, inspect a selection and recover the previous view.** On the complete schematic sheet, Z » Selected Objects fitted U1 and its pin tips. Z » Zoom Last restored the original page frame with U1 still selected. The document remained clean. [Power IO desktop capture](../verification/power-io-workflows/zoom-selection.png)

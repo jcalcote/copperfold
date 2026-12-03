@@ -4,6 +4,7 @@ mod jump;
 mod net_labels;
 mod route_pick;
 mod selection;
+mod zoom;
 use selection::{SchematicFilter, Selection};
 mod documents;
 use documents::{CloseTarget, Documents};
@@ -212,6 +213,9 @@ pub struct DesktopApp {
     schematic_camera: Option<Camera>,
     pcb_camera: Option<Camera>,
     fit_view: Option<FitTarget>,
+    zoom_open: bool,
+    restore_view: bool,
+    zoom_history: [zoom::ZoomHistory; 2],
     zoom_request: Option<f32>,
     last_canvas_pointer: Option<(Tab, Pos2)>,
     jump: jump::Jump,
@@ -315,6 +319,9 @@ impl DesktopApp {
             tab: Tab::Schematic,
             schematic_camera: None,
             pcb_camera: None,
+            zoom_open: false,
+            restore_view: false,
+            zoom_history: Default::default(),
             fit_view: None,
             zoom_request: None,
             last_canvas_pointer: None,
@@ -881,6 +888,9 @@ impl DesktopApp {
                 }
             });
             ui.menu_button("View", |ui| {
+                if active && self.tab != Tab::OutputJob {
+                    self.zoom_menu(ui);
+                }
                 if active && self.tab != Tab::OutputJob && ui.button("Jump…    J").clicked() {
                     self.open_jump();
                     ui.close();
@@ -1852,8 +1862,20 @@ impl DesktopApp {
             Tab::Pcb => &mut self.pcb_camera,
             Tab::OutputJob => unreachable!(),
         };
+        let index = usize::from(self.tab == Tab::Pcb);
+        let previous = *camera_slot;
+        let restoring = std::mem::take(&mut self.restore_view);
+        if restoring && let Some(old) = self.zoom_history[index].pop() {
+            *camera_slot = Some(old);
+        }
+        let continuous =
+            self.fit_view.is_none() && self.focused.is_none() && self.zoom_request.is_none();
         if let Some(target) = self.fit_view.take() {
             let (min, max) = match target {
+                FitTarget::Selected => self
+                    .selection
+                    .visible_bounds(self.tab, self.revision)
+                    .unwrap_or_else(|| bounds(&state, self.tab)),
                 FitTarget::Objects if self.tab == Tab::Schematic => {
                     schematic_object_bounds(&state).unwrap_or_else(|| bounds(&state, self.tab))
                 }
@@ -1903,6 +1925,12 @@ impl DesktopApp {
                 .and_then(|(tab, point)| (tab == self.tab && rect.contains(point)).then_some(point))
                 .unwrap_or_else(|| rect.center());
             camera.zoom_at(rect, anchor, factor);
+        }
+        if !restoring
+            && let Some(old) = previous
+            && old != *camera
+        {
+            self.zoom_history[index].remember(old, continuous);
         }
         let view = View {
             rect,
@@ -2965,6 +2993,9 @@ impl DesktopApp {
         self.tab = Tab::Schematic;
         self.documents = Documents::default();
         self.reset_editor_interaction();
+        self.zoom_history = Default::default();
+        self.zoom_open = false;
+        self.restore_view = false;
         self.schematic_camera = None;
         self.pcb_camera = None;
         self.focused = None;
@@ -3144,10 +3175,17 @@ impl DesktopApp {
             self.tool = Tool::Select;
             self.placement_paused = false;
         }
-        if self.jump.open {
+        if self.jump.open || self.zoom_open {
             return;
         }
         let editor_shortcuts = !ui.ctx().egui_wants_keyboard_input() && self.tab != Tab::OutputJob;
+        if editor_shortcuts
+            && self.tool == Tool::Select
+            && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Z))
+        {
+            self.zoom_open = true;
+            return;
+        }
         if editor_shortcuts
             && self.tool == Tool::Select
             && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::J))
@@ -3474,6 +3512,7 @@ impl eframe::App for DesktopApp {
         self.new_project_dialog(ui);
         self.close_dialog(ui.ctx());
         self.jump_dialog(ui.ctx());
+        self.zoom_dialog(ui.ctx());
     }
 }
 
@@ -3607,6 +3646,7 @@ impl View {
 
 #[derive(Clone, Copy)]
 enum FitTarget {
+    Selected,
     Document,
     Objects,
 }
