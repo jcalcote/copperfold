@@ -80,3 +80,11 @@ Record the observed results in W01, W02, W07, W11 and W14 as appropriate. Route 
 [pcbkeys]: https://www.altium.com/documentation/altium-designer/shortcut-keys/pcb-editors
 
 [selection-run]: ../verification/document-selection/README.md
+
+## Expression filters
+
+PCB Filter and SCH Filter are dockable editor panels. Apply replaces the selection with matching editable objects. List Matches opens the corresponding list scoped to the selection. Zoom to matches, Query Helper examples, net and component pickers, a 32-entry expression history and personal favorites support repeated inspections. Entering an invalid expression retains the previous selection and shows the diagnostic. Histories and favorites are separate for each editor domain. These commands evaluate the current document snapshot through the shared engine. The MCP tool `eda.filter_objects` returns sorted IDs and the host revision.
+
+The supported grammar includes parentheses, Not, And, Or, object-type and testpoint predicates, net/component membership, layer ownership and layer existence, quoted text comparisons, Like with * and ?, and AsMM/AsMils comparisons of track Width and drill HoleDiameter. SCH object kinds include Part, Wire, Junction and Net Label. Geometry masking, expression-based rule scoping, libraries and additional Altium query functions remain open.
+
+References checked 2026-12-03. [Working with the Query Language](https://www.altium.com/documentation/altium-designer/query-language), [PCB Query Fields](https://www.altium.com/documentation/altium-designer/pcb/query-functions/fields), [PCB Attribute Checks](https://www.altium.com/documentation/altium-designer/pcb/query-functions/attribute-checks) and [Schematic Query Fields](https://www.altium.com/documentation/altium-designer/schematic/query-functions/fields).

@@ -27,6 +27,7 @@ mod pad_masks;
 mod panel_groups;
 mod pcb_workspace;
 mod preferences;
+mod query_panel;
 mod sheet_page;
 mod testpoints;
 use super::library::LibraryBrowser;
@@ -337,6 +338,7 @@ pub struct DesktopApp {
     view_comments: bool,
     drill_group: Option<holes::DrillGroup>,
     panel_mode: holes::PcbPanelMode,
+    queries: [query_panel::Editor; 2],
     testpoints: testpoints::Manager,
     variants: variants::Manager,
     assembly_search: String,
@@ -485,6 +487,7 @@ impl DesktopApp {
             view_comments: false,
             drill_group: None,
             panel_mode: Default::default(),
+            queries: Default::default(),
             testpoints: Default::default(),
             variants: Default::default(),
             assembly_search: String::new(),

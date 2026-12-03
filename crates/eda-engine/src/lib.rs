@@ -29,4 +29,5 @@ pub use commands::{Command, CommandResult, Coordinate, Engine, EngineError, Rout
 pub mod variants;
 
 pub mod assembly_drawing;
+pub mod filter;
 pub mod testpoints;

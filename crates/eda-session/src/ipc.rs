@@ -35,6 +35,10 @@ pub enum Operation {
     ObjectGet {
         object_id: Id,
     },
+    FilterObjects {
+        document_id: Id,
+        expression: String,
+    },
     ObjectFind {
         document_id: Id,
         kind: Option<String>,

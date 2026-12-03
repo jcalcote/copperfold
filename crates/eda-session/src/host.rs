@@ -246,6 +246,17 @@ fn dispatch(
                 ),
             }
         }
+        Operation::FilterObjects {
+            document_id,
+            expression,
+        } => match eda_engine::filter::matching(engine.snapshot(), document_id, &expression) {
+            Ok(ids) => Response::ok(
+                request.request_id,
+                revision,
+                serde_json::json!({"object_ids":ids}),
+            ),
+            Err(reason) => Response::error(request.request_id, revision, "InvalidQuery", reason),
+        },
         Operation::ObjectFind {
             document_id,
             kind,

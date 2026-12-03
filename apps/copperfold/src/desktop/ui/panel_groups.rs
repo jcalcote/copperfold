@@ -5,6 +5,8 @@ use super::*;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub(super) enum PanelTab {
     Projects,
+    PcbFilter,
+    SchFilter,
     PcbList,
     SchList,
     Navigator,
@@ -18,6 +20,8 @@ impl PanelTab {
     fn label(self) -> &'static str {
         match self {
             Self::Violations => "PCB Rules and Violations",
+            Self::PcbFilter => "PCB Filter",
+            Self::SchFilter => "SCH Filter",
             Self::PcbList => "PCB List",
             Self::SchList => "SCH List",
             Self::Projects => "Projects",
@@ -43,6 +47,7 @@ pub(super) struct DockState {
     hold_until: [f64; 2],
     pub(super) width: [f32; 2],
     pub violations: bool,
+    pub filters: [bool; 2],
     pub lists: [bool; 2],
     pub navigator: bool,
     pub pcb: bool,
@@ -58,6 +63,7 @@ impl Default for DockState {
             hold_until: [0.; 2],
             width: [220., 260.],
             violations: false,
+            filters: [false; 2],
             lists: [false; 2],
             navigator: true,
             pcb: true,
@@ -89,6 +95,8 @@ impl DesktopApp {
         [
             PanelTab::Projects,
             PanelTab::Navigator,
+            PanelTab::SchFilter,
+            PanelTab::PcbFilter,
             PanelTab::SchList,
             PanelTab::PcbList,
             PanelTab::Pcb,
@@ -111,15 +119,21 @@ impl DesktopApp {
             return matches!(t, PanelTab::Projects | PanelTab::Properties);
         }
         match t {
-            PanelTab::PcbList | PanelTab::Violations | PanelTab::View | PanelTab::Pcb => {
-                self.tab == Tab::Pcb
+            PanelTab::PcbFilter
+            | PanelTab::PcbList
+            | PanelTab::Violations
+            | PanelTab::View
+            | PanelTab::Pcb => self.tab == Tab::Pcb,
+            PanelTab::SchFilter | PanelTab::SchList | PanelTab::Navigator => {
+                self.tab == Tab::Schematic
             }
-            PanelTab::SchList | PanelTab::Navigator => self.tab == Tab::Schematic,
             _ => true,
         }
     }
     pub(super) fn panel_open(&self, t: PanelTab) -> bool {
         match t {
+            PanelTab::SchFilter => self.docks.filters[0],
+            PanelTab::PcbFilter => self.docks.filters[1],
             PanelTab::SchList => self.docks.lists[0],
             PanelTab::PcbList => self.docks.lists[1],
             PanelTab::Projects => self.show_projects,
@@ -133,6 +147,8 @@ impl DesktopApp {
     }
     fn set_panel_open(&mut self, t: PanelTab, open: bool) {
         match t {
+            PanelTab::SchFilter => self.docks.filters[0] = open,
+            PanelTab::PcbFilter => self.docks.filters[1] = open,
             PanelTab::SchList => self.docks.lists[0] = open,
             PanelTab::PcbList => self.docks.lists[1] = open,
             PanelTab::Projects => self.show_projects = open,
@@ -154,6 +170,8 @@ impl DesktopApp {
         for t in [
             PanelTab::Projects,
             PanelTab::Navigator,
+            PanelTab::SchFilter,
+            PanelTab::PcbFilter,
             PanelTab::SchList,
             PanelTab::PcbList,
             PanelTab::Pcb,
@@ -172,6 +190,7 @@ impl DesktopApp {
     }
     fn panel_body(&mut self, ui: &mut egui::Ui, t: PanelTab) {
         match t {
+            PanelTab::SchFilter | PanelTab::PcbFilter => self.filter_panel(ui),
             PanelTab::SchList | PanelTab::PcbList => self.list_panel(ui),
             PanelTab::Projects => self.projects(ui),
             PanelTab::Violations => self.violations_panel(ui),

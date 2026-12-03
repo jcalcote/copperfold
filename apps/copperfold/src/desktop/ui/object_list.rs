@@ -279,9 +279,14 @@ pub(super) struct ObjectList {
     pub rows: Vec<Row>,
     kind: String,
     query: String,
-    selected_only: bool,
+    pub(super) selected_only: bool,
 }
 impl ObjectList {
+    pub(super) fn show_selection(&mut self) {
+        self.selected_only = true;
+        self.kind.clear();
+        self.query.clear();
+    }
     pub fn update(&mut self, s: &ProjectState, rev: ProjectRevision, tab: Tab) {
         if self.key == Some((rev, tab)) {
             return;

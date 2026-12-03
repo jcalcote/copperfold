@@ -16,6 +16,8 @@ pub(super) struct Layout {
     #[serde(default)]
     violations: bool,
     #[serde(default)]
+    filters: [bool; 2],
+    #[serde(default)]
     lists: [bool; 2],
     panels: [bool; 6],
     messages: bool,
@@ -104,6 +106,7 @@ impl DesktopApp {
             width: self.docks.width,
             floating: self.docks.float,
             violations: self.docks.violations,
+            filters: self.docks.filters,
             lists: self.docks.lists,
             panels: [
                 self.show_projects,
@@ -126,6 +129,7 @@ impl DesktopApp {
         self.docks.float = l.floating;
         self.docks.violations = l.violations;
         self.docks.lists = l.lists;
+        self.docks.filters = l.filters;
         [
             self.show_projects,
             self.docks.navigator,
@@ -169,6 +173,7 @@ impl DesktopApp {
                         width: docks.width,
                         floating: None,
                         violations: false,
+                        filters: [false; 2],
                         lists: [false; 2],
                         panels: [true; 6],
                         messages: false,
@@ -235,6 +240,7 @@ mod tests {
             width: [240., 280.],
             floating: None,
             violations: false,
+            filters: [false; 2],
             lists: [false; 2],
             panels: [true; 6],
             messages: false,
