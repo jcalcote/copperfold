@@ -163,8 +163,7 @@ impl DesktopApp {
             PanelTab::Components => self.component_browser(ui),
             PanelTab::Navigator | PanelTab::Pcb => {
                 if t == PanelTab::Pcb {
-                    self.board_nets_panel(ui);
-                    self.assembly_panel(ui);
+                    self.board_panel_modes(ui);
                     return;
                 } else {
                     self.schematic_nets_panel(ui);

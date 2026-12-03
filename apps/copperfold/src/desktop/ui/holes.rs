@@ -121,3 +121,105 @@ impl DesktopApp {
         }
     }
 }
+
+#[derive(Default, PartialEq, Eq, Clone, Copy)]
+pub(super) enum PcbPanelMode {
+    #[default]
+    Nets,
+    Components,
+    Holes,
+}
+impl PcbPanelMode {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Nets => "Nets",
+            Self::Components => "Components",
+            Self::Holes => "Hole Size Editor",
+        }
+    }
+}
+impl DesktopApp {
+    pub(super) fn board_panel_modes(&mut self, ui: &mut egui::Ui) {
+        egui::ComboBox::from_id_salt("pcb_panel_mode")
+            .selected_text(self.panel_mode.name())
+            .show_ui(ui, |ui| {
+                for mode in [
+                    PcbPanelMode::Nets,
+                    PcbPanelMode::Components,
+                    PcbPanelMode::Holes,
+                ] {
+                    ui.selectable_value(&mut self.panel_mode, mode, mode.name());
+                }
+            });
+        match self.panel_mode {
+            PcbPanelMode::Nets => self.board_nets_panel(ui),
+            PcbPanelMode::Components => self.assembly_panel(ui),
+            PcbPanelMode::Holes => self.hole_size_panel(ui),
+        }
+    }
+    fn hole_size_panel(&mut self, ui: &mut egui::Ui) {
+        let Some(s) = &self.state else {
+            return;
+        };
+        let mut groups = std::collections::BTreeMap::new();
+        let components: HashMap<_, _> = s
+            .pcb
+            .components
+            .iter()
+            .map(|c| (c.id, &c.designator))
+            .collect();
+        let pads: HashMap<_, _> = s.pcb.pads.iter().map(|p| (p.id, p)).collect();
+        for shape in eda_engine::geometry::copper(s) {
+            if let Some((center, radius)) = shape.drill {
+                let (kind, label) = if let Some(pad) = pads.get(&shape.object_id) {
+                    (
+                        "Plated pad",
+                        format!("{}-{}", components[&pad.component_id], pad.number),
+                    )
+                } else {
+                    ("Via", "Via".into())
+                };
+                groups
+                    .entry((kind, (2. * radius).round() as i64))
+                    .or_insert_with(Vec::new)
+                    .push((
+                        label,
+                        shape.object_id,
+                        Point::new(center.x as i64, center.y as i64),
+                    ));
+            }
+        }
+        for h in &s.pcb.board.mounting_holes {
+            groups.entry(("Nonplated", h.diameter)).or_default().push((
+                "Hole".into(),
+                h.id,
+                h.position,
+            ));
+        }
+        for ((kind, size), mut rows) in groups {
+            rows.sort_by_key(|(label, id, p)| (label.clone(), p.x, p.y, *id));
+            let heading = format!("{kind} Ø {} mm ({})", selection::width_mm(size), rows.len());
+            egui::CollapsingHeader::new(heading)
+                .id_salt((kind, size))
+                .show(ui, |ui| {
+                    for (label, id, position) in &rows {
+                        if ui
+                            .selectable_label(
+                                self.selection.contains(*id),
+                                format!(
+                                    "{label}  ({}, {})",
+                                    selection::width_mm(position.x),
+                                    selection::width_mm(position.y)
+                                ),
+                            )
+                            .clicked()
+                        {
+                            self.selection.replace(Some(*id));
+                            self.focused = Some((Tab::Pcb, *position));
+                            self.jump_marker = self.focused;
+                        }
+                    }
+                });
+        }
+    }
+}

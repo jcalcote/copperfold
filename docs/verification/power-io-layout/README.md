@@ -41,3 +41,7 @@ Clicked J1’s two 1.8 mm lands. The marker appeared between them and reported 0
 ## Select physically connected copper
 
 Clicked J1’s GND pad. Properties counted 11 pads, 18 tracks and eight vias on the two-layer island, totaling 37 selected objects. The project revision stayed zero. [Desktop capture](connected.png)
+
+## Locate drilled features by hole size
+
+Power IO listed eleven plated 1 mm pad holes and eight 0.30 mm vias. Expanded the via group and selected (14, 14.5) mm. The PCB centered and marked that particular via. [Desktop capture](hole-locate.png)

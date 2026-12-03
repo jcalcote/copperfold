@@ -319,6 +319,7 @@ pub struct DesktopApp {
     view_bottom_copper: bool,
     view_designators: bool,
     view_comments: bool,
+    panel_mode: holes::PcbPanelMode,
     assembly_search: String,
     view_connections: bool,
     sch_nets: schematic_nets::NetNavigator,
@@ -453,6 +454,7 @@ impl DesktopApp {
             view_bottom_copper: true,
             view_designators: true,
             view_comments: false,
+            panel_mode: Default::default(),
             assembly_search: String::new(),
             view_connections: true,
             sch_nets: Default::default(),
@@ -3512,6 +3514,7 @@ impl DesktopApp {
         self.diagnostics = Default::default();
         self.constraint_net = None;
         self.sch_nets = Default::default();
+        self.panel_mode = Default::default();
         self.board_net_search.clear();
         self.highlight_net = None;
         self.selection.replace(None);

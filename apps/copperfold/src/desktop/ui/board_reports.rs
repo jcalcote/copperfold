@@ -99,6 +99,7 @@ impl DesktopApp {
             self.net_status_open = false;
             self.highlight_net = Some(id);
             self.board_net_search.clear();
+            self.panel_mode = holes::PcbPanelMode::Nets;
             self.reveal(PanelTab::Pcb);
         }
     }
