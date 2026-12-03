@@ -80,6 +80,8 @@ fn definitions() -> Vec<Tool> {
         ("eda.project_open", "Return this server's attached visible or background project session.", vec![]),
         ("eda.project_get", "Read the project tree and revision token.", vec![]),
         ("eda.pcb_set_via_dimensions","Set the copper diameter and drilled hole of a placed via.",vec!["expected_revision","via_id","diameter","drill","unit"]),
+        ("eda.pcb_set_mounting_hole","Add a nonplated hole or edit an existing hole using optional hole_id.",vec!["expected_revision","position","diameter","unit"]),
+        ("eda.pcb_remove_mounting_hole","Delete a nonplated board hole.",vec!["expected_revision","hole_id"]),
         ("eda.pcb_unroute_net","Remove tracks and vias of one net together, retaining logical connections.",vec!["expected_revision","net_id"]),
         ("eda.pcb_delete_routed_copper","Remove selected tracks and vias as one reversible edit.",vec!["expected_revision","object_ids"]),
         ("eda.document_status","List document IDs with unsaved changes in the shared session.",vec![]),
@@ -217,6 +219,8 @@ impl EdaMcp {
                 let command_name = match name {
                     "eda.schematic_add_component" => "add_component",
                     "eda.pcb_set_via_dimensions" => "set_via_dimensions",
+                    "eda.pcb_set_mounting_hole" => "set_mounting_hole",
+                    "eda.pcb_remove_mounting_hole" => "remove_mounting_hole",
                     "eda.pcb_unroute_net" => "unroute_net",
                     "eda.pcb_delete_routed_copper" => "delete_routed_copper",
                     "eda.schematic_set_component_values" => "set_component_values",

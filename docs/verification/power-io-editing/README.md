@@ -13,3 +13,7 @@ At (24.5, 20) mm the desktop changed a GND via from 0.60/0.30 to 0.70/0.35 mm. T
 ## Measure PCB distances between snapped points
 
 On Power IO, the two through-hole pads of J1 measured 2.540 mm apart vertically. Moving the pointer after the second click preserved the reading. The project stayed at revision zero. [Desktop capture](measure-j1.png)
+
+## Place and revise nonplated mounting holes
+
+The desktop placed a 3.200 mm hole at (3, 3) mm. DRC stayed clear. The attached export produced one T01C3.200 hit at X0003000Y0003000 in nonplated.drl. [Desktop capture](mounting-hole.png)

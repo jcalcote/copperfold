@@ -274,3 +274,7 @@ The PCB net panel lists vias by position. Selecting one exposes its copper and h
 ### Measure PCB distances between snapped points
 
 Reports » Measure Distance or Ctrl+M measures between two points on the board. The tool snaps to copper contacts or the active grid and shows the distance and signed X/Y offsets in board units. Click again to begin another measurement. Public reference checked 2026-12-03. [Altium documentation](https://www.altium.com/documentation/altium-designer/shortcut-keys/pcb-editors)
+
+### Place and revise nonplated mounting holes
+
+Design » Mounting Holes lists the board’s nonplated bores. Enter the center and diameter to add one, or select an existing bore to relocate, resize or delete it. This project-specific dialog edits the native mounting-hole primitives. Public reference checked 2026-12-03. [Altium documentation](https://www.altium.com/documentation/altium-designer/pcb/pads-vias)

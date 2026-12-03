@@ -1,6 +1,7 @@
 mod board_nets;
 mod cross_select;
 mod diagnostics;
+mod holes;
 mod jump;
 mod layouts;
 mod measure;
@@ -228,6 +229,7 @@ pub struct DesktopApp {
     zoom_request: Option<f32>,
     last_canvas_pointer: Option<(Tab, Pos2)>,
     similar: similar::Similar,
+    holes: holes::HoleEditor,
     measurement: measure::Measurement,
     via_draft: Option<placement::ViaDraft>,
     position_draft: Option<placement::PositionDraft>,
@@ -345,6 +347,7 @@ impl DesktopApp {
             zoom_request: None,
             last_canvas_pointer: None,
             similar: Default::default(),
+            holes: Default::default(),
             measurement: Default::default(),
             via_draft: None,
             position_draft: None,
@@ -895,6 +898,10 @@ impl DesktopApp {
                 }
             });
             ui.menu_button("Design", |ui| {
+                if active && self.tab == Tab::Pcb && ui.button("Mounting Holes…").clicked() {
+                    self.holes = holes::HoleEditor::new();
+                    ui.close();
+                }
                 if ui.button("Constraint Manager").clicked() {
                     self.show_constraints = true;
                     ui.close();
@@ -3745,6 +3752,7 @@ impl eframe::App for DesktopApp {
         self.new_project_dialog(ui);
         self.close_dialog(ui.ctx());
         self.save_layout_dialog(ui.ctx());
+        self.hole_dialog(ui.ctx());
         self.jump_dialog(ui.ctx());
         self.zoom_dialog(ui.ctx());
         self.similar_dialog(ui.ctx());

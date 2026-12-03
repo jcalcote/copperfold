@@ -42,6 +42,15 @@ pub enum Command {
         drill: String,
         unit: Unit,
     },
+    SetMountingHole {
+        hole_id: Option<Id>,
+        position: Coordinate,
+        diameter: String,
+        unit: Unit,
+    },
+    RemoveMountingHole {
+        hole_id: Id,
+    },
     UnrouteNet {
         net_id: Id,
     },
@@ -1135,6 +1144,48 @@ fn apply(state: &mut ProjectState, command: Command) -> Result<ApplyEffects, Eng
             via.drill = drill;
             Ok((vec![via_id], vec![state.pcb.id], vec![]))
         }
+        Command::SetMountingHole {
+            hole_id,
+            position,
+            diameter,
+            unit,
+        } => {
+            let position = position.to_native()?;
+            let diameter =
+                parse_length(&diameter, unit).map_err(|_| EngineError::InvalidGeometry)?;
+            if diameter <= 0 {
+                return Err(EngineError::InvalidGeometry);
+            }
+            let id = hole_id.unwrap_or_else(Id::new_v4);
+            let hole = eda_model::pcb::MountingHole {
+                id,
+                position,
+                diameter,
+            };
+            if hole_id.is_some() {
+                let old = state
+                    .pcb
+                    .board
+                    .mounting_holes
+                    .iter_mut()
+                    .find(|h| h.id == id)
+                    .ok_or(EngineError::UnknownId)?;
+                *old = hole;
+            } else {
+                state.pcb.board.mounting_holes.push(hole);
+            }
+            Ok((vec![id], vec![state.pcb.id], vec![]))
+        }
+        Command::RemoveMountingHole { hole_id } => {
+            let holes = &mut state.pcb.board.mounting_holes;
+            let i = holes
+                .iter()
+                .position(|h| h.id == hole_id)
+                .ok_or(EngineError::UnknownId)?;
+            holes.remove(i);
+            Ok((vec![hole_id], vec![state.pcb.id], vec![]))
+        }
+
         Command::UnrouteNet { net_id } => {
             if !state.pcb.nets.iter().any(|net| net.id == net_id) {
                 return Err(EngineError::UnknownId);
