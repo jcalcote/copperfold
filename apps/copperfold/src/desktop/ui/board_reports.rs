@@ -26,3 +26,80 @@ impl DesktopApp {
         }
     }
 }
+
+impl DesktopApp {
+    pub(super) fn net_status_dialog(&mut self, ctx: &egui::Context) {
+        if !self.net_status_open {
+            return;
+        }
+        let Some(state) = &self.state else {
+            return;
+        };
+        let mut nets: Vec<_> = state.pcb.nets.iter().collect();
+        nets.sort_by_key(|n| &n.name);
+        let mut follow = None;
+        let modal = egui::Modal::new(egui::Id::unique("net_status_report")).show(ctx, |ui| {
+            ui.heading("Netlist Status");
+            ui.horizontal(|ui| {
+                ui.label("Planar track length");
+                ui.selectable_value(&mut self.report_mils, false, "mm");
+                ui.selectable_value(&mut self.report_mils, true, "mil");
+            });
+            let factor = if self.report_mils { 1. / 0.0254 } else { 1. };
+            let unit = if self.report_mils { "mil" } else { "mm" };
+            let mut table =
+                format!("Net\tPads\tVias\tTop ({unit})\tBottom ({unit})\tTotal ({unit})\n");
+            egui::ScrollArea::vertical()
+                .max_height(340.)
+                .show(ui, |ui| {
+                    egui::Grid::new("net_status").striped(true).show(ui, |ui| {
+                        for title in ["Net", "Pads", "Vias", "Top", "Bottom", "Total"] {
+                            ui.strong(title);
+                        }
+                        ui.end_row();
+                        for n in nets {
+                            if ui.link(&n.name).clicked() {
+                                follow = Some(n.id);
+                                ui.close();
+                            }
+                            let vias = state.pcb.vias.iter().filter(|v| v.net_id == n.id).count();
+                            let mut length = [0.; 2];
+                            for track in state.pcb.tracks.iter().filter(|t| t.net_id == n.id) {
+                                length[usize::from(track.layer == Layer::BottomCopper)] +=
+                                    eda_engine::board_report::track_length_mm(track) * factor;
+                            }
+                            let cells = [
+                                n.member_pad_ids.len().to_string(),
+                                vias.to_string(),
+                                format!("{:.3}", length[0]),
+                                format!("{:.3}", length[1]),
+                                format!("{:.3}", length.iter().sum::<f64>()),
+                            ];
+                            table.push_str(&format!("{}\t{}\n", n.name, cells.join("\t")));
+                            for value in cells {
+                                ui.label(value);
+                            }
+                            ui.end_row();
+                        }
+                    })
+                });
+            ui.horizontal(|ui| {
+                if ui.button("Copy Table").clicked() {
+                    ctx.copy_text(table);
+                }
+                if ui.button("Close").clicked() {
+                    ui.close();
+                }
+            });
+        });
+        if modal.should_close() {
+            self.net_status_open = false;
+        }
+        if let Some(id) = follow {
+            self.net_status_open = false;
+            self.highlight_net = Some(id);
+            self.board_net_search.clear();
+            self.reveal(PanelTab::Pcb);
+        }
+    }
+}

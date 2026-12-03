@@ -295,6 +295,8 @@ pub struct DesktopApp {
     diagnostics: diagnostics::Diagnostics,
     show_projects: bool,
     show_properties: bool,
+    net_status_open: bool,
+    report_mils: bool,
     show_board_report: bool,
     original_outline: Vec<Point>,
     board_edge: Option<(board_shape::Handle, Vec<Point>)>,
@@ -425,6 +427,8 @@ impl DesktopApp {
             diagnostics: Default::default(),
             show_projects: true,
             show_properties: true,
+            net_status_open: false,
+            report_mils: false,
             show_board_report: false,
             original_outline: Vec::new(),
             board_edge: None,
@@ -1013,6 +1017,7 @@ impl DesktopApp {
             if active && self.tab == Tab::Pcb {
                 ui.menu_button("Reports", |ui| {
                     if ui.button("Board Information…").clicked(){self.show_board_report=true;ui.close();}
+                    if ui.button("Netlist Status…").clicked(){self.report_mils=self.pcb_grid_mils;self.net_status_open=true;ui.close();}
                     if ui.button("Measure Distance    Ctrl+M").clicked() {
                         self.start_measurement();
                         ui.close();
@@ -3470,6 +3475,7 @@ impl DesktopApp {
     }
 
     fn activate_project(&mut self, path: std::path::PathBuf, client: Client, host: Option<Host>) {
+        self.net_status_open = false;
         self.show_board_report = false;
         self.local_versions = None;
         self.review_duplicate_vias = false;
@@ -4032,6 +4038,7 @@ impl eframe::App for DesktopApp {
         self.save_layout_dialog(ui.ctx());
         self.hole_dialog(ui.ctx());
         self.board_report_dialog(ui.ctx());
+        self.net_status_dialog(ui.ctx());
         self.vertex_dialog(ui.ctx());
         self.annotation_dialog(ui.ctx());
         self.history_dialog(ui.ctx());
