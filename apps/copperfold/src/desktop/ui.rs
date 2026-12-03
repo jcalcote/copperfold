@@ -4,6 +4,7 @@ mod diagnostics;
 mod jump;
 mod layouts;
 mod net_labels;
+mod placement;
 mod route_pick;
 mod schematic_nets;
 mod selection;
@@ -225,6 +226,7 @@ pub struct DesktopApp {
     zoom_request: Option<f32>,
     last_canvas_pointer: Option<(Tab, Pos2)>,
     similar: similar::Similar,
+    position_draft: Option<placement::PositionDraft>,
     jump: jump::Jump,
     jump_marker: Option<(Tab, Point)>,
     focused: Option<(Tab, Point)>,
@@ -339,6 +341,7 @@ impl DesktopApp {
             zoom_request: None,
             last_canvas_pointer: None,
             similar: Default::default(),
+            position_draft: None,
             jump: Default::default(),
             jump_marker: None,
             focused: None,
@@ -524,6 +527,7 @@ impl DesktopApp {
     fn reset_editor_interaction(&mut self) {
         self.label_draft = None;
         self.label_drag = None;
+        self.position_draft = None;
         self.placement_paused = false;
         self.selection.origin = None;
         self.component_draft = None;
@@ -1440,6 +1444,13 @@ impl DesktopApp {
                         self.component_draft = None;
                         self.execute(command);
                     }
+                    self.position_editor(
+                        ui,
+                        component.id,
+                        component.position,
+                        component.rotation,
+                        false,
+                    );
                     if ui.button("Delete Component").clicked() {
                         self.execute(Command::DeleteSchematicComponent {
                             component_id: component.id,
@@ -1596,6 +1607,13 @@ impl DesktopApp {
                             component.position.x as f32 / NATIVE_PER_MM,
                             component.position.y as f32 / NATIVE_PER_MM
                         ));
+                        self.position_editor(
+                            ui,
+                            component.id,
+                            component.position,
+                            component.rotation,
+                            component.bottom,
+                        );
                         if !self.dragging
                             && ui
                                 .button("Rotate 90°")
