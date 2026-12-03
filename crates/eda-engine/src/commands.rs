@@ -1917,6 +1917,8 @@ fn apply(state: &mut ProjectState, command: Command) -> Result<ApplyEffects, Eng
                     | "DRC_DRILL_COPPER"
                     | "DRC_BOARD_EDGE"
                     | "DRC_ANNULAR_RING"
+                    | "DRC_MIN_HOLE_SIZE"
+                    | "DRC_MAX_HOLE_SIZE"
                     | "DRC_HOLE_CLEARANCE"
             );
             let scoped = (scope_kind == "project" && scope_id == state.manifest.id)
@@ -1929,6 +1931,35 @@ fn apply(state: &mut ProjectState, command: Command) -> Result<ApplyEffects, Eng
                 || parse_length(&value, unit).map_or(true, |number| number <= 0)
             {
                 return Err(EngineError::InvalidGeometry);
+            }
+            if matches!(rule_id.as_str(), "DRC_MIN_HOLE_SIZE" | "DRC_MAX_HOLE_SIZE") {
+                let minimum = rule_id == "DRC_MIN_HOLE_SIZE";
+                let other = if minimum {
+                    "DRC_MAX_HOLE_SIZE"
+                } else {
+                    "DRC_MIN_HOLE_SIZE"
+                };
+                if let Some(c) = state
+                    .manifest
+                    .constraints
+                    .iter()
+                    .find(|c| c.rule_id == other && c.scope_kind == "project")
+                {
+                    let other_value = parse_length(
+                        &c.value,
+                        if c.unit == "mil" {
+                            Unit::Mil
+                        } else {
+                            Unit::Millimeter
+                        },
+                    )
+                    .map_err(|_| EngineError::InvalidGeometry)?;
+                    let value =
+                        parse_length(&value, unit).map_err(|_| EngineError::InvalidGeometry)?;
+                    if minimum && value > other_value || !minimum && value < other_value {
+                        return Err(EngineError::InvalidGeometry);
+                    }
+                }
             }
             let unit = if unit == Unit::Millimeter {
                 "mm"

@@ -28,6 +28,8 @@ pub struct RuleSettings {
     pub copper_clearance: i64,
     pub drill_copper_clearance: i64,
     pub annular_ring: Option<i64>,
+    pub minimum_hole: Option<i64>,
+    pub maximum_hole: Option<i64>,
     pub hole_clearance: Option<i64>,
     pub board_edge_clearance: i64,
 }
@@ -42,6 +44,8 @@ impl Default for RuleSettings {
             copper_clearance: mm("0.20"),
             drill_copper_clearance: mm("0.25"),
             annular_ring: None,
+            minimum_hole: None,
+            maximum_hole: None,
             hole_clearance: None,
             board_edge_clearance: mm("0.25"),
         }

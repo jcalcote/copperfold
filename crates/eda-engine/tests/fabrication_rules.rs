@@ -36,3 +36,21 @@ fn annular_ring_equality_passes_and_smaller_rings_identify_the_vias() {
         );
     }
 }
+
+#[test]
+fn drill_range_includes_nonplated_holes_and_accepts_the_limits() {
+    let mut s = board();
+    let hole = eda_model::pcb::MountingHole {
+        id: Id::new_v4(),
+        position: eda_model::Point::new(1000000, 1000000),
+        diameter: eda_model::units::parse_length("3.2", eda_model::Unit::Millimeter).unwrap(),
+    };
+    let id = hole.id;
+    s.pcb.board.mounting_holes.push(hole);
+    assert!(check_rule(&mut s, "DRC_MIN_HOLE_SIZE", "0.30").is_empty());
+    assert!(check_rule(&mut s, "DRC_MAX_HOLE_SIZE", "3.2").is_empty());
+    let f = check_rule(&mut s, "DRC_MAX_HOLE_SIZE", "1.0");
+    assert_eq!(f.len(), 1);
+    assert_eq!(f[0].object_ids, [id]);
+    assert_eq!(check_rule(&mut s, "DRC_MIN_HOLE_SIZE", "0.31").len(), 8);
+}

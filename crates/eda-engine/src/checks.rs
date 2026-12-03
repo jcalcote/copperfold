@@ -256,6 +256,8 @@ pub fn constraints(state: &ProjectState) -> RuleSettings {
             "DRC_DRILL_COPPER" => settings.drill_copper_clearance = value,
             "DRC_BOARD_EDGE" => settings.board_edge_clearance = value,
             "DRC_ANNULAR_RING" => settings.annular_ring = Some(value),
+            "DRC_MIN_HOLE_SIZE" => settings.minimum_hole = Some(value),
+            "DRC_MAX_HOLE_SIZE" => settings.maximum_hole = Some(value),
             "DRC_HOLE_CLEARANCE" => settings.hole_clearance = Some(value),
             _ => {}
         }
@@ -432,6 +434,52 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
                 ),
                 edge_position(),
             ));
+        }
+    }
+    if rules.minimum_hole.is_some() || rules.maximum_hole.is_some() {
+        let plated = shapes.iter().filter_map(|s| {
+            s.drill
+                .map(|(_, r)| (s.object_id, s.shape.center(), (2. * r).round() as i64))
+        });
+        let mechanical = state
+            .pcb
+            .board
+            .mounting_holes
+            .iter()
+            .map(|h| (h.id, h.position, h.diameter));
+        for (id, at, diameter) in plated.chain(mechanical) {
+            let limit = rules
+                .minimum_hole
+                .filter(|&min| diameter < min)
+                .map(|v| {
+                    (
+                        "DRC_MIN_HOLE_SIZE",
+                        v,
+                        "drill is below the minimum hole size",
+                    )
+                })
+                .or_else(|| {
+                    rules.maximum_hole.filter(|&max| diameter > max).map(|v| {
+                        (
+                            "DRC_MAX_HOLE_SIZE",
+                            v,
+                            "drill exceeds the maximum hole size",
+                        )
+                    })
+                });
+            if let Some((rule, required, message)) = limit {
+                findings.push(located(
+                    measured_finding(
+                        rule,
+                        document_id,
+                        vec![id],
+                        diameter as f64,
+                        required,
+                        message,
+                    ),
+                    at,
+                ));
+            }
         }
     }
     if let Some(clearance) = rules.hole_clearance {

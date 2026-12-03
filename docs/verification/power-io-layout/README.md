@@ -53,3 +53,7 @@ Changed all eight 0.30 mm drills to 0.25 mm in the desktop. Shared-session readb
 ## Check plated annular rings
 
 Applied a 0.16 mm minimum to the running fixture through the shared session. Desktop DRC reported eight undersized rings. Every finding measured 0.15 mm. An equality regression checked the same board at 0.15 mm. [Desktop capture](annular.png)
+
+## Check fabrication drill size limits
+
+Applied a 0.31–0.95 mm interval on a disposable board. Desktop DRC found 19 holes outside it: eleven 1 mm pad drills and eight 0.30 mm via drills. Selected the J3 pad finding to see its measured and required diameter. [Desktop capture](drill-range.png)

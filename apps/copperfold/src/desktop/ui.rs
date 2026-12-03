@@ -2179,6 +2179,8 @@ impl DesktopApp {
                     "DRC_TRACK_WIDTH",
                     "DRC_DRILL_COPPER",
                     "DRC_ANNULAR_RING",
+                    "DRC_MIN_HOLE_SIZE",
+                    "DRC_MAX_HOLE_SIZE",
                     "DRC_HOLE_CLEARANCE",
                     "DRC_BOARD_EDGE",
                 ] {
