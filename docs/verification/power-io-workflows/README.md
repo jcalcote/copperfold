@@ -29,3 +29,7 @@ Picking U1’s ground pad previewed 18 tracks and eight vias. The click opened G
 ## Trace a schematic net between its pins
 
 Alt-clicking the IO_IN wire at TP4 highlighted both separated drawing regions. Navigator listed J3-3, TP4-1 and U2-2. Following J3-3 centered the IO_IN pin beside J3’s other three nets. [Desktop capture](navigator-pin.png)
+
+## Set and release a net-specific width constraint
+
+The +5V override showed 0.60 mm on the source and 0.50 mm applied until ECO execution. DRC then reported seven narrow tracks. Use Inherited Width, save and a second ECO restored the original rule, zero findings and an empty ECO. [Desktop capture](rule-after.png)

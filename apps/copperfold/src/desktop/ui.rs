@@ -255,6 +255,7 @@ pub struct DesktopApp {
     zero_miter: bool,
     rule_width: bool,
     snap_to_copper: bool,
+    constraint_net: Option<Id>,
     constraint_rule: String,
     constraint_value: String,
     grid: f32,
@@ -365,6 +366,7 @@ impl DesktopApp {
             zero_miter: false,
             rule_width: true,
             snap_to_copper: true,
+            constraint_net: None,
             constraint_rule: "DRC_CLEARANCE".into(),
             constraint_value: "0.20".into(),
             grid: 0.5,
@@ -1785,14 +1787,105 @@ impl DesktopApp {
     }
 
     fn constraint_editor(&mut self, ui: &mut egui::Ui, state: &ProjectState) {
+        ui.label("Source rules transfer to the board through Update PCB.");
+        ui.horizontal(|ui| {
+            if ui.button("Save Source Rules").clicked() {
+                self.request(Operation::SaveDocument {
+                    document_id: state.manifest.id,
+                });
+            }
+            if self.documents.dirty.contains(&state.manifest.id) {
+                ui.label("Unsaved project rules");
+            }
+        });
         ui.separator();
-        ui.heading("Constraint Manager");
-        ui.label("Schematic-side rules; use Update PCB to transfer changes.");
-        for constraint in &state.manifest.constraints {
-            ui.label(format!(
-                "{}: {} {}",
-                constraint.rule_id, constraint.value, constraint.unit
-            ));
+        let rules = eda_engine::checks::constraints(state);
+        egui::Grid::new("net_width_table")
+            .striped(true)
+            .show(ui, |ui| {
+                for title in ["Net", "Source override", "Applied width"] {
+                    ui.strong(title);
+                }
+                ui.end_row();
+                for net in &state.pcb.nets {
+                    let source = state.manifest.constraints.iter().find(|c| {
+                        c.scope_kind == "net"
+                            && c.scope_id == net.id
+                            && c.rule_id == "DRC_TRACK_WIDTH"
+                    });
+                    let applied =
+                        selection::width_mm(eda_engine::checks::route_width(state, net.id, &rules));
+                    if ui
+                        .selectable_label(self.constraint_net == Some(net.id), &net.name)
+                        .clicked()
+                    {
+                        self.constraint_net = Some(net.id);
+                        self.constraint_value = source
+                            .and_then(|c| {
+                                eda_model::units::parse_length(
+                                    &c.value,
+                                    if c.unit == "mm" {
+                                        Unit::Millimeter
+                                    } else {
+                                        Unit::Mil
+                                    },
+                                )
+                                .ok()
+                            })
+                            .map(selection::width_mm)
+                            .unwrap_or_else(|| applied.clone());
+                    }
+                    ui.label(
+                        source.map_or_else(
+                            || "Inherited".into(),
+                            |c| format!("{} {}", c.value, c.unit),
+                        ),
+                    );
+                    ui.label(format!("{applied} mm"));
+                    ui.end_row();
+                }
+            });
+        ui.separator();
+        if let Some(id) = self.constraint_net
+            && let Some(net) = state.pcb.nets.iter().find(|n| n.id == id)
+        {
+            ui.strong(format!("{} · Minimum track width", net.name));
+            ui.horizontal(|ui| {
+                ui.text_edit_singleline(&mut self.constraint_value);
+                ui.label("mm");
+            });
+            ui.horizontal(|ui| {
+                if ui.button("Set Net Width").clicked() {
+                    self.execute(Command::SetConstraint {
+                        scope_kind: "net".into(),
+                        scope_id: id,
+                        rule_id: "DRC_TRACK_WIDTH".into(),
+                        value: self.constraint_value.clone(),
+                        unit: Unit::Millimeter,
+                    });
+                }
+                if let Some(c) = state.manifest.constraints.iter().find(|c| {
+                    c.scope_kind == "net" && c.scope_id == id && c.rule_id == "DRC_TRACK_WIDTH"
+                }) && ui.button("Use Inherited Width").clicked()
+                {
+                    self.execute(Command::RemoveConstraint {
+                        constraint_id: c.id,
+                    });
+                }
+                if ui.button("Project Rules").clicked() {
+                    self.constraint_net = None;
+                }
+            });
+            return;
+        }
+        ui.strong("Project Rules");
+        for c in state
+            .manifest
+            .constraints
+            .iter()
+            .filter(|c| c.scope_kind == "project")
+        {
+            ui.label(format!("{} · {} {}", c.rule_id, c.value, c.unit));
         }
         egui::ComboBox::from_id_salt("constraint_rule")
             .selected_text(&self.constraint_rule)
@@ -3065,6 +3158,7 @@ impl DesktopApp {
         self.revision = None;
         self.eco = None;
         self.diagnostics = Default::default();
+        self.constraint_net = None;
         self.sch_nets = Default::default();
         self.board_net_search.clear();
         self.highlight_net = None;

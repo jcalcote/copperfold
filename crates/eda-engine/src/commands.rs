@@ -129,6 +129,9 @@ pub enum Command {
     DeleteNetLabel {
         label_id: Id,
     },
+    RemoveConstraint {
+        constraint_id: Id,
+    },
     SetConstraint {
         scope_kind: String,
         scope_id: Id,
@@ -1589,6 +1592,16 @@ fn apply(state: &mut ProjectState, command: Command) -> Result<ApplyEffects, Eng
                 .ok_or(EngineError::UnknownId)?;
             state.schematic.labels.remove(index);
             Ok((vec![label_id], vec![state.schematic.id], vec![]))
+        }
+        Command::RemoveConstraint { constraint_id } => {
+            let index = state
+                .manifest
+                .constraints
+                .iter()
+                .position(|c| c.id == constraint_id)
+                .ok_or(EngineError::UnknownId)?;
+            state.manifest.constraints.remove(index);
+            Ok((vec![constraint_id], vec![state.manifest.id], vec![]))
         }
         Command::SetConstraint {
             scope_kind,

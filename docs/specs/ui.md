@@ -250,3 +250,7 @@ Route » Un-Route » Net starts a repeated net-pick operation. Hover a pad, via 
 ### Trace a schematic net between its pins
 
 Navigator lists compiled net names and their placed pins. Choosing a net selects its connected wires, labels and explicit junctions, including disconnected drawing regions joined by equivalent labels. Alt-clicking a wire opens that net in Navigator. A pin link centers the actual electrical hotspot and selects the owning component. Public reference checked 2026-12-03. [Altium documentation](https://www.altium.com/documentation/altium-designer/sch-pcb/navigator-panel)
+
+### Set and release a net-specific width constraint
+
+Constraint Manager lists transferred nets with source overrides and effective board widths. Select a net to set its width or return it to inheritance. Save Source Rules writes the manifest. Update PCB transfers the rule as a separate reviewable operation. Explicit overrides take priority on power nets as well as signal nets. Public reference checked 2026-12-03. [Altium documentation](https://www.altium.com/documentation/altium-designer/sch-pcb/constraint-manager)

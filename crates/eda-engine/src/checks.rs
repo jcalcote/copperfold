@@ -241,28 +241,28 @@ pub fn route_width(state: &ProjectState, net_id: Id, rules: &RuleSettings) -> i6
         .find(|net| net.id == net_id)
         .map(|net| net.name.as_str())
         .unwrap_or("");
-    if matches!(net_name, "VIN12" | "VIN_FUSED" | "+5V") {
-        rules.power_track_width
-    } else {
-        state
-            .pcb
-            .applied_constraints
-            .iter()
-            .find(|constraint| {
-                constraint.rule_id == "DRC_TRACK_WIDTH"
-                    && constraint.scope_kind == "net"
-                    && constraint.scope_id == net_id
-            })
-            .and_then(|constraint| {
-                let unit = if constraint.unit == "mm" {
-                    Unit::Millimeter
-                } else {
-                    Unit::Mil
-                };
-                parse_length(&constraint.value, unit).ok()
-            })
-            .unwrap_or(rules.default_track_width)
-    }
+    state
+        .pcb
+        .applied_constraints
+        .iter()
+        .find(|constraint| {
+            constraint.rule_id == "DRC_TRACK_WIDTH"
+                && constraint.scope_kind == "net"
+                && constraint.scope_id == net_id
+        })
+        .and_then(|constraint| {
+            let unit = if constraint.unit == "mm" {
+                Unit::Millimeter
+            } else {
+                Unit::Mil
+            };
+            parse_length(&constraint.value, unit).ok()
+        })
+        .unwrap_or(if matches!(net_name, "VIN12" | "VIN_FUSED" | "+5V") {
+            rules.power_track_width
+        } else {
+            rules.default_track_width
+        })
 }
 
 /// Advisory during manual routing. The full DRC also checks drills and connectivity.

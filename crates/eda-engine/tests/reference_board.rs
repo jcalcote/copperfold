@@ -2522,3 +2522,36 @@ fn editing_net_labels_preserves_identity_and_checks_the_local_anchor() {
         .unwrap();
     assert_eq!(checks::erc(engine.snapshot()), findings);
 }
+
+#[test]
+fn explicit_power_net_width_overrides_the_fixture_default_only_after_transfer() {
+    let mut state = load_project(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/power_io_routed/power_io.edaproj"),
+    )
+    .unwrap();
+    let id = state
+        .pcb
+        .nets
+        .iter()
+        .find(|net| net.name == "+5V")
+        .unwrap()
+        .id;
+    let rules = checks::constraints(&state);
+    let default = checks::route_width(&state, id, &rules);
+    let override_rule = eda_model::Constraint {
+        id: Id::new_v4(),
+        scope_kind: "net".into(),
+        scope_id: id,
+        rule_id: "DRC_TRACK_WIDTH".into(),
+        value: "0.6".into(),
+        unit: "mm".into(),
+    };
+    state.manifest.constraints.push(override_rule.clone());
+    assert_eq!(checks::route_width(&state, id, &rules), default);
+    state.pcb.applied_constraints.push(override_rule);
+    assert_eq!(
+        checks::route_width(&state, id, &rules),
+        eda_model::units::parse_length("0.6", Unit::Millimeter).unwrap()
+    );
+}

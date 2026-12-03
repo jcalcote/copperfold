@@ -101,6 +101,7 @@ fn definitions() -> Vec<Tool> {
         ("eda.schematic_set_net_label","Edit the name or anchor of an existing schematic net label.",vec!["expected_revision","label_id"]),
         ("eda.schematic_delete_net_label","Remove a schematic net label.",vec!["expected_revision","label_id"]),
         ("eda.schematic_place_net_label", "Place a net label with explicit-unit position and expected_revision.", vec!["expected_revision", "sheet_id", "position", "name"]),
+        ("eda.constraints_remove","Remove a source constraint by ID for subsequent ECO transfer.",vec!["expected_revision","constraint_id"]),
         ("eda.constraints_set", "Set a supported project or net constraint with expected_revision.", vec!["expected_revision", "scope_kind", "scope_id", "rule_id", "value", "unit"]),
         ("eda.pcb_drag_component","Translate a PCB component and its attached track ends as one edit.",vec!["expected_revision","component_id","position"]),
         ("eda.pcb_move_component", "Move or rotate a PCB component with expected_revision.", vec!["expected_revision", "component_id", "position", "rotation", "bottom"]),
@@ -210,7 +211,7 @@ impl EdaMcp {
                 let expected_revision = arg_revision(&mut args)?;
                 self.client.execute(expected_revision, Command::Undo { transaction_id: arg_id(&args, "transaction_id")? })
             }
-            "eda.pcb_unroute_net" | "eda.pcb_delete_routed_copper" | "eda.schematic_set_component_values" | "eda.pcb_set_track_widths" | "eda.schematic_add_component" | "eda.schematic_set_component" | "eda.schematic_move_component" | "eda.schematic_set_grid" | "eda.schematic_set_page" | "eda.schematic_delete_component" | "eda.schematic_place_wire" | "eda.schematic_set_wire_vertices" | "eda.schematic_move_wire_segment" | "eda.schematic_delete_wire" | "eda.schematic_place_junction" | "eda.schematic_set_net_label" | "eda.schematic_delete_net_label" | "eda.schematic_place_net_label" | "eda.constraints_set" | "eda.outputs_set" | "eda.pcb_slide_track_segment" | "eda.pcb_deform_route_corner" | "eda.pcb_drag_route_junction" | "eda.pcb_drag_via" | "eda.pcb_drag_component" | "eda.pcb_move_component" | "eda.pcb_commit_route" | "eda.pcb_commit_route_with_vias" => {
+            "eda.pcb_unroute_net" | "eda.pcb_delete_routed_copper" | "eda.schematic_set_component_values" | "eda.pcb_set_track_widths" | "eda.schematic_add_component" | "eda.schematic_set_component" | "eda.schematic_move_component" | "eda.schematic_set_grid" | "eda.schematic_set_page" | "eda.schematic_delete_component" | "eda.schematic_place_wire" | "eda.schematic_set_wire_vertices" | "eda.schematic_move_wire_segment" | "eda.schematic_delete_wire" | "eda.schematic_place_junction" | "eda.schematic_set_net_label" | "eda.schematic_delete_net_label" | "eda.schematic_place_net_label" | "eda.constraints_remove" | "eda.constraints_set" | "eda.outputs_set" | "eda.pcb_slide_track_segment" | "eda.pcb_deform_route_corner" | "eda.pcb_drag_route_junction" | "eda.pcb_drag_via" | "eda.pcb_drag_component" | "eda.pcb_move_component" | "eda.pcb_commit_route" | "eda.pcb_commit_route_with_vias" => {
                 let expected_revision = arg_revision(&mut args)?;
                 let command_name = match name {
                     "eda.schematic_add_component" => "add_component",
@@ -231,6 +232,7 @@ impl EdaMcp {
                     "eda.schematic_set_net_label" => "set_net_label",
                     "eda.schematic_delete_net_label" => "delete_net_label",
                     "eda.schematic_place_net_label" => "place_net_label",
+                    "eda.constraints_remove" => "remove_constraint",
                     "eda.constraints_set" => "set_constraint",
                     "eda.outputs_set" => "set_output_job",
                     "eda.pcb_slide_track_segment" => "slide_track_segment",
