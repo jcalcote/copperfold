@@ -255,6 +255,7 @@ pub fn constraints(state: &ProjectState) -> RuleSettings {
             "DRC_TRACK_WIDTH" => settings.default_track_width = value,
             "DRC_DRILL_COPPER" => settings.drill_copper_clearance = value,
             "DRC_BOARD_EDGE" => settings.board_edge_clearance = value,
+            "DRC_HOLE_CLEARANCE" => settings.hole_clearance = Some(value),
             _ => {}
         }
     }
@@ -409,8 +410,52 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
             ));
         }
     }
+    if let Some(clearance) = rules.hole_clearance {
+        let mut bores: Vec<_> = shapes
+            .iter()
+            .filter_map(|s| s.drill.map(|(p, r)| (s.object_id, Shape::Circle(p, r))))
+            .collect();
+        bores.extend(state.pcb.board.mounting_holes.iter().map(|h| {
+            (
+                h.id,
+                Shape::Circle(h.position.into(), h.diameter as f64 / 2.),
+            )
+        }));
+        for (i, &(a_id, a)) in bores.iter().enumerate() {
+            for &(b_id, b) in &bores[i + 1..] {
+                let gap = separation(a, b);
+                if a_id != b_id && gap < clearance as f64 {
+                    findings.push(located(
+                        measured_finding(
+                            "DRC_HOLE_CLEARANCE",
+                            document_id,
+                            vec![a_id, b_id],
+                            gap,
+                            clearance,
+                            "drilled holes are too close together",
+                        ),
+                        gap_position(a, b),
+                    ));
+                }
+            }
+        }
+    }
     for hole in &state.pcb.board.mounting_holes {
         let bore = Shape::Circle(hole.position.into(), hole.diameter as f64 / 2.0);
+        let (inside, edge_gap) = board_distance(bore, &outline);
+        if !inside || edge_gap < rules.board_edge_clearance as f64 {
+            findings.push(located(
+                measured_finding(
+                    "DRC_BOARD_EDGE",
+                    document_id,
+                    vec![hole.id],
+                    if inside { edge_gap } else { 0. },
+                    rules.board_edge_clearance,
+                    "non-plated hole crosses or approaches the board edge",
+                ),
+                hole.position,
+            ));
+        }
         for other in &shapes {
             let gap = separation(bore, other.shape);
             if gap < rules.drill_copper_clearance as f64 {

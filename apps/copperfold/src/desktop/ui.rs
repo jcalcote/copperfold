@@ -2124,6 +2124,7 @@ impl DesktopApp {
                     "DRC_CLEARANCE",
                     "DRC_TRACK_WIDTH",
                     "DRC_DRILL_COPPER",
+                    "DRC_HOLE_CLEARANCE",
                     "DRC_BOARD_EDGE",
                 ] {
                     ui.selectable_value(&mut self.constraint_rule, rule.into(), rule);

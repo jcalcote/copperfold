@@ -326,3 +326,7 @@ Edit → Break Wire previews both ends of a two-snap-step cut. Clicking splits a
 ### Resize a rectangular PCB by dragging its edges
 
 Design → Edit Board Shape shows four draggable edge handles on a rectangular board. Drag previews the snapped perimeter, release commits, and the edge cannot cross its opposite. This subset is accessible in the 2D editor. Polygon vertex editing and a dedicated Board Planning view remain open. Public reference checked 2026-12-03. [Altium documentation](https://www.altium.com/documentation/knowledge-base/altium-designer/edit-board-shape)
+
+### Check drill spacing and mechanical hole edge clearance
+
+New projects carry a 0.25 mm hole-to-hole rule. Existing projects enable it through the project constraints and Update PCB. Batch DRC checks same-net drills as well as different nets. Nonplated bores also participate in the board-edge check. Public reference checked 2026-12-03. [Altium documentation](https://www.altium.com/documentation/altium-designer/pcb-manufacturing-rules)

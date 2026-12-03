@@ -65,3 +65,7 @@ Cut the IO_IN wire on a 0.5 mm snap grid. Session geometry showed the two ends 3
 ## Resize a rectangular PCB by dragging its edges
 
 Dragged the right edge of the routed Power IO board from 50 mm to 55 mm. DRC stayed clear and the newly exported outline Gerber contained the 55 mm edge at both Y = 0 and Y = 30 mm. [Desktop capture](shape-resized.png)
+
+## Check drill spacing and mechanical hole edge clearance
+
+Applied the 0.25 mm drill-spacing constraint to the legacy Power IO copy and ran DRC in the desktop. It exposed four previously unreported pairs of GND vias. Two pairs are coincident, and two measure 0.20 mm. Locating a finding marked both overlapping vias at D2. Earlier clean results covered the earlier rule set. [Desktop capture](drilled-overlap.png)

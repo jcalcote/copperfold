@@ -1834,7 +1834,11 @@ fn apply(state: &mut ProjectState, command: Command) -> Result<ApplyEffects, Eng
         } => {
             let supported = matches!(
                 rule_id.as_str(),
-                "DRC_CLEARANCE" | "DRC_TRACK_WIDTH" | "DRC_DRILL_COPPER" | "DRC_BOARD_EDGE"
+                "DRC_CLEARANCE"
+                    | "DRC_TRACK_WIDTH"
+                    | "DRC_DRILL_COPPER"
+                    | "DRC_BOARD_EDGE"
+                    | "DRC_HOLE_CLEARANCE"
             );
             let scoped = (scope_kind == "project" && scope_id == state.manifest.id)
                 || (scope_kind == "net"

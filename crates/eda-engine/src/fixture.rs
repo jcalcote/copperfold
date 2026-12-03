@@ -703,6 +703,19 @@ pub fn layout_power_io_schematic(state: &mut ProjectState) {
 pub fn empty_project(name: &str) -> ProjectState {
     let mut state = power_io();
     state.manifest.name = name.into();
+    let hole_spacing = eda_model::Constraint {
+        id: Id::new_v4(),
+        scope_kind: "project".into(),
+        scope_id: state.manifest.id,
+        rule_id: "DRC_HOLE_CLEARANCE".into(),
+        value: "0.25".into(),
+        unit: "mm".into(),
+    };
+    state.manifest.constraints.push(hole_spacing.clone());
+    state.pcb.applied_constraints.push(eda_model::Constraint {
+        id: Id::new_v4(),
+        ..hole_spacing
+    });
     state.schematic.sheets[0].name = "Sheet1".into();
     state.schematic.sheets[0].width = mm("297");
     state.schematic.sheets[0].height = mm("210");

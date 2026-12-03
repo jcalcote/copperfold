@@ -59,3 +59,5 @@ For navigation, a width finding marks a point on the undersized track. Copper an
 ERC_MULTIPLE_NET_NAMES identifies the net labels on a compiled net with more than one distinct case-insensitive name. Its location and associated label IDs support navigation from Messages to the identifiers involved.
 
 Project Options → Error Reporting sets the report mode of each supported schematic rule. No Report suppresses its findings. Warning, Error and Fatal Error retain navigable findings with the chosen severity. The project manifest stores overrides in `extension.erc`. Existing projects use the original Error default.
+
+DRC_HOLE_CLEARANCE checks the finished circular bores of through-hole pads, vias and mechanical holes against one another, independently of their electrical nets. New projects start with a 0.25 mm rule. Earlier projects acquire the check by adding the project constraint and transferring it through ECO. DRC_BOARD_EDGE also checks the full nonplated bore against the board perimeter.
