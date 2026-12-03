@@ -86,6 +86,7 @@ fn via_drag_moves_both_layer_ends_and_rejects_a_blocked_drill() {
         track(net, Layer::BottomCopper, &[(12, 10), (12, 20)]),
     ];
     let via = Via {
+        testpoints: [false; 4],
         tented: [false; 2],
         id: Id::new_v4(),
         net_id: net,
@@ -163,6 +164,7 @@ fn physical_selection_stops_at_a_pad_and_only_crosses_layers_through_vias() {
         diameter: 220000,
         drill: 100000,
         layer_mask: 3,
+        testpoints: [false; 4],
         tented: [false; 2],
     });
     let picked = |id, layer| {

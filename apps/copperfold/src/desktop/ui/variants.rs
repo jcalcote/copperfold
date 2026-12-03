@@ -566,6 +566,10 @@ impl DesktopApp {
             }
         }
         for (output, label) in [
+            (
+                AssemblyOutput::AssemblyTestpoints,
+                "Assembly Testpoints (CSV)",
+            ),
             (AssemblyOutput::AssemblyDrawings, "Assembly Drawings (SVG)"),
             (AssemblyOutput::BomNotFitted, "Show Not Fitted in BOM"),
             (AssemblyOutput::ConsolidatedBom, "Consolidated BOM (CSV)"),

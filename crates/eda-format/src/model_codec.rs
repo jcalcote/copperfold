@@ -233,10 +233,10 @@ fn known_fields(kind: u8, stream: &str, tag: u16) -> Option<&'static [u16]> {
         (2, "Board/Data", 40) => Some(&[1, 2]),
         (2, "Board/Data", 48) => Some(&[1, 2, 3]),
         (2, "Components/Data", 41) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]),
-        (2, "Pads/Data", 42) => Some(&[1, 2, 3, 4, 5, 6]),
+        (2, "Pads/Data", 42) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]),
         (2, "Nets/Data", 43) => Some(&[1, 2]),
         (2, "Tracks/Data", 44) => Some(&[1, 2, 3, 4]),
-        (2, "Vias/Data", 45) => Some(&[1, 2, 3, 4, 5, 6, 7, 8]),
+        (2, "Vias/Data", 45) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]),
         (2, "Rules/Data", 47) => Some(&[1, 2, 3, 4, 5]),
         (3, "Symbols/Data", 20) => Some(&[1, 2, 3, 4, 5, 6, 7]),
         (3, "Graphics/Data", 22) => Some(&[1, 2, 3, 4]),
@@ -886,6 +886,14 @@ pub fn encode_pcb(model: &Pcb) -> Result<NativeDocument, FormatError> {
                 fields.push(number(field, length));
             }
         }
+        if pad.assembly_accessible {
+            fields.push(boolean(11, true));
+        }
+        for (i, assigned) in pad.testpoints.iter().enumerate() {
+            if *assigned {
+                fields.push(boolean(7 + i as u16, true));
+            }
+        }
         stream_mut(&mut doc, "Pads/Data").push(record(42, pad.id, fields));
     }
     for net in &model.nets {
@@ -919,6 +927,11 @@ pub fn encode_pcb(model: &Pcb) -> Result<NativeDocument, FormatError> {
         for (field, tented) in [(7, via.tented[0]), (8, via.tented[1])] {
             if tented {
                 fields.push(boolean(field, true));
+            }
+        }
+        for (i, assigned) in via.testpoints.iter().enumerate() {
+            if *assigned {
+                fields.push(boolean(9 + i as u16, true));
             }
         }
         stream_mut(&mut doc, "Vias/Data").push(record(45, via.id, fields));
@@ -1008,6 +1021,13 @@ pub fn decode_pcb(doc: &NativeDocument) -> Result<Pcb, FormatError> {
             continue;
         }
         pads.push(PcbPad {
+            assembly_accessible: read_optional_bool(row, 11)?.unwrap_or(false),
+            testpoints: [
+                read_optional_bool(row, 7)?.unwrap_or(false),
+                read_optional_bool(row, 8)?.unwrap_or(false),
+                read_optional_bool(row, 9)?.unwrap_or(false),
+                read_optional_bool(row, 10)?.unwrap_or(false),
+            ],
             mask_expansion: read_optional_number(row, 5)?,
             paste_expansion: read_optional_number(row, 6)?,
             id: row.id,
@@ -1047,6 +1067,12 @@ pub fn decode_pcb(doc: &NativeDocument) -> Result<Pcb, FormatError> {
             continue;
         }
         vias.push(Via {
+            testpoints: [
+                read_optional_bool(row, 9)?.unwrap_or(false),
+                read_optional_bool(row, 10)?.unwrap_or(false),
+                read_optional_bool(row, 11)?.unwrap_or(false),
+                read_optional_bool(row, 12)?.unwrap_or(false),
+            ],
             tented: [
                 read_optional_bool(row, 7)?.unwrap_or(false),
                 read_optional_bool(row, 8)?.unwrap_or(false),

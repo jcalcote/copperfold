@@ -28,6 +28,7 @@ mod panel_groups;
 mod pcb_workspace;
 mod preferences;
 mod sheet_page;
+mod testpoints;
 use super::library::LibraryBrowser;
 use eda_engine::eco::{EcoOperation, EcoProposal};
 use eda_engine::{Command, Coordinate, RouteLeg};
@@ -336,6 +337,7 @@ pub struct DesktopApp {
     view_comments: bool,
     drill_group: Option<holes::DrillGroup>,
     panel_mode: holes::PcbPanelMode,
+    testpoints: testpoints::Manager,
     variants: variants::Manager,
     assembly_search: String,
     mask_visible: [bool; 2],
@@ -483,6 +485,7 @@ impl DesktopApp {
             view_comments: false,
             drill_group: None,
             panel_mode: Default::default(),
+            testpoints: Default::default(),
             variants: Default::default(),
             assembly_search: String::new(),
             mask_visible: [false; 2],
@@ -1109,6 +1112,7 @@ impl DesktopApp {
                         ui.close();
                     }
                 }
+                if active && self.tab==Tab::Pcb && ui.button("Testpoint Manager…").clicked(){self.testpoints.open=true;ui.close();}
                 if ui.button("Preferences…").clicked() {
                     self.open_preferences();
                     ui.close();
@@ -1785,6 +1789,9 @@ impl DesktopApp {
                             .flat_map(|fp| &fp.pads)
                             .find(|p| p.id == pad.footprint_pad_id)
                             .is_some_and(|p| p.drill == 0 && matches!(p.layer_mask, 1 | 2));
+                        ui.collapsing("Testpoint", |ui| {
+                            self.testpoint_properties(ui, &state, pad.id)
+                        });
                         ui.collapsing("Mask Expansion", |ui| self.pad_masks(ui, pad, surface));
                         if let Some(net) = state.pcb.nets.iter().find(|n| Some(n.id) == pad.net_id)
                         {
@@ -1809,6 +1816,9 @@ impl DesktopApp {
                             via.diameter as f32 / NATIVE_PER_MM,
                             via.drill as f32 / NATIVE_PER_MM
                         ));
+                        ui.collapsing("Testpoint", |ui| {
+                            self.testpoint_properties(ui, &state, via.id)
+                        });
                         self.via_dimensions(ui, via);
                         self.via_tenting(ui, &[via]);
                     }
@@ -1987,6 +1997,14 @@ impl DesktopApp {
                         drc_enabled: state.output_job.drc_enabled,
                     });
                 }
+            }
+            let output = eda_model::project::AssemblyOutput::FabricationTestpoints;
+            let mut enabled = state.output_job.assembly_enabled(output);
+            if ui
+                .checkbox(&mut enabled, "Fabrication Testpoints (CSV)")
+                .changed()
+            {
+                self.execute(Command::SetAssemblyOutput { output, enabled });
             }
             let mut drill_enabled = state.output_job.drill_enabled;
             if ui.checkbox(&mut drill_enabled, "NC Drill Files").changed() {
@@ -4242,6 +4260,7 @@ impl eframe::App for DesktopApp {
         self.zoom_dialog(ui.ctx());
         self.similar_dialog(ui.ctx());
         self.variant_manager(ui.ctx());
+        self.testpoint_manager(ui.ctx());
         self.designator_dialog(ui.ctx());
         self.net_name_dialog(ui.ctx());
     }

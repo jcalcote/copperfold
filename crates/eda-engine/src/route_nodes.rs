@@ -495,6 +495,7 @@ pub fn duplicate_vias(pcb: &eda_model::Pcb) -> Vec<&eda_model::Via> {
                 v.drill,
                 v.layer_mask,
                 v.tented,
+                v.testpoints,
             ))
         })
         .collect()

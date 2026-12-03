@@ -43,6 +43,22 @@ pub enum Command {
     RestoreSchematic {
         schematic: Box<eda_model::Schematic>,
     },
+    SetPadProbeAccess {
+        pad_id: Id,
+        enabled: bool,
+    },
+    SetTestpoint {
+        object_id: Id,
+        stage: crate::testpoints::Stage,
+        bottom: bool,
+        assigned: bool,
+    },
+    ManageTestpoints {
+        net_ids: Vec<Id>,
+        stage: crate::testpoints::Stage,
+        bottom: bool,
+        assign: bool,
+    },
     SetViaTenting {
         via_ids: Vec<Id>,
         top: Option<bool>,
@@ -1266,6 +1282,34 @@ fn apply(state: &mut ProjectState, command: Command) -> Result<ApplyEffects, Eng
                 .map_err(|e| EngineError::IncompatibleHistory(e.to_string()))?;
             Ok((vec![], vec![state.schematic.id], vec![]))
         }
+        Command::SetPadProbeAccess { pad_id, enabled } => {
+            let pad = state
+                .pcb
+                .pads
+                .iter_mut()
+                .find(|p| p.id == pad_id)
+                .ok_or(EngineError::UnknownId)?;
+            pad.assembly_accessible = enabled;
+            Ok((vec![pad_id], vec![state.pcb.id], vec![]))
+        }
+        Command::SetTestpoint {
+            object_id,
+            stage,
+            bottom,
+            assigned,
+        } => {
+            crate::testpoints::set(state, object_id, stage, bottom, assigned)?;
+            Ok((vec![object_id], vec![state.pcb.id], vec![]))
+        }
+        Command::ManageTestpoints {
+            net_ids,
+            stage,
+            bottom,
+            assign,
+        } => {
+            let ids = crate::testpoints::manage(state, &net_ids, stage, bottom, assign)?;
+            Ok((ids, vec![state.pcb.id], vec![]))
+        }
         Command::SetViaTenting {
             via_ids,
             top,
@@ -2414,6 +2458,7 @@ fn apply(state: &mut ProjectState, command: Command) -> Result<ApplyEffects, Eng
                 {
                     let id = Id::new_v4();
                     state.pcb.vias.push(Via {
+                        testpoints: [false; 4],
                         tented: [false; 2],
                         id,
                         net_id,

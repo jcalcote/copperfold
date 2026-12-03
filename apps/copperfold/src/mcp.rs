@@ -37,7 +37,7 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
         properties.insert((*name).into(), json!({"type": kind}));
     }
     if tool == "eda.outputs_set_assembly" {
-        properties.insert("output".into(),json!({"enum":["pick_place","bill_of_materials","bom_not_fitted","consolidated_bom","variant_report","placement_centers","placement_pad_one","placement_mils","flip_bottom_y","assembly_drawings"]}));
+        properties.insert("output".into(),json!({"enum":["pick_place","bill_of_materials","bom_not_fitted","consolidated_bom","variant_report","placement_centers","placement_pad_one","placement_mils","flip_bottom_y","assembly_drawings","assembly_testpoints","fabrication_testpoints"]}));
     }
     if tool == "eda.variant_create" {
         properties.insert("copy_from".into(), json!({"type":["string","null"]}));
@@ -47,6 +47,22 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
     }
     if tool == "eda.variant_set_components" {
         properties.insert("change".into(),json!({"oneOf":[{"const":"reset"},{"type":"object","required":["not_fitted"],"properties":{"not_fitted":{"type":"boolean"}},"additionalProperties":false},{"type":"object","required":["comment"],"properties":{"comment":{"type":["string","null"]}},"additionalProperties":false}]}));
+    }
+    if matches!(tool, "eda.pcb_set_testpoint" | "eda.pcb_manage_testpoints") {
+        properties.insert("stage".into(), json!({"enum":["fabrication","assembly"]}));
+        for k in [
+            "bottom",
+            if tool == "eda.pcb_set_testpoint" {
+                "assigned"
+            } else {
+                "assign"
+            },
+        ] {
+            properties.insert(k.into(), json!({"type":"boolean"}));
+        }
+        if tool == "eda.pcb_manage_testpoints" {
+            properties.insert("net_ids".into(),json!({"type":"array","items":{"type":"string","format":"uuid"},"minItems":1,"uniqueItems":true}));
+        }
     }
     if tool == "eda.pcb_set_pad_expansions" {
         for key in ["mask_expansion", "paste_expansion"] {
@@ -117,6 +133,9 @@ fn definitions() -> Vec<Tool> {
         ("eda.history_actions","Describe the undo and redo tips, including action, origin and transaction ID.",vec![]),
         ("eda.project_get", "Read the project tree and revision token.", vec![]),
         ("eda.pcb_set_via_tenting","Cover or expose selected vias on each face; null leaves that face unchanged.",vec!["expected_revision","via_ids","top","bottom"]),
+        ("eda.pcb_set_pad_probe_access","Declare a placed pad accessible on the component side after assembly.",vec!["expected_revision","pad_id","enabled"]),
+        ("eda.pcb_set_testpoint","Assign or remove a pad or via testpoint on one face.",vec!["expected_revision","object_id","stage","bottom","assigned"]),
+        ("eda.pcb_manage_testpoints","Assign missing or clear testpoints on the given nets, stage and face.",vec!["expected_revision","net_ids","stage","bottom","assign"]),
         ("eda.pcb_set_pad_expansions","Set local solder and paste mask radial expansions in native units. Null restores the applied rule.",vec!["expected_revision","pad_id","mask_expansion","paste_expansion"]),
         ("eda.pcb_set_designator_stroke","Change selected designator stroke widths in a single transaction.",vec!["expected_revision","component_ids","width","unit"]),
         ("eda.pcb_set_designator_style","Edit component-local PCB designator dimensions, position and visibility. Use null style to restore default artwork.",vec!["expected_revision","component_id","style"]),
@@ -280,6 +299,9 @@ impl EdaMcp {
                     "eda.outputs_set_variant"=>"set_output_variant",
                     "eda.schematic_add_component" => "add_component",
                     "eda.pcb_set_via_tenting"=>"set_via_tenting",
+                    "eda.pcb_set_pad_probe_access"=>"set_pad_probe_access",
+                    "eda.pcb_set_testpoint"=>"set_testpoint",
+                    "eda.pcb_manage_testpoints"=>"manage_testpoints",
                     "eda.pcb_set_pad_expansions"=>"set_pad_expansions",
                     "eda.pcb_set_designator_stroke"=>"set_designator_stroke",
                     "eda.pcb_set_designator_style" => "set_designator_style",

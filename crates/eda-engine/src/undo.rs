@@ -32,6 +32,9 @@ impl Command {
         match self {
             Self::RestoreBoard { .. } => "Restore board",
             Self::RestoreSchematic { .. } => "Restore schematic",
+            Self::SetPadProbeAccess { .. } => "Set assembly probe access",
+            Self::SetTestpoint { .. } => "Edit testpoint",
+            Self::ManageTestpoints { .. } => "Manage testpoints",
             Self::SetViaTenting { .. } => "Set via tenting",
             Self::SetPadExpansions { .. } => "Set pad mask expansions",
             Self::SetDesignatorStroke { .. } => "Set designator stroke widths",

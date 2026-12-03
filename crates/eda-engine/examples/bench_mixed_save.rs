@@ -80,7 +80,9 @@ fn populate(state: &mut ProjectState, count: usize) -> Vec<Record> {
             let id = Id::new_v4();
             net.member_pad_ids.push(id);
             state.pcb.pads.push(PcbPad {
+                assembly_accessible: false,
                 mask_expansion: None,
+                testpoints: [false; 4],
                 paste_expansion: None,
                 id,
                 component_id: component.id,
@@ -107,6 +109,7 @@ fn populate(state: &mut ProjectState, count: usize) -> Vec<Record> {
             });
         }
         state.pcb.vias.push(Via {
+            testpoints: [false; 4],
             tented: [false; 2],
             id: Id::new_v4(),
             net_id: net.id,

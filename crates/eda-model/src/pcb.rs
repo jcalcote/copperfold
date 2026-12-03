@@ -69,6 +69,10 @@ impl DesignatorStyle {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PcbPad {
+    #[serde(default)]
+    pub assembly_accessible: bool,
+    #[serde(default)]
+    pub testpoints: [bool; 4],
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mask_expansion: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -98,6 +102,8 @@ pub struct Track {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Via {
+    #[serde(default)]
+    pub testpoints: [bool; 4],
     #[serde(default)]
     pub tented: [bool; 2],
     pub id: Id,

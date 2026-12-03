@@ -477,6 +477,31 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
     let track_ids: HashSet<_> = state.pcb.tracks.iter().map(|track| track.id).collect();
     let via_ids: HashSet<_> = state.pcb.vias.iter().map(|via| via.id).collect();
     let mut findings = legend_findings(state, &rules, &shapes);
+    if state.pcb.pads.iter().any(|p| p.testpoints.contains(&true))
+        || state.pcb.vias.iter().any(|p| p.testpoints.contains(&true))
+    {
+        for site in crate::testpoints::sites(state) {
+            for (index, reason) in site.reason.iter().enumerate() {
+                if site.assigned[index]
+                    && let Some(reason) = reason
+                {
+                    let mut hit = finding(
+                        "DRC_TESTPOINT_ACCESS",
+                        document_id,
+                        vec![site.id],
+                        format!(
+                            "{} {} testpoint on {}: {reason}",
+                            if index < 2 { "Fabrication" } else { "Assembly" },
+                            if index % 2 == 0 { "top" } else { "bottom" },
+                            site.name
+                        ),
+                    );
+                    hit.position = site.position;
+                    findings.push(hit);
+                }
+            }
+        }
+    }
     for track in &state.pcb.tracks {
         let required = route_width(state, track.net_id, &rules);
         if track.width < required {

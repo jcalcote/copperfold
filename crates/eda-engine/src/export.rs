@@ -493,6 +493,22 @@ pub fn generate(
                 )?;
             }
         }
+        for (flag, stage, file) in [
+            (
+                AssemblyOutput::FabricationTestpoints,
+                crate::testpoints::Stage::Fabrication,
+                "fabrication-testpoints.csv",
+            ),
+            (
+                AssemblyOutput::AssemblyTestpoints,
+                crate::testpoints::Stage::Assembly,
+                "assembly-testpoints.csv",
+            ),
+        ] {
+            if state.output_job.assembly_enabled(flag) {
+                add(file, crate::testpoints::report(state, stage).as_bytes())?;
+            }
+        }
         if state.output_job.drill_enabled {
             let tools = board_drills(state)?;
             for (name, holes) in &tools {

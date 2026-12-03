@@ -130,3 +130,5 @@ PCB pad record 42 optionally stores the placed pad’s solder and paste radial e
 The optional `[extension.variant.<uuid>]` manifest section stores quoted name and description. Each exception uses `not_fitted.<schematic-component-uuid> = 1` or `comment.<schematic-component-uuid>` with a quoted UTF-8 string. Absence means inherit. The Output Job’s `extension.assembly` section optionally stores a quoted `variant_id` and independent file and placement-column flags. Old jobs keep their original columns. [Decision 0011](../adr/0011-assembly-variants.md)
 
 A variant can store `vary_paste = 1`. Omission uses the common stencil. The named release manifest includes its assembly variant UUID, display name and project manifest revision.
+
+Placed PCB pad tag 42 uses optional boolean fields 7–10 for fabrication top/bottom and assembly top/bottom and field 11 for explicit component-side assembly access. Via tag 45 uses optional booleans 9–12 for the same four assignments. An absent flag is false.

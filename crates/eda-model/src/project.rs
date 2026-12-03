@@ -96,6 +96,8 @@ pub struct ProjectState {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AssemblyOutput {
+    FabricationTestpoints,
+    AssemblyTestpoints,
     PickPlace,
     BillOfMaterials,
     BomNotFitted,
@@ -119,6 +121,8 @@ impl AssemblyOutput {
             Self::AssemblyDrawings => "assembly_drawings",
             Self::FlipBottomY => "flip_bottom_y",
             Self::VariantReport => "variant_report",
+            Self::FabricationTestpoints => "fabrication_testpoints",
+            Self::AssemblyTestpoints => "assembly_testpoints",
             Self::PickPlace => "pick_place",
         }
     }
