@@ -1,3 +1,4 @@
+mod net_labels;
 mod route_pick;
 mod selection;
 use selection::{SchematicFilter, Selection};
@@ -230,6 +231,8 @@ pub struct DesktopApp {
     designator: String,
     value: String,
     label: String,
+    label_draft: Option<net_labels::LabelDraft>,
+    label_drag: Option<(eda_model::NetLabel, Vec2)>,
     net: Option<Id>,
     layer: Layer,
     width: String,
@@ -330,6 +333,8 @@ impl DesktopApp {
             designator: "U1".into(),
             value: String::new(),
             label: "NET".into(),
+            label_draft: None,
+            label_drag: None,
             net: None,
             layer: Layer::TopCopper,
             width: "0.25".into(),
@@ -480,6 +485,8 @@ impl DesktopApp {
     }
 
     fn reset_editor_interaction(&mut self) {
+        self.label_draft = None;
+        self.label_drag = None;
         self.placement_paused = false;
         self.selection.origin = None;
         self.component_draft = None;
@@ -835,6 +842,14 @@ impl DesktopApp {
                             ui.close();
                         }
                     });
+                });
+            }
+            if self.tab == Tab::Schematic && self.documents.focus.is_some() {
+                ui.menu_button("Place", |ui| {
+                    if ui.button("Net Label").clicked() {
+                        self.start_label();
+                        ui.close();
+                    }
                 });
             }
             ui.menu_button("Project", |ui| {
@@ -1213,6 +1228,22 @@ impl DesktopApp {
         let Some(state) = self.state.clone() else {
             return;
         };
+        if self.tab == Tab::Schematic && self.tool == Tool::Label {
+            ui.strong("Net Label");
+            ui.label("Net Name");
+            ui.text_edit_singleline(&mut self.label);
+            if self.placement_paused
+                && ui
+                    .add_enabled(
+                        !self.label.trim().is_empty(),
+                        egui::Button::new("Resume Placement"),
+                    )
+                    .clicked()
+            {
+                self.placement_paused = false;
+            }
+            return;
+        }
         if self.selection_properties(ui, &state) {
             return;
         }
@@ -1388,8 +1419,7 @@ impl DesktopApp {
                     .iter()
                     .find(|l| Some(l.id) == self.selection.single())
                 {
-                    ui.strong("Net Label");
-                    ui.label(&label.name);
+                    self.label_properties(ui, label);
                 } else if state
                     .schematic
                     .junctions
@@ -1433,8 +1463,6 @@ impl DesktopApp {
                     ui.text_edit_singleline(&mut self.designator);
                     ui.label("Value");
                     ui.text_edit_singleline(&mut self.value);
-                    ui.label("Net label");
-                    ui.text_edit_singleline(&mut self.label);
                 }
             }
             Tab::Pcb => {
@@ -1784,7 +1812,12 @@ impl DesktopApp {
                 }
                 ui.selectable_value(&mut self.tool, Tool::Wire, "Wire (Ctrl+W)");
                 ui.selectable_value(&mut self.tool, Tool::Junction, "Manual Junction");
-                ui.selectable_value(&mut self.tool, Tool::Label, "Net Label");
+                if ui
+                    .selectable_label(self.tool == Tool::Label, "Net Label")
+                    .clicked()
+                {
+                    self.start_label();
+                }
             }
             if self.tab == Tab::Pcb {
                 ui.selectable_value(&mut self.tool, Tool::Route, "Interactive Routing (Ctrl+W)");
@@ -1911,7 +1944,7 @@ impl DesktopApp {
             self.preview_rotation = (self.preview_rotation + 90) % 360;
         }
         if self.tab == Tab::Schematic
-            && self.tool == Tool::Component
+            && matches!(self.tool, Tool::Component | Tool::Label)
             && response.hovered()
             && ui.input(|input| input.key_pressed(egui::Key::Tab))
         {
@@ -2387,7 +2420,8 @@ impl DesktopApp {
             self.show_sheet_options();
             return;
         }
-        if self.pcb_ui.paused.is_some()
+        if self.label_canvas(ui, &response, &painter, &state, &view, &label_rects)
+            || self.pcb_ui.paused.is_some()
             || self.selection_gesture(ui, &response, &painter, &state, &view, &label_rects)
         {
             return;
@@ -2558,7 +2592,10 @@ impl DesktopApp {
                         }
                     }
                     (Tab::Schematic, Tool::Label) => {
-                        if let Some(sheet) = state.schematic.sheets.first() {
+                        if !self.placement_paused
+                            && !self.label.trim().is_empty()
+                            && let Some(sheet) = state.schematic.sheets.first()
+                        {
                             self.execute(Command::PlaceNetLabel {
                                 sheet_id: sheet.id,
                                 position: coordinate(point),
@@ -3076,6 +3113,7 @@ impl DesktopApp {
     fn editor_keys(&mut self, ui: &mut egui::Ui) {
         if ui.input(|input| input.key_pressed(egui::Key::Escape)) {
             self.selection.origin = None;
+            self.label_drag = None;
             self.pcb_ui.clear_gesture();
             self.path.clear();
             self.route_legs.clear();
@@ -3232,6 +3270,8 @@ impl DesktopApp {
             let command = self.state.as_ref().and_then(|state| {
                 if state.schematic.wires.iter().any(|wire| wire.id == id) {
                     Some(Command::DeleteSchematicWire { wire_id: id })
+                } else if state.schematic.labels.iter().any(|label| label.id == id) {
+                    Some(Command::DeleteNetLabel { label_id: id })
                 } else if state
                     .schematic
                     .components

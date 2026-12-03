@@ -118,6 +118,14 @@ pub enum Command {
         position: Coordinate,
         name: String,
     },
+    SetNetLabel {
+        label_id: Id,
+        name: Option<String>,
+        position: Option<Coordinate>,
+    },
+    DeleteNetLabel {
+        label_id: Id,
+    },
     SetConstraint {
         scope_kind: String,
         scope_id: Id,
@@ -1518,6 +1526,42 @@ fn apply(state: &mut ProjectState, command: Command) -> Result<ApplyEffects, Eng
                 name,
             });
             Ok((vec![id], vec![state.schematic.id], vec![]))
+        }
+        Command::SetNetLabel {
+            label_id,
+            name,
+            position,
+        } => {
+            let label = state
+                .schematic
+                .labels
+                .iter_mut()
+                .find(|l| l.id == label_id)
+                .ok_or(EngineError::UnknownId)?;
+            if name.as_ref().is_some_and(|name| name.trim().is_empty()) {
+                return Err(EngineError::InvalidGeometry);
+            }
+            let position = position
+                .map(|p| p.to_native())
+                .transpose()?
+                .unwrap_or(label.position);
+            let name = name.unwrap_or_else(|| label.name.clone());
+            if label.position == position && label.name == name {
+                return Ok((vec![label_id], vec![], vec![]));
+            }
+            label.position = position;
+            label.name = name;
+            Ok((vec![label_id], vec![state.schematic.id], vec![]))
+        }
+        Command::DeleteNetLabel { label_id } => {
+            let index = state
+                .schematic
+                .labels
+                .iter()
+                .position(|l| l.id == label_id)
+                .ok_or(EngineError::UnknownId)?;
+            state.schematic.labels.remove(index);
+            Ok((vec![label_id], vec![state.schematic.id], vec![]))
         }
         Command::SetConstraint {
             scope_kind,

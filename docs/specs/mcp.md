@@ -50,3 +50,5 @@ External component libraries expose read-only search and preview, plus a revisio
 `eda.document_status` returns modified document IDs. `eda.pcb_set_track_widths(expected_revision, track_ids, width, unit)` and `eda.schematic_set_component_values(expected_revision, component_ids, value)` apply a shared property to one or more objects. Unknown, repeated or empty IDs fail the entire edit. Each successful change has one undo entry.
 
 `eda.pcb_delete_routed_copper(expected_revision, object_ids)` removes the listed tracks and vias together. Any other object type or repeated ID rejects the entire edit. Undo restores all members.
+
+`eda.schematic_set_net_label(expected_revision, label_id, name?, position?)` updates spelling and/or electrical anchor in one reversible edit. The position uses explicit units. `eda.schematic_delete_net_label(expected_revision, label_id)` removes the specified label.

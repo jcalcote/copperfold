@@ -57,6 +57,10 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
     if tool == "eda.schematic_add_component" {
         properties.insert("footprint_id".into(),json!({"type":"string","description":"Optional imported footprint variant UUID; defaults to the source model"}));
     }
+    if tool == "eda.schematic_set_net_label" {
+        properties.insert("name".into(), json!({"type":"string"}));
+        properties.insert("position".into(), json!({"type":"object"}));
+    }
     if tool == "eda.schematic_set_component" {
         for name in ["designator", "value", "footprint_id"] {
             properties.insert(name.into(), json!({"type":["string","null"]}));
@@ -93,6 +97,8 @@ fn definitions() -> Vec<Tool> {
         ("eda.schematic_move_wire_segment", "Move a selected orthogonal wire segment perpendicular to itself, keeping its endpoints anchored.", vec!["expected_revision", "wire_id", "segment_index", "target"]),
         ("eda.schematic_delete_wire", "Delete a schematic wire as one undoable edit.", vec!["expected_revision", "wire_id"]),
         ("eda.schematic_place_junction", "Place an explicit schematic junction at a crossing with expected_revision.", vec!["expected_revision", "sheet_id", "position"]),
+        ("eda.schematic_set_net_label","Edit the name or anchor of an existing schematic net label.",vec!["expected_revision","label_id"]),
+        ("eda.schematic_delete_net_label","Remove a schematic net label.",vec!["expected_revision","label_id"]),
         ("eda.schematic_place_net_label", "Place a net label with explicit-unit position and expected_revision.", vec!["expected_revision", "sheet_id", "position", "name"]),
         ("eda.constraints_set", "Set a supported project or net constraint with expected_revision.", vec!["expected_revision", "scope_kind", "scope_id", "rule_id", "value", "unit"]),
         ("eda.pcb_drag_component","Translate a PCB component and its attached track ends as one edit.",vec!["expected_revision","component_id","position"]),
@@ -203,7 +209,7 @@ impl EdaMcp {
                 let expected_revision = arg_revision(&mut args)?;
                 self.client.execute(expected_revision, Command::Undo { transaction_id: arg_id(&args, "transaction_id")? })
             }
-            "eda.pcb_delete_routed_copper" | "eda.schematic_set_component_values" | "eda.pcb_set_track_widths" | "eda.schematic_add_component" | "eda.schematic_set_component" | "eda.schematic_move_component" | "eda.schematic_set_grid" | "eda.schematic_set_page" | "eda.schematic_delete_component" | "eda.schematic_place_wire" | "eda.schematic_set_wire_vertices" | "eda.schematic_move_wire_segment" | "eda.schematic_delete_wire" | "eda.schematic_place_junction" | "eda.schematic_place_net_label" | "eda.constraints_set" | "eda.outputs_set" | "eda.pcb_slide_track_segment" | "eda.pcb_deform_route_corner" | "eda.pcb_drag_route_junction" | "eda.pcb_drag_via" | "eda.pcb_drag_component" | "eda.pcb_move_component" | "eda.pcb_commit_route" | "eda.pcb_commit_route_with_vias" => {
+            "eda.pcb_delete_routed_copper" | "eda.schematic_set_component_values" | "eda.pcb_set_track_widths" | "eda.schematic_add_component" | "eda.schematic_set_component" | "eda.schematic_move_component" | "eda.schematic_set_grid" | "eda.schematic_set_page" | "eda.schematic_delete_component" | "eda.schematic_place_wire" | "eda.schematic_set_wire_vertices" | "eda.schematic_move_wire_segment" | "eda.schematic_delete_wire" | "eda.schematic_place_junction" | "eda.schematic_set_net_label" | "eda.schematic_delete_net_label" | "eda.schematic_place_net_label" | "eda.constraints_set" | "eda.outputs_set" | "eda.pcb_slide_track_segment" | "eda.pcb_deform_route_corner" | "eda.pcb_drag_route_junction" | "eda.pcb_drag_via" | "eda.pcb_drag_component" | "eda.pcb_move_component" | "eda.pcb_commit_route" | "eda.pcb_commit_route_with_vias" => {
                 let expected_revision = arg_revision(&mut args)?;
                 let command_name = match name {
                     "eda.schematic_add_component" => "add_component",
@@ -220,6 +226,8 @@ impl EdaMcp {
                     "eda.schematic_move_wire_segment" => "move_schematic_wire_segment",
                     "eda.schematic_delete_wire" => "delete_schematic_wire",
                     "eda.schematic_place_junction" => "place_junction",
+                    "eda.schematic_set_net_label" => "set_net_label",
+                    "eda.schematic_delete_net_label" => "delete_net_label",
                     "eda.schematic_place_net_label" => "place_net_label",
                     "eda.constraints_set" => "set_constraint",
                     "eda.outputs_set" => "set_output_job",

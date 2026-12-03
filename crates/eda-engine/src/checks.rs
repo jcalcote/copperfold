@@ -87,7 +87,38 @@ pub fn erc(state: &ProjectState) -> Vec<Finding> {
             }
         }
     }
-    for net in compile(state) {
+    let nets = compile(state);
+    let sheets: HashMap<_, _> = state
+        .schematic
+        .components
+        .iter()
+        .map(|part| (part.id, part.sheet_id))
+        .collect();
+    let pins: HashSet<_> = nets
+        .iter()
+        .flat_map(|net| &net.pins)
+        .map(|pin| (sheets[&pin.component_id], pin.position))
+        .collect();
+    for label in &state.schematic.labels {
+        let attached = pins.contains(&(label.sheet_id, label.position))
+            || state.schematic.wires.iter().any(|wire| {
+                wire.sheet_id == label.sheet_id
+                    && wire.vertices.windows(2).any(|pair| {
+                        crate::connectivity::on_segment(label.position, pair[0], pair[1])
+                    })
+            });
+        if !attached {
+            let mut item = finding(
+                "ERC_FLOATING_NET_LABEL",
+                document_id,
+                vec![label.id],
+                format!("Net label {} has no wire or pin at its anchor", label.name),
+            );
+            item.position = Some(label.position);
+            findings.push(item);
+        }
+    }
+    for net in nets {
         let outputs: Vec<_> = net
             .pins
             .iter()

@@ -50,7 +50,7 @@ fn rotated(point: Point, rotation: u16) -> Point {
     }
 }
 
-fn on_segment(p: Point, a: Point, b: Point) -> bool {
+pub(crate) fn on_segment(p: Point, a: Point, b: Point) -> bool {
     let cross = (i128::from(p.x) - i128::from(a.x)) * (i128::from(b.y) - i128::from(a.y))
         - (i128::from(p.y) - i128::from(a.y)) * (i128::from(b.x) - i128::from(a.x));
     cross == 0
@@ -175,7 +175,7 @@ pub fn compile(state: &ProjectState) -> Vec<CompiledNet> {
     }
     let mut name_anchor = HashMap::<(Id, String), usize>::new();
     for (node, sheet, name) in &labels {
-        if let Some(first) = name_anchor.insert((*sheet, name.clone()), *node) {
+        if let Some(first) = name_anchor.insert((*sheet, name.to_lowercase()), *node) {
             groups.join(first, *node);
         }
     }
@@ -221,7 +221,10 @@ pub fn compile(state: &ProjectState) -> Vec<CompiledNet> {
     }
     let mut nets: Vec<_> = by_root.into_values().collect();
     for net in &mut nets {
-        net.names.sort();
+        net.names
+            .sort_by_cached_key(|name| (name.to_lowercase(), name.clone()));
+        net.names
+            .dedup_by(|a, b| a.to_lowercase() == b.to_lowercase());
         net.pins
             .sort_by_key(|pin| (pin.component_id, pin.symbol_pin_id));
     }

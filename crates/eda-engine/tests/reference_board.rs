@@ -2451,3 +2451,74 @@ fn deleting_routed_copper_is_atomic_and_keeps_pad_membership() {
     assert_eq!(engine.snapshot().pcb.tracks, board.pcb.tracks);
     assert_eq!(engine.snapshot().pcb.vias, board.pcb.vias);
 }
+
+#[test]
+fn editing_net_labels_preserves_identity_and_checks_the_local_anchor() {
+    let mut state = fixture::empty_project("Labels");
+    let sheet_id = state.schematic.sheets[0].id;
+    for y in [0, 1_000] {
+        state.schematic.wires.push(eda_model::Wire {
+            id: Id::new_v4(),
+            sheet_id,
+            vertices: vec![Point::new(0, y), Point::new(1_000, y)],
+        });
+        state.schematic.labels.push(eda_model::NetLabel {
+            id: Id::new_v4(),
+            sheet_id,
+            position: Point::new(500, y),
+            name: if y == 0 { "Sense" } else { "sense" }.into(),
+        });
+    }
+    assert_eq!(connectivity::compile(&state).len(), 1);
+    let original = state.schematic.labels[1].clone();
+    let mut engine = Engine::new(state);
+    engine
+        .execute(
+            engine.revision(),
+            Command::SetNetLabel {
+                label_id: original.id,
+                name: Some("Return".into()),
+                position: None,
+            },
+        )
+        .unwrap();
+    assert_eq!(connectivity::compile(engine.snapshot()).len(), 2);
+    let floating = Coordinate {
+        x: "5".into(),
+        y: "4".into(),
+        unit: Unit::Millimeter,
+    };
+    engine
+        .execute(
+            engine.revision(),
+            Command::SetNetLabel {
+                label_id: original.id,
+                name: Some("sense".into()),
+                position: Some(floating.clone()),
+            },
+        )
+        .unwrap();
+    let findings = checks::erc(engine.snapshot());
+    assert_eq!(findings.len(), 1);
+    assert_eq!(findings[0].rule_id, "ERC_FLOATING_NET_LABEL");
+    assert_eq!(findings[0].position, Some(floating.to_native().unwrap()));
+    assert_eq!(findings[0].object_ids, vec![original.id]);
+    let deletion = engine
+        .execute(
+            engine.revision(),
+            Command::DeleteNetLabel {
+                label_id: original.id,
+            },
+        )
+        .unwrap();
+    assert!(checks::erc(engine.snapshot()).is_empty());
+    engine
+        .execute(
+            engine.revision(),
+            Command::Undo {
+                transaction_id: deletion.transaction_id.unwrap(),
+            },
+        )
+        .unwrap();
+    assert_eq!(checks::erc(engine.snapshot()), findings);
+}
