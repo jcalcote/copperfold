@@ -57,3 +57,7 @@ Applied a 0.16 mm minimum to the running fixture through the shared session. Des
 ## Check fabrication drill size limits
 
 Applied a 0.31–0.95 mm interval on a disposable board. Desktop DRC found 19 holes outside it: eleven 1 mm pad drills and eight 0.30 mm via drills. Selected the J3 pad finding to see its measured and required diameter. [Desktop capture](drill-range.png)
+
+## Set solder mask expansion independently per side
+
+Applied +0.10 mm on top and −0.05 mm on bottom. Generated the fabrication set in the desktop. Gerbonara independently decoded J1’s 2.000 mm top mask, 1.700 mm bottom mask and 1.800 mm copper flash at (3, 12) mm. [Desktop capture](mask-gerbers.png)

@@ -55,3 +55,7 @@ On 2026-12-01 the catalog fixture added independent checks of obround header pad
 An Output Job can include `pick-place.csv`. Each placed PCB component contributes its designator, schematic comment, footprint name, reference position in millimeters, rotation in degrees, and board side. The job includes its byte count and SHA-256 in the generated manifest.
 
 The optional project BOM groups schematic parts by library symbol, comment and footprint. The preview and `bill-of-materials.csv` share the same groups, quantities, and ordered designator lists. Components without a footprint remain in the report.
+
+### Mask expansion per side
+
+The applied project rules `MASK_EXPANSION_TOP` and `MASK_EXPANSION_BOTTOM` give independent radial offsets in mm or mil. Missing or zero offsets reproduce the original land contours. Negative offsets contract openings and suppress fully closed apertures. Rounded lands retain their offset corner radius down to zero. Copper and drills keep their native geometry. Per-pad overrides and via tenting switches remain open.

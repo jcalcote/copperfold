@@ -3,7 +3,7 @@ use crate::geometry::{P, Shape, copper};
 use eda_model::{Id, ProjectRevision, ProjectState};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{Read, Write};
 use std::path::Path;
@@ -159,16 +159,21 @@ impl Item {
 
 fn items_for_layer(state: &ProjectState, layer: &str) -> Vec<Item> {
     let shapes = copper(state);
-    let pads: HashSet<_> = state.pcb.pads.iter().map(|pad| pad.id).collect();
-    let vias: HashSet<_> = state.pcb.vias.iter().map(|via| via.id).collect();
-    let mask = layer.ends_with("mask");
     let bit = if layer.starts_with("top") { 1 } else { 2 };
+    let shapes = if layer.ends_with("mask") {
+        let rules = crate::checks::constraints(state);
+        let expansion = if bit == 1 {
+            rules.top_mask_expansion
+        } else {
+            rules.bottom_mask_expansion
+        };
+        crate::solder_mask::openings(state, &shapes, bit, expansion.unwrap_or_default())
+    } else {
+        shapes
+    };
     shapes
         .into_iter()
-        .filter(|shape| {
-            shape.layers & bit != 0
-                && (!mask || pads.contains(&shape.object_id) || vias.contains(&shape.object_id))
-        })
+        .filter(|s| s.layers & bit != 0)
         .map(|shape| match shape.shape {
             Shape::Circle(at, radius) => Item::Flash {
                 shape: "C",

@@ -30,6 +30,8 @@ pub struct RuleSettings {
     pub annular_ring: Option<i64>,
     pub minimum_hole: Option<i64>,
     pub maximum_hole: Option<i64>,
+    pub top_mask_expansion: Option<i64>,
+    pub bottom_mask_expansion: Option<i64>,
     pub hole_clearance: Option<i64>,
     pub board_edge_clearance: i64,
 }
@@ -46,6 +48,8 @@ impl Default for RuleSettings {
             annular_ring: None,
             minimum_hole: None,
             maximum_hole: None,
+            top_mask_expansion: None,
+            bottom_mask_expansion: None,
             hole_clearance: None,
             board_edge_clearance: mm("0.25"),
         }

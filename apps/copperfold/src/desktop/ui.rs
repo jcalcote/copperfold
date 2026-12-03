@@ -2181,6 +2181,8 @@ impl DesktopApp {
                     "DRC_ANNULAR_RING",
                     "DRC_MIN_HOLE_SIZE",
                     "DRC_MAX_HOLE_SIZE",
+                    "MASK_EXPANSION_TOP",
+                    "MASK_EXPANSION_BOTTOM",
                     "DRC_HOLE_CLEARANCE",
                     "DRC_BOARD_EDGE",
                 ] {

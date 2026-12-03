@@ -18,6 +18,7 @@ pub mod queries;
 pub mod reporting;
 pub mod route_nodes;
 mod shove;
+pub mod solder_mask;
 pub use shove::{install_tracks, push_slide};
 pub mod undo;
 

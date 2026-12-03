@@ -1919,6 +1919,8 @@ fn apply(state: &mut ProjectState, command: Command) -> Result<ApplyEffects, Eng
                     | "DRC_ANNULAR_RING"
                     | "DRC_MIN_HOLE_SIZE"
                     | "DRC_MAX_HOLE_SIZE"
+                    | "MASK_EXPANSION_TOP"
+                    | "MASK_EXPANSION_BOTTOM"
                     | "DRC_HOLE_CLEARANCE"
             );
             let scoped = (scope_kind == "project" && scope_id == state.manifest.id)
@@ -1928,7 +1930,13 @@ fn apply(state: &mut ProjectState, command: Command) -> Result<ApplyEffects, Eng
             if !supported
                 || !scoped
                 || !matches!(unit, Unit::Millimeter | Unit::Mil)
-                || parse_length(&value, unit).map_or(true, |number| number <= 0)
+                || parse_length(&value, unit).map_or(true, |number| {
+                    number <= 0
+                        && !matches!(
+                            rule_id.as_str(),
+                            "MASK_EXPANSION_TOP" | "MASK_EXPANSION_BOTTOM"
+                        )
+                })
             {
                 return Err(EngineError::InvalidGeometry);
             }

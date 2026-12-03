@@ -258,6 +258,8 @@ pub fn constraints(state: &ProjectState) -> RuleSettings {
             "DRC_ANNULAR_RING" => settings.annular_ring = Some(value),
             "DRC_MIN_HOLE_SIZE" => settings.minimum_hole = Some(value),
             "DRC_MAX_HOLE_SIZE" => settings.maximum_hole = Some(value),
+            "MASK_EXPANSION_TOP" => settings.top_mask_expansion = Some(value),
+            "MASK_EXPANSION_BOTTOM" => settings.bottom_mask_expansion = Some(value),
             "DRC_HOLE_CLEARANCE" => settings.hole_clearance = Some(value),
             _ => {}
         }
