@@ -246,3 +246,7 @@ Filter the PCB panel by net name, select a net to highlight its members, then in
 ### Un-route one logical net across copper layers
 
 Route » Un-Route » Net starts a repeated net-pick operation. Hover a pad, via or track to preview the net and the removal counts. Click to remove every track and via of that net in one transaction. Escape or right-click ends picking. Logical pad connections survive for rerouting. Public reference checked 2026-12-03. [Altium documentation](https://www.altium.com/documentation/altium-designer/pcb/routing/interactive)
+
+### Trace a schematic net between its pins
+
+Navigator lists compiled net names and their placed pins. Choosing a net selects its connected wires, labels and explicit junctions, including disconnected drawing regions joined by equivalent labels. Alt-clicking a wire opens that net in Navigator. A pin link centers the actual electrical hotspot and selects the owning component. Public reference checked 2026-12-03. [Altium documentation](https://www.altium.com/documentation/altium-designer/sch-pcb/navigator-panel)

@@ -183,3 +183,5 @@ The desktop also searched the cached official source and displayed the same BC81
 **2026-12-03 · W08/W14, inspect a routed net and its terminals.** Selecting IO_IN reported three pads, two tracks, zero vias and 16.061 mm of planar track. Selecting J3-3 centered the terminal. Select Tracks then exposed both 0.25 mm tracks together in Properties. [Power IO desktop capture](../verification/power-io-workflows/io-tracks.png)
 
 **2026-12-03 · W08, un-route one logical net across copper layers.** Picking U1’s ground pad previewed 18 tracks and eight vias. The click opened GND. Session readback matched every other track, pad, net and component to the baseline. One desktop Undo restored every original track and via. [Power IO desktop capture](../verification/power-io-workflows/unroute-gnd.png)
+
+**2026-12-03 · W02/W03/W04, trace a schematic net between its pins.** Alt-clicking the IO_IN wire at TP4 highlighted both separated drawing regions. Navigator listed J3-3, TP4-1 and U2-2. Following J3-3 centered the IO_IN pin beside J3’s other three nets. [Power IO desktop capture](../verification/power-io-workflows/navigator-pin.png)

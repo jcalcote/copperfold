@@ -1,0 +1,88 @@
+use super::*;
+use eda_engine::connectivity::{CompiledNet, compile};
+
+#[derive(Default)]
+pub(super) struct NetNavigator {
+    revision: Option<ProjectRevision>,
+    nets: Vec<CompiledNet>,
+    selected: Option<Id>,
+}
+impl NetNavigator {
+    fn update(&mut self, state: &ProjectState, revision: Option<ProjectRevision>) {
+        if self.revision != revision {
+            self.nets = compile(state);
+            self.nets
+                .sort_by_cached_key(|net| net.names.first().cloned());
+            self.revision = revision;
+        }
+    }
+}
+impl DesktopApp {
+    pub(super) fn navigate_wire(&mut self, state: &ProjectState, id: Id) {
+        self.sch_nets.update(state, self.revision);
+        if let Some(net) = self
+            .sch_nets
+            .nets
+            .iter()
+            .find(|n| n.drawing_ids.contains(&id))
+        {
+            self.sch_nets.selected = Some(id);
+            self.selection.replace(None);
+            self.selection.ids = net.drawing_ids.clone();
+            self.reveal(PanelTab::Navigator);
+        }
+    }
+    pub(super) fn schematic_nets_panel(&mut self, ui: &mut egui::Ui) {
+        let Some(state) = &self.state else {
+            return;
+        };
+        self.sch_nets.update(state, self.revision);
+        ui.strong("Nets");
+        for net in &self.sch_nets.nets {
+            let Some(&id) = net.drawing_ids.first() else {
+                continue;
+            };
+            let name = net
+                .names
+                .first()
+                .cloned()
+                .unwrap_or_else(|| format!("Unnamed · {} pins", net.pins.len()));
+            let selected = self
+                .sch_nets
+                .selected
+                .is_some_and(|old| net.drawing_ids.contains(&old));
+            if ui.selectable_label(selected, name).clicked() {
+                self.sch_nets.selected = Some(id);
+                self.selection.replace(None);
+                self.selection.ids = net.drawing_ids.clone();
+            }
+        }
+        if let Some(net) = self.sch_nets.nets.iter().find(|n| {
+            self.sch_nets
+                .selected
+                .is_some_and(|id| n.drawing_ids.contains(&id))
+        }) {
+            ui.strong(format!("Pins on net ({})", net.pins.len()));
+            let mut rows: Vec<_> = net
+                .pins
+                .iter()
+                .filter_map(|pin| {
+                    state
+                        .schematic
+                        .components
+                        .iter()
+                        .find(|p| p.id == pin.component_id)
+                        .map(|p| (format!("{}-{}", p.designator, pin.number), pin))
+                })
+                .collect();
+            rows.sort_by(|a, b| a.0.cmp(&b.0));
+            for (name, pin) in rows {
+                if ui.link(name).clicked() {
+                    self.selection.replace(Some(pin.component_id));
+                    self.focused = Some((Tab::Schematic, pin.position));
+                    self.jump_marker = Some((Tab::Schematic, pin.position));
+                }
+            }
+        }
+    }
+}

@@ -25,3 +25,7 @@ Selecting IO_IN reported three pads, two tracks, zero vias and 16.061 mm of plan
 ## Un-route one logical net across copper layers
 
 Picking U1’s ground pad previewed 18 tracks and eight vias. The click opened GND. Session readback matched every other track, pad, net and component to the baseline. One desktop Undo restored every original track and via. [Desktop capture](unroute-gnd.png)
+
+## Trace a schematic net between its pins
+
+Alt-clicking the IO_IN wire at TP4 highlighted both separated drawing regions. Navigator listed J3-3, TP4-1 and U2-2. Following J3-3 centered the IO_IN pin beside J3’s other three nets. [Desktop capture](navigator-pin.png)

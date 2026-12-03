@@ -4,6 +4,7 @@ mod diagnostics;
 mod jump;
 mod net_labels;
 mod route_pick;
+mod schematic_nets;
 mod selection;
 mod similar;
 mod zoom;
@@ -280,6 +281,7 @@ pub struct DesktopApp {
     view_top_copper: bool,
     view_bottom_copper: bool,
     view_connections: bool,
+    sch_nets: schematic_nets::NetNavigator,
     board_net_search: String,
     highlight_net: Option<Id>,
     library_browser: LibraryBrowser,
@@ -389,6 +391,7 @@ impl DesktopApp {
             view_top_copper: true,
             view_bottom_copper: true,
             view_connections: true,
+            sch_nets: Default::default(),
             board_net_search: String::new(),
             highlight_net: None,
             library_browser: LibraryBrowser::default(),
@@ -2491,6 +2494,17 @@ impl DesktopApp {
                 painter.circle_stroke(center, radius, Stroke::new(2., color));
             }
         }
+        if self.tab == Tab::Schematic
+            && self.tool == Tool::Select
+            && response.clicked()
+            && ui.input(|i| i.modifiers.alt)
+            && let Some(id) = response
+                .interact_pointer_pos()
+                .and_then(|p| wire_at(&state, &view, p))
+        {
+            self.navigate_wire(&state, id);
+            return;
+        }
         if self.tool == Tool::Unroute {
             if response.secondary_clicked() {
                 self.tool = Tool::Select;
@@ -3051,6 +3065,7 @@ impl DesktopApp {
         self.revision = None;
         self.eco = None;
         self.diagnostics = Default::default();
+        self.sch_nets = Default::default();
         self.board_net_search.clear();
         self.highlight_net = None;
         self.selection.replace(None);

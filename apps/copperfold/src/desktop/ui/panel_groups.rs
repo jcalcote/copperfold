@@ -155,6 +155,8 @@ impl DesktopApp {
             PanelTab::Navigator | PanelTab::Pcb => {
                 if t == PanelTab::Pcb {
                     self.board_nets_panel(ui);
+                } else {
+                    self.schematic_nets_panel(ui);
                 }
                 if let Some(state) = &self.state {
                     ui.strong("Components");

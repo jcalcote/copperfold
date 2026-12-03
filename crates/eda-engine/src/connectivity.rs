@@ -11,11 +11,12 @@ pub struct CompiledPin {
     pub required: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CompiledNet {
     pub names: Vec<String>,
     pub pins: Vec<CompiledPin>,
     pub wired: bool,
+    pub drawing_ids: Vec<Id>,
 }
 
 struct DisjointSet {
@@ -154,6 +155,7 @@ pub fn compile(state: &ProjectState) -> Vec<CompiledNet> {
             add(label.sheet_id, label.position),
             label.sheet_id,
             label.name.clone(),
+            label.id,
         ));
     }
     let mut groups = DisjointSet::new(nodes.len());
@@ -174,31 +176,18 @@ pub fn compile(state: &ProjectState) -> Vec<CompiledNet> {
         }
     }
     let mut name_anchor = HashMap::<(Id, String), usize>::new();
-    for (node, sheet, name) in &labels {
+    for (node, sheet, name, _) in &labels {
         if let Some(first) = name_anchor.insert((*sheet, name.to_lowercase()), *node) {
             groups.join(first, *node);
         }
     }
     let mut by_root = HashMap::<usize, CompiledNet>::new();
     for (node, pin) in pins {
-        by_root
-            .entry(groups.root(node))
-            .or_insert_with(|| CompiledNet {
-                names: vec![],
-                pins: vec![],
-                wired: false,
-            })
-            .pins
-            .push(pin);
+        by_root.entry(groups.root(node)).or_default().pins.push(pin);
     }
-    for (node, _, name) in labels {
-        let net = by_root
-            .entry(groups.root(node))
-            .or_insert_with(|| CompiledNet {
-                names: vec![],
-                pins: vec![],
-                wired: false,
-            });
+    for (node, _, name, id) in labels {
+        let net = by_root.entry(groups.root(node)).or_default();
+        net.drawing_ids.push(id);
         if !net.names.contains(&name) {
             net.names.push(name);
         }
@@ -209,18 +198,20 @@ pub fn compile(state: &ProjectState) -> Vec<CompiledNet> {
             .first()
             .and_then(|point| positions.get(&(wire.sheet_id, *point)))
         {
-            let net = by_root
-                .entry(groups.root(*first))
-                .or_insert_with(|| CompiledNet {
-                    names: vec![],
-                    pins: vec![],
-                    wired: false,
-                });
+            let net = by_root.entry(groups.root(*first)).or_default();
+            net.drawing_ids.push(wire.id);
             net.wired = true;
+        }
+    }
+    for j in &state.schematic.junctions {
+        let root = groups.root(positions[&(j.sheet_id, j.position)]);
+        if let Some(net) = by_root.get_mut(&root) {
+            net.drawing_ids.push(j.id);
         }
     }
     let mut nets: Vec<_> = by_root.into_values().collect();
     for net in &mut nets {
+        net.drawing_ids.sort_unstable();
         net.names
             .sort_by_cached_key(|name| (name.to_lowercase(), name.clone()));
         net.names
