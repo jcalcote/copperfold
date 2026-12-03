@@ -1647,11 +1647,7 @@ fn apply(state: &mut ProjectState, command: Command) -> Result<ApplyEffects, Eng
                 .iter()
                 .map(Coordinate::to_native)
                 .collect::<Result<Vec<_>, _>>()?;
-            if points.len() < 2
-                || points.windows(2).any(|pair| {
-                    pair[0] == pair[1] || (pair[0].x != pair[1].x && pair[0].y != pair[1].y)
-                })
-            {
+            if !crate::connectivity::valid_wire(&points) {
                 return Err(EngineError::InvalidGeometry);
             }
             let wire = state

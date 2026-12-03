@@ -53,3 +53,7 @@ Changed Nets with multiple names from Error to Warning in Project Options and re
 ## Review and apply schematic reference annotation
 
 Seeded a duplicate C1 and unset C?. The default proposal touched only C?. Selecting Reset duplicate designators offered two changes. Accept restored C1, C2 and C3 with zero ERC findings. [Desktop capture](annotate-proposal.png)
+
+## Edit schematic wire vertices in a coordinate grid
+
+Inserted a vertex into the IO_IN wire at J3. Apply was disabled for the duplicate point and enabled at X = 164 mm. Session readback showed three vertices on the same horizontal line and ERC stayed clear. [Desktop capture](wire-revised.png)

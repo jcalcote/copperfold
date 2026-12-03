@@ -12,6 +12,7 @@ mod route_pick;
 mod schematic_nets;
 mod selection;
 mod similar;
+mod vertices;
 mod zoom;
 use selection::{SchematicFilter, Selection};
 mod documents;
@@ -286,6 +287,7 @@ pub struct DesktopApp {
     diagnostics: diagnostics::Diagnostics,
     show_projects: bool,
     show_properties: bool,
+    wire_vertices: Option<vertices::Vertices>,
     annotate: Option<bool>,
     show_project_options: bool,
     show_messages: bool,
@@ -410,6 +412,7 @@ impl DesktopApp {
             diagnostics: Default::default(),
             show_projects: true,
             show_properties: true,
+            wire_vertices: None,
             annotate: None,
             show_project_options: false,
             show_messages: false,
@@ -1516,6 +1519,9 @@ impl DesktopApp {
                 {
                     ui.strong("Wire");
                     ui.label(format!("{} vertices", wire.vertices.len()));
+                    if ui.button("Edit Vertices…").clicked() {
+                        self.wire_vertices = Some(wire.into());
+                    }
                     ui.label("Drag a vertex or segment to reshape this wire.");
                     if ui.button("Delete Wire").clicked() {
                         self.execute(Command::DeleteSchematicWire { wire_id: wire.id });
@@ -3902,6 +3908,7 @@ impl eframe::App for DesktopApp {
         self.close_dialog(ui.ctx());
         self.save_layout_dialog(ui.ctx());
         self.hole_dialog(ui.ctx());
+        self.vertex_dialog(ui.ctx());
         self.annotation_dialog(ui.ctx());
         self.project_options(ui.ctx());
         self.jump_dialog(ui.ctx());

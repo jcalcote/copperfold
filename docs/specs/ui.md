@@ -314,3 +314,7 @@ Project → Project Options provides No Report, Warning, Error and Fatal Error f
 ### Review and apply schematic reference annotation
 
 Tools → Annotation → Annotate Schematics previews available numbers for unset designators and optionally resets duplicates, retaining an existing occurrence in schematic position order. Accept applies one schematic transaction. PCB synchronization remains a separate ECO. Public reference checked 2026-12-03. [Altium documentation](https://www.altium.com/documentation/altium-designer/schematic/annotating-design-components)
+
+### Edit schematic wire vertices in a coordinate grid
+
+Wire Properties opens an indexed X/Y table in millimeters. Select a row to insert or remove a vertex. Apply checks orthogonality and coincident neighbors, and detects changes to the wire from another session client. Public reference checked 2026-12-03. [Altium documentation](https://www.altium.com/documentation/altium-designer/schematic/creating-circuit-connectivity)

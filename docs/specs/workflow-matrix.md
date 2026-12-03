@@ -217,3 +217,5 @@ The desktop also searched the cached official source and displayed the same BC81
 **2026-12-03 · W04, configure schematic error reporting per project.** Changed Nets with multiple names from Error to Warning in Project Options and reran the seeded conflict. Messages and MCP both reported a warning. A scoped project save recorded the override in the native manifest. [Power IO desktop capture](../verification/power-io-editing/erc-warning.png)
 
 **2026-12-03 · W02/W04/W06, review and apply schematic reference annotation.** Seeded a duplicate C1 and unset C?. The default proposal touched only C?. Selecting Reset duplicate designators offered two changes. Accept restored C1, C2 and C3 with zero ERC findings. [Power IO desktop capture](../verification/power-io-editing/annotate-proposal.png)
+
+**2026-12-03 · W03, edit schematic wire vertices in a coordinate grid.** Inserted a vertex into the IO_IN wire at J3. Apply was disabled for the duplicate point and enabled at X = 164 mm. Session readback showed three vertices on the same horizontal line and ERC stayed clear. [Power IO desktop capture](../verification/power-io-editing/wire-revised.png)

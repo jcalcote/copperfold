@@ -226,3 +226,10 @@ pub fn compile(state: &ProjectState) -> Vec<CompiledNet> {
     });
     nets
 }
+
+pub fn valid_wire(points: &[Point]) -> bool {
+    points.len() >= 2
+        && points
+            .windows(2)
+            .all(|p| p[0] != p[1] && (p[0].x == p[1].x || p[0].y == p[1].y))
+}
