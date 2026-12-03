@@ -1670,12 +1670,25 @@ fn two_layer_route_commits_tracks_and_via_as_one_undo_item() {
         ],
     };
     let result = engine
-        .execute(engine.revision(), command)
+        .execute(engine.revision(), command.clone())
         .expect("two-layer route");
     assert_eq!(result.changed_object_ids.len(), 3);
     assert_eq!(engine.snapshot().pcb.tracks.len(), 2);
     assert_eq!(engine.snapshot().pcb.vias.len(), 1);
     assert_eq!(engine.snapshot().pcb.vias[0].layer_mask, 3);
+    let existing = engine.snapshot().pcb.vias.clone();
+    let branch = engine.execute(engine.revision(), command).unwrap();
+    assert_eq!(branch.changed_object_ids.len(), 2);
+    assert_eq!(existing, engine.snapshot().pcb.vias);
+    engine
+        .execute(
+            engine.revision(),
+            Command::Undo {
+                transaction_id: branch.transaction_id.unwrap(),
+            },
+        )
+        .unwrap();
+
     engine
         .execute(
             engine.revision(),

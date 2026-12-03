@@ -293,6 +293,7 @@ pub struct DesktopApp {
     board_edge: Option<(usize, Vec<Point>)>,
     wire_vertices: Option<vertices::Vertices>,
     annotate: Option<bool>,
+    review_duplicate_vias: bool,
     show_project_options: bool,
     show_messages: bool,
     show_status: bool,
@@ -419,6 +420,7 @@ impl DesktopApp {
             board_edge: None,
             wire_vertices: None,
             annotate: None,
+            review_duplicate_vias: false,
             show_project_options: false,
             show_messages: false,
             show_status: true,
@@ -972,6 +974,10 @@ impl DesktopApp {
                     });
                     if ui.button("Interactive Routing    Ctrl+W").clicked() {
                         self.tool = Tool::Route;
+                        ui.close();
+                    }
+                    if ui.button("Review Duplicate Vias…").clicked() {
+                        self.review_duplicate_vias = true;
                         ui.close();
                     }
                     if ui.button("Gloss All Tracks").clicked() {
@@ -3980,6 +3986,7 @@ impl eframe::App for DesktopApp {
         self.hole_dialog(ui.ctx());
         self.vertex_dialog(ui.ctx());
         self.annotation_dialog(ui.ctx());
+        self.duplicate_via_dialog(ui.ctx());
         self.project_options(ui.ctx());
         self.jump_dialog(ui.ctx());
         self.zoom_dialog(ui.ctx());

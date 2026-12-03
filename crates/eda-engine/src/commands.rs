@@ -2030,12 +2030,17 @@ fn apply(state: &mut ProjectState, command: Command) -> Result<ApplyEffects, Eng
                     vertices: vertices.clone(),
                 });
                 changed.push(id);
-                if index + 1 < parsed.len() {
+                let transition = *vertices.last().expect("validated leg");
+                if index + 1 < parsed.len()
+                    && !state.pcb.vias.iter().any(|v| {
+                        v.net_id == net_id && v.position == transition && v.layer_mask & 3 == 3
+                    })
+                {
                     let id = Id::new_v4();
                     state.pcb.vias.push(Via {
                         id,
                         net_id,
-                        position: *vertices.last().expect("validated leg"),
+                        position: transition,
                         diameter,
                         drill,
                         layer_mask: 3,

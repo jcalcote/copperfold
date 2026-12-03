@@ -116,3 +116,60 @@ impl DesktopApp {
         }
     }
 }
+
+impl DesktopApp {
+    pub(super) fn duplicate_via_dialog(&mut self, ctx: &egui::Context) {
+        if !self.review_duplicate_vias {
+            return;
+        }
+        let Some(state) = &self.state else {
+            return;
+        };
+        let duplicates = eda_engine::route_nodes::duplicate_vias(&state.pcb);
+        let mut remove = None;
+        let dialog = egui::Modal::new(egui::Id::unique("duplicate_vias")).show(ctx, |ui| {
+            ui.heading("Review Duplicate Vias");
+            ui.label(format!("{} exact duplicates", duplicates.len()));
+            egui::ScrollArea::vertical()
+                .max_height(240.)
+                .show(ui, |ui| {
+                    for v in &duplicates {
+                        let net = state
+                            .pcb
+                            .nets
+                            .iter()
+                            .find(|n| n.id == v.net_id)
+                            .map_or("?", |n| n.name.as_str());
+                        ui.label(format!(
+                            "{net} · ({}, {}) mm · Ø {} / {} mm",
+                            selection::width_mm(v.position.x),
+                            selection::width_mm(v.position.y),
+                            selection::width_mm(v.diameter),
+                            selection::width_mm(v.drill)
+                        ));
+                    }
+                });
+            ui.horizontal(|ui| {
+                if ui.button("Close").clicked() {
+                    ui.close();
+                }
+                if ui
+                    .add_enabled(
+                        !duplicates.is_empty(),
+                        egui::Button::new("Remove Duplicates"),
+                    )
+                    .clicked()
+                {
+                    remove = Some(duplicates.iter().map(|v| v.id).collect());
+                    ui.close();
+                }
+            });
+        });
+        if dialog.should_close() {
+            self.review_duplicate_vias = false;
+        }
+        if let Some(object_ids) = remove {
+            self.execute(Command::DeleteRoutedCopper { object_ids });
+        }
+    }
+}

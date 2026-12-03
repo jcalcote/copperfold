@@ -73,3 +73,7 @@ Applied the 0.25 mm drill-spacing constraint to the legacy Power IO copy and ran
 ## Browse PCB rule violations and locate offending copper
 
 Opened the panel from Panels, ran DRC, expanded the four hole-clearance findings and selected a pair. The board zoomed to U2 and the panel showed both GND vias, 0.200002 mm measured and 0.25 mm required. [Desktop capture](violation-detail.png)
+
+## Remove exact duplicate vias and reuse existing layer transitions
+
+Removed two exact duplicates on the disposable routed board. DRC went from four drill-spacing findings to one, Undo restored four, and Redo returned to one. On this fixture only, changed the two remaining adjacent GND drills from 0.30 to 0.25 mm using the session API, retaining 0.60 mm lands. Batch DRC then passed. The original golden fixture retains its historical geometry. [Desktop capture](via-cleanup.png)

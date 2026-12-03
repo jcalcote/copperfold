@@ -334,3 +334,7 @@ New projects carry a 0.25 mm hole-to-hole rule. Existing projects enable it thro
 ### Browse PCB rule violations and locate offending copper
 
 The dockable PCB Rules and Violations panel groups the last DRC run by rule. A selected violation locates its objects and shows measured and required distances. Stale results require a rerun before navigation. New named layouts retain this panel’s visibility. Public reference checked 2026-12-03. [Altium documentation](https://www.altium.com/documentation/altium-designer/pcb/drc/interrogating-resolving-design-violations)
+
+### Remove exact duplicate vias and reuse existing layer transitions
+
+Route → Review Duplicate Vias lists identical net, position, layer span, copper size and bore. Removal retains one via and every existing track. A new routed layer transition through an existing same-net through via reuses that via. The bulk cleanup command is a Copperfold interaction. Public reference checked 2026-12-03. [Altium documentation](https://www.altium.com/documentation/altium-designer/pcb/routing/interactive)
