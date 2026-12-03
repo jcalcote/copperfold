@@ -85,6 +85,9 @@ pub enum Command {
         edge_index: usize,
         position: Coordinate,
     },
+    SetBoardOutline {
+        vertices: Vec<Coordinate>,
+    },
     UnrouteNet {
         net_id: Id,
     },
@@ -1358,6 +1361,17 @@ fn apply(state: &mut ProjectState, command: Command) -> Result<ApplyEffects, Eng
                 position.to_native()?,
             )
             .ok_or(EngineError::InvalidGeometry)?;
+            Ok((vec![state.pcb.board.id], vec![state.pcb.id], vec![]))
+        }
+        Command::SetBoardOutline { vertices } => {
+            let points = vertices
+                .iter()
+                .map(Coordinate::to_native)
+                .collect::<Result<Vec<_>, _>>()?;
+            if !crate::board_shape::valid_outline(&points) {
+                return Err(EngineError::InvalidGeometry);
+            }
+            state.pcb.board.outline = points;
             Ok((vec![state.pcb.board.id], vec![state.pcb.id], vec![]))
         }
         Command::UnrouteNet { net_id } => {

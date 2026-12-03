@@ -291,7 +291,7 @@ pub struct DesktopApp {
     diagnostics: diagnostics::Diagnostics,
     show_projects: bool,
     show_properties: bool,
-    board_edge: Option<(usize, Vec<Point>)>,
+    board_edge: Option<(board_shape::Handle, Vec<Point>)>,
     wire_vertices: Option<vertices::Vertices>,
     annotate: Option<bool>,
     local_versions: Option<history::Versions>,
@@ -945,22 +945,11 @@ impl DesktopApp {
                 }
             });
             ui.menu_button("Design", |ui| {
-                if active && self.tab == Tab::Pcb {
-                    let rectangular = self.state.as_ref().is_some_and(|s| {
-                        s.pcb.board.outline.first().is_some_and(|p| {
-                            eda_engine::board_shape::move_edge(&s.pcb.board.outline, 0, *p)
-                                .is_some()
-                        })
-                    });
-                    if ui
-                        .add_enabled(rectangular, egui::Button::new("Edit Board Shape"))
-                        .clicked()
-                    {
-                        self.reset_editor_interaction();
-                        self.tool = Tool::EditOutline;
-                        self.status = "Drag a white edge handle · Esc to finish".into();
-                        ui.close();
-                    }
+                if active && self.tab == Tab::Pcb && ui.button("Edit Board Shape").clicked() {
+                    self.reset_editor_interaction();
+                    self.tool = Tool::EditOutline;
+                    self.status = "Drag a corner or rectangular edge handle · Esc to finish".into();
+                    ui.close();
                 }
                 if active && self.tab == Tab::Pcb && ui.button("Mounting Holes…").clicked() {
                     self.holes = holes::HoleEditor::new();

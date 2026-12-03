@@ -50,3 +50,62 @@ mod tests {
         }
     }
 }
+
+/// A closed perimeter may touch itself only at consecutive edges' common vertex.
+pub fn valid_outline(points: &[Point]) -> bool {
+    use crate::geometry::{P, segments_intersect};
+    if points.len() < 3 {
+        return false;
+    }
+    let n = points.len();
+    for i in 0..n {
+        let (a, b, c) = (points[i], points[(i + 1) % n], points[(i + 2) % n]);
+        if a == b {
+            return false;
+        }
+        let (a, b, c) = (P::from(a), P::from(b), P::from(c));
+        let (dx, dy) = (b.x - a.x, b.y - a.y);
+        let (ex, ey) = (c.x - b.x, c.y - b.y);
+        if dx * ey == dy * ex && dx * ex + dy * ey <= 0.0 {
+            return false;
+        }
+        for j in i + 2..n {
+            if (j + 1) % n != i
+                && segments_intersect(a, b, points[j].into(), points[(j + 1) % n].into())
+            {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+#[cfg(test)]
+mod polygon_tests {
+    use super::*;
+    #[test]
+    fn accepts_a_notch_but_rejects_crossings_and_folded_edges() {
+        let p = |pairs: &[(i64, i64)]| {
+            pairs
+                .iter()
+                .map(|&(x, y)| Point::new(x, y))
+                .collect::<Vec<_>>()
+        };
+        assert!(valid_outline(&p(&[
+            (0, 0),
+            (4, 0),
+            (4, 2),
+            (2, 2),
+            (2, 4),
+            (0, 4)
+        ])));
+        for invalid in [
+            &[(0, 0), (4, 4), (4, 0), (0, 4)][..],
+            &[(0, 0), (4, 0), (2, 0), (2, 2)],
+            &[(0, 0), (2, 2), (4, 4)],
+            &[(0, 0), (1, 0), (1, 0), (0, 2)],
+        ] {
+            assert!(!valid_outline(&p(invalid)));
+        }
+    }
+}

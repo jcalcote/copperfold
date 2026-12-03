@@ -199,7 +199,7 @@ fn point_segment(p: P, a: P, b: P) -> f64 {
 fn orientation(a: P, b: P, c: P) -> f64 {
     (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
 }
-fn segments_intersect(a: P, b: P, c: P, d: P) -> bool {
+pub(crate) fn segments_intersect(a: P, b: P, c: P, d: P) -> bool {
     let o1 = orientation(a, b, c);
     let o2 = orientation(a, b, d);
     let o3 = orientation(c, d, a);
