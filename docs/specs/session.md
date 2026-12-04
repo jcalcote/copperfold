@@ -43,3 +43,5 @@ Long operations run against a pinned snapshot. A client can cancel before commit
 Tests run these cases on Windows, macOS, and Linux with real processes and the platform's actual IPC primitive. The exact retry deadline is an implementation parameter recorded in the test harness; it must be bounded and not change the one-owner guarantee.
 
 The owner returns modified document IDs from `DocumentStatus`. A close review submits `ResolveDocuments` with its observed project revision and disjoint arrays of dirty IDs to save and discard. The owner holds the project lock across validation, the selected save, and restoration. Cancel sends no operation. A disk error leaves pending discard choices unapplied. [Save-state decision](../adr/0010-document-save-state.md)
+
+During a contested visible open, the desktop confirms that the recorded owner answers a project query before attaching. If an exiting owner still holds the lock after its listener closes, the desktop retries normal lock acquisition for up to two seconds. On Linux the desktop smoke check holds the retiring lock through startup and verifies that a new visible session owns the saved board after release.

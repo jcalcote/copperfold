@@ -64,6 +64,29 @@ def main():
                 if desktop.poll() is None:
                     desktop.terminate()
                 desktop.wait(timeout=10)
+        if os.name == "posix":
+            # Reproduce an exiting owner whose lock outlives its local listener.
+            import fcntl
+            with (folder / ".eda/owner.lock").open("r+b") as retiring, (folder / "restart.log").open("w+") as log:
+                fcntl.flock(retiring, fcntl.LOCK_EX)
+                successor = subprocess.Popen([EDA, "desktop", project], stdout=log, stderr=log)
+                try:
+                    time.sleep(.2)
+                    fcntl.flock(retiring, fcntl.LOCK_UN)
+                    deadline = time.monotonic() + 15
+                    while time.monotonic() < deadline and successor.poll() is None:
+                        replacement = visible_session(project)
+                        if replacement and replacement != session:
+                            break
+                        time.sleep(.1)
+                    else:
+                        log.seek(0)
+                        raise RuntimeError(f"Replacement visible owner failed: {log.read()}")
+                    assert cli(project, "drc")["project_revision"]["session_id"] == replacement
+                finally:
+                    if successor.poll() is None:
+                        successor.terminate()
+                    successor.wait(timeout=10)
         assert cli(project, "project")["project_revision"]["session_id"] != session
         print("Visible desktop session, native IPC, clean routed DRC, save and fresh reopen passed")
 

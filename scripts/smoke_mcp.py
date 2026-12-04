@@ -71,7 +71,9 @@ def main():
         assert {
             "eda.project_get", "eda.constraints_set", "eda.document_save",
             "eda.eco_validate", "eda.outputs_generate", "eda.history_get",
-            "eda.schematic_set_grid",
+            "eda.schematic_set_grid", "eda.filter_objects", "eda.testpoint_report",
+            "eda.set_probe_style", "eda.set_probe_usage", "eda.outputs_set_fabrication",
+            "eda.arrange_components", "eda.pcb_manage_testpoints", "eda.pcb_set_testpoint", "eda.pcb_set_pad_probe_access",
             "eda.schematic_move_wire_segment",
         } <= names
         for tool in tools:
@@ -85,6 +87,12 @@ def main():
         assert gloss["error_code"] is None and gloss["project_revision"] == revision, gloss
         project_id = project_result["result"]["id"]
         schematic_id = next(doc["id"] for doc in project_result["result"]["documents"] if doc["kind"] == "schematic")
+        matched = request("tools/call", {"name": "eda.filter_objects", "arguments": {
+            "document_id": schematic_id, "expression": "IsPart And Designator Like 'J?'"}})["structuredContent"]
+        assert matched["project_revision"] == revision and len(matched["result"]["object_ids"]) == 3, matched
+        probes = request("tools/call", {"name": "eda.testpoint_report", "arguments": {
+            "stage": "fabrication"}})["structuredContent"]
+        assert probes["project_revision"] == revision and probes["result"]["sites"] == [], probes
         page = request("tools/call", {"name": "eda.object_find", "arguments": {"document_id": schematic_id, "limit": 1}})["structuredContent"]
         cursor = page["result"]["next_cursor"]
         assert cursor

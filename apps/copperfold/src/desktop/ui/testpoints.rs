@@ -36,8 +36,12 @@ impl DesktopApp {
         if let Some(site) = rows.iter().find(|p| p.id == id) {
             if let Some(p) = state.pcb.pads.iter().find(|p| p.id == id) {
                 let mut enabled = p.assembly_accessible;
-                if ui.checkbox(&mut enabled,"Probe accessible on component side").on_hover_text("Allow this pad on the mounting face after assembly. Check the physical footprint and component body.").changed(){
-                    self.execute(Command::SetPadProbeAccess{pad_id:id,enabled});
+                if ui
+                    .checkbox(&mut enabled, "Probe accessible on component side")
+                    .on_hover_text("Allow this pad on the mounting face after assembly. Check the physical footprint and component body.")
+                    .changed()
+                {
+                    self.execute(Command::SetPadProbeAccess { pad_id: id, enabled });
                 }
             }
             for stage in [Stage::Fabrication, Stage::Assembly] {
@@ -107,7 +111,9 @@ impl DesktopApp {
                     ui.text_edit_singleline(&mut m.filter);
                     ui.checkbox(&mut m.missing, "Uncovered only");
                 });
-                let coverage=eda_engine::testpoints::coverage(&rows,m.stage);
+                let coverage = eda_engine::testpoints::coverage(&rows, m.stage);
+                let empty = eda_engine::testpoints::Coverage::default();
+                let filter = m.filter.to_lowercase();
                 let i = m.stage.index(m.bottom);
                 let mut scope = Vec::new();
                 egui::ScrollArea::vertical()
@@ -123,20 +129,22 @@ impl DesktopApp {
                                 .iter()
                                 .filter(|p| p.assigned[i] && p.reason[i].is_none())
                                 .count();
-                            let required=eda_engine::probe_rules::usage(s,m.stage,net.id);
-                            let coverage=coverage.get(&net.id);
-                            let valid=coverage.map_or(0,|c|c.valid);
-                            let status=coverage.map_or(if required==Some(0){"Prohibited"}else{"Incomplete"},|c|c.status(required));
-                            if (!m.missing || if required.is_some(){status=="Incomplete"||status=="Illegal"}else{assigned==0})
-                                && net.name.to_lowercase().contains(&m.filter.to_lowercase())
-                            {
+                            let required = eda_engine::probe_rules::usage(s, m.stage, net.id);
+                            let counts = coverage.get(&net.id).unwrap_or(&empty);
+                            let status = counts.status(required);
+                            let missing = match required {
+                                Some(_) => matches!(status, "Incomplete" | "Illegal"),
+                                None => assigned == 0,
+                            };
+                            if (!m.missing || missing) && net.name.to_lowercase().contains(&filter) {
+                                let progress = required.map_or_else(String::new, |r| format!(" ({}/{r})", counts.valid));
                                 scope.push(net.id);
                                 if ui
                                     .selectable_label(
                                         m.net == Some(net.id),
                                         format!(
-                                            "{}     {assigned} assigned / {available} eligible · {status}{}",
-                                            net.name,required.map_or_else(String::new,|r|format!(" ({valid}/{r})"))
+                                            "{}     {assigned} assigned / {available} eligible · {status}{progress}",
+                                            net.name
                                         ),
                                     )
                                     .clicked()
@@ -174,10 +182,14 @@ impl DesktopApp {
                         }
                     }
                 });
-                ui.horizontal_wrapped(|ui|{
-                    rules=ui.button("Testpoint Rules…").clicked();
-                    show=ui.button("Show on PCB").on_hover_text("Mark this stage on the selected copper face").clicked();
-                    if ui.button("Copy Coverage").clicked(){ui.ctx().copy_text(eda_engine::testpoints::coverage_report(s));}
+                ui.horizontal_wrapped(|ui| {
+                    rules = ui.button("Testpoint Rules…").clicked();
+                    show = ui.button("Show on PCB")
+                        .on_hover_text("Mark this stage on the selected copper face")
+                        .clicked();
+                    if ui.button("Copy Coverage").clicked() {
+                        ui.ctx().copy_text(eda_engine::testpoints::coverage_report(s));
+                    }
                 });
                 if let Some(id) = m.net {
                     ui.separator();

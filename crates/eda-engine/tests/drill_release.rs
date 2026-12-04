@@ -54,6 +54,10 @@ fn electrical_report_keeps_long_net_names_independent_and_rejects_unrepresentabl
         count(&ipc_netlist::generate(&s).unwrap()),
         s.pcb.vias.len() + s.pcb.pads.iter().filter(|p| p.net_id.is_some()).count()
     );
+    s.pcb.nets[0].name = "Power  A".into();
+    assert!(ipc_netlist::generate(&s).is_err());
+    s.pcb.nets[0].name = "Power A".into();
+    assert!(ipc_netlist::generate(&s).is_ok());
     s.pcb.pads[1].number = "12345".into();
     assert!(ipc_netlist::generate(&s).is_err());
 }

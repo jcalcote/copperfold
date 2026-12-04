@@ -35,6 +35,9 @@ pub enum Operation {
     ObjectGet {
         object_id: Id,
     },
+    ProbeReport {
+        stage: eda_engine::testpoints::Stage,
+    },
     FilterObjects {
         document_id: Id,
         expression: String,

@@ -292,3 +292,24 @@ fn style_restrictions_drive_manual_and_automatic_assignment_after_eco() {
     );
     assert_eq!(s, before);
 }
+
+#[test]
+fn displayed_csv_preserves_filtered_sites_and_coordinates_in_selected_units() {
+    let mut s = board();
+    let net = s.pcb.nets.iter().find(|n| n.name == "+5V").unwrap().id;
+    testpoints::manage(&mut s, &[net], Stage::Fabrication, false, true).unwrap();
+    let mut rows = testpoints::report_rows(&s, Stage::Fabrication);
+    assert_eq!(rows.len(), 1);
+    let r = &mut rows[0];
+    assert_eq!(r.site, "J2-1");
+    r.net = "Rail, \"A\"".into();
+    let csv = testpoints::report_csv(&[r], true);
+    assert!(csv.starts_with("Net,Site,Object ID,Side,X (mil),Y (mil),Access\r\n"));
+    assert!(csv.contains("\"Rail, \"\"A\"\"\",J2-1,"));
+    assert!(csv.ends_with(&format!(
+        ",Top,{:.6},{:.6},Exposed\r\n",
+        r.position.unwrap().x as f64 / 10000.,
+        r.position.unwrap().y as f64 / 10000.
+    )));
+    assert_eq!(testpoints::report_csv(&[], false).lines().count(), 1);
+}

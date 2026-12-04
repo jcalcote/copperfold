@@ -31,6 +31,37 @@ pub fn run(arguments: &[String]) -> Result<()> {
         .context("attach to project owner")?;
     let response = match action.as_str() {
         "project" => client.request(Operation::ProjectGet)?,
+        "testpoints" => {
+            let [stage] = rest else {
+                bail!("testpoints requires fabrication or assembly");
+            };
+            client.request(Operation::ProbeReport {
+                stage: serde_json::from_value(serde_json::Value::String(stage.clone()))?,
+            })?
+        }
+        "filter" => {
+            let [document, expression] = rest else {
+                bail!("filter requires pcb or schematic and a query expression");
+            };
+            let project = client
+                .request(Operation::ProjectGet)?
+                .result
+                .context("project metadata")?;
+            let docs = project
+                .get("documents")
+                .and_then(|v| v.as_array())
+                .context("project documents")?;
+            let id = docs
+                .iter()
+                .find(|d| d["kind"].as_str() == Some(document))
+                .and_then(|d| d["id"].as_str())
+                .context("document not found")?
+                .parse()?;
+            client.request(Operation::FilterObjects {
+                document_id: id,
+                expression: expression.clone(),
+            })?
+        }
         "erc" => client.request(Operation::ErcRun)?,
         "drc" => client.request(Operation::DrcRun)?,
         "eco" => client.request(Operation::EcoPropose)?,
@@ -81,7 +112,7 @@ pub fn run(arguments: &[String]) -> Result<()> {
         }
     }
     println!("{}", serde_json::to_string_pretty(&response)?);
-    if action == "library-import"
+    if matches!(action.as_str(), "library-import" | "testpoints" | "filter")
         && let Some(error) = response.error_message
     {
         bail!("{error}");

@@ -74,6 +74,9 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
             );
         }
     }
+    if tool == "eda.testpoint_report" {
+        properties.insert("stage".into(), json!({"enum":["fabrication","assembly"]}));
+    }
     if tool == "eda.outputs_set_assembly" {
         properties.insert("output".into(),json!({"enum":["pick_place","bill_of_materials","bom_not_fitted","consolidated_bom","variant_report","placement_centers","placement_pad_one","placement_mils","flip_bottom_y","assembly_drawings","assembly_testpoints","fabrication_testpoints"]}));
     }
@@ -201,6 +204,7 @@ fn definitions() -> Vec<Tool> {
         ("eda.schematic_set_component_values","Set the value of selected components in one transaction.",vec!["expected_revision","component_ids","value"]),
         ("eda.document_get", "Read a document by persistent document_id.", vec!["document_id"]),
         ("eda.object_get", "Read a design object by persistent object_id.", vec!["object_id"]),
+        ("eda.testpoint_report","Return assigned board sites at the selected stage plus the net coverage CSV for both stages.",vec!["stage"]),
         ("eda.filter_objects","Evaluate a schematic or PCB selection expression at the current revision.",vec!["document_id","expression"]),
         ("eda.object_find", "Find objects in a document with kind, revision-bound cursor, and limit.", vec!["document_id"]),
         ("eda.schematic_add_component", "Add a component; provide expected_revision, sheet_id, symbol_id, position, rotation, designator, and value.", vec!["expected_revision", "sheet_id", "symbol_id", "position", "rotation", "designator", "value"]),
@@ -292,6 +296,7 @@ impl EdaMcp {
             "eda.document_status" => self.client.request(Operation::DocumentStatus),
             "eda.document_get" => self.client.request(Operation::DocumentGet { document_id: arg_id(&args, "document_id")? }),
             "eda.object_get" => self.client.request(Operation::ObjectGet { object_id: arg_id(&args, "object_id")? }),
+            "eda.testpoint_report"=>self.client.request(Operation::ProbeReport{stage:serde_json::from_value(args.remove("stage").ok_or("missing stage")?).map_err(|e|e.to_string())?}),
             "eda.filter_objects"=>self.client.request(Operation::FilterObjects{document_id:arg_id(&args,"document_id")?,expression:args.get("expression").and_then(Value::as_str).ok_or("missing expression")?.into()}),
             "eda.object_find" => self.client.request(Operation::ObjectFind {
                 document_id: arg_id(&args, "document_id")?, kind: args.get("kind").and_then(Value::as_str).map(str::to_owned),

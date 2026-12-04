@@ -300,46 +300,68 @@ pub fn manage(
     Ok(ids)
 }
 
-pub fn report(s: &ProjectState, stage: Stage) -> String {
+#[derive(Clone, Debug, Serialize)]
+pub struct ReportRow {
+    pub object_id: Id,
+    pub net: String,
+    pub site: String,
+    pub bottom: bool,
+    pub position: Option<Point>,
+    pub access: &'static str,
+}
+pub fn report_rows(s: &ProjectState, stage: Stage) -> Vec<ReportRow> {
     let nets: HashMap<_, _> = s.pcb.nets.iter().map(|n| (n.id, n.name.as_str())).collect();
-    let mut out = String::new();
-    crate::assembly::csv_row(
-        &mut out,
-        &[
-            "Net",
-            "Site",
-            "Object ID",
-            "Side",
-            "X (mm)",
-            "Y (mm)",
-            "Access",
-        ],
-    );
+    let mut rows = Vec::new();
     for site in sites(s) {
         for bottom in [false, true] {
             let i = stage.index(bottom);
             if site.assigned[i] {
-                let position = |get: fn(Point) -> i64| {
-                    site.position.map_or_else(String::new, |p| {
-                        format!("{:.6}", get(p) as f64 * 0.00000254)
-                    })
-                };
-                crate::assembly::csv_row(
-                    &mut out,
-                    &[
-                        site.net.and_then(|n| nets.get(&n).copied()).unwrap_or(""),
-                        &site.name,
-                        &site.id.to_string(),
-                        if bottom { "Bottom" } else { "Top" },
-                        &position(|p| p.x),
-                        &position(|p| p.y),
-                        site.reason[i].unwrap_or("Exposed"),
-                    ],
-                );
+                rows.push(ReportRow {
+                    object_id: site.id,
+                    net: site
+                        .net
+                        .and_then(|n| nets.get(&n).copied())
+                        .unwrap_or("")
+                        .into(),
+                    site: site.name.clone(),
+                    bottom,
+                    position: site.position,
+                    access: site.reason[i].unwrap_or("Exposed"),
+                });
             }
         }
     }
+    rows
+}
+pub fn report_csv(rows: &[&ReportRow], mils: bool) -> String {
+    let unit = if mils { "mil" } else { "mm" };
+    let mut out = format!("Net,Site,Object ID,Side,X ({unit}),Y ({unit}),Access\r\n");
+    for r in rows {
+        let number = |f: fn(Point) -> i64| {
+            r.position.map_or_else(String::new, |p| {
+                format!(
+                    "{:.6}",
+                    f(p) as f64 * if mils { 0.0001 } else { 0.00000254 }
+                )
+            })
+        };
+        crate::assembly::csv_row(
+            &mut out,
+            &[
+                &r.net,
+                &r.site,
+                &r.object_id.to_string(),
+                if r.bottom { "Bottom" } else { "Top" },
+                &number(|p| p.x),
+                &number(|p| p.y),
+                r.access,
+            ],
+        );
+    }
     out
+}
+pub fn report(s: &ProjectState, stage: Stage) -> String {
+    report_csv(&report_rows(s, stage).iter().collect::<Vec<_>>(), false)
 }
 
 #[derive(Default)]

@@ -93,3 +93,56 @@ fn mixed_or_duplicate_selection_cannot_partially_move_objects() {
         assert_eq!(e.snapshot(), &s);
     }
 }
+
+#[test]
+fn board_edge_alignment_accounts_for_rotation_and_flipped_asymmetric_lands() {
+    let mut s = board();
+    let tp = s
+        .pcb
+        .components
+        .iter()
+        .find(|p| p.designator == "TP1")
+        .unwrap()
+        .footprint_id;
+    let f = s
+        .footprints
+        .footprints
+        .iter_mut()
+        .find(|f| f.id == tp)
+        .unwrap();
+    f.legend.clear();
+    f.pads.truncate(1);
+    f.pads[0].position = Point::new(20, 30);
+    f.pads[0].width = 100;
+    f.pads[0].height = 40;
+    let mut ids = Vec::new();
+    for (name, position, rotation, bottom) in [
+        ("TP1", Point::new(0, 0), 0, false),
+        ("TP2", Point::new(300, 500), 90, true),
+    ] {
+        let c = s
+            .pcb
+            .components
+            .iter_mut()
+            .find(|c| c.designator == name)
+            .unwrap();
+        c.footprint_id = tp;
+        c.position = position;
+        c.rotation = rotation;
+        c.bottom = bottom;
+        ids.push(c.id);
+    }
+    // TP1 spans X [-30, 70], Y [10, 50]. TP2 spans X [250, 290], Y [430, 530].
+    let a = Arrangement {
+        document_id: s.pcb.id,
+        component_ids: ids,
+        reference: None,
+        horizontal: Axis::Minimum,
+        vertical: Axis::Maximum,
+        grid: 1,
+        drag_copper: false,
+    };
+    let moves = a.preview(&s).unwrap();
+    assert_eq!(moves[0].after, Point::new(0, 480));
+    assert_eq!(moves[1].after, Point::new(20, 500));
+}

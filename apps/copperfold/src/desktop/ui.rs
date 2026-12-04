@@ -30,6 +30,7 @@ mod pad_masks;
 mod panel_groups;
 mod pcb_workspace;
 mod preferences;
+mod probe_report;
 mod probe_rules;
 mod query_panel;
 mod sheet_page;
@@ -345,6 +346,7 @@ pub struct DesktopApp {
     queries: [query_panel::Editor; 2],
     drill_preview: drill_plots::Preview,
     arrangement: Option<alignment::Draft>,
+    probe_report: Option<probe_report::Report>,
     probe_cache: testpoints::Cache,
     testpoints: testpoints::Manager,
     variants: variants::Manager,
@@ -497,6 +499,7 @@ impl DesktopApp {
             queries: Default::default(),
             drill_preview: Default::default(),
             arrangement: None,
+            probe_report: None,
             probe_cache: Default::default(),
             testpoints: Default::default(),
             variants: Default::default(),
@@ -938,6 +941,20 @@ impl DesktopApp {
                 if ui.button("Save All").clicked() {
                     self.request(Operation::SaveAll);
                     ui.close();
+                }
+                if active && self.tab == Tab::Pcb {
+                    use eda_engine::testpoints::Stage;
+                    for (label, stage) in [
+                        ("Fabrication Outputs", Stage::Fabrication),
+                        ("Assembly Outputs", Stage::Assembly),
+                    ] {
+                        ui.menu_button(label, |ui| {
+                            if ui.button("Test Point Report…").clicked() {
+                                self.probe_report = Some(probe_report::Report::new(stage));
+                                ui.close();
+                            }
+                        });
+                    }
                 }
                 if ui.button("Generate Outputs").clicked() {
                     self.generate_outputs();
@@ -4293,6 +4310,7 @@ impl eframe::App for DesktopApp {
         self.variant_manager(ui.ctx());
         self.testpoint_manager(ui.ctx());
         self.probe_rule_window(ui.ctx());
+        self.probe_report_window(ui.ctx());
         self.align_dialog(ui.ctx());
         self.drill_preview_window(ui.ctx());
         self.designator_dialog(ui.ctx());

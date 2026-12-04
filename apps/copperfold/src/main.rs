@@ -57,7 +57,7 @@ async fn main() -> anyhow::Result<()> {
         [mode, rest @ ..] if mode == "cli" => cli::run(rest)?,
         _ => {
             eprintln!(
-                "Usage: copperfold project create <directory> <name> | fixture create <directory> | recover inspect <project.edaproj> | recover prior-copy <project.edaproj> <new-directory> | desktop [project.edaproj] | background <project.edaproj> | mcp <project.edaproj> [attach|background|visible] | cli <project.edaproj> <project|erc|drc|eco|apply-eco|save|export|library-search|library-preview|library-import> [arguments]"
+                "Usage: copperfold project create <directory> <name> | fixture create <directory> | recover inspect <project.edaproj> | recover prior-copy <project.edaproj> <new-directory> | desktop [project.edaproj] | background <project.edaproj> | mcp <project.edaproj> [attach|background|visible] | cli <project.edaproj> <project|filter|testpoints|erc|drc|eco|apply-eco|save|export|library-search|library-preview|library-import> [arguments]"
             );
             std::process::exit(2);
         }

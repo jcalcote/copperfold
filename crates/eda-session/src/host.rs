@@ -246,6 +246,15 @@ fn dispatch(
                 ),
             }
         }
+        Operation::ProbeReport { stage } => {
+            let s = engine.snapshot();
+            let rows = eda_engine::testpoints::report_rows(s, stage);
+            Response::ok(
+                request.request_id,
+                revision,
+                serde_json::json!({"stage":stage,"sites":rows,"coverage_csv":eda_engine::testpoints::coverage_report(s)}),
+            )
+        }
         Operation::FilterObjects {
             document_id,
             expression,

@@ -70,6 +70,12 @@ pub fn generate(s: &ProjectState) -> Result<String, ExportError> {
     let mut counter = 0;
     for name in names.values().copied().collect::<BTreeSet<_>>() {
         field(name, 65, "Net name")?;
+        // Parameter readers split an alias value into whitespace-delimited words.
+        if name.contains("  ") {
+            return Err(ExportError::Netlist(format!(
+                "Repeated spaces in net name '{name}' would be lost in an IPC alias"
+            )));
+        }
         if name.len() > 14 || name == "N/C" || name.starts_with("NNAME") || name.contains(' ') {
             let short = loop {
                 counter += 1;

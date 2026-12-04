@@ -222,7 +222,7 @@ fn like(value: &str, pattern: &str) -> bool {
     let pattern: Vec<_> = pattern.to_lowercase().chars().collect();
     let (mut a, mut b, mut star, mut retry) = (0, 0, None, 0);
     while a < value.len() {
-        if b < pattern.len() && (pattern[b] == '?' || pattern[b] == value[a]) {
+        if b < pattern.len() && (pattern[b] == '?' || pattern[b] != '*' && pattern[b] == value[a]) {
             a += 1;
             b += 1;
         } else if b < pattern.len() && pattern[b] == '*' {
