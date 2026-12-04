@@ -13,3 +13,9 @@ Engine regression coverage exercises inaccessible sites, scoped clearing, tentat
 Reopened the saved routed board in a fresh Linux desktop session. In Panels → PCB Filter, applied and favorited `IsFabTestpoint`. List Matches selected seven physical lands and opened PCB List on the selected set. The entries agreed with the fabrication CSV. In SCH Filter, the Connectors helper populated `IsPart And Designator Like 'J*'`. Applying it highlighted J1, J2 and J3 together. The automated engine regression additionally compares through-hole predicates, existence on a layer versus ownership, dimensional comparisons, boolean precedence, stage-specific flags and syntax errors.
 
 ![Seven listed fabrication points in the routed PCB](probe-list.png)
+
+## Placement edits
+
+PCB Filter selected all 17 components. Edit → Align → Align to Grid previewed destinations and moved them in one desktop transaction with Drag connected tracks enabled. DRC returned zero findings at revision 1. Undo restored placement. On the schematic the C2-only grid alignment retained zero ERC findings at revision 3. Next, PCB Filter selected TP1–TP5. Distribute Horizontally held TP1 and TP5 fixed. Moving the three intermediate components with attached copper hit clearance and left revision 4 intact. Clearing Drag connected tracks applied the placement at revision 5. Undo restored the original routed layout at revision 6.
+
+![Distribution halted by an attached-track clearance check](blocked-alignment.png)

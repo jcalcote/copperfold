@@ -1,3 +1,4 @@
+use eda_engine::alignment::symbol_body_corners;
 mod assembly;
 mod board_nets;
 mod board_reports;
@@ -23,6 +24,7 @@ use selection::{SchematicFilter, Selection};
 mod designators;
 mod documents;
 use documents::{CloseTarget, Documents};
+mod alignment;
 mod pad_masks;
 mod panel_groups;
 mod pcb_workspace;
@@ -339,6 +341,7 @@ pub struct DesktopApp {
     drill_group: Option<holes::DrillGroup>,
     panel_mode: holes::PcbPanelMode,
     queries: [query_panel::Editor; 2],
+    arrangement: Option<alignment::Draft>,
     testpoints: testpoints::Manager,
     variants: variants::Manager,
     assembly_search: String,
@@ -488,6 +491,7 @@ impl DesktopApp {
             drill_group: None,
             panel_mode: Default::default(),
             queries: Default::default(),
+            arrangement: None,
             testpoints: Default::default(),
             variants: Default::default(),
             assembly_search: String::new(),
@@ -936,6 +940,7 @@ impl DesktopApp {
             });
             if active && self.tab != Tab::OutputJob {
                 ui.menu_button("Edit", |ui| {
+                    self.align_menu(ui);
                     if ui.button("Find Similar Objects…").clicked() {
                         self.begin_similar();
                         ui.close();
@@ -4264,6 +4269,7 @@ impl eframe::App for DesktopApp {
         self.similar_dialog(ui.ctx());
         self.variant_manager(ui.ctx());
         self.testpoint_manager(ui.ctx());
+        self.align_dialog(ui.ctx());
         self.designator_dialog(ui.ctx());
         self.net_name_dialog(ui.ctx());
     }
@@ -4844,74 +4850,6 @@ fn rotate_schematic_point(point: Point, rotation: u16) -> Point {
 fn symbol_world(position: Point, local: Point, rotation: u16) -> Point {
     let rotated = rotate_schematic_point(local, rotation);
     Point::new(position.x + rotated.x, position.y + rotated.y)
-}
-
-fn symbol_body_corners(symbol: &eda_model::Symbol) -> [Point; 4] {
-    let mut points = symbol.artwork.iter().flat_map(|stroke| &stroke.vertices);
-    if let Some(&first) = points.next() {
-        let (mut min, mut max) = (first, first);
-        for p in points {
-            min.x = min.x.min(p.x);
-            min.y = min.y.min(p.y);
-            max.x = max.x.max(p.x);
-            max.y = max.y.max(p.y);
-        }
-        return [min, Point::new(max.x, min.y), max, Point::new(min.x, max.y)];
-    }
-    let directional = symbol.pins.iter().any(|pin| {
-        pin.position.x != 0 || pin.position.y < 0 || (symbol.pins.len() == 1 && pin.position.y != 0)
-    });
-    if directional {
-        let passive = symbol.pins.len() <= 2 && symbol.pins.iter().all(|pin| pin.position.x == 0);
-        let half_width = if passive { 2.54 } else { 5.0 };
-        let side_y: Vec<_> = symbol
-            .pins
-            .iter()
-            .filter(|pin| pin.position.x != 0)
-            .map(|pin| pin.position.y as f32 / NATIVE_PER_MM)
-            .collect();
-        let top = side_y.iter().copied().fold(-5.0_f32, |a, b| a.min(b - 4.0));
-        let bottom = side_y.iter().copied().fold(5.0_f32, |a, b| a.max(b + 4.0));
-        return [
-            Point::new(
-                (-half_width * NATIVE_PER_MM) as i64,
-                (top * NATIVE_PER_MM) as i64,
-            ),
-            Point::new(
-                (half_width * NATIVE_PER_MM) as i64,
-                (top * NATIVE_PER_MM) as i64,
-            ),
-            Point::new(
-                (half_width * NATIVE_PER_MM) as i64,
-                (bottom * NATIVE_PER_MM) as i64,
-            ),
-            Point::new(
-                (-half_width * NATIVE_PER_MM) as i64,
-                (bottom * NATIVE_PER_MM) as i64,
-            ),
-        ];
-    }
-    let lead = (-2.54 * NATIVE_PER_MM) as i64;
-    let body_end = (-10.0 * NATIVE_PER_MM) as i64;
-    let body_margin = (1.27 * NATIVE_PER_MM) as i64;
-    let min_y = symbol
-        .pins
-        .iter()
-        .map(|pin| pin.position.y)
-        .min()
-        .unwrap_or(0);
-    let max_y = symbol
-        .pins
-        .iter()
-        .map(|pin| pin.position.y)
-        .max()
-        .unwrap_or(0);
-    [
-        Point::new(body_end, min_y - body_margin),
-        Point::new(lead, min_y - body_margin),
-        Point::new(lead, max_y + body_margin),
-        Point::new(body_end, max_y + body_margin),
-    ]
 }
 
 fn segment_snap(view: &View, pointer: Pos2, grid: f32, edge: &[Point]) -> Option<(f32, Point)> {

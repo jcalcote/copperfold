@@ -287,3 +287,5 @@ The desktop also searched the cached official source and displayed the same BC81
 **W07/W09/W10 electrical test access, 2026-12-03.** Linux desktop exercised fabrication and assembly assignment, coverage review, locate, save and release on routed Power IO. Net coverage is side and stage specific. Probe equipment and populated-board physical access remain unverified. [Power IO evidence](../verification/power-io-test/README.md).
 
 **W02/W07/W08 query-based inspection.** PCB Filter selected seven saved probe points after reopen. SCH Filter selected the three connectors. List Matches handed the exact PCB selection to the editable list. Expression tests and the Linux desktop exercise are recorded in [Power IO verification](../verification/power-io-test/README.md).
+
+**W02/W07 batch placement.** Preview and apply component grid alignment in either editor. On the routed fixture the connected PCB snap passed DRC and the C2 schematic snap passed ERC. Distributing five PCB probe components exercised blocked connected drag, placement-only retry and one-step undo. [Linux evidence](../verification/power-io-test/README.md).

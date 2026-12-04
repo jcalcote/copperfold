@@ -59,6 +59,9 @@ pub enum Command {
         bottom: bool,
         assign: bool,
     },
+    ArrangeComponents {
+        arrangement: crate::alignment::Arrangement,
+    },
     SetViaTenting {
         via_ids: Vec<Id>,
         top: Option<bool>,
@@ -1310,6 +1313,11 @@ fn apply(state: &mut ProjectState, command: Command) -> Result<ApplyEffects, Eng
             let ids = crate::testpoints::manage(state, &net_ids, stage, bottom, assign)?;
             Ok((ids, vec![state.pcb.id], vec![]))
         }
+        Command::ArrangeComponents { arrangement } => Ok((
+            arrangement.apply(state)?,
+            vec![arrangement.document_id],
+            vec![],
+        )),
         Command::SetViaTenting {
             via_ids,
             top,

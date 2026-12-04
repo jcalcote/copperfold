@@ -35,6 +35,7 @@ impl Command {
             Self::SetPadProbeAccess { .. } => "Set assembly probe access",
             Self::SetTestpoint { .. } => "Edit testpoint",
             Self::ManageTestpoints { .. } => "Manage testpoints",
+            Self::ArrangeComponents { .. } => "Align components",
             Self::SetViaTenting { .. } => "Set via tenting",
             Self::SetPadExpansions { .. } => "Set pad mask expansions",
             Self::SetDesignatorStroke { .. } => "Set designator stroke widths",
