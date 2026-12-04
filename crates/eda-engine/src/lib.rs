@@ -33,4 +33,5 @@ pub mod assembly_drawing;
 pub mod drill_drawing;
 pub mod filter;
 pub mod ipc_netlist;
+pub mod probe_rules;
 pub mod testpoints;

@@ -1,4 +1,4 @@
-use crate::geometry::{Shape, copper};
+use crate::geometry::{Shape, lands};
 use crate::{EngineError, checks, solder_mask};
 use eda_model::{Id, Point, ProjectState};
 use serde::{Deserialize, Serialize};
@@ -18,6 +18,7 @@ impl Stage {
 }
 pub struct Site {
     pub id: Id,
+    pub via: bool,
     pub net: Option<Id>,
     pub name: String,
     pub position: Option<Point>,
@@ -33,7 +34,7 @@ fn diameter(shape: Shape) -> f64 {
     }
 }
 pub fn sites(s: &ProjectState) -> Vec<Site> {
-    let shapes = copper(s);
+    let shapes = lands(s);
     let rules = checks::constraints(s);
     let masks = [rules.top_mask_expansion, rules.bottom_mask_expansion]
         .into_iter()
@@ -48,34 +49,103 @@ pub fn sites(s: &ProjectState) -> Vec<Site> {
     let copper: HashMap<_, _> = shapes.iter().map(|c| (c.object_id, c)).collect();
     let components: HashMap<_, _> = s.pcb.components.iter().map(|c| (c.id, c)).collect();
     let mut rows = Vec::new();
-    let mut add = |id, net: Option<Id>, name, assigned, owner_side: Option<bool>| {
-        let geom = copper.get(&id);
-        let width = std::array::from_fn(|i| {
-            masks[i].get(&id).map_or(0, |w| {
-                w.min(geom.map_or(0., |g| diameter(g.shape))).round() as i64
-            })
-        });
-        let reason = std::array::from_fn(|i| {
-            if net.is_none() {
-                Some("No net")
-            } else if width[i % 2] == 0 {
-                Some("No exposed copper")
-            } else if i >= 2 && owner_side == Some(i % 2 == 1) {
-                Some("Component mounting face")
+    let styles = [Stage::Fabrication, Stage::Assembly]
+        .map(|stage| crate::probe_rules::style(&s.pcb.applied_constraints, stage, s.manifest.id));
+    let mut occupied = std::array::from_fn::<_, 4, _>(|i| {
+        crate::probe_rules::Occupied::new(styles[i / 2].spacing)
+    });
+    let edge = styles.iter().any(|s| s.edge > 0);
+    let outline: Vec<_> = s
+        .pcb
+        .board
+        .outline
+        .iter()
+        .copied()
+        .map(crate::geometry::P::from)
+        .collect();
+    let prohibited: Vec<HashSet<Id>> = [Stage::Fabrication, Stage::Assembly]
+        .into_iter()
+        .map(|stage| {
+            s.pcb
+                .nets
+                .iter()
+                .filter(|n| crate::probe_rules::usage(s, stage, n.id) == Some(0))
+                .map(|n| n.id)
+                .collect()
+        })
+        .collect();
+    let mut add =
+        |id, net: Option<Id>, name, assigned: [bool; 4], owner_side: Option<bool>, via: bool| {
+            let geom = copper.get(&id);
+            let width = std::array::from_fn(|i| {
+                masks[i].get(&id).map_or(0, |w| {
+                    w.min(geom.map_or(0., |g| diameter(g.shape))).round() as i64
+                })
+            });
+            let center = geom.map(|g| g.shape.center());
+            let hole = geom
+                .and_then(|g| g.drill)
+                .map_or(0, |(_, r)| (2. * r).round() as i64);
+            let edge_gap = if edge {
+                center.map(|p| {
+                    let (inside, gap) =
+                        crate::geometry::board_distance(Shape::Circle(p.into(), 0.), &outline);
+                    if inside { gap } else { 0. }
+                })
             } else {
                 None
-            }
-        });
-        rows.push(Site {
-            id,
-            net,
-            name,
-            position: geom.map(|c| c.shape.center()),
-            assigned,
-            reason,
-            width,
-        });
-    };
+            };
+            let reason = std::array::from_fn(|i| {
+                let style = styles[i / 2];
+                if let Some(p) = center
+                    && assigned[i]
+                {
+                    occupied[i].add(id, p);
+                }
+                if net.is_some_and(|n| prohibited[i / 2].contains(&n)) {
+                    return Some("Testpoints prohibited on this net");
+                }
+                if net.is_none() {
+                    Some("No net")
+                } else if (i % 2 == 0 && style.exclude_top) || (i % 2 == 1 && style.exclude_bottom)
+                {
+                    Some("Board face excluded")
+                } else if (via && style.exclude_vias)
+                    || (!via && hole == 0 && style.exclude_smd)
+                    || (!via && hole > 0 && style.exclude_through)
+                {
+                    Some("Site type excluded")
+                } else if width[i % 2] <= hole {
+                    Some("No exposed copper")
+                } else if i >= 2 && owner_side == Some(i % 2 == 1) {
+                    Some("Component mounting face")
+                } else if width[i % 2] < style.min_land {
+                    Some("Exposed land too small")
+                } else if style.max_drill > 0 && hole > style.max_drill {
+                    Some("Hole exceeds probe maximum")
+                } else if edge_gap.is_some_and(|gap| gap < style.edge as f64) {
+                    Some("Too close to board edge")
+                } else if style.grid > 0
+                    && center.is_some_and(|p| {
+                        p.x.rem_euclid(style.grid) != 0 || p.y.rem_euclid(style.grid) != 0
+                    })
+                {
+                    Some("Off fixture grid")
+                } else {
+                    None
+                }
+            });
+            rows.push(Site {
+                via,
+                id,
+                net,
+                name,
+                position: geom.map(|c| c.shape.center()),
+                assigned,
+                reason,
+                width,
+            });
+        };
     for p in &s.pcb.pads {
         let owner = components.get(&p.component_id);
         add(
@@ -88,10 +158,27 @@ pub fn sites(s: &ProjectState) -> Vec<Site> {
             ),
             p.testpoints,
             owner.filter(|_| !p.assembly_accessible).map(|c| c.bottom),
+            false,
         );
     }
     for v in &s.pcb.vias {
-        add(v.id, Some(v.net_id), "Via".to_owned(), v.testpoints, None);
+        add(
+            v.id,
+            Some(v.net_id),
+            "Via".to_owned(),
+            v.testpoints,
+            None,
+            true,
+        );
+    }
+    for site in &mut rows {
+        if let Some(pos) = site.position {
+            for (i, occupied) in occupied.iter().enumerate() {
+                if site.reason[i].is_none() && occupied.blocked(site.id, pos) {
+                    site.reason[i] = Some("Probe spacing");
+                }
+            }
+        }
     }
     rows.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
     rows
@@ -143,32 +230,70 @@ pub fn manage(
     let rows = sites(s);
     let i = stage.index(bottom);
     let mut changes = HashSet::new();
-    let mut candidates = HashMap::<Id, &Site>::new();
-    let mut covered = HashSet::new();
-    for site in &rows {
-        let Some(net) = site.net.filter(|n| scope.contains(n)) else {
-            continue;
-        };
-        if !assign {
-            if site.assigned[i] {
-                changes.insert(site.id);
+    if assign {
+        let style = crate::probe_rules::style(&s.pcb.applied_constraints, stage, s.manifest.id);
+        let mut occupied = crate::probe_rules::Occupied::new(style.spacing);
+        let mut by_net = HashMap::<Id, Vec<&Site>>::new();
+        for r in &rows {
+            if r.assigned[i]
+                && let Some(pos) = r.position
+            {
+                occupied.add(r.id, pos);
             }
-        } else if site.reason[i].is_none() {
-            if site.assigned[i] {
-                covered.insert(net);
-            }
-            let best = candidates.entry(net).or_insert(site);
-            if site.width[usize::from(bottom)] > best.width[usize::from(bottom)] {
-                *best = site;
+            if let Some(net) = r.net.filter(|n| scope.contains(n)) {
+                by_net.entry(net).or_default().push(r);
             }
         }
+        let mut ordered: Vec<_> = s
+            .pcb
+            .nets
+            .iter()
+            .filter(|n| scope.contains(&n.id))
+            .collect();
+        ordered.sort_by(|a, b| a.name.cmp(&b.name).then(a.id.cmp(&b.id)));
+        for net in ordered {
+            let Some(sites) = by_net.get_mut(&net.id) else {
+                continue;
+            };
+            let required = crate::probe_rules::usage(s, stage, net.id);
+            // With an explicit requirement, a physical site counts once across both faces.
+            let covered = |site: &Site| {
+                site.assigned[i] && site.reason[i].is_none()
+                    || required.is_some() && site.assigned[i ^ 1] && site.reason[i ^ 1].is_none()
+            };
+            let mut need = usize::from(required.unwrap_or(1))
+                .saturating_sub(sites.iter().filter(|r| covered(r)).count());
+            sites.sort_by_key(|r| {
+                let penalty = match style.search_order {
+                    crate::probe_rules::SearchOrder::Largest => false,
+                    crate::probe_rules::SearchOrder::PadsFirst => r.via,
+                    crate::probe_rules::SearchOrder::ViasFirst => !r.via,
+                };
+                (penalty, std::cmp::Reverse(r.width[usize::from(bottom)]))
+            });
+            for r in sites {
+                if need == 0 {
+                    break;
+                }
+                if covered(r) || r.reason[i].is_some() {
+                    continue;
+                }
+                if let Some(pos) = r.position
+                    && !occupied.blocked(r.id, pos)
+                {
+                    occupied.add(r.id, pos);
+                    changes.insert(r.id);
+                    need -= 1;
+                }
+            }
+        }
+    } else {
+        changes.extend(
+            rows.iter()
+                .filter(|r| r.net.is_some_and(|n| scope.contains(&n)) && r.assigned[i])
+                .map(|r| r.id),
+        );
     }
-    changes.extend(
-        candidates
-            .into_iter()
-            .filter(|(n, _)| !covered.contains(n))
-            .map(|(_, s)| s.id),
-    );
     apply(s, &changes, i, assign);
     let mut ids: Vec<_> = changes.into_iter().collect();
     ids.sort();
@@ -212,6 +337,82 @@ pub fn report(s: &ProjectState, stage: Stage) -> String {
                     ],
                 );
             }
+        }
+    }
+    out
+}
+
+#[derive(Default)]
+pub struct Coverage {
+    pub valid: usize,
+    pub illegal: usize,
+    pub top: usize,
+    pub bottom: usize,
+    pub first: Option<(Id, Point)>,
+}
+impl Coverage {
+    pub fn status(&self, required: Option<u16>) -> &'static str {
+        if self.illegal > 0 {
+            "Illegal"
+        } else if required == Some(0) {
+            "Prohibited"
+        } else if self.valid < usize::from(required.unwrap_or(1)) {
+            "Incomplete"
+        } else {
+            "Complete"
+        }
+    }
+}
+pub fn coverage(rows: &[Site], stage: Stage) -> HashMap<Id, Coverage> {
+    let mut map = HashMap::<Id, Coverage>::new();
+    let i = stage.index(false);
+    for r in rows {
+        let Some(net) = r.net else {
+            continue;
+        };
+        let c = map.entry(net).or_default();
+        if c.first.is_none() {
+            c.first = r.position.map(|p| (r.id, p));
+        }
+        c.top += usize::from(r.assigned[i]);
+        c.bottom += usize::from(r.assigned[i + 1]);
+        c.valid += usize::from(
+            (r.assigned[i] && r.reason[i].is_none())
+                || (r.assigned[i + 1] && r.reason[i + 1].is_none()),
+        );
+        c.illegal += usize::from(
+            (r.assigned[i] && r.reason[i].is_some())
+                || (r.assigned[i + 1] && r.reason[i + 1].is_some()),
+        );
+    }
+    map
+}
+pub fn coverage_report(s: &ProjectState) -> String {
+    let mut out = String::from(
+        "Stage,Net,Required sites,Valid sites,Illegal sites,Top assignments,Bottom assignments,Status\r\n",
+    );
+    let rows = sites(s);
+    let mut nets: Vec<_> = s.pcb.nets.iter().collect();
+    nets.sort_by(|a, b| a.name.cmp(&b.name).then(a.id.cmp(&b.id)));
+    for stage in [Stage::Fabrication, Stage::Assembly] {
+        let counts = coverage(&rows, stage);
+        let empty = Coverage::default();
+        for net in &nets {
+            let c = counts.get(&net.id).unwrap_or(&empty);
+            let required = crate::probe_rules::usage(s, stage, net.id);
+            crate::assembly::csv_row(
+                &mut out,
+                &[
+                    &format!("{stage:?}"),
+                    &net.name,
+                    &required.map(|n| n.to_string()).unwrap_or_default(),
+                    &c.valid.to_string(),
+                    &c.illegal.to_string(),
+                    &c.top.to_string(),
+                    &c.bottom.to_string(),
+                    c.status(required),
+                ],
+            );
         }
     }
     out

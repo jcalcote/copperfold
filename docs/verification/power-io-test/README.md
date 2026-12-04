@@ -27,3 +27,11 @@ Enabled top and bottom drawings, the guide, the hit list in mils and the electri
 Gerbonara 1.6.3 decoded 43 electrical records. A separate comparison against the native board checked net, component, pin, layer, XY, land dimensions and hole size. Independently parsed NC hits matched the 20 entries in the coordinate list, both SVG drawings and the guide. The CLI and MCP regenerated all 18 files, including the manifest, byte for byte in the same session. The checked release and its native sources are in [probe-release.zip](probe-release.zip). Extract it and run `scripts/verify_drill_release.py power_io.edaproj outputs` with Gerbonara installed. Machine execution remains unverified.
 
 ![Bottom-side drill review and selected tool](drill-bottom.png)
+
+## Probe-rule ECO and repair
+
+In the Linux desktop, set minimum fabrication probe spacing to 1 mm and the +5 V minimum to two physical sites. The manager opened an ECO with two ready rule rows. Validate and Execute transferred both to the PCB. The attached session found exactly one violation at revision 3. The manager showed +5 V at 1/2. Assign Net chose a second eligible site and DRC returned zero findings at revision 4. Show on PCB exposed all eight fabrication assignments on the top face. Save All persisted the rules and assignments.
+
+![Fabrication sites on the active copper face](fabrication-overlay.png)
+
+Engine tests exercise a default requirement with a net override, double-sided counting, prohibition and inheritance, stage isolation, mask contraction, size, grid, edge, pad/via type and same-face spacing restrictions.

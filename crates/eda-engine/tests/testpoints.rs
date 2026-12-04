@@ -105,3 +105,190 @@ fn dedicated_pad_access_is_explicit_and_keeps_mask_constraints() {
         state.pcb
     );
 }
+
+fn transfer(s: &mut ProjectState) {
+    use eda_engine::eco;
+    let mut e = Engine::new(s.clone());
+    let proposal = eco::propose(e.snapshot(), e.revision());
+    let enabled_row_ids = proposal.rows.iter().map(|r| r.id).collect();
+    e.execute(
+        e.revision(),
+        Command::ApplyEco {
+            proposal,
+            enabled_row_ids,
+        },
+    )
+    .unwrap();
+    *s = e.snapshot().clone();
+}
+#[test]
+fn usage_override_counts_distinct_sites_across_faces_and_detects_prohibition() {
+    use eda_engine::probe_rules as rules;
+    let mut s = board();
+    let net = s.pcb.nets.iter().find(|n| n.name == "+5V").unwrap().id;
+    let stage = Stage::Fabrication;
+    rules::set_usage(&mut s, stage, None, Some(1)).unwrap();
+    rules::set_usage(&mut s, stage, Some(net), Some(2)).unwrap();
+    assert!(rules::usage(&s, stage, net).is_none());
+    transfer(&mut s);
+    assert_eq!(rules::usage(&s, stage, net), Some(2));
+    let id = testpoints::sites(&s)
+        .into_iter()
+        .find(|p| p.name == "J2-1")
+        .unwrap()
+        .id;
+    for bottom in [true, false] {
+        testpoints::set(&mut s, id, stage, bottom, true).unwrap();
+    }
+    assert!(
+        drc(&s)
+            .iter()
+            .any(|f| f.rule_id == "DRC_TESTPOINT_USAGE" && f.object_ids.contains(&net))
+    );
+    assert_eq!(
+        testpoints::manage(&mut s, &[net], stage, false, true)
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(
+        testpoints::manage(&mut s, &[net], stage, true, true)
+            .unwrap()
+            .is_empty()
+    );
+    rules::set_usage(&mut s, stage, Some(net), Some(0)).unwrap();
+    transfer(&mut s);
+    assert!(testpoints::coverage_report(&s).contains("Illegal"));
+    assert!(
+        testpoints::manage(&mut s, &[net], stage, false, true)
+            .unwrap()
+            .is_empty()
+    );
+    for bottom in [false, true] {
+        testpoints::manage(&mut s, &[net], stage, bottom, false).unwrap();
+    }
+    assert!(testpoints::coverage_report(&s).contains("Prohibited"));
+    rules::set_usage(&mut s, stage, Some(net), None).unwrap();
+    transfer(&mut s);
+    assert_eq!(rules::usage(&s, stage, net), Some(1));
+}
+
+#[test]
+fn style_restrictions_drive_manual_and_automatic_assignment_after_eco() {
+    use eda_engine::probe_rules::{SearchOrder, Style, set_style};
+    let mut s = board();
+    let stage = Stage::Fabrication;
+    let id = s.pcb.vias[0].id;
+    let net = s.pcb.vias[0].net_id;
+    for (style, reason) in [
+        (
+            Style {
+                min_land: 10000000,
+                ..Default::default()
+            },
+            "Exposed land too small",
+        ),
+        (
+            Style {
+                max_drill: 1,
+                ..Default::default()
+            },
+            "Hole exceeds probe maximum",
+        ),
+        (
+            Style {
+                edge: 50000000,
+                ..Default::default()
+            },
+            "Too close to board edge",
+        ),
+        (
+            Style {
+                grid: 10000003,
+                ..Default::default()
+            },
+            "Off fixture grid",
+        ),
+        (
+            Style {
+                exclude_top: true,
+                ..Default::default()
+            },
+            "Board face excluded",
+        ),
+        (
+            Style {
+                exclude_vias: true,
+                ..Default::default()
+            },
+            "Site type excluded",
+        ),
+    ] {
+        set_style(&mut s, stage, style).unwrap();
+        transfer(&mut s);
+        assert_eq!(
+            testpoints::sites(&s)
+                .into_iter()
+                .find(|r| r.id == id)
+                .unwrap()
+                .reason[0],
+            Some(reason)
+        );
+        assert!(testpoints::set(&mut s, id, stage, false, true).is_err());
+        assert!(
+            testpoints::sites(&s)
+                .into_iter()
+                .find(|r| r.id == id)
+                .unwrap()
+                .reason[2]
+                .is_none()
+        );
+    }
+    set_style(
+        &mut s,
+        stage,
+        Style {
+            search_order: SearchOrder::ViasFirst,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    transfer(&mut s);
+    let assigned = testpoints::manage(&mut s, &[net], stage, false, true).unwrap();
+    assert_eq!(assigned.len(), 1);
+    assert!(s.pcb.vias.iter().any(|v| v.id == assigned[0]));
+    set_style(
+        &mut s,
+        stage,
+        Style {
+            spacing: 100000000,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    transfer(&mut s);
+    let all: Vec<_> = s.pcb.nets.iter().map(|n| n.id).collect();
+    assert!(
+        testpoints::manage(&mut s, &all, stage, false, true)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        testpoints::sites(&s)
+            .iter()
+            .any(|r| r.reason[0] == Some("Probe spacing"))
+    );
+    let before = s.clone();
+    assert!(
+        set_style(
+            &mut s,
+            stage,
+            Style {
+                max_drill: -1,
+                ..Default::default()
+            }
+        )
+        .is_err()
+    );
+    assert_eq!(s, before);
+}

@@ -179,6 +179,7 @@ pub enum FabricationOutput {
     DrillTrueSize,
     HidePlated,
     HideNonplated,
+    TestCoverage,
     IpcNetlist,
     OmitUnconnected,
 }
@@ -193,6 +194,7 @@ impl FabricationOutput {
             Self::DrillTrueSize => "drill_true_size",
             Self::HidePlated => "hide_plated",
             Self::HideNonplated => "hide_nonplated",
+            Self::TestCoverage => "test_coverage",
             Self::IpcNetlist => "ipc_netlist",
             Self::OmitUnconnected => "omit_unconnected",
         }

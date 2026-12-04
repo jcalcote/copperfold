@@ -73,3 +73,13 @@ Project rules may specify minimum designator stroke width, clearance between dif
 ### Local pad and via mask settings, 2026-12-03
 
 A placed pad may override solder mask radial expansion and a surface-mount pad may also override stencil expansion. Clearing a field restores the corresponding rule. PCB via Properties can tent either face independently, including on a selection of multiple vias. Tenting removes the opening on that side from artwork, inspection and DRC. Drilling and copper connectivity still use the via. Exact duplicate cleanup distinguishes vias with different tenting. [Altium mask rules](https://www.altium.com/documentation/altium-designer/pcb/design-rule-types/mask)
+
+## Testpoint style and usage
+
+Each testing stage has a project style rule with independent allowed faces, allowed site types, minimum exposed land size, maximum bore, minimum center-to-edge distance, fixture grid and minimum same-face center spacing. Zero disables a length constraint. The grid uses native units relative to the board coordinate origin. Placed pads must expose copper outside the bore. Users may prioritize pads or vias before the exposed-width search. The assignment process considers points it has just placed as well as pre-existing points.
+
+A stage's project usage rule sets the minimum number of accessible physical sites per net. A net-specific rule overrides it. Zero prohibits testpoints. Removing the net rule restores inheritance. A pad or via assigned on both sides counts once toward the minimum. The manager preserves existing assignments until the user clears them. Without a usage rule, automatic assignment seeks one point per requested net on the chosen face and DRC has no minimum count to enforce.
+
+Use Tools → Testpoint Manager → Testpoint Rules, edit the project rule, then Review PCB Update to validate and execute its ECO. DRC, assignment, the coverage CSV and board inspection use the applied PCB constraints. Incomplete required coverage locates a constituent on the net. Illegal assigned sites remain locatable. Show on PCB draws a crosshair at each stage assignment on the active copper face. The native rules stream and manifest preserve the style and usage settings through the existing constraint representation. Style uses native integer lengths. Usage uses a site count.
+
+Reference checked 2026-12-03. [Testpoint Rule Types](https://www.altium.com/documentation/altium-designer/pcb/design-rule-types/testpoint) and [Testpoint Manager and testpoint-related queries](https://www.altium.com/documentation/altium-designer/pcb/adding-testpoints). Physical body envelopes, custom fixture origins, rule priority among arbitrary query scopes and online DRC are open.

@@ -131,6 +131,23 @@ pub fn load_project(manifest_path: &Path) -> Result<ProjectState, FormatError> {
     Ok(state)
 }
 
+fn valid_probe_constraint(c: &eda_model::Constraint) -> bool {
+    match c.rule_id.as_str() {
+        "TESTPOINT_FAB_STYLE" | "TESTPOINT_ASSY_STYLE" => {
+            c.scope_kind == "project"
+                && c.unit == "native"
+                && serde_json::from_str::<eda_model::rules::ProbeStyle>(&c.value)
+                    .is_ok_and(eda_model::rules::ProbeStyle::valid)
+        }
+        "TESTPOINT_FAB_USAGE" | "TESTPOINT_ASSY_USAGE" => {
+            matches!(c.scope_kind.as_str(), "project" | "net")
+                && c.unit == "sites"
+                && c.value.parse::<u16>().is_ok()
+        }
+        _ => true,
+    }
+}
+
 pub fn validate_project(state: &ProjectState) -> Result<(), FormatError> {
     let sheet_ids: HashSet<_> = state.schematic.sheets.iter().map(|item| item.id).collect();
     let symbols: HashMap<_, _> = state
@@ -179,6 +196,15 @@ pub fn validate_project(state: &ProjectState) -> Result<(), FormatError> {
         state.pcb.board.id,
     ] {
         unique(id)?;
+    }
+    if state
+        .manifest
+        .constraints
+        .iter()
+        .chain(&state.pcb.applied_constraints)
+        .any(|c| !valid_probe_constraint(c))
+    {
+        return Err(FormatError::Invalid("Invalid testpoint constraint".into()));
     }
     for item in &state.manifest.constraints {
         unique(item.id)?;

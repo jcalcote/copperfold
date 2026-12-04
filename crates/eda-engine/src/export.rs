@@ -339,7 +339,7 @@ fn drill(holes: &BTreeMap<i64, Vec<P>>) -> Result<Vec<u8>, ExportError> {
 type DrillFiles = [(&'static str, BTreeMap<i64, Vec<P>>); 2];
 
 pub(crate) fn board_drills(state: &ProjectState) -> Result<DrillFiles, ExportError> {
-    let plated = copper(state)
+    let plated = crate::geometry::lands(state)
         .into_iter()
         .filter_map(|s| s.drill)
         .map(|(p, r)| (p, r * 2.));
@@ -540,6 +540,12 @@ pub fn generate(
             if enabled(F::DrillCoordinates) {
                 add("drill-coordinates.csv", plot.coordinates().as_bytes())?;
             }
+        }
+        if enabled(F::TestCoverage) {
+            add(
+                "testpoint-coverage.csv",
+                crate::testpoints::coverage_report(state).as_bytes(),
+            )?;
         }
         if enabled(F::IpcNetlist) {
             add(

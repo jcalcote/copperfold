@@ -62,6 +62,15 @@ pub enum Command {
     ArrangeComponents {
         arrangement: crate::alignment::Arrangement,
     },
+    SetProbeStyle {
+        stage: crate::testpoints::Stage,
+        style: crate::probe_rules::Style,
+    },
+    SetProbeUsage {
+        stage: crate::testpoints::Stage,
+        net_id: Option<Id>,
+        count: Option<u16>,
+    },
     SetViaTenting {
         via_ids: Vec<Id>,
         top: Option<bool>,
@@ -1320,6 +1329,20 @@ fn apply(state: &mut ProjectState, command: Command) -> Result<ApplyEffects, Eng
         Command::ArrangeComponents { arrangement } => Ok((
             arrangement.apply(state)?,
             vec![arrangement.document_id],
+            vec![],
+        )),
+        Command::SetProbeStyle { stage, style } => Ok((
+            crate::probe_rules::set_style(state, stage, style)?,
+            vec![state.manifest.id],
+            vec![],
+        )),
+        Command::SetProbeUsage {
+            stage,
+            net_id,
+            count,
+        } => Ok((
+            crate::probe_rules::set_usage(state, stage, net_id, count)?,
+            vec![state.manifest.id],
             vec![],
         )),
         Command::SetViaTenting {

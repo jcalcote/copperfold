@@ -2,8 +2,28 @@ use super::*;
 use eda_engine::testpoints::{Site, Stage, sites};
 
 #[derive(Default)]
+pub(super) struct Cache(Option<(ProjectRevision, std::sync::Arc<Vec<Site>>)>);
+impl Cache {
+    fn get(
+        &mut self,
+        state: &ProjectState,
+        revision: Option<ProjectRevision>,
+    ) -> std::sync::Arc<Vec<Site>> {
+        if let Some((last, rows)) = &self.0
+            && Some(*last) == revision
+        {
+            return rows.clone();
+        }
+        let rows = std::sync::Arc::new(sites(state));
+        self.0 = revision.map(|r| (r, rows.clone()));
+        rows
+    }
+}
+#[derive(Default)]
 pub(super) struct Manager {
     pub open: bool,
+    pub overlay: Option<Stage>,
+    pub rules: Option<super::probe_rules::Draft>,
     stage: Stage,
     bottom: bool,
     net: Option<Id>,
@@ -12,7 +32,8 @@ pub(super) struct Manager {
 }
 impl DesktopApp {
     pub(super) fn testpoint_properties(&mut self, ui: &mut egui::Ui, state: &ProjectState, id: Id) {
-        if let Some(site) = sites(state).into_iter().find(|p| p.id == id) {
+        let rows = self.probe_cache.get(state, self.revision);
+        if let Some(site) = rows.iter().find(|p| p.id == id) {
             if let Some(p) = state.pcb.pads.iter().find(|p| p.id == id) {
                 let mut enabled = p.assembly_accessible;
                 if ui.checkbox(&mut enabled,"Probe accessible on component side").on_hover_text("Allow this pad on the mounting face after assembly. Check the physical footprint and component body.").changed(){
@@ -55,9 +76,9 @@ impl DesktopApp {
         let Some(s) = self.state.as_ref() else {
             return;
         };
-        let rows = sites(s);
+        let rows = self.probe_cache.get(s, self.revision);
         let mut by_net = std::collections::HashMap::<Id, Vec<&Site>>::new();
-        for site in &rows {
+        for site in rows.iter() {
             if let Some(n) = site.net {
                 by_net.entry(n).or_default().push(site);
             }
@@ -65,6 +86,8 @@ impl DesktopApp {
         let mut nets: Vec<_> = s.pcb.nets.iter().collect();
         nets.sort_by(|a, b| a.name.cmp(&b.name).then(a.id.cmp(&b.id)));
         let m = &mut self.testpoints;
+        let mut rules = false;
+        let mut show = false;
         let mut command = None;
         let mut locate = None;
         let mut open = m.open;
@@ -84,6 +107,7 @@ impl DesktopApp {
                     ui.text_edit_singleline(&mut m.filter);
                     ui.checkbox(&mut m.missing, "Uncovered only");
                 });
+                let coverage=eda_engine::testpoints::coverage(&rows,m.stage);
                 let i = m.stage.index(m.bottom);
                 let mut scope = Vec::new();
                 egui::ScrollArea::vertical()
@@ -99,7 +123,11 @@ impl DesktopApp {
                                 .iter()
                                 .filter(|p| p.assigned[i] && p.reason[i].is_none())
                                 .count();
-                            if (!m.missing || assigned == 0)
+                            let required=eda_engine::probe_rules::usage(s,m.stage,net.id);
+                            let coverage=coverage.get(&net.id);
+                            let valid=coverage.map_or(0,|c|c.valid);
+                            let status=coverage.map_or(if required==Some(0){"Prohibited"}else{"Incomplete"},|c|c.status(required));
+                            if (!m.missing || if required.is_some(){status=="Incomplete"||status=="Illegal"}else{assigned==0})
                                 && net.name.to_lowercase().contains(&m.filter.to_lowercase())
                             {
                                 scope.push(net.id);
@@ -107,8 +135,8 @@ impl DesktopApp {
                                     .selectable_label(
                                         m.net == Some(net.id),
                                         format!(
-                                            "{}     {assigned} assigned / {available} eligible",
-                                            net.name
+                                            "{}     {assigned} assigned / {available} eligible · {status}{}",
+                                            net.name,required.map_or_else(String::new,|r|format!(" ({valid}/{r})"))
                                         ),
                                     )
                                     .clicked()
@@ -146,6 +174,11 @@ impl DesktopApp {
                         }
                     }
                 });
+                ui.horizontal_wrapped(|ui|{
+                    rules=ui.button("Testpoint Rules…").clicked();
+                    show=ui.button("Show on PCB").on_hover_text("Mark this stage on the selected copper face").clicked();
+                    if ui.button("Copy Coverage").clicked(){ui.ctx().copy_text(eda_engine::testpoints::coverage_report(s));}
+                });
                 if let Some(id) = m.net {
                     ui.separator();
                     egui::ScrollArea::vertical()
@@ -181,6 +214,24 @@ impl DesktopApp {
                 }
             });
         m.open = open;
+        if rules {
+            m.rules = Some(super::probe_rules::Draft::new(s, m.stage, m.net));
+            m.open = false;
+        }
+        if show {
+            m.open = false;
+            m.overlay = Some(m.stage);
+            self.layer = if m.bottom {
+                Layer::BottomCopper
+            } else {
+                Layer::TopCopper
+            };
+            if m.bottom {
+                self.view_bottom_copper = true;
+            } else {
+                self.view_top_copper = true;
+            }
+        }
         if let Some((id, p)) = locate {
             m.open = false;
             self.selection.replace(Some(id));

@@ -39,6 +39,7 @@ impl DesktopApp {
                 self.drill_preview.open = true;
             }
         });
+        self.fabrication_flag(ui, s, F::TestCoverage, "Testpoint coverage (CSV)");
         self.fabrication_flag(ui, s, F::IpcNetlist, "IPC-D-356A electrical netlist");
         if s.output_job.fabrication_enabled(F::IpcNetlist) {
             self.fabrication_flag(ui, s, F::OmitUnconnected, "Omit unconnected pads");

@@ -70,6 +70,12 @@ pub fn rotate(point: Point, rotation: u16, bottom: bool) -> Point {
 }
 
 pub fn copper(state: &ProjectState) -> Vec<Copper> {
+    build_copper(state, &state.pcb.tracks)
+}
+pub fn lands(state: &ProjectState) -> Vec<Copper> {
+    build_copper(state, &[])
+}
+fn build_copper(state: &ProjectState, tracks: &[eda_model::Track]) -> Vec<Copper> {
     let mut shapes = Vec::new();
     let components: HashMap<_, _> = state
         .pcb
@@ -141,7 +147,7 @@ pub fn copper(state: &ProjectState) -> Vec<Copper> {
             drill: (pad.drill > 0).then_some((center, pad.drill as f64 / 2.0)),
         });
     }
-    for track in &state.pcb.tracks {
+    for track in tracks {
         let layer = match track.layer {
             Layer::TopCopper => 1,
             Layer::BottomCopper => 2,

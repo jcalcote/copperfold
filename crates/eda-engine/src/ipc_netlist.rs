@@ -1,5 +1,5 @@
 //! IPC-D-356A electrical test records for the two-layer board model.
-use crate::{checks, export::ExportError, geometry::copper, solder_mask};
+use crate::{checks, export::ExportError, geometry::lands, solder_mask};
 use eda_model::{Id, PadShape, ProjectState, project::FabricationOutput as F};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
@@ -39,7 +39,7 @@ fn dimension(v: i64) -> Result<i64, ExportError> {
     Ok(n)
 }
 pub fn generate(s: &ProjectState) -> Result<String, ExportError> {
-    let geom = copper(s);
+    let geom = lands(s);
     let rules = checks::constraints(s);
     let masks: Vec<HashSet<Id>> = [rules.top_mask_expansion, rules.bottom_mask_expansion]
         .iter()

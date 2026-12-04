@@ -479,8 +479,40 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
     let mut findings = legend_findings(state, &rules, &shapes);
     if state.pcb.pads.iter().any(|p| p.testpoints.contains(&true))
         || state.pcb.vias.iter().any(|p| p.testpoints.contains(&true))
+        || state
+            .pcb
+            .applied_constraints
+            .iter()
+            .any(|c| c.rule_id.starts_with("TESTPOINT_"))
     {
-        for site in crate::testpoints::sites(state) {
+        let sites = crate::testpoints::sites(state);
+        for stage in [
+            crate::testpoints::Stage::Fabrication,
+            crate::testpoints::Stage::Assembly,
+        ] {
+            let counts = crate::testpoints::coverage(&sites, stage);
+            for net in &state.pcb.nets {
+                let Some(required) = crate::probe_rules::usage(state, stage, net.id) else {
+                    continue;
+                };
+                let valid = counts.get(&net.id).map_or(0, |c| c.valid);
+                if valid < usize::from(required) {
+                    let at = counts.get(&net.id).and_then(|c| c.first);
+                    let mut hit = finding(
+                        "DRC_TESTPOINT_USAGE",
+                        document_id,
+                        at.map_or_else(|| vec![net.id], |(id, _)| vec![id, net.id]),
+                        format!(
+                            "{stage:?} testpoints on {}: {valid} accessible sites, {required} required",
+                            net.name
+                        ),
+                    );
+                    hit.position = at.map(|(_, p)| p);
+                    findings.push(hit);
+                }
+            }
+        }
+        for site in sites {
             for (index, reason) in site.reason.iter().enumerate() {
                 if site.assigned[index]
                     && let Some(reason) = reason

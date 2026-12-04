@@ -67,3 +67,41 @@ impl Default for RuleSettings {
         }
     }
 }
+
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SearchOrder {
+    #[default]
+    Largest,
+    PadsFirst,
+    ViasFirst,
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ProbeStyle {
+    pub min_land: i64,
+    pub max_drill: i64,
+    pub edge: i64,
+    pub grid: i64,
+    pub spacing: i64,
+    pub exclude_top: bool,
+    pub exclude_bottom: bool,
+    pub exclude_smd: bool,
+    pub exclude_through: bool,
+    pub exclude_vias: bool,
+    pub search_order: SearchOrder,
+}
+
+impl ProbeStyle {
+    pub fn valid(self) -> bool {
+        [
+            self.min_land,
+            self.max_drill,
+            self.edge,
+            self.grid,
+            self.spacing,
+        ]
+        .into_iter()
+        .all(|v| v >= 0)
+    }
+}

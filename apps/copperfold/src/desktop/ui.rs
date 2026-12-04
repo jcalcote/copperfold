@@ -30,6 +30,7 @@ mod pad_masks;
 mod panel_groups;
 mod pcb_workspace;
 mod preferences;
+mod probe_rules;
 mod query_panel;
 mod sheet_page;
 mod testpoints;
@@ -344,6 +345,7 @@ pub struct DesktopApp {
     queries: [query_panel::Editor; 2],
     drill_preview: drill_plots::Preview,
     arrangement: Option<alignment::Draft>,
+    probe_cache: testpoints::Cache,
     testpoints: testpoints::Manager,
     variants: variants::Manager,
     assembly_search: String,
@@ -495,6 +497,7 @@ impl DesktopApp {
             queries: Default::default(),
             drill_preview: Default::default(),
             arrangement: None,
+            probe_cache: Default::default(),
             testpoints: Default::default(),
             variants: Default::default(),
             assembly_search: String::new(),
@@ -1369,6 +1372,21 @@ impl DesktopApp {
         ui.checkbox(&mut self.show_pcb_grid, "Show Grid");
         ui.checkbox(&mut self.view_connections, "Connection lines");
         ui.checkbox(&mut self.view_designators, "Component designators");
+        egui::ComboBox::from_label("Testpoints")
+            .selected_text(
+                self.testpoints
+                    .overlay
+                    .map_or("Hidden".into(), |s| format!("{s:?}")),
+            )
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut self.testpoints.overlay, None, "Hidden");
+                for s in [
+                    eda_engine::testpoints::Stage::Fabrication,
+                    eda_engine::testpoints::Stage::Assembly,
+                ] {
+                    ui.selectable_value(&mut self.testpoints.overlay, Some(s), format!("{s:?}"));
+                }
+            });
         ui.checkbox(&mut self.plotted_legend, "Preview plotted overlay");
         ui.checkbox(&mut self.assembly_overlay, "Mark Not Fitted components");
         ui.checkbox(&mut self.view_comments, "Component comments");
@@ -2678,6 +2696,7 @@ impl DesktopApp {
             mode: self.pcb_ui.mode,
             connections: self.view_connections,
             designators: self.view_designators,
+            probes: self.testpoints.overlay,
             plotted: self.plotted_legend,
             assembly_overlay: self.assembly_overlay,
             comments: self.view_comments,
@@ -4273,6 +4292,7 @@ impl eframe::App for DesktopApp {
         self.similar_dialog(ui.ctx());
         self.variant_manager(ui.ctx());
         self.testpoint_manager(ui.ctx());
+        self.probe_rule_window(ui.ctx());
         self.align_dialog(ui.ctx());
         self.drill_preview_window(ui.ctx());
         self.designator_dialog(ui.ctx());
@@ -5271,6 +5291,7 @@ fn draw_schematic(
 
 #[derive(Clone, Copy)]
 struct PcbViewOptions {
+    probes: Option<eda_engine::testpoints::Stage>,
     variant: Option<Id>,
     mask: [bool; 2],
     paste: [bool; 2],
@@ -5476,6 +5497,35 @@ fn draw_pcb_components(
                 },
             ),
         );
+    }
+    if let Some(stage) = options.probes {
+        let bottom = options.active == Layer::BottomCopper;
+        if (bottom && options.bottom) || (!bottom && options.top) {
+            let i = stage.index(bottom);
+            let stroke = Stroke::new(1.5, Color32::from_rgb(108, 242, 222));
+            for id in state
+                .pcb
+                .pads
+                .iter()
+                .filter(|p| p.testpoints[i])
+                .map(|p| p.id)
+                .chain(
+                    state
+                        .pcb
+                        .vias
+                        .iter()
+                        .filter(|p| p.testpoints[i])
+                        .map(|p| p.id),
+                )
+            {
+                if let Some(shape) = by_id.get(&id) {
+                    let at = view.screen(shape.shape.center());
+                    painter.circle_stroke(at, 7., stroke);
+                    painter.line_segment([at - Vec2::X * 10., at + Vec2::X * 10.], stroke);
+                    painter.line_segment([at - Vec2::Y * 10., at + Vec2::Y * 10.], stroke);
+                }
+            }
+        }
     }
 }
 

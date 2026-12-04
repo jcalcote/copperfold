@@ -36,6 +36,8 @@ impl Command {
             Self::SetTestpoint { .. } => "Edit testpoint",
             Self::ManageTestpoints { .. } => "Manage testpoints",
             Self::ArrangeComponents { .. } => "Align components",
+            Self::SetProbeStyle { .. } => "Set testpoint style rule",
+            Self::SetProbeUsage { .. } => "Set testpoint usage rule",
             Self::SetViaTenting { .. } => "Set via tenting",
             Self::SetPadExpansions { .. } => "Set pad mask expansions",
             Self::SetDesignatorStroke { .. } => "Set designator stroke widths",
