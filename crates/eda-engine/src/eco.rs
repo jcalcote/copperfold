@@ -1,8 +1,10 @@
+mod net_changes;
 use crate::connectivity::compile;
 use crate::geometry::{copper, separation};
 use eda_model::{
     BoardComponent, Constraint, Id, Net, PcbPad, Point, ProjectRevision, ProjectState,
 };
+pub use net_changes::{CopperIsland, NetChange};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
@@ -48,6 +50,9 @@ pub enum EcoOperation {
     },
     UpsertNet {
         net: Net,
+    },
+    ReviewNets {
+        change: NetChange,
     },
     RemoveComponent {
         pcb_component_id: Id,
@@ -392,10 +397,18 @@ pub fn propose(state: &ProjectState, revision: ProjectRevision) -> EcoProposal {
             operation: EcoOperation::AddComponent { component, pads },
         });
     }
+    let assigned_pads: HashSet<_> = state
+        .pcb
+        .pads
+        .iter()
+        .filter(|p| p.net_id.is_some())
+        .map(|p| p.id)
+        .collect();
+    let mut desired = Vec::new();
     for net in compile(state) {
-        let Some(name) = net.names.first().cloned() else {
+        if net.names.is_empty() && !net.wired {
             continue;
-        };
+        }
         let mut member_ids = Vec::new();
         let mut dependencies = Vec::new();
         let mut invalid = false;
@@ -422,34 +435,38 @@ pub fn propose(state: &ProjectState, revision: ProjectRevision) -> EcoProposal {
             }
         }
         member_ids.sort();
-        let existing = state
-            .pcb
-            .nets
-            .iter()
-            .find(|old| {
-                let mut old_members = old.member_pad_ids.clone();
-                old_members.sort();
-                old_members == member_ids
-            })
-            .or_else(|| state.pcb.nets.iter().find(|old| old.name == name));
-        let id = existing.map_or_else(Id::new_v4, |old| old.id);
-        let new_net = Net {
-            id,
-            name,
-            member_pad_ids: member_ids,
-        };
-        if existing == Some(&new_net) {
+        let name = net.names.first().cloned().unwrap_or_default();
+        if name.is_empty() && !member_ids.iter().any(|p| assigned_pads.contains(p)) {
             continue;
         }
-        rows.push(EcoRow {
-            id: Id::new_v4(),
-            enabled: true,
-            valid: !invalid,
-            reason: invalid.then(|| "one or more source pins have no mapped PCB pad".into()),
+        let problem = if name.is_empty() {
+            Some(
+                "Name the disconnected schematic branch before updating its routed pads."
+                    .to_owned(),
+            )
+        } else if net.names.len() > 1 {
+            Some(format!(
+                "Resolve conflicting schematic net names: {}",
+                net.names.join(", ")
+            ))
+        } else {
+            invalid.then(|| "One or more source pins have no mapped PCB pad".into())
+        };
+        desired.push(net_changes::Desired {
+            net: Net {
+                id: Id::new_v4(),
+                name: if name.is_empty() {
+                    "(unnamed)".into()
+                } else {
+                    name
+                },
+                member_pad_ids: member_ids,
+            },
             dependencies,
-            operation: EcoOperation::UpsertNet { net: new_net },
+            problem,
         });
     }
+    rows.extend(net_changes::compare(state, &desired));
     let source_ids: HashSet<_> = state
         .schematic
         .components
@@ -470,29 +487,6 @@ pub fn propose(state: &ProjectState, revision: ProjectRevision) -> EcoProposal {
             });
         }
     }
-    let upsert_ids: HashSet<_> = rows
-        .iter()
-        .filter_map(|row| match &row.operation {
-            EcoOperation::UpsertNet { net } => Some(net.id),
-            _ => None,
-        })
-        .collect();
-    let compiled_names: HashSet<_> = compile(state)
-        .into_iter()
-        .flat_map(|net| net.names)
-        .collect();
-    for net in &state.pcb.nets {
-        if !compiled_names.contains(&net.name) && !upsert_ids.contains(&net.id) {
-            rows.push(EcoRow {
-                id: Id::new_v4(),
-                enabled: true,
-                valid: true,
-                reason: None,
-                dependencies: vec![],
-                operation: EcoOperation::RemoveNet { net_id: net.id },
-            });
-        }
-    }
     for source in &state.manifest.constraints {
         let existing = state.pcb.applied_constraints.iter().find(|item| {
             item.rule_id == source.rule_id
@@ -510,6 +504,11 @@ pub fn propose(state: &ProjectState, revision: ProjectRevision) -> EcoProposal {
             rows.iter()
                 .filter_map(|row| match &row.operation {
                     EcoOperation::UpsertNet { net } if net.id == source.scope_id => Some(row.id),
+                    EcoOperation::ReviewNets { change }
+                        if change.before.iter().any(|n| n.id == source.scope_id) =>
+                    {
+                        Some(row.id)
+                    }
                     _ => None,
                 })
                 .collect()
@@ -575,7 +574,11 @@ pub fn validate_rows(proposal: &EcoProposal, enabled: &[Id]) -> Vec<RowCheck> {
         .map(|row| {
             let enabled = row.enabled && selected.contains(&row.id);
             let blocked = row.dependencies.iter().find(|id| !executable.contains(*id));
-            let valid = row.valid && blocked.is_none();
+            let review_problem = match &row.operation {
+                EcoOperation::ReviewNets { change } => change.problem(),
+                _ => None,
+            };
+            let valid = row.valid && blocked.is_none() && review_problem.is_none();
             if enabled && valid {
                 executable.insert(row.id);
             }
@@ -583,9 +586,26 @@ pub fn validate_rows(proposal: &EcoProposal, enabled: &[Id]) -> Vec<RowCheck> {
                 row_id: row.id,
                 valid,
                 enabled,
-                reason: row.reason.clone().or_else(|| {
-                    blocked.map(|id| format!("Requires enabled and valid change {id}"))
-                }),
+                reason: row
+                    .reason
+                    .clone()
+                    .or_else(|| review_problem.map(str::to_owned))
+                    .or_else(|| {
+                        blocked.map(|id| {
+                            let prerequisite = proposal.rows.iter().find(|r| r.id == *id);
+                            match prerequisite.map(|r| &r.operation) {
+                                Some(EcoOperation::AddComponent { component, .. }) => format!(
+                                    "Requires Add {} to be enabled and valid",
+                                    component.designator
+                                ),
+                                Some(EcoOperation::UpsertNet { net }) => format!(
+                                    "Requires the {} net update to be enabled and valid",
+                                    net.name
+                                ),
+                                _ => format!("Requires enabled and valid change {id}"),
+                            }
+                        })
+                    }),
                 dependencies: row.dependencies.clone(),
             }
         })
@@ -644,6 +664,7 @@ pub fn execute(state: &mut ProjectState, proposal: &EcoProposal, enabled: &[Id])
                     });
                 }
             }
+            EcoOperation::ReviewNets { change } => change.apply(state),
             EcoOperation::UpsertNet { net } => {
                 if let Some(existing) = state.pcb.nets.iter_mut().find(|old| old.id == net.id) {
                     *existing = net.clone();

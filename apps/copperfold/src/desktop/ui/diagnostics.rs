@@ -40,7 +40,7 @@ pub(super) struct Diagnostics {
     pub(super) marker: Option<(Tab, Point, ProjectRevision)>,
 }
 
-fn object_name(state: &ProjectState, id: Id) -> String {
+pub(super) fn object_name(state: &ProjectState, id: Id) -> String {
     if let Some(part) = state.schematic.components.iter().find(|c| c.id == id) {
         return part.designator.clone();
     }

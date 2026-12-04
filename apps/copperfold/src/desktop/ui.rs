@@ -5,6 +5,7 @@ mod board_reports;
 mod board_shape;
 mod cross_select;
 mod diagnostics;
+mod eco_nets;
 mod history;
 mod holes;
 mod jump;
@@ -1141,6 +1142,10 @@ impl DesktopApp {
                 }
             });
             ui.menu_button("Design", |ui| {
+                if active && self.tab == Tab::Schematic && ui.button("Update PCB Document").clicked() {
+                    self.propose();
+                    ui.close();
+                }
                 if active && self.tab == Tab::Pcb && ui.button("Edit Board Shape").clicked() {
                     self.reset_editor_interaction();
                     self.tool = Tool::EditOutline;
@@ -3985,6 +3990,7 @@ impl DesktopApp {
                                         let pads:Vec<_>=state.into_iter().flat_map(|s|&s.pcb.pads).filter(|p|affected_pad_ids.contains(&p.id)).map(|p|p.number.as_str()).collect();
                                         format!("{name}: {fp} · changed pads [{}] · {} routes may detach",pads.join(", "),affected_route_ids.len())
                                     }
+                                    EcoOperation::ReviewNets {change} => eco_nets::heading(change),
                                     EcoOperation::UpsertNet { net } => {
                                         let old = self.state.as_ref().and_then(|s| s.pcb.nets.iter().find(|n| n.id == net.id));
                                         let mut label = format!("Update net {} ({} pads)", net.name, net.member_pad_ids.len());
@@ -4012,10 +4018,11 @@ impl DesktopApp {
                                     else {ui.colored_label(Color32::YELLOW,if enabled{"Pending"}else{"Skipped"});}
                                 }else if let Some(check)=self.eco_checks.get(&row.id){
                                     ui.label(if !check.enabled{"Skipped"}else if check.valid{"Checked"}else{"Blocked"});
-                                }else{ui.label(if row.valid {"Ready"} else {"Invalid"});}
+                                }else{ui.label(if !row.valid {"Invalid"} else if matches!(&row.operation, EcoOperation::ReviewNets {change} if change.problem().is_some()) {"Needs review"} else {"Ready"});}
                                 if let Some(reason)=self.eco_checks.get(&row.id).and_then(|check|check.reason.as_ref()).or(row.reason.as_ref()){ui.label(reason);}
 
                             });
+                            if let EcoOperation::ReviewNets {change}=&row.operation { self.review_nets(ui,row.id,change,&proposal,editable); }
                         }
                     });
                 if ui.add_enabled(editable && !proposal.rows.is_empty(),egui::Button::new("Validate Changes")).clicked() {
