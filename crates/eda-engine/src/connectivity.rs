@@ -134,6 +134,11 @@ fn junctions_with_pins(
 }
 
 pub fn compile(state: &ProjectState) -> Vec<CompiledNet> {
+    compile_islands(state, true)
+}
+
+/// Physical islands keep disconnected runs separate even if their labels match.
+pub(crate) fn compile_islands(state: &ProjectState, join_labels: bool) -> Vec<CompiledNet> {
     let mut positions = HashMap::<(Id, Point), usize>::new();
     let mut nodes = Vec::<(Id, Point)>::new();
     let mut add = |sheet_id: Id, point: Point| {
@@ -202,10 +207,12 @@ pub fn compile(state: &ProjectState) -> Vec<CompiledNet> {
             }
         }
     }
-    let mut name_anchor = HashMap::<(Id, String), usize>::new();
-    for (node, sheet, name, _) in &labels {
-        if let Some(first) = name_anchor.insert((*sheet, name.to_lowercase()), *node) {
-            groups.join(first, *node);
+    if join_labels {
+        let mut name_anchor = HashMap::<(Id, String), usize>::new();
+        for (node, sheet, name, _) in &labels {
+            if let Some(first) = name_anchor.insert((*sheet, name.to_lowercase()), *node) {
+                groups.join(first, *node);
+            }
         }
     }
     let mut by_root = HashMap::<usize, CompiledNet>::new();

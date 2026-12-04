@@ -372,6 +372,8 @@ pub enum EngineError {
     InvalidGeometry,
     #[error("schematic drag would change net connectivity")]
     ConnectivityChanged,
+    #[error("Schematic drag would connect to {pin}")]
+    SchematicPinConflict { pin: String, position: Point },
     #[error("Slide blocked: {0}")]
     SlideBlocked(&'static str),
     #[error("Slide blocked: {reason}")]
@@ -405,7 +407,7 @@ impl EngineError {
             Self::UnknownId => "UnknownId",
             Self::IncompatibleHistory(_) => "IncompatibleHistory",
             Self::InvalidGeometry => "InvalidGeometry",
-            Self::ConnectivityChanged => "ConnectivityChanged",
+            Self::ConnectivityChanged | Self::SchematicPinConflict { .. } => "ConnectivityChanged",
             Self::InvalidRotation => "InvalidRotation",
             Self::MissingLibraryObject => "MissingLibraryObject",
             Self::ComponentDragBlocked(_) => "ComponentDragBlocked",
@@ -771,7 +773,7 @@ fn translated_pin(position: Point, local: Point, rotation: u16) -> Result<Point,
     ))
 }
 
-fn simplify_collinear_wire(vertices: &[Point]) -> Vec<Point> {
+pub(crate) fn simplify_collinear_wire(vertices: &[Point]) -> Vec<Point> {
     let mut simple = Vec::with_capacity(vertices.len());
     for &point in vertices {
         if simple.last() == Some(&point) {
@@ -1166,88 +1168,7 @@ pub fn move_schematic_wire_segment(
     segment_index: usize,
     target: Point,
 ) -> Result<(), EngineError> {
-    apply_wire_segment_move(state, wire_id, segment_index, target).map(|_| ())
-}
-
-fn apply_wire_segment_move(
-    state: &mut ProjectState,
-    wire_id: Id,
-    segment_index: usize,
-    target: Point,
-) -> Result<Vec<Id>, EngineError> {
-    let wire_index = state
-        .schematic
-        .wires
-        .iter()
-        .position(|wire| wire.id == wire_id)
-        .ok_or(EngineError::UnknownId)?;
-    let wire = &state.schematic.wires[wire_index];
-    let end = segment_index
-        .checked_add(2)
-        .ok_or(EngineError::InvalidGeometry)?;
-    let pair = wire
-        .vertices
-        .get(segment_index..end)
-        .ok_or(EngineError::InvalidGeometry)?;
-    let (a, b) = (pair[0], pair[1]);
-    let (moved_a, moved_b) = if a.x == b.x && a.y != b.y {
-        (Point::new(target.x, a.y), Point::new(target.x, b.y))
-    } else if a.y == b.y && a.x != b.x {
-        (Point::new(a.x, target.y), Point::new(b.x, target.y))
-    } else {
-        return Err(EngineError::InvalidGeometry);
-    };
-    if a == moved_a {
-        return Ok(Vec::new());
-    }
-    let mut changed = wire.vertices[..segment_index].to_vec();
-    changed.extend([a, moved_a, moved_b, b]);
-    changed.extend_from_slice(&wire.vertices[end..]);
-    let mut path = simplify_collinear_wire(&changed);
-    path.dedup();
-    if !crate::connectivity::valid_wire(&path) {
-        return Err(EngineError::InvalidGeometry);
-    }
-    let sheet = wire.sheet_id;
-    let original_nets = net_membership(state);
-    let original = std::mem::replace(&mut state.schematic.wires[wire_index].vertices, path);
-    let mut moved_labels = Vec::new();
-    for (index, label) in state.schematic.labels.iter_mut().enumerate() {
-        let anchor = label.position;
-        // A hotspot at a retained end stays with its pin or jog. Interior
-        // hotspots follow the selected run, keeping their along-wire coordinate.
-        if label.sheet_id != sheet || !crate::connectivity::on_segment(anchor, a, b) {
-            continue;
-        }
-        if (anchor == a || anchor == b)
-            && state.schematic.wires[wire_index]
-                .vertices
-                .windows(2)
-                .any(|p| crate::connectivity::on_segment(anchor, p[0], p[1]))
-        {
-            continue;
-        }
-        moved_labels.push((index, anchor));
-        label.position = if a.x == b.x {
-            Point::new(moved_a.x, anchor.y)
-        } else {
-            Point::new(anchor.x, moved_a.y)
-        };
-    }
-    if net_membership(state) != original_nets {
-        state.schematic.wires[wire_index].vertices = original;
-        for (index, anchor) in moved_labels {
-            state.schematic.labels[index].position = anchor;
-        }
-        return Err(EngineError::ConnectivityChanged);
-    }
-    let mut ids = vec![wire_id];
-    ids.extend(
-        moved_labels
-            .iter()
-            .map(|&(index, _)| state.schematic.labels[index].id),
-    );
-    Ok(ids)
+    crate::wire_slide::apply(state, wire_id, segment_index, target).map(|_| ())
 }
 
 type ApplyEffects = (Vec<Id>, Vec<Id>, Vec<Id>);
@@ -2196,7 +2117,7 @@ fn apply(state: &mut ProjectState, command: Command) -> Result<ApplyEffects, Eng
             target,
         } => {
             let changed =
-                apply_wire_segment_move(state, wire_id, segment_index, target.to_native()?)?;
+                crate::wire_slide::apply(state, wire_id, segment_index, target.to_native()?)?;
             Ok((changed, vec![state.schematic.id], vec![]))
         }
         Command::DeleteSchematicWire { wire_id } => {

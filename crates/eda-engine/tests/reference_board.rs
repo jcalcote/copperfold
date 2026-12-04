@@ -768,33 +768,6 @@ fn dragged_wire_vertex_keeps_orthogonal_edges_and_fixed_label_anchor() {
 }
 
 #[test]
-fn segment_drag_rejects_breaking_a_branched_net() {
-    let mut state = fixture::power_io();
-    let before = state.clone();
-    let y = eda_model::units::parse_length("35", Unit::Millimeter).expect("rail y");
-    let wire = state
-        .schematic
-        .wires
-        .iter()
-        .find(|wire| {
-            wire.vertices.len() == 2
-                && wire.vertices[0].y == y
-                && wire.vertices[1].y == y
-                && (wire.vertices[0].x - wire.vertices[1].x).abs() > 20_000_000
-        })
-        .expect("branched rail");
-    let id = wire.id;
-    let result = eda_engine::commands::move_schematic_wire_segment(
-        &mut state,
-        id,
-        0,
-        Point::new(0, y + 393_701),
-    );
-    assert_eq!(result, Err(eda_engine::EngineError::ConnectivityChanged));
-    assert_eq!(state, before);
-}
-
-#[test]
 fn schematic_fanout_uses_the_requested_snap_grid() {
     let mut engine = Engine::new(fixture::power_io());
     let before = engine.snapshot().clone();

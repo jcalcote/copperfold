@@ -29,3 +29,16 @@ On 2026-12-03 the Linux desktop opened a disposable copy of routed Power IO. Bef
 After the fix, the same drag formed two orthogonal jogs and carried the IO_IN hotspot down. ERC returned zero findings at revision 1. Undo restored the straight wire and label together. Dragging up a short distance succeeded with zero ERC findings at revision 3. Extending the upward drag past the neighboring U2-1 pin was rejected at revision 3. The accepted upper position survived Save All and reopening. Dragging that reopened segment back through the pin baseline and down again kept the label attached and passed ERC. [Reopened wire dragged below the pins](tp4-labeled-wire.png)
 
 The engine regression checks both directions on the horizontal IO_IN and vertical LED_A wires. It compares the compiled nets, checks the other label coordinates and returns the segment to its original line. Undo restores the wire and label geometry together. [Regression](../../../crates/eda-engine/tests/reference_board.rs)
+
+## Drag the branched +5V rail
+
+On 2026-12-04 the Linux desktop opened a disposable copy of routed Power IO. Before this change, dragging the U1-3 to J2-1 rail down was rejected at revision 0. The following run used pointer input in the desktop and read-only inspection of its live project session.
+
+| Gesture | Observed result |
+| --- | --- |
+| Select the +5V rail and drag it down one 0.5 mm grid step. | Four rings marked the prospective T-junctions. The C2, C3 and R1 wires shortened, the TP2 wire lengthened, and the +5V label followed. Both rail ends stayed attached to their pins. Readback at revision 1 found five changed wires, four moved junctions and one moved label. ERC reported zero findings and Update PCB proposed zero rows. [Live preview](rail-branch-preview.png) |
+| Drag the middle segment back to its starting line and release. | The rail returned to two vertices. At revision 2 every wire, label, junction, component and pin binding matched its baseline data exactly. |
+| Undo once, then drag the rail down past J2-2. | Undo restored the entire one-step offset. The blocked preview circled J2-2 on GND and named the pin beside the pointer. Releasing kept revision 3 and the last accepted geometry. [Blocked drag](rail-blocked-j2.png) |
+| Save All and reopen in a fresh desktop owner. | Readback matched the accepted one-step geometry exactly. ERC again returned zero findings. |
+
+The regression also covers a vertical rail with an implicit T-junction, a branch drawn toward the rail, and two physically separate wires carrying the same net name. A drag joining those separate runs is rejected atomically. [Fixture regression](../../../crates/eda-engine/tests/schematic_rail.rs)

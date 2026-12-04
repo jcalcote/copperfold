@@ -2616,7 +2616,7 @@ impl DesktopApp {
                         segment_index,
                         position,
                     ) {
-                        rejected_wire_drag = Some((position, error.to_string()));
+                        rejected_wire_drag = Some((position, error));
                     }
                 } else if let Some(id) = self.selection.single()
                     && let Err(error) = eda_engine::commands::move_schematic_component_with_grid(
@@ -2711,14 +2711,48 @@ impl DesktopApp {
         let mut label_rects = Vec::new();
         if self.tab == Tab::Schematic {
             label_rects = self.paint_sheet(&painter, &state, &view, &self.selection);
-            if let Some((position, reason)) = rejected_wire_drag {
-                painter.text(
-                    view.screen(position) + Vec2::new(12.0, 12.0),
-                    egui::Align2::LEFT_TOP,
-                    reason,
-                    egui::FontId::proportional(13.0),
-                    Color32::from_rgb(160, 20, 20),
+            if let Some((position, error)) = rejected_wire_drag {
+                let cursor = view.screen(position);
+                if let eda_engine::EngineError::SchematicPinConflict { position: pin, .. } = &error
+                {
+                    let at = view.screen(*pin);
+                    let stroke = Stroke::new(2., Color32::from_rgb(185, 37, 32));
+                    painter.circle_stroke(at, 8., stroke);
+                    painter.line_segment([cursor, at], stroke);
+                }
+                let galley = painter.layout(
+                    error.to_string(),
+                    egui::FontId::proportional(13.),
+                    Color32::WHITE,
+                    (rect.width() - 16.).max(32.),
                 );
+                let at = (cursor + Vec2::new(12., 12.)).clamp(
+                    rect.min,
+                    (rect.max - galley.size() - Vec2::splat(4.)).max(rect.min),
+                );
+                painter.rect_filled(
+                    Rect::from_min_size(at, galley.size()).expand(3.),
+                    3.,
+                    Color32::from_rgb(122, 40, 32),
+                );
+                painter.galley(at, galley, Color32::WHITE);
+            } else if self.dragging
+                && self.wire_segment_drag.is_some()
+                && let Some(original) = &self.state
+            {
+                let previous: std::collections::HashSet<_> =
+                    eda_engine::connectivity::schematic_junctions(original)
+                        .into_iter()
+                        .collect();
+                for junction in eda_engine::connectivity::schematic_junctions(&state) {
+                    if !previous.contains(&junction) {
+                        painter.circle_stroke(
+                            view.screen(junction.1),
+                            7.,
+                            Stroke::new(1.5, Color32::from_rgb(0, 120, 132)),
+                        );
+                    }
+                }
             }
             if let Some((id, position, reason)) = rejected_drag
                 && let Some(component) =

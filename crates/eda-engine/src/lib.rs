@@ -35,3 +35,4 @@ pub mod filter;
 pub mod ipc_netlist;
 pub mod probe_rules;
 pub mod testpoints;
+mod wire_slide;

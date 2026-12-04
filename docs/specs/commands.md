@@ -33,7 +33,7 @@ A successful query returns `request_id`, `project_revision`, `document_revisions
 | `schematic.delete_component` | component ID | Removes the part and its pin bindings in one undoable edit; existing wires remain editable. |
 | `schematic.place_wire` | sheet ID and ordered integer-unit vertices | Adds an orthogonal wire and updates derived connectivity; diagonal and zero-length edges are rejected in the first slice. |
 | `schematic.set_wire_vertices` | wire ID and ordered integer-unit vertices | Reshapes one selected wire without changing its identity; diagonal and zero-length edges are rejected in the first slice. |
-| `schematic.move_wire_segment` | wire ID, zero-based segment index, unit-bearing target point | Moves an orthogonal segment perpendicular to itself, keeps its former endpoints as anchored jogs, and rejects a changed compiled net membership. One undo item on success. |
+| `schematic.move_wire_segment` | wire ID, zero-based segment index, unit-bearing target point | Moves an orthogonal segment and its attached perpendicular branch tips, junctions and labels. The returned object IDs identify the affected items. Physical connectivity is checked before grouping by net name. One undo item on success. |
 | `schematic.delete_wire` | wire ID | Removes one wire in an undoable edit; ERC can report resulting disconnections. |
 | `schematic.place_junction` | sheet ID and position | Explicit crossing junction and derived connectivity update. |
 | `schematic.place_net_label` | sheet ID, anchor, name | Label ID and derived connectivity update. |
