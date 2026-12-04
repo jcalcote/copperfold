@@ -32,14 +32,20 @@ impl PanelTab {
             Self::View => "View Configuration",
         }
     }
-    fn side(self) -> usize {
-        usize::from(matches!(
-            self,
-            Self::Properties | Self::Components | Self::View
-        ))
-    }
 }
+
+pub(super) fn default_groups() -> [Vec<PanelTab>; 2] {
+    use PanelTab::*;
+    [
+        vec![
+            Projects, Navigator, SchFilter, PcbFilter, SchList, PcbList, Pcb, Violations,
+        ],
+        vec![Properties, Components, View],
+    ]
+}
+
 pub(super) struct DockState {
+    pub(super) groups: [Vec<PanelTab>; 2],
     pub(super) active: [PanelTab; 2],
     pub(super) pinned: [bool; 2],
     peek: [bool; 2],
@@ -56,6 +62,7 @@ pub(super) struct DockState {
 impl Default for DockState {
     fn default() -> Self {
         Self {
+            groups: default_groups(),
             active: [PanelTab::Projects, PanelTab::Properties],
             pinned: [true, false],
             peek: [false; 2],
@@ -78,7 +85,7 @@ fn edge_tab(ui: &mut egui::Ui, tab: PanelTab, active: bool) -> egui::Response {
         ui.painter()
             .layout_no_wrap(tab.label().into(), egui::FontId::proportional(12.), color);
     let (rect, response) =
-        ui.allocate_exact_size(Vec2::new(19., text.size().x + 12.), Sense::click());
+        ui.allocate_exact_size(Vec2::new(19., text.size().x + 12.), Sense::click_and_drag());
     if active || response.hovered() {
         ui.painter()
             .rect_filled(rect, 3., ui.visuals().selection.bg_fill);
@@ -92,27 +99,13 @@ fn edge_tab(ui: &mut egui::Ui, tab: PanelTab, active: bool) -> egui::Response {
 
 impl DesktopApp {
     fn tabs(&self, side: usize) -> Vec<PanelTab> {
-        [
-            PanelTab::Projects,
-            PanelTab::Navigator,
-            PanelTab::SchFilter,
-            PanelTab::PcbFilter,
-            PanelTab::SchList,
-            PanelTab::PcbList,
-            PanelTab::Pcb,
-            PanelTab::Violations,
-            PanelTab::Properties,
-            PanelTab::Components,
-            PanelTab::View,
-        ]
-        .into_iter()
-        .filter(|&t| {
-            t.side() == side
-                && self.panel_available(t)
-                && self.panel_open(t)
-                && self.docks.float != Some(t)
-        })
-        .collect()
+        self.docks.groups[side]
+            .iter()
+            .copied()
+            .filter(|&t| {
+                self.panel_available(t) && self.panel_open(t) && self.docks.float != Some(t)
+            })
+            .collect()
     }
     fn panel_available(&self, t: PanelTab) -> bool {
         if self.documents.tabs.is_empty() {
@@ -162,9 +155,10 @@ impl DesktopApp {
     }
     pub(super) fn reveal(&mut self, t: PanelTab) {
         self.set_panel_open(t, true);
-        self.docks.active[t.side()] = t;
-        self.docks.peek[t.side()] = true;
-        self.docks.latched[t.side()] = true;
+        let side = usize::from(self.docks.groups[1].contains(&t));
+        self.docks.active[side] = t;
+        self.docks.peek[side] = true;
+        self.docks.latched[side] = true;
     }
     pub(super) fn panel_entries(&mut self, ui: &mut egui::Ui) {
         for t in [
@@ -226,7 +220,8 @@ impl DesktopApp {
     }
     fn panel_header(&mut self, ui: &mut egui::Ui, t: PanelTab, side: usize) {
         ui.horizontal(|ui| {
-            ui.strong(t.label());
+            ui.add(egui::Label::new(egui::RichText::new(t.label()).strong()).sense(Sense::drag()))
+                .dnd_set_drag_payload(t);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.small_button("×").on_hover_text("Close panel").clicked() {
                     self.set_panel_open(t, false);
@@ -248,9 +243,89 @@ impl DesktopApp {
         });
         ui.separator();
     }
+    fn move_panel(&mut self, t: PanelTab, side: usize, beside: Option<(PanelTab, bool)>) {
+        if beside.is_some_and(|(anchor, _)| anchor == t) {
+            return;
+        }
+        for group in &mut self.docks.groups {
+            group.retain(|item| *item != t);
+        }
+        let group = &mut self.docks.groups[side];
+        let at = beside
+            .and_then(|(anchor, after)| {
+                group
+                    .iter()
+                    .position(|x| *x == anchor)
+                    .map(|i| i + usize::from(after))
+            })
+            .unwrap_or(group.len());
+        group.insert(at, t);
+        let other = 1 - side;
+        if self.docks.active[other] == t
+            && let Some(&first) = self.docks.groups[other].first()
+        {
+            self.docks.active[other] = first;
+            self.docks.peek[other] = false;
+            self.docks.latched[other] = false;
+        }
+        self.docks.active[side] = t;
+        if self.docks.float == Some(t) {
+            self.docks.float = None;
+        }
+    }
+    fn tab_target(&mut self, ui: &egui::Ui, r: &egui::Response, side: usize, tab: PanelTab) {
+        if r.dnd_hover_payload::<PanelTab>().is_some()
+            && let Some(p) = ui.input(|i| i.pointer.hover_pos())
+        {
+            let after = if self.docks.pinned[side] {
+                p.x >= r.rect.center().x
+            } else {
+                p.y >= r.rect.center().y
+            };
+            let stroke = Stroke::new(3., ui.visuals().selection.stroke.color);
+            if self.docks.pinned[side] {
+                ui.painter().vline(
+                    if after { r.rect.right() } else { r.rect.left() },
+                    r.rect.y_range(),
+                    stroke,
+                );
+            } else {
+                ui.painter().hline(
+                    r.rect.x_range(),
+                    if after { r.rect.bottom() } else { r.rect.top() },
+                    stroke,
+                );
+            }
+            if let Some(t) = r.dnd_release_payload::<PanelTab>() {
+                self.move_panel(*t, side, Some((tab, after)));
+            }
+        }
+    }
+    fn group_target(&mut self, ui: &egui::Ui, rect: Rect, side: usize) {
+        if egui::DragAndDrop::payload::<PanelTab>(ui.ctx()).is_some()
+            && ui.input(|i| i.pointer.hover_pos().is_some_and(|p| rect.contains(p)))
+        {
+            ui.painter()
+                .rect_filled(rect, 0., Color32::from_rgba_unmultiplied(58, 142, 230, 40));
+            if ui.input(|i| i.pointer.any_released())
+                && let Some(t) = egui::DragAndDrop::take_payload::<PanelTab>(ui.ctx())
+            {
+                self.move_panel(*t, side, None);
+            }
+        }
+    }
     pub(super) fn side_group(&mut self, ui: &mut egui::Ui, side: usize) {
         let tabs = self.tabs(side);
         if tabs.is_empty() {
+            if egui::DragAndDrop::payload::<PanelTab>(ui.ctx()).is_some() {
+                let mut target = ui.available_rect_before_wrap();
+                if side == 0 {
+                    target.max.x = target.min.x + 28.;
+                } else {
+                    target.min.x = target.max.x - 28.;
+                }
+                self.group_target(ui, target, side);
+            }
             return;
         }
         let mut active = self.docks.active[side];
@@ -274,7 +349,13 @@ impl DesktopApp {
                     egui::Panel::bottom(egui::Id::unique(("dock_tabs", side))).show(ui, |ui| {
                         ui.horizontal_wrapped(|ui| {
                             for t in tabs {
-                                if ui.selectable_label(active == t, t.label()).clicked() {
+                                let response = ui.add(
+                                    egui::Button::selectable(active == t, t.label())
+                                        .sense(Sense::click_and_drag()),
+                                );
+                                response.dnd_set_drag_payload(t);
+                                self.tab_target(ui, &response, side, t);
+                                if response.clicked() {
                                     self.docks.active[side] = t;
                                 }
                             }
@@ -284,6 +365,7 @@ impl DesktopApp {
                         .id_salt(("dock_body", active))
                         .show(ui, |ui| self.panel_body(ui, active));
                 });
+            self.group_target(ui, r.response.rect, side);
             self.docks.width[side] = r.response.rect.width();
             return;
         }
@@ -299,6 +381,8 @@ impl DesktopApp {
                         tab,
                         self.docks.peek[side] && self.docks.active[side] == tab,
                     );
+                    r.dnd_set_drag_payload(tab);
+                    self.tab_target(ui, &r, side, tab);
                     if r.hovered() || r.clicked() {
                         if self.docks.active[side] != tab || !self.docks.peek[side] {
                             self.docks.latched[side] = false;
@@ -312,6 +396,7 @@ impl DesktopApp {
             })
             .response
             .rect;
+        self.group_target(ui, rail, side);
         if !self.docks.peek[side] {
             return;
         }
@@ -373,7 +458,8 @@ impl DesktopApp {
             .show(ctx, |ui| {
                 if ui.small_button("Dock").clicked() {
                     self.docks.float = None;
-                    self.docks.pinned[t.side()] = true;
+                    let side = usize::from(self.docks.groups[1].contains(&t));
+                    self.docks.pinned[side] = true;
                     self.reveal(t);
                 }
                 self.panel_body(ui, t);

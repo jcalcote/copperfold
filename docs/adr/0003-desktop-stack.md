@@ -22,3 +22,7 @@ Use the upstream `rfd` native file dialog for File » Open Project and Output Jo
 ## Routing feedback, 2026-11-30
 
 The desktop keeps an in-progress route local until commit. It queries engine geometry and applied rules for width, electrical islands and live clearance feedback. This keeps connectivity and measured clearance consistent with DRC while allowing Backspace and Cancel before a command enters shared history. Advisory feedback covers copper clearance and board edges during manual routing. The full check runs on the committed board. [Desktop specification](../specs/ui.md) · [Gate 4 evidence](../verification/gate4-power-io/README.md)
+
+## Paired editors, 2026-12-03
+
+The two panes render the same project snapshot and share the desktop owner, command history and revision checks. Each drawing keeps its own camera. Keyboard commands and Properties follow the focused pane. Cross-probing uses the ECO source identity and footprint pin mapping. A probe can move the peer camera without transferring editing focus. Store dock arrangements and layer presets in personal preferences so opening a saved workspace leaves the design files untouched. [Desktop contract](../specs/ui.md) · [Linux verification](../verification/paired-editors/README.md)

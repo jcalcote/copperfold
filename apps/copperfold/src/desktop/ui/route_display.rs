@@ -1,0 +1,253 @@
+use super::*;
+use eda_engine::geometry::{P, Shape};
+
+impl DesktopApp {
+    fn route_context(&self, s: &ProjectState) -> Option<(Id, Layer, i64)> {
+        if let Some((h, _)) = self.route_drag {
+            let id = h.id();
+            if let Some(t) = s.pcb.tracks.iter().find(|t| t.id == id) {
+                return Some((t.net_id, t.layer, t.width));
+            }
+            if let Some(v) = s.pcb.vias.iter().find(|v| v.id == id) {
+                return Some((v.net_id, self.layer, v.diameter));
+            }
+        }
+        if self.tool != Tool::Route || self.path.is_empty() {
+            return None;
+        }
+        Some((
+            self.net?,
+            self.layer,
+            eda_model::units::parse_length(&self.width, Unit::Millimeter).ok()?,
+        ))
+    }
+    pub(super) fn clearance_shading(&self, p: &egui::Painter, s: &ProjectState, view: &View) {
+        if !self.clearance_visible || self.tab != Tab::Pcb {
+            return;
+        }
+        let Some((net, side, _)) = self.route_context(s) else {
+            return;
+        };
+        let rules = eda_engine::checks::constraints(s);
+        let layer = if side == Layer::TopCopper { 1 } else { 2 };
+        let color = Color32::from_white_alpha(80);
+        let screen = |a: P| view.screen(Point::new(a.x.round() as i64, a.y.round() as i64));
+        let px = view.camera.scale / NATIVE_PER_MM;
+        let expanded = |shape: Shape, clearance: i64| {
+            let d = clearance as f64;
+            match shape {
+                Shape::Capsule(a, b, r) => {
+                    draw_track_segment(p, [screen(a), screen(b)], 2. * (r + d) as f32 * px, color)
+                }
+                Shape::Circle(c, r) => {
+                    p.circle_filled(screen(c), (r + d) as f32 * px, color);
+                }
+                Shape::Rect(a, b) | Shape::RoundedRect(a, b, _) => {
+                    let radius = if let Shape::RoundedRect(_, _, r) = shape {
+                        r
+                    } else {
+                        0.
+                    };
+                    let area = Rect::from_two_pos(screen(a), screen(b)).expand(d as f32 * px);
+                    let mut path = Vec::new();
+                    egui::epaint::tessellator::path::rounded_rectangle(
+                        &mut path,
+                        egui::epaint::RoundedRect::new(area, (radius + d) as f32 * px),
+                    );
+                    p.add(egui::Shape::convex_polygon(path, color, Stroke::NONE));
+                }
+            }
+        };
+        for c in eda_engine::geometry::copper(s)
+            .into_iter()
+            .filter(|c| c.layers & layer != 0 && c.net_id != Some(net))
+        {
+            expanded(c.shape, rules.copper_clearance);
+            if let Some((at, r)) = c.drill
+                && rules.drill_copper_clearance > rules.copper_clearance
+            {
+                expanded(Shape::Circle(at, r), rules.drill_copper_clearance);
+            }
+        }
+        for h in &s.pcb.board.mounting_holes {
+            expanded(
+                Shape::Circle(h.position.into(), h.diameter as f64 / 2.),
+                rules.drill_copper_clearance,
+            );
+        }
+    }
+    pub(super) fn blocked_feedback(
+        &self,
+        p: &egui::Painter,
+        s: &ProjectState,
+        view: &View,
+        cursor: Pos2,
+        error: &str,
+        obstruction: Option<(Id, Point)>,
+    ) {
+        let label = obstruction.and_then(|(id, at)| {
+            let point = view.screen(at);
+            p.circle_stroke(point, 8., Stroke::new(2., Color32::LIGHT_RED));
+            p.line_segment([point, cursor], Stroke::new(1., Color32::LIGHT_RED));
+            if let Some(pad) = s.pcb.pads.iter().find(|v| v.id == id) {
+                return s
+                    .pcb
+                    .components
+                    .iter()
+                    .find(|v| v.id == pad.component_id)
+                    .map(|c| format!("{}-{}", c.designator, pad.number));
+            }
+            if s.pcb.vias.iter().any(|v| v.id == id) {
+                Some("Via".to_owned())
+            } else {
+                Some("Track".to_owned())
+            }
+        });
+        let msg = label.map_or_else(|| error.to_owned(), |l| format!("{l} · {error}"));
+        let galley = p.layout(
+            msg,
+            egui::FontId::proportional(13.),
+            Color32::WHITE,
+            (view.rect.width() - 16.).max(40.),
+        );
+        let at = (cursor + Vec2::new(10., 15.)).clamp(
+            view.rect.min,
+            (view.rect.max - galley.size() - Vec2::splat(4.)).max(view.rect.min),
+        );
+        p.rect_filled(
+            Rect::from_min_size(at, galley.size()).expand(4.),
+            3.,
+            Color32::from_rgb(100, 39, 29),
+        );
+        p.galley(at, galley, Color32::WHITE);
+    }
+    pub(super) fn canvas_prompt(&self, p: &egui::Painter, s: &ProjectState, v: &View) {
+        let text = if let Some((net, layer, width)) = self.route_context(s) {
+            let name = s
+                .pcb
+                .nets
+                .iter()
+                .find(|n| n.id == net)
+                .map_or("?", |n| n.name.as_str());
+            format!(
+                "{name}   {}   {} mm   {}\n{} · Ctrl+W boundaries · Shift+F1 help",
+                layer_name(layer),
+                selection::width_mm(width),
+                if self.push_obstacles {
+                    "Push Obstacles"
+                } else {
+                    "Clearance check"
+                },
+                if self.route_drag.is_some() {
+                    "Slide"
+                } else {
+                    "Route"
+                }
+            )
+        } else {
+            match self.tool {
+                Tool::Probe => "Cross Probe · click a pin or pad".into(),
+                Tool::Wire if self.path.is_empty() => "Wire · click a pin or wire to begin".into(),
+                Tool::Wire => {
+                    "Wire · click to anchor · Space changes bend · Backspace steps back".into()
+                }
+                Tool::Route => "Interactive Routing · choose a pad, via or track".into(),
+                Tool::Component if self.placement_paused => {
+                    "Placement paused · edit Properties, then Resume".into()
+                }
+                Tool::Component => "Place Component · Space rotates · Tab edits properties".into(),
+                Tool::Label => "Net Label · click a wire to attach".into(),
+                Tool::Junction => "Manual Junction · click to place".into(),
+                _ => return,
+            }
+        };
+        let galley = p.layout(
+            text,
+            egui::FontId::proportional(12.),
+            Color32::WHITE,
+            (v.rect.width() - 26.).max(45.),
+        );
+        let at = v.rect.left_bottom() + Vec2::new(7., -galley.size().y - 9.);
+        p.rect_filled(
+            Rect::from_min_size(at, galley.size()).expand(4.),
+            3.,
+            Color32::from_black_alpha(208),
+        );
+        p.galley(at, galley, Color32::WHITE);
+    }
+    pub(super) fn shortcut_window(&mut self, ctx: &egui::Context) {
+        if !self.command_help {
+            return;
+        }
+        egui::Window::new("Interactive Shortcuts")
+            .open(&mut self.command_help)
+            .resizable(false)
+            .show(ctx, |ui| {
+                let shortcuts: &[(&str, &str)] = if self.tab == Tab::Pcb
+                    && (self.tool == Tool::Route || self.route_drag.is_some())
+                {
+                    if self.route_drag.is_some() {
+                        &[
+                            ("Ctrl+W", "Show clearance boundaries"),
+                            ("Shift+R", "Change conflict mode"),
+                            ("Tab", "Edit sliding properties"),
+                            ("Esc", "Cancel slide"),
+                        ]
+                    } else if self.path.is_empty() {
+                        &[
+                            ("Click", "Choose start copper"),
+                            ("Shift+R", "Change conflict mode"),
+                            ("Esc", "Leave routing"),
+                        ]
+                    } else {
+                        &[
+                            ("Click", "Place route"),
+                            ("Ctrl+W", "Show clearance boundaries"),
+                            ("Shift+R", "Change conflict mode"),
+                            ("Space", "Reverse bend"),
+                            ("Shift+Space", "Change corner style"),
+                            ("Tab", "Edit routing properties"),
+                            ("Backspace", "Remove last point"),
+                            ("Esc", "Cancel route"),
+                        ]
+                    }
+                } else {
+                    match self.tool {
+                        Tool::Wire if self.path.is_empty() => &[
+                            ("Click", "Start wire at a pin or wire"),
+                            ("Esc", "Leave wiring"),
+                        ],
+                        Tool::Wire => &[
+                            ("Click", "Anchor wire"),
+                            ("Space", "Reverse bend"),
+                            ("Backspace", "Remove last point"),
+                            ("Esc", "Cancel wire"),
+                        ],
+                        Tool::Component => &[
+                            ("Click", "Place part"),
+                            ("Space", "Rotate"),
+                            ("Tab", "Edit placement properties"),
+                            ("Esc", "Leave placement"),
+                        ],
+                        Tool::Label => &[
+                            ("Click", "Place label"),
+                            ("Tab", "Edit label"),
+                            ("Esc", "Cancel"),
+                        ],
+                        _ => &[
+                            ("Ctrl+W", "Start wiring or routing"),
+                            ("F11", "Properties"),
+                            ("Ctrl+PgDn", "Fit Document"),
+                        ],
+                    }
+                };
+                egui::Grid::new("context shortcuts").show(ui, |ui| {
+                    for &(key, action) in shortcuts {
+                        ui.monospace(key);
+                        ui.label(action);
+                        ui.end_row();
+                    }
+                });
+            });
+    }
+}

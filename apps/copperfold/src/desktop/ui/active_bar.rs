@@ -1,0 +1,249 @@
+use super::*;
+
+// Original editor glyphs on a 20-unit canvas.
+#[derive(Clone, Copy)]
+enum Icon {
+    Pointer,
+    Part,
+    Wire,
+    Junction,
+    Label,
+    Route,
+    Remove,
+    Probe,
+    Layer,
+    Accept,
+    Cancel,
+    Resume,
+}
+
+fn icon(ui: &mut egui::Ui, kind: Icon, title: &str, active: bool, group: bool) -> egui::Response {
+    let (rect, r) = ui.allocate_exact_size(Vec2::new(29., 27.), Sense::click());
+    r.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), active, title)
+    });
+    let visuals = ui.style().interact_selectable(&r, active);
+    if active || r.hovered() {
+        ui.painter()
+            .rect_filled(rect.shrink(1.), 3., visuals.bg_fill);
+    }
+    let p = ui.painter();
+    let origin = rect.center() - Vec2::splat(10.);
+    let at = |x: f32, y: f32| origin + Vec2::new(x, y);
+    let stroke = Stroke::new(1.65, visuals.fg_stroke.color);
+    let line = |pts: &[(f32, f32)]| {
+        p.add(egui::Shape::line(
+            pts.iter().map(|&(x, y)| at(x, y)).collect(),
+            stroke,
+        ))
+    };
+    let pad = |x, y| p.circle_stroke(at(x, y), 2.35, stroke);
+    match kind {
+        Icon::Pointer => {
+            line(&[
+                (3., 2.),
+                (16., 11.),
+                (10., 12.),
+                (13., 18.),
+                (10., 19.),
+                (7., 13.),
+                (3., 17.),
+                (3., 2.),
+            ]);
+        }
+        Icon::Part => {
+            p.rect_stroke(
+                Rect::from_two_pos(at(5., 4.), at(15., 16.)),
+                1.,
+                stroke,
+                egui::StrokeKind::Middle,
+            );
+            for y in [6., 10., 14.] {
+                line(&[(1., y), (5., y)]);
+                line(&[(15., y), (19., y)]);
+            }
+        }
+        Icon::Wire | Icon::Route | Icon::Remove => {
+            pad(3., 15.);
+            pad(17., 4.);
+            if matches!(kind, Icon::Wire) {
+                line(&[(5., 15.), (10., 15.), (10., 4.), (15., 4.)]);
+            } else {
+                line(&[(5., 15.), (8., 15.), (16., 7.), (17., 6.)]);
+            }
+            if matches!(kind, Icon::Remove) {
+                line(&[(3., 2.), (8., 7.)]);
+                line(&[(8., 2.), (3., 7.)]);
+            }
+        }
+        Icon::Junction => {
+            line(&[(1., 11.), (18., 11.)]);
+            line(&[(10., 2.), (10., 11.)]);
+            p.circle_filled(at(10., 11.), 3., stroke.color);
+        }
+        Icon::Label => {
+            line(&[
+                (1., 10.),
+                (6., 4.),
+                (18., 4.),
+                (18., 16.),
+                (6., 16.),
+                (1., 10.),
+            ]);
+            line(&[(9., 12.), (11., 7.), (13., 12.)]);
+        }
+        Icon::Probe => {
+            pad(7., 13.);
+            line(&[(7., 13.), (16., 4.)]);
+            line(&[(13., 3.), (17., 7.)]);
+        }
+        Icon::Layer => {
+            line(&[(2., 7.), (10., 3.), (18., 7.), (10., 11.), (2., 7.)]);
+            line(&[(2., 11.), (10., 15.), (18., 11.)]);
+            line(&[(2., 15.), (10., 19.), (18., 15.)]);
+        }
+        Icon::Accept => {
+            line(&[(2., 10.), (8., 16.), (18., 4.)]);
+        }
+        Icon::Cancel => {
+            line(&[(4., 4.), (16., 16.)]);
+            line(&[(16., 4.), (4., 16.)]);
+        }
+        Icon::Resume => {
+            p.add(egui::Shape::convex_polygon(
+                vec![at(5., 3.), at(17., 10.), at(5., 17.)],
+                stroke.color,
+                Stroke::NONE,
+            ));
+        }
+    }
+    if group {
+        let q = rect.right_bottom() - Vec2::splat(2.);
+        p.add(egui::Shape::convex_polygon(
+            vec![q, q - Vec2::new(5., 0.), q - Vec2::new(0., 5.)],
+            stroke.color,
+            Stroke::NONE,
+        ));
+    }
+    r.on_hover_text(title)
+}
+
+impl DesktopApp {
+    fn bar_tool(&mut self, tool: Tool) {
+        self.reset_editor_interaction();
+        self.tool = tool;
+        match tool {
+            Tool::Component => self.reveal(PanelTab::Components),
+            Tool::Label => self.start_label(),
+            _ => {}
+        }
+    }
+    pub(super) fn tool_bar(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 1.;
+            if icon(
+                ui,
+                Icon::Pointer,
+                "Select",
+                self.tool == Tool::Select,
+                false,
+            )
+            .clicked()
+            {
+                self.bar_tool(Tool::Select);
+            }
+            if self.tab == Tab::Schematic
+                && icon(
+                    ui,
+                    Icon::Part,
+                    "Place Component",
+                    self.tool == Tool::Component,
+                    false,
+                )
+                .clicked()
+            {
+                self.bar_tool(Tool::Component);
+            }
+            let sheet = self.tab == Tab::Schematic;
+            let tools: &[_] = if sheet {
+                &[
+                    (Tool::Wire, Icon::Wire, "Wire"),
+                    (Tool::Junction, Icon::Junction, "Manual Junction"),
+                    (Tool::Label, Icon::Label, "Net Label"),
+                ]
+            } else {
+                &[
+                    (Tool::Route, Icon::Route, "Interactive Routing"),
+                    (Tool::Unroute, Icon::Remove, "Un-Route Net"),
+                ]
+            };
+            let group = usize::from(!sheet);
+            let index = self.bar_choice[group];
+            let (tool, glyph, name) = tools[index];
+            let r = icon(
+                ui,
+                glyph,
+                &format!("{name}\nHold or right-click for more tools"),
+                self.tool == tool,
+                true,
+            );
+            let id = r.id.with("group menu");
+            let held = r.contains_pointer()
+                && ui.input(|i| {
+                    i.pointer.primary_down()
+                        && i.pointer.press_origin().is_some_and(|p| r.rect.contains(p))
+                        && i.pointer
+                            .press_start_time()
+                            .is_some_and(|t| i.time - t >= 1.)
+                });
+            if held || r.secondary_clicked() {
+                egui::Popup::open_id(ui.ctx(), id);
+            }
+            if r.clicked() && !egui::Popup::is_id_open(ui.ctx(), id) {
+                self.bar_tool(tool);
+            }
+            egui::Popup::from_response(&r)
+                .id(id)
+                .open_memory(None)
+                .show(|ui| {
+                    for (i, &(tool, _, label)) in tools.iter().enumerate() {
+                        if ui.selectable_label(i == index, label).clicked() {
+                            self.bar_choice[group] = i;
+                            self.bar_tool(tool);
+                            ui.close();
+                        }
+                    }
+                });
+            if icon(
+                ui,
+                Icon::Probe,
+                "Cross Probe pin or pad",
+                self.tool == Tool::Probe,
+                false,
+            )
+            .clicked()
+            {
+                self.bar_tool(Tool::Probe);
+            }
+            if self.tool == Tool::Route
+                && icon(ui, Icon::Layer, "Change routing layer", false, false).clicked()
+            {
+                self.activate_layer(other_layer(self.layer));
+            }
+            if (self.placement_paused || self.pcb_ui.paused.is_some())
+                && icon(ui, Icon::Resume, "Resume placement", false, false).clicked()
+            {
+                self.placement_paused = false;
+                self.pcb_ui.paused = None;
+            }
+            if !self.path.is_empty() && icon(ui, Icon::Accept, "Finish", false, false).clicked() {
+                self.commit_path();
+            }
+            if self.tool != Tool::Select
+                && icon(ui, Icon::Cancel, "Cancel (Esc)", false, false).clicked()
+            {
+                self.bar_tool(Tool::Select);
+            }
+        });
+    }
+}

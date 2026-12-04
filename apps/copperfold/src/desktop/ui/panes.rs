@@ -1,0 +1,337 @@
+use super::*;
+
+#[derive(Default)]
+pub(super) struct Panes {
+    pub(super) vertical: Option<bool>,
+    pub(super) fraction: f32,
+    pub(super) probe: Option<(Tab, Id, Point)>,
+}
+impl DesktopApp {
+    pub(super) fn pcb_options(&self) -> PcbViewOptions {
+        PcbViewOptions {
+            dim: self.views.dim,
+            variant: self.variants.active,
+            mask: self.mask_visible,
+            paste: self.paste_visible,
+            top: self.view_top_copper
+                && (self.pcb_ui.mode != LayerMode::Hide || self.layer == Layer::TopCopper),
+            bottom: self.view_bottom_copper
+                && (self.pcb_ui.mode != LayerMode::Hide || self.layer == Layer::BottomCopper),
+            active: self.layer,
+            mode: self.pcb_ui.mode,
+            connections: self.view_connections,
+            designators: self.view_designators,
+            probes: self.testpoints.overlay,
+            plotted: self.plotted_legend,
+            assembly_overlay: self.assembly_overlay,
+            comments: self.view_comments,
+            highlight: self.highlight_net,
+        }
+    }
+    pub(super) fn paint_sheet(
+        &self,
+        painter: &egui::Painter,
+        state: &ProjectState,
+        view: &View,
+        selection: &Selection,
+    ) -> Vec<(Id, Rect)> {
+        if let Some(sheet) = state.schematic.sheets.first() {
+            sheet_page::draw(
+                painter,
+                view,
+                sheet,
+                &self.document_name(Tab::Schematic),
+                state.schematic.sheets.len(),
+                sheet
+                    .visible_grid
+                    .then_some(sheet.snap_grid_native as f32 / NATIVE_PER_MM),
+            );
+        }
+        draw_schematic(painter, state, view, selection, self.variants.active)
+    }
+    pub(super) fn paint_board(
+        &self,
+        painter: &egui::Painter,
+        state: &ProjectState,
+        view: &View,
+        selection: &Selection,
+        grid: f32,
+        dragging: bool,
+    ) {
+        let outline: Vec<_> = state
+            .pcb
+            .board
+            .outline
+            .iter()
+            .map(|&p| view.screen(p))
+            .collect();
+        painter.add(egui::Shape::mesh(board_fill(&outline, self.board_color)));
+        if self.show_pcb_grid {
+            draw_grid(
+                painter,
+                view,
+                grid,
+                Color32::from_rgba_unmultiplied(132, 139, 147, 120),
+                Color32::from_rgba_unmultiplied(125, 134, 144, 200),
+            );
+        }
+        self.clearance_shading(painter, state, view);
+        let mut preview_ratsnest = if dragging {
+            ratsnest(state)
+        } else {
+            self.ratsnest.clone()
+        };
+        preview_ratsnest.retain(|(id, _, _)| !self.hidden_connections.contains(id));
+        draw_pcb(
+            painter,
+            state,
+            view,
+            selection,
+            &preview_ratsnest,
+            self.pcb_options(),
+        );
+    }
+    fn active_canvas(&mut self, ui: &mut egui::Ui) {
+        if self.tab != Tab::OutputJob {
+            let canvas = ui.available_rect_before_wrap();
+            egui::Area::new(egui::Id::unique("active_bar"))
+                .order(egui::Order::Middle)
+                .movable(false)
+                .pivot(egui::Align2::CENTER_TOP)
+                .fixed_pos(canvas.center_top() + Vec2::new(0., 4.))
+                .show(ui.ctx(), |ui| {
+                    egui::Frame::popup(ui.style())
+                        .inner_margin(3)
+                        .show(ui, |ui| self.toolbar(ui));
+                });
+        }
+        self.editor(ui);
+    }
+}
+
+impl DesktopApp {
+    pub(super) fn split_menu(&mut self, ui: &mut egui::Ui, tab: Tab) {
+        if tab != Tab::OutputJob {
+            for (name, vertical) in [("Split Vertical", true), ("Split Horizontal", false)] {
+                if ui.button(name).clicked() {
+                    for doc in [Tab::Schematic, Tab::Pcb] {
+                        if !self.documents.tabs.contains(&doc) {
+                            self.documents.tabs.push(doc);
+                        }
+                    }
+                    self.select_tab(tab);
+                    if self.panes.vertical.is_none() {
+                        self.panes.fraction = 0.5;
+                        self.schematic_camera = None;
+                        self.pcb_camera = None;
+                    }
+                    self.panes.vertical = Some(vertical);
+                    ui.close();
+                }
+            }
+        }
+        if ui
+            .add_enabled(
+                self.panes.vertical.is_some(),
+                egui::Button::new("Merge All"),
+            )
+            .clicked()
+        {
+            self.panes.vertical = None;
+            ui.close();
+        }
+    }
+
+    pub(super) fn split_visible(&self) -> bool {
+        self.panes.vertical.is_some()
+            && self.tab != Tab::OutputJob
+            && [Tab::Schematic, Tab::Pcb]
+                .iter()
+                .all(|t| self.documents.tabs.contains(t))
+    }
+    pub(super) fn design_space(&mut self, ui: &mut egui::Ui) {
+        if !self.split_visible() {
+            self.document_strip(ui, None);
+            if !self.split_visible() && !self.documents.tabs.is_empty() {
+                self.pane_content(ui, self.tab, true);
+            }
+
+            return;
+        }
+        let rect = ui.available_rect_before_wrap();
+        let vertical = self.panes.vertical == Some(true);
+        let start = if vertical { rect.left() } else { rect.top() };
+        let size = if vertical {
+            rect.width()
+        } else {
+            rect.height()
+        };
+        let middle = start + size * self.panes.fraction;
+        let mut first = rect;
+        let mut second = rect;
+        if vertical {
+            first.max.x = middle - 3.;
+            second.min.x = middle + 3.;
+        } else {
+            first.max.y = middle - 3.;
+            second.min.y = middle + 3.;
+        }
+        let divider = if vertical {
+            Rect::from_min_max(first.right_top(), second.left_bottom())
+        } else {
+            Rect::from_min_max(first.left_bottom(), second.right_top())
+        };
+        let handle = ui.interact(divider, ui.scope_id().with("pane divider"), Sense::drag());
+        handle.clone().on_hover_cursor(if vertical {
+            egui::CursorIcon::ResizeHorizontal
+        } else {
+            egui::CursorIcon::ResizeVertical
+        });
+        ui.painter()
+            .rect_filled(divider, 0., ui.visuals().widgets.inactive.bg_fill);
+        if handle.dragged()
+            && let Some(p) = handle.interact_pointer_pos()
+        {
+            let pos = if vertical { p.x } else { p.y };
+            self.panes.fraction = ((pos - start) / size.max(1.)).clamp(0.18, 0.82);
+        }
+        let panes = [(Tab::Schematic, first), (Tab::Pcb, second)];
+        if ui.input(|i| i.pointer.any_pressed()) {
+            for (tab, area) in panes {
+                if tab != self.tab && ui.rect_contains_pointer(area) {
+                    self.select_tab(tab);
+                }
+            }
+        }
+        // Draw the focused pane first so a selection made this frame is visible in its peer.
+        let active = self.tab;
+        for (tab, area) in panes
+            .into_iter()
+            .filter(|(t, _)| *t == active)
+            .chain(panes.into_iter().filter(|(t, _)| *t != active))
+        {
+            let mut child = ui.new_child(egui::UiBuilder::new().id_salt(tab).max_rect(area));
+            child.set_clip_rect(area.intersect(ui.clip_rect()));
+            self.document_strip(&mut child, Some(tab));
+            if self.tab != active || !self.split_visible() {
+                ui.ctx().request_repaint();
+                return;
+            }
+            self.pane_content(&mut child, tab, tab == active);
+            if tab == active {
+                ui.painter().hline(
+                    area.x_range(),
+                    area.top(),
+                    Stroke::new(2., ui.visuals().selection.stroke.color),
+                );
+            }
+        }
+    }
+
+    fn peer_canvas(&mut self, ui: &mut egui::Ui, tab: Tab) {
+        let Some(s) = &self.state else { return };
+        let rect = ui.available_rect_before_wrap();
+        let response = ui.allocate_rect(rect, Sense::hover());
+        let slot = if tab == Tab::Pcb {
+            &mut self.pcb_camera
+        } else {
+            &mut self.schematic_camera
+        };
+        let camera = slot.get_or_insert_with(|| Camera::fit(rect, bounds(s, tab)));
+        camera.vertical = if tab == Tab::Pcb { -1. } else { 1. };
+        if let Some(p) = response.hover_pos() {
+            ui.input(|i| self.preferences.wheel.navigate(camera, rect, p, &i.events));
+        }
+        if let Some((t, p)) = self.focused
+            && t == tab
+        {
+            camera.scale = camera.scale.max(if tab == Tab::Pcb { 35. } else { 10. });
+            camera.center_on(p);
+            self.focused = None;
+        }
+        let view = View {
+            rect,
+            camera: *camera,
+        };
+        let mut selection = Selection::default();
+        selection.ids = if self.cross_select {
+            self.matching_components()
+        } else {
+            self.documents
+                .selections
+                .get(&tab)
+                .cloned()
+                .unwrap_or_default()
+        };
+        let painter = ui.painter_at(rect);
+        if tab == Tab::Pcb {
+            painter.rect_filled(rect, 0., self.workspace_color);
+            self.paint_board(&painter, s, &view, &selection, self.pcb_grid, false);
+            draw_pcb_components(&painter, s, &view, &selection, self.pcb_options());
+        } else {
+            painter.rect_filled(rect, 0., Color32::from_rgb(188, 196, 201));
+            self.paint_sheet(&painter, s, &view, &selection);
+        }
+        if let Some((target, _, at)) = self.panes.probe
+            && target == tab
+        {
+            let c = view.screen(at);
+            painter.circle_stroke(c, 10., Stroke::new(2., Color32::from_rgb(40, 205, 200)));
+            painter.circle_stroke(c, 14., Stroke::new(1., Color32::from_rgb(40, 205, 200)));
+        }
+    }
+}
+
+impl DesktopApp {
+    fn pane_content(&mut self, ui: &mut egui::Ui, tab: Tab, active: bool) {
+        let mut body = ui.available_rect_before_wrap();
+        if tab == Tab::Pcb {
+            let mut strip = body;
+            strip.min.y = strip.max.y - 24.;
+            body.max.y = strip.min.y - 2.;
+            let mut tabs = ui.new_child(egui::UiBuilder::new().id_salt("layers").max_rect(strip));
+            self.layer_tabs(&mut tabs);
+        }
+        let mut canvas = ui.new_child(egui::UiBuilder::new().id_salt("drawing").max_rect(body));
+        canvas.set_clip_rect(body.intersect(ui.clip_rect()));
+        if active {
+            self.active_canvas(&mut canvas);
+        } else {
+            self.peer_canvas(&mut canvas, tab);
+        }
+    }
+    fn document_strip(&mut self, ui: &mut egui::Ui, pane: Option<Tab>) {
+        ui.horizontal(|ui| {
+            for tab in self.documents.tabs.clone().into_iter().filter(|t| {
+                pane.is_none_or(|p| *t == p || (*t == Tab::OutputJob && p == Tab::Schematic))
+            }) {
+                let name = self.document_label(tab);
+                let response = ui.selectable_label(self.tab == tab, name);
+                if response.clicked() {
+                    self.select_tab(tab);
+                }
+                response.context_menu(|ui| self.split_menu(ui, tab));
+                if ui
+                    .small_button("×")
+                    .on_hover_text("Close document")
+                    .clicked()
+                {
+                    self.start_close(ui.ctx(), CloseTarget::Tab(tab));
+                }
+            }
+            if self.tab != Tab::OutputJob && pane.is_none_or(|p| p == self.tab) {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button("Fit").on_hover_text("Fit Document").clicked() {
+                        self.fit_view = Some(FitTarget::Document);
+                    }
+                    if ui.button("+").on_hover_text("Zoom In").clicked() {
+                        self.zoom_request = Some(1.5);
+                    }
+                    if ui.button("−").on_hover_text("Zoom Out").clicked() {
+                        self.zoom_request = Some(1.0 / 1.5);
+                    }
+                });
+            }
+        });
+    }
+}

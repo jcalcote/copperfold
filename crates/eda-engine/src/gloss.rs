@@ -32,13 +32,14 @@ impl Neighborhood<'_> {
         Shape::Capsule(pair[0].into(), pair[1].into(), self.radius)
     }
 
-    fn conflict(&self, old: &[Point], replacement: &[Point]) -> Option<&'static str> {
+    fn conflict(&self, old: &[Point], replacement: &[Point]) -> Option<crate::EngineError> {
+        use crate::EngineError::{SlideBlocked, SlideObstruction};
         let new: Vec<_> = replacement.windows(2).map(|p| self.segment(p)).collect();
         if new.iter().any(|&s| {
             let (inside, gap) = board_distance(s, self.outline);
             !inside || gap < self.rules.board_edge_clearance as f64
         }) {
-            return Some("Board edge clearance");
+            return Some(SlideBlocked("Board edge clearance"));
         }
         for other in &self.others {
             if other.net_id == Some(self.net) {
@@ -47,18 +48,26 @@ impl Neighborhood<'_> {
                     .any(|p| separation(self.segment(p), other.shape) == 0.0)
                     && !new.iter().any(|&s| separation(s, other.shape) == 0.0)
                 {
-                    return Some("Slide would disconnect same-net copper");
+                    return Some(SlideBlocked("Slide would disconnect same-net copper"));
                 }
             } else {
                 for &s in &new {
                     if separation(s, other.shape) < self.rules.copper_clearance as f64 {
-                        return Some("Copper clearance to another net");
+                        return Some(SlideObstruction {
+                            reason: "Copper clearance to another net",
+                            object_id: other.object_id,
+                            position: crate::geometry::gap_position(s, other.shape),
+                        });
                     }
-                    if other.drill.is_some_and(|(p, r)| {
-                        separation(s, Shape::Circle(p, r))
+                    if let Some((p, r)) = other.drill
+                        && separation(s, Shape::Circle(p, r))
                             < self.rules.drill_copper_clearance as f64
-                    }) {
-                        return Some("Drill-to-copper clearance");
+                    {
+                        return Some(SlideObstruction {
+                            reason: "Drill-to-copper clearance",
+                            object_id: other.object_id,
+                            position: crate::geometry::gap_position(s, Shape::Circle(p, r)),
+                        });
                     }
                 }
             }
@@ -381,7 +390,7 @@ pub(super) fn slide_with_movable(
     };
     // Try following the adjacent bends first; if a bend is anchored at a branch,
     // a local dogleg may still permit the move without disconnecting that branch.
-    let mut reason = "Slide would reverse the selected segment";
+    let mut reason = SlideBlocked("Slide would reverse the selected segment");
     let local = [SlideEnd::terminal(a, 1), SlideEnd::terminal(b, -1)];
     let fallback =
         (limit.is_none() && line.ends.iter().any(|end| end.follows_leg)).then_some(local);
@@ -412,7 +421,7 @@ pub(super) fn slide_with_movable(
             })
         });
         if !clears_holes {
-            reason = "Mounting hole clearance";
+            reason = SlideBlocked("Mounting hole clearance");
         } else if let Some(conflict) = region.conflict(&points[start..=end], &new) {
             reason = conflict;
         } else {
@@ -421,5 +430,5 @@ pub(super) fn slide_with_movable(
             return Ok(result);
         }
     }
-    Err(SlideBlocked(reason))
+    Err(reason)
 }

@@ -55,8 +55,13 @@ impl DesktopApp {
 
 impl DesktopApp {
     fn show_probe_target(&mut self, tab: Tab, id: Id, point: Point, label: String) {
-        self.select_tab(tab);
-        self.selection.replace(Some(id));
+        if self.split_visible() {
+            self.panes.probe = Some((tab, id, point));
+            self.documents.selections.insert(tab, vec![id]);
+        } else {
+            self.select_tab(tab);
+            self.selection.replace(Some(id));
+        }
         self.focused = Some((tab, point));
         self.jump_marker = self.focused;
         self.status = format!("Cross Probe · {label}");
@@ -155,6 +160,79 @@ impl DesktopApp {
                     format!("schematic pin {}-{}", component.designator, pin.number),
                 );
             }
+        }
+    }
+}
+
+impl DesktopApp {
+    pub(super) fn probe_at(&mut self, s: &ProjectState, view: &View, pos: Pos2) {
+        let pcb_ids = if self.tab == Tab::Pcb {
+            self.pick_candidates(s, view, pos)
+        } else {
+            Vec::new()
+        };
+        let mut closest = None;
+        for c in &s.schematic.components {
+            let Some(symbol) = s.symbols.symbols.iter().find(|sym| sym.id == c.symbol_id) else {
+                continue;
+            };
+            let Some(part) =
+                s.pcb.components.iter().find(|p| {
+                    p.source_component_id == c.id && Some(p.footprint_id) == c.footprint_id
+                })
+            else {
+                continue;
+            };
+            for pin in &symbol.pins {
+                let point = symbol_world(c.position, pin.position, c.rotation);
+                let is_sheet = self.tab == Tab::Schematic;
+                let dist = view.screen(point).distance_sq(pos);
+                if is_sheet && dist > 100. {
+                    continue;
+                }
+                let land = eda_engine::eco::mapped_footprint_pad(s, c.id, pin.id, &pin.number);
+                let Some(pad) = s
+                    .pcb
+                    .pads
+                    .iter()
+                    .find(|p| p.component_id == part.id && Some(p.footprint_pad_id) == land)
+                else {
+                    continue;
+                };
+                if !is_sheet && !pcb_ids.iter().any(|(id, _)| *id == pad.id) {
+                    continue;
+                }
+                let Some(pad_point) = object_position(s, Tab::Pcb, pad.id) else {
+                    continue;
+                };
+                let hit = if is_sheet {
+                    dist
+                } else {
+                    view.screen(pad_point).distance_sq(pos)
+                };
+                if closest
+                    .as_ref()
+                    .is_none_or(|(best, _, _, _, _)| hit < *best)
+                {
+                    let (tab, id, at) = if is_sheet {
+                        (Tab::Pcb, pad.id, pad_point)
+                    } else {
+                        (Tab::Schematic, c.id, point)
+                    };
+                    closest = Some((
+                        hit,
+                        tab,
+                        id,
+                        at,
+                        format!("{}-{} · {}", c.designator, pin.number, pin.name),
+                    ));
+                }
+            }
+        }
+        if let Some((_, tab, id, at, label)) = closest {
+            self.show_probe_target(tab, id, at, label);
+        } else {
+            self.status = "Cross Probe · choose a mapped schematic pin or PCB pad".into();
         }
     }
 }

@@ -374,6 +374,12 @@ pub enum EngineError {
     ConnectivityChanged,
     #[error("Slide blocked: {0}")]
     SlideBlocked(&'static str),
+    #[error("Slide blocked: {reason}")]
+    SlideObstruction {
+        reason: &'static str,
+        object_id: Id,
+        position: Point,
+    },
     #[error("Component drag blocked: {0}")]
     ComponentDragBlocked(&'static str),
     #[error("invalid rotation")]
@@ -403,7 +409,7 @@ impl EngineError {
             Self::InvalidRotation => "InvalidRotation",
             Self::MissingLibraryObject => "MissingLibraryObject",
             Self::ComponentDragBlocked(_) => "ComponentDragBlocked",
-            Self::SlideBlocked(_) => "SlideBlocked",
+            Self::SlideBlocked(_) | Self::SlideObstruction { .. } => "SlideBlocked",
             Self::WrongUndoTip => "WrongUndoTip",
             Self::WrongRedoTip => "WrongRedoTip",
             Self::StaleEco => "StaleEco",

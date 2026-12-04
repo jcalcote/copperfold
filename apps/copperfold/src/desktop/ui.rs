@@ -21,8 +21,12 @@ mod variants;
 mod vertices;
 mod zoom;
 use selection::{SchematicFilter, Selection};
+mod active_bar;
 mod designators;
 mod documents;
+mod layer_sets;
+mod panes;
+mod route_display;
 use documents::{CloseTarget, Documents};
 mod alignment;
 mod drill_plots;
@@ -116,7 +120,7 @@ impl RouteHandle {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Tab {
     Schematic,
     Pcb,
@@ -141,6 +145,7 @@ enum Tool {
     SelectComponentConnections,
     SelectConnection,
     BreakWire,
+    Probe,
     EditOutline,
     RedefineOutline,
     MoveOutline,
@@ -246,6 +251,11 @@ pub struct DesktopApp {
     refreshed: Instant,
     tab: Tab,
     documents: Documents,
+    panes: panes::Panes,
+    bar_choice: [usize; 2],
+    clearance_visible: bool,
+    command_help: bool,
+    views: layer_sets::LayerSets,
     preferences: preferences::Preferences,
     preferences_dialog: preferences::PreferencesDialog,
     page_draft: Option<sheet_page::PageDraft>,
@@ -284,6 +294,7 @@ pub struct DesktopApp {
     drag_offset: Point,
     preview_rotation: u16,
     placement_paused: bool,
+    pause_position: Point,
     symbol: Option<Id>,
     placement_footprint: Option<Id>,
     preview_pin: Option<String>,
@@ -392,6 +403,11 @@ impl DesktopApp {
             preferences: loaded_preferences.unwrap_or_default(),
             preferences_dialog: Default::default(),
             documents: Default::default(),
+            panes: Default::default(),
+            bar_choice: [0; 2],
+            clearance_visible: true,
+            command_help: false,
+            views: Default::default(),
             page_draft: None,
             pcb_ui: PcbWorkspace::default(),
             layouts: Default::default(),
@@ -437,6 +453,7 @@ impl DesktopApp {
             drag_offset: Point::new(0, 0),
             preview_rotation: 0,
             placement_paused: false,
+            pause_position: Point::default(),
             symbol: None,
             placement_footprint: None,
             preview_pin: None,
@@ -525,6 +542,10 @@ impl DesktopApp {
             new_project_folder: String::new(),
             status: preference_error.unwrap_or_else(|| "Ready".into()),
         };
+        match layer_sets::LayerSets::load() {
+            Ok(views) => app.views = views,
+            Err(e) => app.status = format!("Could not load layer sets: {e}"),
+        }
         app.load_layouts();
         app.refresh();
         app
@@ -546,6 +567,11 @@ impl DesktopApp {
                     self.status = "Drag canceled because the project changed".into();
                 }
                 self.pcb_ui.clear_gesture();
+                if self.revision != Some(response.project_revision)
+                    && self.panes.probe.take().is_some()
+                {
+                    self.jump_marker = None;
+                }
                 self.revision = Some(response.project_revision);
                 if let Some(value) = response.result {
                     match serde_json::from_value(value) {
@@ -611,8 +637,13 @@ impl DesktopApp {
             self.pcb_grid = self.grid;
         }
         if self.tab != tab || self.documents.tabs.is_empty() {
-            let linked = (self.cross_select && self.tab != Tab::OutputJob && tab != Tab::OutputJob)
-                .then(|| self.matching_components());
+            let linked = match self.panes.probe {
+                Some((dest, id, _)) if self.split_visible() && dest == tab => Some(vec![id]),
+                _ if self.cross_select && self.tab != Tab::OutputJob && tab != Tab::OutputJob => {
+                    Some(self.matching_components())
+                }
+                _ => None,
+            };
             if self.documents.tabs.contains(&self.tab) {
                 self.documents
                     .selections
@@ -652,6 +683,8 @@ impl DesktopApp {
         self.net_name_query = None;
         self.jump.open = false;
         self.pcb_ui.clear_gesture();
+        self.command_help = false;
+        self.panes.probe = None;
         self.selection.replace(None);
         self.path.clear();
         self.route_legs.clear();
@@ -1137,6 +1170,11 @@ impl DesktopApp {
                     });
                 }
                 if active && self.tab != Tab::OutputJob {
+                    if ui.button("Cross Probe").clicked() {
+                        self.reset_editor_interaction();
+                        self.tool = Tool::Probe;
+                        ui.close();
+                    }
                     ui.checkbox(&mut self.cross_select, "Cross Select Mode");
                     if ui.button("Jump to Corresponding Components").clicked() {
                         self.jump_to_counterparts();
@@ -1378,6 +1416,7 @@ impl DesktopApp {
             ui.color_edit_button_srgba(&mut self.workspace_color);
             ui.label("2D workspace");
         });
+        self.layer_set_controls(ui);
         self.layer_visibility(ui);
         ui.checkbox(&mut self.mask_visible[0], "Top Solder Mask");
         ui.checkbox(&mut self.mask_visible[1], "Bottom Solder Mask");
@@ -2378,52 +2417,7 @@ impl DesktopApp {
                 }
             });
         }
-        let old_tool = self.tool;
-        ui.horizontal(|ui| {
-            ui.selectable_value(&mut self.tool, Tool::Select, "Select")
-                .on_hover_text(if self.tab == Tab::Pcb {
-                    "Select an object. Drag an existing track segment to slide it."
-                } else {
-                    "Select an object"
-                });
-            if self.tab == Tab::Schematic {
-                if ui
-                    .selectable_value(&mut self.tool, Tool::Component, "Place Component")
-                    .clicked()
-                {
-                    self.reveal(PanelTab::Components);
-                    self.selection.replace(None);
-                    self.placement_paused = false;
-                }
-                ui.selectable_value(&mut self.tool, Tool::Wire, "Wire (Ctrl+W)");
-                ui.selectable_value(&mut self.tool, Tool::Junction, "Manual Junction");
-                if ui
-                    .selectable_label(self.tool == Tool::Label, "Net Label")
-                    .clicked()
-                {
-                    self.start_label();
-                }
-            }
-            if self.tab == Tab::Pcb {
-                ui.selectable_value(&mut self.tool, Tool::Route, "Interactive Routing (Ctrl+W)");
-                if self.tool == Tool::Route && ui.button("Switch Layer / Via").clicked() {
-                    self.activate_layer(other_layer(self.layer));
-                }
-            }
-            if !self.path.is_empty() && ui.button("Finish").clicked() {
-                self.commit_path();
-            }
-            if self.tool != Tool::Select && ui.button("Cancel").clicked() {
-                self.path.clear();
-                self.route_legs.clear();
-                self.tool = Tool::Select;
-            }
-        });
-        if self.tool != old_tool {
-            self.path.clear();
-            self.route_legs.clear();
-            self.pcb_ui.clear_gesture();
-        }
+        self.tool_bar(ui);
     }
 
     fn editor(&mut self, ui: &mut egui::Ui) {
@@ -2561,6 +2555,7 @@ impl DesktopApp {
             && response.hovered()
             && ui.input(|input| input.key_pressed(egui::Key::Tab))
         {
+            self.pause_position = view.native(response.hover_pos().unwrap(), self.grid);
             self.placement_paused = true;
             self.reveal(PanelTab::Properties);
             self.status = "Placement paused; edit Properties, then Resume Placement".into();
@@ -2588,6 +2583,7 @@ impl DesktopApp {
         }
         let mut displaced = Vec::new();
         let mut slide_error = None;
+        let mut obstruction = None;
         let mut rejected_drag = None;
         let mut rejected_wire_drag = None;
         if self.dragging
@@ -2639,7 +2635,17 @@ impl DesktopApp {
                     &handle.command(origin, pointer, self.push_obstacles, self.zero_miter),
                 ) {
                     Ok(ids) => displaced.extend(ids),
-                    Err(error) => slide_error = Some(error.to_string()),
+                    Err(error) => {
+                        if let eda_engine::EngineError::SlideObstruction {
+                            object_id,
+                            position,
+                            ..
+                        } = error
+                        {
+                            obstruction = Some((object_id, position));
+                        }
+                        slide_error = Some(error.to_string());
+                    }
                 }
             } else if self.connected_tracks
                 && let Some(id) = self.selection.single()
@@ -2701,43 +2707,10 @@ impl DesktopApp {
                 Color32::from_rgb(188, 196, 201)
             },
         );
-        let pcb_options = PcbViewOptions {
-            variant: self.variants.active,
-            mask: self.mask_visible,
-            paste: self.paste_visible,
-            top: self.view_top_copper
-                && (self.pcb_ui.mode != LayerMode::Hide || self.layer == Layer::TopCopper),
-            bottom: self.view_bottom_copper
-                && (self.pcb_ui.mode != LayerMode::Hide || self.layer == Layer::BottomCopper),
-            active: self.layer,
-            mode: self.pcb_ui.mode,
-            connections: self.view_connections,
-            designators: self.view_designators,
-            probes: self.testpoints.overlay,
-            plotted: self.plotted_legend,
-            assembly_overlay: self.assembly_overlay,
-            comments: self.view_comments,
-            highlight: self.highlight_net,
-        };
+        let pcb_options = self.pcb_options();
         let mut label_rects = Vec::new();
         if self.tab == Tab::Schematic {
-            if let Some(sheet) = state.schematic.sheets.first() {
-                sheet_page::draw(
-                    &painter,
-                    &view,
-                    sheet,
-                    &self.document_name(Tab::Schematic),
-                    state.schematic.sheets.len(),
-                    self.show_schematic_grid.then_some(self.grid),
-                );
-            }
-            label_rects = draw_schematic(
-                &painter,
-                &state,
-                &view,
-                &self.selection,
-                self.variants.active,
-            );
+            label_rects = self.paint_sheet(&painter, &state, &view, &self.selection);
             if let Some((position, reason)) = rejected_wire_drag {
                 painter.text(
                     view.screen(position) + Vec2::new(12.0, 12.0),
@@ -2774,36 +2747,13 @@ impl DesktopApp {
                 );
             }
         } else {
-            let outline: Vec<_> = state
-                .pcb
-                .board
-                .outline
-                .iter()
-                .map(|&p| view.screen(p))
-                .collect();
-            painter.add(egui::Shape::mesh(board_fill(&outline, self.board_color)));
-            if self.show_pcb_grid {
-                draw_grid(
-                    &painter,
-                    &view,
-                    self.grid,
-                    Color32::from_rgba_unmultiplied(132, 139, 147, 120),
-                    Color32::from_rgba_unmultiplied(125, 134, 144, 200),
-                );
-            }
-            let mut preview_ratsnest = if self.dragging {
-                ratsnest(&state)
-            } else {
-                self.ratsnest.clone()
-            };
-            preview_ratsnest.retain(|(id, _, _)| !self.hidden_connections.contains(id));
-            draw_pcb(
+            self.paint_board(
                 &painter,
                 &state,
                 &view,
                 &self.selection,
-                &preview_ratsnest,
-                pcb_options,
+                self.grid,
+                self.dragging,
             );
         }
         for track in state
@@ -2850,7 +2800,7 @@ impl DesktopApp {
             if self.layer_shown(leg.layer)
                 && (leg.layer == self.layer || self.pcb_ui.mode != LayerMode::Hide)
             {
-                let color = pcb_copper_color(leg.layer, None, None);
+                let color = pcb_copper_color(leg.layer);
                 let color = if leg.layer == self.layer {
                     color
                 } else {
@@ -2870,6 +2820,19 @@ impl DesktopApp {
             }
         }
         let mut route_warning = None;
+        if self.placement_paused && self.tab == Tab::Schematic {
+            let anchor = view.screen(self.pause_position);
+            let pos = anchor.clamp(rect.min, rect.max - Vec2::new(85., 26.));
+            egui::Area::new(egui::Id::unique("paused placement"))
+                .fixed_pos(pos)
+                .movable(false)
+                .show(ui.ctx(), |ui| {
+                    let valid = self.tool != Tool::Label || !self.label.trim().is_empty();
+                    if ui.add_enabled(valid, egui::Button::new("Resume")).clicked() {
+                        self.placement_paused = false;
+                    }
+                });
+        }
         if let Some(pointer) = preview_pointer.filter(|point| rect.contains(*point)) {
             if self.tab == Tab::Schematic
                 && self.tool == Tool::Component
@@ -2972,6 +2935,43 @@ impl DesktopApp {
                 );
             }
         }
+        if let Some(pos) = preview_pointer.filter(|p| rect.contains(*p))
+            && self.tab == Tab::Schematic
+            && matches!(
+                self.tool,
+                Tool::Wire | Tool::Component | Tool::Label | Tool::Junction
+            )
+        {
+            response
+                .clone()
+                .on_hover_cursor(egui::CursorIcon::Crosshair);
+            if matches!(self.tool, Tool::Wire | Tool::Label)
+                && let Some(p) = schematic_hotspot_at(&state, &view, pos, self.grid)
+            {
+                let at = view.screen(p);
+                painter.circle_stroke(at, 6., Stroke::new(2., Color32::from_rgb(0, 130, 99)));
+            }
+            if self.tool == Tool::Wire
+                && let Some(last) = self.path.last()
+            {
+                painter.circle_filled(view.screen(*last), 3., Color32::from_rgb(201, 88, 0));
+            }
+        }
+        self.canvas_prompt(&painter, &state, &view);
+        if self.tool == Tool::Probe {
+            response
+                .clone()
+                .on_hover_cursor(egui::CursorIcon::Crosshair);
+            if response.clicked()
+                && let Some(pos) = response.interact_pointer_pos()
+            {
+                self.probe_at(&state, &view, pos);
+            }
+            if response.secondary_clicked() {
+                self.tool = Tool::Select;
+            }
+            return;
+        }
         if self.tab == Tab::Pcb
             && self.tool == Tool::Select
             && let Some(pos) = response.hover_pos()
@@ -3003,13 +3003,7 @@ impl DesktopApp {
                 }
             }
             if let Some(error) = &slide_error {
-                painter.text(
-                    pos + Vec2::new(8., 12.),
-                    egui::Align2::LEFT_TOP,
-                    error,
-                    egui::FontId::proportional(13.),
-                    Color32::LIGHT_RED,
-                );
+                self.blocked_feedback(&painter, &state, &view, pos, error, obstruction);
             }
         }
         if let Some(id) = self.selection.single()
@@ -3751,6 +3745,8 @@ impl DesktopApp {
         self.route_legs.clear();
         self.tab = Tab::Schematic;
         self.documents = Documents::default();
+        self.panes = Default::default();
+        self.views.clear_project();
         self.reset_editor_interaction();
         self.zoom_history = Default::default();
         self.zoom_open = false;
@@ -3914,6 +3910,19 @@ impl DesktopApp {
 
 impl DesktopApp {
     fn editor_keys(&mut self, ui: &mut egui::Ui) {
+        if self.tab != Tab::OutputJob
+            && !ui.ctx().text_edit_focused()
+            && ui.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::F1))
+        {
+            self.command_help = !self.command_help;
+            return;
+        }
+        if self.command_help {
+            if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+                self.command_help = false;
+            }
+            return;
+        }
         if ui.input(|input| input.key_pressed(egui::Key::Escape)) {
             if self.tool == Tool::RedefineOutline {
                 self.finish_outline();
@@ -4009,6 +4018,10 @@ impl DesktopApp {
         if editor_shortcuts
             && ui.input_mut(|input| input.consume_key(egui::Modifiers::CTRL, egui::Key::W))
         {
+            if self.tab == Tab::Pcb && (self.tool == Tool::Route || self.route_drag.is_some()) {
+                self.clearance_visible = !self.clearance_visible;
+                return;
+            }
             self.tool = if self.tab == Tab::Pcb {
                 Tool::Route
             } else {
@@ -4217,55 +4230,12 @@ impl eframe::App for DesktopApp {
                 });
                 return;
             }
-            ui.horizontal(|ui| {
-                for tab in self.documents.tabs.clone() {
-                    let name = self.document_label(tab);
-                    if ui.selectable_label(self.tab == tab, name).clicked() {
-                        self.select_tab(tab);
-                    }
-                    if ui
-                        .small_button("×")
-                        .on_hover_text("Close document")
-                        .clicked()
-                    {
-                        self.start_close(ui.ctx(), CloseTarget::Tab(tab));
-                    }
-                }
-                if self.tab != Tab::OutputJob {
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("Fit").on_hover_text("Fit Document").clicked() {
-                            self.fit_view = Some(FitTarget::Document);
-                        }
-                        if ui.button("+").on_hover_text("Zoom In").clicked() {
-                            self.zoom_request = Some(1.5);
-                        }
-                        if ui.button("−").on_hover_text("Zoom Out").clicked() {
-                            self.zoom_request = Some(1.0 / 1.5);
-                        }
-                    });
-                }
-            });
-            if self.tab == Tab::Pcb {
-                egui::Panel::bottom("layer_tabs").show(ui, |ui| self.layer_tabs(ui));
-            }
-            if self.tab != Tab::OutputJob {
-                let canvas = ui.available_rect_before_wrap();
-                egui::Area::new(egui::Id::unique("active_bar"))
-                    .order(egui::Order::Middle)
-                    .movable(false)
-                    .pivot(egui::Align2::CENTER_TOP)
-                    .fixed_pos(canvas.center_top() + Vec2::new(0., 4.))
-                    .show(ui.ctx(), |ui| {
-                        egui::Frame::popup(ui.style())
-                            .inner_margin(3)
-                            .show(ui, |ui| self.toolbar(ui));
-                    });
-            }
-            self.editor(ui);
+            self.design_space(ui);
         });
         if self.tab == Tab::Pcb {
             self.workspace_dialogs(ui.ctx());
         }
+        self.shortcut_window(ui.ctx());
         self.constraint_manager(ui);
         self.floating_panel(ui.ctx());
         self.preferences_window(ui.ctx());
@@ -5309,6 +5279,7 @@ fn draw_schematic(
 
 #[derive(Clone, Copy)]
 struct PcbViewOptions {
+    dim: u8,
     probes: Option<eda_engine::testpoints::Stage>,
     variant: Option<Id>,
     mask: [bool; 2],
@@ -5326,6 +5297,14 @@ struct PcbViewOptions {
 }
 
 impl PcbViewOptions {
+    fn net_color(self, layer: Layer, net: Option<Id>) -> Color32 {
+        let normal = pcb_copper_color(layer);
+        if self.highlight.is_some() && self.highlight != net {
+            normal.gamma_multiply(1. - f32::from(self.dim) / 100.)
+        } else {
+            normal
+        }
+    }
     fn color(self, layer: Layer, c: Color32) -> Color32 {
         if layer != self.active {
             self.mode.color(c)
@@ -5383,10 +5362,7 @@ fn draw_pcb(
             let color = if selected.contains(track.id) {
                 Color32::YELLOW
             } else {
-                options.color(
-                    layer,
-                    pcb_copper_color(layer, Some(track.net_id), options.highlight),
-                )
+                options.color(layer, options.net_color(layer, Some(track.net_id)))
             };
             let width = (track.width as f32 / NATIVE_PER_MM * view.camera.scale).max(1.0);
             for pair in track.vertices.windows(2) {
@@ -5422,7 +5398,7 @@ fn draw_pcb_components(
         for via in &state.pcb.vias {
             let center = view.screen(via.position);
             let color = if options.highlight.is_some_and(|id| id != via.net_id) {
-                Color32::from_rgb(80, 75, 65)
+                Color32::from_rgb(235, 190, 90).gamma_multiply(1. - f32::from(options.dim) / 100.)
             } else {
                 Color32::from_rgb(235, 190, 90)
             };
@@ -5602,12 +5578,9 @@ fn draw_pcb_pads<'a>(
         };
         let Some(layer) = visible_layer else { continue };
         let color = if shape.layers == 3 {
-            pcb_copper_color(options.active, shape.net_id, options.highlight)
+            options.net_color(options.active, shape.net_id)
         } else {
-            options.color(
-                layer,
-                pcb_copper_color(layer, shape.net_id, options.highlight),
-            )
+            options.color(layer, options.net_color(layer, shape.net_id))
         };
         draw_land(painter, view, shape.shape, color, Stroke::NONE, 2.);
         if let Some((center, radius)) = shape.drill {
@@ -5765,10 +5738,7 @@ fn draw_pcb_overlay(
     }
 }
 
-fn pcb_copper_color(layer: Layer, net: Option<Id>, highlighted: Option<Id>) -> Color32 {
-    if highlighted.is_some() && net != highlighted {
-        return Color32::from_rgb(75, 78, 78);
-    }
+fn pcb_copper_color(layer: Layer) -> Color32 {
     if layer == Layer::TopCopper {
         Color32::from_rgb(230, 90, 70)
     } else {

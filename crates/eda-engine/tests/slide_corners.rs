@@ -221,3 +221,46 @@ fn deforming_a_committed_power_io_corner_preserves_connections() {
     state.pcb.tracks[at] = square.pcb.tracks[at].clone();
     assert_eq!(state.pcb, square.pcb);
 }
+
+#[test]
+fn blocked_catalog_rail_reports_the_physical_led_land_without_editing_copper() {
+    let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/catalog_power_io/design.edaproj");
+    let mut s = load_project(&manifest).unwrap();
+    let before = s.pcb.clone();
+    let net = s.pcb.nets.iter().find(|n| n.name == "+5V").unwrap().id;
+    let track = s.pcb.tracks.iter().find(|t| t.net_id == net).unwrap().id;
+    let error = edit_routed_copper(
+        &mut s,
+        &slide(track, 0, Point::new(0, -1_000_000), true, false),
+    )
+    .unwrap_err();
+    assert_eq!(error.code(), "SlideBlocked");
+    let eda_engine::EngineError::SlideObstruction {
+        object_id,
+        position,
+        ..
+    } = error
+    else {
+        panic!("{error}")
+    };
+    let pad = s.pcb.pads.iter().find(|p| p.id == object_id).unwrap();
+    let comp = s
+        .pcb
+        .components
+        .iter()
+        .find(|c| c.id == pad.component_id)
+        .unwrap();
+    assert_eq!((comp.designator.as_str(), pad.number.as_str()), ("D1", "C"));
+    let site = eda_engine::geometry::lands(&s)
+        .into_iter()
+        .find(|c| c.object_id == object_id)
+        .unwrap();
+    assert!(
+        eda_engine::geometry::separation(
+            site.shape,
+            eda_engine::geometry::Shape::Circle(position.into(), 0.)
+        ) < 100_000.
+    );
+    assert_eq!(s.pcb, before);
+}

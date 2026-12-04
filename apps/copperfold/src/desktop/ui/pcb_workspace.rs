@@ -159,6 +159,9 @@ impl DesktopApp {
     }
     pub(super) fn layer_tabs(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
+            ui.menu_button("LS", |ui| self.layer_set_choices(ui))
+                .response
+                .on_hover_text("Layer Sets");
             for layer in COPPER_LAYERS {
                 if !self.layer_shown(layer) {
                     continue;
@@ -167,7 +170,7 @@ impl DesktopApp {
                 let text = egui::RichText::new(layer_name(layer));
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 2.;
-                    let color = pcb_copper_color(layer, None, None);
+                    let color = pcb_copper_color(layer);
                     let (swatch, response) =
                         ui.allocate_exact_size(Vec2::splat(9.), Sense::click());
                     ui.painter().rect_filled(swatch, 1., color);

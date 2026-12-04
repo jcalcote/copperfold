@@ -9,6 +9,10 @@ use std::{
 
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Layout {
+    #[serde(default = "panel_groups::default_groups")]
+    groups: [Vec<PanelTab>; 2],
+    #[serde(default)]
+    split: Option<(bool, f32)>,
     active: [PanelTab; 2],
     pinned: [bool; 2],
     width: [f32; 2],
@@ -101,6 +105,8 @@ impl DesktopApp {
     }
     fn layout(&self) -> Layout {
         Layout {
+            groups: self.docks.groups.clone(),
+            split: self.panes.vertical.map(|v| (v, self.panes.fraction)),
             active: self.docks.active,
             pinned: self.docks.pinned,
             width: self.docks.width,
@@ -123,6 +129,16 @@ impl DesktopApp {
     fn apply_layout(&mut self, l: Layout) {
         self.layouts.generation = self.layouts.generation.wrapping_add(1);
         self.docks = DockState::default();
+        self.docks.groups = l.groups;
+        self.panes.vertical = l.split.map(|(v, _)| v);
+        if let Some((_, ratio)) = l.split {
+            self.panes.fraction = ratio.clamp(0.18, 0.82);
+            for tab in [Tab::Schematic, Tab::Pcb] {
+                if !self.documents.tabs.contains(&tab) {
+                    self.documents.tabs.push(tab);
+                }
+            }
+        }
         self.docks.active = l.active;
         self.docks.pinned = l.pinned;
         self.docks.width = l.width;
@@ -168,6 +184,8 @@ impl DesktopApp {
                 Ok(()) => {
                     let docks = DockState::default();
                     self.apply_layout(Layout {
+                        groups: docks.groups,
+                        split: None,
                         active: docks.active,
                         pinned: docks.pinned,
                         width: docks.width,
@@ -235,6 +253,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("desktop-layouts.json");
         let layout = Layout {
+            groups: panel_groups::default_groups(),
+            split: None,
             active: [PanelTab::Projects, PanelTab::Properties],
             pinned: [false, true],
             width: [240., 280.],
@@ -246,19 +266,32 @@ mod tests {
             messages: false,
             status: true,
         };
+        let mut legacy = serde_json::to_value(&layout).unwrap();
+        let fields = legacy.as_object_mut().unwrap();
+        fields.remove("groups");
+        fields.remove("split");
+        let legacy: Layout = serde_json::from_value(legacy).unwrap();
+        assert_eq!(legacy.groups, panel_groups::default_groups());
+        assert_eq!(legacy.split, None);
+
+        let mut route = layout.clone();
+        route.groups[0].reverse();
+        route.split = Some((false, 0.625));
         let mut first = LayoutLibrary::default();
         let mut second = LayoutLibrary::default();
         first
             .update_at(&path, Some("Capture"), Some(layout.clone()))
             .unwrap();
         second
-            .update_at(&path, Some("Route"), Some(layout))
+            .update_at(&path, Some("Route"), Some(route.clone()))
             .unwrap();
         first.update_at(&path, None, None).unwrap();
         let restored = LayoutLibrary::read(&path).unwrap();
         assert!(restored.current.is_none());
         assert_eq!(restored.entries.len(), 2);
         assert_eq!(restored.entries["Capture"].width, [240., 280.]);
+        assert_eq!(restored.entries["Route"].groups, route.groups);
+        assert_eq!(restored.entries["Route"].split, Some((false, 0.625)));
         assert_eq!(restored.entries["Route"].pinned, [false, true]);
     }
 }
