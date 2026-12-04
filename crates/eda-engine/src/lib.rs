@@ -30,5 +30,7 @@ pub mod variants;
 
 pub mod alignment;
 pub mod assembly_drawing;
+pub mod drill_drawing;
 pub mod filter;
+pub mod ipc_netlist;
 pub mod testpoints;

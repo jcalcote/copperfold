@@ -39,6 +39,9 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
     if tool == "eda.arrange_components" {
         properties.insert("arrangement".into(),json!({"type":"object","required":["document_id","component_ids","reference","horizontal","vertical","grid","drag_copper"],"properties":{"document_id":{"type":"string"},"component_ids":{"type":"array","items":{"type":"string"}},"reference":{"type":["string","null"]},"horizontal":{"enum":["unchanged","minimum","center","maximum","space","grid"]},"vertical":{"enum":["unchanged","minimum","center","maximum","space","grid"]},"grid":{"type":"integer","minimum":1},"drag_copper":{"type":"boolean"}}}));
     }
+    if tool == "eda.outputs_set_fabrication" {
+        properties.insert("output".into(),json!({"enum":["drill_drawing_top","drill_drawing_bottom","drill_guide","drill_coordinates","drill_imperial","drill_true_size","hide_plated","hide_nonplated","ipc_netlist","omit_unconnected"]}));
+    }
     if tool == "eda.outputs_set_assembly" {
         properties.insert("output".into(),json!({"enum":["pick_place","bill_of_materials","bom_not_fitted","consolidated_bom","variant_report","placement_centers","placement_pad_one","placement_mils","flip_bottom_y","assembly_drawings","assembly_testpoints","fabrication_testpoints"]}));
     }
@@ -138,6 +141,7 @@ fn definitions() -> Vec<Tool> {
         ("eda.pcb_set_via_tenting","Cover or expose selected vias on each face; null leaves that face unchanged.",vec!["expected_revision","via_ids","top","bottom"]),
         ("eda.pcb_set_pad_probe_access","Declare a placed pad accessible on the component side after assembly.",vec!["expected_revision","pad_id","enabled"]),
         ("eda.arrange_components","Align or equally space schematic or PCB components in one transaction.",vec!["expected_revision","arrangement"]),
+        ("eda.outputs_set_fabrication","Configure drill drawings, coordinate lists and fabrication netlists.",vec!["expected_revision","output","enabled"]),
         ("eda.pcb_set_testpoint","Assign or remove a pad or via testpoint on one face.",vec!["expected_revision","object_id","stage","bottom","assigned"]),
         ("eda.pcb_manage_testpoints","Assign missing or clear testpoints on the given nets, stage and face.",vec!["expected_revision","net_ids","stage","bottom","assign"]),
         ("eda.pcb_set_pad_expansions","Set local solder and paste mask radial expansions in native units. Null restores the applied rule.",vec!["expected_revision","pad_id","mask_expansion","paste_expansion"]),
@@ -307,6 +311,7 @@ impl EdaMcp {
                     "eda.pcb_set_via_tenting"=>"set_via_tenting",
                     "eda.pcb_set_pad_probe_access"=>"set_pad_probe_access",
                     "eda.arrange_components"=>"arrange_components",
+                    "eda.outputs_set_fabrication"=>"set_fabrication_output",
                     "eda.pcb_set_testpoint"=>"set_testpoint",
                     "eda.pcb_manage_testpoints"=>"manage_testpoints",
                     "eda.pcb_set_pad_expansions"=>"set_pad_expansions",

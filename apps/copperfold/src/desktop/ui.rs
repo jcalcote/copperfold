@@ -25,6 +25,7 @@ mod designators;
 mod documents;
 use documents::{CloseTarget, Documents};
 mod alignment;
+mod drill_plots;
 mod pad_masks;
 mod panel_groups;
 mod pcb_workspace;
@@ -341,6 +342,7 @@ pub struct DesktopApp {
     drill_group: Option<holes::DrillGroup>,
     panel_mode: holes::PcbPanelMode,
     queries: [query_panel::Editor; 2],
+    drill_preview: drill_plots::Preview,
     arrangement: Option<alignment::Draft>,
     testpoints: testpoints::Manager,
     variants: variants::Manager,
@@ -491,6 +493,7 @@ impl DesktopApp {
             drill_group: None,
             panel_mode: Default::default(),
             queries: Default::default(),
+            drill_preview: Default::default(),
             arrangement: None,
             testpoints: Default::default(),
             variants: Default::default(),
@@ -2014,6 +2017,7 @@ impl DesktopApp {
             {
                 self.execute(Command::SetAssemblyOutput { output, enabled });
             }
+            self.fabrication_controls(ui, state);
             let mut drill_enabled = state.output_job.drill_enabled;
             if ui.checkbox(&mut drill_enabled, "NC Drill Files").changed() {
                 self.execute(Command::SetOutputJob {
@@ -4270,6 +4274,7 @@ impl eframe::App for DesktopApp {
         self.variant_manager(ui.ctx());
         self.testpoint_manager(ui.ctx());
         self.align_dialog(ui.ctx());
+        self.drill_preview_window(ui.ctx());
         self.designator_dialog(ui.ctx());
         self.net_name_dialog(ui.ctx());
     }

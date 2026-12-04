@@ -18,6 +18,8 @@ pub enum ExportError {
     CoordinateRange,
     #[error("drill diameter is below the NC Drill output resolution")]
     DrillDiameter,
+    #[error("Electrical netlist: {0}")]
+    Netlist(String),
     #[error("Assembly variant: {0}")]
     Variant(String),
     #[error("unrecognized or duplicate Gerber layer")]
@@ -100,7 +102,7 @@ fn hex(bytes: &[u8]) -> String {
 fn hash(bytes: &[u8]) -> String {
     hex(&Sha256::digest(bytes))
 }
-fn to_um(native: f64) -> Result<i64, ExportError> {
+pub(crate) fn to_um(native: f64) -> Result<i64, ExportError> {
     let um = (native * 127.0 / 50_000.0).round();
     if !um.is_finite() || um.abs() > 9_999_999.0 {
         return Err(ExportError::CoordinateRange);
@@ -336,7 +338,7 @@ fn drill(holes: &BTreeMap<i64, Vec<P>>) -> Result<Vec<u8>, ExportError> {
 
 type DrillFiles = [(&'static str, BTreeMap<i64, Vec<P>>); 2];
 
-fn board_drills(state: &ProjectState) -> Result<DrillFiles, ExportError> {
+pub(crate) fn board_drills(state: &ProjectState) -> Result<DrillFiles, ExportError> {
     let plated = copper(state)
         .into_iter()
         .filter_map(|s| s.drill)
@@ -508,6 +510,42 @@ pub fn generate(
             if state.output_job.assembly_enabled(flag) {
                 add(file, crate::testpoints::report(state, stage).as_bytes())?;
             }
+        }
+        use eda_model::project::FabricationOutput as F;
+        let enabled = |f| state.output_job.fabrication_enabled(f);
+        if [
+            F::DrillDrawingTop,
+            F::DrillDrawingBottom,
+            F::DrillGuide,
+            F::DrillCoordinates,
+        ]
+        .into_iter()
+        .any(enabled)
+        {
+            let plot = crate::drill_drawing::Plot::new(state)?;
+            for (key, file, bottom, guide) in [
+                (F::DrillDrawingTop, "drill-drawing-top.svg", false, false),
+                (
+                    F::DrillDrawingBottom,
+                    "drill-drawing-bottom.svg",
+                    true,
+                    false,
+                ),
+                (F::DrillGuide, "drill-guide.svg", false, true),
+            ] {
+                if enabled(key) {
+                    add(file, plot.svg(bottom, guide).as_bytes())?;
+                }
+            }
+            if enabled(F::DrillCoordinates) {
+                add("drill-coordinates.csv", plot.coordinates().as_bytes())?;
+            }
+        }
+        if enabled(F::IpcNetlist) {
+            add(
+                "electrical-test.ipc",
+                crate::ipc_netlist::generate(state)?.as_bytes(),
+            )?;
         }
         if state.output_job.drill_enabled {
             let tools = board_drills(state)?;

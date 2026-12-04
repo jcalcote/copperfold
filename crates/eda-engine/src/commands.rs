@@ -121,6 +121,10 @@ pub enum Command {
     SetOutputVariant {
         variant_id: Option<Id>,
     },
+    SetFabricationOutput {
+        output: eda_model::project::FabricationOutput,
+        enabled: bool,
+    },
     SetAssemblyOutput {
         output: eda_model::project::AssemblyOutput,
         enabled: bool,
@@ -1566,6 +1570,10 @@ fn apply(state: &mut ProjectState, command: Command) -> Result<ApplyEffects, Eng
                 return Err(EngineError::UnknownId);
             }
             state.output_job.variant_id = variant_id;
+            Ok((vec![state.output_job.id], vec![state.output_job.id], vec![]))
+        }
+        Command::SetFabricationOutput { output, enabled } => {
+            state.output_job.set_fabrication_enabled(output, enabled);
             Ok((vec![state.output_job.id], vec![state.output_job.id], vec![]))
         }
         Command::SetAssemblyOutput { output, enabled } => {

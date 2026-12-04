@@ -167,3 +167,55 @@ impl OutputJob {
         }
     }
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FabricationOutput {
+    DrillDrawingTop,
+    DrillDrawingBottom,
+    DrillGuide,
+    DrillCoordinates,
+    DrillImperial,
+    DrillTrueSize,
+    HidePlated,
+    HideNonplated,
+    IpcNetlist,
+    OmitUnconnected,
+}
+impl FabricationOutput {
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::DrillDrawingTop => "drill_drawing_top",
+            Self::DrillDrawingBottom => "drill_drawing_bottom",
+            Self::DrillGuide => "drill_guide",
+            Self::DrillCoordinates => "drill_coordinates",
+            Self::DrillImperial => "drill_imperial",
+            Self::DrillTrueSize => "drill_true_size",
+            Self::HidePlated => "hide_plated",
+            Self::HideNonplated => "hide_nonplated",
+            Self::IpcNetlist => "ipc_netlist",
+            Self::OmitUnconnected => "omit_unconnected",
+        }
+    }
+}
+impl OutputJob {
+    pub fn fabrication_enabled(&self, key: FabricationOutput) -> bool {
+        self.extensions
+            .get("extension.fabrication")
+            .and_then(|s| s.get(key.key()))
+            .is_some_and(|s| s == "1")
+    }
+    pub fn set_fabrication_enabled(&mut self, key: FabricationOutput, enabled: bool) {
+        if enabled {
+            self.extensions
+                .entry("extension.fabrication".into())
+                .or_default()
+                .insert(key.key().into(), "1".into());
+        } else if let Some(s) = self.extensions.get_mut("extension.fabrication") {
+            s.remove(key.key());
+            if s.is_empty() {
+                self.extensions.remove("extension.fabrication");
+            }
+        }
+    }
+}

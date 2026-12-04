@@ -19,3 +19,11 @@ Reopened the saved routed board in a fresh Linux desktop session. In Panels → 
 PCB Filter selected all 17 components. Edit → Align → Align to Grid previewed destinations and moved them in one desktop transaction with Drag connected tracks enabled. DRC returned zero findings at revision 1. Undo restored placement. On the schematic the C2-only grid alignment retained zero ERC findings at revision 3. Next, PCB Filter selected TP1–TP5. Distribute Horizontally held TP1 and TP5 fixed. Moving the three intermediate components with attached copper hit clearance and left revision 4 intact. Clearing Drag connected tracks applied the placement at revision 5. Undo restored the original routed layout at revision 6.
 
 ![Distribution halted by an attached-track clearance check](blocked-alignment.png)
+
+## Fabrication inspection and independent readback
+
+Enabled top and bottom drawings, the guide, the hit list in mils and the electrical netlist in the running Linux desktop. The bottom preview mirrored the drill pattern. Selecting a tool exposed its hits, and clicking a hit opened the PCB at the hole. Added a 3.2 mm nonplated mounting hole at (4, 4) mm on the disposable board, saved it and generated the package.
+
+Gerbonara 1.6.3 decoded 43 electrical records. A separate comparison against the native board checked net, component, pin, layer, XY, land dimensions and hole size. Independently parsed NC hits matched the 20 entries in the coordinate list, both SVG drawings and the guide. The CLI and MCP regenerated all 18 files, including the manifest, byte for byte in the same session. The checked release and its native sources are in [probe-release.zip](probe-release.zip). Extract it and run `scripts/verify_drill_release.py power_io.edaproj outputs` with Gerbonara installed. Machine execution remains unverified.
+
+![Bottom-side drill review and selected tool](drill-bottom.png)
