@@ -1,0 +1,263 @@
+use eda_engine::{
+    Command, Coordinate, Engine, checks,
+    commands::{edit_routed_copper, preview_route_tracks},
+};
+use eda_format::project_io::load_project;
+use eda_model::{Point, ProjectState, Track, Unit};
+use std::path::Path;
+
+fn catalog() -> ProjectState {
+    load_project(
+        &Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/catalog_power_io/design.edaproj"),
+    )
+    .unwrap()
+}
+fn coord(p: Point) -> Coordinate {
+    Coordinate {
+        x: p.x.to_string(),
+        y: p.y.to_string(),
+        unit: Unit::Native,
+    }
+}
+fn slide(t: &Track, i: usize, p: Point, d: Point) -> Command {
+    Command::SlideTrackSegment {
+        track_id: t.id,
+        segment_index: i,
+        offset: coord(d),
+        zero_miter: false,
+        push_obstacles: true,
+        hug_at: Some(coord(p)),
+    }
+}
+#[test]
+fn rail_hugs_pads_and_regrab_removes_detour() {
+    let mut state = catalog();
+    let original = state.pcb.tracks[0].clone();
+    let grab = Point::new(9_300_000, 8_000_000);
+    let delta = Point::new(0, -1_400_000);
+    let cmd = slide(&original, 0, grab, delta);
+    let baseline = state.clone();
+    let edits = edit_routed_copper(&mut state, &cmd).unwrap();
+    let rail = state.pcb.tracks[0].clone();
+    assert_eq!(edits.len(), 2);
+    assert!(rail.vertices.len() > 4);
+    let target = grab.y + delta.y;
+    let i = rail
+        .vertices
+        .windows(2)
+        .position(|p| p[0].y == target && p[1].y == target && (p[0].x..=p[1].x).contains(&grab.x))
+        .unwrap();
+    assert!(checks::drc(&state).is_empty());
+    let mut eng = Engine::new(baseline.clone());
+    let r = eng.execute(eng.revision(), cmd).unwrap();
+    assert_eq!(eng.snapshot().pcb.tracks, state.pcb.tracks);
+    eng.execute(
+        eng.revision(),
+        Command::Undo {
+            transaction_id: r.transaction_id.unwrap(),
+        },
+    )
+    .unwrap();
+    assert_eq!(eng.snapshot().pcb.tracks, baseline.pcb.tracks);
+    edit_routed_copper(
+        &mut state,
+        &slide(
+            &rail,
+            i,
+            Point::new(grab.x, target),
+            Point::new(0, -delta.y),
+        ),
+    )
+    .unwrap();
+    assert_eq!(state.pcb.tracks[0], original);
+}
+fn power_io() -> ProjectState {
+    load_project(
+        &Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/power_io_routed/power_io.edaproj"),
+    )
+    .unwrap()
+}
+fn route(track: &Track, vertices: &[Point], push: bool) -> Command {
+    Command::CommitRoute {
+        walkaround: true,
+        push_obstacles: push,
+        net_id: track.net_id,
+        layer: track.layer,
+        width: track.width.to_string(),
+        width_unit: Unit::Native,
+        vertices: vertices.iter().copied().map(coord).collect(),
+    }
+}
+
+#[test]
+fn walkaround_reconnects_led_without_displacing_copper() {
+    let mut state = power_io();
+    let net = state
+        .pcb
+        .nets
+        .iter()
+        .find(|n| n.name == "LED_A")
+        .unwrap()
+        .id;
+    let i = state
+        .pcb
+        .tracks
+        .iter()
+        .position(|t| t.net_id == net)
+        .unwrap();
+    let led = state.pcb.tracks.remove(i);
+    let ends = [led.vertices[0], *led.vertices.last().unwrap()];
+    let cmd = route(&led, &ends, false);
+    let (moved, new) = preview_route_tracks(&state, cmd.clone()).unwrap();
+    assert!(moved.is_empty());
+    assert!(new[0].vertices.len() > 2);
+    assert_eq!(new[0].vertices.first(), Some(&ends[0]));
+    assert_eq!(new[0].vertices.last(), Some(&ends[1]));
+    let mut engine = Engine::new(state.clone());
+    engine.execute(engine.revision(), cmd).unwrap();
+    let tracks = &engine.snapshot().pcb.tracks;
+    assert_eq!(tracks[..state.pcb.tracks.len()], state.pcb.tracks);
+    assert_eq!(tracks.last().unwrap().vertices, new[0].vertices);
+    assert!(checks::drc(engine.snapshot()).is_empty());
+}
+
+#[test]
+fn switching_to_hug_n_push_reconnects_the_fused_supply_in_one_transaction() {
+    let mut state = power_io();
+    let start = Point::new(5_118_110, 5_511_811);
+    let end = Point::new(5_905_512, 4_330_709);
+    let i = state
+        .pcb
+        .tracks
+        .iter()
+        .position(|t| t.vertices.first() == Some(&start) && t.vertices.last() == Some(&end))
+        .unwrap();
+    let supply = state.pcb.tracks.remove(i);
+    let path = [start, Point::new(end.x, start.y - (end.x - start.x)), end];
+    let mut engine = Engine::new(state.clone());
+    let rev = engine.revision();
+    assert!(engine.execute(rev, route(&supply, &path, false)).is_err());
+    assert_eq!(rev, engine.revision());
+    let cmd = route(&supply, &path, true);
+    let (moved, new) = preview_route_tracks(&state, cmd.clone()).unwrap();
+    assert_eq!(moved.len(), 1);
+    let gnd = state.pcb.nets.iter().find(|n| n.name == "GND").unwrap().id;
+    assert_eq!(moved[0].net_id, gnd);
+    let result = engine.execute(rev, cmd).unwrap();
+    assert_eq!(result.changed_object_ids.len(), 2);
+    assert!(engine.snapshot().pcb.tracks.contains(&moved[0]));
+    assert_eq!(
+        engine.snapshot().pcb.tracks.last().unwrap().vertices,
+        new[0].vertices
+    );
+    assert!(checks::drc(engine.snapshot()).is_empty());
+    engine
+        .execute(
+            engine.revision(),
+            Command::Undo {
+                transaction_id: result.transaction_id.unwrap(),
+            },
+        )
+        .unwrap();
+    assert_eq!(engine.snapshot().pcb.tracks, state.pcb.tracks);
+}
+
+#[test]
+fn dragging_either_way_past_a_fixed_via_restores_the_line_in_all_eight_orientations() {
+    let mut state = eda_engine::fixture::empty_project("Direction cases");
+    let template = catalog().pcb.tracks[0].clone();
+    let net = eda_model::Id::new_v4();
+    for (tx, ty) in [
+        (1, 0),
+        (1, 1),
+        (0, 1),
+        (-1, 1),
+        (-1, 0),
+        (-1, -1),
+        (0, -1),
+        (1, -1),
+    ] {
+        for side in [-1, 1] {
+            let point = |u: i64, v: i64| {
+                Point::new(9_000_000 + tx * u - ty * v, 5_500_000 + ty * u + tx * v)
+            };
+            let delta = |v: i64| Point::new(-ty * v, tx * v);
+            let mut track = template.clone();
+            track.vertices = vec![point(-2_000_000, 0), point(2_000_000, 0)];
+            state.pcb.tracks = vec![track.clone()];
+            state.pcb.vias = vec![eda_model::Via {
+                id: eda_model::Id::new_v4(),
+                net_id: net,
+                position: point(0, side * 640_000),
+                diameter: 240_000,
+                drill: 100_000,
+                layer_mask: 3,
+                tented: [false; 2],
+                testpoints: [false; 4],
+            }];
+            let h = side * 800_000;
+            let grab = 1_090_000;
+            edit_routed_copper(&mut state, &slide(&track, 0, point(grab, 0), delta(h))).unwrap();
+            let path = state.pcb.tracks[0].clone();
+            assert!(path.vertices.len() > 4);
+            let grip = point(grab, h);
+            let i = path
+                .vertices
+                .windows(2)
+                .position(|p| {
+                    let d = |a: Point, b: Point| (a.x - b.x).abs().max((a.y - b.y).abs());
+                    (p[1].x - p[0].x).signum() == tx
+                        && (p[1].y - p[0].y).signum() == ty
+                        && d(p[0], grip) + d(grip, p[1]) == d(p[0], p[1])
+                })
+                .unwrap();
+            edit_routed_copper(&mut state, &slide(&path, i, grip, delta(-h))).unwrap();
+            assert_eq!(state.pcb.tracks[0], track);
+        }
+    }
+}
+
+#[test]
+fn routed_power_io_led_track_can_shove_ground_and_undo() {
+    let state = power_io();
+    let led = state
+        .pcb
+        .tracks
+        .iter()
+        .find(|t| {
+            state
+                .pcb
+                .nets
+                .iter()
+                .any(|n| n.id == t.net_id && n.name == "LED_A")
+        })
+        .unwrap();
+    let edge = &led.vertices[1..=2];
+    let grab = Point::new(edge[0].x + (edge[1].x - edge[0].x) * 6 / 8, edge[0].y);
+    let cmd = slide(led, 1, grab, Point::new(0, -393_700));
+    let mut engine = Engine::new(state.clone());
+    let moved = engine.execute(engine.revision(), cmd).unwrap();
+    assert_eq!(moved.changed_object_ids.len(), 2);
+    assert!(checks::drc(engine.snapshot()).is_empty());
+    let txn = moved.transaction_id.unwrap();
+    engine
+        .execute(
+            engine.revision(),
+            Command::Undo {
+                transaction_id: txn,
+            },
+        )
+        .unwrap();
+    assert_eq!(engine.snapshot().pcb.tracks, state.pcb.tracks);
+    engine
+        .execute(
+            engine.revision(),
+            Command::Redo {
+                transaction_id: txn,
+            },
+        )
+        .unwrap();
+    assert!(checks::drc(engine.snapshot()).is_empty());
+}

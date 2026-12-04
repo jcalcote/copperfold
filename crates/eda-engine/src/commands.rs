@@ -307,6 +307,8 @@ pub enum Command {
         position: Coordinate,
     },
     SlideTrackSegment {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        hug_at: Option<Coordinate>,
         #[serde(default)]
         zero_miter: bool,
         #[serde(default)]
@@ -317,6 +319,8 @@ pub enum Command {
     },
     CommitRoute {
         #[serde(default)]
+        walkaround: bool,
+        #[serde(default)]
         push_obstacles: bool,
         net_id: Id,
         layer: eda_model::Layer,
@@ -325,6 +329,8 @@ pub enum Command {
         vertices: Vec<Coordinate>,
     },
     CommitRouteWithVias {
+        #[serde(default)]
+        walkaround: bool,
         #[serde(default)]
         push_obstacles: bool,
         net_id: Id,
@@ -730,14 +736,28 @@ pub fn edit_routed_copper(
             offset,
             push_obstacles,
             zero_miter,
-        } => crate::route_nodes::slide_tracks_with_miter(
-            state,
-            *track_id,
-            *segment_index,
-            offset.to_native()?,
-            *push_obstacles,
-            *zero_miter,
-        ),
+            hug_at,
+        } => {
+            if let Some(grab) = hug_at {
+                crate::hug::slide(
+                    state,
+                    *track_id,
+                    *segment_index,
+                    offset.to_native()?,
+                    grab.to_native()?,
+                    *zero_miter,
+                )
+            } else {
+                crate::route_nodes::slide_tracks_with_miter(
+                    state,
+                    *track_id,
+                    *segment_index,
+                    offset.to_native()?,
+                    *push_obstacles,
+                    *zero_miter,
+                )
+            }
+        }
         _ => Err(EngineError::InvalidGeometry),
     }
 }
@@ -1215,15 +1235,81 @@ pub fn preview_route_shove(
     ) {
         return Err(EngineError::InvalidGeometry);
     }
+    Ok(preview_route_tracks(state, command)?.0)
+}
+
+/// Return displaced existing tracks and the actual proposed new copper, in leg order.
+pub fn preview_route_tracks(
+    state: &ProjectState,
+    command: Command,
+) -> Result<(Vec<Track>, Vec<Track>), EngineError> {
+    if !matches!(
+        command,
+        Command::CommitRoute { .. } | Command::CommitRouteWithVias { .. }
+    ) {
+        return Err(EngineError::InvalidGeometry);
+    }
     let mut trial = state.clone();
     apply(&mut trial, command)?;
-    Ok(trial
+    let new = trial.pcb.tracks.split_off(state.pcb.tracks.len());
+    let moved = trial
         .pcb
         .tracks
         .into_iter()
         .zip(&state.pcb.tracks)
         .filter_map(|(new, old)| (new != *old).then_some(new))
-        .collect())
+        .collect();
+    Ok((moved, new))
+}
+
+fn finish_route(
+    state: &mut ProjectState,
+    ids: &mut Vec<Id>,
+    walkaround: bool,
+    push: bool,
+) -> Result<(), EngineError> {
+    if !walkaround {
+        if push {
+            ids.extend(crate::shove::settle_route(state, ids)?);
+        }
+        return Ok(());
+    }
+    // Plan every leg without moving neighbors first. Only HugNPush may retry
+    // with movable tracks excluded, and the entire proposal is then settled atomically.
+    let mut last = EngineError::InvalidGeometry;
+    for fixed_only in [false, true] {
+        if fixed_only && !push {
+            break;
+        }
+        let mut trial = state.clone();
+        let result = (|| {
+            for t in trial.pcb.tracks.iter_mut().filter(|t| ids.contains(&t.id)) {
+                t.vertices = crate::hug::route(state, t, fixed_only)?;
+            }
+            let moved = crate::shove::settle_route(&mut trial, ids)?;
+            if !moved.is_empty() && !fixed_only {
+                return Err(EngineError::SlideBlocked(
+                    "Clearance requires moving a neighboring track",
+                ));
+            }
+            Ok(moved)
+        })();
+        match result {
+            Ok(moved) => {
+                ids.extend(moved);
+                *state = trial;
+                return Ok(());
+            }
+            Err(e)
+                if matches!(e, EngineError::SlideObstruction { .. })
+                    || !matches!(last, EngineError::SlideObstruction { .. }) =>
+            {
+                last = e
+            }
+            Err(_) => {}
+        }
+    }
+    Err(last)
 }
 
 fn edit_members<T>(
@@ -2369,6 +2455,7 @@ fn apply(state: &mut ProjectState, command: Command) -> Result<ApplyEffects, Eng
         Command::GlossTracks => Ok((crate::gloss::board(state), vec![state.pcb.id], vec![])),
         Command::CommitRoute {
             push_obstacles,
+            walkaround,
             net_id,
             layer,
             width,
@@ -2402,13 +2489,12 @@ fn apply(state: &mut ProjectState, command: Command) -> Result<ApplyEffects, Eng
                 vertices: points,
             });
             let mut changed = vec![id];
-            if push_obstacles {
-                changed.extend(crate::shove::settle_route(state, &[id])?);
-            }
+            finish_route(state, &mut changed, walkaround, push_obstacles)?;
             Ok((changed, vec![state.pcb.id], vec![]))
         }
         Command::CommitRouteWithVias {
             push_obstacles,
+            walkaround,
             net_id,
             width,
             width_unit,
@@ -2481,10 +2567,7 @@ fn apply(state: &mut ProjectState, command: Command) -> Result<ApplyEffects, Eng
                     changed.push(id);
                 }
             }
-            if push_obstacles {
-                let edits = crate::shove::settle_route(state, &changed)?;
-                changed.extend(edits);
-            }
+            finish_route(state, &mut changed, walkaround, push_obstacles)?;
             Ok((changed, vec![state.pcb.id], vec![]))
         }
         Command::ApplyEco {

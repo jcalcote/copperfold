@@ -105,6 +105,7 @@ fn adding_a_surface_test_point_keeps_every_original_route_and_placement() {
         .execute(
             engine.revision(),
             Command::CommitRoute {
+                walkaround: false,
                 net_id: net.id,
                 layer: Layer::TopCopper,
                 width: "0.25".into(),

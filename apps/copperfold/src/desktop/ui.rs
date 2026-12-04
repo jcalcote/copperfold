@@ -61,9 +61,41 @@ fn grid_native_step(grid_mm: f32) -> i64 {
     ((f64::from(grid_mm) * f64::from(NATIVE_PER_MM)).round() as i64).max(1)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ConflictMode {
+    Check,
+    Push,
+    Walkaround,
+    HugNPush,
+}
+
+impl ConflictMode {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Check => "Clearance check",
+            Self::Push => "Push Obstacles",
+            Self::Walkaround => "Walkaround Obstacles",
+            Self::HugNPush => "HugNPush Obstacles",
+        }
+    }
+    fn choices(routing: bool) -> &'static [Self] {
+        if routing {
+            &[Self::Check, Self::Walkaround, Self::Push, Self::HugNPush]
+        } else {
+            &[Self::Check, Self::Push, Self::HugNPush]
+        }
+    }
+    fn pushes(self) -> bool {
+        matches!(self, Self::Push | Self::HugNPush)
+    }
+    fn walks(self) -> bool {
+        matches!(self, Self::Walkaround | Self::HugNPush)
+    }
+}
+
 #[derive(Clone, Copy)]
 enum RouteHandle {
-    Segment(Id, usize),
+    Segment(Id, usize, Point),
     Corner(Id, usize),
     Junction(Id, Point),
     Via(Id, Point),
@@ -71,7 +103,7 @@ enum RouteHandle {
 impl RouteHandle {
     fn id(self) -> Id {
         match self {
-            Self::Segment(id, _)
+            Self::Segment(id, ..)
             | Self::Corner(id, _)
             | Self::Junction(id, _)
             | Self::Via(id, _) => id,
@@ -86,13 +118,7 @@ impl RouteHandle {
         }
     }
 
-    fn command(
-        self,
-        grab: Point,
-        target: Point,
-        push_obstacles: bool,
-        zero_miter: bool,
-    ) -> Command {
+    fn command(self, grab: Point, target: Point, mode: ConflictMode, zero_miter: bool) -> Command {
         let delta = Point::new(target.x - grab.x, target.y - grab.y);
         match self {
             Self::Corner(track_id, vertex_index) => Command::DeformRouteCorner {
@@ -100,12 +126,13 @@ impl RouteHandle {
                 vertex_index,
                 offset: coordinate(delta),
             },
-            Self::Segment(track_id, segment_index) => Command::SlideTrackSegment {
+            Self::Segment(track_id, segment_index, pickup) => Command::SlideTrackSegment {
                 track_id,
                 segment_index,
                 offset: coordinate(delta),
                 zero_miter,
-                push_obstacles,
+                hug_at: (mode == ConflictMode::HugNPush).then(|| coordinate(pickup)),
+                push_obstacles: mode.pushes(),
             },
             Self::Junction(track_id, origin) => Command::DragRouteJunction {
                 track_id,
@@ -306,7 +333,9 @@ pub struct DesktopApp {
     net: Option<Id>,
     layer: Layer,
     width: String,
-    push_obstacles: bool,
+    slide_mode: ConflictMode,
+    routing_mode: ConflictMode,
+    last_legal_slide: Option<Point>,
     zero_miter: bool,
     rule_width: bool,
     snap_to_copper: bool,
@@ -465,7 +494,9 @@ impl DesktopApp {
             net: None,
             layer: Layer::TopCopper,
             width: "0.25".into(),
-            push_obstacles: true,
+            slide_mode: ConflictMode::Push,
+            routing_mode: ConflictMode::Push,
+            last_legal_slide: None,
             zero_miter: false,
             rule_width: true,
             snap_to_copper: true,
@@ -854,11 +885,28 @@ impl DesktopApp {
         self.route_legs.clear();
     }
 
+    fn conflict_mode(&self) -> ConflictMode {
+        if self.tool == Tool::Route {
+            self.routing_mode
+        } else {
+            self.slide_mode
+        }
+    }
+    fn set_conflict_mode(&mut self, mode: ConflictMode) {
+        if self.tool == Tool::Route {
+            self.routing_mode = mode
+        } else {
+            self.slide_mode = mode
+        }
+        self.last_legal_slide = None;
+    }
+
     fn route_command(&self, vertices: Vec<Coordinate>) -> Option<Command> {
         self.net.map(|net_id| {
             if self.route_legs.is_empty() {
                 Command::CommitRoute {
-                    push_obstacles: self.push_obstacles,
+                    walkaround: self.routing_mode.walks(),
+                    push_obstacles: self.routing_mode.pushes(),
                     net_id,
                     layer: self.layer,
                     width: self.width.clone(),
@@ -872,7 +920,8 @@ impl DesktopApp {
                     vertices,
                 });
                 Command::CommitRouteWithVias {
-                    push_obstacles: self.push_obstacles,
+                    walkaround: self.routing_mode.walks(),
+                    push_obstacles: self.routing_mode.pushes(),
                     net_id,
                     width: self.width.clone(),
                     width_unit: Unit::Millimeter,
@@ -2021,7 +2070,18 @@ impl DesktopApp {
                                 }
                             });
                     }
-                    ui.checkbox(&mut self.push_obstacles,"Push Obstacles (Shift+R)").on_hover_text("Push neighboring tracks during sliding and routing. Pads and vias stay fixed.");
+                    egui::ComboBox::from_label("Conflict mode (Shift+R)")
+                        .selected_text(self.conflict_mode().label())
+                        .show_ui(ui, |ui| {
+                            for &mode in ConflictMode::choices(self.tool == Tool::Route) {
+                                if ui
+                                    .selectable_label(self.conflict_mode() == mode, mode.label())
+                                    .clicked()
+                                {
+                                    self.set_conflict_mode(mode);
+                                }
+                            }
+                        });
                     ui.checkbox(&mut self.zero_miter, "Allow 90° slide corners").on_hover_text("Let the two adjoining legs meet when a sliding segment runs out of length.");
                     if self.tool == Tool::Route {
                         ui.checkbox(&mut self.snap_to_copper, "Snap to routed copper and pads");
@@ -2632,9 +2692,12 @@ impl DesktopApp {
             } else if let Some((handle, origin)) = self.route_drag {
                 match eda_engine::commands::edit_routed_copper(
                     &mut state,
-                    &handle.command(origin, pointer, self.push_obstacles, self.zero_miter),
+                    &handle.command(origin, pointer, self.slide_mode, self.zero_miter),
                 ) {
-                    Ok(ids) => displaced.extend(ids),
+                    Ok(ids) => {
+                        displaced.extend(ids);
+                        self.last_legal_slide = Some(pointer);
+                    }
                     Err(error) => {
                         if let eda_engine::EngineError::SlideObstruction {
                             object_id,
@@ -2645,6 +2708,15 @@ impl DesktopApp {
                             obstruction = Some((object_id, position));
                         }
                         slide_error = Some(error.to_string());
+                        if self.slide_mode == ConflictMode::HugNPush
+                            && let Some(last) = self.last_legal_slide
+                            && let Ok(ids) = eda_engine::commands::edit_routed_copper(
+                                &mut state,
+                                &handle.command(origin, last, self.slide_mode, self.zero_miter),
+                            )
+                        {
+                            displaced.extend(ids);
+                        }
                     }
                 }
             } else if self.connected_tracks
@@ -2668,14 +2740,16 @@ impl DesktopApp {
             .filter(|_| self.tab == Tab::Pcb && self.tool == Tool::Route)
             .and_then(|pointer| self.route_target(&state, &view, pointer));
         let mut route_blocked = None;
-        if self.push_obstacles
+        let mut planned_tracks = Vec::new();
+        if self.routing_mode != ConflictMode::Check
             && self.tab == Tab::Pcb
             && self.tool == Tool::Route
             && let Some(&last) = self.path.last()
-            && let Some(pointer) = preview_pointer
         {
-            let target =
-                copper_target.map_or_else(|| view.native(pointer, self.grid), |t| t.position);
+            let target = copper_target.map_or_else(
+                || preview_pointer.map_or(last, |pointer| view.native(pointer, self.grid)),
+                |t| t.position,
+            );
             let mut path = self.path.clone();
             path.extend(corner_path(
                 last,
@@ -2688,12 +2762,29 @@ impl DesktopApp {
                 && let Some(command) =
                     self.route_command(path.into_iter().map(coordinate).collect())
             {
-                match eda_engine::commands::preview_route_shove(&state, command) {
-                    Ok(edits) => {
+                match eda_engine::commands::preview_route_tracks(&state, command) {
+                    Ok((edits, new_tracks)) => {
+                        planned_tracks = new_tracks;
                         displaced.extend(edits.iter().map(|t| t.id));
                         eda_engine::install_tracks(&mut state, edits);
                     }
-                    Err(e) => route_blocked = Some(e.to_string()),
+                    Err(error) => {
+                        if let eda_engine::EngineError::SlideObstruction {
+                            object_id,
+                            position,
+                            ..
+                        } = error
+                        {
+                            obstruction = Some((object_id, position));
+                        }
+                        route_blocked = Some(match error {
+                            eda_engine::EngineError::SlideBlocked(reason)
+                            | eda_engine::EngineError::SlideObstruction { reason, .. } => {
+                                reason.into()
+                            }
+                            other => other.to_string(),
+                        });
+                    }
                 }
             }
         }
@@ -2817,7 +2908,25 @@ impl DesktopApp {
             .filter(|n| n.is_finite() && *n > 0.0)
             .unwrap_or(0.25);
         let draft_width = (route_width * view.camera.scale).max(1.0);
-        for pair in self.path.windows(2) {
+        for track in &planned_tracks {
+            if self.layer_shown(track.layer)
+                && (track.layer == self.layer || self.pcb_ui.mode != LayerMode::Hide)
+            {
+                for pair in track.vertices.windows(2) {
+                    draw_track_segment(
+                        &painter,
+                        [view.screen(pair[0]), view.screen(pair[1])],
+                        draft_width,
+                        if track.layer == self.layer {
+                            Color32::YELLOW
+                        } else {
+                            self.pcb_ui.mode.color(pcb_copper_color(track.layer))
+                        },
+                    );
+                }
+            }
+        }
+        for pair in self.path.windows(2).filter(|_| planned_tracks.is_empty()) {
             let segment = [view.screen(pair[0]), view.screen(pair[1])];
             if self.tab == Tab::Pcb {
                 draw_track_segment(&painter, segment, draft_width, Color32::YELLOW);
@@ -2840,7 +2949,7 @@ impl DesktopApp {
                 } else {
                     self.pcb_ui.mode.color(color)
                 };
-                for pair in points.windows(2) {
+                for pair in points.windows(2).filter(|_| planned_tracks.is_empty()) {
                     draw_track_segment(
                         &painter,
                         [view.screen(pair[0]), view.screen(pair[1])],
@@ -2914,7 +3023,7 @@ impl DesktopApp {
                     && width > 0
                 {
                     thickness = (width as f32 / NATIVE_PER_MM * view.camera.scale).max(1.5);
-                    warning = if self.push_obstacles {
+                    warning = if self.routing_mode != ConflictMode::Check {
                         route_blocked.as_deref()
                     } else {
                         eda_engine::checks::route_preview_warning(
@@ -2930,7 +3039,7 @@ impl DesktopApp {
                     Color32::YELLOW
                 };
                 let mut from = *last;
-                for to in bends {
+                for to in bends.into_iter().filter(|_| planned_tracks.is_empty()) {
                     let segment = [view.screen(from), view.screen(to)];
                     if self.tab == Tab::Pcb {
                         draw_track_segment(&painter, segment, thickness, color);
@@ -2940,7 +3049,7 @@ impl DesktopApp {
                     from = to;
                 }
                 if let Some(reason) = warning {
-                    route_warning = Some((pointer, reason.to_owned(), color));
+                    route_warning = Some((pointer, reason.to_owned()));
                 }
             }
         }
@@ -3057,14 +3166,8 @@ impl DesktopApp {
                 ),
             );
         }
-        if let Some((pointer, reason, color)) = route_warning {
-            painter.text(
-                pointer + Vec2::new(12.0, 10.0),
-                egui::Align2::LEFT_TOP,
-                reason,
-                egui::FontId::proportional(14.0),
-                color,
-            );
+        if let Some((pointer, reason)) = route_warning {
+            self.blocked_feedback(&painter, &state, &view, pointer, &reason, obstruction);
         }
         if self.tab == Tab::Schematic
             && self.tool == Tool::Select
@@ -3320,6 +3423,7 @@ impl DesktopApp {
                 {
                     self.selection.replace(Some(handle.id()));
                     self.dragging = true;
+                    self.last_legal_slide = None;
                     self.route_drag = Some((handle, view.native(origin, self.grid)));
                     self.drag_offset = Point::default();
                     self.status = format!(
@@ -3448,12 +3552,7 @@ impl DesktopApp {
                                 self.layer = target.layer;
                                 self.net = Some(target_net);
                                 self.selection.replace(None);
-                                self.status = if self.push_obstacles {
-                                    "Routing · Push Obstacles"
-                                } else {
-                                    "Routing · clearance warnings"
-                                }
-                                .into();
+                                self.status = format!("Routing · {}", self.conflict_mode().label());
                                 if self.rule_width {
                                     let rules = eda_engine::checks::constraints(&state);
                                     let width =
@@ -3599,11 +3698,24 @@ impl DesktopApp {
                     }
                 } else if let Some((handle, origin)) = self.route_drag.take() {
                     if let Some(reason) = slide_error {
-                        self.status = reason;
+                        if self.slide_mode == ConflictMode::HugNPush
+                            && let Some(last) = self.last_legal_slide
+                            && last != origin
+                            && self.execute_result(handle.command(
+                                origin,
+                                last,
+                                self.slide_mode,
+                                self.zero_miter,
+                            ))
+                        {
+                            self.status = format!("Placed at last clear position · {reason}");
+                        } else {
+                            self.status = reason;
+                        }
                     } else if self.execute_result(handle.command(
                         origin,
                         point,
-                        self.push_obstacles,
+                        self.slide_mode,
                         self.zero_miter,
                     )) {
                         self.status = format!("{} placed", handle.name());
@@ -4029,13 +4141,14 @@ impl DesktopApp {
             && self.tab == Tab::Pcb
             && ui.input_mut(|input| input.consume_key(egui::Modifiers::SHIFT, egui::Key::R))
         {
-            self.push_obstacles = !self.push_obstacles;
-            self.status = if self.push_obstacles {
-                "Push Obstacles enabled"
-            } else {
-                "Push Obstacles disabled"
-            }
-            .into();
+            let modes = ConflictMode::choices(self.tool == Tool::Route);
+            let index = modes
+                .iter()
+                .position(|&m| m == self.conflict_mode())
+                .unwrap_or(0);
+            self.set_conflict_mode(modes[(index + 1) % modes.len()]);
+            self.last_legal_slide = None;
+            self.status = self.conflict_mode().label().into();
         }
         if editor_shortcuts
             && self.tool == Tool::Select
@@ -4766,7 +4879,14 @@ fn route_handle_at(
     hits.iter()
         .find(|(track, _, _)| Some(track.id) == pick.selected)
         .or_else(|| hits.first().filter(|_| !at_component))
-        .map(|(track, i, _)| RouteHandle::Segment(track.id, *i))
+        .map(|(track, i, _)| {
+            let mm = view.world_mm(pos);
+            let pickup = Point::new(
+                (mm.x * NATIVE_PER_MM).round() as i64,
+                (mm.y * NATIVE_PER_MM).round() as i64,
+            );
+            RouteHandle::Segment(track.id, *i, pickup)
+        })
 }
 
 fn track_hits<'a>(

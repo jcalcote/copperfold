@@ -99,8 +99,12 @@ impl DesktopApp {
             }
             if s.pcb.vias.iter().any(|v| v.id == id) {
                 Some("Via".to_owned())
+            } else if s.pcb.board.mounting_holes.iter().any(|h| h.id == id) {
+                Some("Mounting hole".to_owned())
             } else {
-                Some("Track".to_owned())
+                let track = s.pcb.tracks.iter().find(|t| t.id == id)?;
+                let net = s.pcb.nets.iter().find(|n| n.id == track.net_id)?;
+                Some(format!("{} track", net.name))
             }
         });
         let msg = label.map_or_else(|| error.to_owned(), |l| format!("{l} · {error}"));
@@ -133,11 +137,7 @@ impl DesktopApp {
                 "{name}   {}   {} mm   {}\n{} · Ctrl+W boundaries · Shift+F1 help",
                 layer_name(layer),
                 selection::width_mm(width),
-                if self.push_obstacles {
-                    "Push Obstacles"
-                } else {
-                    "Clearance check"
-                },
+                self.conflict_mode().label(),
                 if self.route_drag.is_some() {
                     "Slide"
                 } else {

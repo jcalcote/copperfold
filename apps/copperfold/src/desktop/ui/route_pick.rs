@@ -21,6 +21,7 @@ impl DesktopApp {
         }
         let layers =
             COPPER_LAYERS.map(|layer| self.pick_layer(layer) && (starting || layer == self.layer));
+        let eligible_net = |net| starting || !self.routing_mode.walks() || Some(net) == self.net;
         let mut nearest = None;
         let mut consider = |target: RouteTarget, gap: f32| {
             let inactive = target.layer != self.layer;
@@ -37,6 +38,9 @@ impl DesktopApp {
             let Some(net) = shape.net_id else {
                 continue;
             };
+            if !eligible_net(net) {
+                continue;
+            }
             let kind = if pad_ids.contains(&shape.object_id) {
                 "Pad"
             } else if via_ids.contains(&shape.object_id) {
@@ -70,6 +74,7 @@ impl DesktopApp {
             .pcb
             .tracks
             .iter()
+            .filter(|t| eligible_net(t.net_id))
             .filter(|t| {
                 COPPER_LAYERS
                     .iter()

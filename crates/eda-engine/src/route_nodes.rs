@@ -145,7 +145,7 @@ fn contacts(shapes: &[Copper], changed: &HashSet<Id>) -> HashSet<(Id, Id)> {
     result
 }
 
-fn validate(original: &ProjectState, trial: &ProjectState, ids: &[Id]) -> Result<()> {
+pub(super) fn validate(original: &ProjectState, trial: &ProjectState, ids: &[Id]) -> Result<()> {
     let changed: HashSet<_> = ids.iter().copied().collect();
     let shapes = copper(trial);
     let rules = checks::constraints(trial);

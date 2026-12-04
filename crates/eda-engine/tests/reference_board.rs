@@ -979,6 +979,7 @@ fn rename_eco_keeps_board_identity_placement_and_route() {
         .execute(
             engine.revision(),
             Command::CommitRoute {
+                walkaround: false,
                 push_obstacles: false,
                 net_id: net,
                 layer: Layer::TopCopper,
@@ -1153,6 +1154,7 @@ fn footprint_eco_preserves_pad_identity_and_blocks_routed_change() {
         .execute(
             engine.revision(),
             Command::CommitRoute {
+                walkaround: false,
                 push_obstacles: false,
                 net_id,
                 layer: Layer::TopCopper,
@@ -1206,6 +1208,7 @@ fn footprint_eco_preserves_pad_identity_and_blocks_routed_change() {
         .execute(
             engine.revision(),
             Command::CommitRoute {
+                walkaround: false,
                 push_obstacles: false,
                 net_id: local_net,
                 layer: Layer::TopCopper,
@@ -1347,6 +1350,7 @@ fn drc_rejects_track_crossing_outline_with_midpoint_inside() {
         .execute(
             engine.revision(),
             Command::CommitRoute {
+                walkaround: false,
                 push_obstacles: false,
                 net_id,
                 layer: Layer::TopCopper,
@@ -1396,6 +1400,7 @@ fn schematic_constraint_reaches_pcb_only_through_eco() {
         .execute(
             engine.revision(),
             Command::CommitRoute {
+                walkaround: false,
                 push_obstacles: false,
                 net_id,
                 layer: Layer::TopCopper,
@@ -1486,6 +1491,7 @@ fn track_width_rule_distinguishes_below_and_at_threshold() {
             .execute(
                 engine.revision(),
                 Command::CommitRoute {
+                    walkaround: false,
                     push_obstacles: false,
                     net_id: net,
                     layer: Layer::TopCopper,
@@ -1731,6 +1737,7 @@ fn two_layer_route_commits_tracks_and_via_as_one_undo_item() {
         unit: Unit::Millimeter,
     };
     let command = Command::CommitRouteWithVias {
+        walkaround: false,
         push_obstacles: false,
         net_id,
         width: "0.5".into(),
@@ -2033,6 +2040,7 @@ fn catalog_track_slide_preserves_contacts_and_rejects_collisions() {
         .clone();
     let original = state.pcb.tracks.clone();
     let slide = |i, y: &str| Command::SlideTrackSegment {
+        hug_at: None,
         zero_miter: false,
         push_obstacles: false,
         track_id: track.id,
@@ -2141,6 +2149,7 @@ fn sliding_led_a_past_its_pad_row_reverses_the_shoulders() {
                 .execute(
                     engine.revision(),
                     Command::SlideTrackSegment {
+                        hug_at: None,
                         zero_miter: false,
                         track_id: track.id,
                         segment_index: index,
@@ -2248,6 +2257,7 @@ fn catalog_shove_propagates_and_undo_restores_every_track() {
     let expected_findings = checks::drc(&state);
     let mut engine = Engine::new(state);
     let command = Command::SlideTrackSegment {
+        hug_at: None,
         zero_miter: false,
         track_id: led.id,
         segment_index: 0,
@@ -2285,6 +2295,7 @@ fn catalog_shove_propagates_and_undo_restores_every_track() {
     // Reverse the gesture: the supply rail would pass fixed LED and resistor pads.
     let revision = engine.revision();
     let blocked = Command::SlideTrackSegment {
+        hug_at: None,
         zero_miter: false,
         track_id: rail.id,
         segment_index: 0,
@@ -2330,6 +2341,7 @@ fn route_preview_and_commit_displace_the_same_catalog_track() {
         end,
     ];
     let route = Command::CommitRoute {
+        walkaround: false,
         net_id: net,
         layer: led.layer,
         width: led.width.to_string(),
@@ -2390,6 +2402,7 @@ fn route_preview_and_commit_displace_the_same_catalog_track() {
     })
     .collect();
     let layered = Command::CommitRouteWithVias {
+        walkaround: false,
         push_obstacles: true,
         net_id: net,
         width: led.width.to_string(),
@@ -2432,6 +2445,7 @@ fn shrinking_the_j3_u2_diagonal_holds_the_corner_through_overtravel() {
                     .execute(
                         engine.revision(),
                         Command::SlideTrackSegment {
+                            hug_at: None,
                             track_id: id,
                             segment_index: 1,
                             push_obstacles: push,

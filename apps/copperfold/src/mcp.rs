@@ -124,7 +124,14 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
     ) {
         properties.insert("push_obstacles".into(),json!({"type":"boolean","default":false,"description":"Displace eligible neighboring tracks with clearance checks in the same transaction"}));
     }
+    if matches!(
+        tool,
+        "eda.pcb_commit_route" | "eda.pcb_commit_route_with_vias"
+    ) {
+        properties.insert("walkaround".into(),json!({"type":"boolean","default":false,"description":"Plan 45-degree detours around obstacles. Combine with push_obstacles for HugNPush."}));
+    }
     if tool == "eda.pcb_slide_track_segment" {
+        properties.insert("hug_at".into(),json!({"type":"object","description":"HugNPush pickup on the selected segment","required":["x","y","unit"],"properties":{"x":{"type":"string"},"y":{"type":"string"},"unit":{"enum":["millimeter","mil","native"]}}}));
         properties.insert("zero_miter".into(), json!({"type":"boolean","default":false,"description":"Allow a shrinking segment to disappear where its adjoining legs meet"}));
     }
     if tool == "eda.object_find" {
