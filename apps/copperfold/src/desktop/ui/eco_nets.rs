@@ -2,7 +2,7 @@ use super::*;
 use eda_engine::eco::NetChange;
 use std::collections::BTreeSet;
 
-pub(super) fn heading(change: &NetChange) -> String {
+pub(super) fn description(change: &NetChange) -> (&'static str, String) {
     let names = |nets: &[eda_model::Net]| {
         nets.iter()
             .map(|net| net.name.as_str())
@@ -14,10 +14,9 @@ pub(super) fn heading(change: &NetChange) -> String {
         (_, 1) => "Merge",
         _ => "Regroup",
     };
-    format!(
-        "{action} {} to {}",
-        names(&change.before),
-        names(&change.after)
+    (
+        action,
+        format!("{} to {}", names(&change.before), names(&change.after)),
     )
 }
 
@@ -118,7 +117,7 @@ impl DesktopApp {
             && let EcoOperation::ReviewNets { change } = &mut r.operation
         {
             change.retain = selected;
-            self.eco_checks.clear();
+            self.clear_eco_checks();
         }
         if let Some(problem) = change.problem() {
             ui.colored_label(Color32::YELLOW, problem);

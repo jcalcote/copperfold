@@ -5,6 +5,7 @@ mod board_reports;
 mod board_shape;
 mod cross_select;
 mod diagnostics;
+mod eco_dialog;
 mod eco_nets;
 mod history;
 mod holes;
@@ -354,6 +355,7 @@ pub struct DesktopApp {
     corner_style: CornerStyle,
     corner_forward: bool,
     eco: Option<EcoProposal>,
+    eco_view: eco_dialog::Review,
     eco_checks: HashMap<Id, eda_engine::eco::RowCheck>,
     eco_done: Option<eda_engine::CommandResult>,
     enabled: HashSet<Id>,
@@ -515,6 +517,7 @@ impl DesktopApp {
             corner_style: CornerStyle::Track45,
             corner_forward: true,
             eco: None,
+            eco_view: Default::default(),
             eco_checks: HashMap::new(),
             eco_done: None,
             enabled: HashSet::new(),
@@ -834,6 +837,7 @@ impl DesktopApp {
                     .filter(|row| row.enabled)
                     .map(|row| row.id)
                     .collect();
+                self.eco_view = eco_dialog::Review::new(&proposal, self.state.as_ref());
                 self.eco = Some(proposal);
             }
             Err(error) => self.status = error.to_string(),
@@ -3875,6 +3879,7 @@ impl DesktopApp {
         self.state = None;
         self.revision = None;
         self.eco = None;
+        self.eco_view = Default::default();
         self.diagnostics = Default::default();
         self.constraint_net = None;
         self.sch_nets = Default::default();
@@ -3945,118 +3950,6 @@ impl DesktopApp {
                 Ok(_) => self.start_close(ui.ctx(), CloseTarget::New),
                 Err(error) => self.status = error,
             }
-        }
-    }
-
-    fn eco_dialog(&mut self, ui: &mut egui::Ui) {
-        let Some(proposal) = self.eco.clone() else {
-            return;
-        };
-        let mut open = true;
-        let stale = self.revision != Some(proposal.project_revision);
-        let editable = !stale && self.eco_done.is_none();
-        egui::Window::new("Engineering Change Order")
-            .open(&mut open)
-            .default_width(600.0)
-            .show(ui.ctx(), |ui| {
-                if let Some(done)=&self.eco_done {ui.label(format!("{} executed · {} pending",done.changed_object_ids.len(),done.pending_eco_row_ids.len()));}
-                else if stale {ui.colored_label(Color32::YELLOW,"Project changed. Refresh the comparison before execution.");}
-                egui::ScrollArea::vertical()
-                    .max_height(350.0)
-                    .show(ui, |ui| {
-                        if proposal.rows.is_empty() { ui.label("Schematic and PCB are synchronized."); }
-                        for row in &proposal.rows {
-                            ui.horizontal(|ui| {
-                                let mut enabled = self.enabled.contains(&row.id);
-                                if ui.add_enabled(editable && row.enabled,egui::Checkbox::new(&mut enabled,"")).changed() {
-                                    self.eco_checks.clear();
-                                    if enabled {
-                                        self.enabled.insert(row.id);
-                                    } else {
-                                        self.enabled.remove(&row.id);
-                                    }
-                                }
-                                let label = match &row.operation {
-                                    EcoOperation::AddComponent { component, .. } => {
-                                        format!("Add {}", component.designator)
-                                    }
-                                    EcoOperation::UpdateDesignator { designator, .. } => {
-                                        format!("Rename to {designator}")
-                                    }
-                                    EcoOperation::UpdateFootprint { pcb_component_id,footprint_id,affected_pad_ids, affected_route_ids, .. } => {
-                                        let state=self.state.as_ref();
-                                        let name=state.and_then(|s|s.pcb.components.iter().find(|c|c.id==*pcb_component_id)).map_or("Component",|c|c.designator.as_str());
-                                        let fp=state.and_then(|s|s.footprints.footprints.iter().find(|f|f.id==*footprint_id)).map_or("unassigned",|f|f.name.as_str());
-                                        let pads:Vec<_>=state.into_iter().flat_map(|s|&s.pcb.pads).filter(|p|affected_pad_ids.contains(&p.id)).map(|p|p.number.as_str()).collect();
-                                        format!("{name}: {fp} · changed pads [{}] · {} routes may detach",pads.join(", "),affected_route_ids.len())
-                                    }
-                                    EcoOperation::ReviewNets {change} => eco_nets::heading(change),
-                                    EcoOperation::UpsertNet { net } => {
-                                        let old = self.state.as_ref().and_then(|s| s.pcb.nets.iter().find(|n| n.id == net.id));
-                                        let mut label = format!("Update net {} ({} pads)", net.name, net.member_pad_ids.len());
-                                        if let Some(old) = old {
-                                            for row in &proposal.rows {
-                                                if let EcoOperation::AddComponent { component, pads } = &row.operation {
-                                                    for pad in pads.iter().filter(|p| net.member_pad_ids.contains(&p.id) && !old.member_pad_ids.contains(&p.id)) {
-                                                        label.push_str(&format!(" · add {}-{}", component.designator, pad.number));
-                                                    }
-                                                }
-                                            }
-                                        }
-                                        label
-                                    }
-                                    EcoOperation::RemoveComponent { .. } => {
-                                        "Remove component".into()
-                                    }
-                                    EcoOperation::RemoveNet { .. } => "Remove net".into(),
-                                    EcoOperation::UpsertConstraint { constraint } => format!("Update rule {}", constraint.rule_id),
-                                    EcoOperation::RemoveConstraint { .. } => "Remove PCB rule".into(),
-                                };
-                                ui.label(label);
-                                if let Some(done)=&self.eco_done {
-                                    if done.changed_object_ids.contains(&row.id){ui.colored_label(Color32::LIGHT_GREEN,"Done");}
-                                    else {ui.colored_label(Color32::YELLOW,if enabled{"Pending"}else{"Skipped"});}
-                                }else if let Some(check)=self.eco_checks.get(&row.id){
-                                    ui.label(if !check.enabled{"Skipped"}else if check.valid{"Checked"}else{"Blocked"});
-                                }else{ui.label(if !row.valid {"Invalid"} else if matches!(&row.operation, EcoOperation::ReviewNets {change} if change.problem().is_some()) {"Needs review"} else {"Ready"});}
-                                if let Some(reason)=self.eco_checks.get(&row.id).and_then(|check|check.reason.as_ref()).or(row.reason.as_ref()){ui.label(reason);}
-
-                            });
-                            if let EcoOperation::ReviewNets {change}=&row.operation { self.review_nets(ui,row.id,change,&proposal,editable); }
-                        }
-                    });
-                if ui.add_enabled(editable && !proposal.rows.is_empty(),egui::Button::new("Validate Changes")).clicked() {
-                    let enabled_row_ids = self.enabled.iter().copied().collect();
-                    match self.client.request(Operation::EcoValidate {
-                        proposal: proposal.clone(),
-                        enabled_row_ids,
-                    }) {
-                        Ok(response) if response.error_code.is_none() => {
-                            if let Some(rows)=response.result.and_then(|v|serde_json::from_value::<Vec<eda_engine::eco::RowCheck>>(v["rows"].clone()).ok()){
-                                self.eco_checks=rows.into_iter().map(|row|(row.row_id,row)).collect();
-                                self.status="Validation complete".into();
-                            }else{self.status="Could not read row validation".into();}
-
-                        }
-                        Ok(response) => {
-                            self.status = response
-                                .error_message
-                                .unwrap_or_else(|| "ECO validation failed".into())
-                        }
-                        Err(error) => self.status = error.to_string(),
-                    }
-                }
-                if ui.add_enabled(editable && !self.enabled.is_empty(),egui::Button::new("Execute Changes")).clicked() {
-                    let ids = self.enabled.iter().copied().collect();
-                    self.execute(Command::ApplyEco {
-                        proposal: proposal.clone(),
-                        enabled_row_ids: ids,
-                    });
-                }
-                if ui.button("Refresh Comparison").clicked(){self.propose();}
-            });
-        if !open {
-            self.eco = None;
         }
     }
 }

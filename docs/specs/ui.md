@@ -263,7 +263,7 @@ Constraint Manager lists transferred nets with source overrides and effective bo
 
 ### Review and complete a partial engineering change order
 
-Validate Changes annotates the enabled rows using the shared dependency check. Execution keeps Done, Skipped and Pending rows visible and shows totals. Refresh Comparison displays the outstanding differences. A concurrent project edit disables the prior comparison until refresh. Public reference checked 2026-12-03. [Altium documentation](https://www.altium.com/documentation/altium-designer/sch-pcb/keeping-synchronized)
+The ECO dialog groups Enable, Action, Affected Object and Affected Document under Modifications. Status has independent Check, Done and Message columns. Validate Changes fills Check and shows passed, failed and skipped totals. Execute Changes revalidates, applies valid enabled rows and retains both results. Only Show Errors filters enabled validation failures. Report Changes previews all rows and can copy the report as text. The Messages panel retains the latest ECO validation failures with their revision. A changed project requires Refresh Comparison before execution. Public reference checked 2026-12-04. [Altium ECO workflow](https://www.altium.com/documentation/altium-designer/sch-pcb/keeping-synchronized) · [Linux desktop verification](../verification/net-split-merge/README.md#review-status-in-the-eco-dialog)
 
 ### Save and recall a desktop panel layout
 

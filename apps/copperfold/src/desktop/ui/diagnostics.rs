@@ -37,6 +37,9 @@ struct Report {
 pub(super) struct Diagnostics {
     reports: [Option<Report>; 2],
     active: Check,
+    pub(super) eco_errors: Vec<String>,
+    pub(super) eco_revision: Option<ProjectRevision>,
+    eco_active: bool,
     pub(super) marker: Option<(Tab, Point, ProjectRevision)>,
 }
 
@@ -104,6 +107,7 @@ impl DesktopApp {
                     findings,
                     selected: None,
                 });
+                self.diagnostics.eco_active = false;
                 self.diagnostics.active = check;
                 self.diagnostics.marker = None;
                 self.show_messages = true;
@@ -124,14 +128,28 @@ impl DesktopApp {
             ui.heading("Messages");
             for check in [Check::Erc, Check::Drc] {
                 if ui
-                    .selectable_value(&mut self.diagnostics.active, check, check.name())
+                    .selectable_label(
+                        !self.diagnostics.eco_active && self.diagnostics.active == check,
+                        check.name(),
+                    )
                     .clicked()
                 {
+                    self.diagnostics.eco_active = false;
+                    self.diagnostics.active = check;
                     self.diagnostics.marker = None;
                 }
             }
+            if self.diagnostics.eco_revision.is_some()
+                && ui
+                    .selectable_label(self.diagnostics.eco_active, "ECO")
+                    .clicked()
+            {
+                self.diagnostics.eco_active = true;
+                self.diagnostics.marker = None;
+            }
             let check = self.diagnostics.active;
-            if ui.button(format!("Run {}", check.name())).clicked() {
+            if !self.diagnostics.eco_active && ui.button(format!("Run {}", check.name())).clicked()
+            {
                 self.check(check.operation());
             }
             if ui
@@ -143,6 +161,21 @@ impl DesktopApp {
                 self.diagnostics.marker = None;
             }
         });
+        if self.diagnostics.eco_active
+            && let Some(revision) = self.diagnostics.eco_revision
+        {
+            ui.label(format!(
+                "ECO validation at revision {} · {} errors",
+                revision.sequence,
+                self.diagnostics.eco_errors.len()
+            ));
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                for reason in &self.diagnostics.eco_errors {
+                    ui.label(reason);
+                }
+            });
+            return;
+        }
         let check = self.diagnostics.active;
         let Some(report) = self.diagnostics.reports[check as usize].as_mut() else {
             ui.label(format!("Run {} to check this project.", check.name()));

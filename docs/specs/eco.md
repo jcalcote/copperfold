@@ -45,7 +45,9 @@ The exact serialized command and result field types belong in `commands.md`; the
 
 For a footprint replacement the changed-pad list includes surviving numbered pads whose physical geometry changes. Their PCB identities and electrical memberships survive the replacement. Route impact checks consider endpoint contact on compatible copper layers. The catalog board exercises a larger resistor land pattern with two changed pads and zero routes at risk. [Verification](../verification/catalog-power-io/README.md) · [Altium schematic/PCB synchronization, checked 2026-12-01](https://www.altium.com/documentation/altium-designer/sch-pcb/keeping-synchronized)
 
-The desktop keeps the executed proposal visible with its row receipt. Validation follows the same ordered dependencies as execution, including disabled and transitively blocked prerequisites. Changing the enabled set clears prior check results. A later revision disables execution of an older comparison. Refresh Comparison requests a new proposal from the live session.
+The desktop keeps the executed proposal visible with its row receipt. Validation follows the same ordered dependencies as execution, including disabled and transitively blocked prerequisites. Changing the enabled set or the retained net identity clears the dialog’s check results. Select rows by Action or Affected Object. Shift selects a range and Ctrl (Command on macOS) toggles individual rows. Right-click to enable or disable the selected visible rows. Only Show Errors filters validation failures. A routed bridge that needs attention after execution stays visible in Message on the unfiltered row and can coexist with a passed check. The report includes disabled and filtered rows. Print and paginated report output remain open. [Altium ECO dialog controls, checked 2026-12-04](https://www.altium.com/documentation/altium-designer/sch-pcb/keeping-synchronized)
+
+A later revision disables execution of an older comparison. Refresh Comparison requests a new proposal from the live session.
 
 ## Review a net split or merge
 
