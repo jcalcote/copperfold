@@ -21,3 +21,11 @@ On 2026-12-03 the Linux desktop opened the repaired copy of Power IO. The attach
 3. After reopening, removing that track through the attached session separated two GND islands. From the schematic, double-clicking the DRC row opened the PCB at the gap with both contributors selected. Clicking the U1 pad 2 link centered that individual pad and its Properties showed GND. Undo restored the route. Both checks returned zero at the same revision. [Gap and individual contributor links](locate-ground-gap.png)
 
 The desktop pass covered a floating label, insufficient width and an open connection. Unit tests additionally check diagnostic coordinates for intersecting tracks, separated copper and a hole inside a rounded land. Other finding types have engine coverage of varying depth. Windows and macOS interaction remain unverified for this workflow.
+
+## Slide the labeled wire from TP4 to U2
+
+On 2026-12-03 the Linux desktop opened a disposable copy of routed Power IO. Before the fix, selecting the horizontal wire between TP4-1 and U2-2 and dragging it down produced “schematic drag would change net connectivity” at revision 0. The wire had an interior IO_IN label. A separate IO_IN label connects the J3 stub to the same net.
+
+After the fix, the same drag formed two orthogonal jogs and carried the IO_IN hotspot down. ERC returned zero findings at revision 1. Undo restored the straight wire and label together. Dragging up a short distance succeeded with zero ERC findings at revision 3. Extending the upward drag past the neighboring U2-1 pin was rejected at revision 3. The accepted upper position survived Save All and reopening. Dragging that reopened segment back through the pin baseline and down again kept the label attached and passed ERC. [Reopened wire dragged below the pins](tp4-labeled-wire.png)
+
+The engine regression checks both directions on the horizontal IO_IN and vertical LED_A wires. It compares the compiled nets, checks the other label coordinates and returns the segment to its original line. Undo restores the wire and label geometry together. [Regression](../../../crates/eda-engine/tests/reference_board.rs)

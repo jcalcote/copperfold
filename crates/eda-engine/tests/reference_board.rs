@@ -637,6 +637,110 @@ fn selected_wire_segment_drag_adds_orthogonal_jogs_and_undoes() {
 }
 
 #[test]
+fn segment_slide_carries_its_net_labels_in_both_axes_and_undoes_together() {
+    let project = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/power_io_routed/power_io.edaproj");
+    let original = load_project(&project).unwrap();
+    for (name, x_mm, y_mm, horizontal) in
+        [("IO_IN", "79", "125", true), ("LED_A", "135", "89", false)]
+    {
+        let coord = |s| eda_model::units::parse_length(s, Unit::Millimeter).unwrap();
+        let anchor = Point::new(coord(x_mm), coord(y_mm));
+        let wire = original
+            .schematic
+            .wires
+            .iter()
+            .find(|w| {
+                let [a, b] = w.vertices.as_slice() else {
+                    return false;
+                };
+                if horizontal {
+                    a.y == anchor.y
+                        && b.y == anchor.y
+                        && (a.x.min(b.x)..a.x.max(b.x)).contains(&anchor.x)
+                } else {
+                    a.x == anchor.x
+                        && b.x == anchor.x
+                        && (a.y.min(b.y)..a.y.max(b.y)).contains(&anchor.y)
+                }
+            })
+            .unwrap();
+        let label = original
+            .schematic
+            .labels
+            .iter()
+            .find(|l| l.position == anchor && l.name == name)
+            .unwrap();
+        for offset in [-coord("1"), coord("1")] {
+            let target = if horizontal {
+                Point::new(anchor.x, anchor.y + offset)
+            } else {
+                Point::new(anchor.x + offset, anchor.y)
+            };
+            let mut engine = Engine::new(original.clone());
+            let command = Command::MoveSchematicWireSegment {
+                wire_id: wire.id,
+                segment_index: 0,
+                target: Coordinate {
+                    x: target.x.to_string(),
+                    y: target.y.to_string(),
+                    unit: Unit::Native,
+                },
+            };
+            let edit = engine.execute(engine.revision(), command).unwrap();
+            assert!(edit.changed_object_ids.contains(&label.id));
+            assert!(edit.changed_object_ids.contains(&wire.id));
+            let moved = engine.snapshot();
+            for (before, after) in original
+                .schematic
+                .labels
+                .iter()
+                .zip(&moved.schematic.labels)
+            {
+                let mut expected = before.clone();
+                if before.id == label.id {
+                    expected.position = target;
+                }
+                assert_eq!(after, &expected);
+            }
+            let path = &moved
+                .schematic
+                .wires
+                .iter()
+                .find(|w| w.id == wire.id)
+                .unwrap()
+                .vertices;
+            assert_eq!(path.first(), wire.vertices.first());
+            assert_eq!(path.last(), wire.vertices.last());
+            assert!(connectivity::valid_wire(path));
+            assert_eq!(
+                connectivity::compile(moved),
+                connectivity::compile(&original)
+            );
+            assert!(checks::erc(moved).is_empty());
+            let mut returned = moved.clone();
+            eda_engine::commands::move_schematic_wire_segment(&mut returned, wire.id, 1, anchor)
+                .unwrap();
+            assert_eq!(returned.schematic.wires, original.schematic.wires);
+            assert_eq!(returned.schematic.labels, original.schematic.labels);
+            engine
+                .execute(
+                    engine.revision(),
+                    Command::Undo {
+                        transaction_id: edit.transaction_id.unwrap(),
+                    },
+                )
+                .unwrap();
+            assert_eq!(engine.snapshot().schematic.wires, original.schematic.wires);
+            assert_eq!(
+                engine.snapshot().schematic.labels,
+                original.schematic.labels
+            );
+        }
+    }
+}
+
+#[test]
 fn dragged_wire_vertex_keeps_orthogonal_edges_and_fixed_label_anchor() {
     let state = fixture::power_io();
     let anchor = Point::new(

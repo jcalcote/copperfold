@@ -1166,13 +1166,22 @@ pub fn move_schematic_wire_segment(
     segment_index: usize,
     target: Point,
 ) -> Result<(), EngineError> {
-    let original_nets = net_membership(state);
-    let wire = state
+    apply_wire_segment_move(state, wire_id, segment_index, target).map(|_| ())
+}
+
+fn apply_wire_segment_move(
+    state: &mut ProjectState,
+    wire_id: Id,
+    segment_index: usize,
+    target: Point,
+) -> Result<Vec<Id>, EngineError> {
+    let wire_index = state
         .schematic
         .wires
-        .iter_mut()
-        .find(|wire| wire.id == wire_id)
+        .iter()
+        .position(|wire| wire.id == wire_id)
         .ok_or(EngineError::UnknownId)?;
+    let wire = &state.schematic.wires[wire_index];
     let end = segment_index
         .checked_add(2)
         .ok_or(EngineError::InvalidGeometry)?;
@@ -1188,22 +1197,57 @@ pub fn move_schematic_wire_segment(
     } else {
         return Err(EngineError::InvalidGeometry);
     };
-    let original = wire.vertices.clone();
-    let mut changed = original[..segment_index].to_vec();
+    if a == moved_a {
+        return Ok(Vec::new());
+    }
+    let mut changed = wire.vertices[..segment_index].to_vec();
     changed.extend([a, moved_a, moved_b, b]);
-    changed.extend_from_slice(&original[end..]);
-    wire.vertices = simplify_collinear_wire(&changed);
-    if wire.vertices.len() < 2 || net_membership(state) != original_nets {
-        state
-            .schematic
-            .wires
-            .iter_mut()
-            .find(|wire| wire.id == wire_id)
-            .expect("wire retained")
-            .vertices = original;
+    changed.extend_from_slice(&wire.vertices[end..]);
+    let mut path = simplify_collinear_wire(&changed);
+    path.dedup();
+    if !crate::connectivity::valid_wire(&path) {
+        return Err(EngineError::InvalidGeometry);
+    }
+    let sheet = wire.sheet_id;
+    let original_nets = net_membership(state);
+    let original = std::mem::replace(&mut state.schematic.wires[wire_index].vertices, path);
+    let mut moved_labels = Vec::new();
+    for (index, label) in state.schematic.labels.iter_mut().enumerate() {
+        let anchor = label.position;
+        // A hotspot at a retained end stays with its pin or jog. Interior
+        // hotspots follow the selected run, keeping their along-wire coordinate.
+        if label.sheet_id != sheet || !crate::connectivity::on_segment(anchor, a, b) {
+            continue;
+        }
+        if (anchor == a || anchor == b)
+            && state.schematic.wires[wire_index]
+                .vertices
+                .windows(2)
+                .any(|p| crate::connectivity::on_segment(anchor, p[0], p[1]))
+        {
+            continue;
+        }
+        moved_labels.push((index, anchor));
+        label.position = if a.x == b.x {
+            Point::new(moved_a.x, anchor.y)
+        } else {
+            Point::new(anchor.x, moved_a.y)
+        };
+    }
+    if net_membership(state) != original_nets {
+        state.schematic.wires[wire_index].vertices = original;
+        for (index, anchor) in moved_labels {
+            state.schematic.labels[index].position = anchor;
+        }
         return Err(EngineError::ConnectivityChanged);
     }
-    Ok(())
+    let mut ids = vec![wire_id];
+    ids.extend(
+        moved_labels
+            .iter()
+            .map(|&(index, _)| state.schematic.labels[index].id),
+    );
+    Ok(ids)
 }
 
 type ApplyEffects = (Vec<Id>, Vec<Id>, Vec<Id>);
@@ -2151,8 +2195,9 @@ fn apply(state: &mut ProjectState, command: Command) -> Result<ApplyEffects, Eng
             segment_index,
             target,
         } => {
-            move_schematic_wire_segment(state, wire_id, segment_index, target.to_native()?)?;
-            Ok((vec![wire_id], vec![state.schematic.id], vec![]))
+            let changed =
+                apply_wire_segment_move(state, wire_id, segment_index, target.to_native()?)?;
+            Ok((changed, vec![state.schematic.id], vec![]))
         }
         Command::DeleteSchematicWire { wire_id } => {
             let before = state.schematic.wires.len();
