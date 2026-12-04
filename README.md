@@ -2,13 +2,17 @@
 
 # Copperfold
 
-Copperfold is a schematic capture and PCB layout application written in Rust. Its design goal is a familiar Altium Designer experience, built one board workflow at a time. The desktop editor, command-line interface, and built-in Model Context Protocol (MCP) server share one project session. An agent can edit the board you have open, and you can inspect and undo the change in the editor.
+Copperfold is a free, open-source schematic capture and PCB layout application written in Rust. It is an independent project for people who want to design their own boards locally using workflows familiar to Altium Designer users. That goal shapes how you drag a wired component, review an engineering change order (ECO), or cross-probe a schematic pin to find its PCB pad.
 
-**Current scope.** The Linux desktop can take a two-layer board from schematic capture through footprint assignment, a reviewed engineering change order (ECO), placement, manual routing, design-rule checks, and Gerber and NC drill output. The Power IO examples exercise that journey. Copperfold uses its own native project files. Altium file exchange and broader workflow parity are future work. [Desktop walkthrough](docs/verification/gate4-power-io/README.md) · [Workflow coverage and known gaps](docs/specs/workflow-matrix.md)
+**Developer preview.** On Linux you can take a two-layer board from schematic capture and footprint assignment through ECO review, placement, manual routing, design-rule checks, and Gerber and NC drill output. Copperfold saves projects in its own native format. Altium file exchange is future work. [Desktop walkthrough](docs/verification/gate4-power-io/README.md) · [Workflow coverage and known gaps](docs/specs/workflow-matrix.md)
+
+The desktop editor, command-line interface, and built-in Model Context Protocol (MCP) server share one project session. An agent can edit the board you have open, and you can inspect and undo its change in the editor.
 
 ## Try the Power IO board
 
-The original Power IO reference design has 17 components and seven nets on a 50 × 30 mm two-layer board. To explore it, open a writable copy of the routed project. Run these commands from the repository root. [Pinned Rust toolchain](rust-toolchain.toml) · [Routed Power IO project](fixtures/power_io_routed/README.md)
+![Power IO schematic and routed PCB open side by side in Copperfold](docs/verification/paired-editors/restored-layout.png)
+
+The Power IO reference design has 17 components and seven nets on a 50 × 30 mm two-layer board. To try it on Linux, run these commands from the repository root with Rust installed. They build Copperfold and open a writable copy of the routed example. [Pinned Rust toolchain](rust-toolchain.toml) · [Routed Power IO project](fixtures/power_io_routed/README.md)
 
 ```sh
 cargo build --locked -p copperfold
@@ -17,9 +21,9 @@ cp fixtures/power_io_routed/*.eda* "$board_dir/"
 ./target/debug/copperfold desktop "$board_dir/power_io.edaproj"
 ```
 
-1. Open **power_io.edasch** in the Projects panel. Follow the power path from **J1**, then find the I/O connector **J3**.
-2. Open **power_io.edapcb** to inspect the placed components, tracks, and vias on the two-layer board.
-3. Open **fabrication.edaoutjob** and choose **Generate Outputs** to inspect the Gerber and NC drill files.
+1. With **power_io.edasch** open, right-click its document tab and choose **Split Vertical** to see the schematic and PCB side by side.
+2. In the schematic pane, choose **Tools → Cross Probe** and click pin 1 of **J3**, the connector at the lower right of the sheet. The PCB pane centers on its +5V pad. Press **Esc** to leave the tool.
+3. In the Projects panel, double-click **fabrication.edaoutjob** and choose **Generate Outputs** to inspect the Gerber and NC drill files.
 
 To try **Update PCB** from the beginning, substitute `fixtures/power_io` in the copy command above. That version has the populated schematic and an empty PCB. [Power IO starter](fixtures/power_io/README.md) · [Desktop walkthrough](docs/verification/gate4-power-io/README.md)
 
