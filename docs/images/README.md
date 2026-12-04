@@ -1,5 +1,7 @@
 # Copperfold branding
 
+You may use, modify, and redistribute Copperfold’s project-owned artwork, including the banners, logos, and application icons, under your choice of the MIT License or the Apache License, Version 2.0. [MIT](../../LICENSE-MIT) · [Apache 2.0](../../LICENSE-APACHE)
+
 The README uses banner option 2. The folded copper C is the application emblem. [Selected banner](copperfold-banner.png) · [Editable SVG emblem](../../apps/copperfold/assets/icons/copperfold.svg)
 
 ![Copperfold emblem at 16, 32 and 48 pixels on light and dark backgrounds](copperfold-preview.png)

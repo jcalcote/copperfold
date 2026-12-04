@@ -62,4 +62,6 @@ The design describes the shared Rust engine and desktop-owned session. The speci
 
 ## License
 
-You may use Copperfold’s source code under either the MIT License or the Apache License, Version 2.0, at your option. Third-party dependencies and assets retain their upstream terms. The bundled LibrePCB component, symbol, and footprint samples use CC0-1.0. [MIT](LICENSE-MIT) · [Apache 2.0](LICENSE-APACHE) · [Fixture sources and licenses](fixtures/libraries/README.md)
+You may use Copperfold’s source code and project-owned artwork, including its banners, logos, and application icons, under either the MIT License or the Apache License, Version 2.0, at your option. [MIT](LICENSE-MIT) · [Apache 2.0](LICENSE-APACHE)
+
+Third-party dependencies and assets retain their upstream terms. The bundled LibrePCB component, symbol, and footprint samples use CC0-1.0. [Fixture sources and licenses](fixtures/libraries/README.md)
