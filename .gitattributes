@@ -10,3 +10,8 @@
 *.edapcb binary
 *.edaschlib binary
 *.edapcblib binary
+
+# Power IO golden files and fabrication manifests verify exact file bytes.
+/fixtures/**/*.json text eol=lf
+/fixtures/**/*.gbr text eol=lf
+/fixtures/**/*.drl text eol=lf
