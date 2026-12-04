@@ -26,6 +26,60 @@ impl DesktopApp {
         self.status = "Net Label · Tab to set name · click to place · Esc to finish".into();
     }
 
+    /// A completed field edit is one undo item, independent of the two anchor fields.
+    pub(super) fn finish_label_name(&mut self) -> bool {
+        let Some(draft) = self.label_draft.as_mut() else {
+            return true;
+        };
+        if draft.source.name == draft.name {
+            return true;
+        }
+        let id = draft.source.id;
+        let current = self
+            .state
+            .as_ref()
+            .and_then(|s| s.schematic.labels.iter().find(|l| l.id == id));
+        if current.is_none() {
+            self.label_draft = None;
+            return true;
+        }
+        if current != Some(&draft.source) {
+            self.status =
+                "Net label changed in the session. Reload its properties before renaming.".into();
+            return false;
+        }
+        if draft.name.trim().is_empty() {
+            draft.name.clone_from(&draft.source.name);
+            self.status = "Net name cannot be empty. Original name restored.".into();
+            return true;
+        }
+        let name = draft.name.clone();
+        if self.execute_result(Command::SetNetLabel {
+            label_id: id,
+            name: Some(name.clone()),
+            position: None,
+        }) {
+            if let Some(draft) = &mut self.label_draft {
+                draft.source.name = name;
+            }
+            return true;
+        }
+        false
+    }
+
+    // Auto-hidden Properties can disappear before its TextEdit receives a blur event.
+    pub(super) fn finish_label_name_on_click(&mut self, ctx: &egui::Context) {
+        if let Some(draft) = &self.label_draft
+            && draft.name != draft.source.name
+            && ctx.input(|i| i.pointer.any_pressed())
+            && ctx
+                .read_response(egui::Id::unique(("net-label-name", draft.source.id)))
+                .is_none_or(|field| !field.container_contains_pointer())
+        {
+            self.finish_label_name();
+        }
+    }
+
     pub(super) fn label_properties(&mut self, ui: &mut egui::Ui, label: &NetLabel) {
         ui.strong("Net Label");
         if self
@@ -37,14 +91,32 @@ impl DesktopApp {
         }
         let draft = self.label_draft.as_mut().expect("selected label");
         if draft.source != *label {
-            ui.label("The label changed. Reload its current properties to edit.");
-            if ui.button("Reload").clicked() {
+            let clean = draft.name == draft.source.name
+                && draft.x == selection::width_mm(draft.source.position.x)
+                && draft.y == selection::width_mm(draft.source.position.y);
+            if clean {
                 *draft = label.into();
+            } else {
+                ui.label("The label changed. Reload its current properties to edit.");
+                if ui.button("Reload").clicked() {
+                    *draft = label.into();
+                }
+                return;
             }
-            return;
         }
         ui.label("Net Name");
-        ui.text_edit_singleline(&mut draft.name);
+        let field = ui
+            .add(
+                egui::TextEdit::singleline(&mut draft.name)
+                    .id(egui::Id::unique(("net-label-name", label.id))),
+            )
+            .on_hover_text("Enter or Tab to apply. Esc cancels the name edit.");
+        if (field.has_focus() || field.lost_focus())
+            && ui.input(|i| i.key_pressed(egui::Key::Escape))
+        {
+            draft.name.clone_from(&label.name);
+            field.surrender_focus();
+        }
         ui.label("Anchor X (mm)");
         ui.text_edit_singleline(&mut draft.x);
         ui.label("Anchor Y (mm)");
@@ -64,8 +136,11 @@ impl DesktopApp {
                 name: Some(draft.name.clone()),
                 position: Some(position),
             };
-            self.execute(command);
-            self.label_draft = None;
+            if self.execute_result(command) {
+                self.label_draft = None;
+            }
+        } else if field.lost_focus() {
+            self.finish_label_name();
         }
         if ui.button("Delete Net Label").clicked()
             && self.execute_result(Command::DeleteNetLabel { label_id: label.id })
@@ -151,5 +226,90 @@ impl DesktopApp {
             return true;
         }
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn enter_commits_the_selected_label_and_close_reviews_an_unfinished_rename() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("power_io.edaproj");
+        let state = eda_engine::fixture::power_io();
+        eda_format::project_io::save_all(&path, &state).unwrap();
+        let original = state
+            .schematic
+            .labels
+            .iter()
+            .find(|l| l.name == "IO_IN")
+            .unwrap()
+            .clone();
+        let host = Host::start(&path, SessionMode::Visible).unwrap();
+        let mut app = DesktopApp::new(Client::attach(&path).unwrap(), Some(host));
+        let ctx = egui::Context::default();
+        let render = |app: &mut DesktopApp, input| {
+            let label = app
+                .state
+                .as_ref()
+                .unwrap()
+                .schematic
+                .labels
+                .iter()
+                .find(|l| l.id == original.id)
+                .unwrap()
+                .clone();
+            ctx.run_ui(input, |ui| app.label_properties(ui, &label))
+                .textures_delta
+                .clear();
+        };
+        render(&mut app, egui::RawInput::default());
+        ctx.memory_mut(|m| m.request_focus(egui::Id::unique(("net-label-name", original.id))));
+        render(&mut app, egui::RawInput::default());
+        app.label_draft.as_mut().unwrap().name = "SENSE".into();
+        render(
+            &mut app,
+            egui::RawInput {
+                events: vec![egui::Event::Key {
+                    key: egui::Key::Enter,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                ..Default::default()
+            },
+        );
+        let sheet = &app.client.snapshot().unwrap().schematic;
+        assert_eq!(
+            sheet
+                .labels
+                .iter()
+                .find(|l| l.id == original.id)
+                .unwrap()
+                .name,
+            "SENSE"
+        );
+        assert_eq!(app.revision.unwrap().sequence, 1);
+        app.change_history(false);
+        assert!(app.documents.dirty.is_empty());
+        render(&mut app, egui::RawInput::default());
+        app.label_draft.as_mut().unwrap().name = "PENDING".into();
+        app.start_close(&ctx, CloseTarget::Window);
+        assert!(app.closing());
+        assert!(app.documents.dirty.contains(&state.schematic.id));
+        assert_eq!(
+            app.client
+                .snapshot()
+                .unwrap()
+                .schematic
+                .labels
+                .iter()
+                .find(|l| l.id == original.id)
+                .unwrap()
+                .name,
+            "PENDING"
+        );
     }
 }

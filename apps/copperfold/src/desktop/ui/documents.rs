@@ -85,6 +85,7 @@ impl DesktopApp {
 
     pub(super) fn save_tab(&mut self, tab: Tab) {
         if self.documents.tabs.contains(&tab)
+            && (tab != Tab::Schematic || self.finish_label_name())
             && let Some(document_id) = self.document_id(tab)
         {
             self.request(Operation::SaveDocument { document_id });
@@ -108,7 +109,7 @@ impl DesktopApp {
     }
 
     pub(super) fn start_close(&mut self, ctx: &egui::Context, target: CloseTarget) {
-        if self.documents.review.is_some() {
+        if self.documents.review.is_some() || !self.finish_label_name() {
             return;
         }
         let Some(revision) = self.document_status() else {

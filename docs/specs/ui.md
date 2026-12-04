@@ -221,7 +221,7 @@ In PCB Select mode, Delete removes a selection of tracks and vias as one undoabl
 
 ### Schematic net labels
 
-Place » Net Label and the schematic toolbar start repeated placement. Tab pauses for Net Name in Properties. Resume Placement returns to the sheet. The preview marks the electrical anchor, snapping to a pin or wire within reach and to the sheet grid elsewhere. Escape or right-click ends placement. Drag the text to move its anchor. A selected label exposes Net Name and X/Y in millimeters in Properties. Apply edits the existing object. Delete removes it. Both operations participate in session undo. Label rotation, styling and bus naming remain open. Public reference checked 2026-12-03. [Creating circuit connectivity](https://www.altium.com/documentation/altium-designer/schematic/creating-circuit-connectivity)
+Place » Net Label and the schematic toolbar start repeated placement. Tab pauses for Net Name in Properties. Resume Placement returns to the sheet. The preview marks the electrical anchor, snapping to a pin or wire within reach and to the sheet grid elsewhere. Escape or right-click ends placement. Drag the text to move its anchor. A selected label exposes Net Name and X/Y in millimeters in Properties. Enter, Tab or clicking away commits a changed Net Name as one undoable edit. Escape cancels the pending name. Saving the schematic or closing the window first finishes a valid name edit. Apply Properties also commits the anchor fields. Delete removes the selected label. Label rotation, styling and bus naming remain open. Public reference checked 2026-12-03. [Creating circuit connectivity](https://www.altium.com/documentation/altium-designer/schematic/creating-circuit-connectivity)
 
 ### Locate an ERC or DRC finding
 

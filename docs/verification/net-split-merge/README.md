@@ -4,7 +4,7 @@ Verified December 4, 2026 in the Linux desktop with an isolated X11 display and 
 
 ## Split IO_IN and repair the bridge
 
-1. Select the IO_IN label between TP4 and U2, open Properties with F11, change Net Name to SENSE and apply. Open **Design » Update PCB Document**. One split row lists J3-3 staying on IO_IN and TP4-1 and U2-2 moving to SENSE. The shared copper island lists its two tracks and warns that they bridge the proposed nets. Expanding the island exposes links to the individual tracks. Selecting one opens the PCB and highlights it. [Split comparison](final-split.png)
+1. Select the IO_IN label between TP4 and U2, open Properties with F11, change Net Name to SENSE and press Enter. Open **Design » Update PCB Document**. One split row lists J3-3 staying on IO_IN and TP4-1 and U2-2 moving to SENSE. The shared copper island lists its two tracks and warns that they bridge the proposed nets. Expanding the island exposes links to the individual tracks. Selecting one opens the PCB and highlights it. [Split comparison](final-split.png)
 2. Validate and execute. Both original track IDs and paths survive the ECO. Before repair, DRC found two copper clearance violations and one unrouted SENSE connection. Undo restored the previous PCB with zero DRC findings. Redo brought back all three findings. [Split DRC](split-drc.png)
 3. Double-click a clearance finding in Messages to locate the pad and old copper. Select and delete the two obsolete IO_IN tracks. Use Ctrl+W in HugNPush to connect TP4-1 directly to U2-2. Save All. DRC is clear, the board contains 34 tracks, and the next comparison has zero rows. [Repair preview](repair-preview.png)
 
@@ -28,3 +28,9 @@ The split board was exported through the CLI. The merged board was also generate
 | Merged and reconnected | 100 | 30 | 43 / 19 | 4 | 519 | 19 |
 
 A real stdio MCP client also proposed the split, selected SENSE as the retained identity, validated and executed it, then obtained an empty comparison. Engine regressions cover an explicit identity choice when both names change, an ordinary rename, stale and skipped proposals, a real component-add dependency, net-scoped rules, unlabeled branches, and isolated track/via reassignment. The desktop gesture evidence covers Linux. Altium's public documentation supplies the reference for matching members, matching names, and the validation and execution workflow. Copperfold's grouping and treatment of individual copper islands are project decisions. [Regressions](../../../crates/eda-engine/tests/net_change_eco.rs) · [Altium synchronization](https://www.altium.com/documentation/altium-designer/sch-pcb/keeping-synchronized)
+
+## Committing the placed label name
+
+On December 4, 2026 the Linux desktop reproduced a field edit that appeared in Properties but left IO_IN on the sheet. Enter left the project at revision zero and Update PCB found no changes. With the correction, Enter committed SENSE at revision one and Update PCB showed the split. Undo restored IO_IN, Escape canceled a second attempt, and Tab committed a subsequent rename. Clicking back on the sheet also committed the name.
+
+A native window close while the caret was still in Net Name committed the pending edit and opened the save prompt for power_io.edasch. After Save and a fresh desktop open, the label on the TP4–U2 wire read SENSE and J3's separate stub still read IO_IN. TP4's displayed component value remained IO_IN. [Save prompt](label-close.png) · [Reopened schematic](label-reopened.png) · [Altium schematic editing, checked 2026-12-04](https://www.altium.com/documentation/altium-designer/schematic/placement-editing-techniques)

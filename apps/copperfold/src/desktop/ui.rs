@@ -4324,6 +4324,7 @@ impl eframe::App for DesktopApp {
             self.refresh();
         }
         ui.ctx().request_repaint_after(Duration::from_millis(500));
+        self.finish_label_name_on_click(ui.ctx());
         self.window_close(ui.ctx());
         if !self.closing() && self.preferences_dialog.draft.is_none() {
             self.document_keys(ui);
