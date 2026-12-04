@@ -44,7 +44,7 @@ def main():
                 shutil.copy2(document, folder)
         project = folder / "power_io.edaproj"
         with (folder / "desktop.log").open("w+") as log:
-            desktop = subprocess.Popen([EDA, "desktop", project], stdout=log, stderr=log)
+            desktop = subprocess.Popen([EDA, project], stdout=log, stderr=log)
             try:
                 deadline = time.monotonic() + 30
                 while desktop.poll() is None and time.monotonic() < deadline:

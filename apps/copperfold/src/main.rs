@@ -2,6 +2,18 @@ mod cli;
 mod desktop;
 mod mcp;
 
+const USAGE: &str = "\
+Usage: copperfold [project.edaproj]
+       copperfold --background <project.edaproj>
+       copperfold desktop [project.edaproj]
+       copperfold background <project.edaproj>
+       copperfold mcp <project.edaproj> [attach|background|visible]
+       copperfold cli <project.edaproj> <project|filter|testpoints|erc|drc|eco|apply-eco|save|export|library-search|library-preview|library-import> [arguments]
+       copperfold project create <directory> <name>
+       copperfold fixture create <directory>
+       copperfold recover inspect <project.edaproj>
+       copperfold recover prior-copy <project.edaproj> <new-directory>";
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
@@ -34,13 +46,10 @@ async fn main() -> anyhow::Result<()> {
             eda_format::project_io::save_all(&path, &state)?;
             println!("{}", path.display());
         }
-        [mode] if mode == "desktop" => {
-            if let Some(path) = desktop::pick_project(None) {
-                desktop::run(&path)?;
-            }
-        }
+        [] => desktop::choose_and_open()?,
+        [mode] if mode == "desktop" => desktop::choose_and_open()?,
         [mode, project] if mode == "desktop" => desktop::run(std::path::Path::new(project))?,
-        [mode, project] if mode == "background" => {
+        [mode, project] if matches!(mode.as_str(), "--background" | "background") => {
             let _host = eda_session::host::Host::start(
                 std::path::Path::new(project),
                 eda_session::owner::SessionMode::Background,
@@ -55,10 +64,16 @@ async fn main() -> anyhow::Result<()> {
             mcp::run(std::path::Path::new(project), "background").await?
         }
         [mode, rest @ ..] if mode == "cli" => cli::run(rest)?,
+        [mode] if matches!(mode.as_str(), "--help" | "-h") => println!("{USAGE}"),
+        [project]
+            if std::path::Path::new(project)
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("edaproj")) =>
+        {
+            desktop::run(std::path::Path::new(project))?;
+        }
         _ => {
-            eprintln!(
-                "Usage: copperfold project create <directory> <name> | fixture create <directory> | recover inspect <project.edaproj> | recover prior-copy <project.edaproj> <new-directory> | desktop [project.edaproj] | background <project.edaproj> | mcp <project.edaproj> [attach|background|visible] | cli <project.edaproj> <project|filter|testpoints|erc|drc|eco|apply-eco|save|export|library-search|library-preview|library-import> [arguments]"
-            );
+            eprintln!("{USAGE}");
             std::process::exit(2);
         }
     }

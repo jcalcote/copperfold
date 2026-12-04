@@ -7,7 +7,7 @@ import zipfile
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 LAUNCH = """@echo off
-"%~dp0copperfold.exe" desktop "%~dp0Power IO\\power_io.edaproj"
+"%~dp0copperfold.exe" "%~dp0Power IO\\power_io.edaproj"
 if errorlevel 1 pause
 """
 README = """Copperfold Windows x64 desktop preview

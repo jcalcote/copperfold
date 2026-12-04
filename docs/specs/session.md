@@ -16,8 +16,10 @@ The endpoint is local-only: a Unix-domain socket under a user-private runtime di
 
 ## Visible and background sessions
 
-- `copperfold desktop <project>` attaches to an existing visible owner or becomes the owner and opens a window. If the current owner is background-only, it returns `BackgroundOwnerActive`; the caller can ask that owner to save and close, then open visibly. First-slice live promotion of a background owner into a window is not required.
-- `copperfold background <project>` attaches if an owner exists; otherwise it starts an owner without a window. A background owner may save and exit. First-slice live promotion from background to a new GUI window is not required; a later visible open loads the saved project after the background owner exits.
+The default launch is graphical. Running `copperfold` opens the native project chooser. Choosing a manifest opens the editor, and cancelling exits. This startup convention is a Copperfold decision (2026-12-04). Altium documents opening a local project into its visible design environment. [Opening projects and documents](https://www.altium.com/documentation/altium-designer/opening-projects-documents)
+
+- `copperfold <project.edaproj>` (also `copperfold desktop <project>`) attaches to an existing visible owner or becomes the owner and opens a window. If the current owner is background-only, it returns `BackgroundOwnerActive`; the caller can ask that owner to save and close, then open visibly. First-slice live promotion of a background owner into a window is not required.
+- `copperfold --background <project>` (also `copperfold background <project>`) attaches if an owner exists; otherwise it starts an owner without a window. A background owner may save and exit. First-slice live promotion from background to a new GUI window is not required; a later visible open loads the saved project after the background owner exits.
 - `copperfold mcp` is a stdio MCP server process. It forwards tool requests to the owning application session over local IPC. If no owner exists and the request permits opening, it starts the owner visibly or in background mode according to the request. It does not open an independent writable copy.
 - `copperfold cli` uses the same attachment path and command contract. A read-only query may attach to a visible or background owner, but opening a project with no owner still acquires the owner lock before reading a coherent snapshot.
 

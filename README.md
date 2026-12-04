@@ -18,7 +18,7 @@ The Power IO reference design has 17 components and seven nets on a 50 × 30 mm 
 cargo build --locked -p copperfold
 board_dir=$(mktemp -d)
 cp fixtures/power_io_routed/*.eda* "$board_dir/"
-./target/debug/copperfold desktop "$board_dir/power_io.edaproj"
+./target/debug/copperfold "$board_dir/power_io.edaproj"
 ```
 
 1. With **power_io.edasch** open, right-click its document tab and choose **Split Vertical** to see the schematic and PCB side by side.
@@ -28,6 +28,8 @@ cp fixtures/power_io_routed/*.eda* "$board_dir/"
 To try **Update PCB** from the beginning, substitute `fixtures/power_io` in the copy command above. That version has the populated schematic and an empty PCB. [Power IO starter](fixtures/power_io/README.md) · [Desktop walkthrough](docs/verification/gate4-power-io/README.md)
 
 For a smaller routing example, open a copy of `fixtures/catalog_power_io/design.edaproj` with its sibling documents. This is the four-component LED board with two headers, **D1**, and **R1**. [LED example](fixtures/catalog_power_io/README.md) · [Track and component drag examples](docs/verification/catalog-power-io/README.md)
+
+Run `copperfold` by itself to open the graphical project chooser, or pass a project file to open it directly. To start a project session without a window, use `copperfold --background <project.edaproj>`.
 
 On Linux, run `python3 scripts/install_linux_desktop.py target/debug/copperfold` to add Copperfold to your application menu and register its taskbar icon. The menu entry opens the project chooser. To use a release build, pass `target/release/copperfold` instead.
 

@@ -75,11 +75,20 @@ fn open_visible(source: &Path) -> Result<Option<(Client, Option<Host>)>> {
 }
 
 pub(super) fn pick_project(directory: Option<&Path>) -> Option<std::path::PathBuf> {
-    let mut dialog = rfd::FileDialog::new().add_filter("Copperfold project", &["edaproj"]);
+    let mut dialog = rfd::FileDialog::new()
+        .set_title("Open Copperfold Project")
+        .add_filter("Copperfold project", &["edaproj"]);
     if let Some(directory) = directory {
         dialog = dialog.set_directory(directory);
     }
     dialog.pick_file()
+}
+
+pub fn choose_and_open() -> Result<()> {
+    if let Some(path) = pick_project(None) {
+        run(&path)?;
+    }
+    Ok(())
 }
 
 pub fn run(path: &Path) -> Result<()> {
