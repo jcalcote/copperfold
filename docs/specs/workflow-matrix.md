@@ -30,6 +30,24 @@ For each implemented row, record the tested build, platform, fixture, observed r
 
 Give each newly identified interaction gap a stable ID under its workflow. Record what a user can do today, what the Altium reference says, and how to verify the change on a project fixture. Use **Open** until a milestone picks up the ID, **Scheduled** when the plan names it, **Implemented** when the change lands, and **Verified** when the entry links its acceptance evidence. Deferred items keep their IDs.
 
+### W02-01
+
+**Orient a placed schematic component** · **Open**, reference and source review 2026-12-04. Copperfold rotates a component during placement or a mouse drag. The desktop has no idle-selection rotate command or X/Y mirror gesture, and the schematic component record stores rotation alone. Altium documents both rotation directions, horizontal and vertical flips while a component is on the cursor, and a Mirrored setting in component Properties. Its shortcut table lists Space and Shift+Space for selected objects as well. The general editing article reverses the roles of Space and Ctrl+Space during electrical drag relative to the shortcut table. Use the component tutorial and shortcut table as the proposed baseline and keep that drag detail provisional. [Capture tutorial](https://www.altium.com/documentation/altium-designer/tutorial/capturing-schematic) · [Placed components](https://www.altium.com/documentation/altium-designer/schematic/placed-components) · [Shortcut table](https://www.altium.com/documentation/altium-designer/shortcut-keys/schematic-editors) · [Movement commands](https://www.altium.com/documentation/altium-designer/schematic/placement-editing-techniques)
+
+Verify on a Power IO copy with a loose resistor and an asymmetric U2 symbol. Exercise selection, placement and movement, both rotations and both mirrors, including Escape, Undo, Redo and save/reopen. Compare the numbered pin hotspots to the artwork and PCB pad mapping. Four quarter-turns or two identical mirrors must restore the original geometry.
+
+### W03-01
+
+**Choose whether wires follow a component** · **Open**, reference and source review 2026-12-04. Copperfold's schematic component drag attempts to preserve pin connectivity. Altium also offers a plain Move that leaves the wiring in place. Edit » Move exposes both commands, the Always Drag preference governs the mouse gesture, and Ctrl temporarily reverses that choice. [Altium placement and editing techniques](https://www.altium.com/documentation/altium-designer/schematic/placement-editing-techniques)
+
+Exercise both gestures on the same wired J3. Drag should keep its three pin nets distinct. Move should leave the old wire ends on the sheet. Cancel and Undo must each restore the appropriate starting state. Check pin membership directly and compare the resulting ECO in both cases.
+
+### W02-02
+
+**Rearrange and reuse a wired selection** · **Open**, reference and source review 2026-12-04. Copperfold supports component alignment and distribution, single-component nudging and edits to selected wire segments. Altium also exposes Move Selection, Drag Selection, numeric offsets, rotation and clipboard operations on a selection. [Altium placement and editing techniques](https://www.altium.com/documentation/altium-designer/schematic/placement-editing-techniques)
+
+Select an LED, resistor, wire and label together. Exercise group move and connected drag at the boundary, then copy and paste the branch. Check the new component identities, pin mappings and label-derived connectivity explicitly. Undo each operation as one edit and verify save/reopen.
+
 ### W06-01
 
 **Split and merge a routed net** · **Verified on Linux**, 2026-12-04.
