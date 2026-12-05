@@ -12,6 +12,9 @@ fn empty_project() -> (ProjectState, Id, Id) {
         id: Id::new_v4(),
         revision: 0,
         sheets: vec![Sheet {
+            file: None,
+            symbols: vec![],
+            ports: vec![],
             id: sheet_id,
             name: "Power".into(),
             width: 100,

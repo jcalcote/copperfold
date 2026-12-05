@@ -7,7 +7,7 @@ fn counterparts(state: &ProjectState, from: Tab, ids: &[Id]) -> Vec<Id> {
         .iter()
         .filter_map(|part| {
             let (source, target) = match from {
-                Tab::Schematic => (part.source_component_id, part.id),
+                Tab::Schematic | Tab::Child(_) => (part.source_component_id, part.id),
                 Tab::Pcb => (part.id, part.source_component_id),
                 Tab::OutputJob => return None,
             };
@@ -35,7 +35,7 @@ impl DesktopApp {
             return;
         }
         let target = if self.tab == Tab::Pcb {
-            Tab::Schematic
+            self.tab_for_object(ids[0])
         } else {
             Tab::Pcb
         };
@@ -55,6 +55,14 @@ impl DesktopApp {
 
 impl DesktopApp {
     fn show_probe_target(&mut self, tab: Tab, id: Id, point: Point, label: String) {
+        let tab = if tab == Tab::Schematic {
+            self.tab_for_object(id)
+        } else {
+            tab
+        };
+        if tab.is_schematic() {
+            self.documents.hierarchy.last_sheet = Some(tab);
+        }
         if self.split_visible() {
             self.panes.probe = Some((tab, id, point));
             self.documents.selections.insert(tab, vec![id]);
@@ -189,7 +197,7 @@ impl DesktopApp {
             };
             for pin in &symbol.pins {
                 let point = symbol_world(c.position, pin.position, (c.rotation, c.mirrored));
-                let is_sheet = self.tab == Tab::Schematic;
+                let is_sheet = self.tab.is_schematic();
                 let dist = view.screen(point).distance_sq(pos);
                 if is_sheet && dist > 100. {
                     continue;

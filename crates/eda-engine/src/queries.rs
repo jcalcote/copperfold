@@ -29,8 +29,8 @@ pub fn document_get(state: &ProjectState, id: Id) -> Option<Value> {
     if id == state.manifest.id {
         return serde_json::to_value(&state.manifest).ok();
     }
-    if id == state.schematic.id {
-        return serde_json::to_value(&state.schematic).ok();
+    if let Some(doc) = state.schematic.document(id) {
+        return serde_json::to_value(&doc).ok();
     }
     if id == state.pcb.id {
         return serde_json::to_value(&state.pcb).ok();
@@ -49,23 +49,37 @@ pub fn document_get(state: &ProjectState, id: Id) -> Option<Value> {
 
 pub fn objects(state: &ProjectState, document_id: Id) -> Option<Vec<ObjectView>> {
     let mut result = Vec::new();
-    if document_id == state.schematic.id {
-        for item in &state.schematic.sheets {
+    if let Some(doc) = state.schematic.document(document_id) {
+        for item in &doc.sheets {
             result.push(view(item.id, document_id, "sheet", item));
+            for symbol in &item.symbols {
+                result.push(view(symbol.id, document_id, "sheet_symbol", symbol));
+                result.extend(
+                    symbol
+                        .entries
+                        .iter()
+                        .map(|t| view(t.id, document_id, "sheet_entry", t)),
+                );
+            }
+            result.extend(
+                item.ports
+                    .iter()
+                    .map(|t| view(t.id, document_id, "port", t)),
+            );
         }
-        for item in &state.schematic.components {
+        for item in &doc.components {
             result.push(view(item.id, document_id, "component", item));
         }
-        for item in &state.schematic.wires {
+        for item in &doc.wires {
             result.push(view(item.id, document_id, "wire", item));
         }
-        for item in &state.schematic.junctions {
+        for item in &doc.junctions {
             result.push(view(item.id, document_id, "junction", item));
         }
-        for item in &state.schematic.labels {
+        for item in &doc.labels {
             result.push(view(item.id, document_id, "net_label", item));
         }
-        for item in &state.schematic.bindings {
+        for item in &doc.bindings {
             result.push(view(item.id, document_id, "pin_binding", item));
         }
     } else if document_id == state.pcb.id {
@@ -122,7 +136,15 @@ pub fn object_get(state: &ProjectState, id: Id) -> Option<ObjectView> {
         state.pcb.id,
         state.symbols.id,
         state.footprints.id,
-    ] {
+    ]
+    .into_iter()
+    .chain(
+        state
+            .schematic
+            .sheets
+            .iter()
+            .filter_map(|s| s.file.map(|f| f.0)),
+    ) {
         if let Some(found) = objects(state, doc)?
             .into_iter()
             .find(|object| object.id == id)

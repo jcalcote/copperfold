@@ -178,15 +178,10 @@ impl Arrangement {
             return Err(EngineError::InvalidGeometry);
         }
         let mut parts = Vec::new();
-        if self.document_id == s.schematic.id {
+        if let Some(doc) = s.schematic.document(self.document_id) {
             let defs: HashMap<_, _> = s.symbols.symbols.iter().map(|f| (f.id, f)).collect();
             let mut sheet = None;
-            for c in s
-                .schematic
-                .components
-                .iter()
-                .filter(|c| ids.contains(&c.id))
-            {
+            for c in doc.components.iter().filter(|c| ids.contains(&c.id)) {
                 if sheet
                     .replace(c.sheet_id)
                     .is_some_and(|old| old != c.sheet_id)
@@ -282,7 +277,7 @@ impl Arrangement {
     pub(crate) fn apply(&self, s: &mut ProjectState) -> Result<Vec<Id>, EngineError> {
         let mut changed = Vec::new();
         for m in self.preview(s)?.into_iter().filter(|m| m.before != m.after) {
-            if self.document_id == s.schematic.id {
+            if self.document_id != s.pcb.id {
                 let rotation = s
                     .schematic
                     .components

@@ -118,7 +118,7 @@ impl DesktopApp {
             return;
         };
         let sources: HashSet<_> = match self.tab {
-            Tab::Schematic => s
+            Tab::Schematic | Tab::Child(_) => s
                 .schematic
                 .components
                 .iter()

@@ -419,6 +419,9 @@ pub fn power_io() -> ProjectState {
         id: Id::new_v4(),
         revision: 0,
         sheets: vec![Sheet {
+            file: None,
+            symbols: vec![],
+            ports: vec![],
             id: sheet_id,
             name: "Power IO".into(),
             width: mm("200"),

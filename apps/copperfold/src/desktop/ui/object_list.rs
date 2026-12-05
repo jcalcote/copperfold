@@ -301,7 +301,7 @@ impl ObjectList {
         }
         self.rows = match tab {
             Tab::Pcb => pcb_rows(s),
-            Tab::Schematic => schematic_rows(s),
+            Tab::Schematic | Tab::Child(_) => schematic_rows(s),
             Tab::OutputJob => Vec::new(),
         };
         self.rows.sort_unstable_by(|a, b| {
@@ -326,10 +326,10 @@ impl Row {
             (Tab::Pcb, "Pad") => pcb.pads,
             (Tab::Pcb, "Via") => pcb.vias,
             (Tab::Pcb, "Track") => pcb.tracks,
-            (Tab::Schematic, "Component") => sch.components,
-            (Tab::Schematic, "Wire") => sch.wires,
-            (Tab::Schematic, "Net label") => sch.labels,
-            (Tab::Schematic, "Junction") => sch.junctions,
+            (Tab::Schematic | Tab::Child(_), "Component") => sch.components,
+            (Tab::Schematic | Tab::Child(_), "Wire") => sch.wires,
+            (Tab::Schematic | Tab::Child(_), "Net label") => sch.labels,
+            (Tab::Schematic | Tab::Child(_), "Junction") => sch.junctions,
             _ => true,
         }
     }

@@ -13,6 +13,7 @@ pub mod export;
 pub mod fixture;
 pub mod geometry;
 mod gloss;
+pub mod hierarchy;
 mod hug;
 pub use gloss::slide_vertices;
 pub mod library;

@@ -40,14 +40,24 @@ impl DesktopApp {
                 painter,
                 view,
                 sheet,
-                &self.document_name(Tab::Schematic),
-                state.schematic.sheets.len(),
+                &self.document_name(sheet.file.map_or(Tab::Schematic, |f| Tab::Child(f.0))),
+                self.documents.full_schematic.as_ref().map_or(
+                    (1, state.schematic.sheets.len()),
+                    |s| {
+                        (
+                            s.sheets.iter().position(|p| p.id == sheet.id).unwrap_or(0) + 1,
+                            s.sheets.len(),
+                        )
+                    },
+                ),
                 sheet
                     .visible_grid
                     .then_some(sheet.snap_grid_native as f32 / NATIVE_PER_MM),
             );
         }
-        draw_schematic(painter, state, view, selection, self.variants.active)
+        let rects = draw_schematic(painter, state, view, selection, self.variants.active);
+        self.draw_sheet_interfaces(painter, state, view);
+        rects
     }
     pub(super) fn paint_board(
         &self,
@@ -145,7 +155,7 @@ impl DesktopApp {
     pub(super) fn split_visible(&self) -> bool {
         self.panes.vertical.is_some()
             && self.tab != Tab::OutputJob
-            && [Tab::Schematic, Tab::Pcb]
+            && [self.sheet_pane_tab(), Tab::Pcb]
                 .iter()
                 .all(|t| self.documents.tabs.contains(t))
     }
@@ -195,7 +205,8 @@ impl DesktopApp {
             let pos = if vertical { p.x } else { p.y };
             self.panes.fraction = ((pos - start) / size.max(1.)).clamp(0.18, 0.82);
         }
-        let panes = [(Tab::Schematic, first), (Tab::Pcb, second)];
+        let sheet_tab = self.sheet_pane_tab();
+        let panes = [(sheet_tab, first), (Tab::Pcb, second)];
         if ui.input(|i| i.pointer.any_pressed()) {
             for (tab, area) in panes {
                 if tab != self.tab && ui.rect_contains_pointer(area) {
@@ -230,6 +241,17 @@ impl DesktopApp {
 
     fn peer_canvas(&mut self, ui: &mut egui::Ui, tab: Tab) {
         let Some(s) = &self.state else { return };
+        let mut projected;
+        let s = if tab.is_schematic()
+            && let Some(full) = &self.documents.full_schematic
+            && let Some(doc) = self.document_id(tab).and_then(|id| full.document(id))
+        {
+            projected = s.clone();
+            projected.schematic = doc;
+            &projected
+        } else {
+            s
+        };
         let rect = ui.available_rect_before_wrap();
         let response = ui.allocate_rect(rect, Sense::hover());
         let slot = if tab == Tab::Pcb {
@@ -303,7 +325,9 @@ impl DesktopApp {
     fn document_strip(&mut self, ui: &mut egui::Ui, pane: Option<Tab>) {
         ui.horizontal(|ui| {
             for tab in self.documents.tabs.clone().into_iter().filter(|t| {
-                pane.is_none_or(|p| *t == p || (*t == Tab::OutputJob && p == Tab::Schematic))
+                pane.is_none_or(|p| {
+                    *t == p || (p.is_schematic() && (*t == Tab::OutputJob || t.is_schematic()))
+                })
             }) {
                 let name = self.document_label(tab);
                 let response = ui.selectable_label(self.tab == tab, name);

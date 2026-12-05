@@ -16,6 +16,13 @@ pub struct Schematic {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Sheet {
     pub id: Id,
+    /// Secondary native document identity and revision. The original document owns legacy sheets.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<(Id, u64)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub symbols: Vec<SheetSymbol>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ports: Vec<SheetTerminal>,
     pub name: String,
     pub width: i64,
     pub height: i64,
@@ -25,6 +32,118 @@ pub struct Sheet {
     pub visible_grid: bool,
     #[serde(default)]
     pub page: PageStyle,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SheetSymbol {
+    pub id: Id,
+    pub child: Id,
+    pub position: Point,
+    pub entries: Vec<SheetTerminal>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SheetTerminal {
+    pub id: Id,
+    pub position: Point,
+    pub name: String,
+    pub io: PortDirection,
+}
+
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PortDirection {
+    #[default]
+    Unspecified,
+    Input,
+    Output,
+    Bidirectional,
+}
+
+impl Schematic {
+    pub fn file_id(&self, sheet: &Sheet) -> Id {
+        sheet.file.map_or(self.id, |(id, _)| id)
+    }
+
+    pub fn document(&self, id: Id) -> Option<Self> {
+        let sheets: Vec<_> = self
+            .sheets
+            .iter()
+            .filter(|s| self.file_id(s) == id)
+            .cloned()
+            .collect();
+        if sheets.is_empty() && id != self.id {
+            return None;
+        }
+        let belongs = |sheet| sheets.iter().any(|s| s.id == sheet);
+        let components: Vec<_> = self
+            .components
+            .iter()
+            .filter(|c| belongs(c.sheet_id))
+            .cloned()
+            .collect();
+        let ids: std::collections::HashSet<_> = components.iter().map(|c| c.id).collect();
+        Some(Self {
+            id,
+            revision: sheets
+                .first()
+                .and_then(|s| s.file)
+                .map_or(self.revision, |(_, rev)| rev),
+            wires: self
+                .wires
+                .iter()
+                .filter(|o| belongs(o.sheet_id))
+                .cloned()
+                .collect(),
+            labels: self
+                .labels
+                .iter()
+                .filter(|o| belongs(o.sheet_id))
+                .cloned()
+                .collect(),
+            junctions: self
+                .junctions
+                .iter()
+                .filter(|o| belongs(o.sheet_id))
+                .cloned()
+                .collect(),
+            bindings: self
+                .bindings
+                .iter()
+                .filter(|o| ids.contains(&o.component_id))
+                .cloned()
+                .collect(),
+            components,
+            sheets,
+        })
+    }
+
+    pub fn replace_document(&mut self, id: Id, replacement: Option<Self>) {
+        let retained: std::collections::HashSet<_> = self
+            .sheets
+            .iter()
+            .filter(|s| self.file_id(s) != id)
+            .map(|s| s.id)
+            .collect();
+        self.sheets.retain(|s| retained.contains(&s.id));
+        self.components.retain(|c| retained.contains(&c.sheet_id));
+        let parts: std::collections::HashSet<_> = self.components.iter().map(|c| c.id).collect();
+        self.bindings.retain(|b| parts.contains(&b.component_id));
+        self.wires.retain(|w| retained.contains(&w.sheet_id));
+        self.labels.retain(|l| retained.contains(&l.sheet_id));
+        self.junctions.retain(|j| retained.contains(&j.sheet_id));
+        if let Some(doc) = replacement {
+            if id == self.id {
+                self.revision = doc.revision;
+            }
+            self.sheets.extend(doc.sheets);
+            self.components.extend(doc.components);
+            self.bindings.extend(doc.bindings);
+            self.wires.extend(doc.wires);
+            self.labels.extend(doc.labels);
+            self.junctions.extend(doc.junctions);
+        }
+        self.sheets.sort_by_key(|s| s.file.map(|f| f.0));
+    }
 }
 
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -7,6 +7,7 @@ mod cross_select;
 mod diagnostics;
 mod eco_dialog;
 mod eco_nets;
+mod hierarchy;
 mod history;
 mod holes;
 mod jump;
@@ -153,8 +154,14 @@ impl RouteHandle {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Tab {
     Schematic,
+    Child(Id),
     Pcb,
     OutputJob,
+}
+impl Tab {
+    fn is_schematic(self) -> bool {
+        matches!(self, Self::Schematic | Self::Child(_))
+    }
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tool {
@@ -635,8 +642,28 @@ impl DesktopApp {
                             }
                             self.ratsnest = ratsnest(&state);
                             self.variants.refresh(&state);
+                            self.documents.full_schematic = state
+                                .schematic
+                                .sheets
+                                .iter()
+                                .any(|s| s.file.is_some())
+                                .then(|| state.schematic.clone());
+                            self.documents.tabs.retain(|t| !matches!(t,Tab::Child(id) if !state.manifest.documents.iter().any(|d|d.id==*id)));
+                            if matches!(self.tab,Tab::Child(id) if !state.manifest.documents.iter().any(|d|d.id==id))
+                            {
+                                self.tab = Tab::Schematic;
+                                self.documents.focus = Some(self.tab);
+                                if !self.documents.tabs.contains(&self.tab) {
+                                    self.documents.tabs.push(self.tab);
+                                }
+                                self.reset_editor_interaction();
+                            }
                             self.state = Some(state);
-                            if self.tab == Tab::Schematic {
+                            self.project_active_sheet();
+                            if let Some(state) = &self.state {
+                                selection::retain_present(&mut self.selection.ids, state, self.tab);
+                            }
+                            if self.tab.is_schematic() {
                                 self.load_schematic_grid();
                             }
                         }
@@ -750,16 +777,26 @@ impl DesktopApp {
         if !self.documents.tabs.contains(&tab) {
             self.documents.tabs.push(tab);
         }
+        if self.tab != tab && tab.is_schematic() {
+            self.schematic_camera = None;
+            self.focused = None;
+            self.zoom_history[0] = Default::default();
+        }
         self.documents.focus = Some(tab);
         self.tab = tab;
+        self.project_active_sheet();
+        if let Some(state) = &self.state {
+            selection::retain_present(&mut self.selection.ids, state, self.tab);
+        }
         match tab {
-            Tab::Schematic => self.load_schematic_grid(),
+            Tab::Schematic | Tab::Child(_) => self.load_schematic_grid(),
             Tab::Pcb => self.grid = self.pcb_grid,
             Tab::OutputJob => {}
         }
     }
 
     fn reset_editor_interaction(&mut self) {
+        self.documents.hierarchy.cancel_placement();
         self.next_drag_mode = None;
         self.block_editor.cancel();
         self.primitive_pair.clear();
@@ -931,7 +968,7 @@ impl DesktopApp {
         }
         let vertices = self.path.iter().copied().map(coordinate).collect();
         let command = match self.tab {
-            Tab::Schematic => self
+            Tab::Schematic | Tab::Child(_) => self
                 .state
                 .as_ref()
                 .and_then(|state| state.schematic.sheets.first())
@@ -1002,7 +1039,7 @@ impl DesktopApp {
             self.path.push(destination);
             return;
         };
-        let style = if self.tab == Tab::Schematic {
+        let style = if self.tab.is_schematic() {
             CornerStyle::Orthogonal
         } else {
             self.corner_style
@@ -1118,6 +1155,7 @@ impl DesktopApp {
                     }
                     if self.tab != Tab::Pcb {
                         self.schematic_edit_menu(ui);
+                        self.refactor_menu(ui);
                         ui.menu_button("Select", |ui| {
                             if ui.button("Connection").clicked() {
                                 self.reset_editor_interaction();
@@ -1171,8 +1209,9 @@ impl DesktopApp {
                     });
                 });
             }
-            if self.tab == Tab::Schematic && self.documents.focus.is_some() {
+            if self.tab.is_schematic() && self.documents.focus.is_some() {
                 ui.menu_button("Place", |ui| {
+                    self.terminal_menu(ui);
                     if ui.button("Net Label").clicked() {
                         self.start_label();
                         ui.close();
@@ -1180,6 +1219,7 @@ impl DesktopApp {
                 });
             }
             ui.menu_button("Project", |ui| {
+                self.add_child_button(ui);
                 if ui.button("Variants…").clicked(){
                     self.variants.open_all();
                     ui.close();
@@ -1208,7 +1248,8 @@ impl DesktopApp {
                 }
             });
             ui.menu_button("Design", |ui| {
-                if active && self.tab == Tab::Schematic && ui.button("Update PCB Document").clicked() {
+                self.hierarchy_menu(ui);
+                if active && self.tab.is_schematic() && ui.button("Update PCB Document").clicked() {
                     self.propose();
                     ui.close();
                 }
@@ -1287,7 +1328,7 @@ impl DesktopApp {
                 });
             }
             ui.menu_button("Tools", |ui| {
-                if self.tab == Tab::Schematic && active {
+                if self.tab.is_schematic() && active {
                     ui.menu_button("Annotation", |ui| {
                         if ui.button("Annotate Schematics…").clicked() {
                             self.annotate = Some(false);
@@ -1357,12 +1398,12 @@ impl DesktopApp {
                     self.fit_view = Some(FitTarget::Document);
                     ui.close();
                 }
-                if active && self.tab == Tab::Schematic && ui.button("Fit All Objects").clicked() {
+                if active && self.tab.is_schematic() && ui.button("Fit All Objects").clicked() {
                     self.fit_view = Some(FitTarget::Objects);
                     ui.close();
                 }
                 ui.menu_button("Panels", |ui| self.panel_menu(ui));
-                if active && self.tab == Tab::Schematic {
+                if active && self.tab.is_schematic() {
                     ui.menu_button("Grids", |ui| {
                         let mut changed = ui
                             .checkbox(
@@ -1399,8 +1440,19 @@ impl DesktopApp {
     fn projects(&mut self, ui: &mut egui::Ui) {
         if let Some(state) = &self.state {
             let project_name = state.manifest.name.clone();
+            let root_id = self
+                .documents
+                .full_schematic
+                .as_ref()
+                .map_or(state.schematic.id, |s| s.id);
             let documents = state.manifest.documents.clone();
-            let schematic_count = state.schematic.components.len();
+            let schematic_count = self
+                .documents
+                .full_schematic
+                .as_ref()
+                .unwrap_or(&state.schematic)
+                .components
+                .len();
             let pcb_count = state.pcb.components.len();
             let net_count = state.pcb.nets.len();
             let project_id = state.manifest.id;
@@ -1417,6 +1469,7 @@ impl DesktopApp {
                 self.documents.focus = None;
             }
             project.context_menu(|ui| {
+                self.add_child_button(ui);
                 if ui.button("Save Project").clicked() {
                     self.request(Operation::SaveDocument {
                         document_id: project_id,
@@ -1431,7 +1484,11 @@ impl DesktopApp {
                 .show(ui, |ui| {
                     for document in &documents {
                         let tab = match document.kind {
-                            DocumentKind::Schematic => Some(Tab::Schematic),
+                            DocumentKind::Schematic => Some(if document.id == root_id {
+                                Tab::Schematic
+                            } else {
+                                Tab::Child(document.id)
+                            }),
                             DocumentKind::Pcb => Some(Tab::Pcb),
                             _ => None,
                         };
@@ -1475,18 +1532,16 @@ impl DesktopApp {
 
     fn document_name(&self, tab: Tab) -> String {
         let (kind, fallback) = match tab {
-            Tab::Schematic => (DocumentKind::Schematic, "Schematic"),
+            Tab::Schematic | Tab::Child(_) => (DocumentKind::Schematic, "Schematic"),
             Tab::Pcb => (DocumentKind::Pcb, "PCB"),
             Tab::OutputJob => (DocumentKind::OutputJob, "Output Job"),
         };
         self.state
             .as_ref()
             .and_then(|state| {
-                state
-                    .manifest
-                    .documents
-                    .iter()
-                    .find(|document| document.kind == kind)
+                state.manifest.documents.iter().find(|document| {
+                    document.kind == kind && Some(document.id) == self.document_id(tab)
+                })
             })
             .map(|document| file_name(&document.path).to_owned())
             .unwrap_or_else(|| fallback.to_owned())
@@ -1592,7 +1647,7 @@ impl DesktopApp {
         let Some(state) = self.state.clone() else {
             return;
         };
-        if self.tab != Tab::Schematic {
+        if !self.tab.is_schematic() {
             ui.label("Activate a schematic document to place a component.");
             return;
         }
@@ -1633,7 +1688,14 @@ impl DesktopApp {
                         };
                         self.preview_pin = None;
                         self.value = symbol.name.clone();
-                        self.designator = next_designator(&state, symbol.id);
+                        self.designator = next_designator(
+                            &state,
+                            self.documents
+                                .full_schematic
+                                .as_ref()
+                                .unwrap_or(&state.schematic),
+                            symbol.id,
+                        );
                         self.preview_rotation = 0;
                         self.preview_mirrored = false;
                     }
@@ -1683,7 +1745,7 @@ impl DesktopApp {
             }
             if ui
                 .add_enabled(
-                    self.documents.tabs.contains(&Tab::Schematic) && self.tab == Tab::Schematic,
+                    self.documents.tabs.contains(&self.tab) && self.tab.is_schematic(),
                     egui::Button::new("Place"),
                 )
                 .on_disabled_hover_text("Open a schematic to place this component")
@@ -1705,7 +1767,7 @@ impl DesktopApp {
         let Some(state) = self.state.clone() else {
             return;
         };
-        if self.tab == Tab::Schematic && self.tool == Tool::Label {
+        if self.tab.is_schematic() && self.tool == Tool::Label {
             ui.strong("Net Label");
             ui.label("Net Name");
             ui.text_edit_singleline(&mut self.label);
@@ -1774,7 +1836,7 @@ impl DesktopApp {
                 .on_hover_text(
                     "Pick up a footprint by a nearby pad to place that pad on the grid.",
                 );
-        } else if self.tab == Tab::Schematic {
+        } else if self.tab.is_schematic() {
             ui.horizontal(|ui| {
                 ui.label("Snap Grid mm");
                 grid_changed = ui
@@ -1782,7 +1844,7 @@ impl DesktopApp {
                     .changed();
             });
         }
-        if self.tab == Tab::Schematic {
+        if self.tab.is_schematic() {
             grid_changed |= ui
                 .checkbox(&mut self.show_schematic_grid, "Visible Grid")
                 .changed();
@@ -1791,7 +1853,7 @@ impl DesktopApp {
             }
         }
         match self.tab {
-            Tab::Schematic => {
+            Tab::Schematic | Tab::Child(_) => {
                 if let Some(component) = state
                     .schematic
                     .components
@@ -2595,7 +2657,7 @@ impl DesktopApp {
         let (rect, response) = ui.allocate_exact_size(visible_area.size(), Sense::click_and_drag());
         // Apply in-place rotation before taking the snapshot shared by painting
         // and the revision-keyed selection cache. Cursor previews edit that snapshot only.
-        if self.tab == Tab::Schematic
+        if self.tab.is_schematic()
             && self.tool == Tool::Select
             && !self.dragging
             && !self.block_editor.busy()
@@ -2623,7 +2685,7 @@ impl DesktopApp {
         let mut state = self.state.clone().expect("open editor");
         let mut step_layer = false;
         let camera_slot = match self.tab {
-            Tab::Schematic => &mut self.schematic_camera,
+            Tab::Schematic | Tab::Child(_) => &mut self.schematic_camera,
             Tab::Pcb => &mut self.pcb_camera,
             Tab::OutputJob => unreachable!(),
         };
@@ -2641,7 +2703,7 @@ impl DesktopApp {
                     .selection
                     .visible_bounds(self.tab, self.revision)
                     .unwrap_or_else(|| bounds(&state, self.tab)),
-                FitTarget::Objects if self.tab == Tab::Schematic => {
+                FitTarget::Objects if self.tab.is_schematic() => {
                     schematic_object_bounds(&state).unwrap_or_else(|| bounds(&state, self.tab))
                 }
                 _ => bounds(&state, self.tab),
@@ -2701,7 +2763,10 @@ impl DesktopApp {
             rect,
             camera: *camera,
         };
-        if self.tab == Tab::Schematic && self.block_canvas(ui, &response, &view, &mut state) {
+        if self.tab.is_schematic() && self.hierarchy_canvas(ui, &response, &view, &state) {
+            return;
+        }
+        if self.tab.is_schematic() && self.block_canvas(ui, &response, &view, &mut state) {
             let painter = ui.painter_at(rect);
             painter.rect_filled(rect, 0., Color32::from_rgb(188, 196, 201));
             self.paint_sheet(&painter, &state, &view, &self.selection);
@@ -2740,7 +2805,7 @@ impl DesktopApp {
                     .then_some(response.hover_pos())
                     .flatten()
             });
-        if self.tab == Tab::Schematic
+        if self.tab.is_schematic()
             && (response.hovered() || self.dragging)
             && !ui.ctx().text_edit_focused()
             && (self.tool == Tool::Component || (self.tool == Tool::Select && self.dragging))
@@ -2778,7 +2843,7 @@ impl DesktopApp {
                 (self.preview_rotation, self.preview_mirrored) = orientation;
             }
         }
-        if self.tab == Tab::Schematic
+        if self.tab.is_schematic()
             && matches!(self.tool, Tool::Component | Tool::Label)
             && response.hovered()
             && ui.input(|input| input.key_pressed(egui::Key::Tab))
@@ -2818,7 +2883,7 @@ impl DesktopApp {
                 pointer.x + self.drag_offset.x,
                 pointer.y + self.drag_offset.y,
             );
-            if self.tab == Tab::Schematic {
+            if self.tab.is_schematic() {
                 if let Some((wire_id, vertex)) = self.wire_vertex_drag {
                     if let Some(wire) = state
                         .schematic
@@ -2966,7 +3031,7 @@ impl DesktopApp {
         );
         let pcb_options = self.pcb_options();
         let mut label_rects = Vec::new();
-        if self.tab == Tab::Schematic {
+        if self.tab.is_schematic() {
             label_rects = self.paint_sheet(&painter, &state, &view, &self.selection);
             if let Some((position, error)) = rejected_wire_drag {
                 let cursor = view.screen(position);
@@ -3129,7 +3194,7 @@ impl DesktopApp {
             }
         }
         let mut route_warning = None;
-        if self.placement_paused && self.tab == Tab::Schematic {
+        if self.placement_paused && self.tab.is_schematic() {
             let anchor = view.screen(self.pause_position);
             let pos = anchor.clamp(rect.min, rect.max - Vec2::new(85., 26.));
             egui::Area::new(egui::Id::unique("paused placement"))
@@ -3143,7 +3208,7 @@ impl DesktopApp {
                 });
         }
         if let Some(pointer) = preview_pointer.filter(|point| rect.contains(*point)) {
-            if self.tab == Tab::Schematic
+            if self.tab.is_schematic()
                 && self.tool == Tool::Component
                 && self.symbol.is_some()
                 && !self.placement_paused
@@ -3199,13 +3264,13 @@ impl DesktopApp {
             if matches!(self.tool, Tool::Wire | Tool::Route)
                 && let Some(last) = self.path.last()
             {
-                let preview = if self.tab == Tab::Schematic {
+                let preview = if self.tab.is_schematic() {
                     schematic_hotspot_at(&state, &view, pointer, self.grid)
                         .unwrap_or_else(|| view.native(pointer, self.grid))
                 } else {
                     copper_target.map_or_else(|| view.native(pointer, self.grid), |t| t.position)
                 };
-                let style = if self.tab == Tab::Schematic {
+                let style = if self.tab.is_schematic() {
                     CornerStyle::Orthogonal
                 } else {
                     self.corner_style
@@ -3229,7 +3294,7 @@ impl DesktopApp {
                 }
                 let color = if warning.is_some() {
                     Color32::LIGHT_RED
-                } else if self.tab == Tab::Schematic {
+                } else if self.tab.is_schematic() {
                     Color32::from_rgb(203, 92, 0)
                 } else {
                     Color32::YELLOW
@@ -3275,7 +3340,7 @@ impl DesktopApp {
             }
         }
         if let Some(pos) = preview_pointer.filter(|p| rect.contains(*p))
-            && self.tab == Tab::Schematic
+            && self.tab.is_schematic()
             && matches!(
                 self.tool,
                 Tool::Wire | Tool::Component | Tool::Label | Tool::Junction
@@ -3354,7 +3419,7 @@ impl DesktopApp {
                 16.0,
                 Stroke::new(
                     2.0,
-                    if self.tab == Tab::Schematic {
+                    if self.tab.is_schematic() {
                         Color32::from_rgb(203, 92, 0)
                     } else {
                         Color32::YELLOW
@@ -3365,7 +3430,7 @@ impl DesktopApp {
         if let Some((pointer, reason)) = route_warning {
             self.blocked_feedback(&painter, &state, &view, pointer, &reason, obstruction);
         }
-        if self.tab == Tab::Schematic
+        if self.tab.is_schematic()
             && self.tool == Tool::Select
             && response.double_clicked()
             && let Some(sheet) = state.schematic.sheets.first()
@@ -3391,7 +3456,7 @@ impl DesktopApp {
                 painter.circle_stroke(center, radius, Stroke::new(2., color));
             }
         }
-        if self.tab == Tab::Schematic
+        if self.tab.is_schematic()
             && self.tool == Tool::Select
             && response.clicked()
             && ui.input(|i| i.modifiers.alt)
@@ -3586,7 +3651,7 @@ impl DesktopApp {
             return;
         }
         if let Some(pointer) = response.interact_pointer_pos() {
-            let point = if self.tab == Tab::Schematic
+            let point = if self.tab.is_schematic()
                 && matches!(self.tool, Tool::Wire | Tool::Junction | Tool::Label)
             {
                 schematic_hotspot_at(&state, &view, pointer, self.grid)
@@ -3594,7 +3659,7 @@ impl DesktopApp {
             } else {
                 view.native(pointer, self.grid)
             };
-            if matches!(self.tab, Tab::Schematic | Tab::Pcb)
+            if matches!(self.tab, Tab::Schematic | Tab::Child(_) | Tab::Pcb)
                 && self.tool == Tool::Select
                 && !self.pcb_ui.click_to_place
                 && response.drag_started_by(egui::PointerButton::Primary)
@@ -3616,7 +3681,7 @@ impl DesktopApp {
                 } else {
                     None
                 };
-                if self.tab == Tab::Schematic {
+                if self.tab.is_schematic() {
                     self.wire_vertex_drag = self
                         .selection
                         .single()
@@ -3675,10 +3740,10 @@ impl DesktopApp {
                         self.tab,
                         &view,
                         origin,
-                        if self.tab == Tab::Schematic { 8. } else { 24. },
+                        if self.tab.is_schematic() { 8. } else { 24. },
                     )
                     .filter(|id| {
-                        if self.tab == Tab::Schematic {
+                        if self.tab.is_schematic() {
                             return self.sch_filter.components;
                         }
                         self.tab != Tab::Pcb
@@ -3695,7 +3760,7 @@ impl DesktopApp {
                     self.selection.replace(hit);
                 }
                 let component = match self.tab {
-                    Tab::Schematic => state
+                    Tab::Schematic | Tab::Child(_) => state
                         .schematic
                         .components
                         .iter()
@@ -3712,7 +3777,7 @@ impl DesktopApp {
                 if let Some((position, rotation)) = component {
                     self.preview_rotation = rotation;
                     self.alternate_bend = false;
-                    if self.tab == Tab::Schematic {
+                    if self.tab.is_schematic() {
                         self.preview_mirrored = state
                             .schematic
                             .components
@@ -3746,7 +3811,7 @@ impl DesktopApp {
                     self.dragging = true;
                 }
             }
-            if self.tab == Tab::Schematic
+            if self.tab.is_schematic()
                 && response.clicked()
                 && let Some(keep) = self.next_drag_mode
             {
@@ -3770,7 +3835,7 @@ impl DesktopApp {
             }
             if response.clicked() && !self.pcb_ui.click_to_place {
                 match (self.tab, self.tool) {
-                    (Tab::Schematic, Tool::Component) => {
+                    (Tab::Schematic | Tab::Child(_), Tool::Component) => {
                         if self.placement_paused {
                             return;
                         }
@@ -3801,11 +3866,18 @@ impl DesktopApp {
                                 value: self.value.clone(),
                             });
                             if let Some(state) = &self.state {
-                                self.designator = next_designator(state, symbol_id);
+                                self.designator = next_designator(
+                                    state,
+                                    self.documents
+                                        .full_schematic
+                                        .as_ref()
+                                        .unwrap_or(&state.schematic),
+                                    symbol_id,
+                                );
                             }
                         }
                     }
-                    (Tab::Schematic, Tool::Label) => {
+                    (Tab::Schematic | Tab::Child(_), Tool::Label) => {
                         if !self.placement_paused
                             && !self.label.trim().is_empty()
                             && let Some(sheet) = state.schematic.sheets.first()
@@ -3817,7 +3889,7 @@ impl DesktopApp {
                             });
                         }
                     }
-                    (Tab::Schematic, Tool::Wire) => {
+                    (Tab::Schematic | Tab::Child(_), Tool::Wire) => {
                         let finish = !self.path.is_empty()
                             && self.path.last() != Some(&point)
                             && schematic_hotspot_at(&state, &view, pointer, self.grid).is_some();
@@ -3826,7 +3898,7 @@ impl DesktopApp {
                             self.commit_path();
                         }
                     }
-                    (Tab::Schematic, Tool::Junction) => {
+                    (Tab::Schematic | Tab::Child(_), Tool::Junction) => {
                         if let Some(sheet) = state.schematic.sheets.first() {
                             self.execute(Command::PlaceJunction {
                                 sheet_id: sheet.id,
@@ -3867,7 +3939,7 @@ impl DesktopApp {
                             self.append_path(point);
                         }
                     }
-                    (Tab::Schematic, Tool::Select) => {
+                    (Tab::Schematic | Tab::Child(_), Tool::Select) => {
                         let hit = self
                             .sch_filter
                             .components
@@ -3933,7 +4005,7 @@ impl DesktopApp {
             {
                 let position =
                     Point::new(point.x + self.drag_offset.x, point.y + self.drag_offset.y);
-                if self.tab == Tab::Schematic {
+                if self.tab.is_schematic() {
                     if let Some((wire_id, vertex)) = self.wire_vertex_drag {
                         if let Some(wire) = self
                             .state
@@ -4283,7 +4355,7 @@ impl DesktopApp {
             return;
         }
         let editor_shortcuts = !ui.ctx().egui_wants_keyboard_input() && self.tab != Tab::OutputJob;
-        if editor_shortcuts && self.tab == Tab::Schematic && !egui::Popup::is_any_open(ui.ctx()) {
+        if editor_shortcuts && self.tab.is_schematic() && !egui::Popup::is_any_open(ui.ctx()) {
             self.block_keys(ui);
         }
         if editor_shortcuts
@@ -4371,7 +4443,7 @@ impl DesktopApp {
         if ui.input(|input| input.modifiers.ctrl && input.key_pressed(egui::Key::PageDown)) {
             self.fit_view = Some(FitTarget::Document);
         }
-        if self.tab == Tab::Schematic
+        if self.tab.is_schematic()
             && !ui.ctx().egui_wants_keyboard_input()
             && ui.input(|input| {
                 input.modifiers.ctrl && input.modifiers.shift && input.key_pressed(egui::Key::G)
@@ -4380,7 +4452,7 @@ impl DesktopApp {
             self.show_schematic_grid = !self.show_schematic_grid;
             self.commit_schematic_grid();
         }
-        if self.tab == Tab::Schematic && !ui.ctx().egui_wants_keyboard_input() {
+        if self.tab.is_schematic() && !ui.ctx().egui_wants_keyboard_input() {
             let nudge = ui.input(|input| {
                 if !input.modifiers.ctrl {
                     return None;
@@ -4487,7 +4559,7 @@ impl DesktopApp {
         {
             self.selection.replace(None);
         }
-        if self.tab == Tab::Schematic
+        if self.tab.is_schematic()
             && !ui.ctx().egui_wants_keyboard_input()
             && ui.input(|input| input.key_pressed(egui::Key::Delete))
             && let Some(id) = self.selection.single()
@@ -4619,12 +4691,20 @@ impl eframe::App for DesktopApp {
                 self.preview_mirrored = false;
                 self.value = name;
                 if let Some(state) = &self.state {
-                    self.designator = next_designator(state, symbol_id);
+                    self.designator = next_designator(
+                        state,
+                        self.documents
+                            .full_schematic
+                            .as_ref()
+                            .unwrap_or(&state.schematic),
+                        symbol_id,
+                    );
                 }
             }
         }
         self.eco_dialog(ui);
         self.new_project_dialog(ui);
+        self.hierarchy_dialog(ui.ctx());
         self.close_dialog(ui.ctx());
         self.save_layout_dialog(ui.ctx());
         self.drill_group_dialog(ui.ctx());
@@ -4658,9 +4738,8 @@ fn file_name(path: &str) -> &str {
         .unwrap_or(path)
 }
 
-fn next_designator(state: &ProjectState, symbol_id: Id) -> String {
-    let prefix: String = state
-        .schematic
+fn next_designator(state: &ProjectState, sheet: &eda_model::Schematic, symbol_id: Id) -> String {
+    let prefix: String = sheet
         .components
         .iter()
         .find(|component| component.symbol_id == symbol_id)
@@ -4684,8 +4763,7 @@ fn next_designator(state: &ProjectState, symbol_id: Id) -> String {
                 .filter(|p| !p.is_empty())
         })
         .unwrap_or_else(|| "U".into());
-    let next = state
-        .schematic
+    let next = sheet
         .components
         .iter()
         .filter_map(|component| {
@@ -4811,6 +4889,20 @@ fn schematic_object_bounds(state: &ProjectState) -> Option<(Point, Point)> {
             .iter()
             .flat_map(|w| w.vertices.iter().copied()),
     );
+    for sheet in &state.schematic.sheets {
+        points.extend(sheet.ports.iter().map(|t| t.position));
+        for sym in &sheet.symbols {
+            points.push(sym.position);
+            points.push(Point::new(
+                sym.position
+                    .x
+                    .saturating_add(eda_engine::hierarchy::SYMBOL_WIDTH),
+                sym.position.y.saturating_add(
+                    (sym.entries.len() as i64 + 2) * eda_engine::hierarchy::ENTRY_PITCH,
+                ),
+            ));
+        }
+    }
     points.extend(state.schematic.labels.iter().map(|l| l.position));
     points.extend(state.schematic.junctions.iter().map(|j| j.position));
     let mut min = *points.first()?;
@@ -4831,7 +4923,7 @@ fn schematic_object_bounds(state: &ProjectState) -> Option<(Point, Point)> {
 fn bounds(state: &ProjectState, tab: Tab) -> (Point, Point) {
     let mut points = Vec::new();
     match tab {
-        Tab::Schematic => {
+        Tab::Schematic | Tab::Child(_) => {
             if let Some(sheet) = state.schematic.sheets.first() {
                 return (Point::default(), Point::new(sheet.width, sheet.height));
             }
@@ -4869,7 +4961,7 @@ fn bounds(state: &ProjectState, tab: Tab) -> (Point, Point) {
 
 fn object_position(state: &ProjectState, tab: Tab, id: Id) -> Option<Point> {
     match tab {
-        Tab::Schematic => state
+        Tab::Schematic | Tab::Child(_) => state
             .schematic
             .components
             .iter()
@@ -5030,7 +5122,9 @@ fn component_at_with_radius(
         )
     });
     let nearest = match tab {
-        Tab::Schematic => schematic.min_by(|left, right| left.1.total_cmp(&right.1)),
+        Tab::Schematic | Tab::Child(_) => {
+            schematic.min_by(|left, right| left.1.total_cmp(&right.1))
+        }
         Tab::Pcb => pcb.min_by(|left, right| left.1.total_cmp(&right.1)),
         Tab::OutputJob => None,
     };
@@ -5295,6 +5389,16 @@ fn schematic_hotspot_at(
             if gap <= 12.0_f32.powi(2) && nearest.is_none_or(|(best, _)| gap < best) {
                 nearest = Some((gap, position));
             }
+        }
+    }
+    for terminal in state.schematic.sheets.iter().flat_map(|s| {
+        s.ports
+            .iter()
+            .chain(s.symbols.iter().flat_map(|sym| &sym.entries))
+    }) {
+        let gap = view.screen(terminal.position).distance_sq(pointer);
+        if gap <= 144. && nearest.is_none_or(|(best, _)| gap < best) {
+            nearest = Some((gap, terminal.position));
         }
     }
     for wire in &state.schematic.wires {
@@ -6335,8 +6439,14 @@ mod workspace_tests {
             .iter()
             .find(|component| component.designator == "TP1")
             .expect("reference test point");
-        assert_eq!(next_designator(&state, connector.symbol_id), "J4");
-        assert_eq!(next_designator(&state, test_point.symbol_id), "TP6");
+        assert_eq!(
+            next_designator(&state, &state.schematic, connector.symbol_id),
+            "J4"
+        );
+        assert_eq!(
+            next_designator(&state, &state.schematic, test_point.symbol_id),
+            "TP6"
+        );
     }
 
     #[test]

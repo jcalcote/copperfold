@@ -152,7 +152,7 @@ impl DesktopApp {
             {
                 self.bar_tool(Tool::Select);
             }
-            if self.tab == Tab::Schematic
+            if self.tab.is_schematic()
                 && icon(
                     ui,
                     Icon::Part,
@@ -164,7 +164,7 @@ impl DesktopApp {
             {
                 self.bar_tool(Tool::Component);
             }
-            let sheet = self.tab == Tab::Schematic;
+            let sheet = self.tab.is_schematic();
             let tools: &[_] = if sheet {
                 &[
                     (Tool::Wire, Icon::Wire, "Wire"),

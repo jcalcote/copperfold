@@ -329,8 +329,8 @@ pub fn matching(s: &ProjectState, doc: Id, expression: &str) -> Result<Vec<Id>, 
         .iter()
         .map(|f| (f.id, f.name.as_str()))
         .collect();
-    if doc == s.schematic.id {
-        for c in &s.schematic.components {
+    if let Some(sheet) = s.schematic.document(doc) {
+        for c in &sheet.components {
             add(
                 c.id,
                 Row {
@@ -343,7 +343,7 @@ pub fn matching(s: &ProjectState, doc: Id, expression: &str) -> Result<Vec<Id>, 
                 },
             );
         }
-        for w in &s.schematic.wires {
+        for w in &sheet.wires {
             add(
                 w.id,
                 Row {
@@ -352,7 +352,7 @@ pub fn matching(s: &ProjectState, doc: Id, expression: &str) -> Result<Vec<Id>, 
                 },
             );
         }
-        for j in &s.schematic.junctions {
+        for j in &sheet.junctions {
             add(
                 j.id,
                 Row {
@@ -361,7 +361,7 @@ pub fn matching(s: &ProjectState, doc: Id, expression: &str) -> Result<Vec<Id>, 
                 },
             );
         }
-        for l in &s.schematic.labels {
+        for l in &sheet.labels {
             add(
                 l.id,
                 Row {

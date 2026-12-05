@@ -50,6 +50,7 @@ pub fn load_project(manifest_path: &Path) -> Result<ProjectState, FormatError> {
         .parent()
         .ok_or_else(|| FormatError::Invalid("project folder".into()))?;
     let mut schematic = None;
+    let mut children = Vec::new();
     let mut pcb = None;
     let mut symbols = None;
     let mut footprints = None;
@@ -68,10 +69,16 @@ pub fn load_project(manifest_path: &Path) -> Result<ProjectState, FormatError> {
                 if doc.id != reference.id {
                     return Err(FormatError::Invalid("schematic ID mismatch".into()));
                 }
-                if schematic.replace(decode_schematic(&doc)?).is_some() {
-                    return Err(FormatError::Invalid(
-                        "multiple schematics not yet supported".into(),
-                    ));
+                let model = decode_schematic(&doc)?;
+                if model.sheets.iter().any(|s| s.file.is_some()) {
+                    if model.sheets.len() != 1
+                        || model.sheets[0].file != Some((doc.id, doc.revision))
+                    {
+                        return Err(FormatError::Invalid("child document ownership".into()));
+                    }
+                    children.push(model);
+                } else if schematic.replace(model).is_some() {
+                    return Err(FormatError::Invalid("multiple root schematics".into()));
                 }
             }
             DocumentKind::Pcb => {
@@ -118,9 +125,27 @@ pub fn load_project(manifest_path: &Path) -> Result<ProjectState, FormatError> {
             }
         }
     }
+    let mut schematic =
+        schematic.ok_or_else(|| FormatError::Invalid("missing root schematic".into()))?;
+    if !children.is_empty() && schematic.document(schematic.id).as_ref() != Some(&schematic) {
+        return Err(FormatError::Invalid(
+            "objects outside root schematic document".into(),
+        ));
+    }
+    for doc in children {
+        // Each file must own the objects it contributes; a foreign sheet reference
+        // cannot become valid merely because the project also contains that page.
+        let projected = doc.document(doc.id);
+        if projected.as_ref() != Some(&doc) {
+            return Err(FormatError::Invalid(
+                "objects outside schematic document".into(),
+            ));
+        }
+        schematic.replace_document(doc.id, Some(doc));
+    }
     let state = ProjectState {
         manifest,
-        schematic: schematic.ok_or_else(|| FormatError::Invalid("missing schematic".into()))?,
+        schematic,
         pcb: pcb.ok_or_else(|| FormatError::Invalid("missing PCB".into()))?,
         symbols: symbols.ok_or_else(|| FormatError::Invalid("missing symbol library".into()))?,
         footprints: footprints
@@ -209,8 +234,70 @@ pub fn validate_project(state: &ProjectState) -> Result<(), FormatError> {
     for item in &state.manifest.constraints {
         unique(item.id)?;
     }
+    let mut parents = HashMap::new();
     for item in &state.schematic.sheets {
         unique(item.id)?;
+        if let Some((id, _)) = item.file {
+            unique(id)?;
+        }
+        for symbol in &item.symbols {
+            unique(symbol.id)?;
+            if !sheet_ids.contains(&symbol.child) || parents.insert(symbol.child, item.id).is_some()
+            {
+                return Err(FormatError::Invalid("sheet symbol target".into()));
+            }
+            for entry in &symbol.entries {
+                unique(entry.id)?;
+            }
+        }
+        for port in &item.ports {
+            unique(port.id)?;
+        }
+    }
+    for sheet in &state.schematic.sheets {
+        if sheet.file.is_some() != parents.contains_key(&sheet.id) {
+            return Err(FormatError::Invalid(
+                "sheet requires exactly one parent or root ownership".into(),
+            ));
+        }
+        let mut seen = HashSet::new();
+        let mut id = sheet.id;
+        while let Some(parent) = parents.get(&id) {
+            if !seen.insert(id) {
+                return Err(FormatError::Invalid("cyclic sheet references".into()));
+            }
+            id = *parent;
+        }
+        for group in std::iter::once(&sheet.ports).chain(sheet.symbols.iter().map(|s| &s.entries)) {
+            let mut names = HashSet::new();
+            if group
+                .iter()
+                .any(|t| t.name.trim().is_empty() || !names.insert(t.name.to_lowercase()))
+            {
+                return Err(FormatError::Invalid(
+                    "empty or duplicate interface terminal name".into(),
+                ));
+            }
+        }
+    }
+    let listed: HashSet<_> = state
+        .manifest
+        .documents
+        .iter()
+        .filter(|d| d.kind == DocumentKind::Schematic)
+        .map(|d| d.id)
+        .collect();
+    let mut owned: HashSet<_> = state
+        .schematic
+        .sheets
+        .iter()
+        .filter_map(|s| s.file.map(|f| f.0))
+        .collect();
+    owned.insert(state.schematic.id);
+    if owned != listed {
+        return Err(FormatError::Invalid(
+            "schematic documents disagree with manifest".into(),
+        ));
     }
     for item in &state.schematic.components {
         unique(item.id)?;
@@ -461,8 +548,13 @@ fn render_reference(
     state: &ProjectState,
 ) -> Result<(PathBuf, u64, Vec<u8>, bool), FormatError> {
     let path = document_path(root, reference, false)?;
-    let doc = match reference.kind {
-        DocumentKind::Schematic => encode_schematic(&state.schematic)?,
+    let mut doc = match reference.kind {
+        DocumentKind::Schematic => encode_schematic(
+            &state
+                .schematic
+                .document(reference.id)
+                .ok_or_else(|| FormatError::Invalid("missing schematic document".into()))?,
+        )?,
         DocumentKind::Pcb => encode_pcb(&state.pcb)?,
         DocumentKind::SymbolLibrary => encode_symbols(&state.symbols)?,
         DocumentKind::FootprintLibrary => encode_footprints(&state.footprints)?,
@@ -478,6 +570,25 @@ fn render_reference(
             ));
         }
     };
+    if reference.kind == DocumentKind::Schematic {
+        // A component moved between documents keeps extensions attached to its
+        // identity. Read peer files before publishing any part of the save group.
+        for peer in state
+            .manifest
+            .documents
+            .iter()
+            .filter(|d| d.kind == DocumentKind::Schematic && d.id != reference.id)
+        {
+            let source = document_path(root, peer, false)?;
+            if source.exists() {
+                let native = cfb::read(&source)?;
+                if native.id != peer.id {
+                    return Err(FormatError::Invalid("peer schematic ID mismatch".into()));
+                }
+                crate::model_codec::preserve_transferred_fields(&native, &mut doc)?;
+            }
+        }
+    }
     if doc.id != reference.id {
         return Err(FormatError::Invalid("document reference ID".into()));
     }

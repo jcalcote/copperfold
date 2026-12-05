@@ -1,7 +1,8 @@
 use crate::FormatError;
 use crate::cfb::{Field, NativeDocument, Record};
 use eda_model::schematic::{
-    PadShape, PageStyle, ZoneOrigin, default_snap_grid_native, default_visible_grid,
+    PadShape, PageStyle, PortDirection, SheetSymbol, SheetTerminal, ZoneOrigin,
+    default_snap_grid_native, default_visible_grid,
 };
 use eda_model::{
     Board, BoardComponent, Component, Constraint, ElectricalType, Footprint, FootprintLibrary,
@@ -223,8 +224,10 @@ fn point(record: &Record, x: u16, y: u16) -> Result<Point, FormatError> {
 fn known_fields(kind: u8, stream: &str, tag: u16) -> Option<&'static [u16]> {
     match (kind, stream, tag) {
         (1, "Main", 1) => Some(&[
-            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18,
+            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19,
         ]),
+        (1, "Main", 7) => Some(&[1, 2, 3, 4]),
+        (1, "Main", 8 | 9) => Some(&[1, 2, 3, 4, 5]),
         (1, "Main", 2) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9]),
         (1, "Main", 3) => Some(&[1, 2]),
         (1, "Main", 4) => Some(&[1, 2, 3]),
@@ -312,6 +315,44 @@ pub fn preserve_unknown(
     Ok(())
 }
 
+pub(crate) fn preserve_transferred_fields(
+    source: &NativeDocument,
+    target: &mut NativeDocument,
+) -> Result<(), FormatError> {
+    validate_supported(source)?;
+    let rows = stream_mut(target, "Main");
+    let mut by_id: HashMap<_, _> = rows.iter_mut().map(|r| ((r.tag, r.id), r)).collect();
+    for r in stream(source, "Main")? {
+        if let Some(known) = known_fields(source.kind, "Main", r.tag)
+            && let Some(dest) = by_id.get_mut(&(r.tag, r.id))
+        {
+            dest.fields
+                .extend(r.fields.iter().filter(|f| !known.contains(&f.id)).cloned());
+        }
+    }
+    Ok(())
+}
+
+fn terminal_record(tag: u16, owner: Id, t: &SheetTerminal) -> Record {
+    let io = match t.io {
+        PortDirection::Unspecified => 0,
+        PortDirection::Input => 1,
+        PortDirection::Output => 2,
+        PortDirection::Bidirectional => 3,
+    };
+    record(
+        tag,
+        t.id,
+        vec![
+            uuid(1, owner),
+            number(2, t.position.x),
+            number(3, t.position.y),
+            text(4, &t.name),
+            small(5, io),
+        ],
+    )
+}
+
 pub fn encode_schematic(model: &Schematic) -> Result<NativeDocument, FormatError> {
     let mut doc = NativeDocument::new(1, model.id)?;
     doc.revision = model.revision;
@@ -364,7 +405,29 @@ pub fn encode_schematic(model: &Schematic) -> Result<NativeDocument, FormatError
                 }),
             );
         }
+        if let Some((id, _)) = sheet.file {
+            fields.push(uuid(19, id));
+        }
         main.push(record(1, sheet.id, fields));
+        for symbol in &sheet.symbols {
+            main.push(record(
+                7,
+                symbol.id,
+                vec![
+                    uuid(1, sheet.id),
+                    uuid(2, symbol.child),
+                    number(3, symbol.position.x),
+                    number(4, symbol.position.y),
+                ],
+            ));
+            main.extend(
+                symbol
+                    .entries
+                    .iter()
+                    .map(|t| terminal_record(8, symbol.id, t)),
+            );
+        }
+        main.extend(sheet.ports.iter().map(|t| terminal_record(9, sheet.id, t)));
     }
     for component in &model.components {
         let mut fields = vec![
@@ -483,6 +546,9 @@ pub fn decode_schematic(doc: &NativeDocument) -> Result<Schematic, FormatError> 
                     return Err(FormatError::Invalid("sheet page options".into()));
                 }
                 model.sheets.push(Sheet {
+                    file: read_optional_uuid(row, 19)?.map(|id| (id, doc.revision)),
+                    symbols: vec![],
+                    ports: vec![],
                     page,
                     id: row.id,
                     name: read_text(row, 1)?,
@@ -525,6 +591,7 @@ pub fn decode_schematic(doc: &NativeDocument) -> Result<Schematic, FormatError> 
                 symbol_pin_id: read_uuid(row, 2)?,
                 footprint_pad_id: read_uuid(row, 3)?,
             }),
+            7..=9 => {} // Resolve owners after all sheets have been read.
             _ if row.required => {
                 return Err(FormatError::Invalid(format!(
                     "unsupported schematic record {}",
@@ -533,6 +600,54 @@ pub fn decode_schematic(doc: &NativeDocument) -> Result<Schematic, FormatError> 
             }
             _ => {}
         }
+    }
+    for row in stream(doc, "Main")?.iter().filter(|r| r.tag == 7) {
+        let parent = read_uuid(row, 1)?;
+        let sheet = model
+            .sheets
+            .iter_mut()
+            .find(|s| s.id == parent)
+            .ok_or_else(|| FormatError::Invalid("sheet symbol owner".into()))?;
+        sheet.symbols.push(SheetSymbol {
+            id: row.id,
+            child: read_uuid(row, 2)?,
+            position: point(row, 3, 4)?,
+            entries: vec![],
+        });
+    }
+    for row in stream(doc, "Main")?
+        .iter()
+        .filter(|r| matches!(r.tag, 8 | 9))
+    {
+        let owner = read_uuid(row, 1)?;
+        let terms = if row.tag == 8 {
+            model
+                .sheets
+                .iter_mut()
+                .flat_map(|p| &mut p.symbols)
+                .find(|sym| sym.id == owner)
+                .map(|s| &mut s.entries)
+        } else {
+            model
+                .sheets
+                .iter_mut()
+                .find(|s| s.id == owner)
+                .map(|s| &mut s.ports)
+        }
+        .ok_or_else(|| FormatError::Invalid("terminal owner".into()))?;
+        let io = match read_small(row, 5)? {
+            0 => PortDirection::Unspecified,
+            1 => PortDirection::Input,
+            2 => PortDirection::Output,
+            3 => PortDirection::Bidirectional,
+            _ => return Err(FormatError::Invalid("terminal I/O type".into())),
+        };
+        terms.push(SheetTerminal {
+            id: row.id,
+            position: point(row, 2, 3)?,
+            name: read_text(row, 4)?,
+            io,
+        });
     }
     Ok(model)
 }

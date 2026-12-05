@@ -16,6 +16,8 @@ struct CloseReview {
 }
 
 pub(super) struct Documents {
+    pub full_schematic: Option<eda_model::Schematic>,
+    pub hierarchy: super::hierarchy::HierarchyUi,
     pub tabs: Vec<Tab>,
     pub focus: Option<Tab>,
     pub selections: HashMap<Tab, Vec<Id>>,
@@ -27,6 +29,8 @@ pub(super) struct Documents {
 impl Default for Documents {
     fn default() -> Self {
         Self {
+            full_schematic: None,
+            hierarchy: Default::default(),
             tabs: vec![Tab::Schematic],
             focus: Some(Tab::Schematic),
             selections: Default::default(),
@@ -40,7 +44,12 @@ impl Default for Documents {
 impl DesktopApp {
     pub(super) fn document_id(&self, tab: Tab) -> Option<Id> {
         self.state.as_ref().map(|s| match tab {
-            Tab::Schematic => s.schematic.id,
+            Tab::Schematic => self
+                .documents
+                .full_schematic
+                .as_ref()
+                .map_or(s.schematic.id, |sch| sch.id),
+            Tab::Child(id) => id,
             Tab::Pcb => s.pcb.id,
             Tab::OutputJob => s.output_job.id,
         })
@@ -85,7 +94,7 @@ impl DesktopApp {
 
     pub(super) fn save_tab(&mut self, tab: Tab) {
         if self.documents.tabs.contains(&tab)
-            && (tab != Tab::Schematic || self.finish_label_name())
+            && (!tab.is_schematic() || self.finish_label_name())
             && let Some(document_id) = self.document_id(tab)
         {
             self.request(Operation::SaveDocument { document_id });

@@ -466,6 +466,24 @@ pub fn propose(state: &ProjectState, revision: ProjectRevision) -> EcoProposal {
             problem,
         });
     }
+    if state.schematic.sheets.iter().any(|s| s.file.is_some()) {
+        let mut seen = HashSet::new();
+        let mut ambiguous = HashSet::new();
+        for net in &desired {
+            let name = net.net.name.to_lowercase();
+            if !seen.insert(name.clone()) {
+                ambiguous.insert(name);
+            }
+        }
+        for net in &mut desired {
+            if net.problem.is_none() && ambiguous.contains(&net.net.name.to_lowercase()) {
+                net.problem = Some(format!(
+                    "Separate schematic nets use the name {}. Check the sheet interface or give the local nets distinct PCB names.",
+                    net.net.name
+                ));
+            }
+        }
+    }
     rows.extend(net_changes::compare(state, &desired));
     let source_ids: HashSet<_> = state
         .schematic

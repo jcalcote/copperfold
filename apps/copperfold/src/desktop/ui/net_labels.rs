@@ -160,7 +160,7 @@ impl DesktopApp {
         bounds: &[(Id, Rect)],
     ) -> bool {
         let planting = self.tool == Tool::Label;
-        if self.tab != Tab::Schematic
+        if !self.tab.is_schematic()
             || !(planting || self.tool == Tool::Select && self.sch_filter.labels)
         {
             self.label_drag = None;

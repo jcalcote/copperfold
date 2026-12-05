@@ -2,6 +2,7 @@ use eda_model::{Manifest, Severity};
 use serde::{Deserialize, Serialize};
 
 pub const ERC_RULES: &[(&str, &str)] = &[
+    ("ERC_SHEET_INTERFACE", "Unmatched sheet entries and ports"),
     ("ERC_DUPLICATE_DESIGNATOR", "Duplicate designators"),
     ("ERC_FLOATING_NET_LABEL", "Floating net labels"),
     ("ERC_MISSING_FOOTPRINT", "Missing footprints"),

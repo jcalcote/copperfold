@@ -266,7 +266,14 @@ impl DesktopApp {
     }
 
     fn locate_finding(&mut self, check: Check, finding: &Finding, target: Option<Id>) {
-        let tab = check.tab();
+        let tab = if check.tab().is_schematic() {
+            target
+                .or_else(|| finding.object_ids.first().copied())
+                .map_or(Tab::Schematic, |id| self.tab_for_object(id))
+        } else {
+            check.tab()
+        };
+        self.select_tab(tab);
         let Some(state) = &self.state else {
             return;
         };

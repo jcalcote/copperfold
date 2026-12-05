@@ -250,7 +250,7 @@ pub(super) fn draw(
     view: &View,
     sheet: &Sheet,
     file: &str,
-    sheet_count: usize,
+    pagination: (usize, usize),
     grid: Option<f32>,
 ) {
     let (paper, frame) = page_rects(view, sheet);
@@ -400,7 +400,7 @@ pub(super) fn draw(
             row,
             block.bottom(),
             "SHEET",
-            &format!("1 / {sheet_count}"),
+            &format!("{} / {}", pagination.0, pagination.1),
         );
     }
 }

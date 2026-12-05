@@ -45,6 +45,30 @@ pub struct RouteLeg {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "operation", content = "args", rename_all = "snake_case")]
 pub enum Command {
+    AddChildSheet {
+        parent: Id,
+        name: String,
+        position: Coordinate,
+    },
+    TransferToSheet {
+        child: Id,
+        objects: Vec<Id>,
+    },
+    PlaceSheetTerminal {
+        owner: Id,
+        position: Coordinate,
+        name: String,
+        io: eda_model::schematic::PortDirection,
+    },
+    EditSheetTerminal {
+        terminal: Id,
+        name: String,
+        io: eda_model::schematic::PortDirection,
+    },
+    SynchronizeSheetTerminals {
+        source: Id,
+        target: Id,
+    },
     RestoreBoard {
         board: Box<eda_model::Pcb>,
     },
@@ -398,6 +422,8 @@ pub struct CommandResult {
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum EngineError {
+    #[error("{0}")]
+    Hierarchy(String),
     #[error("Select only tracks and vias to remove routed copper")]
     InvalidCopperSelection,
     #[error("{0}")]
@@ -444,6 +470,7 @@ impl EngineError {
     #[must_use]
     pub fn code(&self) -> &'static str {
         match self {
+            Self::Hierarchy(_) => "Hierarchy",
             Self::InvalidVariant(_) => "InvalidVariant",
             Self::LibraryImport(_) => "LibraryImport",
             Self::StaleRevision { .. } => "StaleRevision",
@@ -508,8 +535,25 @@ impl Engine {
         &self.dirty
     }
 
+    /// A sheet creation or identity-preserving transfer couples the affected
+    /// native files until saved. Ordinary edits still save independently.
+    pub fn related_documents(&self, ids: &[Id]) -> Vec<Id> {
+        crate::hierarchy::save_group(&self.saved, &self.state, ids)
+    }
+
     pub fn mark_saved(&mut self, ids: &[Id]) {
-        copy_documents(&self.state, &mut self.saved, ids);
+        let mut saved_ids = ids.to_vec();
+        if ids.contains(&self.state.manifest.id) {
+            saved_ids.extend(
+                self.saved
+                    .schematic
+                    .sheets
+                    .iter()
+                    .filter_map(|s| s.file.map(|f| f.0))
+                    .filter(|id| !is_schematic_file(&self.state, *id)),
+            );
+        }
+        copy_documents(&self.state, &mut self.saved, &saved_ids);
         self.dirty.retain(|id| !ids.contains(id));
     }
 
@@ -574,7 +618,33 @@ impl Engine {
             };
         }
         compare!(manifest);
-        compare!(schematic);
+        for &id in changed {
+            if !is_schematic_file(&self.state, id) && !is_schematic_file(&self.saved, id) {
+                if !self.state.manifest.documents.iter().any(|d| d.id == id)
+                    && id != self.state.manifest.id
+                {
+                    self.dirty.remove(&id);
+                }
+                continue;
+            }
+            let current = self.state.schematic.document(id);
+            let mut saved = self.saved.schematic.document(id);
+            if let (Some(current), Some(saved)) = (&current, &mut saved) {
+                saved.revision = current.revision;
+                for s in &mut saved.sheets {
+                    if let Some(f) = &mut s.file {
+                        f.1 = current.revision;
+                    }
+                }
+            }
+            if saved == current {
+                self.dirty.remove(&id);
+            } else if current.is_some() {
+                self.dirty.insert(id);
+            } else {
+                self.dirty.remove(&id);
+            }
+        }
         compare!(pcb);
         compare!(symbols);
         compare!(footprints);
@@ -656,7 +726,7 @@ impl Engine {
         }
         let mut next = self.state.clone();
         let label = command.history_label();
-        let (objects, documents, pending_eco_row_ids) = apply(&mut next, command)?;
+        let (objects, mut documents, pending_eco_row_ids) = apply(&mut next, command)?;
         if next == self.state {
             return Ok(CommandResult {
                 transaction_id: None,
@@ -666,6 +736,28 @@ impl Engine {
                 changed_document_ids: Vec::new(),
                 pending_eco_row_ids,
             });
+        }
+        if documents.contains(&next.schematic.id)
+            && (next
+                .schematic
+                .sheets
+                .iter()
+                .chain(&self.state.schematic.sheets)
+                .any(|s| s.file.is_some()))
+        {
+            documents.retain(|id| *id != next.schematic.id);
+            let files: std::collections::BTreeSet<_> = next
+                .schematic
+                .sheets
+                .iter()
+                .chain(&self.state.schematic.sheets)
+                .map(|s| next.schematic.file_id(s))
+                .collect();
+            documents.extend(
+                files
+                    .into_iter()
+                    .filter(|&id| self.state.schematic.document(id) != next.schematic.document(id)),
+            );
         }
         advance_document_revisions(&self.state, &mut next, &documents);
         let transaction_id = Id::new_v4();
@@ -692,6 +784,14 @@ impl Engine {
     }
 }
 
+fn is_schematic_file(s: &ProjectState, id: Id) -> bool {
+    s.schematic.id == id
+        || s.schematic
+            .sheets
+            .iter()
+            .any(|p| p.file.is_some_and(|f| f.0 == id))
+}
+
 fn copy_documents(src: &ProjectState, dst: &mut ProjectState, ids: &[Id]) {
     macro_rules! copy {
         ($field:ident) => {
@@ -701,7 +801,19 @@ fn copy_documents(src: &ProjectState, dst: &mut ProjectState, ids: &[Id]) {
         };
     }
     copy!(manifest);
-    copy!(schematic);
+    let docs: Vec<_> = ids
+        .iter()
+        .copied()
+        .filter(|&id| is_schematic_file(src, id) || is_schematic_file(dst, id))
+        .collect();
+    for &id in &docs {
+        dst.schematic.replace_document(id, None);
+    }
+    for id in docs {
+        if let Some(doc) = src.schematic.document(id) {
+            dst.schematic.replace_document(id, Some(doc));
+        }
+    }
     copy!(pcb);
     copy!(symbols);
     copy!(footprints);
@@ -711,6 +823,17 @@ fn copy_documents(src: &ProjectState, dst: &mut ProjectState, ids: &[Id]) {
 // Project history restores document contents. Revision counters always advance
 // from the current session state, including when restoring an older snapshot.
 fn advance_document_revisions(previous: &ProjectState, next: &mut ProjectState, changed: &[Id]) {
+    for sheet in &mut next.schematic.sheets {
+        if let Some((id, rev)) = &mut sheet.file {
+            *rev = previous
+                .schematic
+                .sheets
+                .iter()
+                .find_map(|s| s.file.filter(|f| f.0 == *id))
+                .map_or(0, |f| f.1)
+                + u64::from(changed.contains(id));
+        }
+    }
     for (id, prior, revision) in [
         (
             next.symbols.id,
@@ -1407,6 +1530,40 @@ fn edit_members<T>(
 
 fn apply(state: &mut ProjectState, command: Command) -> Result<ApplyEffects, EngineError> {
     match command {
+        Command::AddChildSheet {
+            parent,
+            name,
+            position,
+        } => {
+            let id = crate::hierarchy::add_child(state, parent, &name, position.to_native()?)?;
+            Ok((
+                vec![id],
+                vec![state.schematic.id, state.manifest.id],
+                vec![],
+            ))
+        }
+        Command::TransferToSheet { child, objects } => {
+            crate::hierarchy::transfer(state, child, &objects)?;
+            Ok((objects, vec![state.schematic.id], vec![]))
+        }
+        Command::PlaceSheetTerminal {
+            owner,
+            position,
+            name,
+            io,
+        } => {
+            let id =
+                crate::hierarchy::place_terminal(state, owner, position.to_native()?, &name, io)?;
+            Ok((vec![id], vec![state.schematic.id], vec![]))
+        }
+        Command::EditSheetTerminal { terminal, name, io } => {
+            crate::hierarchy::edit_terminal(state, terminal, &name, io)?;
+            Ok((vec![terminal], vec![state.schematic.id], vec![]))
+        }
+        Command::SynchronizeSheetTerminals { source, target } => {
+            crate::hierarchy::synchronize(state, source, target)?;
+            Ok((vec![target], vec![state.schematic.id], vec![]))
+        }
         Command::RestoreBoard { mut board } => {
             if board.id != state.pcb.id {
                 return Err(EngineError::UnknownId);
@@ -1417,12 +1574,17 @@ fn apply(state: &mut ProjectState, command: Command) -> Result<ApplyEffects, Eng
                 .map_err(|e| EngineError::IncompatibleHistory(e.to_string()))?;
             Ok((vec![], vec![state.pcb.id], vec![]))
         }
-        Command::RestoreSchematic { mut schematic } => {
-            if schematic.id != state.schematic.id {
+        Command::RestoreSchematic { schematic } => {
+            let id = schematic.id;
+            if !is_schematic_file(state, id)
+                || schematic
+                    .sheets
+                    .iter()
+                    .any(|s| state.schematic.file_id(s) != id)
+            {
                 return Err(EngineError::UnknownId);
             }
-            schematic.revision = state.schematic.revision;
-            state.schematic = *schematic;
+            state.schematic.replace_document(id, Some(*schematic));
             eda_format::project_io::validate_project(state)
                 .map_err(|e| EngineError::IncompatibleHistory(e.to_string()))?;
             Ok((vec![], vec![state.schematic.id], vec![]))

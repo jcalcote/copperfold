@@ -181,6 +181,28 @@ pub(crate) fn compile_islands(state: &ProjectState, join_labels: bool) -> Vec<Co
             label.id,
         ));
     }
+    let mut terminal_pairs = Vec::new();
+    let mut terminals = Vec::new();
+    for sheet in &state.schematic.sheets {
+        for port in &sheet.ports {
+            terminals.push((add(sheet.id, port.position), port));
+        }
+        for symbol in &sheet.symbols {
+            let child = state.schematic.sheets.iter().find(|s| s.id == symbol.child);
+            for entry in &symbol.entries {
+                let node = add(sheet.id, entry.position);
+                terminals.push((node, entry));
+                if let Some((child, port)) = child.and_then(|c| {
+                    c.ports
+                        .iter()
+                        .find(|p| p.name.eq_ignore_ascii_case(&entry.name))
+                        .map(|p| (c, p))
+                }) {
+                    terminal_pairs.push((node, add(child.id, port.position)));
+                }
+            }
+        }
+    }
     let mut groups = DisjointSet::new(nodes.len());
     for wire in &state.schematic.wires {
         for pair in wire.vertices.windows(2) {
@@ -199,6 +221,9 @@ pub(crate) fn compile_islands(state: &ProjectState, join_labels: bool) -> Vec<Co
         }
     }
     if join_labels {
+        for (entry, port) in terminal_pairs {
+            groups.join(entry, port);
+        }
         let mut name_anchor = HashMap::<(Id, String), usize>::new();
         for (node, sheet, name, _) in &labels {
             if let Some(first) = name_anchor.insert((*sheet, name.to_lowercase()), *node) {
@@ -232,6 +257,13 @@ pub(crate) fn compile_islands(state: &ProjectState, join_labels: bool) -> Vec<Co
         let root = groups.root(positions[&(j.sheet_id, j.position)]);
         if let Some(net) = by_root.get_mut(&root) {
             net.drawing_ids.push(j.id);
+        }
+    }
+    for (node, term) in terminals {
+        let net = by_root.entry(groups.root(node)).or_default();
+        net.drawing_ids.push(term.id);
+        if net.names.is_empty() {
+            net.names.push(term.name.clone());
         }
     }
     let mut nets: Vec<_> = by_root.into_values().collect();

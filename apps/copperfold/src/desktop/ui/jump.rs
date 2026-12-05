@@ -106,7 +106,7 @@ impl DesktopApp {
                                 .map(|p| (format!("{}-{}", p.designator, pad.number), pad.id))
                         })
                         .collect()
-                } else if self.tab == Tab::Schematic {
+                } else if self.tab.is_schematic() {
                     state
                         .schematic
                         .components

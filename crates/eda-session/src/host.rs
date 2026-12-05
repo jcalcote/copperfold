@@ -372,6 +372,20 @@ fn dispatch(
                     "Document state changed. Review the close choices again.",
                 );
             }
+            let save = engine.related_documents(&save);
+            if save.iter().any(|id| discard.contains(id))
+                || engine
+                    .related_documents(&discard)
+                    .iter()
+                    .any(|id| !discard.contains(id))
+            {
+                return Response::error(
+                    request.request_id,
+                    revision,
+                    "LinkedDocuments",
+                    "Save or discard the related schematic documents together. Use the project close review for a linked discard.",
+                );
+            }
             let restored = if discard.is_empty() {
                 None
             } else {
@@ -428,9 +442,15 @@ fn dispatch(
             }
         }
         Operation::SaveDocument { document_id } => {
-            match save_one(manifest_path, engine.snapshot(), document_id) {
+            let group = engine.related_documents(&[document_id]);
+            let saved = if group.len() == 1 {
+                save_one(manifest_path, engine.snapshot(), document_id)
+            } else {
+                save_documents(manifest_path, engine.snapshot(), Some(&group))
+            };
+            match saved {
                 Ok(()) => {
-                    engine.mark_saved(&[document_id]);
+                    engine.mark_saved(&group);
                     Response::ok(
                         request.request_id,
                         revision,

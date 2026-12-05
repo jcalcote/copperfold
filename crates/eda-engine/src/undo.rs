@@ -30,6 +30,11 @@ pub struct HistoryAction {
 impl Command {
     pub(crate) fn history_label(&self) -> &'static str {
         match self {
+            Self::AddChildSheet { .. } => "Add child schematic",
+            Self::TransferToSheet { .. } => "Move selection to child sheet",
+            Self::PlaceSheetTerminal { .. } => "Place sheet terminal",
+            Self::EditSheetTerminal { .. } => "Edit sheet terminal",
+            Self::SynchronizeSheetTerminals { .. } => "Synchronize sheet entry and port",
             Self::RestoreBoard { .. } => "Restore board",
             Self::RestoreSchematic { .. } => "Restore schematic",
             Self::SetPadProbeAccess { .. } => "Set assembly probe access",

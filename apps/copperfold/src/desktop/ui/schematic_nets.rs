@@ -8,9 +8,20 @@ pub(super) struct NetNavigator {
     selected: Option<Id>,
 }
 impl NetNavigator {
-    fn update(&mut self, state: &ProjectState, revision: Option<ProjectRevision>) {
+    fn update(
+        &mut self,
+        state: &ProjectState,
+        full: Option<&eda_model::Schematic>,
+        revision: Option<ProjectRevision>,
+    ) {
         if self.revision != revision {
-            self.nets = compile(state);
+            self.nets = if let Some(full) = full {
+                let mut project = state.clone();
+                project.schematic = full.clone();
+                compile(&project)
+            } else {
+                compile(state)
+            };
             self.nets
                 .sort_by_cached_key(|net| net.names.first().cloned());
             self.revision = revision;
@@ -19,7 +30,8 @@ impl NetNavigator {
 }
 impl DesktopApp {
     pub(super) fn navigate_wire(&mut self, state: &ProjectState, id: Id) {
-        self.sch_nets.update(state, self.revision);
+        self.sch_nets
+            .update(state, self.documents.full_schematic.as_ref(), self.revision);
         if let Some(net) = self
             .sch_nets
             .nets
@@ -29,6 +41,9 @@ impl DesktopApp {
             self.sch_nets.selected = Some(id);
             self.selection.replace(None);
             self.selection.ids = net.drawing_ids.clone();
+            if let Some(active) = &self.state {
+                selection::retain_present(&mut self.selection.ids, active, self.tab);
+            }
             self.reveal(PanelTab::Navigator);
         }
     }
@@ -36,7 +51,8 @@ impl DesktopApp {
         let Some(state) = &self.state else {
             return;
         };
-        self.sch_nets.update(state, self.revision);
+        self.sch_nets
+            .update(state, self.documents.full_schematic.as_ref(), self.revision);
         ui.strong("Nets");
         for net in &self.sch_nets.nets {
             let Some(&id) = net.drawing_ids.first() else {
@@ -55,6 +71,9 @@ impl DesktopApp {
                 self.sch_nets.selected = Some(id);
                 self.selection.replace(None);
                 self.selection.ids = net.drawing_ids.clone();
+                if let Some(active) = &self.state {
+                    selection::retain_present(&mut self.selection.ids, active, self.tab);
+                }
             }
         }
         if let Some(net) = self.sch_nets.nets.iter().find(|n| {
@@ -67,8 +86,10 @@ impl DesktopApp {
                 .pins
                 .iter()
                 .filter_map(|pin| {
-                    state
-                        .schematic
+                    self.documents
+                        .full_schematic
+                        .as_ref()
+                        .unwrap_or(&state.schematic)
                         .components
                         .iter()
                         .find(|p| p.id == pin.component_id)
@@ -76,12 +97,18 @@ impl DesktopApp {
                 })
                 .collect();
             rows.sort_by(|a, b| a.0.cmp(&b.0));
+            let mut jump = None;
             for (name, pin) in rows {
                 if ui.link(name).clicked() {
-                    self.selection.replace(Some(pin.component_id));
-                    self.focused = Some((Tab::Schematic, pin.position));
-                    self.jump_marker = Some((Tab::Schematic, pin.position));
+                    jump = Some((pin.component_id, pin.position));
                 }
+            }
+            if let Some((id, at)) = jump {
+                let tab = self.tab_for_object(id);
+                self.select_tab(tab);
+                self.selection.replace(Some(id));
+                self.focused = Some((tab, at));
+                self.jump_marker = self.focused;
             }
         }
     }

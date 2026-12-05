@@ -1,0 +1,35 @@
+[document.1baa024b-e0c9-4f34-9faf-a615f477aeb0]
+format_version = 1
+kind = "symbol_library"
+path = "symbols.edaschlib"
+
+[document.53839d09-ab0c-4322-9083-c67b61c626eb]
+format_version = 1
+kind = "schematic"
+path = "power_io.edasch"
+
+[document.58cde76c-1e47-4693-ae36-6c2b7fae88a2]
+format_version = 1
+kind = "output_job"
+path = "fabrication.edaoutjob"
+
+[document.6392bb18-f18e-4aa8-81f2-d5a1737bd26d]
+format_version = 1
+kind = "pcb"
+path = "power_io.edapcb"
+
+[document.d3886d90-aa29-439b-a149-31f849bcb839]
+format_version = 1
+kind = "schematic"
+path = "IO.edasch"
+
+[document.de0067d3-e365-4b78-a85d-52374a19a166]
+format_version = 1
+kind = "footprint_library"
+path = "footprints.edapcblib"
+
+[project]
+document_revision = 1
+format_version = 1
+id = "3d1c882f-49fa-449c-acf9-e93183c19e91"
+name = "Power IO"

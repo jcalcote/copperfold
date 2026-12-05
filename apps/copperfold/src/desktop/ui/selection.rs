@@ -27,7 +27,7 @@ pub(super) fn retain_present(ids: &mut Vec<Id>, state: &ProjectState, tab: Tab) 
         };
     }
     match tab {
-        Tab::Schematic => {
+        Tab::Schematic | Tab::Child(_) => {
             include!(state.schematic.components);
             include!(state.schematic.wires);
             include!(state.schematic.labels);
@@ -63,7 +63,7 @@ impl Selection {
     pub(super) fn hit_selected(&self, at: Pos2, revision: Option<ProjectRevision>) -> bool {
         self.geometry.as_ref().is_some_and(|(k, g)| {
             k.revision == revision
-                && k.editor == Tab::Schematic
+                && k.editor.is_schematic()
                 && g.matching(Rect::from_center_size(at, Vec2::splat(7.)), true)
                     .iter()
                     .any(|id| self.contains(*id))
@@ -219,7 +219,7 @@ impl DesktopApp {
         labels: &[(Id, Rect)],
     ) -> PickGeometry {
         let mut geom = PickGeometry::default();
-        if self.tab == Tab::Schematic {
+        if self.tab.is_schematic() {
             let f = self.sch_filter;
             if f.wires {
                 for wire in &state.schematic.wires {

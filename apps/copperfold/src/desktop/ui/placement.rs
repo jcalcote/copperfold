@@ -17,7 +17,7 @@ impl DesktopApp {
     ) {
         if let Some(position) = self.location_fields(ui, id, origin) {
             let command = match self.tab {
-                Tab::Schematic => Command::MoveSchematicComponent {
+                Tab::Schematic | Tab::Child(_) => Command::MoveSchematicComponent {
                     snap_grid_native: Some(grid_native_step(self.grid)),
                     component_id: id,
                     position,

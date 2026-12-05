@@ -61,6 +61,9 @@ fn optional_extensions_survive_model_edit_and_required_extensions_fail() {
         id: Id::new_v4(),
         revision: 0,
         sheets: vec![Sheet {
+            file: None,
+            symbols: vec![],
+            ports: vec![],
             id: Id::new_v4(),
             name: "Power".into(),
             width: 100,

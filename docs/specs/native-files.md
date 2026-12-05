@@ -134,3 +134,9 @@ A variant can store `vary_paste = 1`. Omission uses the common stencil. The name
 Placed PCB pad tag 42 uses optional boolean fields 7–10 for fabrication top/bottom and assembly top/bottom and field 11 for explicit component-side assembly access. Via tag 45 uses optional booleans 9–12 for the same four assignments. An absent flag is false.
 
 Schematic Main component record field 9 stores a Boolean local-X reflection applied before rotation. Writers omit it for the default unmirrored state, preserving existing fixture bytes. When present it is marked required so a reader that cannot interpret mirrored electrical pin positions rejects the document. The pin and footprint binding records keep their persistent IDs. Added 2026-12-04.
+
+## Hierarchical schematic members
+
+The original schematic keeps its document identity. Every child is an additional manifest member of kind `schematic` with its own document ID, revision and CFB file. Sheet record field 19, a UUID, identifies the owning child file when present. The root file omits it. A loader verifies ownership and parent references before opening the tree. Existing single-sheet projects need no rewrite.
+
+The schematic `Main` stream uses three additional required record tags. Tag 7 represents a sheet symbol with fields 1–4 for parent sheet UUID, child sheet UUID, X and Y. Tags 8 and 9 represent a sheet entry and a port, respectively. Fields 1–5 hold owner UUID, X, Y, UTF-8 name and I/O type. The owner is the sheet symbol for an entry and the child sheet for a port. The u16 I/O codes are 0 unspecified, 1 input, 2 output and 3 bidirectional. Coordinates use the usual native lengths. Components and their pin-binding records travel together. Unknown optional fields on a moved record follow its UUID to its new file. [Storage decision](../adr/0012-hierarchical-schematic-documents.md)

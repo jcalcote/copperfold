@@ -48,6 +48,12 @@ Initial reference review, 2026-12-04. Copperfold’s original schematic componen
 
 Initial reference review, 2026-12-04. The prior desktop supported component alignment and distribution, single-component nudging and edits to selected wire segments. Altium also exposes Move Selection, Drag Selection, numeric offsets, rotation and clipboard operations on a selection. [Altium placement and editing techniques](https://www.altium.com/documentation/altium-designer/schematic/placement-editing-techniques)
 
+### W03-02
+
+**Refactor routed Power IO into parent and child schematics** · **Verified on Linux**, 2026-12-04. W01–W04 and W06 share a two-document regression. The desktop transferred U2 and TP4, followed IO_IN from J3 to U2 and its PCB pad, repaired a deliberately mismatched port, and reopened with zero ERC findings and an empty ECO. [Desktop evidence and fixture](../verification/hierarchical-power-io/README.md)
+
+**Open extensions.** Refactoring currently targets a direct child and retains source coordinates. Destination-cursor placement, moving between arbitrary sheets, moving or resizing sheet symbols and repositioning their entries, bulk interface synchronization, buses, harnesses, repeated channels and configurable net-identifier scope remain open. Separate local nets sharing a PCB name need distinct names for ECO transfer until qualified PCB naming is supported. Verify those cases on additional fixtures. [Altium multi-sheet workflows](https://www.altium.com/documentation/altium-designer/schematic/multi-sheet-hierarchical-designs)
+
 ### W06-01
 
 **Split and merge a routed net** · **Verified on Linux**, 2026-12-04.

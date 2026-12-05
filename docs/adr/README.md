@@ -15,3 +15,4 @@ Each dated ADR records a decision, its reason, consequences, and the specificati
 | [0009](0009-sheet-and-user-settings.md) | Schematic pages travel with the document. User defaults and mouse bindings use the platform configuration directory. |
 | [0010](0010-document-save-state.md) | The project owner tracks saved contents and resolves desktop save/discard choices. |
 | [0011](0011-assembly-variants.md) | Manifest-owned component variations and an independently pinned Output Job. |
+| [0012](0012-hierarchical-schematic-documents.md) | Separate schematic files share one project graph and preserve identities during transfers. |

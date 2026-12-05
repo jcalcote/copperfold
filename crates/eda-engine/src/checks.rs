@@ -204,6 +204,31 @@ pub fn erc(state: &ProjectState) -> Vec<Finding> {
             }
         }
     }
+    if state.schematic.sheets.iter().any(|s| s.file.is_some()) {
+        let docs: HashMap<_, _> = state
+            .schematic
+            .sheets
+            .iter()
+            .map(|s| (s.id, state.schematic.file_id(s)))
+            .collect();
+        let objects: HashMap<_, _> = state
+            .schematic
+            .components
+            .iter()
+            .map(|c| (c.id, c.sheet_id))
+            .chain(state.schematic.labels.iter().map(|l| (l.id, l.sheet_id)))
+            .collect();
+        for f in &mut findings {
+            if let Some(id) = f
+                .object_ids
+                .iter()
+                .find_map(|id| objects.get(id).and_then(|sheet| docs.get(sheet)))
+            {
+                f.document_id = *id;
+            }
+        }
+    }
+    findings.extend(crate::hierarchy::interface_findings(state));
     findings.retain_mut(|f| {
         if let Some(severity) = crate::reporting::mode(&state.manifest, &f.rule_id).severity() {
             f.severity = severity;

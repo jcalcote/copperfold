@@ -118,7 +118,7 @@ impl DesktopApp {
             | PanelTab::View
             | PanelTab::Pcb => self.tab == Tab::Pcb,
             PanelTab::SchFilter | PanelTab::SchList | PanelTab::Navigator => {
-                self.tab == Tab::Schematic
+                self.tab.is_schematic()
             }
             _ => true,
         }

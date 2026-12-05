@@ -15,6 +15,7 @@ Each rule can be enabled/disabled and have its severity set in the supported con
 
 | ID | Predicate | Default severity | Fixture case |
 | --- | --- | --- | --- |
+| `ERC_SHEET_INTERFACE` | A sheet entry or child port lacks a counterpart with the same name and I/O type on the referenced interface. | error | Rename only the child IO_IN port to SENSE. |
 | `ERC_REQUIRED_PIN_UNCONNECTED` | A pin marked `required` has no electrically connected wire, label, or net member other than itself. Explicit `no_connect` pins are exempt. | error | Remove the output connector's 5 V wire. |
 | `ERC_OUTPUT_CONFLICT` | One compiled net contains two distinct output pins, or two power-output pins, without an explicit allowed override. Passive pins do not count as outputs. | error | Join regulator output and a second synthetic power-output pin. |
 | `ERC_DUPLICATE_DESIGNATOR` | Two component instances in the same project have the same nonempty designator after case-insensitive comparison. | error | Give two resistors the same designator. |

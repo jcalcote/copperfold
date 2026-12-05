@@ -38,6 +38,15 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
         };
         properties.insert((*name).into(), json!({"type": kind}));
     }
+    if required.contains(&"io") {
+        properties.insert(
+            "io".into(),
+            json!({"enum":["Unspecified","Input","Output","Bidirectional"]}),
+        );
+    }
+    if required.contains(&"objects") {
+        properties.insert("objects".into(),json!({"type":"array","items":{"type":"string","format":"uuid"},"minItems":1,"uniqueItems":true}));
+    }
     if tool == "eda.arrange_components" {
         properties.insert("arrangement".into(),json!({"type":"object","required":["document_id","component_ids","reference","horizontal","vertical","grid","drag_copper"],"properties":{"document_id":{"type":"string"},"component_ids":{"type":"array","items":{"type":"string"}},"reference":{"type":["string","null"]},"horizontal":{"enum":["unchanged","minimum","center","maximum","space","grid"]},"vertical":{"enum":["unchanged","minimum","center","maximum","space","grid"]},"grid":{"type":"integer","minimum":1},"drag_copper":{"type":"boolean"}}}));
     }
@@ -229,6 +238,11 @@ fn definitions() -> Vec<Tool> {
         ("eda.testpoint_report","Return assigned board sites at the selected stage plus the net coverage CSV for both stages.",vec!["stage"]),
         ("eda.filter_objects","Evaluate a schematic or PCB selection expression at the current revision.",vec!["document_id","expression"]),
         ("eda.object_find", "Find objects in a document with kind, revision-bound cursor, and limit.", vec!["document_id"]),
+        ("eda.schematic_add_child_sheet","Create a child document and its parent sheet symbol.",vec!["expected_revision","parent","name","position"]),
+        ("eda.schematic_transfer_to_sheet","Move selected parent objects into a child with their identities and connectivity.",vec!["expected_revision","child","objects"]),
+        ("eda.schematic_place_sheet_terminal","Place a port on a child sheet or append an entry to a sheet symbol.",vec!["expected_revision","owner","position","name","io"]),
+        ("eda.schematic_edit_sheet_terminal","Edit one port or sheet entry.",vec!["expected_revision","terminal","name","io"]),
+        ("eda.schematic_synchronize_sheet_terminals","Use one terminal name and I/O type for its counterpart.",vec!["expected_revision","source","target"]),
         ("eda.schematic_add_component", "Add a component; provide expected_revision, sheet_id, symbol_id, position, rotation, designator, and value.", vec!["expected_revision", "sheet_id", "symbol_id", "position", "rotation", "designator", "value"]),
         ("eda.schematic_set_component", "Change a component designator, value, or footprint binding with expected_revision.", vec!["expected_revision", "component_id"]),
         ("eda.schematic_transform_component","Orient and reposition a placed component. Wiring selects plain move, connected drag or the alternate orthogonal bend.",vec!["expected_revision","component_id","position","rotation","mirrored","wiring","snap_grid_native"]),
@@ -378,6 +392,11 @@ impl EdaMcp {
                     "eda.variant_delete"=>"delete_variant",
                     "eda.variant_set_components"=>"vary_components",
                     "eda.outputs_set_variant"=>"set_output_variant",
+                    "eda.schematic_add_child_sheet"=>"add_child_sheet",
+                    "eda.schematic_transfer_to_sheet"=>"transfer_to_sheet",
+                    "eda.schematic_place_sheet_terminal"=>"place_sheet_terminal",
+                    "eda.schematic_edit_sheet_terminal"=>"edit_sheet_terminal",
+                    "eda.schematic_synchronize_sheet_terminals"=>"synchronize_sheet_terminals",
                     "eda.schematic_add_component" => "add_component",
                     "eda.pcb_set_via_tenting"=>"set_via_tenting",
                     "eda.pcb_set_pad_probe_access"=>"set_pad_probe_access",
