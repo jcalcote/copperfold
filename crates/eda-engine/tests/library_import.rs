@@ -110,6 +110,7 @@ fn real_device_survives_offline_placement_eco_and_reopen() {
         .execute(
             engine.revision(),
             Command::AddComponent {
+                cut_wire: None,
                 footprint_id: None,
                 sheet_id: engine.snapshot().schematic.sheets[0].id,
                 symbol_id: part.symbol.id,
@@ -405,6 +406,7 @@ fn offline_alternate_placement_binds_to_the_selected_model() {
         .execute(
             engine.revision(),
             Command::AddComponent {
+                cut_wire: None,
                 sheet_id: engine.snapshot().schematic.sheets[0].id,
                 symbol_id: led.symbol.id,
                 footprint_id: Some(chosen.id),

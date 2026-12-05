@@ -6,6 +6,8 @@ use std::{io::Write, path::PathBuf};
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub(super) struct Preferences {
+    pub optimize_wires: bool,
+    pub components_cut_wires: bool,
     pub directional_selection: bool,
     pub wheel: WheelBindings,
     pub new_sheet: sheet_page::PageFormat,
@@ -13,6 +15,8 @@ pub(super) struct Preferences {
 impl Default for Preferences {
     fn default() -> Self {
         Self {
+            optimize_wires: true,
+            components_cut_wires: true,
             directional_selection: true,
             wheel: Default::default(),
             new_sheet: Default::default(),
@@ -159,6 +163,7 @@ enum PreferencePage {
     #[default]
     Wheel,
     General,
+    Wiring,
     Sheet,
 }
 impl DesktopApp {
@@ -189,6 +194,7 @@ impl DesktopApp {
                         "Mouse Wheel Configuration",
                     );
                     ui.strong("Schematic");
+                    ui.selectable_value(&mut dialog.page, PreferencePage::Wiring, "General");
                     ui.selectable_value(&mut dialog.page, PreferencePage::Sheet, "Default sheet");
                 });
                 ui.add_space(4.);
@@ -215,6 +221,16 @@ impl DesktopApp {
                                 {
                                     edit_sheet = true;
                                 }
+                            } else if dialog.page == PreferencePage::Wiring {
+                                ui.heading("Schematic wiring");
+                                ui.checkbox(&mut draft.optimize_wires, "Optimize Wires & Buses");
+                                ui.add_enabled(
+                                    draft.optimize_wires,
+                                    egui::Checkbox::new(
+                                        &mut draft.components_cut_wires,
+                                        "Components Cut Wires",
+                                    ),
+                                );
                             } else if dialog.page == PreferencePage::General {
                                 ui.heading("General");
                                 ui.checkbox(
@@ -236,6 +252,9 @@ impl DesktopApp {
                 if ui.button("Restore page defaults").clicked() {
                     if dialog.page == PreferencePage::Sheet {
                         draft.new_sheet = Default::default();
+                    } else if dialog.page == PreferencePage::Wiring {
+                        draft.components_cut_wires = true;
+                        draft.optimize_wires = true;
                     } else if dialog.page == PreferencePage::General {
                         draft.directional_selection = true;
                     } else {

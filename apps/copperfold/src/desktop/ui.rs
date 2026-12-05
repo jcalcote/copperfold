@@ -164,6 +164,7 @@ enum Tool {
     Label,
     Route,
     Unroute,
+    UnrouteConnection,
     Measure,
     MeasurePrimitives,
     ConnectedCopper,
@@ -639,6 +640,28 @@ impl DesktopApp {
 
     fn execute(&mut self, command: Command) {
         self.execute_result(command);
+    }
+
+    fn insertion_at(
+        &self,
+        state: &ProjectState,
+        point: Point,
+        symbol: &eda_model::Symbol,
+    ) -> Result<Option<eda_engine::wire_insert::Insertion>, eda_engine::EngineError> {
+        if !self.preferences.optimize_wires || !self.preferences.components_cut_wires {
+            return Ok(None);
+        }
+        let Some(sheet) = state.schematic.sheets.first() else {
+            return Ok(None);
+        };
+        eda_engine::wire_insert::candidate(
+            state,
+            sheet.id,
+            symbol,
+            point,
+            self.preview_rotation,
+            (grid_native_step(self.grid) / 2).max(1),
+        )
     }
 
     fn load_schematic_grid(&mut self) {
@@ -1183,6 +1206,12 @@ impl DesktopApp {
             if active && self.tab == Tab::Pcb {
                 ui.menu_button("Route", |ui| {
                     ui.menu_button("Un-Route", |ui| {
+                        if ui.button("Connection").clicked() {
+                            self.reset_editor_interaction();
+                            self.tool=Tool::UnrouteConnection;
+                            self.status="Pick a track, via or pad to un-route one connection · Esc to finish".into();
+                            ui.close();
+                        }
                         if ui.button("Net").clicked() {
                             self.reset_editor_interaction();
                             self.tool = Tool::Unroute;
@@ -2998,6 +3027,36 @@ impl DesktopApp {
                     .iter()
                     .find(|symbol| Some(symbol.id) == self.symbol)
                 {
+                    let insertion = match self.insertion_at(&state, position, symbol) {
+                        Ok(plan) => plan,
+                        Err(e) => {
+                            painter.text(
+                                pointer + Vec2::new(12., 14.),
+                                egui::Align2::LEFT_TOP,
+                                e.to_string(),
+                                egui::FontId::proportional(14.),
+                                Color32::DARK_RED,
+                            );
+                            None
+                        }
+                    };
+                    let position = insertion.map_or(position, |cut| cut.origin);
+                    if let Some(cut) = insertion {
+                        for p in cut.pins {
+                            painter.circle_stroke(
+                                view.screen(p),
+                                5.,
+                                Stroke::new(2., Color32::DARK_GREEN),
+                            );
+                        }
+                        painter.text(
+                            pointer + Vec2::new(12., 14.),
+                            egui::Align2::LEFT_TOP,
+                            "Insert in wire",
+                            egui::FontId::proportional(14.),
+                            Color32::DARK_GREEN,
+                        );
+                    }
                     draw_symbol(
                         &painter,
                         &view,
@@ -3302,7 +3361,7 @@ impl DesktopApp {
             self.measure_canvas(&response, &painter, &view, &state);
             return;
         }
-        if self.tool == Tool::Unroute {
+        if matches!(self.tool, Tool::Unroute | Tool::UnrouteConnection) {
             if response.secondary_clicked() {
                 self.tool = Tool::Select;
                 return;
@@ -3310,6 +3369,49 @@ impl DesktopApp {
             if let Some(pointer) = response.hover_pos()
                 && let Some(hit) = self.route_target(&state, &view, pointer)
             {
+                if self.tool == Tool::UnrouteConnection {
+                    if let Some(plan) = eda_engine::unroute::connection(
+                        &state,
+                        hit.object,
+                        hit.position,
+                        self.layer,
+                    ) {
+                        for piece in &plan.intervals {
+                            painter.line_segment(
+                                piece.ends.map(|p| view.screen(p)),
+                                Stroke::new(3., Color32::YELLOW),
+                            );
+                        }
+                        for via in state.pcb.vias.iter().filter(|v| plan.vias.contains(&v.id)) {
+                            painter.circle_stroke(
+                                view.screen(via.position),
+                                6.,
+                                Stroke::new(2., Color32::YELLOW),
+                            );
+                        }
+                        let message = format!(
+                            "Un-route connection · tracks: {} · vias: {}",
+                            plan.track_count(),
+                            plan.vias.len()
+                        );
+                        connection_hint(&painter, rect, pointer, &message);
+                        if response.clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                            self.execute(Command::UnrouteConnection {
+                                object_id: hit.object,
+                                position: coordinate(hit.position),
+                                layer: self.layer,
+                            });
+                        }
+                    } else {
+                        connection_hint(
+                            &painter,
+                            rect,
+                            pointer,
+                            "No unambiguous routed connection here",
+                        );
+                    }
+                    return;
+                }
                 let net = state
                     .pcb
                     .nets
@@ -3507,11 +3609,24 @@ impl DesktopApp {
                         if let (Some(symbol_id), Some(sheet)) =
                             (self.symbol, state.schematic.sheets.first())
                         {
+                            let Some(symbol) =
+                                state.symbols.symbols.iter().find(|s| s.id == symbol_id)
+                            else {
+                                return;
+                            };
+                            let cut = match self.insertion_at(&state, point, symbol) {
+                                Ok(plan) => plan,
+                                Err(e) => {
+                                    self.status = e.to_string();
+                                    return;
+                                }
+                            };
                             self.execute(Command::AddComponent {
+                                cut_wire: cut.map(|c| c.wire_id),
                                 footprint_id: self.placement_footprint,
                                 sheet_id: sheet.id,
                                 symbol_id,
-                                position: coordinate(point),
+                                position: coordinate(cut.map_or(point, |c| c.origin)),
                                 rotation: self.preview_rotation,
                                 designator: self.designator.clone(),
                                 value: self.value.clone(),
@@ -4918,6 +5033,24 @@ fn rotate_schematic_point(point: Point, rotation: u16) -> Point {
 fn symbol_world(position: Point, local: Point, rotation: u16) -> Point {
     let rotated = rotate_schematic_point(local, rotation);
     Point::new(position.x + rotated.x, position.y + rotated.y)
+}
+
+fn connection_hint(painter: &egui::Painter, canvas: Rect, pointer: Pos2, text: &str) {
+    let label = painter.layout_no_wrap(
+        text.to_owned(),
+        egui::FontId::proportional(14.),
+        Color32::YELLOW,
+    );
+    let padding = Vec2::splat(4.);
+    let size = label.size() + 2. * padding;
+    let max = (canvas.max - size).max(canvas.min);
+    let pos = (pointer + Vec2::splat(12.)).clamp(canvas.min, max);
+    painter.rect_filled(
+        Rect::from_min_size(pos, size),
+        3.,
+        Color32::from_black_alpha(220),
+    );
+    painter.galley(pos + padding, label, Color32::YELLOW);
 }
 
 fn segment_snap(view: &View, pointer: Pos2, grid: f32, edge: &[Point]) -> Option<(f32, Point)> {

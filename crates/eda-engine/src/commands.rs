@@ -173,6 +173,11 @@ pub enum Command {
         drill: String,
         unit: Unit,
     },
+    UnrouteConnection {
+        object_id: Id,
+        position: Coordinate,
+        layer: Layer,
+    },
     UnrouteNet {
         net_id: Id,
     },
@@ -192,6 +197,8 @@ pub enum Command {
         part: Box<crate::library::LibraryPart>,
     },
     AddComponent {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cut_wire: Option<Id>,
         #[serde(default)]
         footprint_id: Option<Id>,
         sheet_id: Id,
@@ -376,6 +383,8 @@ pub enum EngineError {
     IncompatibleHistory(String),
     #[error("invalid geometry or unit")]
     InvalidGeometry,
+    #[error("Cannot insert component: {0}")]
+    WireInsertion(&'static str),
     #[error("schematic drag would change net connectivity")]
     ConnectivityChanged,
     #[error("Schematic drag would connect to {pin}")]
@@ -413,6 +422,7 @@ impl EngineError {
             Self::UnknownId => "UnknownId",
             Self::IncompatibleHistory(_) => "IncompatibleHistory",
             Self::InvalidGeometry => "InvalidGeometry",
+            Self::WireInsertion(_) => "WireInsertion",
             Self::ConnectivityChanged | Self::SchematicPinConflict { .. } => "ConnectivityChanged",
             Self::InvalidRotation => "InvalidRotation",
             Self::MissingLibraryObject => "MissingLibraryObject",
@@ -1811,6 +1821,16 @@ fn apply(state: &mut ProjectState, command: Command) -> Result<ApplyEffects, Eng
             }
             Ok((via_ids, vec![state.pcb.id], vec![]))
         }
+        Command::UnrouteConnection {
+            object_id,
+            position,
+            layer,
+        } => {
+            let plan = crate::unroute::connection(state, object_id, position.to_native()?, layer)
+                .ok_or(EngineError::InvalidCopperSelection)?;
+            let changed = plan.apply(state);
+            Ok((changed, vec![state.pcb.id], vec![]))
+        }
         Command::UnrouteNet { net_id } => {
             if !state.pcb.nets.iter().any(|net| net.id == net_id) {
                 return Err(EngineError::UnknownId);
@@ -1956,6 +1976,7 @@ fn apply(state: &mut ProjectState, command: Command) -> Result<ApplyEffects, Eng
             Ok((objects, documents, vec![]))
         }
         Command::AddComponent {
+            cut_wire,
             footprint_id,
             sheet_id,
             symbol_id,
@@ -1994,11 +2015,17 @@ fn apply(state: &mut ProjectState, command: Command) -> Result<ApplyEffects, Eng
                     .ok_or(EngineError::MissingLibraryObject)?;
                 bind_library_pins(symbol, fp, id, &mut state.schematic.bindings, &mut changed)?;
             }
+            let position = position.to_native()?;
+            if let Some(wire) = cut_wire {
+                changed.extend(crate::wire_insert::cut(
+                    state, sheet_id, symbol_id, position, rotation, wire,
+                )?);
+            }
             state.schematic.components.push(Component {
                 id,
                 sheet_id,
                 symbol_id,
-                position: position.to_native()?,
+                position,
                 rotation,
                 designator,
                 value,

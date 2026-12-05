@@ -24,3 +24,7 @@ The 2026-11-29 connected-drag continuation makes a failed net-changing component
 ## Physical connectivity during rail slides, 2026-12-04
 
 A rail slide validates the groups of physically connected wires, pins, labels and junctions before joining disconnected runs by net name. Two separate wires may already have the same logical net name. Comparing only the logical netlist would allow the drag to bridge those wires or strand an attachment unnoticed. One shared command stages the complete local edit and validates the candidate before release. One Undo restores the rail, branch wires, explicit junctions and label coordinates. [Command contract](../specs/commands.md) · [Power IO evidence](../verification/power-io-repair/README.md#drag-the-branched-5v-rail)
+
+### 2026-12-04 · Inserting a placed component into a wire
+
+An AddComponent transaction may identify a wire to cut. The desktop proposes an aligned origin and the engine verifies both pin sites and protects intervening connections before it places the part and changes the wire records. One Undo restores both the previous component list and the original wire. Supplying the target explicitly preserves ordinary placement for existing callers. [Desktop and command verification](../verification/series-resistor/README.md)

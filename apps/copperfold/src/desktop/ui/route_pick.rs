@@ -2,6 +2,7 @@ use super::*;
 
 #[derive(Clone, Copy)]
 pub(super) struct RouteTarget {
+    pub object: Id,
     pub net: Id,
     pub position: Point,
     pub layer: Layer,
@@ -57,6 +58,7 @@ impl DesktopApp {
                 if layers[i] && shape.layers & (1 << i) != 0 {
                     consider(
                         RouteTarget {
+                            object: shape.object_id,
                             net,
                             position,
                             layer,
@@ -86,6 +88,7 @@ impl DesktopApp {
                     segment_snap(view, pointer, self.grid, edge).map(|(gap, position)| {
                         (
                             RouteTarget {
+                                object: t.id,
                                 net: t.net_id,
                                 position,
                                 layer: t.layer,

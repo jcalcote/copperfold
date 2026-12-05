@@ -37,3 +37,6 @@ pub mod ipc_netlist;
 pub mod probe_rules;
 pub mod testpoints;
 mod wire_slide;
+
+pub mod unroute;
+pub mod wire_insert;
