@@ -828,6 +828,81 @@ impl DesktopApp {
 mod tests {
     use super::*;
     #[test]
+    fn rotating_a_mirrored_selection_updates_handles_in_the_same_frame() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("power_io.edaproj");
+        let mut state = eda_engine::fixture::power_io();
+        eda_engine::fixture::layout_power_io_schematic(&mut state);
+        let part = state
+            .schematic
+            .components
+            .iter_mut()
+            .find(|c| c.designator == "R1")
+            .unwrap();
+        part.position = Point::default();
+        part.mirrored = true;
+        let id = part.id;
+        eda_format::project_io::save_all(&path, &state).unwrap();
+        let host = Host::start(&path, SessionMode::Visible).unwrap();
+        let mut app = DesktopApp::new(Client::attach(&path).unwrap(), Some(host));
+        app.selection.replace(Some(id));
+        let ctx = egui::Context::default();
+        let frame = |app: &mut DesktopApp, events| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1000., 800.))),
+                events,
+                ..Default::default()
+            };
+            ctx.run_ui(input, |ui| app.editor(ui))
+                .textures_delta
+                .clear();
+        };
+        let bounds = |app: &DesktopApp| {
+            let (key, g) = app.selection.geometry.as_ref().unwrap();
+            assert_eq!(key.revision, app.revision);
+            g.0[&id]
+                .iter()
+                .fold(Rect::NOTHING, |r, &s| r.union(extent(s)))
+                .size()
+        };
+        frame(
+            &mut app,
+            vec![egui::Event::PointerMoved(Pos2::new(500., 400.))],
+        );
+        frame(&mut app, vec![]);
+        let initial = bounds(&app);
+        assert!(initial.y > initial.x);
+        frame(
+            &mut app,
+            vec![egui::Event::Key {
+                key: egui::Key::Space,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        let part = app
+            .state
+            .as_ref()
+            .unwrap()
+            .schematic
+            .components
+            .iter()
+            .find(|c| c.id == id)
+            .unwrap();
+        assert_eq!((part.rotation, part.mirrored), (270, true));
+        for _ in 0..2 {
+            let size = bounds(&app);
+            assert!(
+                (size.x - initial.y).abs() < 0.01 && (size.y - initial.x).abs() < 0.01,
+                "handle extents {initial:?} -> {size:?}"
+            );
+            frame(&mut app, vec![]);
+        }
+    }
+
+    #[test]
     fn directional_box_uses_all_segments_for_enclosure_and_real_ink_for_crossing() {
         let diagonal = Id::new_v4();
         let part = Id::new_v4();

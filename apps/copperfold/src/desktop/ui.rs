@@ -2580,11 +2580,12 @@ impl DesktopApp {
     }
 
     fn editor(&mut self, ui: &mut egui::Ui) {
-        let Some(mut state) = self.state.clone() else {
+        let Some(state) = self.state.as_ref() else {
             ui.label("Opening project…");
             return;
         };
         if self.tab == Tab::OutputJob {
+            let state = state.clone();
             egui::ScrollArea::both()
                 .id_salt("output_job")
                 .show(ui, |ui| self.output_job_editor(ui, &state));
@@ -2592,6 +2593,34 @@ impl DesktopApp {
         }
         let visible_area = visible_canvas(ui.available_rect_before_wrap(), ui.clip_rect());
         let (rect, response) = ui.allocate_exact_size(visible_area.size(), Sense::click_and_drag());
+        // Apply in-place rotation before taking the snapshot shared by painting
+        // and the revision-keyed selection cache. Cursor previews edit that snapshot only.
+        if self.tab == Tab::Schematic
+            && self.tool == Tool::Select
+            && !self.dragging
+            && !self.block_editor.busy()
+            && response.hovered()
+            && !ui.ctx().text_edit_focused()
+            && !self.selection.ids.is_empty()
+            && let Some(turn) = ui.input_mut(|i| {
+                if i.consume_key(egui::Modifiers::SHIFT, egui::Key::Space) {
+                    Some(90)
+                } else if i.consume_key(egui::Modifiers::NONE, egui::Key::Space) {
+                    Some(270)
+                } else {
+                    None
+                }
+            })
+            && (self.selection.ids.len() > 1
+                || state
+                    .schematic
+                    .components
+                    .iter()
+                    .any(|c| Some(c.id) == self.selection.single()))
+        {
+            self.rotate_selection(turn);
+        }
+        let mut state = self.state.clone().expect("open editor");
         let mut step_layer = false;
         let camera_slot = match self.tab {
             Tab::Schematic => &mut self.schematic_camera,
@@ -2714,29 +2743,10 @@ impl DesktopApp {
         if self.tab == Tab::Schematic
             && (response.hovered() || self.dragging)
             && !ui.ctx().text_edit_focused()
-            && (self.tool == Tool::Component || self.tool == Tool::Select)
+            && (self.tool == Tool::Component || (self.tool == Tool::Select && self.dragging))
             && self.wire_segment_drag.is_none()
             && self.wire_vertex_drag.is_none()
         {
-            if !self.dragging
-                && self.tool == Tool::Select
-                && self.selection.ids.len() > 1
-                && ui.input(|i| {
-                    !i.modifiers.ctrl && !i.modifiers.command && i.key_pressed(egui::Key::Space)
-                })
-            {
-                self.rotate_selection(if ui.input(|i| i.modifiers.shift) {
-                    90
-                } else {
-                    270
-                });
-            }
-            let part = state
-                .schematic
-                .components
-                .iter()
-                .find(|c| Some(c.id) == self.selection.single());
-            let active = self.tool == Tool::Component || self.dragging;
             if self.dragging
                 && self.drag_keep_connections
                 && ui.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::Space))
@@ -2749,33 +2759,23 @@ impl DesktopApp {
                 }
                 .into();
             }
-            let current = if active {
-                Some((self.preview_rotation, self.preview_mirrored))
-            } else {
-                part.map(|c| (c.rotation, c.mirrored))
-            };
-            if let Some((r, m)) = current {
-                let orientation = ui.input(|i| {
-                    if i.modifiers.command || i.modifiers.ctrl || i.modifiers.alt {
-                        return None;
-                    }
-                    if i.key_pressed(egui::Key::Space) {
-                        Some(((r + if i.modifiers.shift { 90 } else { 270 }) % 360, m))
-                    } else if active && i.key_pressed(egui::Key::X) {
-                        Some(((360 - r) % 360, !m))
-                    } else if active && i.key_pressed(egui::Key::Y) {
-                        Some(((540 - r) % 360, !m))
-                    } else {
-                        None
-                    }
-                });
-                if let Some((rotation, mirrored)) = orientation {
-                    if active {
-                        (self.preview_rotation, self.preview_mirrored) = (rotation, mirrored);
-                    } else if let Some(c) = part {
-                        self.orient_part(c, rotation, mirrored);
-                    }
+            let (r, m) = (self.preview_rotation, self.preview_mirrored);
+            let orientation = ui.input(|i| {
+                if i.modifiers.command || i.modifiers.ctrl || i.modifiers.alt {
+                    return None;
                 }
+                if i.key_pressed(egui::Key::Space) {
+                    Some(((r + if i.modifiers.shift { 90 } else { 270 }) % 360, m))
+                } else if i.key_pressed(egui::Key::X) {
+                    Some(((360 - r) % 360, !m))
+                } else if i.key_pressed(egui::Key::Y) {
+                    Some(((540 - r) % 360, !m))
+                } else {
+                    None
+                }
+            });
+            if let Some(orientation) = orientation {
+                (self.preview_rotation, self.preview_mirrored) = orientation;
             }
         }
         if self.tab == Tab::Schematic
