@@ -5118,6 +5118,50 @@ fn schematic_hotspot_at(
     })
 }
 
+/// Anchor the body-side end of the text just outside the shoulder. All vertical
+/// designators read bottom-to-top, independent of which end is the hotspot.
+fn pin_number_layout(shoulder: Pos2, hotspot: Pos2, size: Vec2, margin: f32) -> (Pos2, f32, Rect) {
+    let outward = (hotspot - shoulder).normalized();
+    let vertical = outward.y.abs() > outward.x.abs();
+    let along = if vertical {
+        Vec2::new(0., -1.)
+    } else {
+        Vec2::X
+    };
+    let above = if vertical { -Vec2::X } else { -Vec2::Y };
+    let mut origin = shoulder + outward * margin + above * (size.y + margin);
+    if outward.dot(along) < 0. {
+        origin -= along * size.x;
+    }
+    let bounds = Rect::from_two_pos(origin, origin + along * size.x - above * size.y);
+    let angle = if vertical {
+        -std::f32::consts::FRAC_PI_2
+    } else {
+        0.
+    };
+    (origin, angle, bounds)
+}
+
+fn draw_pin_number(
+    painter: &egui::Painter,
+    view: &View,
+    shoulder: Pos2,
+    hotspot: Pos2,
+    number: &str,
+    color: Color32,
+) -> Option<Rect> {
+    let font_size = (1.8 * view.camera.scale).min(13.);
+    if font_size < 4.5 || shoulder.distance_sq(hotspot) < 1. {
+        return None;
+    }
+    let galley =
+        painter.layout_no_wrap(number.into(), egui::FontId::proportional(font_size), color);
+    let margin = (0.22 * view.camera.scale).clamp(1., 4.);
+    let (origin, angle, bounds) = pin_number_layout(shoulder, hotspot, galley.size(), margin);
+    painter.add(egui::epaint::TextShape::new(origin, galley, color).with_angle(angle));
+    Some(bounds)
+}
+
 fn draw_symbol(
     painter: &egui::Painter,
     view: &View,
@@ -5126,15 +5170,11 @@ fn draw_symbol(
     rotation: u16,
     labels: (&str, &str),
     color: Color32,
-) {
+) -> Vec<Rect> {
+    let mut numbers = Vec::new();
     let (designator, value) = labels;
     let corners = symbol_body_corners(symbol);
     if symbol.artwork.is_empty() {
-        let directional = symbol.pins.iter().any(|pin| {
-            pin.position.x != 0
-                || pin.position.y < 0
-                || (symbol.pins.len() == 1 && pin.position.y != 0)
-        });
         painter.add(egui::Shape::convex_polygon(
             corners
                 .into_iter()
@@ -5145,33 +5185,17 @@ fn draw_symbol(
         ));
         for pin in &symbol.pins {
             let hotspot = view.screen(symbol_world(position, pin.position, rotation));
-            let shoulder_local = if directional {
-                if pin.position.x < corners[0].x {
-                    Point::new(corners[0].x, pin.position.y)
-                } else if pin.position.x > corners[1].x {
-                    Point::new(corners[1].x, pin.position.y)
-                } else if pin.position.y < corners[0].y {
-                    Point::new(pin.position.x, corners[0].y)
-                } else {
-                    Point::new(pin.position.x, corners[2].y)
-                }
-            } else {
-                Point::new(
-                    pin.position.x - (2.54 * NATIVE_PER_MM) as i64,
-                    pin.position.y,
-                )
-            };
+            let shoulder_local = Point::new(
+                pin.position.x.clamp(corners[0].x, corners[2].x),
+                pin.position.y.clamp(corners[0].y, corners[2].y),
+            );
             let shoulder = view.screen(symbol_world(position, shoulder_local, rotation));
             painter.line_segment([hotspot, shoulder], Stroke::new(1.2, color));
             painter.circle_filled(hotspot, 3.0, Color32::from_rgb(28, 110, 68));
-            if view.camera.scale >= 6.0 {
-                painter.text(
-                    shoulder,
-                    egui::Align2::LEFT_CENTER,
-                    &pin.number,
-                    egui::FontId::proportional(10.0),
-                    color,
-                );
+            if let Some(bounds) =
+                draw_pin_number(painter, view, shoulder, hotspot, &pin.number, color)
+            {
+                numbers.push(bounds);
             }
         }
     } else {
@@ -5197,27 +5221,73 @@ fn draw_symbol(
         }
         for pin in &symbol.pins {
             let at = view.screen(symbol_world(position, pin.position, rotation));
+            // Imported pin leads are stored as two-point artwork strokes
+            // beginning at the electrical hotspot.
+            if let Some(end) =
+                symbol
+                    .artwork
+                    .iter()
+                    .rev()
+                    .find_map(|stroke| match stroke.vertices.as_slice() {
+                        [start, end]
+                            if !stroke.filled && *start == pin.position && start != end =>
+                        {
+                            Some(*end)
+                        }
+                        _ => None,
+                    })
+                && let Some(bounds) = draw_pin_number(
+                    painter,
+                    view,
+                    view.screen(symbol_world(position, end, rotation)),
+                    at,
+                    &pin.number,
+                    color,
+                )
+            {
+                numbers.push(bounds);
+            }
             painter.circle_filled(at, 2.0, Color32::from_rgb(28, 110, 68));
         }
     }
     let label_bounds =
         Rect::from_points(&corners.map(|p| view.screen(symbol_world(position, p, rotation))));
-    painter.text(
-        label_bounds.left_top() + Vec2::new(0.0, -4.0),
-        egui::Align2::LEFT_BOTTOM,
-        designator,
-        egui::FontId::proportional((view.camera.scale * 2.0).clamp(5.0, 13.0)),
-        color,
-    );
-    if !value.is_empty() {
-        painter.text(
-            label_bounds.left_bottom() + Vec2::new(0.0, 4.0),
-            egui::Align2::LEFT_TOP,
+    // Keep the component reference and value clear of the numbers on vertical leads.
+    for (text, font_size, color, top) in [
+        (
+            designator,
+            (view.camera.scale * 2.).clamp(5., 13.),
+            color,
+            true,
+        ),
+        (
             value,
-            egui::FontId::proportional((view.camera.scale * 1.7).clamp(6.0, 11.0)),
+            (view.camera.scale * 1.7).clamp(6., 11.),
             Color32::from_rgb(68, 74, 83),
-        );
+            false,
+        ),
+    ] {
+        if text.is_empty() {
+            continue;
+        }
+        let galley =
+            painter.layout_no_wrap(text.into(), egui::FontId::proportional(font_size), color);
+        let mut origin = if top {
+            label_bounds.left_top() - Vec2::new(0., 4. + galley.size().y)
+        } else {
+            label_bounds.left_bottom() + Vec2::new(0., 4.)
+        };
+        let bounds = Rect::from_min_size(origin, galley.size());
+        if numbers.iter().any(|r| r.intersects(bounds)) {
+            origin.x = numbers
+                .iter()
+                .filter(|r| r.bottom() >= bounds.top() && r.top() <= bounds.bottom())
+                .map(|r| r.right() + (0.22 * view.camera.scale).clamp(1., 4.) + 3.)
+                .fold(origin.x, f32::max);
+        }
+        painter.galley(origin, galley, color);
     }
+    numbers
 }
 
 // Split the simple board outline at its vertex heights. Within each band the
@@ -5401,6 +5471,7 @@ fn draw_schematic(
             Color32::from_rgb(28, 110, 68),
         );
     }
+    let mut placed_labels = Vec::new();
     let variant = variant_id.and_then(|id| state.manifest.variants.get(&id));
     for component in &state.schematic.components {
         let color = if selected.contains(component.id) {
@@ -5414,7 +5485,7 @@ fn draw_schematic(
             .iter()
             .find(|symbol| symbol.id == component.symbol_id)
         {
-            draw_symbol(
+            placed_labels.extend(draw_symbol(
                 painter,
                 view,
                 symbol,
@@ -5425,7 +5496,7 @@ fn draw_schematic(
                     eda_engine::variants::effective(variant, component.id, &component.value).1,
                 ),
                 color,
-            );
+            ));
             if variant.is_some() {
                 let points = symbol_body_corners(symbol).map(|at| {
                     view.screen(symbol_world(component.position, at, component.rotation))
@@ -5439,7 +5510,7 @@ fn draw_schematic(
     }
     let label_color = Color32::from_rgb(135, 46, 70);
     let font = egui::FontId::proportional((view.camera.scale * 2.0).clamp(5.0, 13.0));
-    let mut placed_labels = Vec::new();
+    let mut hit_rects = Vec::with_capacity(state.schematic.labels.len());
     for label in &state.schematic.labels {
         let anchor = view.screen(label.position);
         let galley = painter.layout_no_wrap(label.name.clone(), font.clone(), label_color);
@@ -5455,14 +5526,9 @@ fn draw_schematic(
         };
         painter.galley(rect.min, galley, label_color);
         placed_labels.push(rect);
+        hit_rects.push((label.id, rect));
     }
-    state
-        .schematic
-        .labels
-        .iter()
-        .map(|l| l.id)
-        .zip(placed_labels)
-        .collect()
+    hit_rects
 }
 
 #[derive(Clone, Copy)]
@@ -5993,6 +6059,35 @@ mod workspace_tests {
     };
     use eda_model::Point;
     use eframe::egui::{Pos2, Rect, Vec2};
+
+    #[test]
+    fn pin_number_baselines_follow_the_lead_and_stay_outside_the_body() {
+        let shoulder = Pos2::new(60., 60.);
+        let size = Vec2::new(14., 10.);
+        for direction in [Vec2::X, -Vec2::X, Vec2::Y, -Vec2::Y] {
+            let (_, angle, bounds) =
+                super::pin_number_layout(shoulder, shoulder + 30. * direction, size, 2.);
+            if direction.x != 0. {
+                assert_eq!(angle, 0.);
+                assert_eq!(bounds.bottom(), shoulder.y - 2.);
+                assert_eq!(bounds.size(), size);
+                if direction.x > 0. {
+                    assert_eq!(bounds.left(), shoulder.x + 2.);
+                } else {
+                    assert_eq!(bounds.right(), shoulder.x - 2.);
+                }
+            } else {
+                assert_eq!(angle, -std::f32::consts::FRAC_PI_2);
+                assert_eq!(bounds.right(), shoulder.x - 2.);
+                assert_eq!(bounds.size(), Vec2::new(size.y, size.x));
+                if direction.y > 0. {
+                    assert_eq!(bounds.top(), shoulder.y + 2.);
+                } else {
+                    assert_eq!(bounds.bottom(), shoulder.y - 2.);
+                }
+            }
+        }
+    }
 
     #[test]
     fn schematic_and_pcb_corner_paths_use_only_the_selected_angles() {

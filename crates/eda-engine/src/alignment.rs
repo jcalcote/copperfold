@@ -29,6 +29,19 @@ pub fn symbol_body_corners(symbol: &eda_model::Symbol) -> [Point; 4] {
             .collect();
         let top = side_y.iter().copied().fold(-5.0_f32, |a, b| a.min(b - 4.0));
         let bottom = side_y.iter().copied().fold(5.0_f32, |a, b| a.max(b + 4.0));
+        // Side-pin padding must leave the top and bottom leads outside the body.
+        let vertical = symbol
+            .pins
+            .iter()
+            .filter(|p| p.position.x == 0)
+            .map(|p| p.position.y as f32 / NATIVE_PER_MM);
+        let top = vertical
+            .clone()
+            .filter(|&y| y < 0.)
+            .fold(top, |limit, y| limit.max((y + 2.54).min(0.)));
+        let bottom = vertical
+            .filter(|&y| y > 0.)
+            .fold(bottom, |limit, y| limit.min((y - 2.54).max(0.)));
         return [
             Point::new(
                 (-half_width * NATIVE_PER_MM) as i64,

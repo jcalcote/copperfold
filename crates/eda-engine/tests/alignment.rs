@@ -146,3 +146,31 @@ fn board_edge_alignment_accounts_for_rotation_and_flipped_asymmetric_lands() {
     assert_eq!(moves[0].after, Point::new(0, 480));
     assert_eq!(moves[1].after, Point::new(20, 500));
 }
+
+#[test]
+fn u2_fallback_body_leaves_visible_leads_on_all_four_sides() {
+    let state = board();
+    let u2 = state
+        .schematic
+        .components
+        .iter()
+        .find(|c| c.designator == "U2")
+        .unwrap();
+    let symbol = state
+        .symbols
+        .symbols
+        .iter()
+        .find(|s| s.id == u2.symbol_id)
+        .unwrap();
+    let [min, _, max, _] = eda_engine::alignment::symbol_body_corners(symbol);
+    for pin in &symbol.pins {
+        let p = pin.position;
+        let outside_x = p.x < min.x || p.x > max.x;
+        let outside_y = p.y < min.y || p.y > max.y;
+        assert_ne!(
+            outside_x, outside_y,
+            "U2-{} must project outside exactly one face",
+            pin.number
+        );
+    }
+}
