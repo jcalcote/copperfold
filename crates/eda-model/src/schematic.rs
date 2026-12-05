@@ -98,6 +98,8 @@ pub struct Component {
     pub symbol_id: Id,
     pub position: Point,
     pub rotation: u16,
+    #[serde(default)]
+    pub mirrored: bool,
     pub designator: String,
     pub value: String,
     pub footprint_id: Option<Id>,

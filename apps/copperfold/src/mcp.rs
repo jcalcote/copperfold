@@ -22,14 +22,16 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
     let mut properties = Map::new();
     for name in required {
         let kind = match *name {
-            "page" | "origin" | "offset" | "expected_revision" | "position" | "proposal" => {
-                "object"
-            }
+            "transform" | "block" | "page" | "origin" | "offset" | "expected_revision"
+            | "position" | "proposal" => "object",
             "object_ids" | "via_ids" | "track_ids" | "component_ids" | "vertices"
             | "enabled_row_ids" | "gerber_layers" | "legs" => "array",
-            "edge_index" | "half_gap_native" | "width_native" | "height_native"
-            | "vertex_index" | "segment_index" | "rotation" | "limit" => "integer",
-            "reset_duplicates" | "enabled" | "bottom" | "drill_enabled" | "drc_enabled" => {
+            "snap_grid_native" | "edge_index" | "half_gap_native" | "width_native"
+            | "height_native" | "vertex_index" | "segment_index" | "rotation" | "limit" => {
+                "integer"
+            }
+            "visible_grid" | "mirrored" | "reset_designators" | "keep_connections"
+            | "reset_duplicates" | "enabled" | "bottom" | "drill_enabled" | "drc_enabled" => {
                 "boolean"
             }
             _ => "string",
@@ -148,7 +150,18 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
     if tool == "eda.pcb_set_mounting_hole" {
         properties.insert("hole_id".into(),json!({"type":"string","description":"Existing hole UUID to edit; omit to create a new hole"}));
     }
+    if tool == "eda.schematic_transform_component" {
+        properties.insert(
+            "wiring".into(),
+            json!({"enum":["move","drag","alternate_bend"]}),
+        );
+    }
+    if required.contains(&"transform") {
+        let point = json!({"type":"object","required":["x","y"],"properties":{"x":{"type":"integer"},"y":{"type":"integer"}}});
+        properties.insert("transform".into(),json!({"type":"object","required":["anchor","destination","rotation"],"properties":{"anchor":point,"destination":point,"rotation":{"enum":[0,90,180,270]}}}));
+    }
     if tool == "eda.schematic_add_component" {
+        properties.insert("mirrored".into(), json!({"type":"boolean"}));
         properties.insert("cut_wire".into(),json!({"type":"string","description":"Optional wire UUID to cut at the two aligned component pins in the placement transaction"}));
         properties.insert("footprint_id".into(),json!({"type":"string","description":"Optional imported footprint variant UUID; defaults to the source model"}));
     }
@@ -218,6 +231,10 @@ fn definitions() -> Vec<Tool> {
         ("eda.object_find", "Find objects in a document with kind, revision-bound cursor, and limit.", vec!["document_id"]),
         ("eda.schematic_add_component", "Add a component; provide expected_revision, sheet_id, symbol_id, position, rotation, designator, and value.", vec!["expected_revision", "sheet_id", "symbol_id", "position", "rotation", "designator", "value"]),
         ("eda.schematic_set_component", "Change a component designator, value, or footprint binding with expected_revision.", vec!["expected_revision", "component_id"]),
+        ("eda.schematic_transform_component","Orient and reposition a placed component. Wiring selects plain move, connected drag or the alternate orthogonal bend.",vec!["expected_revision","component_id","position","rotation","mirrored","wiring","snap_grid_native"]),
+        ("eda.schematic_reposition_selection","Move or rotate sheet objects together about an anchor in native coordinates.",vec!["expected_revision","object_ids","transform","keep_connections"]),
+        ("eda.schematic_copy_selection","Capture components, wires, labels, junctions and component pin bindings for paste.",vec!["object_ids"]),
+        ("eda.schematic_paste_selection","Place a captured schematic block with fresh identities on a sheet with compatible libraries.",vec!["expected_revision","sheet_id","block","transform","reset_designators"]),
         ("eda.schematic_move_component", "Move or rotate a placed schematic component and stretch attached wire vertices.", vec!["expected_revision", "component_id", "position", "rotation"]),
         ("eda.schematic_set_page", "Set a sheet’s physical size in native units and its page style. Read the sheet with document_get and edit its page object.", vec!["expected_revision","sheet_id","width_native","height_native","page"]),
         ("eda.schematic_set_grid", "Set a schematic sheet's snap interval and visible grid; persists with the document.", vec!["expected_revision", "sheet_id", "snap_grid_native", "visible_grid"]),
@@ -290,6 +307,12 @@ fn response_result(response: Response) -> CallToolResult {
 impl EdaMcp {
     fn call(&self, name: &str, mut args: Map<String, Value>) -> Result<CallToolResult, String> {
         let response = match name {
+            "eda.schematic_copy_selection" => {
+                let ids:Vec<Id>=serde_json::from_value(args.remove("object_ids").ok_or("missing object_ids")?).map_err(|e|e.to_string())?;
+                let state=self.client.snapshot().map_err(|e|e.to_string())?;
+                let block=eda_engine::schematic_selection::Block::capture(&state,&ids).map_err(|e|e.to_string())?;
+                return Ok(CallToolResult::structured(json!({"block":block})));
+            }
             "eda.project_open" => return Ok(CallToolResult::structured(json!({"project_id":self.client.record.project_id,"session_id":self.client.record.session_id,"manifest_path":self.client.record.manifest_path,"mode":self.client.record.mode}))),
             "eda.library_search" | "eda.library_preview" | "eda.library_import" => {
                 let field = |name: &str| args.get(name).and_then(Value::as_str).ok_or_else(||format!("missing {name}"));
@@ -386,6 +409,9 @@ impl EdaMcp {
                     "eda.schematic_set_component_values" => "set_component_values",
                     "eda.pcb_set_track_widths" => "set_track_widths",
                     "eda.schematic_set_component" => "set_component",
+                    "eda.schematic_transform_component" => "transform_schematic_component",
+                    "eda.schematic_reposition_selection" => "reposition_schematic_selection",
+                    "eda.schematic_paste_selection" => "paste_schematic_selection",
                     "eda.schematic_move_component" => "move_schematic_component",
                     "eda.schematic_set_page" => "set_schematic_page",
                     "eda.schematic_set_grid" => "set_schematic_grid",

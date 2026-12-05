@@ -200,7 +200,8 @@ impl Arrangement {
                     c.id,
                     &c.designator,
                     c.position,
-                    symbol_body_corners(sym).map(|p| crate::geometry::rotate(p, c.rotation, false)),
+                    symbol_body_corners(sym)
+                        .map(|p| crate::geometry::rotate(p, c.rotation, c.mirrored)),
                 ));
             }
         } else if self.document_id == s.pcb.id {

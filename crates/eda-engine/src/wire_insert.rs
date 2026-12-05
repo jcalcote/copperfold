@@ -24,12 +24,22 @@ pub fn candidate(
     rotation: u16,
     tolerance: i64,
 ) -> Result<Option<Insertion>, EngineError> {
+    oriented_candidate(state, sheet, symbol, origin, (rotation, false), tolerance)
+}
+pub fn oriented_candidate(
+    state: &ProjectState,
+    sheet: Id,
+    symbol: &Symbol,
+    origin: Point,
+    orientation: (u16, bool),
+    tolerance: i64,
+) -> Result<Option<Insertion>, EngineError> {
     let mut best = None;
     let mut nearest = i64::MAX;
     let offsets: Vec<_> = symbol
         .pins
         .iter()
-        .map(|p| rotate(p.position, rotation, false))
+        .map(|p| rotate(p.position, orientation.0, orientation.1))
         .collect();
     for w in state.schematic.wires.iter().filter(|w| w.sheet_id == sheet) {
         let mut start = 0;
@@ -162,7 +172,7 @@ pub fn candidate(
                     .find(|s| s.id == c.symbol_id)
                     .is_some_and(|s| {
                         s.pins.iter().any(|p| {
-                            let d = rotate(p.position, c.rotation, false);
+                            let d = rotate(p.position, c.rotation, c.mirrored);
                             inside(Point::new(c.position.x + d.x, c.position.y + d.y))
                         })
                     })
@@ -180,7 +190,7 @@ pub(crate) fn cut(
     sheet: Id,
     symbol_id: Id,
     origin: Point,
-    rotation: u16,
+    orientation: (u16, bool),
     wire_id: Id,
 ) -> Result<Vec<Id>, EngineError> {
     let symbol = state
@@ -189,7 +199,7 @@ pub(crate) fn cut(
         .iter()
         .find(|s| s.id == symbol_id)
         .ok_or(EngineError::MissingLibraryObject)?;
-    let plan = candidate(state, sheet, symbol, origin, rotation, 0)?
+    let plan = oriented_candidate(state, sheet, symbol, origin, orientation, 0)?
         .filter(|p| p.wire_id == wire_id)
         .ok_or(EngineError::WireInsertion(
             "Align two pins with one straight wire segment",

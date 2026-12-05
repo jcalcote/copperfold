@@ -6,6 +6,14 @@ use eda_model::{
 };
 use serde::{Deserialize, Serialize};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SchematicWiring {
+    Move,
+    Drag,
+    AlternateBend,
+}
+
 fn nested_option_id<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<Option<Id>>, D::Error> {
@@ -197,6 +205,8 @@ pub enum Command {
         part: Box<crate::library::LibraryPart>,
     },
     AddComponent {
+        #[serde(default)]
+        mirrored: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cut_wire: Option<Id>,
         #[serde(default)]
@@ -218,6 +228,25 @@ pub enum Command {
             skip_serializing_if = "Option::is_none"
         )]
         footprint_id: Option<Option<Id>>,
+    },
+    RepositionSchematicSelection {
+        object_ids: Vec<Id>,
+        transform: crate::schematic_selection::Transform,
+        keep_connections: bool,
+    },
+    PasteSchematicSelection {
+        block: Box<crate::schematic_selection::Block>,
+        sheet_id: Id,
+        transform: crate::schematic_selection::Transform,
+        reset_designators: bool,
+    },
+    TransformSchematicComponent {
+        component_id: Id,
+        position: Coordinate,
+        rotation: u16,
+        mirrored: bool,
+        wiring: SchematicWiring,
+        snap_grid_native: i64,
     },
     MoveSchematicComponent {
         component_id: Id,
@@ -780,17 +809,13 @@ fn valid_rotation(rotation: u16) -> Result<(), EngineError> {
     }
 }
 
-fn rotated_schematic_point(point: Point, rotation: u16) -> Point {
-    match rotation {
-        90 => Point::new(-point.y, point.x),
-        180 => Point::new(-point.x, -point.y),
-        270 => Point::new(point.y, -point.x),
-        _ => point,
-    }
-}
-
-fn translated_pin(position: Point, local: Point, rotation: u16) -> Result<Point, EngineError> {
-    let local = rotated_schematic_point(local, rotation);
+pub(crate) fn translated_pin(
+    position: Point,
+    local: Point,
+    rotation: u16,
+    mirrored: bool,
+) -> Result<Point, EngineError> {
+    let local = crate::geometry::rotate(local, rotation, mirrored);
     Ok(Point::new(
         position
             .x
@@ -1020,25 +1045,6 @@ fn reflow_parallel_pin_wires(
     }
 }
 
-type NetMembership = Vec<(Vec<String>, Vec<(Id, Id)>)>;
-
-fn net_membership(state: &ProjectState) -> NetMembership {
-    let mut nets: Vec<_> = crate::connectivity::compile(state)
-        .into_iter()
-        .map(|net| {
-            let mut pins: Vec<_> = net
-                .pins
-                .into_iter()
-                .map(|pin| (pin.component_id, pin.symbol_pin_id))
-                .collect();
-            pins.sort();
-            (net.names, pins)
-        })
-        .collect();
-    nets.sort();
-    nets
-}
-
 /// Moves a placed part and stretches wire vertices attached exactly to its pins.
 /// The desktop uses the same operation for a live preview before committing it.
 pub fn move_schematic_component(
@@ -1055,6 +1061,33 @@ pub fn move_schematic_component_with_grid(
     component_id: Id,
     position: Point,
     rotation: u16,
+    snap_grid_native: i64,
+) -> Result<Vec<Id>, EngineError> {
+    let mirrored = state
+        .schematic
+        .components
+        .iter()
+        .find(|c| c.id == component_id)
+        .ok_or(EngineError::UnknownId)?
+        .mirrored;
+    transform_schematic_component(
+        state,
+        component_id,
+        position,
+        rotation,
+        mirrored,
+        SchematicWiring::Drag,
+        snap_grid_native,
+    )
+}
+
+pub fn transform_schematic_component(
+    state: &mut ProjectState,
+    component_id: Id,
+    position: Point,
+    rotation: u16,
+    mirrored: bool,
+    wiring: SchematicWiring,
     snap_grid_native: i64,
 ) -> Result<Vec<Id>, EngineError> {
     if snap_grid_native <= 0 {
@@ -1075,11 +1108,28 @@ pub fn move_schematic_component_with_grid(
         .ok_or(EngineError::MissingLibraryObject)?;
     let mut moved_pins = std::collections::HashMap::new();
     for pin in &symbol.pins {
-        let from = translated_pin(component.position, pin.position, component.rotation)?;
-        let to = translated_pin(position, pin.position, rotation)?;
+        let from = translated_pin(
+            component.position,
+            pin.position,
+            component.rotation,
+            component.mirrored,
+        )?;
+        let to = translated_pin(position, pin.position, rotation, mirrored)?;
         moved_pins.insert(from, to);
     }
-    let original_nets = net_membership(state);
+    if wiring == SchematicWiring::Move {
+        let component = state
+            .schematic
+            .components
+            .iter_mut()
+            .find(|c| c.id == component_id)
+            .ok_or(EngineError::UnknownId)?;
+        component.position = position;
+        component.rotation = rotation;
+        component.mirrored = mirrored;
+        return Ok(vec![component_id]);
+    }
+    let original_nets = crate::schematic_selection::islands(state, &Default::default());
     let original_schematic = state.schematic.clone();
     let mut attachments = Vec::new();
     for wire in &state.schematic.wires {
@@ -1109,6 +1159,7 @@ pub fn move_schematic_component_with_grid(
         .ok_or(EngineError::UnknownId)?;
     component.position = position;
     component.rotation = rotation;
+    component.mirrored = mirrored;
     let mut changed = vec![component_id];
     for wire in &mut state.schematic.wires {
         if wire.sheet_id != sheet_id {
@@ -1144,6 +1195,15 @@ pub fn move_schematic_component_with_grid(
                 } else {
                     Point::new(b.x, a.y)
                 };
+                let bend = if wiring == SchematicWiring::AlternateBend {
+                    if bend == Point::new(a.x, b.y) {
+                        Point::new(b.x, a.y)
+                    } else {
+                        Point::new(a.x, b.y)
+                    }
+                } else {
+                    bend
+                };
                 if bend != a && bend != b {
                     vertices.push(bend);
                 }
@@ -1153,7 +1213,9 @@ pub fn move_schematic_component_with_grid(
         wire.vertices = vertices;
         changed.push(wire.id);
     }
-    reflow_parallel_pin_wires(state, &attachments, sheet_id, snap_grid_native);
+    if wiring != SchematicWiring::AlternateBend {
+        reflow_parallel_pin_wires(state, &attachments, sheet_id, snap_grid_native);
+    }
     // Moving a pin out and back can create collinear detours. Drop those only
     // when the compiled net graph stays identical; a spur can touch another
     // pin, label, junction, or wire and must not be removed silently.
@@ -1183,7 +1245,7 @@ pub fn move_schematic_component_with_grid(
             }
         }
     }
-    if net_membership(state) != original_nets {
+    if crate::schematic_selection::islands(state, &Default::default()) != original_nets {
         state.schematic = original_schematic;
         return Err(EngineError::ConnectivityChanged);
     }
@@ -1976,6 +2038,7 @@ fn apply(state: &mut ProjectState, command: Command) -> Result<ApplyEffects, Eng
             Ok((objects, documents, vec![]))
         }
         Command::AddComponent {
+            mirrored,
             cut_wire,
             footprint_id,
             sheet_id,
@@ -2018,10 +2081,16 @@ fn apply(state: &mut ProjectState, command: Command) -> Result<ApplyEffects, Eng
             let position = position.to_native()?;
             if let Some(wire) = cut_wire {
                 changed.extend(crate::wire_insert::cut(
-                    state, sheet_id, symbol_id, position, rotation, wire,
+                    state,
+                    sheet_id,
+                    symbol_id,
+                    position,
+                    (rotation, mirrored),
+                    wire,
                 )?);
             }
             state.schematic.components.push(Component {
+                mirrored,
                 id,
                 sheet_id,
                 symbol_id,
@@ -2104,6 +2173,49 @@ fn apply(state: &mut ProjectState, command: Command) -> Result<ApplyEffects, Eng
                     )?;
                 }
             }
+            Ok((changed, vec![state.schematic.id], vec![]))
+        }
+        Command::RepositionSchematicSelection {
+            object_ids,
+            transform,
+            keep_connections,
+        } => Ok((
+            crate::schematic_selection::reposition(
+                state,
+                &object_ids,
+                transform,
+                keep_connections,
+            )?,
+            vec![state.schematic.id],
+            vec![],
+        )),
+        Command::PasteSchematicSelection {
+            block,
+            sheet_id,
+            transform,
+            reset_designators,
+        } => Ok((
+            block.paste(state, sheet_id, transform, reset_designators)?,
+            vec![state.schematic.id],
+            vec![],
+        )),
+        Command::TransformSchematicComponent {
+            component_id,
+            position,
+            rotation,
+            mirrored,
+            wiring,
+            snap_grid_native,
+        } => {
+            let changed = transform_schematic_component(
+                state,
+                component_id,
+                position.to_native()?,
+                rotation,
+                mirrored,
+                wiring,
+                snap_grid_native,
+            )?;
             Ok((changed, vec![state.schematic.id], vec![]))
         }
         Command::MoveSchematicComponent {

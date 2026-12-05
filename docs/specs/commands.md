@@ -103,3 +103,9 @@ For a split or merge, the ECO operation is `review_nets`. Its change contains th
 ### Insert a series component and un-route one connection
 
 `AddComponent` accepts an optional `cut_wire` UUID. The exact placement and rotation must put two symbol pins on that wire. The engine validates the gap, places the component, applies bindings and cuts the wire in the same transaction. Omit the field for ordinary placement. `UnrouteConnection { object_id, position, layer }` resolves the revision-checked track/pad/via pick in the engine and removes the indicated intervals. Surviving track fragments retain their geometry, with the first surviving run keeping the original ID. Both commands participate in project Undo/Redo. [Acceptance evidence](../verification/series-resistor/README.md)
+
+### Schematic orientation and selection edits, 2026-12-04
+
+`AddComponent` accepts `mirrored` (default false). `TransformSchematicComponent` accepts a component ID, a position with units, rotation, mirrored state, snap interval in native units, and wiring mode (`move`, `drag` or `alternate_bend`). A local X reflection precedes the existing native quarter-turn rotation in sheet coordinates, where Y increases downward. The existing `MoveSchematicComponent` command preserves the component’s mirror state.
+
+`RepositionSchematicSelection` accepts sheet object IDs, a transform and a keep-connections flag. The transform maps a native-coordinate anchor to a destination after 0, 90, 180 or 270 degrees of native rotation. `PasteSchematicSelection` uses the same transform and a captured block, target sheet and reset-designators flag. One accepted edit produces one owner transaction. Redo restores the assigned IDs. MCP exposes the operations through `eda.schematic_transform_component`, `eda.schematic_reposition_selection`, `eda.schematic_copy_selection` and `eda.schematic_paste_selection`. [Verification](../verification/schematic-editing/README.md)

@@ -16,6 +16,7 @@ mod net_labels;
 mod object_list;
 mod placement;
 mod route_pick;
+mod schematic_blocks;
 mod schematic_nets;
 mod selection;
 mod similar;
@@ -323,6 +324,11 @@ pub struct DesktopApp {
     smart_component_snap: bool,
     drag_offset: Point,
     preview_rotation: u16,
+    preview_mirrored: bool,
+    drag_keep_connections: bool,
+    alternate_bend: bool,
+    block_editor: schematic_blocks::BlockEditor,
+    next_drag_mode: Option<bool>,
     placement_paused: bool,
     pause_position: Point,
     symbol: Option<Id>,
@@ -485,6 +491,11 @@ impl DesktopApp {
             smart_component_snap: false,
             drag_offset: Point::new(0, 0),
             preview_rotation: 0,
+            preview_mirrored: false,
+            drag_keep_connections: true,
+            alternate_bend: false,
+            block_editor: Default::default(),
+            next_drag_mode: None,
             placement_paused: false,
             pause_position: Point::default(),
             symbol: None,
@@ -642,6 +653,31 @@ impl DesktopApp {
         self.execute_result(command);
     }
 
+    fn schematic_wiring(&self) -> eda_engine::commands::SchematicWiring {
+        use eda_engine::commands::SchematicWiring::*;
+        if !self.drag_keep_connections {
+            Move
+        } else if self.alternate_bend {
+            AlternateBend
+        } else {
+            Drag
+        }
+    }
+    fn orient_part(&mut self, c: &eda_model::Component, rotation: u16, mirrored: bool) {
+        self.execute(Command::TransformSchematicComponent {
+            component_id: c.id,
+            position: coordinate(c.position),
+            rotation,
+            mirrored,
+            wiring: if self.preferences.always_drag {
+                eda_engine::commands::SchematicWiring::Drag
+            } else {
+                eda_engine::commands::SchematicWiring::Move
+            },
+            snap_grid_native: grid_native_step(self.grid),
+        });
+    }
+
     fn insertion_at(
         &self,
         state: &ProjectState,
@@ -654,12 +690,12 @@ impl DesktopApp {
         let Some(sheet) = state.schematic.sheets.first() else {
             return Ok(None);
         };
-        eda_engine::wire_insert::candidate(
+        eda_engine::wire_insert::oriented_candidate(
             state,
             sheet.id,
             symbol,
             point,
-            self.preview_rotation,
+            (self.preview_rotation, self.preview_mirrored),
             (grid_native_step(self.grid) / 2).max(1),
         )
     }
@@ -724,6 +760,8 @@ impl DesktopApp {
     }
 
     fn reset_editor_interaction(&mut self) {
+        self.next_drag_mode = None;
+        self.block_editor.cancel();
         self.primitive_pair.clear();
         self.original_outline.clear();
         self.board_edge = None;
@@ -1079,6 +1117,7 @@ impl DesktopApp {
                         ui.close();
                     }
                     if self.tab != Tab::Pcb {
+                        self.schematic_edit_menu(ui);
                         ui.menu_button("Select", |ui| {
                             if ui.button("Connection").clicked() {
                                 self.reset_editor_interaction();
@@ -1596,6 +1635,7 @@ impl DesktopApp {
                         self.value = symbol.name.clone();
                         self.designator = next_designator(&state, symbol.id);
                         self.preview_rotation = 0;
+                        self.preview_mirrored = false;
                     }
                     if response.double_clicked() {
                         self.tool = Tool::Component;
@@ -1834,6 +1874,24 @@ impl DesktopApp {
                         self.component_draft = None;
                         self.execute(command);
                     }
+                    let mut rotation = component.rotation;
+                    egui::ComboBox::from_label("Rotation")
+                        .selected_text(format!("{}°", (360 - rotation) % 360))
+                        .show_ui(ui, |ui| {
+                            for degrees in [0, 90, 180, 270] {
+                                ui.selectable_value(
+                                    &mut rotation,
+                                    (360 - degrees) % 360,
+                                    format!("{degrees}°"),
+                                );
+                            }
+                        });
+                    let mut mirrored = component.mirrored;
+                    if ui.checkbox(&mut mirrored, "Mirrored").changed()
+                        || rotation != component.rotation
+                    {
+                        self.orient_part(component, rotation, mirrored);
+                    }
                     self.position_editor(
                         ui,
                         component.id,
@@ -1916,7 +1974,10 @@ impl DesktopApp {
                         } else {
                             ui.label("Press Tab over the schematic to edit before placement.");
                         }
-                        ui.label(format!("Rotation: {}° (Spacebar)", self.preview_rotation));
+                        ui.label(format!(
+                            "Rotation: {}° (Spacebar)",
+                            (360 - self.preview_rotation) % 360
+                        ));
                     }
                     if self.symbol.is_none() {
                         ui.label("Choose a part in Components.");
@@ -2611,6 +2672,15 @@ impl DesktopApp {
             rect,
             camera: *camera,
         };
+        if self.tab == Tab::Schematic && self.block_canvas(ui, &response, &view, &mut state) {
+            let painter = ui.painter_at(rect);
+            painter.rect_filled(rect, 0., Color32::from_rgb(188, 196, 201));
+            self.paint_sheet(&painter, &state, &view, &self.selection);
+            if let Some(pointer) = response.hover_pos() {
+                connection_hint(&painter, rect, pointer, &self.status);
+            }
+            return;
+        }
         if step_layer && self.tab == Tab::Pcb && self.layer_shown(other_layer(self.layer)) {
             self.activate_layer(other_layer(self.layer));
         }
@@ -2642,11 +2712,71 @@ impl DesktopApp {
                     .flatten()
             });
         if self.tab == Tab::Schematic
-            && self.tool == Tool::Component
-            && response.hovered()
-            && ui.input(|input| input.key_pressed(egui::Key::Space))
+            && (response.hovered() || self.dragging)
+            && !ui.ctx().text_edit_focused()
+            && (self.tool == Tool::Component || self.tool == Tool::Select)
+            && self.wire_segment_drag.is_none()
+            && self.wire_vertex_drag.is_none()
         {
-            self.preview_rotation = (self.preview_rotation + 90) % 360;
+            if !self.dragging
+                && self.tool == Tool::Select
+                && self.selection.ids.len() > 1
+                && ui.input(|i| {
+                    !i.modifiers.ctrl && !i.modifiers.command && i.key_pressed(egui::Key::Space)
+                })
+            {
+                self.rotate_selection(if ui.input(|i| i.modifiers.shift) {
+                    90
+                } else {
+                    270
+                });
+            }
+            let part = state
+                .schematic
+                .components
+                .iter()
+                .find(|c| Some(c.id) == self.selection.single());
+            let active = self.tool == Tool::Component || self.dragging;
+            if self.dragging
+                && self.drag_keep_connections
+                && ui.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::Space))
+            {
+                self.alternate_bend = !self.alternate_bend;
+                self.status = if self.alternate_bend {
+                    "Drag · alternate orthogonal bend"
+                } else {
+                    "Drag · default orthogonal bend"
+                }
+                .into();
+            }
+            let current = if active {
+                Some((self.preview_rotation, self.preview_mirrored))
+            } else {
+                part.map(|c| (c.rotation, c.mirrored))
+            };
+            if let Some((r, m)) = current {
+                let orientation = ui.input(|i| {
+                    if i.modifiers.command || i.modifiers.ctrl || i.modifiers.alt {
+                        return None;
+                    }
+                    if i.key_pressed(egui::Key::Space) {
+                        Some(((r + if i.modifiers.shift { 90 } else { 270 }) % 360, m))
+                    } else if active && i.key_pressed(egui::Key::X) {
+                        Some(((360 - r) % 360, !m))
+                    } else if active && i.key_pressed(egui::Key::Y) {
+                        Some(((540 - r) % 360, !m))
+                    } else {
+                        None
+                    }
+                });
+                if let Some((rotation, mirrored)) = orientation {
+                    if active {
+                        (self.preview_rotation, self.preview_mirrored) = (rotation, mirrored);
+                    } else if let Some(c) = part {
+                        self.orient_part(c, rotation, mirrored);
+                    }
+                }
+            }
         }
         if self.tab == Tab::Schematic
             && matches!(self.tool, Tool::Component | Tool::Label)
@@ -2660,20 +2790,16 @@ impl DesktopApp {
         }
         if self.dragging
             && self.route_drag.is_none()
-            && (self.tab != Tab::Pcb || !self.connected_tracks)
+            && self.tab == Tab::Pcb
+            && !self.connected_tracks
             && self.wire_vertex_drag.is_none()
             && self.wire_segment_drag.is_none()
             && ui.input(|input| input.key_pressed(egui::Key::Space))
         {
             self.preview_rotation = (self.preview_rotation + 90) % 360;
-            if self.tab == Tab::Pcb {
-                self.drag_offset = eda_engine::geometry::rotate(self.drag_offset, 90, false);
-            }
+            self.drag_offset = eda_engine::geometry::rotate(self.drag_offset, 90, false);
         }
-        if self.tab == Tab::Pcb
-            && self.dragging
-            && ui.input(|i| i.pointer.button_pressed(egui::PointerButton::Secondary))
-        {
+        if self.dragging && ui.input(|i| i.pointer.button_pressed(egui::PointerButton::Secondary)) {
             self.dragging = false;
             self.route_drag = None;
             self.pcb_ui.clear_gesture();
@@ -2717,11 +2843,13 @@ impl DesktopApp {
                         rejected_wire_drag = Some((position, error));
                     }
                 } else if let Some(id) = self.selection.single()
-                    && let Err(error) = eda_engine::commands::move_schematic_component_with_grid(
+                    && let Err(error) = eda_engine::commands::transform_schematic_component(
                         &mut state,
                         id,
                         position,
                         self.preview_rotation,
+                        self.preview_mirrored,
+                        self.schematic_wiring(),
                         grid_native_step(self.grid),
                     )
                 {
@@ -2897,7 +3025,7 @@ impl DesktopApp {
                     &view,
                     symbol,
                     position,
-                    self.preview_rotation,
+                    (self.preview_rotation, self.preview_mirrored),
                     (&component.designator, &component.value),
                     Color32::from_rgb(195, 40, 40),
                 );
@@ -3062,7 +3190,7 @@ impl DesktopApp {
                         &view,
                         symbol,
                         position,
-                        self.preview_rotation,
+                        (self.preview_rotation, self.preview_mirrored),
                         (&self.designator, &self.value),
                         Color32::YELLOW,
                     );
@@ -3583,6 +3711,24 @@ impl DesktopApp {
                 };
                 if let Some((position, rotation)) = component {
                     self.preview_rotation = rotation;
+                    self.alternate_bend = false;
+                    if self.tab == Tab::Schematic {
+                        self.preview_mirrored = state
+                            .schematic
+                            .components
+                            .iter()
+                            .find(|c| Some(c.id) == self.selection.single())
+                            .is_some_and(|c| c.mirrored);
+                        self.drag_keep_connections = self.next_drag_mode.take().unwrap_or(
+                            self.preferences.always_drag ^ ui.input(|i| i.modifiers.ctrl),
+                        );
+                        self.status = if self.drag_keep_connections {
+                            "Drag · attached wires follow"
+                        } else {
+                            "Move · wires stay in place"
+                        }
+                        .into();
+                    }
                     let pointer = view.native(origin, self.grid);
                     if self.tab == Tab::Pcb {
                         self.status = if self.connected_tracks {
@@ -3599,6 +3745,28 @@ impl DesktopApp {
                     };
                     self.dragging = true;
                 }
+            }
+            if self.tab == Tab::Schematic
+                && response.clicked()
+                && let Some(keep) = self.next_drag_mode
+            {
+                if let Some(id) =
+                    component_at_with_radius(&state, Tab::Schematic, &view, pointer, 8.)
+                    && let Some(c) = state.schematic.components.iter().find(|c| c.id == id)
+                {
+                    self.next_drag_mode = None;
+                    self.selection.replace(Some(id));
+                    self.drag_offset = Point::new(c.position.x - point.x, c.position.y - point.y);
+                    self.preview_rotation = c.rotation;
+                    self.preview_mirrored = c.mirrored;
+                    self.drag_keep_connections = keep;
+                    self.alternate_bend = false;
+                    self.dragging = true;
+                    self.pcb_ui.click_to_place = true;
+                    self.status =
+                        "Click to place · Space rotates · X/Y mirror · Esc cancels".into();
+                }
+                return;
             }
             if response.clicked() && !self.pcb_ui.click_to_place {
                 match (self.tab, self.tool) {
@@ -3622,6 +3790,7 @@ impl DesktopApp {
                                 }
                             };
                             self.execute(Command::AddComponent {
+                                mirrored: self.preview_mirrored,
                                 cut_wire: cut.map(|c| c.wire_id),
                                 footprint_id: self.placement_footprint,
                                 sheet_id: sheet.id,
@@ -3804,18 +3973,22 @@ impl DesktopApp {
                         }
                     } else if let Some(component_id) = self.selection.single() {
                         let mut candidate = self.state.clone().expect("open schematic state");
-                        match eda_engine::commands::move_schematic_component_with_grid(
+                        match eda_engine::commands::transform_schematic_component(
                             &mut candidate,
                             component_id,
                             position,
                             self.preview_rotation,
+                            self.preview_mirrored,
+                            self.schematic_wiring(),
                             grid_native_step(self.grid),
                         ) {
-                            Ok(_) => self.execute(Command::MoveSchematicComponent {
+                            Ok(_) => self.execute(Command::TransformSchematicComponent {
+                                mirrored: self.preview_mirrored,
+                                wiring: self.schematic_wiring(),
                                 component_id,
                                 position: coordinate(position),
                                 rotation: self.preview_rotation,
-                                snap_grid_native: Some(grid_native_step(self.grid)),
+                                snap_grid_native: grid_native_step(self.grid),
                             }),
                             Err(error) => self.status = format!("Drag rejected: {error}"),
                         }
@@ -4089,6 +4262,8 @@ impl DesktopApp {
                 self.finish_outline();
                 return;
             }
+            self.next_drag_mode = None;
+            self.block_editor.cancel();
             self.board_edge = None;
             self.selection.origin = None;
             self.label_drag = None;
@@ -4108,6 +4283,9 @@ impl DesktopApp {
             return;
         }
         let editor_shortcuts = !ui.ctx().egui_wants_keyboard_input() && self.tab != Tab::OutputJob;
+        if editor_shortcuts && self.tab == Tab::Schematic && !egui::Popup::is_any_open(ui.ctx()) {
+            self.block_keys(ui);
+        }
         if editor_shortcuts
             && self.tab == Tab::Pcb
             && ui.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::M))
@@ -4222,24 +4400,44 @@ impl DesktopApp {
                 }
             });
             if let Some((dx, dy)) = nudge
-                && let Some(component) = self.state.as_ref().and_then(|state| {
-                    state
-                        .schematic
+                && self.tool == Tool::Select
+                && !self.dragging
+                && !self.block_editor.busy()
+                && !self.selection.ids.is_empty()
+            {
+                if let Some(c) = self.state.as_ref().and_then(|s| {
+                    s.schematic
                         .components
                         .iter()
-                        .find(|component| Some(component.id) == self.selection.single())
-                })
-                && let (Some(x), Some(y)) = (
-                    component.position.x.checked_add(dx),
-                    component.position.y.checked_add(dy),
-                )
-            {
-                self.execute(Command::MoveSchematicComponent {
-                    component_id: component.id,
-                    position: coordinate(Point::new(x, y)),
-                    rotation: component.rotation,
-                    snap_grid_native: Some(grid_native_step(self.grid)),
-                });
+                        .find(|c| Some(c.id) == self.selection.single())
+                }) {
+                    if let (Some(x), Some(y)) =
+                        (c.position.x.checked_add(dx), c.position.y.checked_add(dy))
+                    {
+                        self.execute(Command::TransformSchematicComponent {
+                            component_id: c.id,
+                            position: coordinate(Point::new(x, y)),
+                            rotation: c.rotation,
+                            mirrored: c.mirrored,
+                            wiring: if self.preferences.always_drag {
+                                eda_engine::commands::SchematicWiring::Drag
+                            } else {
+                                eda_engine::commands::SchematicWiring::Move
+                            },
+                            snap_grid_native: grid_native_step(self.grid),
+                        });
+                    }
+                } else {
+                    self.execute(Command::RepositionSchematicSelection {
+                        object_ids: self.selection.ids.clone(),
+                        transform: eda_engine::schematic_selection::Transform {
+                            anchor: Point::default(),
+                            destination: Point::new(dx, dy),
+                            rotation: 0,
+                        },
+                        keep_connections: self.preferences.always_drag,
+                    });
+                }
             }
         }
         if self.tab == Tab::Pcb
@@ -4402,6 +4600,7 @@ impl eframe::App for DesktopApp {
         self.constraint_manager(ui);
         self.floating_panel(ui.ctx());
         self.preferences_window(ui.ctx());
+        self.offset_dialog(ui.ctx());
         if self.library_browser.open
             && let Some((part, chosen)) = self.library_browser.show(ui.ctx())
         {
@@ -4417,6 +4616,7 @@ impl eframe::App for DesktopApp {
                 self.placement_footprint = Some(chosen);
                 self.preview_pin = None;
                 self.preview_rotation = 0;
+                self.preview_mirrored = false;
                 self.value = name;
                 if let Some(state) = &self.state {
                     self.designator = next_designator(state, symbol_id);
@@ -4600,7 +4800,7 @@ fn schematic_object_bounds(state: &ProjectState) -> Option<(Point, Point)> {
                 symbol_body_corners(symbol)
                     .into_iter()
                     .chain(symbol.pins.iter().map(|p| p.position))
-                    .map(|p| symbol_world(part.position, p, part.rotation)),
+                    .map(|p| symbol_world(part.position, p, (part.rotation, part.mirrored))),
             );
         }
     }
@@ -4802,7 +5002,11 @@ fn component_at_with_radius(
             let corners: Vec<_> = symbol_body_corners(symbol)
                 .into_iter()
                 .map(|local| {
-                    view.screen(symbol_world(component.position, local, component.rotation))
+                    view.screen(symbol_world(
+                        component.position,
+                        local,
+                        (component.rotation, component.mirrored),
+                    ))
                 })
                 .collect();
             if Rect::from_points(&corners).expand(8.0).contains(pointer) {
@@ -4812,7 +5016,7 @@ fn component_at_with_radius(
                 let at = view.screen(symbol_world(
                     component.position,
                     pin.position,
-                    component.rotation,
+                    (component.rotation, component.mirrored),
                 ));
                 gap = gap.min(at.distance_sq(pointer));
             }
@@ -5021,17 +5225,8 @@ fn wire_segment_at(
         .map(|(index, _)| (wire_id, index))
 }
 
-fn rotate_schematic_point(point: Point, rotation: u16) -> Point {
-    match rotation {
-        90 => Point::new(-point.y, point.x),
-        180 => Point::new(-point.x, -point.y),
-        270 => Point::new(point.y, -point.x),
-        _ => point,
-    }
-}
-
-fn symbol_world(position: Point, local: Point, rotation: u16) -> Point {
-    let rotated = rotate_schematic_point(local, rotation);
+fn symbol_world(position: Point, local: Point, orientation: (u16, bool)) -> Point {
+    let rotated = eda_engine::geometry::rotate(local, orientation.0, orientation.1);
     Point::new(position.x + rotated.x, position.y + rotated.y)
 }
 
@@ -5091,7 +5286,11 @@ fn schematic_hotspot_at(
             continue;
         };
         for pin in &symbol.pins {
-            let position = symbol_world(component.position, pin.position, component.rotation);
+            let position = symbol_world(
+                component.position,
+                pin.position,
+                (component.rotation, component.mirrored),
+            );
             let gap = view.screen(position).distance_sq(pointer);
             if gap <= 12.0_f32.powi(2) && nearest.is_none_or(|(best, _)| gap < best) {
                 nearest = Some((gap, position));
@@ -5167,7 +5366,7 @@ fn draw_symbol(
     view: &View,
     symbol: &eda_model::Symbol,
     position: Point,
-    rotation: u16,
+    rotation: (u16, bool),
     labels: (&str, &str),
     color: Color32,
 ) -> Vec<Rect> {
@@ -5425,7 +5624,11 @@ fn label_ink_penalty(
             let corners: Vec<_> = symbol_body_corners(symbol)
                 .into_iter()
                 .map(|local| {
-                    view.screen(symbol_world(component.position, local, component.rotation))
+                    view.screen(symbol_world(
+                        component.position,
+                        local,
+                        (component.rotation, component.mirrored),
+                    ))
                 })
                 .collect();
             if inner.intersects(Rect::from_points(&corners).expand(2.0)) {
@@ -5490,7 +5693,7 @@ fn draw_schematic(
                 view,
                 symbol,
                 component.position,
-                component.rotation,
+                (component.rotation, component.mirrored),
                 (
                     &component.designator,
                     eda_engine::variants::effective(variant, component.id, &component.value).1,
@@ -5499,7 +5702,11 @@ fn draw_schematic(
             ));
             if variant.is_some() {
                 let points = symbol_body_corners(symbol).map(|at| {
-                    view.screen(symbol_world(component.position, at, component.rotation))
+                    view.screen(symbol_world(
+                        component.position,
+                        at,
+                        (component.rotation, component.mirrored),
+                    ))
                 });
                 variants::mark_absent(painter, Rect::from_points(&points), variant, component.id);
             }
@@ -6427,7 +6634,11 @@ mod workspace_tests {
             .find(|symbol| symbol.id == component.symbol_id)
             .expect("fixture symbol");
         let pin = symbol.pins.get(1).expect("second pin");
-        let hotspot = symbol_world(component.position, pin.position, component.rotation);
+        let hotspot = symbol_world(
+            component.position,
+            pin.position,
+            (component.rotation, component.mirrored),
+        );
         let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 800.0));
         let view = View {
             rect,
@@ -6462,7 +6673,11 @@ mod workspace_tests {
             rect,
             camera: Camera::fit(rect, bounds(&state, Tab::Schematic)),
         };
-        let pointer = view.screen(symbol_world(component.position, center, component.rotation));
+        let pointer = view.screen(symbol_world(
+            component.position,
+            center,
+            (component.rotation, component.mirrored),
+        ));
         assert_eq!(
             component_at_with_radius(&state, Tab::Schematic, &view, pointer, 8.),
             Some(component.id)

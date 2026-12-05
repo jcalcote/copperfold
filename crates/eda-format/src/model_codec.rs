@@ -225,7 +225,7 @@ fn known_fields(kind: u8, stream: &str, tag: u16) -> Option<&'static [u16]> {
         (1, "Main", 1) => Some(&[
             1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18,
         ]),
-        (1, "Main", 2) => Some(&[1, 2, 3, 4, 5, 6, 7, 8]),
+        (1, "Main", 2) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9]),
         (1, "Main", 3) => Some(&[1, 2]),
         (1, "Main", 4) => Some(&[1, 2, 3]),
         (1, "Main", 5) => Some(&[1, 2, 3, 4]),
@@ -376,6 +376,9 @@ pub fn encode_schematic(model: &Schematic) -> Result<NativeDocument, FormatError
             text(6, &component.value),
             uuid(8, component.sheet_id),
         ];
+        if component.mirrored {
+            fields.push(boolean(9, true));
+        }
         if let Some(footprint) = component.footprint_id {
             fields.push(uuid(7, footprint));
         }
@@ -494,6 +497,7 @@ pub fn decode_schematic(doc: &NativeDocument) -> Result<Schematic, FormatError> 
                 symbol_id: read_uuid(row, 1)?,
                 position: point(row, 2, 3)?,
                 rotation: read_small(row, 4)?,
+                mirrored: read_optional_bool(row, 9)?.unwrap_or(false),
                 designator: read_text(row, 5)?,
                 value: read_text(row, 6)?,
                 footprint_id: read_optional_uuid(row, 7)?,

@@ -71,7 +71,11 @@ pub fn erc(state: &ProjectState) -> Vec<Finding> {
                     footprint.pads.iter().find(|pad| pad.number == pin.number)
                 };
                 let pin_position = || {
-                    let delta = crate::geometry::rotate(pin.position, component.rotation, false);
+                    let delta = crate::geometry::rotate(
+                        pin.position,
+                        component.rotation,
+                        component.mirrored,
+                    );
                     eda_model::Point::new(
                         component.position.x + delta.x,
                         component.position.y + delta.y,

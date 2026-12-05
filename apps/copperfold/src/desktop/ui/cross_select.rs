@@ -148,7 +148,11 @@ impl DesktopApp {
                     ))
                     .clicked()
             {
-                let delta = eda_engine::geometry::rotate(pin.position, component.rotation, false);
+                let delta = eda_engine::geometry::rotate(
+                    pin.position,
+                    component.rotation,
+                    component.mirrored,
+                );
                 let at = Point::new(
                     component.position.x + delta.x,
                     component.position.y + delta.y,
@@ -184,7 +188,7 @@ impl DesktopApp {
                 continue;
             };
             for pin in &symbol.pins {
-                let point = symbol_world(c.position, pin.position, c.rotation);
+                let point = symbol_world(c.position, pin.position, (c.rotation, c.mirrored));
                 let is_sheet = self.tab == Tab::Schematic;
                 let dist = view.screen(point).distance_sq(pos);
                 if is_sheet && dist > 100. {

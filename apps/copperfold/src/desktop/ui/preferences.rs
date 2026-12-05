@@ -6,6 +6,8 @@ use std::{io::Write, path::PathBuf};
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub(super) struct Preferences {
+    pub reset_designators_on_paste: bool,
+    pub always_drag: bool,
     pub optimize_wires: bool,
     pub components_cut_wires: bool,
     pub directional_selection: bool,
@@ -15,6 +17,8 @@ pub(super) struct Preferences {
 impl Default for Preferences {
     fn default() -> Self {
         Self {
+            reset_designators_on_paste: true,
+            always_drag: true,
             optimize_wires: true,
             components_cut_wires: true,
             directional_selection: true,
@@ -164,6 +168,7 @@ enum PreferencePage {
     Wheel,
     General,
     Wiring,
+    Graphical,
     Sheet,
 }
 impl DesktopApp {
@@ -195,6 +200,11 @@ impl DesktopApp {
                     );
                     ui.strong("Schematic");
                     ui.selectable_value(&mut dialog.page, PreferencePage::Wiring, "General");
+                    ui.selectable_value(
+                        &mut dialog.page,
+                        PreferencePage::Graphical,
+                        "Graphical Editing",
+                    );
                     ui.selectable_value(&mut dialog.page, PreferencePage::Sheet, "Default sheet");
                 });
                 ui.add_space(4.);
@@ -221,6 +231,13 @@ impl DesktopApp {
                                 {
                                     edit_sheet = true;
                                 }
+                            } else if dialog.page == PreferencePage::Graphical {
+                                ui.heading("Graphical Editing");
+                                ui.checkbox(&mut draft.always_drag, "Always Drag");
+                                ui.checkbox(
+                                    &mut draft.reset_designators_on_paste,
+                                    "Reset Parts Designators on Paste",
+                                );
                             } else if dialog.page == PreferencePage::Wiring {
                                 ui.heading("Schematic wiring");
                                 ui.checkbox(&mut draft.optimize_wires, "Optimize Wires & Buses");
@@ -252,6 +269,9 @@ impl DesktopApp {
                 if ui.button("Restore page defaults").clicked() {
                     if dialog.page == PreferencePage::Sheet {
                         draft.new_sheet = Default::default();
+                    } else if dialog.page == PreferencePage::Graphical {
+                        draft.reset_designators_on_paste = true;
+                        draft.always_drag = true;
                     } else if dialog.page == PreferencePage::Wiring {
                         draft.components_cut_wires = true;
                         draft.optimize_wires = true;

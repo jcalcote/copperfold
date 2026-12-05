@@ -97,6 +97,7 @@ fn stale_edit_rejected_and_undo_advances_revisions() {
     let mut engine = Engine::new(state);
     let r0 = engine.revision();
     let command = Command::AddComponent {
+        mirrored: false,
         cut_wire: None,
         footprint_id: None,
         sheet_id,

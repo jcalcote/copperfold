@@ -42,15 +42,6 @@ impl DisjointSet {
     }
 }
 
-fn rotated(point: Point, rotation: u16) -> Point {
-    match rotation {
-        90 => Point::new(-point.y, point.x),
-        180 => Point::new(-point.x, -point.y),
-        270 => Point::new(point.y, -point.x),
-        _ => point,
-    }
-}
-
 pub(crate) fn on_segment(p: Point, a: Point, b: Point) -> bool {
     let cross = (i128::from(p.x) - i128::from(a.x)) * (i128::from(b.y) - i128::from(a.y))
         - (i128::from(p.y) - i128::from(a.y)) * (i128::from(b.x) - i128::from(a.x));
@@ -84,7 +75,7 @@ pub fn schematic_junctions(state: &ProjectState) -> Vec<(Id, Point)> {
 }
 
 fn pin_position(c: &eda_model::schematic::Component, local: Point) -> Point {
-    let delta = rotated(local, c.rotation);
+    let delta = crate::geometry::rotate(local, c.rotation, c.mirrored);
     Point::new(c.position.x + delta.x, c.position.y + delta.y)
 }
 

@@ -74,7 +74,8 @@ def main():
             "eda.schematic_set_grid", "eda.filter_objects", "eda.testpoint_report",
             "eda.set_probe_style", "eda.set_probe_usage", "eda.outputs_set_fabrication",
             "eda.arrange_components", "eda.pcb_manage_testpoints", "eda.pcb_set_testpoint", "eda.pcb_set_pad_probe_access",
-            "eda.schematic_move_wire_segment",
+            "eda.schematic_move_wire_segment", "eda.schematic_transform_component",
+            "eda.schematic_copy_selection", "eda.schematic_paste_selection", "eda.schematic_reposition_selection",
         } <= names
         for tool in tools:
             schema = tool["inputSchema"]
@@ -90,6 +91,20 @@ def main():
         matched = request("tools/call", {"name": "eda.filter_objects", "arguments": {
             "document_id": schematic_id, "expression": "IsPart And Designator Like 'J?'"}})["structuredContent"]
         assert matched["project_revision"] == revision and len(matched["result"]["object_ids"]) == 3, matched
+        def call(name, arguments):
+            return request("tools/call", {"name": name, "arguments": arguments})["structuredContent"]
+
+        part_id = matched["result"]["object_ids"][0]
+        block = call("eda.schematic_copy_selection", {"object_ids": [part_id]})["block"]
+        part = block["components"][0]
+        transform = {"anchor": part["position"], "destination": {"x": 2000000, "y": 2000000}, "rotation": 90}
+        pasted = call("eda.schematic_paste_selection", {"expected_revision": revision, "sheet_id": part["sheet_id"],
+                      "block": block, "transform": transform, "reset_designators": True})
+        assert pasted["error_code"] is None, pasted
+        tx = pasted["result"]["transaction_id"]
+        undo = call("eda.history_undo", {"expected_revision": pasted["project_revision"], "transaction_id": tx})
+        assert undo["error_code"] is None, undo
+        revision = undo["project_revision"]
         probes = request("tools/call", {"name": "eda.testpoint_report", "arguments": {
             "stage": "fabrication"}})["structuredContent"]
         assert probes["project_revision"] == revision and probes["result"]["sites"] == [], probes

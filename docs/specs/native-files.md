@@ -132,3 +132,5 @@ The optional `[extension.variant.<uuid>]` manifest section stores quoted name an
 A variant can store `vary_paste = 1`. Omission uses the common stencil. The named release manifest includes its assembly variant UUID, display name and project manifest revision.
 
 Placed PCB pad tag 42 uses optional boolean fields 7–10 for fabrication top/bottom and assembly top/bottom and field 11 for explicit component-side assembly access. Via tag 45 uses optional booleans 9–12 for the same four assignments. An absent flag is false.
+
+Schematic Main component record field 9 stores a Boolean local-X reflection applied before rotation. Writers omit it for the default unmirrored state, preserving existing fixture bytes. When present it is marked required so a reader that cannot interpret mirrored electrical pin positions rejects the document. The pin and footprint binding records keep their persistent IDs. Added 2026-12-04.

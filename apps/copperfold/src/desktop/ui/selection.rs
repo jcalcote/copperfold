@@ -60,6 +60,15 @@ impl Selection {
     pub fn contains(&self, id: Id) -> bool {
         self.ids.binary_search(&id).is_ok()
     }
+    pub(super) fn hit_selected(&self, at: Pos2, revision: Option<ProjectRevision>) -> bool {
+        self.geometry.as_ref().is_some_and(|(k, g)| {
+            k.revision == revision
+                && k.editor == Tab::Schematic
+                && g.matching(Rect::from_center_size(at, Vec2::splat(7.)), true)
+                    .iter()
+                    .any(|id| self.contains(*id))
+        })
+    }
     pub fn single(&self) -> Option<Id> {
         match self.ids.as_slice() {
             [id] => Some(*id),
@@ -226,7 +235,8 @@ impl DesktopApp {
                 for c in &state.schematic.components {
                     if let Some(symbol) = state.symbols.symbols.iter().find(|s| s.id == c.symbol_id)
                     {
-                        let at = |q| view.screen(symbol_world(c.position, q, c.rotation));
+                        let at =
+                            |q| view.screen(symbol_world(c.position, q, (c.rotation, c.mirrored)));
                         let bounds = Rect::from_points(&symbol_body_corners(symbol).map(at));
                         geom.add(c.id, rect_shape(bounds));
                         for pin in &symbol.pins {

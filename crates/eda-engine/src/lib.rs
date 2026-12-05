@@ -38,5 +38,6 @@ pub mod probe_rules;
 pub mod testpoints;
 mod wire_slide;
 
+pub mod schematic_selection;
 pub mod unroute;
 pub mod wire_insert;

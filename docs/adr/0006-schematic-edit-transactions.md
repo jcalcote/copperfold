@@ -28,3 +28,9 @@ A rail slide validates the groups of physically connected wires, pins, labels an
 ### 2026-12-04 · Inserting a placed component into a wire
 
 An AddComponent transaction may identify a wire to cut. The desktop proposes an aligned origin and the engine verifies both pin sites and protects intervening connections before it places the part and changes the wire records. One Undo restores both the previous component list and the original wire. Supplying the target explicitly preserves ordinary placement for existing callers. [Desktop and command verification](../verification/series-resistor/README.md)
+
+### 2026-12-04 · Component orientation and group editing
+
+A schematic instance owns its rotation and local mirror flag. Rendering, graphical picks, pin-to-wire connectivity and placement use the instance transform. Library symbols and pin-to-pad bindings retain their identities. Plain Move can deliberately change connectivity. Connected Drag checks physical islands before accepting component or group movement. Undo covers the selected objects and all affected boundary wires together.
+
+Copy captures values and bindings at copy time. Paste creates fresh identities in the owning project and retains named-net semantics. The sheet editor and MCP submit the same revision-checked mutations. [Interaction contract](../specs/ui.md#edit-a-placed-part-or-a-wired-selection-2026-12-04) · [Power IO verification](../verification/schematic-editing/README.md)

@@ -404,6 +404,7 @@ pub fn power_io() -> ProjectState {
             pins,
         });
         components.push(Component {
+            mirrored: false,
             id: component_id,
             sheet_id,
             symbol_id,

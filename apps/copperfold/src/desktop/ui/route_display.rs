@@ -155,7 +155,9 @@ impl DesktopApp {
                 Tool::Component if self.placement_paused => {
                     "Placement paused · edit Properties, then Resume".into()
                 }
-                Tool::Component => "Place Component · Space rotates · Tab edits properties".into(),
+                Tool::Component => {
+                    "Place Component · Space rotates · X/Y mirror · Tab edits properties".into()
+                }
                 Tool::Label => "Net Label · click a wire to attach".into(),
                 Tool::Junction => "Manual Junction · click to place".into(),
                 _ => return,
@@ -225,7 +227,8 @@ impl DesktopApp {
                         ],
                         Tool::Component => &[
                             ("Click", "Place part"),
-                            ("Space", "Rotate"),
+                            ("Space / Shift+Space", "Rotate left / right"),
+                            ("X / Y", "Flip horizontally / vertically"),
                             ("Tab", "Edit placement properties"),
                             ("Esc", "Leave placement"),
                         ],
