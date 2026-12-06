@@ -27,7 +27,7 @@ cp fixtures/power_io_routed/*.eda* "$board_dir/"
 
 To try **Update PCB** from the beginning, substitute `fixtures/power_io` in the copy command above. That version has the populated schematic and an empty PCB. [Power IO starter](fixtures/power_io/README.md) · [Desktop walkthrough](docs/verification/gate4-power-io/README.md)
 
-To add a part, open **Components → Import Library Part…** on a schematic. The first search downloads the official LibrePCB catalog. Search by device or part number, preview its pin-to-pad mapping and choose **Import into project**, then **Place**. [Library coverage and limitations](docs/specs/library-import.md)
+To add a part, open **Components → Import Library Part…** on a schematic. The default provider downloads the official LibrePCB catalog on first search. To use a downloaded SnapMagic part, select **SnapMagic Search (formerly SnapEDA) → Open ZIP…** and choose its modern KiCad export. Search by device or part number, preview its pin-to-pad mapping and choose **Import into project**, then **Place**. [Library coverage and limitations](docs/specs/library-import.md)
 
 For a smaller routing example, open a copy of `fixtures/catalog_power_io/design.edaproj` with its sibling documents. This is the four-component LED board with two headers, **D1**, and **R1**. [LED example](fixtures/catalog_power_io/README.md) · [Track and component drag examples](docs/verification/catalog-power-io/README.md)
 

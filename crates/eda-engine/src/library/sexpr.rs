@@ -7,7 +7,7 @@ pub enum Node {
 }
 
 impl Node {
-    fn items(&self) -> &[Node] {
+    pub(super) fn items(&self) -> &[Node] {
         match self {
             Self::List(items) => items,
             Self::Atom(_) => &[],

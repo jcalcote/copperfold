@@ -441,3 +441,93 @@ fn offline_alternate_placement_binds_to_the_selected_model() {
         );
     }
 }
+
+#[test]
+fn snapmagic_zip_and_folder_preserve_geometry_and_project_owned_model() {
+    use std::io::Write;
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("package");
+    copy_tree(
+        &fixture_path().with_file_name("copperfold-kicad-sample"),
+        &source,
+    );
+    let model = "ISO-10303-21;\nEND-ISO-10303-21;";
+    fs::write(source.join("CF-D2.step"), model).unwrap();
+    let archive = dir.path().join("renamed.zip");
+    let mut zip = zip::ZipWriter::new(fs::File::create(&archive).unwrap());
+    for entry in fs::read_dir(&source).unwrap() {
+        let e = entry.unwrap();
+        zip.start_file(
+            e.file_name().to_str().unwrap(),
+            zip::write::SimpleFileOptions::default(),
+        )
+        .unwrap();
+        zip.write_all(&fs::read(e.path()).unwrap()).unwrap();
+    }
+    zip.finish().unwrap();
+    let reader = |path: &Path| open_source("snapmagic", path.to_str().unwrap()).unwrap();
+    let part = reader(&archive).resolve("CF-D2").unwrap();
+    assert_eq!(reader(&source).resolve("CF-D2").unwrap(), part);
+    let cathode = part
+        .footprint
+        .pads
+        .iter()
+        .find(|p| p.number == "K")
+        .unwrap();
+    assert_eq!(cathode.position, Point::new(mm("2"), mm("-1")));
+    assert_eq!(cathode.mask_expansion, Some(mm("0.1")));
+    let fp = source.join("CF-AXIAL.kicad_mod");
+    let original = fs::read_to_string(&fp).unwrap();
+    fs::write(&fp, original.replace("thru_hole rect", "thru_hole custom")).unwrap();
+    assert!(format!("{:#}", reader(&source).resolve("CF-D2").unwrap_err()).contains("pad K"));
+    fs::write(&fp, &original).unwrap();
+    fs::copy(&fp, source.join("other.kicad_mod")).unwrap();
+    assert!(
+        reader(&source)
+            .resolve("CF-D2")
+            .unwrap_err()
+            .to_string()
+            .contains("ambiguous")
+    );
+    fs::remove_file(fp).unwrap();
+    fs::remove_file(source.join("other.kicad_mod")).unwrap();
+    assert!(
+        reader(&source)
+            .resolve("CF-D2")
+            .unwrap_err()
+            .to_string()
+            .contains("missing footprint")
+    );
+    fs::remove_dir_all(source).unwrap();
+    fs::remove_file(archive).unwrap();
+    let mut engine = Engine::new(fixture::empty_project("Package import"));
+    engine.execute(engine.revision(), import(&part)).unwrap();
+    assert!(
+        engine
+            .execute(engine.revision(), import(&part))
+            .unwrap()
+            .transaction_id
+            .is_none()
+    );
+    let path = dir.path().join("part.edaproj");
+    eda_format::project_io::save_all(&path, engine.snapshot()).unwrap();
+    let state = eda_format::project_io::load_project(&path).unwrap();
+    let restored = state
+        .symbols
+        .symbols
+        .iter()
+        .find(|s| s.id == part.symbol.id)
+        .unwrap();
+    assert_eq!(
+        restored
+            .import
+            .as_ref()
+            .unwrap()
+            .step_model
+            .as_ref()
+            .unwrap()
+            .contents,
+        model
+    );
+    assert!(state.footprints.footprints.contains(&part.footprint));
+}

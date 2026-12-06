@@ -4,6 +4,7 @@ mod librepcb;
 mod official;
 mod registry;
 mod sexpr;
+mod snapmagic;
 
 use anyhow::{Context, Result, ensure};
 use eda_model::{Footprint, PadShape, Symbol};
@@ -115,14 +116,24 @@ pub struct Provider {
     connect: fn(&str) -> Result<Box<dyn LibrarySource>>,
 }
 
-pub const PROVIDERS: &[Provider] = &[Provider {
-    key: "librepcb",
-    name: "LibrePCB",
-    locator_label: "Official LibrePCB catalog (downloads once) or a local library folder",
-    default_locator: "official:all",
-    folder_picker: true,
-    connect: |locator| Ok(Box::new(librepcb::LibrePcb::open(locator)?)),
-}];
+pub const PROVIDERS: &[Provider] = &[
+    Provider {
+        key: "librepcb",
+        name: "LibrePCB",
+        locator_label: "Official LibrePCB catalog (downloads once) or a local library folder",
+        default_locator: "official:all",
+        folder_picker: true,
+        connect: |locator| Ok(Box::new(librepcb::LibrePcb::open(locator)?)),
+    },
+    Provider {
+        key: "snapmagic",
+        name: "SnapMagic Search (formerly SnapEDA)",
+        locator_label: "Downloaded KiCad package",
+        folder_picker: true,
+        default_locator: "",
+        connect: |locator| Ok(Box::new(snapmagic::Package::open(locator)?)),
+    },
+];
 
 /// The adapter interprets its locator. Search results carry opaque device keys.
 pub fn open_source(provider: &str, locator: &str) -> Result<Box<dyn LibrarySource>> {

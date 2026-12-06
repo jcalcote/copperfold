@@ -276,6 +276,8 @@ pub enum ElectricalType {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ImportOrigin {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step_model: Option<StepModel>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub alternate_footprint_ids: Vec<Id>,
     pub provider: String,
@@ -283,6 +285,13 @@ pub struct ImportOrigin {
     pub revision: String,
     pub prefix: String,
     pub footprint_id: Id,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StepModel {
+    pub name: String,
+    pub contents: String,
+    pub placement: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -342,6 +351,8 @@ pub enum PadShape {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FootprintPad {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mask_expansion: Option<i64>,
     pub id: Id,
     pub number: String,
     pub position: Point,

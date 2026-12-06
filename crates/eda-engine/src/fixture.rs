@@ -33,6 +33,7 @@ fn pad(
     shape: PadShape,
 ) -> FootprintPad {
     FootprintPad {
+        mask_expansion: None,
         id: Id::new_v4(),
         number: number.into(),
         position,

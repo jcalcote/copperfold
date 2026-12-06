@@ -1,0 +1,261 @@
+//! Local, modern KiCad packages downloaded from SnapMagic Search.
+mod geometry;
+use super::{LibraryEntry, LibraryPart, LibrarySource, sexpr::Node};
+use anyhow::{Context, Result, bail, ensure};
+use eda_model::{
+    Id, Symbol,
+    schematic::{ImportOrigin, StepModel},
+};
+use sha2::{Digest, Sha256};
+use std::{collections::BTreeMap, fs, io::Read, path::Path};
+
+const FILE_LIMIT: u64 = 8 * 1024 * 1024;
+#[derive(Default)]
+pub(super) struct Package {
+    files: BTreeMap<String, String>,
+    symbols: BTreeMap<String, (String, Node)>,
+    footprints: BTreeMap<String, Vec<(String, Node)>>,
+    size: u64,
+}
+fn property<'a>(symbol: &'a Node, name: &str) -> Option<&'a str> {
+    symbol
+        .children("property")
+        .find(|p| p.atom(1).ok() == Some(name))
+        .and_then(|p| p.atom(2).ok())
+}
+fn id(owner: &str, kind: &str, key: &str) -> Id {
+    let digest = Sha256::digest(format!("copperfold/snapmagic/{owner}\0{kind}\0{key}"));
+    uuid::Builder::from_custom_bytes(digest[..16].try_into().unwrap()).into_uuid()
+}
+impl Package {
+    pub fn open(locator: &str) -> Result<Self> {
+        let path = Path::new(locator);
+        let mut pkg = Self::default();
+        if path.is_dir() {
+            let mut dirs = vec![path.to_owned()];
+            let mut count = 0;
+            while let Some(dir) = dirs.pop() {
+                for entry in fs::read_dir(dir)? {
+                    let e = entry?;
+                    count += 1;
+                    ensure!(count <= 4096, "too many package entries");
+                    let ty = e.file_type()?;
+                    ensure!(!ty.is_symlink(), "symlink in package");
+                    if ty.is_dir() {
+                        dirs.push(e.path());
+                    } else if ty.is_file() {
+                        let entry_path = e.path();
+                        let name = entry_path
+                            .strip_prefix(path)?
+                            .to_str()
+                            .context("non-UTF-8 filename")?
+                            .replace(std::path::MAIN_SEPARATOR, "/");
+                        pkg.read(&name, fs::File::open(entry_path)?)?;
+                    }
+                }
+            }
+        } else {
+            let mut zip = zip::ZipArchive::new(fs::File::open(path)?)?;
+            ensure!(zip.len() <= 4096, "too many package entries");
+            for i in 0..zip.len() {
+                let entry = zip.by_index(i)?;
+                let name = entry.name()?.into_owned();
+                ensure!(
+                    entry.enclosed_name().is_some()
+                        && !name.contains(['\\', ':'])
+                        && !name.split('/').any(|p| p == ".."),
+                    "unsafe ZIP entry {name}"
+                );
+                if entry.is_file() {
+                    pkg.read(&name, entry)?;
+                }
+            }
+        }
+        for (path, data) in &pkg.files {
+            if path.ends_with(".kicad_sym") {
+                let root = Node::parse(data)?;
+                ensure!(
+                    root.atom(0)? == "kicad_symbol_lib",
+                    "invalid symbol library"
+                );
+                if let Node::List(nodes) = root {
+                    for sym in nodes
+                        .into_iter()
+                        .filter(|n| n.atom(0).ok() == Some("symbol"))
+                    {
+                        let name = sym.atom(1)?.to_owned();
+                        ensure!(
+                            pkg.symbols
+                                .insert(name.clone(), (path.clone(), sym))
+                                .is_none(),
+                            "ambiguous symbol {name}"
+                        );
+                    }
+                }
+            } else if path.ends_with(".kicad_mod") {
+                let fp = Node::parse(data)?;
+                ensure!(
+                    matches!(fp.atom(0)?, "module" | "footprint"),
+                    "invalid footprint in {path}"
+                );
+                pkg.footprints
+                    .entry(fp.atom(1)?.to_owned())
+                    .or_default()
+                    .push((path.clone(), fp));
+            }
+        }
+        ensure!(
+            !pkg.symbols.is_empty(),
+            "choose a modern KiCad export containing a .kicad_sym file"
+        );
+        Ok(pkg)
+    }
+    fn read(&mut self, name: &str, reader: impl Read) -> Result<()> {
+        if ![".kicad_sym", ".kicad_mod", ".step", ".stp"]
+            .iter()
+            .any(|e| name.to_ascii_lowercase().ends_with(e))
+        {
+            return Ok(());
+        }
+        let mut text = String::new();
+        let n = reader.take(FILE_LIMIT + 1).read_to_string(&mut text)? as u64;
+        self.size += n;
+        ensure!(
+            n <= FILE_LIMIT && self.size <= 32 * 1024 * 1024,
+            "package exceeds size limit"
+        );
+        ensure!(
+            self.files.insert(name.into(), text).is_none(),
+            "duplicate package entry {name}"
+        );
+        Ok(())
+    }
+    fn model(&self, fp: &Node, part: &str, notices: &mut Vec<String>) -> Result<Option<StepModel>> {
+        let mut refs = fp.children("model");
+        let reference = refs.next();
+        ensure!(
+            refs.next().is_none(),
+            "multiple model associations unsupported"
+        );
+        let wanted = reference.map(|r| r.atom(1)).transpose()?.unwrap_or("");
+        let mut matches = self.files.iter().filter(|(file, _)| {
+            let p = Path::new(file);
+            let step = p
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| ["step", "stp"].contains(&e.to_lowercase().as_str()));
+            step && if reference.is_some() {
+                p.file_name() == Path::new(wanted).file_name()
+            } else {
+                p.file_stem().and_then(|x| x.to_str()) == Some(part)
+            }
+        });
+        let Some((name, contents)) = matches.next() else {
+            if reference.is_some() {
+                notices.push(format!(
+                    "Model reference outside this package or unavailable: {wanted}"
+                ));
+            }
+            return Ok(None);
+        };
+        ensure!(matches.next().is_none(), "ambiguous STEP file");
+        let mut placement = String::new();
+        if let Some(model) = reference {
+            for tag in ["at", "offset", "scale", "rotate"] {
+                if let Some(n) = model.children(tag).next() {
+                    let xyz = n.one("xyz")?;
+                    placement.push_str(&format!(
+                        "({tag} (xyz {} {} {}))",
+                        xyz.atom(1)?,
+                        xyz.atom(2)?,
+                        xyz.atom(3)?
+                    ));
+                }
+            }
+        }
+        notices.push(format!("Retains STEP model {name}"));
+        Ok(Some(StepModel {
+            name: name.clone(),
+            contents: contents.clone(),
+            placement,
+        }))
+    }
+}
+impl LibrarySource for Package {
+    fn search(&self, query: &str) -> Result<Vec<LibraryEntry>> {
+        let mut entries = vec![];
+        for (key, (_, sym)) in &self.symbols {
+            let name = format!(
+                "{} · {} · {}",
+                property(sym, "MP").unwrap_or(key),
+                property(sym, "MF").unwrap_or(""),
+                property(sym, "Footprint").unwrap_or("missing footprint")
+            );
+            if name.to_lowercase().contains(&query.to_lowercase())
+                || key.to_lowercase().contains(&query.to_lowercase())
+            {
+                entries.push(LibraryEntry {
+                    key: key.clone(),
+                    name,
+                });
+            }
+        }
+        Ok(entries)
+    }
+    fn resolve(&self, key: &str) -> Result<LibraryPart> {
+        let (sym_path, sym) = self.symbols.get(key).context("unknown device")?;
+        let reference = property(sym, "Footprint").context("symbol has no footprint reference")?;
+        let fp_name = reference.rsplit(':').next().unwrap_or(reference);
+        let Some(candidates) = self.footprints.get(fp_name) else {
+            bail!("missing footprint {reference}")
+        };
+        let [(fp_path, fp)] = candidates.as_slice() else {
+            bail!("ambiguous footprint {reference}")
+        };
+        let mp = property(sym, "MP").unwrap_or(key);
+        let owner = format!("{}\0{key}", property(sym, "MF").unwrap_or(""));
+        let (pins, artwork) = geometry::symbol(sym, &owner)?;
+        let footprint = geometry::footprint(fp, &owner)?;
+        let mut notices = vec![
+            "Native designator styling is used. Assembly and courtyard drawings are omitted."
+                .into(),
+        ];
+        if let Some(maker) = property(sym, "MF").or_else(|| property(sym, "MANUFACTURER")) {
+            notices.push(format!("Manufacturer: {maker}"));
+        }
+        let step_model = self.model(fp, mp, &mut notices)?;
+        let mut digest = Sha256::new();
+        for bytes in [&self.files[sym_path], &self.files[fp_path]]
+            .into_iter()
+            .chain(step_model.iter().map(|m| &m.contents))
+        {
+            digest.update((bytes.len() as u64).to_le_bytes());
+            digest.update(bytes);
+        }
+        let origin = ImportOrigin {
+            step_model,
+            alternate_footprint_ids: vec![],
+            provider: "snapmagic".into(),
+            device_key: key.into(),
+            revision: format!("{:x}", digest.finalize()),
+            prefix: property(sym, "Reference")
+                .context("missing Reference property")?
+                .into(),
+            footprint_id: footprint.id,
+        };
+        let part = LibraryPart {
+            symbol: Symbol {
+                id: id(&owner, "symbol", ""),
+                name: mp.into(),
+                pins,
+                artwork,
+                import: Some(origin),
+            },
+            footprint,
+            alternates: vec![],
+            notices,
+        };
+        part.validate()?;
+        Ok(part)
+    }
+}

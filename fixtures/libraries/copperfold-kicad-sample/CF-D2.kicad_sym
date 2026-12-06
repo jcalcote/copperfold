@@ -1,0 +1,10 @@
+(kicad_symbol_lib (version 20211014) (generator copperfold)
+  (symbol "CF-D2"
+    (property "Reference" "D")
+    (property "MP" "CF-D2")
+    (property "MF" "Copperfold")
+    (property "Footprint" "Copperfold:CF-AXIAL")
+    (symbol "CF-D2_1_1"
+      (rectangle (start -1 -1) (end 1 1) (stroke (width 0.15)) (fill (type none)))
+      (pin passive line (at -3 0 0) (length 2) (name "Anode") (number "A"))
+      (pin passive line (at 3 0 180) (length 2) (name "Cathode") (number "K")))))

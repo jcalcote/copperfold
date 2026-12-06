@@ -60,7 +60,17 @@ impl LibraryBrowser {
             } else {
                 open_source(provider, &locator).and_then(|s| match key {
                     Some(key) => s.resolve(&key).map(|part| Lookup::Preview(Box::new(part))),
-                    None => s.search_page(&query, offset).map(Lookup::Matches),
+                    None => {
+                        let entries = s.search_page(&query, offset)?;
+                        if provider == "snapmagic"
+                            && let [entry] = entries.as_slice()
+                        {
+                            return s
+                                .resolve(&entry.key)
+                                .map(|part| Lookup::Preview(Box::new(part)));
+                        }
+                        Ok(Lookup::Matches(entries))
+                    }
                 })
             };
             let _ = send.send(result);
@@ -139,13 +149,34 @@ impl LibraryBrowser {
                         self.locator = provider.default_locator.into();
                         self.reset();
                     }
+                    if provider.key == "snapmagic"
+                        && ui.button("Open ZIP…").clicked()
+                        && let Some(path) = rfd::FileDialog::new()
+                            .add_filter("KiCad package", &["zip"])
+                            .pick_file()
+                    {
+                        self.reset();
+                        self.query.clear();
+                        self.locator = path.to_string_lossy().into_owned();
+                        self.lookup(ctx, None, false);
+                    }
                     if provider.folder_picker
-                        && ui.button("Browse…").clicked()
+                        && ui
+                            .button(if provider.key == "snapmagic" {
+                                "Folder…"
+                            } else {
+                                "Browse…"
+                            })
+                            .clicked()
                         && let Some(path) = rfd::FileDialog::new().pick_folder()
                     {
                         self.reset();
                         if let Some(path) = path.to_str() {
                             self.locator = path.into();
+                            if provider.key == "snapmagic" {
+                                self.query.clear();
+                                self.lookup(ctx, None, false);
+                            }
                         } else {
                             self.message = "Library folder must have a UTF-8 path".into();
                         }

@@ -241,12 +241,12 @@ fn known_fields(kind: u8, stream: &str, tag: u16) -> Option<&'static [u16]> {
         (2, "Tracks/Data", 44) => Some(&[1, 2, 3, 4]),
         (2, "Vias/Data", 45) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]),
         (2, "Rules/Data", 47) => Some(&[1, 2, 3, 4, 5]),
-        (3, "Symbols/Data", 20) => Some(&[1, 2, 3, 4, 5, 6, 7]),
+        (3, "Symbols/Data", 20) => Some(&[1, 2, 3, 4, 5, 6, 7, 8]),
         (3, "Graphics/Data", 22) => Some(&[1, 2, 3, 4]),
         (3, "Pins/Data", 21) => Some(&[1, 2, 3, 4, 5, 6, 7]),
         (4, "Graphics/Data", 32) => Some(&[1, 2, 3]),
         (4, "Footprints/Data", 30) => Some(&[1]),
-        (4, "Pads/Data", 31) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9]),
+        (4, "Pads/Data", 31) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]),
         _ => None,
     }
 }
@@ -697,6 +697,13 @@ pub fn encode_symbols(model: &SymbolLibrary) -> Result<NativeDocument, FormatErr
             ));
         }
         if let Some(origin) = &symbol.import {
+            if let Some(model) = &origin.step_model {
+                fields.push(text(
+                    8,
+                    &serde_json::to_string(model)
+                        .map_err(|e| FormatError::Invalid(e.to_string()))?,
+                ));
+            }
             if !origin.alternate_footprint_ids.is_empty() {
                 fields.push(uuids(7, &origin.alternate_footprint_ids)?);
             }
@@ -741,6 +748,10 @@ pub fn decode_symbols(doc: &NativeDocument) -> Result<SymbolLibrary, FormatError
                 artwork: vec![],
                 import: if row.fields.iter().any(|f| (2..=6).contains(&f.id)) {
                     Some(eda_model::schematic::ImportOrigin {
+                        step_model: optional(row, 8, 5)?
+                            .map(serde_json::from_slice)
+                            .transpose()
+                            .map_err(|e| FormatError::Invalid(e.to_string()))?,
                         alternate_footprint_ids: if row.fields.iter().any(|f| f.id == 7) {
                             read_uuids(row, 7)?
                         } else {
@@ -830,29 +841,29 @@ pub fn encode_footprints(model: &FootprintLibrary) -> Result<NativeDocument, For
             ));
         }
         for pad in &footprint.pads {
-            stream_mut(&mut doc, "Pads/Data").push(record(
-                31,
-                pad.id,
-                vec![
-                    uuid(1, footprint.id),
-                    text(2, &pad.number),
-                    number(3, pad.position.x),
-                    number(4, pad.position.y),
-                    number(5, pad.width),
-                    number(6, pad.height),
-                    number(7, pad.drill),
-                    unsigned(8, pad.layer_mask),
-                    small(
-                        9,
-                        match pad.shape {
-                            PadShape::Rectangle => 1,
-                            PadShape::Circle => 2,
-                            PadShape::RoundedRectangle => 3,
-                            PadShape::Obround => 4,
-                        },
-                    ),
-                ],
-            ));
+            let mut fields = vec![
+                uuid(1, footprint.id),
+                text(2, &pad.number),
+                number(3, pad.position.x),
+                number(4, pad.position.y),
+                number(5, pad.width),
+                number(6, pad.height),
+                number(7, pad.drill),
+                unsigned(8, pad.layer_mask),
+                small(
+                    9,
+                    match pad.shape {
+                        PadShape::Rectangle => 1,
+                        PadShape::Circle => 2,
+                        PadShape::RoundedRectangle => 3,
+                        PadShape::Obround => 4,
+                    },
+                ),
+            ];
+            if let Some(margin) = pad.mask_expansion {
+                fields.push(number(10, margin));
+            }
+            stream_mut(&mut doc, "Pads/Data").push(record(31, pad.id, fields));
         }
     }
     Ok(doc)
@@ -909,6 +920,7 @@ pub fn decode_footprints(doc: &NativeDocument) -> Result<FootprintLibrary, Forma
             _ => return Err(FormatError::Invalid("pad shape".into())),
         };
         footprints[*index].pads.push(FootprintPad {
+            mask_expansion: read_optional_number(row, 10)?,
             id: row.id,
             number: read_text(row, 2)?,
             position: point(row, 3, 4)?,

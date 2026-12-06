@@ -117,7 +117,7 @@ fn native_id(kind: &str, owner: Id, source: Id) -> Id {
     uuid::Builder::from_custom_bytes(bytes).into_uuid()
 }
 
-fn mm(text: &str) -> Result<i64> {
+pub(super) fn mm(text: &str) -> Result<i64> {
     let n = parse_length(text, Unit::Millimeter)?;
     ensure!(
         n.unsigned_abs() <= i32::MAX as u64,
@@ -204,6 +204,7 @@ fn footprint_pad(n: &Node, fp_id: Id, logical: &Node) -> Result<FootprintPad> {
         _ => bail!("unsupported corner radius"),
     };
     Ok(FootprintPad {
+        mask_expansion: None,
         id: native_id("pad", fp_id, object_id(n)?),
         number: logical.value("name")?.into(),
         position: point(n, "position")?,
@@ -612,6 +613,7 @@ impl LibrarySource for LibrePcb {
                 name: device.value("name")?.into(),
                 pins,
                 import: Some(ImportOrigin {
+                    step_model: None,
                     provider: "librepcb".into(),
                     device_key: id.to_string(),
                     revision: format!("{:x}", digest.finalize()),
