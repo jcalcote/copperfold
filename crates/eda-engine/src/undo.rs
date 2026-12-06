@@ -31,6 +31,8 @@ impl Command {
     pub(crate) fn history_label(&self) -> &'static str {
         match self {
             Self::AddChildSheet { .. } => "Add child schematic",
+            Self::SetSheetGeometry { .. } => "Edit sheet geometry",
+            Self::RefactorToSheet { .. } => "Move selection to different sheet",
             Self::TransferToSheet { .. } => "Move selection to child sheet",
             Self::PlaceSheetTerminal { .. } => "Place sheet terminal",
             Self::EditSheetTerminal { .. } => "Edit sheet terminal",

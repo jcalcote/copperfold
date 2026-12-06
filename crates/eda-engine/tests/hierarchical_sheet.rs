@@ -269,3 +269,184 @@ fn split_routed_power_io_repair_interface_and_reopen() {
     );
     assert!(e.dirty_documents().is_empty());
 }
+
+#[test]
+fn edit_sheet_edges_ports_and_move_tp4_between_siblings() {
+    use eda_model::Point;
+    let src = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/power_io_hierarchical/power_io.edaproj");
+    let original = load_project(&src).unwrap();
+    let mut e = Engine::new(original.clone());
+    let sch = &original.schematic;
+    let parent = &sch.sheets[0];
+    let sym = &parent.symbols[0];
+    let child = sch.sheets.iter().find(|p| p.id == sym.child).unwrap();
+    let entry = sym.entries.iter().find(|t| t.name == "IO_OUT").unwrap();
+    let pin = child.ports.iter().find(|t| t.name == "IO_IN").unwrap();
+    let coord = |p: Point| Coordinate {
+        x: p.x.to_string(),
+        y: p.y.to_string(),
+        unit: Unit::Native,
+    };
+    let at = mm(50, 100).to_native().unwrap();
+    let dims = mm(42, 42).to_native().unwrap();
+    run(
+        &mut e,
+        Command::SetSheetGeometry {
+            object: sym.id,
+            position: coord(at),
+            size: None,
+        },
+    );
+    run(
+        &mut e,
+        Command::SetSheetGeometry {
+            object: sym.id,
+            position: coord(at),
+            size: Some(coord(dims)),
+        },
+    );
+    // A resize around stationary entries preserves their world coordinates.
+    let left_entry = e.snapshot().schematic.sheets[0].symbols[0].entries[0].position;
+    assert_eq!(left_entry.x, at.x);
+    let revision = e.revision();
+    assert!(
+        e.execute(
+            revision,
+            Command::SetSheetGeometry {
+                object: sym.id,
+                position: coord(Point::new(at.x - 2_000_000, at.y)),
+                size: Some(coord(dims))
+            }
+        )
+        .is_err()
+    );
+    assert_eq!(e.revision(), revision);
+    let right = Point::new(at.x + dims.x, at.y + 8_000_000);
+    run(
+        &mut e,
+        Command::SetSheetGeometry {
+            object: entry.id,
+            position: coord(right),
+            size: None,
+        },
+    );
+    let new_sym = &e.snapshot().schematic.sheets[0].symbols[0];
+    assert_eq!(new_sym.dimensions(), dims);
+    assert_eq!(
+        new_sym
+            .entries
+            .iter()
+            .find(|t| t.id == entry.id)
+            .unwrap()
+            .position,
+        right
+    );
+    let occupied = new_sym.entries[0].position;
+    let revision = e.revision();
+    assert!(
+        e.execute(
+            revision,
+            Command::SetSheetGeometry {
+                object: entry.id,
+                position: coord(occupied),
+                size: None
+            }
+        )
+        .is_err()
+    );
+    assert_eq!(e.revision(), revision);
+    let shifted = Point::new(pin.position.x, pin.position.y + 2_000_000);
+    run(
+        &mut e,
+        Command::SetSheetGeometry {
+            object: pin.id,
+            position: coord(shifted),
+            size: None,
+        },
+    );
+    let tp = sch
+        .components
+        .iter()
+        .find(|c| c.designator == "TP4")
+        .unwrap();
+    let sibling = run(
+        &mut e,
+        Command::AddChildSheet {
+            parent: parent.id,
+            name: "Test".into(),
+            position: mm(170, 85),
+        },
+    )
+    .changed_object_ids[0];
+    let files: Vec<_> = e.dirty_documents().iter().copied().collect();
+    e.mark_saved(&files);
+    let move_to = |source, target, x, y| Command::RefactorToSheet {
+        source,
+        target,
+        objects: vec![tp.id],
+        position: mm(x, y),
+    };
+    let tx = run(&mut e, move_to(child.id, sibling, 85, 90))
+        .transaction_id
+        .unwrap();
+    let moved = e
+        .snapshot()
+        .schematic
+        .components
+        .iter()
+        .find(|c| c.id == tp.id)
+        .unwrap();
+    assert_eq!(
+        (moved.sheet_id, moved.position),
+        (sibling, mm(85, 90).to_native().unwrap())
+    );
+    assert_eq!(e.related_documents(&[child.file.unwrap().0]).len(), 3);
+    assert!(
+        checks::erc(e.snapshot()).is_empty(),
+        "{:?}",
+        checks::erc(e.snapshot())
+    );
+    assert!(eco::propose(e.snapshot(), e.revision()).rows.is_empty());
+    run(&mut e, Command::Undo { transaction_id: tx });
+    assert!(e.dirty_documents().is_empty());
+    run(&mut e, Command::Redo { transaction_id: tx });
+    run(&mut e, move_to(sibling, parent.id, 106, 107));
+    assert!(
+        checks::erc(e.snapshot()).is_empty(),
+        "{:?}",
+        checks::erc(e.snapshot())
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("power_io.edaproj");
+    save_all(&file, e.snapshot()).unwrap();
+    let reopened = load_project(&file).unwrap();
+    let symbol = reopened
+        .schematic
+        .sheets
+        .iter()
+        .flat_map(|p| &p.symbols)
+        .find(|s| s.id == sym.id)
+        .unwrap();
+    assert_eq!(symbol.size, Some(dims));
+    assert_eq!(
+        symbol
+            .entries
+            .iter()
+            .find(|t| t.id == entry.id)
+            .unwrap()
+            .position,
+        right
+    );
+    assert!(checks::erc(&reopened).is_empty());
+    assert!(eco::propose(&reopened, e.revision()).rows.is_empty());
+    assert_eq!(reopened.pcb, original.pcb);
+    let ordered = |mut bindings: Vec<eda_model::PinBinding>| {
+        bindings.sort_by_key(|b| b.id);
+        bindings
+    };
+    assert_eq!(
+        ordered(reopened.schematic.bindings),
+        ordered(original.schematic.bindings)
+    );
+}

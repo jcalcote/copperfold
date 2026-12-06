@@ -226,7 +226,7 @@ fn known_fields(kind: u8, stream: &str, tag: u16) -> Option<&'static [u16]> {
         (1, "Main", 1) => Some(&[
             1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19,
         ]),
-        (1, "Main", 7) => Some(&[1, 2, 3, 4]),
+        (1, "Main", 7) => Some(&[1, 2, 3, 4, 5, 6]),
         (1, "Main", 8 | 9) => Some(&[1, 2, 3, 4, 5]),
         (1, "Main", 2) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9]),
         (1, "Main", 3) => Some(&[1, 2]),
@@ -410,16 +410,16 @@ pub fn encode_schematic(model: &Schematic) -> Result<NativeDocument, FormatError
         }
         main.push(record(1, sheet.id, fields));
         for symbol in &sheet.symbols {
-            main.push(record(
-                7,
-                symbol.id,
-                vec![
-                    uuid(1, sheet.id),
-                    uuid(2, symbol.child),
-                    number(3, symbol.position.x),
-                    number(4, symbol.position.y),
-                ],
-            ));
+            let mut fields = vec![
+                uuid(1, sheet.id),
+                uuid(2, symbol.child),
+                number(3, symbol.position.x),
+                number(4, symbol.position.y),
+            ];
+            if let Some(size) = symbol.size {
+                fields.extend([number(5, size.x), number(6, size.y)]);
+            }
+            main.push(record(7, symbol.id, fields));
             main.extend(
                 symbol
                     .entries
@@ -611,6 +611,11 @@ pub fn decode_schematic(doc: &NativeDocument) -> Result<Schematic, FormatError> 
         sheet.symbols.push(SheetSymbol {
             id: row.id,
             child: read_uuid(row, 2)?,
+            size: match (read_optional_number(row, 5)?, read_optional_number(row, 6)?) {
+                (None, None) => None,
+                (Some(x), Some(y)) if x > 0 && y > 0 => Some(Point::new(x, y)),
+                _ => return Err(FormatError::Invalid("sheet symbol dimensions".into())),
+            },
             position: point(row, 3, 4)?,
             entries: vec![],
         });

@@ -32,6 +32,13 @@ pub(super) fn retain_present(ids: &mut Vec<Id>, state: &ProjectState, tab: Tab) 
             include!(state.schematic.wires);
             include!(state.schematic.labels);
             include!(state.schematic.junctions);
+            for p in &state.schematic.sheets {
+                include!(p.ports);
+                include!(p.symbols);
+                for s in &p.symbols {
+                    include!(s.entries);
+                }
+            }
         }
         Tab::Pcb => {
             include!(state.pcb.components);

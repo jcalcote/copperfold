@@ -38,6 +38,9 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
         };
         properties.insert((*name).into(), json!({"type": kind}));
     }
+    if tool == "eda.schematic_set_sheet_geometry" {
+        properties.insert("size".into(), json!({"type":"object"}));
+    }
     if required.contains(&"io") {
         properties.insert(
             "io".into(),
@@ -239,6 +242,8 @@ fn definitions() -> Vec<Tool> {
         ("eda.filter_objects","Evaluate a schematic or PCB selection expression at the current revision.",vec!["document_id","expression"]),
         ("eda.object_find", "Find objects in a document with kind, revision-bound cursor, and limit.", vec!["document_id"]),
         ("eda.schematic_add_child_sheet","Create a child document and its parent sheet symbol.",vec!["expected_revision","parent","name","position"]),
+        ("eda.schematic_set_sheet_geometry","Move a sheet symbol, entry or port; supply size to resize a symbol.",vec!["expected_revision","object","position"]),
+        ("eda.schematic_refactor_to_sheet","Move a selection to a placement point on another schematic.",vec!["expected_revision","source","target","objects","position"]),
         ("eda.schematic_transfer_to_sheet","Move selected parent objects into a child with their identities and connectivity.",vec!["expected_revision","child","objects"]),
         ("eda.schematic_place_sheet_terminal","Place a port on a child sheet or append an entry to a sheet symbol.",vec!["expected_revision","owner","position","name","io"]),
         ("eda.schematic_edit_sheet_terminal","Edit one port or sheet entry.",vec!["expected_revision","terminal","name","io"]),
@@ -393,6 +398,8 @@ impl EdaMcp {
                     "eda.variant_set_components"=>"vary_components",
                     "eda.outputs_set_variant"=>"set_output_variant",
                     "eda.schematic_add_child_sheet"=>"add_child_sheet",
+                    "eda.schematic_refactor_to_sheet"=>"refactor_to_sheet",
+                    "eda.schematic_set_sheet_geometry"=>"set_sheet_geometry",
                     "eda.schematic_transfer_to_sheet"=>"transfer_to_sheet",
                     "eda.schematic_place_sheet_terminal"=>"place_sheet_terminal",
                     "eda.schematic_edit_sheet_terminal"=>"edit_sheet_terminal",

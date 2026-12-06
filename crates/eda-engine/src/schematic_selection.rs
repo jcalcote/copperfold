@@ -105,7 +105,7 @@ impl Block {
             .chain(self.junctions.iter().map(|j| j.position))
             .min_by_key(|p| (p.x, p.y))
     }
-    fn transform(&mut self, t: Transform, state: &ProjectState) -> Result<(), EngineError> {
+    pub fn transform(&mut self, t: Transform, state: &ProjectState) -> Result<(), EngineError> {
         for c in &mut self.components {
             c.position = t.point(c.position)?;
             c.rotation = (c.rotation + t.rotation) % 360;

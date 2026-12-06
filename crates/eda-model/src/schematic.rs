@@ -39,7 +39,16 @@ pub struct SheetSymbol {
     pub id: Id,
     pub child: Id,
     pub position: Point,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<Point>,
     pub entries: Vec<SheetTerminal>,
+}
+
+impl SheetSymbol {
+    pub fn dimensions(&self) -> Point {
+        self.size
+            .unwrap_or_else(|| Point::new(8_000_000, (self.entries.len() as i64 + 2) * 2_000_000))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

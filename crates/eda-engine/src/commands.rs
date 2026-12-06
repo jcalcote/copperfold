@@ -50,6 +50,17 @@ pub enum Command {
         name: String,
         position: Coordinate,
     },
+    SetSheetGeometry {
+        object: Id,
+        position: Coordinate,
+        size: Option<Coordinate>,
+    },
+    RefactorToSheet {
+        source: Id,
+        target: Id,
+        objects: Vec<Id>,
+        position: Coordinate,
+    },
     TransferToSheet {
         child: Id,
         objects: Vec<Id>,
@@ -1541,6 +1552,34 @@ fn apply(state: &mut ProjectState, command: Command) -> Result<ApplyEffects, Eng
                 vec![state.schematic.id, state.manifest.id],
                 vec![],
             ))
+        }
+        Command::SetSheetGeometry {
+            object,
+            position,
+            size,
+        } => {
+            crate::hierarchy::set_geometry(
+                state,
+                object,
+                position.to_native()?,
+                size.map(|p| p.to_native()).transpose()?,
+            )?;
+            Ok((vec![object], vec![state.schematic.id], vec![]))
+        }
+        Command::RefactorToSheet {
+            source,
+            target,
+            objects,
+            position,
+        } => {
+            crate::hierarchy::refactor(
+                state,
+                source,
+                target,
+                &objects,
+                Some(position.to_native()?),
+            )?;
+            Ok((objects, vec![state.schematic.id], vec![]))
         }
         Command::TransferToSheet { child, objects } => {
             crate::hierarchy::transfer(state, child, &objects)?;

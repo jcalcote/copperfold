@@ -246,7 +246,23 @@ pub fn validate_project(state: &ProjectState) -> Result<(), FormatError> {
             {
                 return Err(FormatError::Invalid("sheet symbol target".into()));
             }
+            let size = symbol.dimensions();
+            let a = symbol.position;
+            let Some((x, y)) = a.x.checked_add(size.x).zip(a.y.checked_add(size.y)) else {
+                return Err(FormatError::Invalid("sheet symbol extent".into()));
+            };
+            if size.x <= 0 || size.y <= 0 {
+                return Err(FormatError::Invalid("sheet symbol size".into()));
+            }
+            let mut occupied = HashSet::new();
             for entry in &symbol.entries {
+                let p = entry.position;
+                if !occupied.insert(p)
+                    || !((p.x == a.x || p.x == x) && (a.y..=y).contains(&p.y)
+                        || (p.y == a.y || p.y == y) && (a.x..=x).contains(&p.x))
+                {
+                    return Err(FormatError::Invalid("sheet entry edge position".into()));
+                }
                 unique(entry.id)?;
             }
         }

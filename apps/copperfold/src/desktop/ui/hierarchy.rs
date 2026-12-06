@@ -1,3 +1,4 @@
+mod editing;
 use super::*;
 use eda_engine::hierarchy::{ENTRY_PITCH, SYMBOL_WIDTH};
 use eda_model::schematic::{PortDirection, SheetSymbol, SheetTerminal};
@@ -10,12 +11,46 @@ pub(super) struct HierarchyUi {
     new_name: Option<String>,
     placing: Option<String>,
     comparison: Option<Comparison>,
+    sync_placement: Option<SyncPlacement>,
+    destination: Option<Id>,
+    choose_destination: bool,
+    transfer: Option<Transfer>,
+    drag: Option<SheetDrag>,
+    property: Option<(SheetTerminal, String, PortDirection)>,
 }
 impl HierarchyUi {
     pub(super) fn cancel_placement(&mut self) {
+        self.transfer = None;
+        self.drag = None;
+        self.sync_placement = None;
+        self.choose_destination = false;
+        self.property = None;
         self.placing = None;
         self.terminal = None;
     }
+}
+struct SyncPlacement {
+    owner: Id,
+    io: PortDirection,
+    review: Comparison,
+    revision: Option<ProjectRevision>,
+}
+struct Transfer {
+    source: Id,
+    target: Id,
+    origin: Tab,
+    source_camera: Option<Camera>,
+    objects: Vec<Id>,
+    block: eda_engine::schematic_selection::Block,
+    revision: Option<ProjectRevision>,
+}
+#[derive(Clone, Copy)]
+struct SheetDrag {
+    id: Id,
+    origin: Point,
+    pointer: Point,
+    corner: Option<(bool, bool, Point)>,
+    revision: Option<ProjectRevision>,
 }
 #[derive(Default)]
 struct Comparison {
@@ -85,41 +120,93 @@ impl DesktopApp {
         let Some(full) = &self.documents.full_schematic else {
             return;
         };
-        let Some(current) = self.state.as_ref().and_then(|s| s.schematic.sheets.first()) else {
+        if full.sheets.len() < 2 {
             return;
-        };
-        let children: Vec<_> = current
-            .symbols
-            .iter()
-            .filter_map(|sym| {
-                full.sheets
-                    .iter()
-                    .find(|p| p.id == sym.child)
-                    .map(|c| (c.id, c.name.clone()))
-            })
-            .collect();
+        }
         ui.menu_button("Refactor", |ui| {
-            if !children.is_empty() {
-                ui.menu_button("Move Selected Sub-circuit to Different Sheet", |ui| {
-                    for (id, name) in &children {
-                        if ui
-                            .add_enabled(!self.selection.ids.is_empty(), egui::Button::new(name))
-                            .clicked()
-                        {
-                            if self.execute_result(Command::TransferToSheet {
-                                child: *id,
-                                objects: self.selection.ids.clone(),
-                            }) {
-                                self.status = format!(
-                                    "Moved selection to {name} · board connectivity preserved"
-                                );
-                            }
-                            ui.close();
-                        }
-                    }
-                });
+            if ui
+                .add_enabled(
+                    !self.selection.ids.is_empty(),
+                    egui::Button::new("Move Selected Sub-circuit to Different Sheet…"),
+                )
+                .clicked()
+            {
+                self.documents.hierarchy.choose_destination = true;
+                self.documents.hierarchy.destination = None;
+                ui.close();
             }
         });
+    }
+    fn destination_dialog(&mut self, ctx: &egui::Context) {
+        if !self.documents.hierarchy.choose_destination {
+            return;
+        }
+        let (Some(full), Some(state)) = (&self.documents.full_schematic, &self.state) else {
+            return;
+        };
+        let source = state.schematic.sheets[0].id;
+        let mut place = None;
+        let r = egui::Modal::new(egui::Id::unique("refactor destination")).show(ctx, |ui| {
+            ui.heading("Choose Destination Document");
+            for p in full.sheets.iter().filter(|p| p.id != source) {
+                let tab = p.file.map_or(Tab::Schematic, |f| Tab::Child(f.0));
+                let row = ui.selectable_value(
+                    &mut self.documents.hierarchy.destination,
+                    Some(p.id),
+                    state
+                        .manifest
+                        .documents
+                        .iter()
+                        .find(|d| d.id == full.file_id(p))
+                        .map_or(p.name.as_str(), |d| d.path.as_str()),
+                );
+                if row.double_clicked() {
+                    place = Some((p.id, tab));
+                }
+            }
+            ui.horizontal(|ui| {
+                if ui
+                    .add_enabled(
+                        self.documents.hierarchy.destination.is_some(),
+                        egui::Button::new("OK"),
+                    )
+                    .clicked()
+                    && let Some(p) = full
+                        .sheets
+                        .iter()
+                        .find(|p| Some(p.id) == self.documents.hierarchy.destination)
+                {
+                    place = Some((p.id, p.file.map_or(Tab::Schematic, |f| Tab::Child(f.0))));
+                }
+                if ui.button("Cancel").clicked() {
+                    ui.close();
+                }
+            });
+        });
+        if let Some((target, tab)) = place {
+            self.documents.hierarchy.choose_destination = false;
+            let objects = self.selection.ids.clone();
+            match eda_engine::schematic_selection::Block::capture(state, &objects) {
+                Ok(block) => {
+                    let transfer = Transfer {
+                        source,
+                        target,
+                        origin: self.tab,
+                        source_camera: self.schematic_camera,
+                        objects,
+                        block,
+                        revision: self.revision,
+                    };
+                    self.select_tab(tab);
+                    self.documents.hierarchy.transfer = Some(transfer);
+                    self.status =
+                        "Click to place the sub-circuit · Esc returns to the source sheet".into();
+                }
+                Err(e) => self.status = e.to_string(),
+            }
+        } else if r.should_close() {
+            self.documents.hierarchy.choose_destination = false;
+        }
     }
     pub(super) fn hierarchy_menu(&mut self, ui: &mut egui::Ui) {
         let Some(full) = &self.documents.full_schematic else {
@@ -163,6 +250,7 @@ impl DesktopApp {
     }
 
     pub(super) fn hierarchy_dialog(&mut self, ctx: &egui::Context) {
+        self.destination_dialog(ctx);
         if let Some((entry, mut name)) = self.documents.hierarchy.terminal_name.take() {
             let mut place = false;
             let r = egui::Modal::new(egui::Id::unique("sheet terminal name")).show(ctx, |ui| {
@@ -247,6 +335,7 @@ impl DesktopApp {
             return;
         };
         let mut command = None;
+        let mut create = None;
         let mut locate = None;
         let mut open = true;
         egui::Window::new("Synchronize Sheet Entries and Ports")
@@ -286,6 +375,40 @@ impl DesktopApp {
                         &mut review.draft,
                     );
                 });
+                for (list, opposite, selected, entry, owner, sheet, caption) in [
+                    (
+                        &sym.entries,
+                        &child.ports,
+                        review.entry,
+                        false,
+                        child.id,
+                        child,
+                        "Add Port",
+                    ),
+                    (
+                        &child.ports,
+                        &sym.entries,
+                        review.port,
+                        true,
+                        sym.id,
+                        parent,
+                        "Add Sheet Entry",
+                    ),
+                ] {
+                    if let Some(term) = list.iter().find(|t| Some(t.id) == selected)
+                        && !opposite
+                            .iter()
+                            .any(|t| t.name.eq_ignore_ascii_case(&term.name))
+                        && ui.button(caption).clicked()
+                    {
+                        create = Some((
+                            entry,
+                            owner,
+                            sheet.file.map_or(Tab::Schematic, |f| Tab::Child(f.0)),
+                            term.clone(),
+                        ));
+                    }
+                }
                 if let (Some(entry), Some(port)) = (review.entry, review.port) {
                     ui.horizontal(|ui| {
                         if ui.button("Apply Entry to Port").clicked() {
@@ -339,10 +462,24 @@ impl DesktopApp {
                     }
                 }
             });
+        let child_id = child.id;
         if let Some(c) = command {
             self.execute(c);
         }
-        if let Some((tab, p)) = locate {
+        if let Some((entry, owner, tab, term)) = create {
+            review.child = Some(child_id);
+            self.select_tab(tab);
+            self.documents.hierarchy.sync_placement = Some(SyncPlacement {
+                owner,
+                io: term.io,
+                review,
+                revision: self.revision,
+            });
+            self.documents.hierarchy.terminal = Some((entry, term.name));
+            self.status =
+                "Click or press Enter to place the matching terminal · Esc returns to comparison"
+                    .into();
+        } else if let Some((tab, p)) = locate {
             self.select_tab(tab);
             self.focused = Some((tab, p));
             self.jump_marker = self.focused;
@@ -360,10 +497,75 @@ impl DesktopApp {
         let Some(sheet) = state.schematic.sheets.first() else {
             return false;
         };
+        let painter = ui.painter_at(view.rect);
+        if self.documents.hierarchy.transfer.is_some()
+            || self.documents.hierarchy.terminal.is_some()
+            || self.documents.hierarchy.drag.is_some()
+            || self.documents.hierarchy.placing.is_some()
+        {
+            painter.rect_filled(view.rect, 0., Color32::from_rgb(188, 196, 201));
+        }
+        if let Some(t) = self.documents.hierarchy.transfer.take() {
+            if t.revision != self.revision
+                || response.secondary_clicked()
+                || ui.input(|i| i.key_pressed(egui::Key::Escape))
+            {
+                self.select_tab(t.origin);
+                self.schematic_camera = t.source_camera;
+                self.selection.ids = t.objects;
+                self.status = "Sub-circuit placement canceled".into();
+            } else {
+                let mut preview = state.clone();
+                if let Some(cursor) = response.hover_pos() {
+                    let destination = view.native(cursor, self.grid);
+                    let mut block = t.block.clone();
+                    if let Some(anchor) = block.anchor()
+                        && block
+                            .transform(
+                                eda_engine::schematic_selection::Transform {
+                                    anchor,
+                                    destination,
+                                    rotation: 0,
+                                },
+                                state,
+                            )
+                            .is_ok()
+                    {
+                        preview.schematic.components.extend(block.components);
+                        preview.schematic.labels.extend(block.labels);
+                        preview.schematic.junctions.extend(block.junctions);
+                        preview.schematic.wires.extend(block.wires);
+                    }
+                    if (response.clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter)))
+                        && self.execute_result(Command::RefactorToSheet {
+                            source: t.source,
+                            target: t.target,
+                            objects: t.objects.clone(),
+                            position: coordinate(destination),
+                        })
+                    {
+                        self.selection.ids = t.objects;
+                        self.status = "Sub-circuit placed · board connectivity preserved".into();
+                        return true;
+                    }
+                }
+                self.paint_sheet(&ui.painter_at(view.rect), &preview, view, &self.selection);
+                self.documents.hierarchy.transfer = Some(t);
+            }
+            return true;
+        }
         if let Some((entry, name)) = self.documents.hierarchy.terminal.clone() {
             self.paint_sheet(&ui.painter_at(view.rect), state, view, &self.selection);
-            if response.secondary_clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                self.documents.hierarchy.terminal = None;
+            if response.secondary_clicked()
+                || ui.input(|i| i.key_pressed(egui::Key::Escape))
+                || self
+                    .documents
+                    .hierarchy
+                    .sync_placement
+                    .as_ref()
+                    .is_some_and(|p| p.revision != self.revision)
+            {
+                self.end_terminal_placement();
             } else if let Some(cursor) = response.hover_pos() {
                 let point = schematic_hotspot_at(state, view, cursor, self.grid)
                     .unwrap_or_else(|| view.native(cursor, self.grid));
@@ -371,30 +573,65 @@ impl DesktopApp {
                     sheet
                         .symbols
                         .iter()
-                        .find(|s| {
-                            sheet_symbol_rect(view, s.position, s.entries.len()).contains(cursor)
-                        })
+                        .find(|s| symbol_rect(view, s).expand(6.).contains(cursor))
                         .map(|s| s.id)
                 } else {
                     Some(sheet.id)
                 };
+                let point = sheet
+                    .symbols
+                    .iter()
+                    .find(|s| Some(s.id) == owner)
+                    .and_then(|s| eda_engine::hierarchy::edge_point(s, point).ok())
+                    .unwrap_or(point);
+                ui.painter().circle_stroke(
+                    view.screen(point),
+                    4.,
+                    Stroke::new(1.5, Color32::DARK_GREEN),
+                );
                 ui.painter().text(
-                    cursor + Vec2::new(8., -4.),
+                    view.screen(point) + Vec2::new(8., -4.),
                     egui::Align2::LEFT_BOTTOM,
                     &name,
                     egui::FontId::proportional(14.),
                     Color32::DARK_GREEN,
                 );
-                if response.clicked()
+                let sync = self.documents.hierarchy.sync_placement.as_ref();
+                if (response.clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter)))
                     && let Some(owner) = owner
+                    && sync.is_none_or(|op| op.owner == owner)
                     && self.execute_result(Command::PlaceSheetTerminal {
                         owner,
                         position: coordinate(point),
-                        name,
-                        io: PortDirection::Unspecified,
+                        name: name.clone(),
+                        io: sync.map_or(PortDirection::Unspecified, |op| op.io),
                     })
                 {
-                    self.documents.hierarchy.terminal = None;
+                    // Select the pair just created when returning to comparison.
+                    if let Some(pending) = &mut self.documents.hierarchy.sync_placement
+                        && let Some(full) = &self.documents.full_schematic
+                    {
+                        let terminals = if entry {
+                            full.sheets
+                                .iter()
+                                .flat_map(|p| &p.symbols)
+                                .find(|sym| sym.id == owner)
+                                .map(|sym| &sym.entries)
+                        } else {
+                            full.sheets.iter().find(|p| p.id == owner).map(|p| &p.ports)
+                        };
+                        if let Some(t) =
+                            terminals.and_then(|list| list.iter().find(|t| t.name == name))
+                        {
+                            if entry {
+                                pending.review.entry = Some(t.id);
+                            } else {
+                                pending.review.port = Some(t.id);
+                            }
+                            pending.review.draft = Some((t.id, t.name.clone(), t.io));
+                        }
+                    }
+                    self.end_terminal_placement();
                 }
             }
             return true;
@@ -441,61 +678,13 @@ impl DesktopApp {
             }
             return true;
         }
-        if self.tool == Tool::Select
-            && response.double_clicked()
-            && let Some(at) = response.interact_pointer_pos()
-        {
-            for symbol in &sheet.symbols {
-                if sheet_symbol_rect(view, symbol.position, symbol.entries.len())
-                    .expand(3.)
-                    .contains(at)
-                {
-                    let near = symbol.entries.iter().find(|t| {
-                        (view.screen(t.position).y - at.y).abs()
-                            < (view.camera.scale * 2.).clamp(3., 12.)
-                    });
-                    if let Some(entry) = near
-                        && self.follow_terminal(symbol, entry, true)
-                    {
-                        return true;
-                    }
-                    if let Some(tab) = self
-                        .documents
-                        .full_schematic
-                        .as_ref()
-                        .and_then(|s| s.sheets.iter().find(|p| p.id == symbol.child))
-                        .and_then(|s| s.file)
-                        .map(|f| Tab::Child(f.0))
-                    {
-                        self.select_tab(tab);
-                        return true;
-                    }
-                }
-            }
-            if let Some(port) = sheet.ports.iter().find(|p| {
-                let rect = port_rect(ui.painter(), view, state, p);
-                rect.union(Rect::from_center_size(
-                    view.screen(p.position),
-                    Vec2::splat(5.),
-                ))
-                .expand(2.)
-                .contains(at)
-            }) && let Some(sym) = self
-                .documents
-                .full_schematic
-                .as_ref()
-                .and_then(|s| {
-                    s.sheets
-                        .iter()
-                        .flat_map(|s| &s.symbols)
-                        .find(|sym| sym.child == sheet.id)
-                })
-                .cloned()
-            {
-                return self.follow_terminal(&sym, port, false);
-            }
+        self.sheet_drag_canvas(ui, response, view, state)
+    }
+    fn end_terminal_placement(&mut self) {
+        self.documents.hierarchy.terminal = None;
+        if let Some(pending) = self.documents.hierarchy.sync_placement.take() {
+            self.documents.hierarchy.comparison = Some(pending.review);
         }
-        false
     }
     fn follow_terminal(&mut self, sym: &SheetSymbol, source: &SheetTerminal, down: bool) -> bool {
         let Some(full) = &self.documents.full_schematic else {
@@ -538,7 +727,7 @@ impl DesktopApp {
         let ink = Color32::from_rgb(45, 74, 39);
         let font = egui::FontId::proportional((view.camera.scale * 1.9).clamp(8., 19.));
         for sym in &sheet.symbols {
-            let rect = sheet_symbol_rect(view, sym.position, sym.entries.len());
+            let rect = symbol_rect(view, sym);
             p.rect_filled(rect, 0., Color32::from_rgb(205, 224, 176));
             p.rect_stroke(rect, 0., Stroke::new(1.5, ink), egui::StrokeKind::Inside);
             let name = self
@@ -554,16 +743,33 @@ impl DesktopApp {
                 font.clone(),
                 ink,
             );
+            if self.selection.single() == Some(sym.id) {
+                for at in [
+                    rect.left_top(),
+                    rect.left_bottom(),
+                    rect.right_top(),
+                    rect.right_bottom(),
+                ] {
+                    p.rect_filled(
+                        Rect::from_center_size(at, Vec2::splat(6.)),
+                        0.,
+                        Color32::DARK_BLUE,
+                    );
+                }
+            }
             for t in &sym.entries {
                 let at = view.screen(t.position);
-                p.circle_filled(at, 2.5, ink);
-                p.text(
-                    at + Vec2::new(3., 0.),
-                    egui::Align2::LEFT_CENTER,
-                    &t.name,
-                    font.clone(),
+                p.circle_filled(
+                    at,
+                    if self.selection.single() == Some(t.id) {
+                        4.
+                    } else {
+                        2.5
+                    },
                     ink,
                 );
+                let (offset, align) = entry_text(rect, at);
+                p.text(at + offset, align, &t.name, font.clone(), ink);
             }
         }
         for t in &sheet.ports {
@@ -592,6 +798,14 @@ impl DesktopApp {
                 Color32::from_rgb(255, 223, 148),
                 Stroke::new(1., ink),
             ));
+            if self.selection.single() == Some(t.id) {
+                p.rect_stroke(
+                    r.expand(2.),
+                    0.,
+                    Stroke::new(1., Color32::DARK_BLUE),
+                    egui::StrokeKind::Outside,
+                );
+            }
             p.galley(r.min + Vec2::new(2., 0.), galley, ink);
         }
     }
@@ -625,6 +839,27 @@ fn port_rect(p: &egui::Painter, view: &View, state: &ProjectState, t: &SheetTerm
     )
 }
 
+fn symbol_rect(view: &View, s: &SheetSymbol) -> Rect {
+    let d = s.dimensions();
+    Rect::from_two_pos(
+        view.screen(s.position),
+        view.screen(Point::new(
+            s.position.x.saturating_add(d.x),
+            s.position.y.saturating_add(d.y),
+        )),
+    )
+}
+fn entry_text(r: Rect, at: Pos2) -> (Vec2, egui::Align2) {
+    if (at.x - r.left()).abs() < 1. {
+        (Vec2::new(3., 0.), egui::Align2::LEFT_CENTER)
+    } else if (at.x - r.right()).abs() < 1. {
+        (Vec2::new(-3., 0.), egui::Align2::RIGHT_CENTER)
+    } else if (at.y - r.top()).abs() < 1. {
+        (Vec2::new(0., 3.), egui::Align2::CENTER_TOP)
+    } else {
+        (Vec2::new(0., -3.), egui::Align2::CENTER_BOTTOM)
+    }
+}
 fn sheet_symbol_rect(view: &View, at: Point, count: usize) -> Rect {
     Rect::from_two_pos(
         view.screen(at),

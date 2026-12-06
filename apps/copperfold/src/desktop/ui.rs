@@ -1783,6 +1783,9 @@ impl DesktopApp {
             }
             return;
         }
+        if self.tab.is_schematic() && self.hierarchy_properties(ui, &state) {
+            return;
+        }
         if self.selection_properties(ui, &state) {
             return;
         }
@@ -4893,13 +4896,10 @@ fn schematic_object_bounds(state: &ProjectState) -> Option<(Point, Point)> {
         points.extend(sheet.ports.iter().map(|t| t.position));
         for sym in &sheet.symbols {
             points.push(sym.position);
+            let size = sym.dimensions();
             points.push(Point::new(
-                sym.position
-                    .x
-                    .saturating_add(eda_engine::hierarchy::SYMBOL_WIDTH),
-                sym.position.y.saturating_add(
-                    (sym.entries.len() as i64 + 2) * eda_engine::hierarchy::ENTRY_PITCH,
-                ),
+                sym.position.x.saturating_add(size.x),
+                sym.position.y.saturating_add(size.y),
             ));
         }
     }
