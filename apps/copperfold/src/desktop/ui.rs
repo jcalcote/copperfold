@@ -4523,31 +4523,14 @@ impl DesktopApp {
         if self.tab.is_schematic()
             && !ui.ctx().egui_wants_keyboard_input()
             && ui.input(|input| input.key_pressed(egui::Key::Delete))
-            && let Some(id) = self.selection.single()
+            && self.tool == Tool::Select
+            && !self.selection.ids.is_empty()
+            && self.execute_result(Command::DeleteSchematicSelection {
+                object_ids: self.selection.ids.clone(),
+            })
         {
-            let command = self.state.as_ref().and_then(|state| {
-                if state.schematic.wires.iter().any(|wire| wire.id == id) {
-                    Some(Command::DeleteSchematicWire { wire_id: id })
-                } else if state.schematic.junctions.iter().any(|j| j.id == id) {
-                    Some(Command::DeleteJunction { junction_id: id })
-                } else if state.schematic.labels.iter().any(|label| label.id == id) {
-                    Some(Command::DeleteNetLabel { label_id: id })
-                } else if state
-                    .schematic
-                    .components
-                    .iter()
-                    .any(|component| component.id == id)
-                {
-                    Some(Command::DeleteSchematicComponent { component_id: id })
-                } else {
-                    None
-                }
-            });
-            if let Some(command) = command {
-                self.execute(command);
-                self.selection.replace(None);
-                self.component_draft = None;
-            }
+            self.selection.replace(None);
+            self.component_draft = None;
         }
         if !ui.ctx().egui_wants_keyboard_input()
             && ui.input(|input| input.key_pressed(egui::Key::Enter))

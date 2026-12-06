@@ -2694,3 +2694,46 @@ fn explicit_power_net_width_overrides_the_fixture_default_only_after_transfer() 
         eda_model::units::parse_length("0.6", Unit::Millimeter).unwrap()
     );
 }
+
+#[test]
+fn deleting_a_sheet_selection_is_atomic_and_undo_restores_bindings() {
+    let original = fixture::power_io();
+    let mut e = Engine::new(original.clone());
+    let parts = &original.schematic.components;
+    let ids = vec![parts[0].id, parts[1].id, original.schematic.wires[0].id];
+    let mut invalid = ids.clone();
+    invalid.push(Id::new_v4());
+    assert!(
+        e.execute(
+            e.revision(),
+            Command::DeleteSchematicSelection {
+                object_ids: invalid
+            }
+        )
+        .is_err()
+    );
+    assert_eq!(&original, e.snapshot());
+    let result = e
+        .execute(
+            e.revision(),
+            Command::DeleteSchematicSelection {
+                object_ids: ids.clone(),
+            },
+        )
+        .unwrap();
+    let s = &e.snapshot().schematic;
+    assert_eq!(s.components.len(), parts.len() - 2);
+    assert_eq!(s.wires.len(), original.schematic.wires.len() - 1);
+    assert!(!s.bindings.iter().any(|b| ids.contains(&b.component_id)));
+    e.execute(
+        e.revision(),
+        Command::Undo {
+            transaction_id: result.transaction_id.unwrap(),
+        },
+    )
+    .unwrap();
+    let s = &e.snapshot().schematic;
+    assert_eq!(s.components, *parts);
+    assert_eq!(s.wires, original.schematic.wires);
+    assert_eq!(s.bindings, original.schematic.bindings);
+}

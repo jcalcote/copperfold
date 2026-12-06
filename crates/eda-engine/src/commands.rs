@@ -301,6 +301,9 @@ pub enum Command {
         snap_grid_native: i64,
         visible_grid: bool,
     },
+    DeleteSchematicSelection {
+        object_ids: Vec<Id>,
+    },
     DeleteSchematicComponent {
         component_id: Id,
     },
@@ -2472,6 +2475,21 @@ fn apply(state: &mut ProjectState, command: Command) -> Result<ApplyEffects, Eng
             sheet.snap_grid_native = snap_grid_native;
             sheet.visible_grid = visible_grid;
             Ok((vec![sheet_id], vec![state.schematic.id], vec![]))
+        }
+        Command::DeleteSchematicSelection { mut object_ids } => {
+            let block = crate::schematic_selection::Block::capture(state, &object_ids)?;
+            let selected: std::collections::HashSet<_> = object_ids.iter().copied().collect();
+            if selected.len() != object_ids.len() {
+                return Err(EngineError::InvalidGeometry);
+            }
+            let sch = &mut state.schematic;
+            sch.components.retain(|c| !selected.contains(&c.id));
+            sch.wires.retain(|w| !selected.contains(&w.id));
+            sch.labels.retain(|l| !selected.contains(&l.id));
+            sch.junctions.retain(|j| !selected.contains(&j.id));
+            sch.bindings.retain(|b| !selected.contains(&b.component_id));
+            object_ids.extend(block.bindings.iter().map(|b| b.id));
+            Ok((object_ids, vec![sch.id], vec![]))
         }
         Command::DeleteSchematicComponent { component_id } => {
             let before = state.schematic.components.len();

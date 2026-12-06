@@ -83,6 +83,7 @@ impl Command {
             Self::MoveSchematicComponent { .. } => "Move schematic component",
             Self::SetSchematicPage { .. } => "Set schematic page",
             Self::SetSchematicGrid { .. } => "Set schematic grid",
+            Self::DeleteSchematicSelection { .. } => "Delete schematic selection",
             Self::DeleteSchematicComponent { .. } => "Delete schematic component",
             Self::PlaceWire { .. } => "Place wire",
             Self::SetWireVertices { .. } => "Set wire vertices",
