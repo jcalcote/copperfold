@@ -42,6 +42,7 @@ mod probe_report;
 mod probe_rules;
 mod query_panel;
 mod sheet_page;
+pub(super) mod startup;
 mod testpoints;
 use super::library::LibraryBrowser;
 use eda_engine::eco::{EcoOperation, EcoProposal};
@@ -425,8 +426,7 @@ pub struct DesktopApp {
     output_result: Option<eda_engine::export::OutputManifest>,
     output_generated_dir: Option<std::path::PathBuf>,
     new_project_open: bool,
-    new_project_name: String,
-    new_project_folder: String,
+    new_project: startup::NewProject,
     status: String,
 }
 
@@ -592,8 +592,7 @@ impl DesktopApp {
             output_result: None,
             output_generated_dir: None,
             new_project_open: false,
-            new_project_name: "New PCB Project".into(),
-            new_project_folder: String::new(),
+            new_project: Default::default(),
             status: preference_error.unwrap_or_else(|| "Ready".into()),
         };
         match layer_sets::LayerSets::load() {
@@ -4143,40 +4142,14 @@ impl DesktopApp {
         }
     }
 
-    fn new_project_destination(&self) -> Result<std::path::PathBuf, String> {
-        let folder = self.new_project_folder.trim();
-        if folder.is_empty() || self.new_project_name.trim().is_empty() {
-            return Err("Enter a project name and a new project folder".into());
-        }
-        let folder = std::path::PathBuf::from(folder);
-        if folder.exists() {
-            return Err(format!(
-                "Project folder already exists: {}",
-                folder.display()
-            ));
-        }
-        Ok(folder.join("design.edaproj"))
-    }
-
     fn create_project_files(&mut self) {
-        let path = match self.new_project_destination() {
+        let path = match self.new_project.create(&self.preferences.new_sheet) {
             Ok(path) => path,
             Err(error) => {
-                self.status = error;
+                self.status = format!("Could not create project: {error:#}");
                 return;
             }
         };
-        let name = self.new_project_name.trim();
-        let mut state = eda_engine::fixture::empty_project(name);
-        let format = &self.preferences.new_sheet;
-        let sheet = &mut state.schematic.sheets[0];
-        sheet.width = format.width;
-        sheet.height = format.height;
-        sheet.page = format.style.clone();
-        if let Err(error) = eda_format::project_io::save_all(&path, &state) {
-            self.status = format!("Could not create project: {error}");
-            return;
-        }
         let host = match Host::start(&path, SessionMode::Visible) {
             Ok(host) => host,
             Err(error) => {
@@ -4293,26 +4266,11 @@ impl DesktopApp {
         if !self.new_project_open {
             return;
         }
-        let mut open = self.new_project_open;
-        let mut create = false;
-        egui::Window::new("Create Project")
-            .open(&mut open)
-            .collapsible(false)
-            .show(ui.ctx(), |ui| {
-                ui.label("Project type: PCB");
-                ui.label("Project name");
-                ui.text_edit_singleline(&mut self.new_project_name);
-                ui.label("New project folder");
-                ui.text_edit_singleline(&mut self.new_project_folder);
-                ui.label("A schematic, PCB, local libraries, and output job will be created.");
-                create = ui.button("Create").clicked();
-            });
-        self.new_project_open = open;
-        if create {
-            match self.new_project_destination() {
-                Ok(_) => self.start_close(ui.ctx(), CloseTarget::New),
-                Err(error) => self.status = error,
-            }
+        if self
+            .new_project
+            .dialog(ui.ctx(), &mut self.new_project_open)
+        {
+            self.start_close(ui.ctx(), CloseTarget::New);
         }
     }
 }

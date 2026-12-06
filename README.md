@@ -31,9 +31,9 @@ To add a part, open **Components → Import Library Part…** on a schematic. Th
 
 For a smaller routing example, open a copy of `fixtures/catalog_power_io/design.edaproj` with its sibling documents. This is the four-component LED board with two headers, **D1**, and **R1**. [LED example](fixtures/catalog_power_io/README.md) · [Track and component drag examples](docs/verification/catalog-power-io/README.md)
 
-Run `copperfold` by itself to open the graphical project chooser, or pass a project file to open it directly. To start a project session without a window, use `copperfold --background <project.edaproj>`.
+Launch Copperfold and choose **New Project…**, enter a name and click **Create** to open a blank schematic. **Open Project…** opens an existing design. You can also pass a project file to the executable to open it directly. To start a project session without a window, use `copperfold --background <project.edaproj>`.
 
-On Linux, run `python3 scripts/install_linux_desktop.py target/debug/copperfold` to add Copperfold to your application menu and register its taskbar icon. The menu entry opens the project chooser. To use a release build, pass `target/release/copperfold` instead.
+On Linux, run `python3 scripts/install_linux_desktop.py target/debug/copperfold` to add Copperfold to your application menu and register its taskbar icon. The menu entry opens the Projects screen. To use a release build, pass `target/release/copperfold` instead.
 
 Linux is the platform used for the desktop walkthroughs. Windows x64 has a cross-built preview. Native Windows and macOS desktop verification is pending. [Platform status](docs/verification/gate6/README.md)
 

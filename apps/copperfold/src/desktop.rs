@@ -85,16 +85,17 @@ pub(super) fn pick_project(directory: Option<&Path>) -> Option<std::path::PathBu
 }
 
 pub fn choose_and_open() -> Result<()> {
-    if let Some(path) = pick_project(None) {
-        run(&path)?;
-    }
-    Ok(())
+    run_window(Box::new(ui::startup::Startup::default()))
 }
 
 pub fn run(path: &Path) -> Result<()> {
     let Some((client, host)) = open_visible(path)? else {
         return Ok(());
     };
+    run_window(Box::new(ui::DesktopApp::new(client, host)))
+}
+
+fn run_window(app: Box<dyn eframe::App>) -> Result<()> {
     let icon =
         eframe::icon_data::from_png_bytes(include_bytes!("../assets/icons/copperfold-256.png"))?;
     let options = eframe::NativeOptions {
@@ -105,12 +106,8 @@ pub fn run(path: &Path) -> Result<()> {
             .with_min_inner_size([900.0, 600.0]),
         ..Default::default()
     };
-    eframe::run_native(
-        "Copperfold",
-        options,
-        Box::new(move |_context| Ok(Box::new(ui::DesktopApp::new(client.clone(), host)))),
-    )
-    .map_err(|error| anyhow::anyhow!(error.to_string()))
+    eframe::run_native("Copperfold", options, Box::new(move |_context| Ok(app)))
+        .map_err(|error| anyhow::anyhow!(error.to_string()))
 }
 
 mod ui;
