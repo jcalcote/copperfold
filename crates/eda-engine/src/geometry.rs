@@ -128,7 +128,12 @@ fn build_copper(state: &ProjectState, tracks: &[eda_model::Track]) -> Vec<Copper
                 if pad.shape == PadShape::Obround {
                     Shape::RoundedRect(min, max, width.min(height) as f64 / 2.0)
                 } else if pad.shape == PadShape::RoundedRectangle {
-                    Shape::RoundedRect(min, max, width.min(height) as f64 / 4.0)
+                    Shape::RoundedRect(
+                        min,
+                        max,
+                        pad.corner_radius
+                            .map_or(width.min(height) as f64 / 4.0, |r| r as f64),
+                    )
                 } else {
                     Shape::Rect(min, max)
                 }

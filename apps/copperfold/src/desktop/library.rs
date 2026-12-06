@@ -364,8 +364,15 @@ pub(super) fn preview_models(
                         egui::Shape::line(pts, line)
                     });
                 }
-                for p in &symbol.pins {
+                for p in symbol.pins.iter().filter(|p| !p.hidden) {
                     painter.circle_filled(screen(p.position), 4., color(&p.number));
+                }
+                if let Some(pin) = symbol
+                    .pins
+                    .iter()
+                    .find(|p| selected.as_ref() == Some(&p.number))
+                {
+                    painter.circle_filled(screen(pin.position), 4., Color32::YELLOW);
                 }
             } else {
                 for line in &fp.legend {
@@ -378,7 +385,9 @@ pub(super) fn preview_models(
                     let size = egui::vec2(p.width as f32, p.height as f32) * scale;
                     let r = match p.shape {
                         PadShape::Rectangle => 0.,
-                        PadShape::RoundedRectangle => size.min_elem() / 4.,
+                        PadShape::RoundedRectangle => p
+                            .corner_radius
+                            .map_or(size.min_elem() / 4., |r| r as f32 * scale),
                         PadShape::Circle | PadShape::Obround => size.min_elem() / 2.,
                     };
                     painter.rect_filled(
@@ -402,7 +411,7 @@ pub(super) fn preview_models(
                     symbol
                         .pins
                         .iter()
-                        .filter(|pin| screen(pin.position).distance(at) <= 7.)
+                        .filter(|pin| !pin.hidden && screen(pin.position).distance(at) <= 7.)
                         .min_by(|a, b| {
                             screen(a.position)
                                 .distance(at)

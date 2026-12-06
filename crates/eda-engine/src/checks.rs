@@ -189,19 +189,23 @@ pub fn erc(state: &ProjectState) -> Vec<Finding> {
                 drivers[0].position,
             ));
         }
-        if net.pins.len() == 1 && net.names.is_empty() && !net.wired {
-            let pin = &net.pins[0];
-            if pin.required && pin.electrical_type != ElectricalType::NoConnect {
-                findings.push(located(
-                    finding(
-                        "ERC_REQUIRED_PIN_UNCONNECTED",
-                        document_id,
-                        vec![pin.component_id, pin.symbol_pin_id],
-                        format!("pin {} is unconnected", pin.number),
-                    ),
-                    pin.position,
-                ));
-            }
+        let mut contacts = net.pins.iter().filter(|p| !p.hidden);
+        if net.names.is_empty()
+            && !net.wired
+            && let Some(pin) = contacts.next()
+            && contacts.next().is_none()
+            && pin.required
+            && pin.electrical_type != ElectricalType::NoConnect
+        {
+            findings.push(located(
+                finding(
+                    "ERC_REQUIRED_PIN_UNCONNECTED",
+                    document_id,
+                    vec![pin.component_id, pin.symbol_pin_id],
+                    format!("pin {} is unconnected", pin.number),
+                ),
+                pin.position,
+            ));
         }
     }
     if state.schematic.sheets.iter().any(|s| s.file.is_some()) {

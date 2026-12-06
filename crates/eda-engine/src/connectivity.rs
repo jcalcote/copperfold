@@ -9,6 +9,7 @@ pub struct CompiledPin {
     pub position: Point,
     pub electrical_type: ElectricalType,
     pub required: bool,
+    pub hidden: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -64,7 +65,7 @@ pub fn schematic_junctions(state: &ProjectState) -> Vec<(Id, Point)> {
     let mut pins = HashMap::new();
     for c in &state.schematic.components {
         if let Some(symbol) = symbols.get(&c.symbol_id) {
-            for pin in &symbol.pins {
+            for pin in symbol.pins.iter().filter(|p| !p.hidden) {
                 let pos = pin_position(c, pin.position);
                 let count = pins.entry((c.sheet_id, pos)).or_insert(0u8);
                 *count = count.saturating_add(1);
@@ -159,6 +160,7 @@ pub(crate) fn compile_islands(state: &ProjectState, join_labels: bool) -> Vec<Co
                         position: point,
                         electrical_type: pin.electrical_type,
                         required: pin.required,
+                        hidden: pin.hidden,
                     },
                 ));
             }

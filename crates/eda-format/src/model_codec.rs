@@ -241,12 +241,12 @@ fn known_fields(kind: u8, stream: &str, tag: u16) -> Option<&'static [u16]> {
         (2, "Tracks/Data", 44) => Some(&[1, 2, 3, 4]),
         (2, "Vias/Data", 45) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]),
         (2, "Rules/Data", 47) => Some(&[1, 2, 3, 4, 5]),
-        (3, "Symbols/Data", 20) => Some(&[1, 2, 3, 4, 5, 6, 7, 8]),
+        (3, "Symbols/Data", 20) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9]),
         (3, "Graphics/Data", 22) => Some(&[1, 2, 3, 4]),
-        (3, "Pins/Data", 21) => Some(&[1, 2, 3, 4, 5, 6, 7]),
+        (3, "Pins/Data", 21) => Some(&[1, 2, 3, 4, 5, 6, 7, 8]),
         (4, "Graphics/Data", 32) => Some(&[1, 2, 3]),
         (4, "Footprints/Data", 30) => Some(&[1]),
-        (4, "Pads/Data", 31) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]),
+        (4, "Pads/Data", 31) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]),
         _ => None,
     }
 }
@@ -659,6 +659,7 @@ pub fn decode_schematic(doc: &NativeDocument) -> Result<Schematic, FormatError> 
 
 fn electrical_code(value: ElectricalType) -> u16 {
     match value {
+        ElectricalType::Bidirectional => 7,
         ElectricalType::Input => 1,
         ElectricalType::Output => 2,
         ElectricalType::Passive => 3,
@@ -669,6 +670,7 @@ fn electrical_code(value: ElectricalType) -> u16 {
 }
 fn electrical_from_code(value: u16) -> Result<ElectricalType, FormatError> {
     match value {
+        7 => Ok(ElectricalType::Bidirectional),
         1 => Ok(ElectricalType::Input),
         2 => Ok(ElectricalType::Output),
         3 => Ok(ElectricalType::Passive),
@@ -684,6 +686,9 @@ pub fn encode_symbols(model: &SymbolLibrary) -> Result<NativeDocument, FormatErr
     doc.revision = model.revision;
     for symbol in &model.symbols {
         let mut fields = vec![text(1, &symbol.name)];
+        if let Some(offset) = symbol.pin_name_offset {
+            fields.push(number(9, offset));
+        }
         for graphic in &symbol.artwork {
             stream_mut(&mut doc, "Graphics/Data").push(record(
                 22,
@@ -717,19 +722,19 @@ pub fn encode_symbols(model: &SymbolLibrary) -> Result<NativeDocument, FormatErr
         }
         stream_mut(&mut doc, "Symbols/Data").push(record(20, symbol.id, fields));
         for pin in &symbol.pins {
-            stream_mut(&mut doc, "Pins/Data").push(record(
-                21,
-                pin.id,
-                vec![
-                    uuid(1, symbol.id),
-                    text(2, &pin.number),
-                    text(3, &pin.name),
-                    small(4, electrical_code(pin.electrical_type)),
-                    number(5, pin.position.x),
-                    number(6, pin.position.y),
-                    boolean(7, pin.required),
-                ],
-            ));
+            let mut fields = vec![
+                uuid(1, symbol.id),
+                text(2, &pin.number),
+                text(3, &pin.name),
+                small(4, electrical_code(pin.electrical_type)),
+                number(5, pin.position.x),
+                number(6, pin.position.y),
+                boolean(7, pin.required),
+            ];
+            if pin.hidden {
+                fields.push(boolean(8, true));
+            }
+            stream_mut(&mut doc, "Pins/Data").push(record(21, pin.id, fields));
         }
     }
     Ok(doc)
@@ -745,6 +750,7 @@ pub fn decode_symbols(doc: &NativeDocument) -> Result<SymbolLibrary, FormatError
         .filter(|row| row.tag == 20)
         .map(|row| {
             Ok(Symbol {
+                pin_name_offset: read_optional_number(row, 9)?,
                 artwork: vec![],
                 import: if row.fields.iter().any(|f| (2..=6).contains(&f.id)) {
                     Some(eda_model::schematic::ImportOrigin {
@@ -805,6 +811,7 @@ pub fn decode_symbols(doc: &NativeDocument) -> Result<SymbolLibrary, FormatError
             .get(&owner)
             .ok_or_else(|| FormatError::Invalid("orphan symbol pin".into()))?;
         symbols[*index].pins.push(Pin {
+            hidden: optional(row, 8, 1)?.is_some_and(|b| b == [1]),
             id: row.id,
             number: read_text(row, 2)?,
             name: read_text(row, 3)?,
@@ -860,6 +867,16 @@ pub fn encode_footprints(model: &FootprintLibrary) -> Result<NativeDocument, For
                     },
                 ),
             ];
+            if let Some(r) = pad.corner_radius {
+                fields.push(number(11, r));
+            }
+            if let Some(process) = pad.process {
+                fields.push(text(
+                    12,
+                    &serde_json::to_string(&process)
+                        .map_err(|e| FormatError::Invalid(e.to_string()))?,
+                ));
+            }
             if let Some(margin) = pad.mask_expansion {
                 fields.push(number(10, margin));
             }
@@ -920,6 +937,11 @@ pub fn decode_footprints(doc: &NativeDocument) -> Result<FootprintLibrary, Forma
             _ => return Err(FormatError::Invalid("pad shape".into())),
         };
         footprints[*index].pads.push(FootprintPad {
+            corner_radius: read_optional_number(row, 11)?,
+            process: optional(row, 12, 5)?
+                .map(serde_json::from_slice)
+                .transpose()
+                .map_err(|e| FormatError::Invalid(e.to_string()))?,
             mask_expansion: read_optional_number(row, 10)?,
             id: row.id,
             number: read_text(row, 2)?,

@@ -1,5 +1,5 @@
 use crate::geometry::{Copper, P, Shape};
-use eda_model::ProjectState;
+use eda_model::{Id, ProjectState, schematic::Aperture};
 use std::collections::HashMap;
 
 /// The fabrication and inspection views use the same aperture geometry.
@@ -24,7 +24,10 @@ pub fn openings(
                 .map(|v| (v.id, expansion)),
         )
         .collect();
-    offset_lands(shapes, layer, |s| lands.get(&s.object_id).copied())
+    let process = process_windows(state, false);
+    offset_lands(shapes, layer, &process, |s| {
+        lands.get(&s.object_id).copied()
+    })
 }
 
 /// Stencil apertures belong to single-sided, undrilled surface-mount pads.
@@ -66,7 +69,8 @@ pub fn variant_paste_openings(
         .filter(|p| !omitted.contains(&p.component_id))
         .map(|p| (p.id, p.paste_expansion.unwrap_or(expansion)))
         .collect();
-    offset_lands(shapes, layer, |s| {
+    let process = process_windows(state, true);
+    offset_lands(shapes, layer, &process, |s| {
         if s.layers == layer && s.drill.is_none() {
             pads.get(&s.object_id).copied()
         } else {
@@ -75,16 +79,87 @@ pub fn variant_paste_openings(
     })
 }
 
+// A drawn process opening belongs to the footprint, independent of board-rule expansion.
+fn process_windows(state: &ProjectState, paste: bool) -> HashMap<Id, (Aperture, bool)> {
+    let models: HashMap<_, _> = state
+        .footprints
+        .footprints
+        .iter()
+        .flat_map(|f| &f.pads)
+        .filter_map(|p| {
+            p.process
+                .map(|proc| (p.id, if paste { proc.paste } else { proc.mask }))
+        })
+        .collect();
+    if models.is_empty() {
+        return HashMap::new();
+    }
+    let rotated: HashMap<_, _> = state
+        .pcb
+        .components
+        .iter()
+        .map(|c| (c.id, matches!(c.rotation, 90 | 270)))
+        .collect();
+    state
+        .pcb
+        .pads
+        .iter()
+        .filter_map(|p| {
+            Some((
+                p.id,
+                (
+                    *models.get(&p.footprint_pad_id)?,
+                    *rotated.get(&p.component_id)?,
+                ),
+            ))
+        })
+        .collect()
+}
+
 fn offset_lands(
     shapes: &[Copper],
     layer: u64,
+    process: &HashMap<Id, (Aperture, bool)>,
     expansion: impl Fn(&Copper) -> Option<i64>,
 ) -> Vec<Copper> {
     shapes
         .iter()
         .filter(|s| s.layers & layer != 0)
         .filter_map(|s| {
-            let shape = offset(s.shape, expansion(s)? as f64)?;
+            let amount = expansion(s)?;
+            let shape = match process.get(&s.object_id).copied() {
+                Some((Aperture::Closed, _)) => return None,
+                Some((
+                    Aperture::Window {
+                        width,
+                        height,
+                        radius,
+                    },
+                    rotated,
+                )) => {
+                    let (w, h) = if rotated {
+                        (height, width)
+                    } else {
+                        (width, height)
+                    };
+                    let c = s.shape.center();
+                    let (x, y) = (c.x as f64, c.y as f64);
+                    let a = P {
+                        x: x - w as f64 / 2.,
+                        y: y - h as f64 / 2.,
+                    };
+                    let b = P {
+                        x: x + w as f64 / 2.,
+                        y: y + h as f64 / 2.,
+                    };
+                    if radius > 0 {
+                        Shape::RoundedRect(a, b, radius as f64)
+                    } else {
+                        Shape::Rect(a, b)
+                    }
+                }
+                _ => offset(s.shape, amount as f64)?,
+            };
             Some(Copper {
                 shape,
                 layers: layer,

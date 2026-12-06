@@ -196,6 +196,9 @@ impl DesktopApp {
                 continue;
             };
             for pin in &symbol.pins {
+                if pin.hidden && self.tab.is_schematic() {
+                    continue;
+                }
                 let point = symbol_world(c.position, pin.position, (c.rotation, c.mirrored));
                 let is_sheet = self.tab.is_schematic();
                 let dist = view.screen(point).distance_sq(pos);

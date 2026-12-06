@@ -36,17 +36,19 @@ pub(super) fn symbol(sym: &Node, owner: &str) -> Result<(Vec<Pin>, Vec<SymbolStr
             let (vertices, width) = match kind {
                 "pin" => {
                     let num = item.value("number")?;
+                    let style = item.atom(2)?;
                     ensure!(
-                        item.atom(2)? == "line"
-                            && !item
-                                .items()
-                                .iter()
-                                .any(|v| matches!(v,Node::Atom(a) if a=="hide"))
-                            && item.children("hide").next().is_none(),
-                        "unsupported pin style or hidden pin {num}"
+                        matches!(style, "line" | "clock"),
+                        "unsupported pin style {style} on pin {num}"
                     );
+                    let hidden = item
+                        .items()
+                        .iter()
+                        .any(|v| matches!(v,Node::Atom(a) if a=="hide"))
+                        || item.children("hide").any(|n| n.atom(1).ok() != Some("no"));
                     let electrical_type = match item.atom(1)? {
                         "passive" => ElectricalType::Passive,
+                        "bidirectional" => ElectricalType::Bidirectional,
                         "input" => ElectricalType::Input,
                         "output" => ElectricalType::Output,
                         "power_in" => ElectricalType::PowerInput,
@@ -64,6 +66,7 @@ pub(super) fn symbol(sym: &Node, owner: &str) -> Result<(Vec<Pin>, Vec<SymbolStr
                         _ => (0, len),
                     };
                     pins.push(Pin {
+                        hidden,
                         id: id(owner, "pin", num),
                         name: item.value("name")?.into(),
                         number: num.into(),
@@ -71,6 +74,24 @@ pub(super) fn symbol(sym: &Node, owner: &str) -> Result<(Vec<Pin>, Vec<SymbolStr
                         electrical_type,
                         required: electrical_type != ElectricalType::NoConnect,
                     });
+                    if hidden {
+                        continue;
+                    }
+                    if style == "clock" {
+                        let d = mm("0.635")?;
+                        let tip = Point::new(position.x + dx, position.y + dy);
+                        let (x, y) = (dx.signum() * d, dy.signum() * d);
+                        strokes.push(SymbolStroke {
+                            id: id(owner, "clock", num),
+                            width: mm("0.15")?,
+                            filled: false,
+                            vertices: vec![
+                                Point::new(tip.x + y, tip.y - x),
+                                Point::new(tip.x + x, tip.y + y),
+                                Point::new(tip.x - y, tip.y + x),
+                            ],
+                        });
+                    }
                     if len == 0 {
                         continue;
                     }
@@ -111,6 +132,17 @@ pub(super) fn symbol(sym: &Node, owner: &str) -> Result<(Vec<Pin>, Vec<SymbolStr
         }
     }
     ensure!(!pins.is_empty(), "symbol has no pins");
+    for pin in pins.iter().filter(|p| p.hidden) {
+        ensure!(
+            pin.electrical_type == ElectricalType::PowerInput
+                && pins.iter().any(|p| !p.hidden
+                    && p.name == pin.name
+                    && p.position == pin.position
+                    && p.electrical_type == pin.electrical_type),
+            "hidden pin {} requires a matching visible power pin",
+            pin.number
+        );
+    }
     Ok((pins, strokes))
 }
 
@@ -138,12 +170,22 @@ fn pad(node: &Node, owner: &str) -> Result<FootprintPad> {
     if quarter(at.atom(3).unwrap_or("0"))? % 2 == 1 {
         std::mem::swap(&mut width, &mut height);
     }
+    let mut corner_radius = None;
     let shape = match node.atom(3)? {
         "rect" => PadShape::Rectangle,
         "circle" => PadShape::Circle,
         "oval" => PadShape::Obround,
-        "roundrect" if node.value("roundrect_rratio")?.parse::<f64>()? == 0.25 => {
-            PadShape::RoundedRectangle
+        "roundrect" => {
+            let ratio = node.value("roundrect_rratio")?.parse::<f64>()?;
+            ensure!((0.0..=0.5).contains(&ratio), "invalid roundrect radius");
+            if ratio == 0. {
+                PadShape::Rectangle
+            } else if ratio == 0.5 {
+                PadShape::Obround
+            } else {
+                corner_radius = Some((width.min(height) as f64 * ratio).round() as i64);
+                PadShape::RoundedRectangle
+            }
         }
         shape => bail!("unsupported land shape or radius {shape}"),
     };
@@ -154,7 +196,10 @@ fn pad(node: &Node, owner: &str) -> Result<FootprintPad> {
     names.sort();
     let (layer_mask, drill) = match node.atom(2)? {
         "smd"
-            if names == ["F.Cu", "F.Mask", "F.Paste"]
+            if names.contains(&"F.Cu")
+                && names
+                    .iter()
+                    .all(|l| matches!(*l, "F.Cu" | "F.Mask" | "F.Paste"))
                 && node.children("drill").next().is_none() =>
         {
             (1, 0)
@@ -168,7 +213,25 @@ fn pad(node: &Node, owner: &str) -> Result<FootprintPad> {
         }
         _ => bail!("unsupported pad type or layers {names:?}"),
     };
+    use eda_model::schematic::{Aperture, PadProcess};
+    let process =
+        (drill == 0 && !(names.contains(&"F.Mask") && names.contains(&"F.Paste"))).then(|| {
+            PadProcess {
+                mask: if names.contains(&"F.Mask") {
+                    Aperture::Land
+                } else {
+                    Aperture::Closed
+                },
+                paste: if names.contains(&"F.Paste") {
+                    Aperture::Land
+                } else {
+                    Aperture::Closed
+                },
+            }
+        });
     Ok(FootprintPad {
+        corner_radius,
+        process,
         id: id(owner, "pad", number),
         number: number.into(),
         position: coord(at)?,
@@ -195,6 +258,7 @@ pub(super) fn footprint(fp: &Node, owner: &str) -> Result<Footprint> {
             "pad" => pads.push(
                 pad(node, owner).with_context(|| format!("pad {}", node.atom(1).unwrap_or("?")))?,
             ),
+            "fp_poly" if matches!(node.value("layer")?, "F.Mask" | "F.Paste") => (),
             "layer" | "attr" | "descr" | "tags" | "tedit" | "version" | "generator"
             | "generator_version" | "model" | "uuid" => (),
             _ if tag.starts_with("fp_") || tag == "property" => {
@@ -252,10 +316,130 @@ pub(super) fn footprint(fp: &Node, owner: &str) -> Result<Footprint> {
             _ => bail!("unsupported footprint feature {tag}"),
         }
     }
+    for poly in fp
+        .children("fp_poly")
+        .filter(|n| matches!(n.value("layer"), Ok("F.Mask" | "F.Paste")))
+    {
+        read_process_polygon(poly, &mut pads)?;
+    }
     Ok(Footprint {
         id: id(owner, "footprint", fp.atom(1)?),
         name: fp.atom(1)?.into(),
         pads,
         legend,
     })
+}
+
+/// Recognize centered rounded-rectangle openings at CAM resolution. Other polygon
+/// shapes must remain unsupported until the native model can retain their outline.
+fn read_process_polygon(poly: &Node, pads: &mut [FootprintPad]) -> Result<()> {
+    use eda_model::schematic::Aperture;
+    for field in poly.items().iter().skip(1) {
+        ensure!(
+            matches!(
+                field.atom(0)?,
+                "pts" | "layer" | "width" | "stroke" | "fill" | "uuid" | "tstamp"
+            ),
+            "unsupported aperture polygon field"
+        );
+    }
+    if let Some(stroke) = poly.children("stroke").next() {
+        ensure!(
+            matches!(stroke.value("type")?, "solid" | "default"),
+            "unsupported aperture stroke style"
+        );
+    }
+    let points = poly
+        .one("pts")?
+        .children("xy")
+        .map(coord)
+        .collect::<Result<Vec<_>>>()?;
+    ensure!(points.len() >= 4, "invalid aperture polygon");
+    let bounds = |v: fn(&Point) -> i64| {
+        let mut values = points.iter().map(v);
+        let first = values.next().unwrap();
+        values.fold((first, first), |(lo, hi), n| (lo.min(n), hi.max(n)))
+    };
+    let (left, right) = bounds(|p| p.x);
+    let (top, bottom) = bounds(|p| p.y);
+    let (w, h) = (right - left, bottom - top);
+    ensure!(w > 0 && h > 0, "empty aperture polygon");
+    let center = Point::new((right + left) / 2, (top + bottom) / 2);
+    let mut matching = pads
+        .iter_mut()
+        .filter(|p| (p.position.x - center.x).abs() <= 1 && (p.position.y - center.y).abs() <= 1);
+    let pad = matching
+        .next()
+        .context("aperture polygon does not match a pad center")?;
+    ensure!(matching.next().is_none(), "ambiguous aperture polygon");
+    let (hx, hy) = (w as f64 / 2., h as f64 / 2.);
+    let local = |p: &Point| ((p.x - center.x) as f64, (p.y - center.y) as f64);
+    // The diagonal support of a rounded rectangle retreats by (2 - sqrt(2))*r.
+    let support = points
+        .iter()
+        .map(local)
+        .map(|(x, y)| x.abs() + y.abs())
+        .fold(0., f64::max);
+    let radius = ((hx + hy - support) / (2. - 2f64.sqrt())).clamp(0., hx.min(hy));
+    let error = |x: f64, y: f64| {
+        let (dx, dy) = (x.abs() - hx + radius, y.abs() - hy + radius);
+        (dx.max(0.).hypot(dy.max(0.)) + dx.max(dy).min(0.) - radius).abs()
+    };
+    let tolerance = mm("0.001")? as f64;
+    let mut winding = 0.;
+    let mut direction = 0.;
+    for (a, b) in points.iter().zip(points.iter().cycle().skip(1)) {
+        let ((ax, ay), (bx, by)) = (local(a), local(b));
+        let turn = (ax * by - ay * bx).atan2(ax * bx + ay * by);
+        if turn.abs() > 1e-10 {
+            ensure!(
+                direction == 0. || direction == turn.signum(),
+                "non-monotonic aperture contour"
+            );
+            direction = turn.signum();
+        }
+        winding += turn;
+        for fraction in [0., 0.25, 0.5, 0.75] {
+            ensure!(
+                error(ax + (bx - ax) * fraction, ay + (by - ay) * fraction) <= tolerance,
+                "unsupported polygon shape on pad {}",
+                pad.number
+            );
+        }
+    }
+    ensure!(
+        (winding.abs() - std::f64::consts::TAU).abs() < 1e-6,
+        "incomplete aperture contour"
+    );
+    let stroke = mm(poly
+        .value("width")
+        .or_else(|_| poly.one("stroke")?.value("width"))?)?;
+    ensure!(
+        stroke >= 0
+            && poly
+                .children("fill")
+                .next()
+                .is_none_or(|n| n.atom(1).ok() == Some("solid")),
+        "unsupported unfilled aperture"
+    );
+    let process = pad
+        .process
+        .as_mut()
+        .context("custom aperture overlaps automatic opening")?;
+    let opening = if poly.value("layer")? == "F.Mask" {
+        &mut process.mask
+    } else {
+        &mut process.paste
+    };
+    ensure!(
+        *opening == Aperture::Closed,
+        "multiple apertures on pad {}",
+        pad.number
+    );
+    *opening = Aperture::Window {
+        width: w + stroke,
+        height: h + stroke,
+        radius: radius.round() as i64 + stroke / 2,
+    };
+    Ok(())
 }

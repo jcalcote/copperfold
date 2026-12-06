@@ -243,8 +243,21 @@ impl LibrarySource for Package {
                 .into(),
             footprint_id: footprint.id,
         };
+        let pin_name_offset = sym
+            .children("pin_names")
+            .next()
+            .filter(|n| {
+                !n.items()
+                    .iter()
+                    .any(|v| matches!(v, Node::Atom(a) if a == "hide"))
+                    && !n.children("hide").any(|h| h.atom(1).ok() != Some("no"))
+            })
+            .and_then(|n| n.children("offset").next())
+            .map(|n| super::librepcb::mm(n.atom(1)?))
+            .transpose()?;
         let part = LibraryPart {
             symbol: Symbol {
+                pin_name_offset,
                 id: id(&owner, "symbol", ""),
                 name: mp.into(),
                 pins,

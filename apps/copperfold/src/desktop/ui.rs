@@ -5045,7 +5045,7 @@ fn component_at_with_radius(
             if Rect::from_points(&corners).expand(8.0).contains(pointer) {
                 gap = 0.0;
             }
-            for pin in &symbol.pins {
+            for pin in symbol.pins.iter().filter(|p| !p.hidden) {
                 let at = view.screen(symbol_world(
                     component.position,
                     pin.position,
@@ -5320,7 +5320,7 @@ fn schematic_hotspot_at(
         else {
             continue;
         };
-        for pin in &symbol.pins {
+        for pin in symbol.pins.iter().filter(|p| !p.hidden) {
             let position = symbol_world(
                 component.position,
                 pin.position,
@@ -5427,7 +5427,7 @@ fn draw_symbol(
             Color32::from_rgb(241, 245, 252),
             Stroke::new(1.5, color),
         ));
-        for pin in &symbol.pins {
+        for pin in symbol.pins.iter().filter(|p| !p.hidden) {
             let hotspot = view.screen(symbol_world(position, pin.position, rotation));
             let shoulder_local = Point::new(
                 pin.position.x.clamp(corners[0].x, corners[2].x),
@@ -5463,7 +5463,7 @@ fn draw_symbol(
                 ));
             }
         }
-        for pin in &symbol.pins {
+        for pin in symbol.pins.iter().filter(|p| !p.hidden) {
             let at = view.screen(symbol_world(position, pin.position, rotation));
             // Imported pin leads are stored as two-point artwork strokes
             // beginning at the electrical hotspot.
@@ -5480,16 +5480,40 @@ fn draw_symbol(
                         }
                         _ => None,
                     })
-                && let Some(bounds) = draw_pin_number(
-                    painter,
-                    view,
-                    view.screen(symbol_world(position, end, rotation)),
-                    at,
-                    &pin.number,
-                    color,
-                )
             {
-                numbers.push(bounds);
+                let shoulder = view.screen(symbol_world(position, end, rotation));
+                if let Some(bounds) =
+                    draw_pin_number(painter, view, shoulder, at, &pin.number, color)
+                {
+                    numbers.push(bounds);
+                }
+                if let Some(offset) = symbol.pin_name_offset
+                    && !pin.name.is_empty()
+                    && pin.name != "~"
+                    && 1.27 * view.camera.scale >= 4.5
+                {
+                    let inward = (shoulder - at).normalized();
+                    let vertical = inward.y.abs() > inward.x.abs();
+                    let along = if vertical { -Vec2::Y } else { Vec2::X };
+                    let galley = painter.layout_no_wrap(
+                        pin.name.clone(),
+                        egui::FontId::proportional((1.27 * view.camera.scale).min(13.)),
+                        color,
+                    );
+                    let mut origin = shoulder
+                        + inward * (offset as f32 / NATIVE_PER_MM * view.camera.scale)
+                        - if vertical { Vec2::X } else { Vec2::Y } * (galley.size().y * 0.5);
+                    if inward.dot(along) < 0. {
+                        origin -= along * galley.size().x;
+                    }
+                    let angle = if vertical {
+                        -std::f32::consts::FRAC_PI_2
+                    } else {
+                        0.
+                    };
+                    painter
+                        .add(egui::epaint::TextShape::new(origin, galley, color).with_angle(angle));
+                }
             }
             painter.circle_filled(at, 2.0, Color32::from_rgb(28, 110, 68));
         }

@@ -68,6 +68,7 @@ fn empty_project() -> (ProjectState, Id, Id) {
             id: Id::new_v4(),
             revision: 0,
             symbols: vec![Symbol {
+                pin_name_offset: None,
                 artwork: vec![],
                 import: None,
                 id: symbol_id,

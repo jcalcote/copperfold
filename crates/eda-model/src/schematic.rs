@@ -266,6 +266,7 @@ pub struct PinBinding {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ElectricalType {
+    Bidirectional,
     Input,
     Output,
     Passive,
@@ -304,6 +305,8 @@ pub struct SymbolStroke {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Symbol {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pin_name_offset: Option<i64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub artwork: Vec<SymbolStroke>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -315,6 +318,8 @@ pub struct Symbol {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Pin {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
     pub id: Id,
     pub number: String,
     pub name: String,
@@ -343,14 +348,34 @@ pub struct Footprint {
 #[serde(rename_all = "snake_case")]
 pub enum PadShape {
     Rectangle,
-    /// Four equal corner radii, each one quarter of the shorter side.
+    /// Four equal corner radii. The default is one quarter of the shorter side.
     RoundedRectangle,
     Obround,
     Circle,
 }
 
+/// Front-side apertures at the land center, before placement transforms.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Aperture {
+    Land,
+    Closed,
+    Window {
+        width: i64,
+        height: i64,
+        radius: i64,
+    },
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PadProcess {
+    pub mask: Aperture,
+    pub paste: Aperture,
+}
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FootprintPad {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub corner_radius: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub process: Option<PadProcess>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mask_expansion: Option<i64>,
     pub id: Id,
@@ -361,6 +386,30 @@ pub struct FootprintPad {
     pub drill: i64,
     pub layer_mask: u64,
     pub shape: PadShape,
+}
+
+impl FootprintPad {
+    pub fn valid_apertures(&self) -> bool {
+        self.corner_radius.is_none_or(|r| {
+            self.shape == PadShape::RoundedRectangle
+                && (0..=self.width.min(self.height) / 2).contains(&r)
+        }) && self.process.is_none_or(|process| {
+            self.drill == 0
+                && matches!(self.layer_mask, 1 | 2)
+                && [process.mask, process.paste]
+                    .iter()
+                    .all(|opening| match *opening {
+                        Aperture::Window {
+                            width,
+                            height,
+                            radius,
+                        } => {
+                            width > 0 && height > 0 && (0..=width.min(height) / 2).contains(&radius)
+                        }
+                        _ => true,
+                    })
+        })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

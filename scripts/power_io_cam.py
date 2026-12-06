@@ -59,13 +59,24 @@ def expected_geometry(state, *, archived_y_down=False):
             if rule["scope_kind"] == "project" and rule["rule_id"] == f"{kind.upper()}_EXPANSION_{side.upper()}":
                 radial_offsets[kind, side] = float(rule["value"]) * {"mm": 1.0, "mil": 0.0254}[rule["unit"]]
 
-    def flash(shape, center, dimensions, layers, paste=False, pad=None, tented=(False,False)):
+    def flash(shape, center, dimensions, layers, paste=False, pad=None, tented=(False,False), process=None, rotated=False):
         for bit, side in ((1, "top"), (2, "bottom")):
             if not layers & bit:
                 continue
             images[f"{side}_copper"][item(shape, *center, *dimensions)] += 1
             for kind in ("mask", "paste") if paste else ("mask",):
                 if kind == "mask" and tented[bit-1]:
+                    continue
+                aperture = (process or {}).get(kind)
+                if aperture == "Closed":
+                    continue
+                if isinstance(aperture, dict):
+                    window = aperture["Window"]
+                    w, h, r = (mm(window[key]) for key in ("width", "height", "radius"))
+                    if rotated:
+                        w, h = h, w
+                    opening = item("rounded_rectangle", *center, w, h, r) if r else item("rectangle", *center, w, h)
+                    images[f"{side}_{kind}"][opening] += 1
                     continue
                 local = (pad or {}).get(f"{kind}_expansion")
                 radial = radial_offsets[kind, side] if local is None else mm(local)
@@ -96,8 +107,8 @@ def expected_geometry(state, *, archived_y_down=False):
         x += mm(c["position"]["x"])
         y += mm(c["position"]["y"])
         shape = p["shape"]
-        dims = {"circle": (w,), "rectangle": (w, h), "obround": (w, h), "rounded_rectangle": (w, h, min(w, h)/4)}
-        flash(shape, (x, y), dims[shape], mask, paste=not p["drill"] and mask in (1, 2) and c["source_component_id"] not in absent, pad=binding)
+        dims = {"circle": (w,), "rectangle": (w, h), "obround": (w, h), "rounded_rectangle": (w, h, mm(p["corner_radius"]) if "corner_radius" in p else min(w, h)/4)}
+        flash(shape, (x, y), dims[shape], mask, paste=not p["drill"] and mask in (1, 2) and c["source_component_id"] not in absent, pad=binding, process=p.get("process"), rotated=c["rotation"] in (90, 270))
         if p["drill"]:
             images["plated"][item("hole", x, y, mm(p["drill"]))] += 1
     for via in pcb["vias"]:

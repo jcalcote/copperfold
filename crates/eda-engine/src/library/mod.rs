@@ -68,7 +68,8 @@ impl LibraryPart {
                     pad.width > 0
                         && pad.height > 0
                         && (0..=pad.width.min(pad.height)).contains(&pad.drill)
-                        && matches!(pad.layer_mask, 1..=3),
+                        && matches!(pad.layer_mask, 1..=3)
+                        && pad.valid_apertures(),
                     "invalid geometry for pad {}",
                     pad.number
                 );

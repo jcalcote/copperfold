@@ -96,7 +96,9 @@ pub fn drawing(state: &ProjectState, bottom: bool) -> String {
             );
             let r = match pad.shape {
                 PadShape::Rectangle => 0.,
-                PadShape::RoundedRectangle => w.min(h) / 4.,
+                PadShape::RoundedRectangle => {
+                    pad.corner_radius.map_or(w.min(h) / 4., |r| r as f64 * MM)
+                }
                 PadShape::Obround | PadShape::Circle => w.min(h) / 2.,
             };
             writeln!(svg,"<rect data-pad=\"{}\" x=\"{x0:.6}\" y=\"{y0:.6}\" width=\"{w:.6}\" height=\"{h:.6}\" rx=\"{r:.6}\" fill=\"#dddddd\" stroke=\"#555\" stroke-width=\"0.09\"/>",escape_markup(&pad.number)).unwrap();

@@ -531,3 +531,149 @@ fn snapmagic_zip_and_folder_preserve_geometry_and_project_owned_model() {
     );
     assert!(state.footprints.footprints.contains(&part.footprint));
 }
+
+#[test]
+fn snapmagic_stacked_supply_connects_both_lands_and_preserves_process_windows() {
+    use eda_engine::{checks, connectivity, geometry, solder_mask};
+    use eda_model::schematic::{Aperture, PadProcess};
+    let dir = tempfile::tempdir().unwrap();
+    let sym_path = dir.path().join("test.kicad_sym");
+    let fp_path = dir.path().join("test.kicad_mod");
+    let symbol = r#"(kicad_symbol_lib (symbol "STACK" (pin_names (offset 0.5))
+        (property "Reference" "U") (property "Footprint" "QFN")
+        (symbol "STACK_1_1"
+          (pin power_in line (at 2 0 180) (length 1) (name "VDD") (number "1"))
+          (pin power_in line (at 2 0 180) (length 1) hide (name "VDD") (number "2"))
+          (pin bidirectional clock (at -2 0 0) (length 1) (name "IO") (number "3")))))"#;
+    let footprint = r#"(footprint "QFN" (layer F.Cu)
+        (pad 1 smd roundrect (at -1 1) (size 0.8 0.4) (roundrect_rratio 0.125) (layers F.Cu F.Mask F.Paste))
+        (pad 2 smd rect (at 0 0) (size 0.8 0.8) (layers F.Cu))
+        (fp_poly (pts (xy -0.3 -0.2) (xy 0.3 -0.2) (xy 0.3 0.2) (xy -0.3 0.2))
+            (layer F.Paste) (width 0.01))
+        (pad 3 smd rect (at 1 1) (size 0.8 0.4) (layers F.Cu F.Mask)))"#;
+    fs::write(&fp_path, footprint).unwrap();
+    let resolve = || {
+        open_source("snapmagic", dir.path().to_str().unwrap())
+            .unwrap()
+            .resolve("STACK")
+    };
+    fs::write(
+        &sym_path,
+        symbol.replace("hide (name \"VDD\")", "hide (name \"OTHER\")"),
+    )
+    .unwrap();
+    assert!(
+        resolve()
+            .unwrap_err()
+            .to_string()
+            .contains("visible power pin")
+    );
+    fs::write(&sym_path, symbol).unwrap();
+    fs::write(&fp_path, footprint.replace("(xy 0.3 0.2)", "(xy 0.1 0.2)")).unwrap();
+    assert!(resolve().is_err());
+    fs::write(&fp_path, footprint).unwrap();
+    let part = resolve().unwrap();
+    assert_eq!(part.symbol.pin_name_offset, Some(mm("0.5")));
+    let pads = &part.footprint.pads;
+    assert_eq!(pads[0].corner_radius, Some(mm("0.05")));
+    let Some(PadProcess {
+        mask: Aperture::Closed,
+        paste:
+            Aperture::Window {
+                width,
+                height,
+                radius,
+            },
+    }) = pads[1].process
+    else {
+        panic!("missing exposed-pad stencil")
+    };
+    for (value, expected) in [(width, "0.61"), (height, "0.41"), (radius, "0.005")] {
+        assert!((value - mm(expected)).abs() <= 2);
+    }
+    let sheet = fixture::empty_project("Stacked supply");
+    let sheet_id = sheet.schematic.sheets[0].id;
+    let mut engine = Engine::new(sheet);
+    let at = |x: &str, y: &str| Coordinate {
+        x: x.into(),
+        y: y.into(),
+        unit: Unit::Millimeter,
+    };
+    engine.execute(engine.revision(), import(&part)).unwrap();
+    engine
+        .execute(
+            engine.revision(),
+            Command::AddComponent {
+                sheet_id,
+                symbol_id: part.symbol.id,
+                position: at("0", "10"),
+                rotation: 0,
+                mirrored: false,
+                designator: "U1".into(),
+                value: "STACK".into(),
+                footprint_id: None,
+                cut_wire: None,
+            },
+        )
+        .unwrap();
+    let visible = part.symbol.pins.iter().find(|p| p.number == "1").unwrap();
+    assert!(
+        checks::erc(engine.snapshot())
+            .iter()
+            .any(|f| f.rule_id == "ERC_REQUIRED_PIN_UNCONNECTED"
+                && f.object_ids.contains(&visible.id))
+    );
+    engine
+        .execute(
+            engine.revision(),
+            Command::PlaceWire {
+                sheet_id,
+                vertices: vec![at("2", "10"), at("5", "10")],
+            },
+        )
+        .unwrap();
+    assert!(connectivity::schematic_junctions(engine.snapshot()).is_empty());
+    engine
+        .execute(
+            engine.revision(),
+            Command::PlaceNetLabel {
+                sheet_id,
+                position: at("5", "10"),
+                name: "TEST_VDD".into(),
+            },
+        )
+        .unwrap();
+    let proposal = eco::propose(engine.snapshot(), engine.revision());
+    let enabled_row_ids = proposal.rows.iter().map(|r| r.id).collect();
+    engine
+        .execute(
+            engine.revision(),
+            Command::ApplyEco {
+                proposal,
+                enabled_row_ids,
+            },
+        )
+        .unwrap();
+    let path = dir.path().join("board.edaproj");
+    eda_format::project_io::save_all(&path, engine.snapshot()).unwrap();
+    let mut state = eda_format::project_io::load_project(&path).unwrap();
+    assert!(state.footprints.footprints.contains(&part.footprint));
+    assert!(state.symbols.symbols.contains(&part.symbol));
+    let pad = |n: &str| state.pcb.pads.iter().find(|p| p.number == n).unwrap();
+    assert!(pad("1").net_id.is_some());
+    assert_eq!(pad("1").net_id, pad("2").net_id);
+    assert!(pad("3").net_id.is_none());
+    let exposed = pad("2").id;
+    state.pcb.components[0].rotation = 90;
+    state.pcb.components[0].bottom = true;
+    let lands = geometry::copper(&state);
+    let mask = solder_mask::openings(&state, &lands, 2, mm("0.1"));
+    assert!(mask.iter().all(|p| p.object_id != exposed));
+    assert!(solder_mask::paste_openings(&state, &lands, 1, 0).is_empty());
+    let paste = solder_mask::paste_openings(&state, &lands, 2, mm("0.1"));
+    assert_eq!(paste.len(), 2);
+    assert!(
+        matches!(paste.iter().find(|p| p.object_id==exposed).unwrap().shape, geometry::Shape::RoundedRect(a,b,r)
+        if b.x-a.x==height as f64 && b.y-a.y==width as f64 && r==radius as f64)
+    );
+}

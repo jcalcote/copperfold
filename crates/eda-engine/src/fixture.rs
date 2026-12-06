@@ -16,6 +16,7 @@ fn at(x: &str, y: &str) -> Point {
 
 fn pin(number: &str, name: &str, electrical_type: ElectricalType, index: usize) -> Pin {
     Pin {
+        hidden: false,
         id: Id::new_v4(),
         number: number.into(),
         name: name.into(),
@@ -33,6 +34,8 @@ fn pad(
     shape: PadShape,
 ) -> FootprintPad {
     FootprintPad {
+        corner_radius: None,
+        process: None,
         mask_expansion: None,
         id: Id::new_v4(),
         number: number.into(),
@@ -398,6 +401,7 @@ pub fn power_io() -> ProjectState {
             }
         }
         symbols.push(Symbol {
+            pin_name_offset: None,
             artwork: vec![],
             import: None,
             id: symbol_id,

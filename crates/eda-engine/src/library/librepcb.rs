@@ -204,6 +204,8 @@ fn footprint_pad(n: &Node, fp_id: Id, logical: &Node) -> Result<FootprintPad> {
         _ => bail!("unsupported corner radius"),
     };
     Ok(FootprintPad {
+        corner_radius: None,
+        process: None,
         mask_expansion: None,
         id: native_id("pad", fp_id, object_id(n)?),
         number: logical.value("name")?.into(),
@@ -587,6 +589,7 @@ impl LibrarySource for LibrePcb {
                 .context("signal has no device pad")?;
             let position = schematic_point(n)?;
             pins.push(Pin {
+                hidden: false,
                 id: native_id("pin", id, pin_id),
                 name: signal.value("name")?.into(),
                 number,
@@ -608,6 +611,7 @@ impl LibrarySource for LibrePcb {
         ));
         let part = LibraryPart {
             symbol: Symbol {
+                pin_name_offset: None,
                 artwork: symbol_artwork(&symbol, id)?,
                 id: symbol_id,
                 name: device.value("name")?.into(),

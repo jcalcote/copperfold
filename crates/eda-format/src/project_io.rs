@@ -414,6 +414,11 @@ pub fn validate_project(state: &ProjectState) -> Result<(), FormatError> {
         }
         for pad in &footprint.pads {
             unique(pad.id)?;
+            if !pad.valid_apertures() {
+                return Err(FormatError::Invalid(
+                    "invalid footprint pad aperture".into(),
+                ));
+            }
         }
     }
     for component in &state.pcb.components {
