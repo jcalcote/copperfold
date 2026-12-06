@@ -65,18 +65,22 @@ impl NewProject {
                 ui.label("Local Projects · PCB");
                 ui.label("Project name");
                 ui.text_edit_singleline(&mut self.name);
-                ui.label("Location");
+                ui.label("Parent folder");
+                let hint = "Copperfold creates a folder here with the project’s name and saves the project files inside it.";
                 ui.horizontal(|ui| {
-                    ui.text_edit_singleline(&mut self.location);
-                    if ui.button("Browse…").clicked()
-                        && let Some(p) = rfd::FileDialog::new().pick_folder()
+                    ui.text_edit_singleline(&mut self.location).on_hover_text(hint);
+                    if ui.button("Browse…").on_hover_text(hint).clicked()
+                        && let Some(p) = rfd::FileDialog::new().set_title("Choose parent folder").pick_folder()
                     {
                         self.location = p.display().to_string();
                     }
                 });
                 let path = self.destination();
                 match &path {
-                    Ok(p) => ui.label(p.display().to_string()),
+                    Ok(p) => {
+                        ui.label("Project file to create");
+                        ui.label(p.display().to_string())
+                    },
                     Err(e) => ui.colored_label(ui.visuals().warn_fg_color, e.to_string()),
                 };
                 create = ui
