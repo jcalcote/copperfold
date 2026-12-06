@@ -2,7 +2,7 @@
 use super::{DesktopApp, preferences::Preferences, sheet_page::PageFormat};
 use anyhow::{Context, Result, ensure};
 use eframe::egui;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 pub(super) struct NewProject {
     name: String,
@@ -28,13 +28,7 @@ impl Default for NewProject {
 impl NewProject {
     pub(super) fn destination(&self) -> Result<PathBuf> {
         let name = self.name.trim();
-        ensure!(
-            matches!(
-                Path::new(name).components().collect::<Vec<_>>().as_slice(),
-                [Component::Normal(_)]
-            ) && !name.contains(['/', '\\', ':']),
-            "Enter a project name without path separators"
-        );
+        let filename = crate::manifest_filename(name)?;
         ensure!(
             !self.location.trim().is_empty(),
             "Choose a project location"
@@ -45,7 +39,7 @@ impl NewProject {
             "Folder already exists: {}",
             folder.display()
         );
-        Ok(folder.join("design.edaproj"))
+        Ok(folder.join(filename))
     }
 
     pub(super) fn create(&self, format: &PageFormat) -> Result<PathBuf> {

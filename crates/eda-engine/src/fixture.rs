@@ -738,8 +738,8 @@ pub fn empty_project(name: &str) -> ProjectState {
     state.pcb.vias.clear();
     for reference in &mut state.manifest.documents {
         reference.path = match reference.kind {
-            DocumentKind::Schematic => "sheet1.edasch",
-            DocumentKind::Pcb => "board.edapcb",
+            DocumentKind::Schematic => "Sheet1.edasch",
+            DocumentKind::Pcb => "PCB1.edapcb",
             DocumentKind::SymbolLibrary => "symbols.edaschlib",
             DocumentKind::FootprintLibrary => "footprints.edapcblib",
             DocumentKind::OutputJob => "fabrication.edaoutjob",

@@ -14,6 +14,15 @@ Usage: copperfold [project.edaproj]
        copperfold recover inspect <project.edaproj>
        copperfold recover prior-copy <project.edaproj> <new-directory>";
 
+fn manifest_filename(name: &str) -> anyhow::Result<String> {
+    let name = name.trim();
+    anyhow::ensure!(
+        !name.is_empty() && !matches!(name, "." | "..") && !name.contains(['/', '\\', ':']),
+        "Enter a project name without path separators"
+    );
+    Ok(format!("{name}.edaproj"))
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
@@ -31,11 +40,22 @@ async fn main() -> anyhow::Result<()> {
         }
         [project, create, folder, name] if project == "project" && create == "create" => {
             let folder = std::path::Path::new(folder);
-            let path = folder.join("design.edaproj");
-            if path.exists() {
-                anyhow::bail!("project already exists: {}", path.display());
-            }
+            let name = name.trim();
+            let path = folder.join(manifest_filename(name)?);
             let state = eda_engine::fixture::empty_project(name);
+            for target in std::iter::once(path.clone()).chain(
+                state
+                    .manifest
+                    .documents
+                    .iter()
+                    .map(|doc| folder.join(&doc.path)),
+            ) {
+                anyhow::ensure!(
+                    !target.try_exists()?,
+                    "Project file already exists: {}",
+                    target.display()
+                );
+            }
             eda_format::project_io::save_all(&path, &state)?;
             println!("{}", path.display());
         }
