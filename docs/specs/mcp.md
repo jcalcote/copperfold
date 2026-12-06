@@ -33,7 +33,7 @@ Long checks, ECO proposal, save, and output generation report progress with requ
 
 An integration test starts the real stdio server, discovers all first-slice tools, opens a fixture in background mode, reads an object, performs an edit with the current revision, verifies a stale edit fails, checks and saves, then attaches another client to the same owner. A visible-session variant verifies that a committed MCP edit appears in the GUI.
 
-External component libraries expose read-only search and preview, plus a revision-checked import command. Parameters, results and placement behavior are specified in [Library import](library-import.md).
+External component libraries expose read-only search and preview, plus a revision-checked import command. Use `source: "official:all"` for the complete LibrePCB catalog. Search returns up to 100 entries and accepts an optional zero-based `offset`. Parameters, results and placement behavior are specified in [Library import](library-import.md).
 
 `eda.pcb_slide_track_segment(expected_revision, track_id, segment_index, offset)` uses the same constrained slide as the PCB desktop. The index refers to the centerline segment on the supplied revision and the offset has the same coordinate units as component movement. The optional boolean `zero_miter` defaults to false. Set it to true to allow a shrinking segment to disappear where its two legs meet.
 

@@ -92,7 +92,7 @@ fn extract(reader: impl Read, target: &Path) -> Result<()> {
     Ok(())
 }
 
-fn included(path: &str) -> bool {
+pub(super) fn included(path: &str) -> bool {
     match path.split('/').collect::<Vec<_>>().as_slice() {
         [".librepcb-lib" | "library.lp" | "LICENSE.txt"] => true,
         [kind, id, name] if id.parse::<Id>().is_ok() => matches!(

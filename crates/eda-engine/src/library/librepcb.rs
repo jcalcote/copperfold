@@ -18,6 +18,11 @@ pub(super) struct LibrePcb {
 
 impl LibrePcb {
     pub fn open(locator: &str) -> Result<Self> {
+        if locator == "official:all" {
+            return Ok(Self {
+                roots: super::registry::roots(false)?,
+            });
+        }
         let root = if locator == "official:base" {
             super::official::base()?
         } else {
@@ -61,27 +66,31 @@ impl LibrePcb {
             matches.next().is_none(),
             "ambiguous {tag} {id} in multiple libraries"
         );
-        version(&dir, kind)?;
-        let path = dir.join(format!("{tag}.lp"));
-        let mut data = String::new();
-        fs::File::open(&path)
-            .with_context(|| format!("missing {}", path.display()))?
-            .take(8 * 1024 * 1024 + 1)
-            .read_to_string(&mut data)?;
-        ensure!(
-            data.len() <= 8 * 1024 * 1024,
-            "library record exceeds 8 MiB"
-        );
-        digest.update((data.len() as u64).to_le_bytes());
-        digest.update(data.as_bytes());
-        let node = Node::parse(&data).with_context(|| format!("reading {}", path.display()))?;
-        ensure!(
-            node.atom(0)? == format!("librepcb_{tag}") && object_id(&node)? == id,
-            "wrong {tag} identity in {}",
-            path.display()
-        );
-        Ok(node)
+        read_record(&dir, kind, tag, id, digest)
     }
+}
+
+fn read_record(dir: &Path, kind: &str, tag: &str, id: Id, digest: &mut Sha256) -> Result<Node> {
+    version(dir, kind)?;
+    let path = dir.join(format!("{tag}.lp"));
+    let mut data = String::new();
+    fs::File::open(&path)
+        .with_context(|| format!("missing {}", path.display()))?
+        .take(8 * 1024 * 1024 + 1)
+        .read_to_string(&mut data)?;
+    ensure!(
+        data.len() <= 8 * 1024 * 1024,
+        "library record exceeds 8 MiB"
+    );
+    digest.update((data.len() as u64).to_le_bytes());
+    digest.update(data.as_bytes());
+    let node = Node::parse(&data).with_context(|| format!("reading {}", path.display()))?;
+    ensure!(
+        node.atom(0)? == format!("librepcb_{tag}") && object_id(&node)? == id,
+        "wrong {tag} identity in {}",
+        path.display()
+    );
+    Ok(node)
 }
 
 fn version(dir: &Path, kind: &str) -> Result<()> {
@@ -258,6 +267,8 @@ fn read_footprint(
                         | "bot_legend"
                         | "top_documentation"
                         | "bot_documentation"
+                        | "top_hidden_grab_areas"
+                        | "bot_hidden_grab_areas"
                         | "top_package_outlines"
                         | "bot_package_outlines"
                         | "top_courtyard"
@@ -363,22 +374,60 @@ fn schematic_point(node: &Node) -> Result<Point> {
 fn symbol_artwork(symbol: &Node, device: Id) -> Result<Vec<eda_model::schematic::SymbolStroke>> {
     use eda_model::schematic::SymbolStroke;
     let mut strokes = Vec::new();
-    ensure!(
-        symbol.children("circle").next().is_none(),
-        "circular symbol artwork is unsupported"
-    );
-    let mut outline_occurrences = HashMap::<Id, usize>::new();
+    // Generated connectors can repeat a decorative UUID for each pin.
+    let mut occurrences = HashMap::<(&str, Id), usize>::new();
+    let mut artwork_id = |kind: &'static str, source: Id| {
+        let count = occurrences.entry((kind, source)).or_default();
+        let id = if *count == 0 {
+            native_id(kind, device, source)
+        } else {
+            native_id(&format!("{kind}/{count}"), device, source)
+        };
+        *count += 1;
+        id
+    };
+    for circle in symbol.children("circle") {
+        if circle.value("layer")? != "sym_outlines" {
+            continue;
+        }
+        let center = schematic_point(circle)?;
+        let diameter = mm(circle.value("diameter")?)?;
+        ensure!(diameter >= 2, "invalid symbol circle");
+        let r = diameter / 2;
+        let left = Point::new(center.x - r, center.y);
+        let right = Point::new(left.x + diameter, center.y);
+        let top = Point::new(center.x, center.y - r);
+        let bottom = Point::new(center.x, top.y + diameter);
+        let mut vertices = Vec::new();
+        for (a, b) in [(left, top), (top, right), (right, bottom), (bottom, left)] {
+            vertices.push(a);
+            append_arc(&mut vertices, a, b, 90.)?;
+        }
+        let filled: bool = circle.value("fill")?.parse()?;
+        if !filled {
+            vertices.push(left);
+        }
+        strokes.push(SymbolStroke {
+            id: artwork_id("circle", object_id(circle)?),
+            width: mm(circle.value("width")?)?,
+            vertices,
+            filled,
+        });
+    }
     for polygon in symbol.children("polygon") {
         if polygon.value("layer")? != "sym_outlines" {
             continue;
         }
         let mut vertices = Vec::new();
+        let mut previous = None;
         for vertex in polygon.children("vertex") {
-            ensure!(
-                vertex.value("angle")?.parse::<f64>()? == 0.,
-                "curved symbol outlines are unsupported"
-            );
-            vertices.push(schematic_point(vertex)?);
+            let at = schematic_point(vertex)?;
+            if let Some((start, angle)) = previous {
+                append_arc(&mut vertices, start, at, angle)?;
+            }
+            vertices.push(at);
+            // Native schematic Y points down, reversing the signed sweep.
+            previous = Some((at, -vertex.value("angle")?.parse::<f64>()?));
         }
         ensure!(vertices.len() >= 2, "empty symbol outline");
         let filled: bool = polygon.value("fill")?.parse()?;
@@ -402,18 +451,8 @@ fn symbol_artwork(symbol: &Node, device: Id) -> Result<Vec<eda_model::schematic:
             }
             ensure!(direction != 0, "degenerate filled symbol outline");
         }
-        // Some generated connector symbols reuse a decorative polygon UUID for each pin.
-        // Preserve the original identity for unique outlines and scope repeats by occurrence.
-        let source = object_id(polygon)?;
-        let occurrence = outline_occurrences.entry(source).or_default();
-        let id = if *occurrence == 0 {
-            native_id("outline", device, source)
-        } else {
-            native_id(&format!("outline/{occurrence}"), device, source)
-        };
-        *occurrence += 1;
         strokes.push(SymbolStroke {
-            id,
+            id: artwork_id("outline", object_id(polygon)?),
             width: mm(polygon.value("width")?)?,
             vertices,
             filled,
@@ -441,6 +480,9 @@ fn symbol_artwork(symbol: &Node, device: Id) -> Result<Vec<eda_model::schematic:
 
 impl LibrarySource for LibrePcb {
     fn search(&self, query: &str) -> Result<Vec<LibraryEntry>> {
+        self.search_page(query, 0)
+    }
+    fn search_page(&self, query: &str, offset: usize) -> Result<Vec<LibraryEntry>> {
         let query = query.to_lowercase();
         let mut entries = Vec::new();
         for root in &self.roots {
@@ -453,9 +495,14 @@ impl LibrarySource for LibrePcb {
                 let Ok(id) = entry.file_name().to_string_lossy().parse::<Id>() else {
                     continue;
                 };
-                let node = self.record("dev", "device", id, &mut Sha256::new())?;
+                let node = read_record(&entry.path(), "dev", "device", id, &mut Sha256::new())?;
                 let name = node.value("name")?;
-                if name.to_lowercase().contains(&query) || id.to_string() == query {
+                if name.to_lowercase().contains(&query)
+                    || id.to_string() == query
+                    || node
+                        .children("part")
+                        .any(|p| p.atom(1).is_ok_and(|v| v.to_lowercase().contains(&query)))
+                {
                     entries.push(LibraryEntry {
                         key: id.to_string(),
                         name: name.into(),
@@ -464,8 +511,11 @@ impl LibrarySource for LibrePcb {
             }
         }
         entries.sort_by(|a, b| (&a.name, &a.key).cmp(&(&b.name, &b.key)));
-        entries.truncate(super::SEARCH_LIMIT);
-        Ok(entries)
+        Ok(entries
+            .into_iter()
+            .skip(offset)
+            .take(super::SEARCH_LIMIT)
+            .collect())
     }
 
     fn resolve(&self, key: &str) -> Result<LibraryPart> {

@@ -2,6 +2,7 @@
 //! Search and preview never modify the project.
 mod librepcb;
 mod official;
+mod registry;
 mod sexpr;
 
 use anyhow::{Context, Result, ensure};
@@ -92,6 +93,14 @@ impl LibraryPart {
 
 pub trait LibrarySource {
     fn search(&self, query: &str) -> Result<Vec<LibraryEntry>>;
+    fn search_page(&self, query: &str, offset: usize) -> Result<Vec<LibraryEntry>> {
+        Ok(self
+            .search(query)?
+            .into_iter()
+            .skip(offset)
+            .take(SEARCH_LIMIT)
+            .collect())
+    }
     fn resolve(&self, key: &str) -> Result<LibraryPart>;
 }
 
@@ -109,8 +118,8 @@ pub struct Provider {
 pub const PROVIDERS: &[Provider] = &[Provider {
     key: "librepcb",
     name: "LibrePCB",
-    locator_label: "Official Base (downloads once) or a local library folder",
-    default_locator: "official:base",
+    locator_label: "Official LibrePCB catalog (downloads once) or a local library folder",
+    default_locator: "official:all",
     folder_picker: true,
     connect: |locator| Ok(Box::new(librepcb::LibrePcb::open(locator)?)),
 }];
@@ -122,4 +131,9 @@ pub fn open_source(provider: &str, locator: &str) -> Result<Box<dyn LibrarySourc
         .find(|p| p.key == provider)
         .with_context(|| format!("unknown library provider {provider}"))?;
     (provider.connect)(locator)
+}
+
+/// Check LibrePCB for updated libraries, publishing only a complete verified catalog.
+pub fn refresh_official_catalog() -> Result<usize> {
+    Ok(registry::roots(true)?.len())
 }

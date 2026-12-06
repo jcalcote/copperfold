@@ -9,13 +9,33 @@ pub fn run(arguments: &[String]) -> Result<()> {
     let [path, action, rest @ ..] = arguments else {
         bail!("expected project path and action");
     };
+    if action == "library-refresh" && rest.is_empty() {
+        println!(
+            "{} official libraries available",
+            eda_engine::library::refresh_official_catalog()?
+        );
+        return Ok(());
+    }
     if matches!(action.as_str(), "library-search" | "library-preview") {
-        let [provider, locator, key] = rest else {
+        let (args, offset) = if action == "library-search" && rest.len() == 4 {
+            (
+                &rest[..3],
+                rest[3]
+                    .parse::<usize>()
+                    .context("expected nonnegative search offset")?,
+            )
+        } else {
+            (rest, 0)
+        };
+        let [provider, locator, key] = args else {
             bail!("expected provider, source and search text or device key")
         };
         let source = eda_engine::library::open_source(provider, locator)?;
         if action == "library-search" {
-            println!("{}", serde_json::to_string_pretty(&source.search(key)?)?);
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&source.search_page(key, offset)?)?
+            );
         } else {
             println!("{}", serde_json::to_string_pretty(&source.resolve(key)?)?);
         }

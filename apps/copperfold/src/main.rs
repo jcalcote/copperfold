@@ -8,7 +8,7 @@ Usage: copperfold [project.edaproj]
        copperfold desktop [project.edaproj]
        copperfold background <project.edaproj>
        copperfold mcp <project.edaproj> [attach|background|visible]
-       copperfold cli <project.edaproj> <project|filter|testpoints|erc|drc|eco|apply-eco|save|export|library-search|library-preview|library-import> [arguments]
+       copperfold cli <project.edaproj> <project|filter|testpoints|erc|drc|eco|apply-eco|save|export|library-refresh|library-search|library-preview|library-import> [arguments]
        copperfold project create <directory> <name>
        copperfold fixture create <directory>
        copperfold recover inspect <project.edaproj>

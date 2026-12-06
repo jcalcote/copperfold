@@ -5,6 +5,7 @@ use std::sync::mpsc::{self, Receiver};
 
 enum Lookup {
     Matches(Vec<LibraryEntry>),
+    Refreshed(usize),
     Preview(Box<LibraryPart>),
 }
 
@@ -15,6 +16,7 @@ pub(super) struct LibraryBrowser {
     initialized: bool,
     locator: String,
     query: String,
+    offset: usize,
     entries: Vec<LibraryEntry>,
     loading: Option<Receiver<anyhow::Result<Lookup>>>,
     preview: Option<LibraryPart>,
@@ -26,18 +28,22 @@ pub(super) struct LibraryBrowser {
 impl LibraryBrowser {
     fn reset(&mut self) {
         self.loading = None;
+        self.offset = 0;
         self.entries.clear();
         self.preview = None;
         self.message.clear();
     }
 
-    fn lookup(&mut self, ctx: &egui::Context, key: Option<String>) {
+    fn lookup(&mut self, ctx: &egui::Context, key: Option<String>, refresh: bool) {
         self.preview = None;
         let query = self.query.clone();
+        let offset = self.offset;
         if key.is_none() {
             self.entries.clear();
         }
-        self.message = if key.is_some() {
+        self.message = if refresh {
+            "Checking the official LibrePCB catalog…"
+        } else if key.is_some() {
             "Reading device…"
         } else {
             "Searching…"
@@ -49,10 +55,14 @@ impl LibraryBrowser {
         let provider = PROVIDERS[self.provider].key;
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            let result = open_source(provider, &locator).and_then(|s| match key {
-                Some(key) => s.resolve(&key).map(|part| Lookup::Preview(Box::new(part))),
-                None => s.search(&query).map(Lookup::Matches),
-            });
+            let result = if refresh {
+                eda_engine::library::refresh_official_catalog().map(Lookup::Refreshed)
+            } else {
+                open_source(provider, &locator).and_then(|s| match key {
+                    Some(key) => s.resolve(&key).map(|part| Lookup::Preview(Box::new(part))),
+                    None => s.search_page(&query, offset).map(Lookup::Matches),
+                })
+            };
             let _ = send.send(result);
             ctx.request_repaint();
         });
@@ -65,12 +75,19 @@ impl LibraryBrowser {
             self.loading = None;
             match result {
                 Ok(Lookup::Matches(entries)) => {
-                    self.message = if entries.len() == SEARCH_LIMIT {
-                        format!("First {SEARCH_LIMIT} matches. Refine the search to see others.")
+                    self.message = if entries.is_empty() {
+                        "No more matches".to_owned()
                     } else {
-                        format!("{} devices", entries.len())
+                        format!(
+                            "Devices {}–{}",
+                            self.offset + 1,
+                            self.offset + entries.len()
+                        )
                     };
                     self.entries = entries;
+                }
+                Ok(Lookup::Refreshed(n)) => {
+                    self.message = format!("{n} libraries available offline")
                 }
                 Ok(Lookup::Preview(part)) => {
                     self.model = Some(part.footprint.id);
@@ -135,8 +152,10 @@ impl LibraryBrowser {
                     }
                 });
                 ui.horizontal(|ui| {
-                    let input = ui
-                        .add(egui::TextEdit::singleline(&mut self.query).hint_text("Device name"));
+                    let input = ui.add(
+                        egui::TextEdit::singleline(&mut self.query)
+                            .hint_text("Device name or part number"),
+                    );
                     if input.changed() {
                         self.reset();
                     }
@@ -145,10 +164,46 @@ impl LibraryBrowser {
                         .add_enabled(!self.locator.is_empty(), egui::Button::new("Search"))
                         .clicked();
                     if (enter || search) && !self.locator.is_empty() {
-                        self.lookup(ctx, None);
+                        self.offset = 0;
+                        self.lookup(ctx, None, false);
                     }
                 });
+                if self.locator == "official:all"
+                    && ui
+                        .add_enabled(
+                            self.loading.is_none(),
+                            egui::Button::new("Refresh official libraries"),
+                        )
+                        .clicked()
+                {
+                    self.offset = 0;
+                    self.lookup(ctx, None, true);
+                }
                 ui.label(&self.message);
+                if self.offset > 0 || self.entries.len() == SEARCH_LIMIT {
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add_enabled(
+                                self.offset > 0 && self.loading.is_none(),
+                                egui::Button::new("Previous"),
+                            )
+                            .clicked()
+                        {
+                            self.offset = self.offset.saturating_sub(SEARCH_LIMIT);
+                            self.lookup(ctx, None, false);
+                        }
+                        if ui
+                            .add_enabled(
+                                self.entries.len() == SEARCH_LIMIT && self.loading.is_none(),
+                                egui::Button::new("Next"),
+                            )
+                            .clicked()
+                        {
+                            self.offset += SEARCH_LIMIT;
+                            self.lookup(ctx, None, false);
+                        }
+                    });
+                }
                 let mut key = None;
                 egui::ScrollArea::vertical()
                     .max_height(150.)
@@ -165,7 +220,7 @@ impl LibraryBrowser {
                         }
                     });
                 if key.is_some() {
-                    self.lookup(ctx, key);
+                    self.lookup(ctx, key, false);
                 }
                 if let Some(part) = &self.preview {
                     ui.separator();
@@ -174,7 +229,10 @@ impl LibraryBrowser {
                     let name = models()
                         .find(|f| Some(f.id) == self.model)
                         .map_or("", |f| f.name.as_str());
-                    egui::ComboBox::from_label("Footprint")
+                    ui.label("Footprint");
+                    egui::ComboBox::from_id_salt("import-footprint")
+                        .width(ui.available_width())
+                        .truncate()
                         .selected_text(name)
                         .show_ui(ui, |ui| {
                             for f in models() {

@@ -41,6 +41,9 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
     if tool == "eda.schematic_set_sheet_geometry" {
         properties.insert("size".into(), json!({"type":"object"}));
     }
+    if tool == "eda.library_search" {
+        properties.insert("offset".into(), json!({"type":"integer","minimum":0}));
+    }
     if required.contains(&"io") {
         properties.insert(
             "io".into(),
@@ -194,7 +197,7 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
 
 fn definitions() -> Vec<Tool> {
     [
-        ("eda.library_search", "Search an external library by device name. Use official:base for the cached official LibrePCB catalog, or a local library folder.", vec!["provider","source","query"]),
+        ("eda.library_search", "Search an external library by device name. Use official:all for the LibrePCB registry. Page by offset in groups of 100.", vec!["provider","source","query"]),
         ("eda.library_preview", "Preview the native definitions, mapping and limitations of a library device.", vec!["provider","source","key"]),
         ("eda.library_import", "Import a device and footprint into the project for offline placement.", vec!["expected_revision","provider","source","key"]),
         ("eda.project_open", "Return this server's attached visible or background project session.", vec![]),
@@ -337,7 +340,7 @@ impl EdaMcp {
                 let field = |name: &str| args.get(name).and_then(Value::as_str).ok_or_else(||format!("missing {name}"));
                 let source = eda_engine::library::open_source(field("provider")?, field("source")?).map_err(|e|format!("{e:#}"))?;
                 if name == "eda.library_search" {
-                    return Ok(CallToolResult::structured(json!({"devices":source.search(field("query")?).map_err(|e|format!("{e:#}"))?})));
+                    return Ok(CallToolResult::structured(json!({"devices":source.search_page(field("query")?,args.get("offset").map(|v|v.as_u64().and_then(|n|usize::try_from(n).ok()).ok_or("invalid offset")).transpose()?.unwrap_or(0)).map_err(|e|format!("{e:#}"))?})));
                 }
                 let part = source.resolve(field("key")?).map_err(|e|format!("{e:#}"))?;
                 if name == "eda.library_preview" { return Ok(CallToolResult::structured(json!(part))); }
