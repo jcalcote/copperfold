@@ -14,7 +14,9 @@ On 2026-12-01 the catalog board established that the import transaction should r
 
 On 2026-12-05 the default LibrePCB source expanded to its complete official format-2 catalog. Each verified release archive stays in the user cache and one manifest selects the active set. Search results are paginated. SnapMagic Search and EasyEDA are the next providers in that order. Source-specific accounts, quotas and optional paid access belong to each provider. [Acquisition and planned access](../specs/library-import.md)
 
-On 2026-12-05 Copperfold added a local SnapMagic download adapter for modern KiCad packages. Acquisition and conversion remain separate so authenticated online acquisition can reuse the native import transaction. Release 0.1.0 requires an in-app SnapMagic part search using access configured by the designer. [Acceptance criteria](../specs/library-import.md#010-release-gate-and-planned-sources)
+On 2026-12-05 Copperfold added a local SnapMagic download adapter for modern KiCad packages. Acquisition and conversion remain separate so authenticated online acquisition can reuse the native import transaction. Release 0.1.0 requires in-app SnapMagic part search. The original proposal assumed designer-supplied credentials. [Acceptance criteria](../specs/library-import.md#010-release-gate-and-planned-sources)
 
 
 On 2026-12-05 the ESP32-C3 export established two native requirements. A schematic contact can represent multiple individually bound physical pins, and a footprint can define its mask and stencil separately from its copper. The engine retains the numbered pins and the footprint-local openings so ECO, fabrication and offline reopen preserve those distinctions. [Verified package and limits](../specs/library-import.md#import-a-downloaded-snapmagic-part)
+
+On 2026-12-05 the maintainer reviewed the provider’s integration application. A personal API token for each designer is unconfirmed. Defer credential handling and deployment architecture until SnapMagic identifies a supported flow for a distributed open-source desktop client. [Provider integration program](https://www.snapeda.com/get-api/)
