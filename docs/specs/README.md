@@ -9,6 +9,7 @@ These specifications turn the Altium Designer clone goal into observable behavio
 | [Desktop workflow and interaction](ui.md) | Draft evidence baseline | Altium-documented first-board journey and first-slice desktop obligations. |
 | [Workflow matrix](workflow-matrix.md) | Draft evidence baseline | Supported first-slice workflow, evidence, and verification status. |
 | [Schematic symbol rendering](schematic-symbol-rendering.md) | Public reference and proposed rendering contract | Pin marks, placement, transformations and visual verification. |
+| [Multi-part component placement](multi-part-components.md) | Proposed scope | Independently placed gates and power units, package annotation, ECO and manufacturing identity. |
 | [Library import](library-import.md) | Implemented subset | Catalog adapters, external device resolution, native symbols, footprints and offline placement. |
 | [Domain identity and authority](domain.md) | Draft contract | Persistent identity, authoritative design facts, units, derived views, and first-slice invariants. |
 | [Shared commands](commands.md) | Proposed contract | Queries, mutations, revisions, errors, and undo. |
