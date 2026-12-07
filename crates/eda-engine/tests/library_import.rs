@@ -110,6 +110,7 @@ fn real_device_survives_offline_placement_eco_and_reopen() {
         .execute(
             engine.revision(),
             Command::AddComponent {
+                package_id: None,
                 mirrored: false,
                 cut_wire: None,
                 footprint_id: None,
@@ -407,6 +408,7 @@ fn offline_alternate_placement_binds_to_the_selected_model() {
         .execute(
             engine.revision(),
             Command::AddComponent {
+                package_id: None,
                 mirrored: false,
                 cut_wire: None,
                 sheet_id: engine.snapshot().schematic.sheets[0].id,
@@ -650,6 +652,7 @@ fn snapmagic_stacked_supply_connects_both_lands_and_preserves_process_windows() 
         .execute(
             engine.revision(),
             Command::AddComponent {
+                package_id: None,
                 sheet_id,
                 symbol_id: part.symbol.id,
                 position: at("0", "10"),

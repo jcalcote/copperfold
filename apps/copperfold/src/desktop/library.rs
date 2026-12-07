@@ -20,6 +20,7 @@ pub(super) struct LibraryBrowser {
     entries: Vec<LibraryEntry>,
     loading: Option<Receiver<anyhow::Result<Lookup>>>,
     preview: Option<LibraryPart>,
+    preview_unit: usize,
     model: Option<Id>,
     pin: Option<String>,
     message: String,
@@ -27,6 +28,7 @@ pub(super) struct LibraryBrowser {
 
 impl LibraryBrowser {
     fn reset(&mut self) {
+        self.preview_unit = 0;
         self.loading = None;
         self.offset = 0;
         self.entries.clear();
@@ -110,7 +112,7 @@ impl LibraryBrowser {
         }
     }
 
-    pub fn show(&mut self, ctx: &egui::Context) -> Option<(LibraryPart, Id)> {
+    pub fn show(&mut self, ctx: &egui::Context) -> Option<(LibraryPart, Id, Id)> {
         if !self.initialized {
             self.locator = PROVIDERS[self.provider].default_locator.into();
             self.initialized = true;
@@ -271,13 +273,41 @@ impl LibraryBrowser {
                             }
                         });
                     if let Some(f) = models().find(|f| Some(f.id) == self.model) {
-                        preview_models(ui, &part.symbol, f, &mut self.pin);
+                        let units: Vec<_> = std::iter::once(&part.symbol)
+                            .chain(&part.other_units)
+                            .collect();
+                        if self.preview_unit >= units.len() {
+                            self.preview_unit = 0;
+                        }
+                        if units.len() > 1 {
+                            egui::ComboBox::from_label("Part")
+                                .selected_text(units[self.preview_unit].unit.unwrap().label())
+                                .show_ui(ui, |ui| {
+                                    for (i, s) in units.iter().enumerate() {
+                                        ui.selectable_value(
+                                            &mut self.preview_unit,
+                                            i,
+                                            s.unit.unwrap().label(),
+                                        );
+                                    }
+                                });
+                        }
+                        preview_models(ui, units[self.preview_unit], f, &mut self.pin);
                     }
                     for notice in &part.notices {
                         ui.label(notice);
                     }
                     if ui.button("Import into project").clicked() {
-                        import = self.preview.clone().zip(self.model);
+                        let selected = std::iter::once(&part.symbol)
+                            .chain(&part.other_units)
+                            .nth(self.preview_unit)
+                            .unwrap_or(&part.symbol)
+                            .id;
+                        import = self
+                            .preview
+                            .clone()
+                            .zip(self.model)
+                            .map(|(part, fp)| (part, fp, selected));
                     }
                 }
             });

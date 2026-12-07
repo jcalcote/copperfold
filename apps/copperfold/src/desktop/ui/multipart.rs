@@ -1,0 +1,460 @@
+use super::*;
+
+impl DesktopApp {
+    pub(super) fn package_picker(
+        &mut self,
+        ui: &mut egui::Ui,
+        state: &ProjectState,
+        symbol: &eda_model::Symbol,
+    ) {
+        let Some(unit) = symbol.unit else { return };
+        let schematic = self
+            .documents
+            .full_schematic
+            .as_ref()
+            .unwrap_or(&state.schematic);
+        let units: Vec<_> = state
+            .symbols
+            .symbols
+            .iter()
+            .filter(|s| s.unit.is_some_and(|u| u.family == unit.family))
+            .collect();
+        let slots = units
+            .iter()
+            .filter_map(|s| s.unit.map(|u| u.number))
+            .collect::<HashSet<_>>()
+            .len();
+        let mut seen = HashSet::new();
+        let packages: Vec<_> =
+            schematic
+                .components
+                .iter()
+                .filter(|c| {
+                    state.symbols.symbols.iter().any(|s| {
+                        s.id == c.symbol_id && s.unit.is_some_and(|u| u.family == unit.family)
+                    }) && seen.insert(c.package_id)
+                })
+                .collect();
+        let current = self.placement_package;
+        egui::ComboBox::from_label("Package")
+            .selected_text(
+                packages
+                    .iter()
+                    .find(|c| c.package_id == current)
+                    .map_or("New package", |c| &c.designator),
+            )
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut self.placement_package, None, "New package");
+                for c in packages {
+                    let placed = units
+                        .iter()
+                        .filter(|s| {
+                            s.unit.is_some_and(|u| u.style == 1)
+                                && schematic.components.iter().any(|p| {
+                                    p.package_id == c.package_id
+                                        && same_slot(state, p.symbol_id, s.id)
+                                })
+                        })
+                        .count();
+                    ui.add_enabled_ui(placed < slots, |ui| {
+                        ui.selectable_value(
+                            &mut self.placement_package,
+                            c.package_id,
+                            format!("{} ({placed}/{slots})", c.designator),
+                        );
+                    });
+                }
+            });
+        let occupied = |id| {
+            self.placement_package.is_some()
+                && schematic.components.iter().any(|c| {
+                    c.package_id == self.placement_package && same_slot(state, c.symbol_id, id)
+                })
+        };
+        if current != self.placement_package {
+            if let Some(c) = self.placement_package.and_then(|id| {
+                schematic
+                    .components
+                    .iter()
+                    .find(|c| c.package_id == Some(id))
+            }) {
+                self.designator = c.designator.clone();
+                self.value = c.value.clone();
+                self.placement_footprint = c.footprint_id;
+            } else {
+                self.designator = next_designator(state, schematic, symbol.id);
+            }
+            if occupied(symbol.id) {
+                self.symbol = units.iter().find(|s| !occupied(s.id)).map(|s| s.id);
+            }
+        }
+        let selected = units
+            .iter()
+            .find(|s| Some(s.id) == self.symbol)
+            .and_then(|s| s.unit);
+        egui::ComboBox::from_label("Part")
+            .selected_text(selected.map_or_else(String::new, |u| u.label()))
+            .show_ui(ui, |ui| {
+                for s in &units {
+                    ui.add_enabled_ui(!occupied(s.id), |ui| {
+                        ui.selectable_value(&mut self.symbol, Some(s.id), s.unit.unwrap().label());
+                    });
+                }
+            });
+    }
+    pub(super) fn advance_placement(&mut self, symbol: &eda_model::Symbol) {
+        let Some(state) = &self.state else { return };
+        let sch = self
+            .documents
+            .full_schematic
+            .as_ref()
+            .unwrap_or(&state.schematic);
+        let Some(placed) = sch.components.iter().rev().find(|c| {
+            c.symbol_id == symbol.id
+                && c.designator == self.designator
+                && (self.placement_package.is_none() || c.package_id == self.placement_package)
+        }) else {
+            return;
+        };
+        let unit = symbol.unit.unwrap();
+        let mut available: Vec<_> = state
+            .symbols
+            .symbols
+            .iter()
+            .filter(|s| {
+                s.unit
+                    .is_some_and(|u| u.family == unit.family && u.style == 1)
+                    && !sch.components.iter().any(|c| {
+                        c.package_id == placed.package_id && same_slot(state, c.symbol_id, s.id)
+                    })
+            })
+            .collect();
+        available.sort_by_key(|s| {
+            let n = s.unit.unwrap().number;
+            (n <= unit.number, n)
+        });
+        if let Some(next) = available.first() {
+            self.symbol = Some(next.id);
+            self.placement_package = placed.package_id;
+        } else {
+            self.symbol = Some(unit.family);
+            self.placement_package = None;
+            self.designator = next_designator(state, sch, symbol.id);
+        }
+    }
+}
+
+impl DesktopApp {
+    fn free_parts<'a>(
+        &self,
+        state: &'a ProjectState,
+        c: &eda_model::Component,
+    ) -> Vec<&'a eda_model::Symbol> {
+        let Some(unit) = state
+            .symbols
+            .symbols
+            .iter()
+            .find(|s| s.id == c.symbol_id)
+            .and_then(|s| s.unit)
+        else {
+            return vec![];
+        };
+        let schematic = self
+            .documents
+            .full_schematic
+            .as_ref()
+            .unwrap_or(&state.schematic);
+        let mut parts: Vec<_> = state
+            .symbols
+            .symbols
+            .iter()
+            .filter(|s| {
+                s.unit.is_some_and(|u| u.family == unit.family)
+                    && !schematic.components.iter().any(|p| {
+                        p.package_id == c.package_id
+                            && p.id != c.id
+                            && same_slot(state, p.symbol_id, s.id)
+                    })
+            })
+            .collect();
+        parts.sort_by_key(|s| s.unit.map(|u| (u.number, u.style)));
+        parts
+    }
+
+    pub(super) fn placed_part_picker(
+        &mut self,
+        ui: &mut egui::Ui,
+        state: &ProjectState,
+        c: &eda_model::Component,
+    ) {
+        if c.package_id.is_none() {
+            return;
+        }
+        let mut options = c.part_options.clone();
+        ui.collapsing("Annotation options", |ui| {
+            let changed = ui
+                .checkbox(&mut options.lock_part, "Lock sub-part")
+                .changed()
+                | ui.checkbox(&mut options.lock_designator, "Lock package designator")
+                    .changed();
+            ui.horizontal(|ui| {
+                ui.label("PartId");
+                let edit = ui.text_edit_singleline(&mut options.matching_id);
+                if changed || edit.changed() {
+                    self.execute(Command::SetPartOptions {
+                        component_id: c.id,
+                        options,
+                    });
+                }
+            });
+        });
+        let parts = self.free_parts(state, c);
+        let label = |s: &eda_model::Symbol| {
+            let u = s.unit.unwrap();
+            if u.style == 1 {
+                u.suffix()
+            } else {
+                format!("{} · Alternate {}", u.suffix(), u.style - 1)
+            }
+        };
+        if let Some(selected) = parts.iter().find(|s| s.id == c.symbol_id) {
+            egui::ComboBox::from_label("Part")
+                .selected_text(label(selected))
+                .show_ui(ui, |ui| {
+                    for s in &parts {
+                        if ui.selectable_label(s.id == c.symbol_id, label(s)).clicked()
+                            && s.id != c.symbol_id
+                        {
+                            self.part_change = self.revision.map(|r| (c.id, s.id, r));
+                        }
+                    }
+                });
+        }
+    }
+
+    pub(super) fn increment_part_menu(&mut self, ui: &mut egui::Ui) {
+        let Some(state) = &self.state else {
+            return;
+        };
+        let Some(c) = state
+            .schematic
+            .components
+            .iter()
+            .find(|c| Some(c.id) == self.selection.single() && c.package_id.is_some())
+        else {
+            return;
+        };
+        let parts = self.free_parts(state, c);
+        let Some(u) = parts
+            .iter()
+            .find(|s| s.id == c.symbol_id)
+            .and_then(|s| s.unit)
+        else {
+            return;
+        };
+        let next = parts
+            .iter()
+            .filter(|s| s.unit.is_some_and(|p| p.number != u.number && p.style == 1))
+            .min_by_key(|s| {
+                let n = s.unit.unwrap().number;
+                (n <= u.number, n)
+            });
+        if ui
+            .add_enabled(next.is_some(), egui::Button::new("Increment Part Number"))
+            .clicked()
+        {
+            self.part_change = self.revision.zip(next).map(|(r, s)| (c.id, s.id, r));
+            ui.close();
+        }
+    }
+
+    pub(super) fn review_part_change(&mut self, ctx: &egui::Context) {
+        let Some((id, target, revision)) = self.part_change else {
+            return;
+        };
+        let Some(state) = self.state.clone() else {
+            return;
+        };
+        let Some(c) = state.schematic.components.iter().find(|c| c.id == id) else {
+            self.part_change = None;
+            return;
+        };
+        let (Some(old), Some(new)) = (
+            state.symbols.symbols.iter().find(|s| s.id == c.symbol_id),
+            state.symbols.symbols.iter().find(|s| s.id == target),
+        ) else {
+            return;
+        };
+        let nets = eda_engine::connectivity::compile(&state);
+        egui::Window::new("Change Component Part")
+            .collapsible(false)
+            .show(ctx, |ui| {
+                ui.heading(format!(
+                    "{} → {}",
+                    old.part_designator(&c.designator),
+                    new.part_designator(&c.designator)
+                ));
+                ui.horizontal(|ui| {
+                    ui.label("Current");
+                    for p in &old.pins {
+                        ui.label(&p.number);
+                    }
+                });
+                if let Some(fp) = state
+                    .footprints
+                    .footprints
+                    .iter()
+                    .find(|f| Some(f.id) == c.footprint_id)
+                {
+                    super::super::library::preview_models(ui, new, fp, &mut self.preview_pin);
+                }
+                for p in &old.pins {
+                    if let Some(net) = nets.iter().find(|n| {
+                        (n.wired || !n.names.is_empty() || n.pins.len() > 1)
+                            && n.pins
+                                .iter()
+                                .any(|v| v.component_id == id && v.symbol_pin_id == p.id)
+                    }) {
+                        let name = net.names.first().map_or("connected wire", String::as_str);
+                        let to = new
+                            .pins
+                            .iter()
+                            .find(|n| n.position == p.position)
+                            .map_or("wire loses pin contact", |n| n.number.as_str());
+                        ui.label(format!("{name}: pad {} → {to}", p.number));
+                    }
+                }
+                ui.horizontal(|ui| {
+                    if ui.button("Apply").clicked() {
+                        if self.revision == Some(revision) {
+                            self.execute(Command::SetComponentUnit {
+                                component_id: id,
+                                symbol_id: target,
+                            });
+                        } else {
+                            self.status =
+                                "Project changed. Select the part again to review its pin mapping."
+                                    .into();
+                        }
+                        self.part_change = None;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        self.part_change = None;
+                    }
+                });
+            });
+    }
+}
+
+fn same_slot(state: &ProjectState, a: Id, b: Id) -> bool {
+    let symbol = |id| state.symbols.symbols.iter().find(|s| s.id == id);
+    symbol(a)
+        .zip(symbol(b))
+        .is_some_and(|(a, b)| a.overlaps_unit(b))
+}
+
+impl DesktopApp {
+    pub(super) fn board_units(
+        &mut self,
+        ui: &mut egui::Ui,
+        state: &ProjectState,
+        board: &eda_model::BoardComponent,
+    ) {
+        let sch = self
+            .documents
+            .full_schematic
+            .as_ref()
+            .unwrap_or(&state.schematic);
+        let mut units: Vec<_> = sch
+            .components
+            .iter()
+            .filter(|c| c.package_id == Some(board.source_component_id))
+            .collect();
+        if units.is_empty() {
+            return;
+        }
+        let label = |c: &eda_model::Component| {
+            state
+                .symbols
+                .symbols
+                .iter()
+                .find(|s| s.id == c.symbol_id)
+                .unwrap()
+                .part_designator(&c.designator)
+        };
+        units.sort_by_key(|c| label(c));
+        ui.collapsing("Schematic parts", |ui| {
+            for (i, c) in units.iter().enumerate() {
+                let sheet = sch
+                    .sheets
+                    .iter()
+                    .find(|s| s.id == c.sheet_id)
+                    .map_or("", |s| s.name.as_str());
+                ui.label(format!("{} · {sheet}", label(c)));
+                for other in &units[i + 1..] {
+                    if !c.part_options.lock_part
+                        && !other.part_options.lock_part
+                        && eda_engine::multipart::interchangeable(
+                            state,
+                            c.symbol_id,
+                            other.symbol_id,
+                        )
+                        && ui
+                            .button(format!("Swap {} and {}…", label(c), label(other)))
+                            .clicked()
+                    {
+                        self.gate_swap = self.revision.map(|r| (c.id, other.id, r));
+                    }
+                }
+            }
+        });
+    }
+    pub(super) fn review_gate_swap(&mut self, ctx: &egui::Context) {
+        let Some((first, second, rev)) = self.gate_swap else {
+            return;
+        };
+        let Some(state) = &self.state else {
+            return;
+        };
+        let sch = self
+            .documents
+            .full_schematic
+            .as_ref()
+            .unwrap_or(&state.schematic);
+        let Some((a, b)) = sch
+            .components
+            .iter()
+            .find(|c| c.id == first)
+            .zip(sch.components.iter().find(|c| c.id == second))
+        else {
+            self.gate_swap = None;
+            return;
+        };
+        let sym = |id| state.symbols.symbols.iter().find(|s| s.id == id);
+        let Some((sa, sb)) = sym(a.symbol_id).zip(sym(b.symbol_id)) else {
+            return;
+        };
+        let mut apply = false;
+        egui::Window::new("Swap package gates").show(ctx, |ui| {
+            let left = sa.part_designator(&a.designator);
+            let right = sb.part_designator(&b.designator);
+            ui.heading(format!("{left} ↔ {right}"));
+            for pin in &sa.pins {
+                if let Some(other) = sb.pins.iter().find(|p| p.position == pin.position) {
+                    ui.label(format!("Pad {} ↔ pad {}", pin.number, other.number));
+                }
+            }
+            ui.label("Apply the gate assignments on the schematic, then review their pad net changes in Update PCB Document.");
+            apply = ui.button("Apply gate swap").clicked();
+            if ui.button("Cancel").clicked() { self.gate_swap = None; }
+        });
+        if apply {
+            if self.revision == Some(rev) {
+                self.execute(Command::SwapPackageUnits { first, second });
+            } else {
+                self.status = "Project changed. Review the gate assignments again.".into();
+            }
+            self.gate_swap = None;
+        }
+    }
+}

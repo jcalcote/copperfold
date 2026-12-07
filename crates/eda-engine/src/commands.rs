@@ -193,6 +193,8 @@ pub enum Command {
         mode: crate::reporting::ReportMode,
     },
     AnnotateSchematic {
+        #[serde(default)]
+        sheet_id: Option<Id>,
         reset_duplicates: bool,
     },
     BreakWire {
@@ -241,6 +243,8 @@ pub enum Command {
     },
     AddComponent {
         #[serde(default)]
+        package_id: Option<Id>,
+        #[serde(default)]
         mirrored: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cut_wire: Option<Id>,
@@ -252,6 +256,26 @@ pub enum Command {
         rotation: u16,
         designator: String,
         value: String,
+    },
+    UpdateLibraryUnits {
+        family_id: Id,
+        units: Vec<eda_model::Symbol>,
+    },
+    SetPartOptions {
+        component_id: Id,
+        options: eda_model::schematic::PartOptions,
+    },
+    PackComponents {
+        sheet_id: Option<Id>,
+        strict_matching: bool,
+    },
+    SwapPackageUnits {
+        first: Id,
+        second: Id,
+    },
+    SetComponentUnit {
+        component_id: Id,
+        symbol_id: Id,
     },
     SetComponent {
         component_id: Id,
@@ -1402,7 +1426,7 @@ pub fn move_schematic_wire_segment(
 
 type ApplyEffects = (Vec<Id>, Vec<Id>, Vec<Id>);
 
-fn bind_library_pins(
+pub(crate) fn bind_library_pins(
     symbol: &eda_model::Symbol,
     fp: &eda_model::Footprint,
     component: Id,
@@ -1981,15 +2005,29 @@ fn apply(state: &mut ProjectState, command: Command) -> Result<ApplyEffects, Eng
             crate::reporting::set(&mut state.manifest, &rule_id, mode)?;
             Ok((vec![state.manifest.id], vec![state.manifest.id], vec![]))
         }
-        Command::AnnotateSchematic { reset_duplicates } => {
+        Command::AnnotateSchematic {
+            reset_duplicates,
+            sheet_id,
+        } => {
             let edits: std::collections::HashMap<_, _> =
-                crate::annotation::propose(state, reset_duplicates)
+                crate::annotation::propose_in(state, reset_duplicates, sheet_id)
                     .into_iter()
-                    .map(|r| (r.component_id, r.proposed))
+                    .map(|r| {
+                        (
+                            state
+                                .schematic
+                                .components
+                                .iter()
+                                .find(|c| c.id == r.component_id)
+                                .unwrap()
+                                .physical_id(),
+                            r.proposed,
+                        )
+                    })
                     .collect();
             let mut ids = Vec::new();
             for part in &mut state.schematic.components {
-                if let Some(name) = edits.get(&part.id) {
+                if let Some(name) = edits.get(&part.physical_id()) {
                     part.designator.clone_from(name);
                     ids.push(part.id);
                 }
@@ -2163,9 +2201,36 @@ fn apply(state: &mut ProjectState, command: Command) -> Result<ApplyEffects, Eng
             component_ids,
             value,
         } => {
+            if component_ids
+                .iter()
+                .collect::<std::collections::HashSet<_>>()
+                .len()
+                != component_ids.len()
+            {
+                return Err(EngineError::UnknownId);
+            }
+            let packages: std::collections::HashSet<_> = component_ids
+                .iter()
+                .map(|id| {
+                    state
+                        .schematic
+                        .components
+                        .iter()
+                        .find(|c| c.id == *id)
+                        .map(|c| c.physical_id())
+                        .ok_or(EngineError::UnknownId)
+                })
+                .collect::<Result<_, _>>()?;
+            let ids = state
+                .schematic
+                .components
+                .iter()
+                .filter(|c| packages.contains(&c.physical_id()))
+                .map(|c| c.id)
+                .collect();
             let ids = edit_members(
                 &mut state.schematic.components,
-                component_ids,
+                ids,
                 |c| c.id,
                 |c| c.value.clone_from(&value),
             )?;
@@ -2208,40 +2273,45 @@ fn apply(state: &mut ProjectState, command: Command) -> Result<ApplyEffects, Eng
                     documents.push(state.footprints.id);
                 }
             }
-            if let Some(existing) = state.symbols.symbols.iter_mut().find(|s| {
-                s.id == part.symbol.id
-                    || s.import
-                        .as_ref()
-                        .zip(part.symbol.import.as_ref())
-                        .is_some_and(|(a, b)| {
-                            a.provider == b.provider && a.device_key == b.device_key
-                        })
-            }) {
-                if let (Some(old), Some(new)) = (&mut existing.import, &part.symbol.import)
-                    && old.alternate_footprint_ids.is_empty()
-                    && !new.alternate_footprint_ids.is_empty()
-                {
-                    old.alternate_footprint_ids = new.alternate_footprint_ids.clone();
-                    objects.push(existing.id);
+            for symbol in std::iter::once(part.symbol).chain(part.other_units) {
+                if let Some(existing) = state.symbols.symbols.iter_mut().find(|s| {
+                    s.id == symbol.id
+                        || s.import
+                            .as_ref()
+                            .zip(symbol.import.as_ref())
+                            .is_some_and(|(a, b)| {
+                                a.provider == b.provider
+                                    && a.device_key == b.device_key
+                                    && s.unit == symbol.unit
+                            })
+                }) {
+                    if let (Some(old), Some(new)) = (&mut existing.import, &symbol.import)
+                        && old.alternate_footprint_ids.is_empty()
+                        && !new.alternate_footprint_ids.is_empty()
+                    {
+                        old.alternate_footprint_ids = new.alternate_footprint_ids.clone();
+                        objects.push(existing.id);
+                        documents.push(state.symbols.id);
+                    }
+                    if existing != &symbol {
+                        return Err(EngineError::LibraryImport(
+                            "existing device differs; explicit update required".into(),
+                        ));
+                    }
+                } else {
                     documents.push(state.symbols.id);
+                    objects.push(symbol.id);
+                    objects.extend(symbol.pins.iter().map(|p| p.id));
+                    objects.extend(symbol.artwork.iter().map(|g| g.id));
+                    state.symbols.symbols.push(symbol);
                 }
-                if existing != &part.symbol {
-                    return Err(EngineError::LibraryImport(
-                        "existing device differs; explicit update required".into(),
-                    ));
-                }
-            } else {
-                documents.push(state.symbols.id);
-                objects.push(part.symbol.id);
-                objects.extend(part.symbol.pins.iter().map(|p| p.id));
-                objects.extend(part.symbol.artwork.iter().map(|g| g.id));
-                state.symbols.symbols.push(part.symbol);
             }
             eda_format::project_io::validate_project(state)
                 .map_err(|e| EngineError::LibraryImport(e.to_string()))?;
             Ok((objects, documents, vec![]))
         }
         Command::AddComponent {
+            package_id,
             mirrored,
             cut_wire,
             footprint_id,
@@ -2282,6 +2352,41 @@ fn apply(state: &mut ProjectState, command: Command) -> Result<ApplyEffects, Eng
                     .ok_or(EngineError::MissingLibraryObject)?;
                 bind_library_pins(symbol, fp, id, &mut state.schematic.bindings, &mut changed)?;
             }
+            let package_id = match (symbol.unit, package_id) {
+                (Some(unit), Some(package)) => {
+                    let siblings: Vec<_> = state
+                        .schematic
+                        .components
+                        .iter()
+                        .filter(|c| c.package_id == Some(package))
+                        .collect();
+                    if siblings.is_empty()
+                        || siblings.iter().any(|c| {
+                            state
+                                .symbols
+                                .symbols
+                                .iter()
+                                .any(|s| s.id == c.symbol_id && s.overlaps_unit(symbol))
+                                || c.designator != designator
+                                || c.value != value
+                                || c.footprint_id != footprint_id
+                                || !state.symbols.symbols.iter().any(|s| {
+                                    s.id == c.symbol_id
+                                        && s.unit.is_some_and(|u| u.family == unit.family)
+                                })
+                        })
+                    {
+                        return Err(EngineError::LibraryImport(
+                            "Unit unavailable or package properties differ".into(),
+                        ));
+                    }
+                    Some(package)
+                }
+                (Some(_), None) => Some(Id::new_v4()),
+                (None, None) => None,
+                (None, Some(_)) => return Err(EngineError::InvalidGeometry),
+            };
+            let locked_by_default = symbol.unit.is_some_and(|u| u.locked_by_default);
             let position = position.to_native()?;
             if let Some(wire) = cut_wire {
                 changed.extend(crate::wire_insert::cut(
@@ -2293,7 +2398,20 @@ fn apply(state: &mut ProjectState, command: Command) -> Result<ApplyEffects, Eng
                     wire,
                 )?);
             }
+            let mut part_options = package_id
+                .and_then(|id| {
+                    state
+                        .schematic
+                        .components
+                        .iter()
+                        .find(|c| c.package_id == Some(id))
+                })
+                .map(|c| c.part_options.clone())
+                .unwrap_or_default();
+            part_options.lock_part = locked_by_default;
             state.schematic.components.push(Component {
+                part_options,
+                package_id,
                 mirrored,
                 id,
                 sheet_id,
@@ -2304,6 +2422,138 @@ fn apply(state: &mut ProjectState, command: Command) -> Result<ApplyEffects, Eng
                 value,
                 footprint_id,
             });
+            Ok((changed, vec![state.schematic.id], vec![]))
+        }
+        Command::UpdateLibraryUnits { family_id, units } => Ok((
+            crate::multipart::update_definitions(state, family_id, units)?,
+            vec![state.symbols.id],
+            vec![],
+        )),
+        Command::SetPartOptions {
+            component_id,
+            options,
+        } => {
+            let c = state
+                .schematic
+                .components
+                .iter_mut()
+                .find(|c| c.id == component_id)
+                .ok_or(EngineError::UnknownId)?;
+            if c.package_id.is_none() {
+                return Err(EngineError::InvalidGeometry);
+            }
+            let pkg = c.package_id;
+            c.part_options.lock_part = options.lock_part;
+            let mut ids = vec![];
+            for p in state
+                .schematic
+                .components
+                .iter_mut()
+                .filter(|p| p.package_id == pkg)
+            {
+                p.part_options.lock_designator = options.lock_designator;
+                p.part_options.matching_id.clone_from(&options.matching_id);
+                ids.push(p.id);
+            }
+            Ok((ids, vec![state.schematic.id], vec![]))
+        }
+        Command::PackComponents {
+            sheet_id,
+            strict_matching,
+        } => {
+            let rows = crate::multipart::packing(state, sheet_id, strict_matching);
+            let mut changed = vec![];
+            for row in rows {
+                let index = state
+                    .schematic
+                    .components
+                    .iter()
+                    .position(|p| p.id == row.component_id)
+                    .ok_or(EngineError::UnknownId)?;
+                // Rebind pins before linking the occurrence to the chosen package.
+                changed.extend(crate::multipart::rebind(state, index, row.symbol_id)?);
+                let c = &mut state.schematic.components[index];
+                c.package_id = Some(row.package_id);
+                c.designator = row.designator;
+            }
+            Ok((changed, vec![state.schematic.id], vec![]))
+        }
+        Command::SwapPackageUnits { first, second } => {
+            let indices = [first, second]
+                .map(|id| state.schematic.components.iter().position(|p| p.id == id));
+            let [Some(a), Some(b)] = indices else {
+                return Err(EngineError::UnknownId);
+            };
+            let (left, right) = (
+                &state.schematic.components[a],
+                &state.schematic.components[b],
+            );
+            if a == b
+                || left.package_id.is_none()
+                || left.package_id != right.package_id
+                || left.part_options.lock_part
+                || right.part_options.lock_part
+                || !crate::multipart::interchangeable(state, left.symbol_id, right.symbol_id)
+            {
+                return Err(EngineError::LibraryImport(
+                    "Select two interchangeable, unlocked gates in the same package".into(),
+                ));
+            }
+            let (sa, sb) = (left.symbol_id, right.symbol_id);
+            let mut ids = crate::multipart::rebind(state, a, sb)?;
+            ids.extend(crate::multipart::rebind(state, b, sa)?);
+            Ok((ids, vec![state.schematic.id], vec![]))
+        }
+        Command::SetComponentUnit {
+            component_id,
+            symbol_id,
+        } => {
+            let source = state
+                .schematic
+                .components
+                .iter()
+                .find(|c| c.id == component_id)
+                .ok_or(EngineError::UnknownId)?;
+            let symbol = state
+                .symbols
+                .symbols
+                .iter()
+                .find(|s| s.id == symbol_id)
+                .ok_or(EngineError::MissingLibraryObject)?;
+            let unit = symbol.unit.ok_or(EngineError::InvalidGeometry)?;
+            if source.package_id.is_none()
+                || !state.symbols.symbols.iter().any(|s| {
+                    s.id == source.symbol_id && s.unit.is_some_and(|u| u.family == unit.family)
+                })
+                || state.schematic.components.iter().any(|c| {
+                    c.id != component_id
+                        && c.package_id == source.package_id
+                        && state
+                            .symbols
+                            .symbols
+                            .iter()
+                            .any(|s| s.id == c.symbol_id && s.overlaps_unit(symbol))
+                })
+            {
+                return Err(EngineError::LibraryImport(
+                    "Choose a free part of the same package".into(),
+                ));
+            }
+            if source.symbol_id == symbol_id {
+                return Ok((vec![], vec![], vec![]));
+            }
+            if source.part_options.lock_part {
+                return Err(EngineError::LibraryImport(
+                    "Unlock the part before reassignment".into(),
+                ));
+            }
+            let index = state
+                .schematic
+                .components
+                .iter()
+                .position(|c| c.id == component_id)
+                .ok_or(EngineError::UnknownId)?;
+            let changed = crate::multipart::rebind(state, index, symbol_id)?;
             Ok((changed, vec![state.schematic.id], vec![]))
         }
         Command::SetComponent {
@@ -2321,60 +2571,86 @@ fn apply(state: &mut ProjectState, command: Command) -> Result<ApplyEffects, Eng
             {
                 return Err(EngineError::MissingLibraryObject);
             }
-            let component = state
+            let package = state
+                .schematic
+                .components
+                .iter()
+                .find(|c| c.id == component_id)
+                .ok_or(EngineError::UnknownId)?
+                .physical_id();
+            let mut changed = Vec::new();
+            for component in state
                 .schematic
                 .components
                 .iter_mut()
-                .find(|c| c.id == component_id)
-                .ok_or(EngineError::UnknownId)?;
-            if let Some(name) = designator {
-                component.designator = name;
-            }
-            if let Some(value) = value {
-                component.value = value;
-            }
-            let changed_footprint =
-                footprint_id.is_some_and(|binding| binding != component.footprint_id);
-            if let Some(binding) = footprint_id {
-                component.footprint_id = binding;
-            }
-            let mut changed = vec![component_id];
-            if changed_footprint {
-                changed.extend(
-                    state
-                        .schematic
-                        .bindings
-                        .iter()
-                        .filter(|binding| binding.component_id == component_id)
-                        .map(|binding| binding.id),
-                );
-                state
-                    .schematic
-                    .bindings
-                    .retain(|binding| binding.component_id != component_id);
-                if let Some(id) = component.footprint_id
-                    && let Some(symbol) = state
+                .filter(|c| c.physical_id() == package)
+            {
+                if let Some(Some(fp)) = footprint_id
+                    && component.package_id.is_some()
+                    && state
                         .symbols
                         .symbols
                         .iter()
                         .find(|s| s.id == component.symbol_id)
-                    && symbol.import.as_ref().is_some_and(|o| {
-                        o.footprint_id == id || o.alternate_footprint_ids.contains(&id)
-                    })
+                        .and_then(|s| s.import.as_ref())
+                        .is_some_and(|o| {
+                            o.footprint_id != fp && !o.alternate_footprint_ids.contains(&fp)
+                        })
                 {
-                    let fp = state
-                        .footprints
-                        .footprints
-                        .iter()
-                        .find(|f| f.id == id)
-                        .ok_or(EngineError::MissingLibraryObject)?;
-                    bind_library_pins(
-                        symbol,
-                        fp,
-                        component_id,
-                        &mut state.schematic.bindings,
-                        &mut changed,
-                    )?;
+                    return Err(EngineError::LibraryImport(
+                        "Choose a footprint mapped to the package pin inventory".into(),
+                    ));
+                }
+                let component_id = component.id;
+                changed.push(component_id);
+                if let Some(name) = designator.clone() {
+                    component.designator = name;
+                }
+                if let Some(value) = value.clone() {
+                    component.value = value;
+                }
+                let changed_footprint =
+                    footprint_id.is_some_and(|binding| binding != component.footprint_id);
+                if let Some(binding) = footprint_id {
+                    component.footprint_id = binding;
+                }
+                if changed_footprint {
+                    changed.extend(
+                        state
+                            .schematic
+                            .bindings
+                            .iter()
+                            .filter(|binding| binding.component_id == component_id)
+                            .map(|binding| binding.id),
+                    );
+                    state
+                        .schematic
+                        .bindings
+                        .retain(|binding| binding.component_id != component_id);
+                    if let Some(id) = component.footprint_id
+                        && let Some(symbol) = state
+                            .symbols
+                            .symbols
+                            .iter()
+                            .find(|s| s.id == component.symbol_id)
+                        && symbol.import.as_ref().is_some_and(|o| {
+                            o.footprint_id == id || o.alternate_footprint_ids.contains(&id)
+                        })
+                    {
+                        let fp = state
+                            .footprints
+                            .footprints
+                            .iter()
+                            .find(|f| f.id == id)
+                            .ok_or(EngineError::MissingLibraryObject)?;
+                        bind_library_pins(
+                            symbol,
+                            fp,
+                            component_id,
+                            &mut state.schematic.bindings,
+                            &mut changed,
+                        )?;
+                    }
                 }
             }
             Ok((changed, vec![state.schematic.id], vec![]))

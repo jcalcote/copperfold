@@ -7,6 +7,7 @@ use std::{io::Write, path::PathBuf};
 #[serde(default)]
 pub(super) struct Preferences {
     pub reset_designators_on_paste: bool,
+    pub numeric_unit_suffix: bool,
     pub always_drag: bool,
     pub optimize_wires: bool,
     pub components_cut_wires: bool,
@@ -18,6 +19,7 @@ impl Default for Preferences {
     fn default() -> Self {
         Self {
             reset_designators_on_paste: true,
+            numeric_unit_suffix: false,
             always_drag: true,
             optimize_wires: true,
             components_cut_wires: true,
@@ -251,6 +253,10 @@ impl DesktopApp {
                             } else if dialog.page == PreferencePage::General {
                                 ui.heading("General");
                                 ui.checkbox(
+                                    &mut draft.numeric_unit_suffix,
+                                    "Numeric part suffix (U1:1)",
+                                );
+                                ui.checkbox(
                                     &mut draft.directional_selection,
                                     "Use Left/Right Selection",
                                 );
@@ -277,6 +283,7 @@ impl DesktopApp {
                         draft.optimize_wires = true;
                     } else if dialog.page == PreferencePage::General {
                         draft.directional_selection = true;
+                        draft.numeric_unit_suffix = false;
                     } else {
                         draft.wheel = Default::default();
                     }

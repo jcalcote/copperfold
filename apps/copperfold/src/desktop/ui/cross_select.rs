@@ -1,19 +1,40 @@
 use super::*;
 
 fn counterparts(state: &ProjectState, from: Tab, ids: &[Id]) -> Vec<Id> {
-    let mut matched: Vec<_> = state
-        .pcb
-        .components
-        .iter()
-        .filter_map(|part| {
-            let (source, target) = match from {
-                Tab::Schematic | Tab::Child(_) => (part.source_component_id, part.id),
-                Tab::Pcb => (part.id, part.source_component_id),
-                Tab::OutputJob => return None,
-            };
-            ids.binary_search(&source).is_ok().then_some(target)
-        })
-        .collect();
+    let picked: HashSet<_> = ids.iter().copied().collect();
+    let mut matched: Vec<_> = if from.is_schematic() {
+        let physical: HashSet<_> = state
+            .schematic
+            .components
+            .iter()
+            .filter(|c| picked.contains(&c.id))
+            .map(|c| c.physical_id())
+            .collect();
+        state
+            .pcb
+            .components
+            .iter()
+            .filter(|b| physical.contains(&b.source_component_id))
+            .map(|b| b.id)
+            .collect()
+    } else if from == Tab::Pcb {
+        let physical: HashSet<_> = state
+            .pcb
+            .components
+            .iter()
+            .filter(|p| picked.contains(&p.id))
+            .map(|b| b.source_component_id)
+            .collect();
+        state
+            .schematic
+            .components
+            .iter()
+            .filter(|c| physical.contains(&c.physical_id()))
+            .map(|c| c.id)
+            .collect()
+    } else {
+        vec![]
+    };
     matched.sort_unstable();
     matched.dedup();
     if from == Tab::Pcb {
@@ -90,7 +111,8 @@ impl DesktopApp {
             return;
         };
         let placed = state.pcb.components.iter().find(|p| {
-            p.source_component_id == component.id && Some(p.footprint_id) == component.footprint_id
+            p.source_component_id == component.physical_id()
+                && Some(p.footprint_id) == component.footprint_id
         });
         ui.collapsing("Cross Probe Pins", |ui| {
             for pin in &symbol.pins {
@@ -133,44 +155,66 @@ impl DesktopApp {
         else {
             return;
         };
-        let Some(component) = state.schematic.components.iter().find(|c| {
-            c.id == board.source_component_id && c.footprint_id == Some(board.footprint_id)
-        }) else {
-            return;
-        };
-        let Some(symbol) = state
-            .symbols
-            .symbols
+        // Clone the sheet graph so a jump can switch the active document.
+        let full = self
+            .documents
+            .full_schematic
+            .as_ref()
+            .unwrap_or(&state.schematic);
+        let owners: Vec<_> = full
+            .components
             .iter()
-            .find(|s| s.id == component.symbol_id)
-        else {
-            return;
-        };
-        for pin in &symbol.pins {
-            if eda_engine::eco::mapped_footprint_pad(state, component.id, pin.id, &pin.number)
-                == Some(pad.footprint_pad_id)
-                && ui
+            .filter(|c| {
+                c.physical_id() == board.source_component_id
+                    && c.footprint_id == Some(board.footprint_id)
+            })
+            .cloned()
+            .collect();
+        for component in owners {
+            let Some(symbol) = state
+                .symbols
+                .symbols
+                .iter()
+                .find(|s| s.id == component.symbol_id)
+            else {
+                return;
+            };
+            for pin in &symbol.pins {
+                let full = self
+                    .documents
+                    .full_schematic
+                    .as_ref()
+                    .unwrap_or(&state.schematic);
+                let binding = full
+                    .bindings
+                    .iter()
+                    .find(|b| b.component_id == component.id && b.symbol_pin_id == pin.id);
+                if binding.map_or(pin.number == pad.number, |b| {
+                    b.footprint_pad_id == pad.footprint_pad_id
+                }) && ui
                     .button(format!(
                         "Cross Probe Pin {}-{}",
-                        component.designator, pin.number
+                        symbol.part_designator(&component.designator),
+                        pin.number
                     ))
                     .clicked()
-            {
-                let delta = eda_engine::geometry::rotate(
-                    pin.position,
-                    component.rotation,
-                    component.mirrored,
-                );
-                let at = Point::new(
-                    component.position.x + delta.x,
-                    component.position.y + delta.y,
-                );
-                self.show_probe_target(
-                    Tab::Schematic,
-                    component.id,
-                    at,
-                    format!("schematic pin {}-{}", component.designator, pin.number),
-                );
+                {
+                    let delta = eda_engine::geometry::rotate(
+                        pin.position,
+                        component.rotation,
+                        component.mirrored,
+                    );
+                    let at = Point::new(
+                        component.position.x + delta.x,
+                        component.position.y + delta.y,
+                    );
+                    self.show_probe_target(
+                        Tab::Schematic,
+                        component.id,
+                        at,
+                        format!("schematic pin {}-{}", component.designator, pin.number),
+                    );
+                }
             }
         }
     }
@@ -188,11 +232,9 @@ impl DesktopApp {
             let Some(symbol) = s.symbols.symbols.iter().find(|sym| sym.id == c.symbol_id) else {
                 continue;
             };
-            let Some(part) =
-                s.pcb.components.iter().find(|p| {
-                    p.source_component_id == c.id && Some(p.footprint_id) == c.footprint_id
-                })
-            else {
+            let Some(part) = s.pcb.components.iter().find(|p| {
+                p.source_component_id == c.physical_id() && Some(p.footprint_id) == c.footprint_id
+            }) else {
                 continue;
             };
             for pin in &symbol.pins {

@@ -145,3 +145,9 @@ Imported symbols may carry a STEP model associated with their default footprint.
 
 
 On 2026-12-05 the ESP32-C3 import extended the pre-release library records. A hidden stacked pin keeps its own ID and binding. Footprint pad field 11 sets the radius of a rounded rectangle in native units. Field 12 contains separate `mask` and `paste` entries for an undrilled single-sided land. Each is `"Land"`, `"Closed"` or `{"Window":{"width":…,"height":…,"radius":…}}` in footprint-local native units. Absence preserves the previous land-derived aperture behavior.
+
+### Physical packages spanning schematic files
+
+A multi-part occurrence optionally stores a package UUID and annotation options in its schematic record. Its symbol-library record stores a family UUID, unit number, display mode and optional default lock. Pin records can carry a shared-pin flag and a named hidden supply. The family embeds every selectable unit so reopening a project is independent of the source library. Older single-unit records omit these fields.
+
+One ECO source UUID identifies the physical package. Its footprint can outlive its final schematic occurrence until the user executes the removal ECO. Native validation checks consistent shared package properties, unique slot ownership and a complete normal-mode pin inventory for the selected library device. A change to a package shared between sheet files links their saves through the existing document journal. [Identity decision](../adr/0013-physical-package-and-schematic-parts.md)

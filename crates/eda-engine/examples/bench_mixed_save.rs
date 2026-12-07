@@ -66,6 +66,8 @@ fn populate(state: &mut ProjectState, count: usize) -> Vec<Record> {
             designator: format!("B{i}"),
         };
         state.schematic.components.push(eda_model::Component {
+            part_options: Default::default(),
+            package_id: None,
             mirrored: false,
             id: component.source_component_id,
             designator: component.designator.clone(),

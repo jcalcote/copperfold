@@ -228,7 +228,7 @@ fn known_fields(kind: u8, stream: &str, tag: u16) -> Option<&'static [u16]> {
         ]),
         (1, "Main", 7) => Some(&[1, 2, 3, 4, 5, 6]),
         (1, "Main", 8 | 9) => Some(&[1, 2, 3, 4, 5]),
-        (1, "Main", 2) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9]),
+        (1, "Main", 2) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]),
         (1, "Main", 3) => Some(&[1, 2]),
         (1, "Main", 4) => Some(&[1, 2, 3]),
         (1, "Main", 5) => Some(&[1, 2, 3, 4]),
@@ -241,9 +241,9 @@ fn known_fields(kind: u8, stream: &str, tag: u16) -> Option<&'static [u16]> {
         (2, "Tracks/Data", 44) => Some(&[1, 2, 3, 4]),
         (2, "Vias/Data", 45) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]),
         (2, "Rules/Data", 47) => Some(&[1, 2, 3, 4, 5]),
-        (3, "Symbols/Data", 20) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9]),
+        (3, "Symbols/Data", 20) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]),
         (3, "Graphics/Data", 22) => Some(&[1, 2, 3, 4]),
-        (3, "Pins/Data", 21) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9]),
+        (3, "Pins/Data", 21) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]),
         (4, "Graphics/Data", 32) => Some(&[1, 2, 3]),
         (4, "Footprints/Data", 30) => Some(&[1]),
         (4, "Pads/Data", 31) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]),
@@ -439,6 +439,16 @@ pub fn encode_schematic(model: &Schematic) -> Result<NativeDocument, FormatError
             text(6, &component.value),
             uuid(8, component.sheet_id),
         ];
+        if !component.part_options.is_default() {
+            fields.push(text(
+                11,
+                &serde_json::to_string(&component.part_options)
+                    .map_err(|e| FormatError::Invalid(e.to_string()))?,
+            ));
+        }
+        if let Some(id) = component.package_id {
+            fields.push(uuid(10, id));
+        }
         if component.mirrored {
             fields.push(boolean(9, true));
         }
@@ -559,6 +569,12 @@ pub fn decode_schematic(doc: &NativeDocument) -> Result<Schematic, FormatError> 
                 });
             }
             2 => model.components.push(Component {
+                part_options: optional(row, 11, 5)?
+                    .map(serde_json::from_slice)
+                    .transpose()
+                    .map_err(|e| FormatError::Invalid(e.to_string()))?
+                    .unwrap_or_default(),
+                package_id: read_optional_uuid(row, 10)?,
                 id: row.id,
                 symbol_id: read_uuid(row, 1)?,
                 position: point(row, 2, 3)?,
@@ -686,6 +702,16 @@ pub fn encode_symbols(model: &SymbolLibrary) -> Result<NativeDocument, FormatErr
     doc.revision = model.revision;
     for symbol in &model.symbols {
         let mut fields = vec![text(1, &symbol.name)];
+        if let Some(unit) = symbol.unit {
+            fields.extend([
+                uuid(10, unit.family),
+                small(11, unit.number),
+                small(12, unit.style),
+            ]);
+            if unit.locked_by_default {
+                fields.push(boolean(13, true));
+            }
+        }
         if let Some(offset) = symbol.pin_name_offset {
             fields.push(number(9, offset));
         }
@@ -731,6 +757,12 @@ pub fn encode_symbols(model: &SymbolLibrary) -> Result<NativeDocument, FormatErr
                 number(6, pin.position.y),
                 boolean(7, pin.required),
             ];
+            if pin.shared {
+                fields.push(boolean(11, true));
+            }
+            if let Some(net) = &pin.hidden_net {
+                fields.push(text(10, net));
+            }
             if let Some(bubble) = &pin.inversion {
                 fields.push(text(
                     9,
@@ -757,6 +789,16 @@ pub fn decode_symbols(doc: &NativeDocument) -> Result<SymbolLibrary, FormatError
         .filter(|row| row.tag == 20)
         .map(|row| {
             Ok(Symbol {
+                unit: read_optional_uuid(row, 10)?
+                    .map(|family| {
+                        Ok::<_, FormatError>(eda_model::schematic::SymbolUnit {
+                            family,
+                            number: read_small(row, 11)?,
+                            style: read_small(row, 12)?,
+                            locked_by_default: optional(row, 13, 1)?.is_some_and(|b| b == [1]),
+                        })
+                    })
+                    .transpose()?,
                 pin_name_offset: read_optional_number(row, 9)?,
                 artwork: vec![],
                 import: if row.fields.iter().any(|f| (2..=6).contains(&f.id)) {
@@ -818,6 +860,10 @@ pub fn decode_symbols(doc: &NativeDocument) -> Result<SymbolLibrary, FormatError
             .get(&owner)
             .ok_or_else(|| FormatError::Invalid("orphan symbol pin".into()))?;
         symbols[*index].pins.push(Pin {
+            shared: optional(row, 11, 1)?.is_some_and(|b| b == [1]),
+            hidden_net: optional(row, 10, 5)?
+                .map(|_| read_text(row, 10))
+                .transpose()?,
             inversion: optional(row, 9, 5)?
                 .map(serde_json::from_slice)
                 .transpose()

@@ -381,10 +381,48 @@ impl DesktopApp {
             return;
         };
         let mut apply = false;
+        let mut pack = None;
+        let mut scope = None;
+        let mut full = state.clone();
+        if let Some(sch) = &self.documents.full_schematic {
+            full.schematic = sch.clone();
+        }
         let dialog = egui::Modal::new(egui::Id::unique("annotate_schematic")).show(ctx, |ui| {
             ui.heading("Annotate Schematics");
             ui.checkbox(&mut duplicates, "Reset duplicate designators");
-            let rows = eda_engine::annotation::propose(state, duplicates);
+            ui.checkbox(&mut self.pack_sheet_only, "Active sheet only");
+            scope = self
+                .pack_sheet_only
+                .then(|| state.schematic.sheets.first().map(|s| s.id))
+                .flatten();
+            if full
+                .schematic
+                .components
+                .iter()
+                .any(|c| c.package_id.is_some())
+            {
+                ui.collapsing("Complete Existing Packages", |ui| {
+                    ui.checkbox(&mut self.pack_strict, "Require matching PartId");
+                    let plans = eda_engine::multipart::packing(&full, scope, self.pack_strict);
+                    for row in &plans {
+                        ui.label(format!("{} → {}", row.current, row.proposed));
+                    }
+                    if ui
+                        .add_enabled(
+                            !plans.is_empty(),
+                            egui::Button::new("Apply packaging changes"),
+                        )
+                        .clicked()
+                    {
+                        pack = Some(Command::PackComponents {
+                            sheet_id: scope,
+                            strict_matching: self.pack_strict,
+                        });
+                        ui.close();
+                    }
+                });
+            }
+            let rows = eda_engine::annotation::propose_in(&full, duplicates, scope);
             ui.strong(format!("Proposed changes ({})", rows.len()));
             egui::ScrollArea::vertical()
                 .max_height(300.0)
@@ -394,10 +432,36 @@ impl DesktopApp {
                         .show(ui, |ui| {
                             ui.strong("Current");
                             ui.strong("Proposed");
+                            ui.strong("Parts");
                             ui.end_row();
                             for row in &rows {
                                 ui.label(row.current);
                                 ui.label(&row.proposed);
+                                if let Some(c) = full
+                                    .schematic
+                                    .components
+                                    .iter()
+                                    .find(|c| c.id == row.component_id)
+                                {
+                                    let mut parts: Vec<_> = full
+                                        .schematic
+                                        .components
+                                        .iter()
+                                        .filter(|p| {
+                                            p.package_id.is_some() && p.package_id == c.package_id
+                                        })
+                                        .filter_map(|p| {
+                                            full.symbols
+                                                .symbols
+                                                .iter()
+                                                .find(|s| s.id == p.symbol_id)?
+                                                .unit
+                                                .map(|u| u.suffix())
+                                        })
+                                        .collect();
+                                    parts.sort();
+                                    ui.label(parts.join(", "));
+                                }
                                 ui.end_row();
                             }
                         });
@@ -416,8 +480,12 @@ impl DesktopApp {
             });
         });
         self.annotate = (!dialog.should_close()).then_some(duplicates);
+        if let Some(cmd) = pack {
+            self.execute(cmd);
+        }
         if apply {
             self.execute(Command::AnnotateSchematic {
+                sheet_id: scope,
                 reset_duplicates: duplicates,
             });
         }

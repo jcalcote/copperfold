@@ -180,8 +180,21 @@ pub fn propose(state: &ProjectState, revision: ProjectRevision) -> EcoProposal {
     for pad in &state.pcb.pads {
         pad_lookup.insert((pad.component_id, pad.footprint_pad_id), pad.id);
     }
-    for (index, source) in state.schematic.components.iter().enumerate() {
-        if let Some(existing_id) = source_to_pcb.get(&source.id) {
+    let packages: HashMap<_, _> = state
+        .schematic
+        .components
+        .iter()
+        .map(|c| (c.id, c.physical_id()))
+        .collect();
+    let mut seen_packages = HashSet::new();
+    for (index, source) in state
+        .schematic
+        .components
+        .iter()
+        .filter(|c| seen_packages.insert(c.physical_id()))
+        .enumerate()
+    {
+        if let Some(existing_id) = source_to_pcb.get(&source.physical_id()) {
             let existing = state
                 .pcb
                 .components
@@ -329,7 +342,7 @@ pub fn propose(state: &ProjectState, revision: ProjectRevision) -> EcoProposal {
                 for pad in &pads {
                     pad_lookup.insert((*existing_id, pad.footprint_pad_id), pad.id);
                 }
-                add_dependencies.insert(source.id, row_id);
+                add_dependencies.insert(source.physical_id(), row_id);
                 rows.push(EcoRow {
                     id: row_id,
                     enabled: true,
@@ -375,7 +388,7 @@ pub fn propose(state: &ProjectState, revision: ProjectRevision) -> EcoProposal {
         let component = BoardComponent {
             legend: None,
             id: pcb_id,
-            source_component_id: source.id,
+            source_component_id: source.physical_id(),
             footprint_id,
             position,
             rotation: 0,
@@ -405,8 +418,8 @@ pub fn propose(state: &ProjectState, revision: ProjectRevision) -> EcoProposal {
                     .collect()
             })
             .unwrap_or_default();
-        source_to_pcb.insert(source.id, pcb_id);
-        add_dependencies.insert(source.id, row_id);
+        source_to_pcb.insert(source.physical_id(), pcb_id);
+        add_dependencies.insert(source.physical_id(), row_id);
         rows.push(EcoRow {
             id: row_id,
             enabled: true,
@@ -438,7 +451,7 @@ pub fn propose(state: &ProjectState, revision: ProjectRevision) -> EcoProposal {
                 invalid = true;
                 continue;
             };
-            let Some(pcb_component_id) = source_to_pcb.get(&pin.component_id) else {
+            let Some(pcb_component_id) = source_to_pcb.get(&packages[&pin.component_id]) else {
                 invalid = true;
                 continue;
             };
@@ -447,13 +460,14 @@ pub fn propose(state: &ProjectState, revision: ProjectRevision) -> EcoProposal {
                 continue;
             };
             member_ids.push(*pcb_pad_id);
-            if let Some(row_id) = add_dependencies.get(&pin.component_id)
+            if let Some(row_id) = add_dependencies.get(&packages[&pin.component_id])
                 && !dependencies.contains(row_id)
             {
                 dependencies.push(*row_id);
             }
         }
         member_ids.sort();
+        member_ids.dedup();
         let name = net.names.first().cloned().unwrap_or_default();
         if name.is_empty() && !member_ids.iter().any(|p| assigned_pads.contains(p)) {
             continue;
@@ -508,7 +522,7 @@ pub fn propose(state: &ProjectState, revision: ProjectRevision) -> EcoProposal {
         .schematic
         .components
         .iter()
-        .map(|component| component.id)
+        .map(|component| component.physical_id())
         .collect();
     for component in &state.pcb.components {
         if !source_ids.contains(&component.source_component_id) {

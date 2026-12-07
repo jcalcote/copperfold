@@ -55,7 +55,14 @@ impl DesktopApp {
                     .then_some(sheet.snap_grid_native as f32 / NATIVE_PER_MM),
             );
         }
-        let rects = draw_schematic(painter, state, view, selection, self.variants.active);
+        let rects = draw_schematic(
+            painter,
+            state,
+            view,
+            selection,
+            self.variants.active,
+            self.preferences.numeric_unit_suffix,
+        );
         self.draw_sheet_interfaces(painter, state, view);
         rects
     }

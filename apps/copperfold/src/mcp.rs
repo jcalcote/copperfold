@@ -22,18 +22,17 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
     let mut properties = Map::new();
     for name in required {
         let kind = match *name {
-            "transform" | "block" | "page" | "origin" | "offset" | "expected_revision"
-            | "position" | "proposal" => "object",
-            "object_ids" | "via_ids" | "track_ids" | "component_ids" | "vertices"
+            "options" | "transform" | "block" | "page" | "origin" | "offset"
+            | "expected_revision" | "position" | "proposal" => "object",
+            "units" | "object_ids" | "via_ids" | "track_ids" | "component_ids" | "vertices"
             | "enabled_row_ids" | "gerber_layers" | "legs" => "array",
             "snap_grid_native" | "edge_index" | "half_gap_native" | "width_native"
             | "height_native" | "vertex_index" | "segment_index" | "rotation" | "limit" => {
                 "integer"
             }
-            "visible_grid" | "mirrored" | "reset_designators" | "keep_connections"
-            | "reset_duplicates" | "enabled" | "bottom" | "drill_enabled" | "drc_enabled" => {
-                "boolean"
-            }
+            "strict_matching" | "visible_grid" | "mirrored" | "reset_designators"
+            | "keep_connections" | "reset_duplicates" | "enabled" | "bottom" | "drill_enabled"
+            | "drc_enabled" => "boolean",
             _ => "string",
         };
         properties.insert((*name).into(), json!({"type": kind}));
@@ -175,7 +174,14 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
         let point = json!({"type":"object","required":["x","y"],"properties":{"x":{"type":"integer"},"y":{"type":"integer"}}});
         properties.insert("transform".into(),json!({"type":"object","required":["anchor","destination","rotation"],"properties":{"anchor":point,"destination":point,"rotation":{"enum":[0,90,180,270]}}}));
     }
+    if matches!(
+        tool,
+        "eda.schematic_pack_components" | "eda.schematic_annotate"
+    ) {
+        properties.insert("sheet_id".into(),json!({"type":["string","null"],"description":"Optional schematic sheet UUID to scope the previewed change"}));
+    }
     if tool == "eda.schematic_add_component" {
+        properties.insert("package_id".into(),json!({"type":"string","description":"Existing physical package UUID for another unit; omit to start a package"}));
         properties.insert("mirrored".into(), json!({"type":"boolean"}));
         properties.insert("cut_wire".into(),json!({"type":"string","description":"Optional wire UUID to cut at the two aligned component pins in the placement transaction"}));
         properties.insert("footprint_id".into(),json!({"type":"string","description":"Optional imported footprint variant UUID; defaults to the source model"}));
@@ -251,6 +257,11 @@ fn definitions() -> Vec<Tool> {
         ("eda.schematic_place_sheet_terminal","Place a port on a child sheet or append an entry to a sheet symbol.",vec!["expected_revision","owner","position","name","io"]),
         ("eda.schematic_edit_sheet_terminal","Edit one port or sheet entry.",vec!["expected_revision","terminal","name","io"]),
         ("eda.schematic_synchronize_sheet_terminals","Use one terminal name and I/O type for its counterpart.",vec!["expected_revision","source","target"]),
+        ("eda.library_update_units","Update a complete native unit family, preserving used pin identities and footprint mapping.",vec!["expected_revision","family_id","units"]),
+        ("eda.schematic_set_part_options","Set a unit lock, package designator lock, and common PartId matching value.",vec!["expected_revision","component_id","options"]),
+        ("eda.schematic_pack_components","Pack compatible unannotated units into existing allocated packages.",vec!["expected_revision","strict_matching"]),
+        ("eda.schematic_swap_package_units","Exchange the physical slots of two interchangeable placed gates.",vec!["expected_revision","first","second"]),
+        ("eda.schematic_set_component_unit","Change a placed unit to another available unit within its package.",vec!["expected_revision","component_id","symbol_id"]),
         ("eda.schematic_add_component", "Add a component; provide expected_revision, sheet_id, symbol_id, position, rotation, designator, and value.", vec!["expected_revision", "sheet_id", "symbol_id", "position", "rotation", "designator", "value"]),
         ("eda.schematic_set_component", "Change a component designator, value, or footprint binding with expected_revision.", vec!["expected_revision", "component_id"]),
         ("eda.schematic_transform_component","Orient and reposition a placed component. Wiring selects plain move, connected drag or the alternate orthogonal bend.",vec!["expected_revision","component_id","position","rotation","mirrored","wiring","snap_grid_native"]),
@@ -407,6 +418,11 @@ impl EdaMcp {
                     "eda.schematic_place_sheet_terminal"=>"place_sheet_terminal",
                     "eda.schematic_edit_sheet_terminal"=>"edit_sheet_terminal",
                     "eda.schematic_synchronize_sheet_terminals"=>"synchronize_sheet_terminals",
+                    "eda.library_update_units"=>"update_library_units",
+                    "eda.schematic_set_part_options"=>"set_part_options",
+                    "eda.schematic_pack_components"=>"pack_components",
+                    "eda.schematic_swap_package_units"=>"swap_package_units",
+                    "eda.schematic_set_component_unit"=>"set_component_unit",
                     "eda.schematic_add_component" => "add_component",
                     "eda.pcb_set_via_tenting"=>"set_via_tenting",
                     "eda.pcb_set_pad_probe_access"=>"set_pad_probe_access",

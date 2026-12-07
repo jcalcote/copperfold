@@ -16,3 +16,4 @@ Each dated ADR records a decision, its reason, consequences, and the specificati
 | [0010](0010-document-save-state.md) | The project owner tracks saved contents and resolves desktop save/discard choices. |
 | [0011](0011-assembly-variants.md) | Manifest-owned component variations and an independently pinned Output Job. |
 | [0012](0012-hierarchical-schematic-documents.md) | Separate schematic files share one project graph and preserve identities during transfers. |
+| [0013](0013-physical-package-and-schematic-parts.md) | Independent schematic occurrences share a stable physical package identity across sheets, PCB and assembly. |

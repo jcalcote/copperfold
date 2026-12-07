@@ -609,6 +609,8 @@ impl LibrarySource for LibrePcb {
                 .context("signal has no device pad")?;
             let position = schematic_point(n)?;
             pins.push(Pin {
+                shared: false,
+                hidden_net: None,
                 inversion: None,
                 hidden: false,
                 id: native_id("pin", id, pin_id),
@@ -631,7 +633,9 @@ impl LibrarySource for LibrePcb {
             variant.value("name")?
         ));
         let part = LibraryPart {
+            other_units: vec![],
             symbol: Symbol {
+                unit: None,
                 pin_name_offset: None,
                 artwork: symbol_artwork(&symbol, id)?,
                 id: symbol_id,

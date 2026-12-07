@@ -140,6 +140,9 @@ pub(crate) fn compile_islands(state: &ProjectState, join_labels: bool) -> Vec<Co
             index
         })
     };
+    let mut power_nodes = Vec::new();
+    let mut common = HashMap::new();
+    let mut shared = Vec::new();
     let mut pins = Vec::new();
     for component in &state.schematic.components {
         if let Some(symbol) = state
@@ -150,7 +153,16 @@ pub(crate) fn compile_islands(state: &ProjectState, join_labels: bool) -> Vec<Co
         {
             for pin in &symbol.pins {
                 let point = pin_position(component, pin.position);
+                if let Some(net) = &pin.hidden_net {
+                    power_nodes.push((component, pin, net, point));
+                    continue;
+                }
                 let node = add(component.sheet_id, point);
+                if let Some(id) = component.package_id
+                    && let Some(previous) = common.insert((id, &pin.number), node)
+                {
+                    shared.push((previous, node));
+                }
                 pins.push((
                     node,
                     CompiledPin {
@@ -205,7 +217,31 @@ pub(crate) fn compile_islands(state: &ProjectState, join_labels: bool) -> Vec<Co
             }
         }
     }
-    let mut groups = DisjointSet::new(nodes.len());
+    // An implicit supply has no sheet hotspot. Keeping it out of the position
+    // index prevents a wire passing its invisible graphic from making contact.
+    let mut hidden_names = Vec::new();
+    for (c, p, net, pos) in power_nodes {
+        let node = nodes.len() + hidden_names.len();
+        hidden_names.push((node, net));
+        if let Some(id) = c.package_id
+            && let Some(previous) = common.insert((id, &p.number), node)
+        {
+            shared.push((previous, node));
+        }
+        pins.push((
+            node,
+            CompiledPin {
+                component_id: c.id,
+                symbol_pin_id: p.id,
+                number: p.number.clone(),
+                position: pos,
+                electrical_type: p.electrical_type,
+                required: p.required,
+                hidden: true,
+            },
+        ));
+    }
+    let mut groups = DisjointSet::new(nodes.len() + hidden_names.len());
     for wire in &state.schematic.wires {
         for pair in wire.vertices.windows(2) {
             let mut hits = nodes
@@ -223,6 +259,20 @@ pub(crate) fn compile_islands(state: &ProjectState, join_labels: bool) -> Vec<Co
         }
     }
     if join_labels {
+        for (a, b) in shared {
+            groups.join(a, b);
+        }
+        let mut supplies = HashMap::new();
+        for &(node, name) in &hidden_names {
+            if let Some(previous) = supplies.insert(name.to_lowercase(), node) {
+                groups.join(node, previous);
+            }
+        }
+        for (node, _, name, _) in &labels {
+            if let Some(&supply) = supplies.get(&name.to_lowercase()) {
+                groups.join(*node, supply);
+            }
+        }
         for (entry, port) in terminal_pairs {
             groups.join(entry, port);
         }
@@ -234,6 +284,12 @@ pub(crate) fn compile_islands(state: &ProjectState, join_labels: bool) -> Vec<Co
         }
     }
     let mut by_root = HashMap::<usize, CompiledNet>::new();
+    for (node, name) in hidden_names {
+        let names = &mut by_root.entry(groups.root(node)).or_default().names;
+        if !names.contains(name) {
+            names.push(name.clone());
+        }
+    }
     for (node, pin) in pins {
         by_root.entry(groups.root(node)).or_default().pins.push(pin);
     }

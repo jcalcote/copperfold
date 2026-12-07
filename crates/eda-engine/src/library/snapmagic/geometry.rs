@@ -86,20 +86,25 @@ fn quarter(angle: &str) -> Result<i32> {
     );
     Ok((degrees.rem_euclid(360.) / 90.) as i32)
 }
-pub(super) fn symbol(sym: &Node, owner: &str) -> Result<(Vec<Pin>, Vec<SymbolStroke>)> {
-    ensure!(
-        sym.children("extends").next().is_none(),
-        "inherited symbol unsupported"
-    );
+pub(super) fn unit_style(unit: &Node) -> Result<(u16, u16)> {
+    let mut suffix = unit.atom(1)?.rsplitn(3, '_');
+    let style = suffix.next().context("missing body style")?.parse()?;
+    let unit = suffix.next().context("missing unit number")?.parse()?;
+    Ok((unit, style))
+}
+pub(super) fn symbol(
+    sym: &Node,
+    owner: &str,
+    number: u16,
+    style: u16,
+) -> Result<(Vec<Pin>, Vec<SymbolStroke>)> {
     let mut pins = Vec::new();
     let mut strokes = Vec::new();
     for unit in sym.children("symbol") {
-        let name = unit.atom(1)?;
-        let suffix: Vec<_> = name.rsplitn(3, '_').take(2).collect();
-        ensure!(
-            suffix.len() == 2 && suffix.iter().all(|s| matches!(*s, "0" | "1")),
-            "multiple units or alternate body in {name}"
-        );
+        let (n, body) = unit_style(unit)?;
+        if (n != 0 && n != number) || (body != 0 && body != style) {
+            continue;
+        }
         for item in unit.items().iter().skip(2) {
             let kind = item.atom(0)?;
             let mut filled = false;
@@ -151,6 +156,8 @@ pub(super) fn symbol(sym: &Node, owner: &str) -> Result<(Vec<Pin>, Vec<SymbolStr
                         None
                     };
                     pins.push(Pin {
+                        shared: n == 0,
+                        hidden_net: None,
                         inversion,
                         hidden,
                         id: id(owner, "pin", num),
@@ -203,7 +210,13 @@ pub(super) fn symbol(sym: &Node, owner: &str) -> Result<(Vec<Pin>, Vec<SymbolStr
                         }
                     }
                     ensure!(pts.len() >= 2, "empty {kind}");
-                    (pts, mm(item.one("stroke")?.value("width")?)?)
+                    let width = mm(item.one("stroke")?.value("width")?)?;
+                    // KiCad uses negative pen width for background fills with no outline.
+                    if width < 0 && item.one("fill")?.value("type")? == "background" {
+                        continue;
+                    }
+                    ensure!(width >= 0, "unsupported negative outline width");
+                    (pts, width)
                 }
                 _ => bail!("unsupported symbol feature {kind}"),
             };
@@ -215,17 +228,31 @@ pub(super) fn symbol(sym: &Node, owner: &str) -> Result<(Vec<Pin>, Vec<SymbolStr
             });
         }
     }
-    ensure!(!pins.is_empty(), "symbol has no pins");
-    for pin in pins.iter().filter(|p| p.hidden) {
+
+    let visible_supply: std::collections::HashSet<_> = pins
+        .iter()
+        .filter(|p| !p.hidden && p.electrical_type == ElectricalType::PowerInput)
+        .map(|p| (p.name.clone(), p.position))
+        .collect();
+    for pin in pins.iter_mut().filter(|p| p.hidden) {
         ensure!(
-            pin.electrical_type == ElectricalType::PowerInput
-                && pins.iter().any(|p| !p.hidden
-                    && p.name == pin.name
-                    && p.position == pin.position
-                    && p.electrical_type == pin.electrical_type),
-            "hidden pin {} requires a matching visible power pin",
+            pin.electrical_type == ElectricalType::PowerInput,
+            "unsupported hidden pin {}",
             pin.number
         );
+        if !visible_supply.contains(&(pin.name.clone(), pin.position)) {
+            ensure!(
+                !visible_supply.iter().any(|(_, pos)| *pos == pin.position),
+                "hidden pin {} conflicts with the visible power pin",
+                pin.number
+            );
+            ensure!(
+                !pin.name.is_empty() && pin.name != "~",
+                "unnamed hidden power pin {}",
+                pin.number
+            );
+            pin.hidden_net = Some(pin.name.clone());
+        }
     }
     Ok((pins, strokes))
 }

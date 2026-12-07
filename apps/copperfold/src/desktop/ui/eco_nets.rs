@@ -54,7 +54,7 @@ fn pad_name(state: &ProjectState, id: Id, proposal: &EcoProposal) -> String {
         .schematic
         .components
         .iter()
-        .find(|c| c.id == part.source_component_id)
+        .find(|c| c.physical_id() == part.source_component_id)
         && let Some(symbol) = state
             .symbols
             .symbols

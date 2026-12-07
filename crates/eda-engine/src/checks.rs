@@ -21,9 +21,11 @@ pub fn erc(state: &ProjectState) -> Vec<Finding> {
     let document_id = state.schematic.id;
     let mut findings = Vec::new();
     let mut designators: HashMap<String, Id> = HashMap::new();
+    let mut seen_packages = HashSet::new();
     for component in &state.schematic.components {
         let key = component.designator.to_lowercase();
-        if !key.is_empty()
+        if seen_packages.insert(component.physical_id())
+            && !key.is_empty()
             && let Some(previous) = designators.insert(key, component.id)
         {
             findings.push(located(
@@ -110,6 +112,49 @@ pub fn erc(state: &ProjectState) -> Vec<Finding> {
             }
         }
     }
+    let mut checked = HashSet::new();
+    for c in &state.schematic.components {
+        if let Some(id) = c.package_id
+            && checked.insert(id)
+            && let Some(unit) = state
+                .symbols
+                .symbols
+                .iter()
+                .find(|s| s.id == c.symbol_id)
+                .and_then(|s| s.unit)
+        {
+            let missing: Vec<_> = state
+                .symbols
+                .symbols
+                .iter()
+                .filter_map(|s| {
+                    s.unit
+                        .filter(|u| {
+                            u.family == unit.family
+                                && u.style == 1
+                                && !state.schematic.components.iter().any(|p| {
+                                    p.package_id == Some(id)
+                                        && state.symbols.symbols.iter().any(|other| {
+                                            other.id == p.symbol_id && other.overlaps_unit(s)
+                                        })
+                                })
+                        })
+                        .map(|u| u.suffix())
+                })
+                .collect();
+            if !missing.is_empty() {
+                findings.push(located(
+                    finding(
+                        "ERC_UNUSED_SUBPART",
+                        document_id,
+                        vec![c.id],
+                        format!("{} has unused parts {}", c.designator, missing.join(", ")),
+                    ),
+                    c.position,
+                ));
+            }
+        }
+    }
     let nets = compile(state);
     let sheets: HashMap<_, _> = state
         .schematic
@@ -142,6 +187,12 @@ pub fn erc(state: &ProjectState) -> Vec<Finding> {
         }
     }
     let labels: HashMap<_, _> = state.schematic.labels.iter().map(|l| (l.id, l)).collect();
+    let physical: HashMap<_, _> = state
+        .schematic
+        .components
+        .iter()
+        .map(|c| (c.id, c.physical_id()))
+        .collect();
     for net in nets {
         if net.names.len() > 1 {
             let mut members: Vec<_> = net
@@ -162,15 +213,23 @@ pub fn erc(state: &ProjectState) -> Vec<Finding> {
                 ));
             }
         }
+
+        let mut drivers_seen = HashSet::new();
         let outputs: Vec<_> = net
             .pins
             .iter()
-            .filter(|pin| pin.electrical_type == ElectricalType::Output)
+            .filter(|pin| {
+                pin.electrical_type == ElectricalType::Output
+                    && drivers_seen.insert((physical[&pin.component_id], &pin.number))
+            })
             .collect();
         let power_outputs: Vec<_> = net
             .pins
             .iter()
-            .filter(|pin| pin.electrical_type == ElectricalType::PowerOutput)
+            .filter(|pin| {
+                pin.electrical_type == ElectricalType::PowerOutput
+                    && drivers_seen.insert((physical[&pin.component_id], &pin.number))
+            })
             .collect();
         if outputs.len() > 1 || power_outputs.len() > 1 {
             let drivers: Vec<_> = [&outputs, &power_outputs]
@@ -189,7 +248,11 @@ pub fn erc(state: &ProjectState) -> Vec<Finding> {
                 drivers[0].position,
             ));
         }
-        let mut contacts = net.pins.iter().filter(|p| !p.hidden);
+        let mut seen_contacts = HashSet::new();
+        let mut contacts = net
+            .pins
+            .iter()
+            .filter(|p| !p.hidden && seen_contacts.insert((physical[&p.component_id], &p.number)));
         if net.names.is_empty()
             && !net.wired
             && let Some(pin) = contacts.next()
@@ -202,7 +265,24 @@ pub fn erc(state: &ProjectState) -> Vec<Finding> {
                     "ERC_REQUIRED_PIN_UNCONNECTED",
                     document_id,
                     vec![pin.component_id, pin.symbol_pin_id],
-                    format!("pin {} is unconnected", pin.number),
+                    {
+                        let c = state
+                            .schematic
+                            .components
+                            .iter()
+                            .find(|c| c.id == pin.component_id)
+                            .unwrap();
+                        let label = state
+                            .symbols
+                            .symbols
+                            .iter()
+                            .find(|s| s.id == c.symbol_id)
+                            .map_or_else(
+                                || c.designator.clone(),
+                                |s| s.part_designator(&c.designator),
+                            );
+                        format!("{label} pin {} is unconnected", pin.number)
+                    },
                 ),
                 pin.position,
             ));

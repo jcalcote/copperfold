@@ -8,13 +8,40 @@ pub struct Annotation<'a> {
 }
 
 pub fn propose(state: &ProjectState, reset_duplicates: bool) -> Vec<Annotation<'_>> {
+    propose_in(state, reset_duplicates, None)
+}
+
+pub fn propose_in(
+    state: &ProjectState,
+    reset_duplicates: bool,
+    sheet: Option<Id>,
+) -> Vec<Annotation<'_>> {
+    let eligible: HashSet<_> = state
+        .schematic
+        .components
+        .iter()
+        .filter(|c| sheet.is_none_or(|s| s == c.sheet_id))
+        .map(|c| c.physical_id())
+        .collect();
     let mut components: Vec<_> = state.schematic.components.iter().collect();
     components.sort_by_key(|c| (c.sheet_id, c.position.y, c.position.x, c.id));
-    let mut reserved = HashSet::new();
+    let mut reserved: HashSet<_> = components
+        .iter()
+        .filter(|c| c.part_options.lock_designator || !eligible.contains(&c.physical_id()))
+        .map(|c| c.designator.trim().to_lowercase())
+        .collect();
     let mut pending = Vec::new();
-    for c in components {
+    let mut physical = HashSet::new();
+    for c in components
+        .into_iter()
+        .filter(|c| physical.insert(c.physical_id()))
+    {
         let name = c.designator.trim();
         let unset = name.is_empty() || name.ends_with('?');
+        if c.part_options.lock_designator || !eligible.contains(&c.physical_id()) {
+            reserved.insert(name.to_lowercase());
+            continue;
+        }
         if unset || !reserved.insert(name.to_lowercase()) && reset_duplicates {
             pending.push(c);
         }

@@ -54,7 +54,14 @@ pub(crate) fn edit_parts(
             "Select existing schematic components for the variation".into(),
         ));
     }
-    for id in parts {
+    let physical: HashSet<_> = s
+        .schematic
+        .components
+        .iter()
+        .filter(|c| ids.contains(&c.id))
+        .map(|c| c.physical_id())
+        .collect();
+    for id in &physical {
         let part = v.parts.entry(*id).or_default();
         match &edit {
             VariationEdit::NotFitted(value) => part.not_fitted = *value,
@@ -155,8 +162,9 @@ pub fn detail_report(s: &ProjectState, v: Option<&AssemblyVariant>) -> String {
     );
     let mut parts: Vec<_> = s.schematic.components.iter().collect();
     parts.sort_by_key(|p| (&p.designator, p.id));
-    for p in parts {
-        let (fitted, comment) = effective(v, p.id, &p.value);
+    let mut seen = HashSet::new();
+    for p in parts.into_iter().filter(|c| seen.insert(c.physical_id())) {
+        let (fitted, comment) = effective(v, p.physical_id(), &p.value);
         writeln!(
             out,
             "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
@@ -197,9 +205,15 @@ pub fn placement_problems(s: &ProjectState, v: &AssemblyVariant) -> Vec<String> 
             errors.push(format!("{} has duplicate PCB placements", p.designator));
         }
     }
-    for p in &s.schematic.components {
-        let pcb = physical.remove(&p.id);
-        if !effective(Some(v), p.id, &p.value).0
+    let mut seen = HashSet::new();
+    for p in s
+        .schematic
+        .components
+        .iter()
+        .filter(|c| seen.insert(c.physical_id()))
+    {
+        let pcb = physical.remove(&p.physical_id());
+        if !effective(Some(v), p.physical_id(), &p.value).0
             && !s
                 .output_job
                 .assembly_enabled(eda_model::project::AssemblyOutput::AssemblyDrawings)

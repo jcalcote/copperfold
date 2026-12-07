@@ -26,7 +26,7 @@ impl Manager {
             .components
             .iter()
             .filter(|p| self.selected.contains(&p.id))
-            .map(|p| effective(variant, p.id, &p.value).1);
+            .map(|p| effective(variant, p.physical_id(), &p.value).1);
         let first = values.next().unwrap_or_default();
         self.mixed_comments = values.any(|v| v != first);
         self.comment = if self.mixed_comments {
@@ -130,7 +130,13 @@ impl DesktopApp {
                 .components
                 .iter()
                 .filter(|p| self.selection.contains(p.id))
-                .map(|p| p.source_component_id)
+                .filter_map(|p| {
+                    s.schematic
+                        .components
+                        .iter()
+                        .find(|c| c.physical_id() == p.source_component_id)
+                        .map(|c| c.id)
+                })
                 .collect(),
             Tab::OutputJob => HashSet::new(),
         };
@@ -181,6 +187,11 @@ impl DesktopApp {
         let Some(s) = &self.state else {
             return;
         };
+        let mut project = s.clone();
+        if let Some(schematic) = &self.documents.full_schematic {
+            project.schematic = schematic.clone();
+        }
+        let s = &project;
         let m = &mut self.variants;
         let mut open = true;
         let mut command = None;
@@ -349,6 +360,7 @@ impl DesktopApp {
                     }
                 }
                 let query = m.filter.trim().to_lowercase();
+                let mut seen = HashSet::new();
                 let mut rows: Vec<_> = s
                     .schematic
                     .components
@@ -358,9 +370,10 @@ impl DesktopApp {
                             .as_ref()
                             .is_none_or(|scope| scope.contains(&p.id))
                     })
+                    .filter(|p| seen.insert(p.physical_id()))
                     .filter_map(|p| {
-                        let actual = effective(current, p.id, &p.value);
-                        let compare = effective(comparison, p.id, &p.value);
+                        let actual = effective(current, p.physical_id(), &p.value);
+                        let compare = effective(comparison, p.physical_id(), &p.value);
                         ((!m.differences || actual != compare)
                             && [p.designator.as_str(), actual.1, compare.1]
                                 .iter()
@@ -496,12 +509,11 @@ impl DesktopApp {
                         {
                             locate = Some((Tab::Schematic, p.id, p.position));
                         }
-                        if let Some(p) = s
-                            .pcb
-                            .components
-                            .iter()
-                            .find(|p| p.source_component_id == *source)
-                            && ui.button("Locate on PCB").clicked()
+                        if let Some(p) = s.pcb.components.iter().find(|p| {
+                            s.schematic.components.iter().any(|c| {
+                                c.id == *source && c.physical_id() == p.source_component_id
+                            })
+                        }) && ui.button("Locate on PCB").clicked()
                         {
                             locate = Some((Tab::Pcb, p.id, p.position));
                         }
@@ -530,6 +542,11 @@ impl DesktopApp {
             }
         }
         if let Some((tab, id, at)) = locate {
+            let tab = if tab.is_schematic() {
+                self.tab_for_object(id)
+            } else {
+                tab
+            };
             self.select_tab(tab);
             self.selection.replace(Some(id));
             self.focused = Some((tab, at));

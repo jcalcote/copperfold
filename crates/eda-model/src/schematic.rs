@@ -221,6 +221,10 @@ pub const fn default_visible_grid() -> bool {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Component {
+    #[serde(default, skip_serializing_if = "PartOptions::is_default")]
+    pub part_options: PartOptions,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub package_id: Option<Id>,
     pub id: Id,
     pub sheet_id: Id,
     pub symbol_id: Id,
@@ -233,6 +237,17 @@ pub struct Component {
     pub footprint_id: Option<Id>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PartOptions {
+    pub lock_part: bool,
+    pub lock_designator: bool,
+    pub matching_id: String,
+}
+impl PartOptions {
+    pub fn is_default(&self) -> bool {
+        self == &Self::default()
+    }
+}
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Wire {
     pub id: Id,
@@ -306,6 +321,8 @@ pub struct SymbolStroke {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Symbol {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit: Option<SymbolUnit>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pin_name_offset: Option<i64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub artwork: Vec<SymbolStroke>,
@@ -316,8 +333,76 @@ pub struct Symbol {
     pub pins: Vec<Pin>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SymbolUnit {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub locked_by_default: bool,
+    pub style: u16,
+    pub family: Id,
+    pub number: u16,
+}
+
+impl SymbolUnit {
+    pub fn label(self) -> String {
+        if self.style == 1 {
+            self.suffix()
+        } else {
+            format!("{} · Alternate {}", self.suffix(), self.style - 1)
+        }
+    }
+
+    pub fn same_slot(self, other: Self) -> bool {
+        self.family == other.family && self.number == other.number
+    }
+
+    pub fn suffix(self) -> String {
+        let mut n = self.number;
+        let mut letters = Vec::new();
+        while n > 0 {
+            n -= 1;
+            letters.push((b'A' + (n % 26) as u8) as char);
+            n /= 26;
+        }
+        letters.into_iter().rev().collect()
+    }
+}
+impl Component {
+    pub fn physical_id(&self) -> Id {
+        self.package_id.unwrap_or(self.id)
+    }
+}
+impl Symbol {
+    /// A whole-chip representation occupies each unit whose dedicated pads it draws.
+    pub fn overlaps_unit(&self, other: &Self) -> bool {
+        self.unit.zip(other.unit).is_some_and(|(a, b)| {
+            a.family == b.family
+                && (a.same_slot(b)
+                    || self.pins.iter().any(|p| {
+                        other
+                            .pins
+                            .iter()
+                            .any(|q| p.number == q.number && !(p.shared && q.shared))
+                    }))
+        })
+    }
+
+    pub fn shown_designator(&self, base: &str, numeric: bool) -> String {
+        if numeric && let Some(u) = self.unit {
+            return format!("{base}:{}", u.number);
+        }
+        self.part_designator(base)
+    }
+    pub fn part_designator(&self, base: &str) -> String {
+        self.unit
+            .map_or_else(|| base.to_owned(), |u| format!("{base}{}", u.suffix()))
+    }
+}
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Pin {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shared: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hidden_net: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inversion: Option<InversionBubble>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

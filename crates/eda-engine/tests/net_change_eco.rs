@@ -197,6 +197,7 @@ fn adding_a_pin_to_the_split_makes_its_component_a_real_prerequisite() {
     e.execute(
         e.revision(),
         Command::AddComponent {
+            package_id: None,
             mirrored: false,
             cut_wire: None,
             sheet_id: tp.sheet_id,

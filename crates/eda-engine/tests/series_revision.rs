@@ -71,6 +71,7 @@ fn inserted_resistor_splits_only_the_connector_and_undo_restores_wire() {
     assert_eq!(plan.origin.y, anchor.y);
     let sheet = part.sheet_id;
     let cmd = Command::AddComponent {
+        package_id: None,
         mirrored: false,
         cut_wire: Some(plan.wire_id),
         sheet_id: sheet,
@@ -323,6 +324,7 @@ fn redundant_wire_vertices_are_cut_but_ambiguous_wires_are_rejected() {
         .execute(
             engine.revision(),
             Command::AddComponent {
+                package_id: None,
                 mirrored: false,
                 cut_wire: Some(wire.id),
                 sheet_id: part.sheet_id,

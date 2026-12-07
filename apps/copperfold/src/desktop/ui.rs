@@ -12,7 +12,9 @@ mod history;
 mod holes;
 mod jump;
 mod layouts;
+mod library_units;
 mod measure;
+mod multipart;
 mod net_labels;
 mod object_list;
 mod placement;
@@ -340,6 +342,12 @@ pub struct DesktopApp {
     placement_paused: bool,
     pause_position: Point,
     symbol: Option<Id>,
+    unit_editor: Option<library_units::UnitEditor>,
+    gate_swap: Option<(Id, Id, ProjectRevision)>,
+    pack_sheet_only: bool,
+    pack_strict: bool,
+    part_change: Option<(Id, Id, ProjectRevision)>,
+    placement_package: Option<Id>,
     placement_footprint: Option<Id>,
     preview_pin: Option<String>,
     designator: String,
@@ -430,6 +438,9 @@ pub struct DesktopApp {
     status: String,
 }
 
+#[derive(Clone, Copy)]
+struct ComponentDrop(Id);
+
 impl DesktopApp {
     pub fn new(client: Client, host: Option<Host>) -> Self {
         let output_dir = client
@@ -506,6 +517,12 @@ impl DesktopApp {
             placement_paused: false,
             pause_position: Point::default(),
             symbol: None,
+            unit_editor: None,
+            gate_swap: None,
+            pack_sheet_only: false,
+            pack_strict: false,
+            part_change: None,
+            placement_package: None,
             placement_footprint: None,
             preview_pin: None,
             designator: "U1".into(),
@@ -1153,6 +1170,7 @@ impl DesktopApp {
                         ui.close();
                     }
                     if self.tab != Tab::Pcb {
+                        self.increment_part_menu(ui);
                         self.schematic_edit_menu(ui);
                         self.refactor_menu(ui);
                         ui.menu_button("Select", |ui| {
@@ -1664,13 +1682,25 @@ impl DesktopApp {
         egui::ScrollArea::vertical()
             .max_height(260.0)
             .show(ui, |ui| {
-                for symbol in &symbols {
+                for symbol in symbols
+                    .iter()
+                    .filter(|s| s.unit.is_none_or(|u| u.family == s.id))
+                {
                     if !symbol.name.to_lowercase().contains(&search) {
                         continue;
                     }
-                    let response =
-                        ui.selectable_label(self.symbol == Some(symbol.id), &symbol.name);
-                    if response.clicked() {
+                    let selected = self.symbol == Some(symbol.id)
+                        || self.symbol.is_some_and(|id| {
+                            symbols.iter().any(|s| {
+                                s.id == id && s.unit.is_some_and(|u| u.family == symbol.id)
+                            })
+                        });
+                    let response = ui.add(
+                        egui::Button::selectable(selected, &symbol.name)
+                            .sense(Sense::click_and_drag()),
+                    );
+                    if (response.clicked() || response.drag_started()) && !selected {
+                        self.placement_package = None;
                         self.symbol = Some(symbol.id);
                         self.placement_footprint = if symbol.import.is_none() {
                             let mut bindings = state
@@ -1698,6 +1728,9 @@ impl DesktopApp {
                         self.preview_rotation = 0;
                         self.preview_mirrored = false;
                     }
+                    if let Some(id) = self.symbol {
+                        response.dnd_set_drag_payload(ComponentDrop(id));
+                    }
                     if response.double_clicked() {
                         self.tool = Tool::Component;
                         self.selection.replace(None);
@@ -1712,8 +1745,20 @@ impl DesktopApp {
             .iter()
             .find(|symbol| Some(symbol.id) == self.symbol)
         {
+            self.package_picker(ui, &state, symbol);
+            let symbol = state
+                .symbols
+                .symbols
+                .iter()
+                .find(|s| Some(s.id) == self.symbol)
+                .unwrap_or(symbol);
             ui.strong(&symbol.name);
             ui.label(format!("{} pins", symbol.pins.len()));
+            if symbol.import.is_some() && ui.button("Edit Library Parts…").clicked() {
+                self.unit_editor = self
+                    .revision
+                    .map(|rev| library_units::UnitEditor::new(&state, symbol, rev));
+            }
             if let Some(origin) = &symbol.import {
                 let id = self.placement_footprint.unwrap_or(origin.footprint_id);
                 let choices = state.footprints.footprints.iter().filter(|f| {
@@ -1863,6 +1908,7 @@ impl DesktopApp {
                     .find(|component| Some(component.id) == self.selection.single())
                     .filter(|_| self.tool != Tool::Component)
                 {
+                    self.placed_part_picker(ui, &state, component);
                     self.probe_component_pins(ui, &state, component);
                     if self.component_draft.as_ref().map(|draft| draft.id) != Some(component.id) {
                         self.component_draft = Some(ComponentDraft {
@@ -2030,6 +2076,14 @@ impl DesktopApp {
                 } else {
                     if self.tool == Tool::Component {
                         ui.strong("Placement Properties");
+                        if let Some(s) = state
+                            .symbols
+                            .symbols
+                            .iter()
+                            .find(|s| Some(s.id) == self.symbol)
+                        {
+                            self.package_picker(ui, &state, s);
+                        }
                         if self.placement_paused {
                             ui.label("Placement paused while you edit these fields.");
                             if ui.button("Resume Placement").clicked() {
@@ -2050,9 +2104,15 @@ impl DesktopApp {
                         self.reveal(PanelTab::Components);
                     }
                     ui.label("Designator");
-                    ui.text_edit_singleline(&mut self.designator);
+                    ui.add_enabled(
+                        self.placement_package.is_none(),
+                        egui::TextEdit::singleline(&mut self.designator),
+                    );
                     ui.label("Value");
-                    ui.text_edit_singleline(&mut self.value);
+                    ui.add_enabled(
+                        self.placement_package.is_none(),
+                        egui::TextEdit::singleline(&mut self.value),
+                    );
                 }
             }
             Tab::Pcb => {
@@ -2155,6 +2215,7 @@ impl DesktopApp {
                             component.position.x as f32 / NATIVE_PER_MM,
                             component.position.y as f32 / NATIVE_PER_MM
                         ));
+                        self.board_units(ui, &state, component);
                         self.position_editor(
                             ui,
                             component.id,
@@ -2643,6 +2704,50 @@ impl DesktopApp {
         self.tool_bar(ui);
     }
 
+    fn place_component_at(&mut self, state: &ProjectState, point: Point) {
+        if self.placement_paused {
+            return;
+        }
+        if let (Some(symbol_id), Some(sheet)) = (self.symbol, state.schematic.sheets.first()) {
+            let Some(symbol) = state.symbols.symbols.iter().find(|s| s.id == symbol_id) else {
+                return;
+            };
+            let cut = match self.insertion_at(state, point, symbol) {
+                Ok(plan) => plan,
+                Err(e) => {
+                    self.status = e.to_string();
+                    return;
+                }
+            };
+            if !self.execute_result(Command::AddComponent {
+                package_id: self.placement_package,
+                mirrored: self.preview_mirrored,
+                cut_wire: cut.map(|c| c.wire_id),
+                footprint_id: self.placement_footprint,
+                sheet_id: sheet.id,
+                symbol_id,
+                position: coordinate(cut.map_or(point, |c| c.origin)),
+                rotation: self.preview_rotation,
+                designator: self.designator.clone(),
+                value: self.value.clone(),
+            }) {
+                return;
+            }
+            if symbol.unit.is_some() {
+                self.advance_placement(symbol);
+            } else if let Some(state) = &self.state {
+                self.designator = next_designator(
+                    state,
+                    self.documents
+                        .full_schematic
+                        .as_ref()
+                        .unwrap_or(&state.schematic),
+                    symbol_id,
+                );
+            }
+        }
+    }
+
     fn editor(&mut self, ui: &mut egui::Ui) {
         let Some(state) = self.state.as_ref() else {
             ui.label("Opening project…");
@@ -2765,6 +2870,40 @@ impl DesktopApp {
             rect,
             camera: *camera,
         };
+        if self.tab.is_schematic() {
+            if let Some(dropped) = response.dnd_release_payload::<ComponentDrop>()
+                && let Some(pos) = ui.input(|i| i.pointer.latest_pos())
+            {
+                self.symbol = Some(dropped.0);
+                self.placement_paused = false;
+                self.place_component_at(&state, view.native(pos, self.grid));
+                self.tool = Tool::Select;
+                return;
+            }
+            if self.tool == Tool::Select && !self.dragging {
+                if response.secondary_clicked()
+                    && let Some(pos) = response.interact_pointer_pos()
+                    && let Some(id) = component_at_with_radius(&state, self.tab, &view, pos, 8.)
+                    && state
+                        .schematic
+                        .components
+                        .iter()
+                        .any(|c| c.id == id && c.package_id.is_some())
+                {
+                    self.selection.replace(Some(id));
+                }
+                if state
+                    .schematic
+                    .components
+                    .iter()
+                    .any(|c| Some(c.id) == self.selection.single() && c.package_id.is_some())
+                {
+                    response.context_menu(|ui| {
+                        ui.menu_button("Part Actions", |ui| self.increment_part_menu(ui));
+                    });
+                }
+            }
+        }
         if self.tab.is_schematic() && self.hierarchy_canvas(ui, &response, &view, &state) {
             return;
         }
@@ -2796,7 +2935,16 @@ impl DesktopApp {
                 self.choose_object(&state, &view, pos, true, false);
             }
         }
-        let preview_pointer = self.pcb_ui.paused.or_else(|| response.hover_pos());
+        let library_drag = response.dnd_hover_payload::<ComponentDrop>().is_some();
+        let preview_pointer = self
+            .pcb_ui
+            .paused
+            .or_else(|| response.hover_pos())
+            .or_else(|| {
+                library_drag
+                    .then(|| ui.input(|i| i.pointer.latest_pos()))
+                    .flatten()
+            });
         let slide_pointer = self
             .pcb_ui
             .paused
@@ -3093,7 +3241,13 @@ impl DesktopApp {
                     symbol,
                     position,
                     (self.preview_rotation, self.preview_mirrored),
-                    (&component.designator, &component.value),
+                    (
+                        &symbol.shown_designator(
+                            &component.designator,
+                            self.preferences.numeric_unit_suffix,
+                        ),
+                        &component.value,
+                    ),
                     Color32::from_rgb(195, 40, 40),
                 );
                 painter.text(
@@ -3211,7 +3365,7 @@ impl DesktopApp {
         }
         if let Some(pointer) = preview_pointer.filter(|point| rect.contains(*point)) {
             if self.tab.is_schematic()
-                && self.tool == Tool::Component
+                && (self.tool == Tool::Component || library_drag)
                 && self.symbol.is_some()
                 && !self.placement_paused
             {
@@ -3258,7 +3412,13 @@ impl DesktopApp {
                         symbol,
                         position,
                         (self.preview_rotation, self.preview_mirrored),
-                        (&self.designator, &self.value),
+                        (
+                            &symbol.shown_designator(
+                                &self.designator,
+                                self.preferences.numeric_unit_suffix,
+                            ),
+                            &self.value,
+                        ),
                         Color32::YELLOW,
                     );
                 }
@@ -3838,46 +3998,7 @@ impl DesktopApp {
             if response.clicked() && !self.pcb_ui.click_to_place {
                 match (self.tab, self.tool) {
                     (Tab::Schematic | Tab::Child(_), Tool::Component) => {
-                        if self.placement_paused {
-                            return;
-                        }
-                        if let (Some(symbol_id), Some(sheet)) =
-                            (self.symbol, state.schematic.sheets.first())
-                        {
-                            let Some(symbol) =
-                                state.symbols.symbols.iter().find(|s| s.id == symbol_id)
-                            else {
-                                return;
-                            };
-                            let cut = match self.insertion_at(&state, point, symbol) {
-                                Ok(plan) => plan,
-                                Err(e) => {
-                                    self.status = e.to_string();
-                                    return;
-                                }
-                            };
-                            self.execute(Command::AddComponent {
-                                mirrored: self.preview_mirrored,
-                                cut_wire: cut.map(|c| c.wire_id),
-                                footprint_id: self.placement_footprint,
-                                sheet_id: sheet.id,
-                                symbol_id,
-                                position: coordinate(cut.map_or(point, |c| c.origin)),
-                                rotation: self.preview_rotation,
-                                designator: self.designator.clone(),
-                                value: self.value.clone(),
-                            });
-                            if let Some(state) = &self.state {
-                                self.designator = next_designator(
-                                    state,
-                                    self.documents
-                                        .full_schematic
-                                        .as_ref()
-                                        .unwrap_or(&state.schematic),
-                                    symbol_id,
-                                );
-                            }
-                        }
+                        self.place_component_at(&state, point);
                     }
                     (Tab::Schematic | Tab::Child(_), Tool::Label) => {
                         if !self.placement_paused
@@ -4231,6 +4352,7 @@ impl DesktopApp {
         self.wire_segment_drag = None;
         self.route_drag = None;
         self.symbol = None;
+        self.placement_package = None;
         self.placement_footprint = None;
         self.preview_pin = None;
         self.path.clear();
@@ -4617,10 +4739,12 @@ impl eframe::App for DesktopApp {
         self.floating_panel(ui.ctx());
         self.preferences_window(ui.ctx());
         self.offset_dialog(ui.ctx());
+        self.review_part_change(ui.ctx());
+        self.edit_library_units(ui.ctx());
+        self.review_gate_swap(ui.ctx());
         if self.library_browser.open
-            && let Some((part, chosen)) = self.library_browser.show(ui.ctx())
+            && let Some((part, chosen, symbol_id)) = self.library_browser.show(ui.ctx())
         {
-            let symbol_id = part.symbol.id;
             let name = part.symbol.name.clone();
             if self.execute_result(Command::ImportLibraryPart {
                 part: Box::new(part),
@@ -4629,6 +4753,7 @@ impl eframe::App for DesktopApp {
                 self.reveal(PanelTab::Components);
                 self.component_search = name.clone();
                 self.symbol = Some(symbol_id);
+                self.placement_package = None;
                 self.placement_footprint = Some(chosen);
                 self.preview_pin = None;
                 self.preview_rotation = 0;
@@ -5739,6 +5864,7 @@ fn draw_schematic(
     view: &View,
     selected: &Selection,
     variant_id: Option<Id>,
+    numeric_suffix: bool,
 ) -> Vec<(Id, Rect)> {
     for wire in &state.schematic.wires {
         let selected_wire = selected.contains(wire.id);
@@ -5789,8 +5915,13 @@ fn draw_schematic(
                 component.position,
                 (component.rotation, component.mirrored),
                 (
-                    &component.designator,
-                    eda_engine::variants::effective(variant, component.id, &component.value).1,
+                    &symbol.shown_designator(&component.designator, numeric_suffix),
+                    eda_engine::variants::effective(
+                        variant,
+                        component.physical_id(),
+                        &component.value,
+                    )
+                    .1,
                 ),
                 color,
             ));
@@ -5802,7 +5933,12 @@ fn draw_schematic(
                         (component.rotation, component.mirrored),
                     ))
                 });
-                variants::mark_absent(painter, Rect::from_points(&points), variant, component.id);
+                variants::mark_absent(
+                    painter,
+                    Rect::from_points(&points),
+                    variant,
+                    component.physical_id(),
+                );
             }
         }
     }
@@ -6164,7 +6300,7 @@ fn draw_pcb_overlay(
             .schematic
             .components
             .iter()
-            .map(|c| (c.id, c.value.as_str()))
+            .map(|c| (c.physical_id(), c.value.as_str()))
             .collect()
     } else {
         HashMap::new()

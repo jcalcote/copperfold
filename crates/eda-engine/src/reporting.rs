@@ -2,6 +2,7 @@ use eda_model::{Manifest, Severity};
 use serde::{Deserialize, Serialize};
 
 pub const ERC_RULES: &[(&str, &str)] = &[
+    ("ERC_UNUSED_SUBPART", "Unused sub-part in component"),
     ("ERC_SHEET_INTERFACE", "Unmatched sheet entries and ports"),
     ("ERC_DUPLICATE_DESIGNATOR", "Duplicate designators"),
     ("ERC_FLOATING_NET_LABEL", "Floating net labels"),
@@ -44,7 +45,11 @@ pub fn mode(manifest: &Manifest, rule: &str) -> ReportMode {
         .get("extension.erc")
         .and_then(|s| s.get(rule))
         .and_then(|s| serde_json::from_str(s).ok())
-        .unwrap_or(ReportMode::Error)
+        .unwrap_or(if rule == "ERC_UNUSED_SUBPART" {
+            ReportMode::NoReport
+        } else {
+            ReportMode::Error
+        })
 }
 pub(crate) fn set(
     manifest: &mut Manifest,
@@ -59,7 +64,14 @@ pub(crate) fn set(
         .entry("extension.erc".into())
         .or_default();
     match mode {
-        ReportMode::Error => {
+        value
+            if value
+                == if rule == "ERC_UNUSED_SUBPART" {
+                    ReportMode::NoReport
+                } else {
+                    ReportMode::Error
+                } =>
+        {
             section.remove(rule);
         }
         other => {

@@ -1,0 +1,665 @@
+use eda_engine::{
+    Command, Coordinate, Engine, assembly, checks, eco, fixture, library::open_source,
+};
+use eda_model::{Point, Unit};
+use std::path::Path;
+
+fn at(x: i64, y: i64) -> Coordinate {
+    Coordinate {
+        x: x.to_string(),
+        y: y.to_string(),
+        unit: Unit::Native,
+    }
+}
+fn apply(engine: &mut Engine, cmd: Command) {
+    engine.execute(engine.revision(), cmd).unwrap();
+}
+fn transfer(engine: &mut Engine) {
+    let proposal = eco::propose(engine.snapshot(), engine.revision());
+    assert!(proposal.rows.iter().all(|r| r.valid), "{:?}", proposal.rows);
+    let enabled_row_ids = proposal.rows.iter().map(|r| r.id).collect();
+    apply(
+        engine,
+        Command::ApplyEco {
+            proposal,
+            enabled_row_ids,
+        },
+    );
+}
+
+#[test]
+fn split_quad_nor_uses_one_package_across_sheets_and_reopens_offline() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/libraries/kicad-74hc02");
+    let part = open_source("snapmagic", path.to_str().unwrap())
+        .unwrap()
+        .resolve("74HC02")
+        .unwrap();
+    let symbols = std::iter::once(&part.symbol)
+        .chain(&part.other_units)
+        .collect::<Vec<_>>();
+    let normal = |n| {
+        *symbols
+            .iter()
+            .find(|s| s.unit.is_some_and(|u| u.number == n && u.style == 1))
+            .unwrap()
+    };
+    let mut eng = Engine::new(fixture::empty_project("Multi"));
+    let root = eng.snapshot().schematic.sheets[0].id;
+    apply(
+        &mut eng,
+        Command::AddChildSheet {
+            parent: root,
+            name: "Supply".into(),
+            position: at(1000000, 1000000),
+        },
+    );
+    let child = eng.snapshot().schematic.sheets[1].id;
+    apply(
+        &mut eng,
+        Command::ImportLibraryPart {
+            part: Box::new(part.clone()),
+        },
+    );
+    let make = |n, package_id, sheet_id, designator: &str| Command::AddComponent {
+        symbol_id: normal(n).id,
+        package_id,
+        sheet_id,
+        designator: designator.into(),
+        value: "74HC02".into(),
+        position: at(i64::from(n) * 12000000, 12000000),
+        rotation: 0,
+        mirrored: false,
+        footprint_id: None,
+        cut_wire: None,
+    };
+    apply(&mut eng, make(1, None, root, "U1"));
+    let a = eng.snapshot().schematic.components[0].clone();
+    let old = eng.revision();
+    apply(&mut eng, make(2, a.package_id, root, "U1"));
+    assert!(eng.execute(old, make(2, a.package_id, root, "U1")).is_err());
+    assert!(
+        eng.execute(eng.revision(), make(2, a.package_id, root, "U1"))
+            .is_err()
+    );
+    apply(&mut eng, make(5, a.package_id, child, "U1"));
+    for (unit, pin, name) in [
+        (1, "1", "OUT_A"),
+        (2, "4", "OUT_B"),
+        (5, "7", "GND"),
+        (5, "14", "VCC"),
+    ] {
+        let s = normal(unit);
+        let c = eng
+            .snapshot()
+            .schematic
+            .components
+            .iter()
+            .find(|c| c.symbol_id == s.id)
+            .unwrap();
+        let delta = s.pins.iter().find(|p| p.number == pin).unwrap().position;
+        let pos = Point::new(c.position.x + delta.x, c.position.y + delta.y);
+        let sheet = c.sheet_id;
+        let tip = at(pos.x + 1000000, pos.y);
+        apply(
+            &mut eng,
+            Command::PlaceWire {
+                sheet_id: sheet,
+                vertices: vec![at(pos.x, pos.y), tip.clone()],
+            },
+        );
+        apply(
+            &mut eng,
+            Command::PlaceNetLabel {
+                sheet_id: sheet,
+                position: tip,
+                name: name.into(),
+            },
+        );
+    }
+    assert!(
+        checks::erc(eng.snapshot())
+            .iter()
+            .all(|f| f.rule_id != "ERC_DUPLICATE_DESIGNATOR")
+    );
+    transfer(&mut eng);
+    let snapshot = eng.snapshot();
+    assert_eq!(snapshot.pcb.components.len(), 1);
+    assert_eq!(snapshot.pcb.pads.len(), 14);
+    let first_board = snapshot.pcb.components[0].id;
+    for (pin, name) in [("1", "OUT_A"), ("4", "OUT_B"), ("7", "GND"), ("14", "VCC")] {
+        let net = snapshot.pcb.nets.iter().find(|n| n.name == name).unwrap();
+        assert!(
+            snapshot
+                .pcb
+                .pads
+                .iter()
+                .any(|p| p.number == pin && p.net_id == Some(net.id))
+        );
+    }
+    assert_eq!(
+        assembly::bom_for(snapshot, None, false)[0].designators,
+        ["U1"]
+    );
+    let temp = tempfile::tempdir().unwrap();
+    let file = temp.path().join("multi.edaproj");
+    eda_format::project_io::save_all(&file, snapshot).unwrap();
+    eng = Engine::new(eda_format::project_io::load_project(&file).unwrap());
+    assert!(eco::propose(eng.snapshot(), eng.revision()).rows.is_empty());
+    for n in [3, 4] {
+        apply(&mut eng, make(n, a.package_id, root, "U1"));
+    }
+    transfer(&mut eng);
+    assert_eq!(eng.snapshot().pcb.components.len(), 1);
+    apply(&mut eng, make(1, None, root, "U2"));
+    transfer(&mut eng);
+    assert_eq!(eng.snapshot().pcb.components.len(), 2);
+    apply(
+        &mut eng,
+        Command::DeleteSchematicComponent { component_id: a.id },
+    );
+    transfer(&mut eng);
+    assert!(
+        eng.snapshot()
+            .pcb
+            .components
+            .iter()
+            .any(|c| c.id == first_board)
+    );
+    let b = eng
+        .snapshot()
+        .schematic
+        .components
+        .iter()
+        .find(|c| c.symbol_id == normal(2).id)
+        .unwrap()
+        .id;
+    apply(
+        &mut eng,
+        Command::SetComponentUnit {
+            component_id: b,
+            symbol_id: normal(1).id,
+        },
+    );
+    assert_eq!(
+        eng.snapshot()
+            .schematic
+            .bindings
+            .iter()
+            .filter(|p| p.component_id == b)
+            .count(),
+        3
+    );
+    apply(
+        &mut eng,
+        Command::SetComponent {
+            component_id: b,
+            designator: Some("U8".into()),
+            value: None,
+            footprint_id: None,
+        },
+    );
+    assert!(
+        eng.snapshot()
+            .schematic
+            .components
+            .iter()
+            .filter(|c| c.package_id == a.package_id)
+            .all(|c| c.designator == "U8")
+    );
+    transfer(&mut eng);
+    assert!(
+        eng.snapshot()
+            .pcb
+            .components
+            .iter()
+            .any(|c| c.id == first_board && c.designator == "U8")
+    );
+}
+
+fn gates() -> (Engine, eda_engine::library::LibraryPart) {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/libraries/kicad-74hc02");
+    let part = open_source("snapmagic", path.to_str().unwrap())
+        .unwrap()
+        .resolve("74HC02")
+        .unwrap();
+    let mut engine = Engine::new(fixture::empty_project("Gates"));
+    apply(
+        &mut engine,
+        Command::ImportLibraryPart {
+            part: Box::new(part.clone()),
+        },
+    );
+    (engine, part)
+}
+
+fn put(
+    e: &mut Engine,
+    symbol: eda_model::Id,
+    package: Option<eda_model::Id>,
+    reference: &str,
+) -> eda_model::Component {
+    let sheet_id = e.snapshot().schematic.sheets[0].id;
+    apply(
+        e,
+        Command::AddComponent {
+            symbol_id: symbol,
+            package_id: package,
+            sheet_id,
+            designator: reference.into(),
+            value: "74HC02".into(),
+            position: at(
+                (1 + e.snapshot().schematic.components.len() as i64) * 12_000_000,
+                10_000_000,
+            ),
+            rotation: 0,
+            mirrored: false,
+            footprint_id: None,
+            cut_wire: None,
+        },
+    );
+    e.snapshot().schematic.components.last().unwrap().clone()
+}
+
+#[test]
+fn packing_and_swapping_respect_locks_variants_and_undo() {
+    use eda_engine::{multipart::packing, variants::VariationEdit};
+    let (mut e, part) = gates();
+    let a = put(&mut e, part.symbol.id, None, "U1");
+    let copy = put(&mut e, part.symbol.id, None, "U?");
+    assert!(packing(e.snapshot(), None, true).is_empty());
+    let options = eda_model::schematic::PartOptions {
+        matching_id: "logic".into(),
+        ..Default::default()
+    };
+    for id in [a.id, copy.id] {
+        apply(
+            &mut e,
+            Command::SetPartOptions {
+                component_id: id,
+                options: options.clone(),
+            },
+        );
+    }
+    let lock = |id, locked| Command::SetPartOptions {
+        component_id: id,
+        options: eda_model::schematic::PartOptions {
+            lock_part: locked,
+            ..options.clone()
+        },
+    };
+    apply(&mut e, lock(copy.id, true));
+    assert!(packing(e.snapshot(), None, true).is_empty());
+    apply(&mut e, lock(copy.id, false));
+    let plan = packing(e.snapshot(), None, true);
+    assert_eq!(plan.len(), 1);
+    assert_eq!(plan[0].proposed, "U1B");
+    apply(
+        &mut e,
+        Command::PackComponents {
+            sheet_id: None,
+            strict_matching: true,
+        },
+    );
+    let b = e.snapshot().schematic.components[1].clone();
+    assert_eq!(b.package_id, a.package_id);
+    let swap = || Command::SwapPackageUnits {
+        first: a.id,
+        second: b.id,
+    };
+    apply(&mut e, lock(a.id, true));
+    assert!(e.execute(e.revision(), swap()).is_err());
+    apply(&mut e, lock(a.id, false));
+    apply(&mut e, swap());
+    assert_eq!(e.snapshot().schematic.components[0].symbol_id, b.symbol_id);
+    let transaction_id = e.undo_tip().unwrap();
+    apply(&mut e, Command::Undo { transaction_id });
+    assert_eq!(e.snapshot().schematic.components[0].symbol_id, a.symbol_id);
+    apply(&mut e, Command::Redo { transaction_id });
+    transfer(&mut e);
+    assert_eq!(assembly::placements(e.snapshot()).len(), 1);
+    apply(
+        &mut e,
+        Command::CreateVariant {
+            name: "Prototype".into(),
+            description: String::new(),
+            copy_from: None,
+        },
+    );
+    let variant_id = *e.snapshot().manifest.variants.keys().next().unwrap();
+    apply(
+        &mut e,
+        Command::VaryComponents {
+            variant_id,
+            component_ids: vec![b.id],
+            change: VariationEdit::NotFitted(true),
+        },
+    );
+    let variant = &e.snapshot().manifest.variants[&variant_id];
+    assert_eq!(variant.parts.len(), 1);
+    assert!(assembly::bom_for(e.snapshot(), Some(variant), false).is_empty());
+    let power = part
+        .other_units
+        .iter()
+        .find(|s| s.unit.unwrap().number == 5)
+        .unwrap();
+    let supply = put(&mut e, power.id, a.package_id, "U1");
+    assert!(
+        e.execute(
+            e.revision(),
+            Command::SwapPackageUnits {
+                first: supply.id,
+                second: b.id
+            }
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn whole_chip_mode_occupies_all_its_pads_and_releases_them_on_change() {
+    let (mut e, part) = gates();
+    let mut units = std::iter::once(part.symbol.clone())
+        .chain(part.other_units)
+        .collect::<Vec<_>>();
+    let mut block = units[0].clone();
+    block.id = eda_model::Id::new_v4();
+    block.unit.as_mut().unwrap().style = 3;
+    block.unit.as_mut().unwrap().locked_by_default = true;
+    block.artwork.clear();
+    block.pins = units
+        .iter()
+        .filter(|s| s.unit.unwrap().style == 1)
+        .flat_map(|s| s.pins.clone())
+        .enumerate()
+        .map(|(i, mut pin)| {
+            pin.id = eda_model::Id::new_v4();
+            pin.position = Point::new(0, i as i64 * 1_000_000);
+            pin
+        })
+        .collect();
+    assert_eq!(block.pins.len(), 14);
+    units.push(block.clone());
+    apply(
+        &mut e,
+        Command::UpdateLibraryUnits {
+            family_id: part.symbol.id,
+            units: units.clone(),
+        },
+    );
+    let b_id = units
+        .iter()
+        .find(|s| s.unit.is_some_and(|u| u.number == 2 && u.style == 1))
+        .unwrap()
+        .id;
+    let a = put(&mut e, part.symbol.id, None, "U1");
+    let b = put(&mut e, b_id, a.package_id, "U1");
+    let mode = || Command::SetComponentUnit {
+        component_id: a.id,
+        symbol_id: block.id,
+    };
+    assert!(e.execute(e.revision(), mode()).is_err());
+    apply(
+        &mut e,
+        Command::DeleteSchematicComponent { component_id: b.id },
+    );
+    apply(&mut e, mode());
+    transfer(&mut e);
+    let board = e.snapshot().pcb.components[0].id;
+    assert_eq!(e.snapshot().schematic.bindings.len(), 14);
+    apply(
+        &mut e,
+        Command::SetComponentUnit {
+            component_id: a.id,
+            symbol_id: part.symbol.id,
+        },
+    );
+    put(&mut e, b_id, a.package_id, "U1");
+    transfer(&mut e);
+    assert_eq!(e.snapshot().pcb.components[0].id, board);
+    let whole = put(&mut e, block.id, None, "U2");
+    assert!(whole.part_options.lock_part);
+    units.retain(|s| s.id != block.id);
+    assert!(
+        e.execute(
+            e.revision(),
+            Command::UpdateLibraryUnits {
+                family_id: part.symbol.id,
+                units
+            }
+        )
+        .is_err()
+    );
+    let temp = tempfile::tempdir().unwrap();
+    let file = temp.path().join("mode.edaproj");
+    eda_format::project_io::save_all(&file, e.snapshot()).unwrap();
+    let read = eda_format::project_io::load_project(&file).unwrap();
+    assert!(
+        read.symbols
+            .symbols
+            .iter()
+            .find(|s| s.id == block.id)
+            .unwrap()
+            .unit
+            .unwrap()
+            .locked_by_default
+    );
+}
+
+#[test]
+fn copying_gates_starts_independent_packages_and_deleting_last_gate_survives_reopen() {
+    use eda_engine::schematic_selection::{Block, Transform};
+    let (mut e, part) = gates();
+    let a = put(&mut e, part.symbol.id, None, "U1");
+    let b_id = part
+        .other_units
+        .iter()
+        .find(|s| s.unit.is_some_and(|u| u.number == 2 && u.style == 1))
+        .unwrap()
+        .id;
+    let b = put(&mut e, b_id, a.package_id, "U1");
+    for ids in [vec![a.id], vec![a.id, b.id]] {
+        let block = Block::capture(e.snapshot(), &ids).unwrap();
+        let start = e.snapshot().schematic.components.len();
+        let transform = Transform {
+            anchor: block.anchor().unwrap(),
+            destination: Point::new(1_000_000, 2_000_000),
+            rotation: 90,
+        };
+        apply(
+            &mut e,
+            Command::PasteSchematicSelection {
+                block: Box::new(block),
+                sheet_id: a.sheet_id,
+                transform,
+                reset_designators: true,
+            },
+        );
+        let copies = &e.snapshot().schematic.components[start..];
+        assert_eq!(copies.len(), ids.len());
+        assert_ne!(copies[0].package_id, a.package_id);
+        assert!(
+            copies
+                .iter()
+                .all(|p| p.package_id == copies[0].package_id && p.designator == "U?")
+        );
+    }
+    transfer(&mut e);
+    assert_eq!(e.snapshot().pcb.components.len(), 3);
+    let board = e
+        .snapshot()
+        .pcb
+        .components
+        .iter()
+        .find(|c| c.source_component_id == a.physical_id())
+        .unwrap()
+        .id;
+    apply(
+        &mut e,
+        Command::DeleteSchematicSelection {
+            object_ids: vec![a.id, b.id],
+        },
+    );
+    let temp = tempfile::tempdir().unwrap();
+    let file = temp.path().join("pending.edaproj");
+    eda_format::project_io::save_all(&file, e.snapshot()).unwrap();
+    let mut reopened = Engine::new(eda_format::project_io::load_project(&file).unwrap());
+    transfer(&mut reopened);
+    assert_eq!(reopened.snapshot().pcb.components.len(), 2);
+    assert!(
+        reopened
+            .snapshot()
+            .pcb
+            .components
+            .iter()
+            .all(|c| c.id != board)
+    );
+}
+
+#[test]
+fn shared_pin_conflicts_and_declared_hidden_supplies_follow_the_physical_pad() {
+    let (mut e, part) = gates();
+    let mut units = std::iter::once(part.symbol.clone())
+        .chain(part.other_units)
+        .collect::<Vec<_>>();
+    let power = units.iter().find(|s| s.unit.unwrap().number == 5).unwrap();
+    let mut hidden = power
+        .pins
+        .iter()
+        .find(|p| p.number == "14")
+        .unwrap()
+        .clone();
+    hidden.hidden = true;
+    hidden.shared = true;
+    hidden.hidden_net = Some("VCC".into());
+    let mut common = power.pins.iter().find(|p| p.number == "7").unwrap().clone();
+    common.shared = true;
+    common.position = Point::new(0, 4_000_000);
+    for s in &mut units {
+        s.pins.retain(|p| p.number != "7" && p.number != "14");
+        for mut pin in [hidden.clone(), common.clone()] {
+            pin.id = eda_model::Id::new_v4();
+            s.pins.push(pin);
+        }
+    }
+    let b = units
+        .iter()
+        .find(|s| s.unit.is_some_and(|u| u.number == 2 && u.style == 1))
+        .unwrap()
+        .id;
+    apply(
+        &mut e,
+        Command::UpdateLibraryUnits {
+            family_id: part.symbol.id,
+            units,
+        },
+    );
+    let a = put(&mut e, part.symbol.id, None, "U1");
+    let b = put(&mut e, b, a.package_id, "U1");
+    transfer(&mut e);
+    let s = e.snapshot();
+    let supply = s.pcb.nets.iter().find(|n| n.name == "VCC").unwrap().id;
+    assert_eq!(
+        s.pcb
+            .pads
+            .iter()
+            .filter(|p| p.net_id == Some(supply))
+            .map(|p| p.number.as_str())
+            .collect::<Vec<_>>(),
+        ["14"]
+    );
+    for (gate, name) in [(&a, "AGND"), (&b, "DGND")] {
+        apply(
+            &mut e,
+            Command::PlaceNetLabel {
+                sheet_id: gate.sheet_id,
+                position: at(
+                    gate.position.x + common.position.x,
+                    gate.position.y + common.position.y,
+                ),
+                name: name.into(),
+            },
+        );
+    }
+    let findings = checks::erc(e.snapshot());
+    assert!(
+        findings
+            .iter()
+            .any(|f| f.rule_id == "ERC_MULTIPLE_NET_NAMES")
+    );
+    assert!(
+        eco::propose(e.snapshot(), e.revision())
+            .rows
+            .iter()
+            .any(|r| !r.valid)
+    );
+}
+
+#[test]
+fn transferring_one_gate_and_saving_a_package_rename_keeps_both_files_consistent() {
+    let (mut e, part) = gates();
+    let a = put(&mut e, part.symbol.id, None, "U1");
+    let b = part
+        .other_units
+        .iter()
+        .find(|s| s.unit.is_some_and(|u| u.number == 2 && u.style == 1))
+        .unwrap();
+    let b = put(&mut e, b.id, a.package_id, "U1");
+    transfer(&mut e);
+    let board = e.snapshot().pcb.components[0].id;
+    apply(
+        &mut e,
+        Command::AddChildSheet {
+            parent: a.sheet_id,
+            name: "Control".into(),
+            position: at(0, 0),
+        },
+    );
+    let child = e.snapshot().schematic.sheets[1].id;
+    apply(
+        &mut e,
+        Command::TransferToSheet {
+            child,
+            objects: vec![b.id],
+        },
+    );
+    assert!(eco::propose(e.snapshot(), e.revision()).rows.is_empty());
+    let temp = tempfile::tempdir().unwrap();
+    let file = temp.path().join("sheets.edaproj");
+    eda_format::project_io::save_all(&file, e.snapshot()).unwrap();
+    let mut e = Engine::new(eda_format::project_io::load_project(&file).unwrap());
+    apply(
+        &mut e,
+        Command::SetComponent {
+            component_id: b.id,
+            designator: Some("U10".into()),
+            footprint_id: None,
+            value: None,
+        },
+    );
+    let s = e.snapshot();
+    let root = s.schematic.id;
+    let child_file = s
+        .schematic
+        .file_id(s.schematic.sheets.iter().find(|sh| sh.id == child).unwrap());
+    let group = e.related_documents(&[child_file]);
+    assert!(group.contains(&root));
+    eda_format::project_io::save_documents(&file, e.snapshot(), Some(&group)).unwrap();
+    let mut s = eda_format::project_io::load_project(&file).unwrap();
+    assert!(
+        s.schematic
+            .components
+            .iter()
+            .all(|c| c.designator == "U10" && c.package_id == a.package_id)
+    );
+    assert_eq!(s.pcb.components[0].id, board);
+    let first = s
+        .schematic
+        .sheets
+        .iter_mut()
+        .find(|s| s.id == a.sheet_id)
+        .unwrap();
+    let mut repeated = first.symbols[0].clone();
+    repeated.id = eda_model::Id::new_v4();
+    first.symbols.push(repeated);
+    assert!(eda_format::project_io::validate_project(&s).is_err());
+}

@@ -33,6 +33,7 @@ fn adding_a_surface_test_point_keeps_every_original_route_and_placement() {
         .execute(
             engine.revision(),
             Command::AddComponent {
+                package_id: None,
                 mirrored: false,
                 cut_wire: None,
                 sheet_id: tp4.sheet_id,

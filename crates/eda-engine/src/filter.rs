@@ -331,11 +331,17 @@ pub fn matching(s: &ProjectState, doc: Id, expression: &str) -> Result<Vec<Id>, 
         .collect();
     if let Some(sheet) = s.schematic.document(doc) {
         for c in &sheet.components {
+            let display = s
+                .symbols
+                .symbols
+                .iter()
+                .find(|v| v.id == c.symbol_id)
+                .map(|v| v.part_designator(&c.designator));
             add(
                 c.id,
                 Row {
                     kind: "Part",
-                    name: Some(&c.designator),
+                    name: display.as_deref(),
                     owner: Some(&c.designator),
                     footprint: c.footprint_id.and_then(|id| footprints.get(&id).copied()),
                     comment: Some(&c.value),
@@ -385,7 +391,7 @@ pub fn matching(s: &ProjectState, doc: Id, expression: &str) -> Result<Vec<Id>, 
             .schematic
             .components
             .iter()
-            .map(|c| (c.id, c.value.as_str()))
+            .map(|c| (c.physical_id(), c.value.as_str()))
             .collect();
         for c in &s.pcb.components {
             add(

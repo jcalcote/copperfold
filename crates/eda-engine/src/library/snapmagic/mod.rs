@@ -130,6 +130,27 @@ impl Package {
         );
         Ok(())
     }
+    fn lineage(&self, key: &str) -> Result<Vec<(&str, &Node)>> {
+        let mut chain = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        let mut name = key;
+        loop {
+            let (name_key, (path, node)) = self
+                .symbols
+                .get_key_value(name)
+                .context("missing inherited symbol")?;
+            ensure!(seen.insert(name_key), "cyclic symbol inheritance");
+            chain.push((path.as_str(), node));
+            let Some(parent) = node.children("extends").next() else {
+                return Ok(chain);
+            };
+            ensure!(
+                node.children("symbol").next().is_none(),
+                "inherited symbol overrides geometry"
+            );
+            name = parent.atom(1)?;
+        }
+    }
     fn model(&self, fp: &Node, part: &str, notices: &mut Vec<String>) -> Result<Option<StepModel>> {
         let mut refs = fp.children("model");
         let reference = refs.next();
@@ -184,12 +205,26 @@ impl Package {
 impl LibrarySource for Package {
     fn search(&self, query: &str) -> Result<Vec<LibraryEntry>> {
         let mut entries = vec![];
-        for (key, (_, sym)) in &self.symbols {
+        for key in self.symbols.keys() {
+            let chain = self.lineage(key)?;
+            let attr = |name: &str| chain.iter().find_map(|(_, node)| property(node, name));
+            if attr("Footprint").unwrap_or("").is_empty() && !self.footprints.is_empty() {
+                for fp in self.footprints.keys() {
+                    let name = format!("{key} · {fp}");
+                    if name.to_lowercase().contains(&query.to_lowercase()) {
+                        entries.push(LibraryEntry {
+                            key: serde_json::to_string(&[key, fp])?,
+                            name,
+                        });
+                    }
+                }
+                continue;
+            }
             let name = format!(
                 "{} · {} · {}",
-                property(sym, "MP").unwrap_or(key),
-                property(sym, "MF").unwrap_or(""),
-                property(sym, "Footprint").unwrap_or("missing footprint")
+                attr("MP").unwrap_or(key),
+                attr("MF").unwrap_or(""),
+                attr("Footprint").unwrap_or("missing footprint")
             );
             if name.to_lowercase().contains(&query.to_lowercase())
                 || key.to_lowercase().contains(&query.to_lowercase())
@@ -203,8 +238,20 @@ impl LibrarySource for Package {
         Ok(entries)
     }
     fn resolve(&self, key: &str) -> Result<LibraryPart> {
-        let (sym_path, sym) = self.symbols.get(key).context("unknown device")?;
-        let reference = property(sym, "Footprint").context("symbol has no footprint reference")?;
+        let choice = (!self.symbols.contains_key(key))
+            .then(|| serde_json::from_str::<[String; 2]>(key).ok())
+            .flatten();
+        let (key, chosen) = choice
+            .as_ref()
+            .map_or((key, None), |[name, fp]| (name.as_str(), Some(fp.as_str())));
+        let chain = self.lineage(key)?;
+        let attr = |name: &str| chain.iter().find_map(|(_, node)| property(node, name));
+        let source_fp = attr("Footprint").unwrap_or("");
+        let reference = if source_fp.is_empty() {
+            chosen.context("select a footprint from the package search results")?
+        } else {
+            source_fp
+        };
         let fp_name = reference.rsplit(':').next().unwrap_or(reference);
         let Some(candidates) = self.footprints.get(fp_name) else {
             bail!("missing footprint {reference}")
@@ -212,19 +259,88 @@ impl LibrarySource for Package {
         let [(fp_path, fp)] = candidates.as_slice() else {
             bail!("ambiguous footprint {reference}")
         };
-        let mp = property(sym, "MP").unwrap_or(key);
-        let owner = format!("{}\0{key}", property(sym, "MF").unwrap_or(""));
-        let (pins, artwork) = geometry::symbol(sym, &owner)?;
+        let mp = attr("MP").unwrap_or(key);
+        let owner = format!("{}\0{key}", attr("MF").unwrap_or(""));
+        let (_, body) = chain.last().context("missing geometry")?;
+        let mut numbers = std::collections::BTreeSet::new();
+        let mut modes = std::collections::BTreeSet::new();
+        for block in body.children("symbol") {
+            let (n, style) = geometry::unit_style(block)?;
+            if n > 0 {
+                numbers.insert(n);
+            }
+            if style > 0 {
+                modes.insert(style);
+            }
+        }
+        if numbers.is_empty() {
+            numbers.insert(1);
+        }
+        if modes.is_empty() {
+            modes.insert(1);
+        }
+        let family = id(&owner, "symbol", "");
+        let multi = numbers.len() > 1;
+        let mut symbols = Vec::new();
+        for n in numbers {
+            for &style in &modes {
+                if style != 1 && !multi {
+                    continue;
+                }
+                if style != 1
+                    && !body.children("symbol").any(|b| {
+                        geometry::unit_style(b)
+                            .is_ok_and(|(num, mode)| (num == 0 || num == n) && mode == style)
+                    })
+                {
+                    continue;
+                }
+                let part_owner = if multi {
+                    format!("{owner}/unit/{n}/{style}")
+                } else {
+                    owner.clone()
+                };
+                let (pins, artwork) = geometry::symbol(body, &part_owner, n, style)?;
+                if pins.is_empty() && artwork.is_empty() && multi {
+                    continue;
+                }
+                ensure!(!pins.is_empty(), "symbol has no pins");
+                symbols.push(Symbol {
+                    unit: multi.then_some(eda_model::schematic::SymbolUnit {
+                        family,
+                        locked_by_default: body
+                            .children("units_locked")
+                            .next()
+                            .is_some_and(|v| v.atom(1).ok() != Some("no")),
+                        number: n,
+                        style,
+                    }),
+                    id: if symbols.is_empty() {
+                        family
+                    } else {
+                        id(&part_owner, "symbol", "")
+                    },
+                    name: mp.into(),
+                    pins,
+                    artwork,
+                    pin_name_offset: None,
+                    import: None,
+                });
+            }
+        }
         let mut footprint = geometry::footprint(fp, &owner)?;
         let mut notices = vec![
             "Native designator styling is used. Assembly and courtyard drawings are omitted."
                 .into(),
         ];
-        if let Some(maker) = property(sym, "MF").or_else(|| property(sym, "MANUFACTURER")) {
+        if let Some(maker) = attr("MF").or_else(|| attr("MANUFACTURER")) {
             notices.push(format!("Manufacturer: {maker}"));
         }
-        let pin_numbers: std::collections::HashSet<_> =
-            pins.iter().map(|p| p.number.as_str()).collect();
+        let pin_numbers: std::collections::HashSet<_> = symbols
+            .iter()
+            .flat_map(|s| &s.pins)
+            .map(|p| p.number.as_str())
+            .collect();
         for pad in &mut footprint.pads {
             if !pin_numbers.contains(pad.number.as_str()) {
                 pad.footprint_only = true;
@@ -233,8 +349,12 @@ impl LibrarySource for Package {
         }
         let step_model = self.model(fp, mp, &mut notices)?;
         let mut digest = Sha256::new();
-        for bytes in [&self.files[sym_path], &self.files[fp_path]]
-            .into_iter()
+        let mut source_files = std::collections::HashSet::new();
+        for bytes in chain
+            .iter()
+            .filter(|(path, _)| source_files.insert(*path))
+            .map(|(path, _)| &self.files[*path])
+            .chain(std::iter::once(&self.files[fp_path]))
             .chain(step_model.iter().map(|m| &m.contents))
         {
             digest.update((bytes.len() as u64).to_le_bytes());
@@ -246,12 +366,12 @@ impl LibrarySource for Package {
             provider: "snapmagic".into(),
             device_key: key.into(),
             revision: format!("{:x}", digest.finalize()),
-            prefix: property(sym, "Reference")
+            prefix: attr("Reference")
                 .context("missing Reference property")?
                 .into(),
             footprint_id: footprint.id,
         };
-        let pin_name_offset = sym
+        let pin_name_offset = body
             .children("pin_names")
             .next()
             .filter(|n| {
@@ -263,15 +383,23 @@ impl LibrarySource for Package {
             .and_then(|n| n.children("offset").next())
             .map(|n| super::librepcb::mm(n.atom(1)?))
             .transpose()?;
+        if !multi && modes.len() > 1 {
+            notices.push(
+                "Normal body imported. Alternate display modes are available in the source.".into(),
+            );
+        }
+        for symbol in &mut symbols {
+            symbol.pin_name_offset = pin_name_offset;
+            let mut source = origin.clone();
+            if symbol.id != family {
+                source.step_model = None;
+            }
+            symbol.import = Some(source);
+        }
+        let mut iter = symbols.into_iter();
         let part = LibraryPart {
-            symbol: Symbol {
-                pin_name_offset,
-                id: id(&owner, "symbol", ""),
-                name: mp.into(),
-                pins,
-                artwork,
-                import: Some(origin),
-            },
+            symbol: iter.next().context("symbol has no units")?,
+            other_units: iter.collect(),
             footprint,
             alternates: vec![],
             notices,

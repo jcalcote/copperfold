@@ -16,6 +16,8 @@ fn at(x: &str, y: &str) -> Point {
 
 fn pin(number: &str, name: &str, electrical_type: ElectricalType, index: usize) -> Pin {
     Pin {
+        shared: false,
+        hidden_net: None,
         inversion: None,
         hidden: false,
         id: Id::new_v4(),
@@ -403,6 +405,7 @@ pub fn power_io() -> ProjectState {
             }
         }
         symbols.push(Symbol {
+            unit: None,
             pin_name_offset: None,
             artwork: vec![],
             import: None,
@@ -411,6 +414,8 @@ pub fn power_io() -> ProjectState {
             pins,
         });
         components.push(Component {
+            part_options: Default::default(),
+            package_id: None,
             mirrored: false,
             id: component_id,
             sheet_id,

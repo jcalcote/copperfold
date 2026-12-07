@@ -190,7 +190,14 @@ fn schematic_rows(s: &ProjectState) -> Vec<Row> {
             Row::new(
                 c.id,
                 "Component",
-                c.designator.clone(),
+                s.symbols
+                    .symbols
+                    .iter()
+                    .find(|sym| sym.id == c.symbol_id)
+                    .map_or_else(
+                        || c.designator.clone(),
+                        |sym| sym.part_designator(&c.designator),
+                    ),
                 c.position,
                 0,
                 ["Symbol", "Value", "Footprint"],

@@ -151,7 +151,11 @@ impl Block {
         self.transform(t, s)?;
         let mut ids = vec![];
         let mut parts = HashMap::new();
+        let mut packages = std::collections::HashMap::new();
         for c in &mut self.components {
+            c.package_id = c
+                .package_id
+                .map(|old| *packages.entry(old).or_insert_with(Id::new_v4));
             let new = Id::new_v4();
             if parts.insert(c.id, new).is_some() {
                 return Err(EngineError::InvalidGeometry);

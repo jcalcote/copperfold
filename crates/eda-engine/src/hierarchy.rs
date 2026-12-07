@@ -549,6 +549,59 @@ pub(crate) fn save_group(saved: &ProjectState, current: &ProjectState, ids: &[Id
                 .map(|&previous| (previous, file))
         })
         .collect();
+    // Reading two document generations must never duplicate a slot or give
+    // siblings different package references. Group the files whose package
+    // membership or shared properties changed, leaving local motion independent.
+    #[derive(PartialEq, Eq, PartialOrd, Ord)]
+    struct Member<'a> {
+        file: Id,
+        occurrence: Id,
+        symbol: Id,
+        reference: &'a str,
+        value: &'a str,
+        footprint: Option<Id>,
+        locked: bool,
+        matching_id: &'a str,
+    }
+    fn packages(s: &ProjectState) -> HashMap<Id, BTreeSet<Member<'_>>> {
+        let files: HashMap<_, _> = s
+            .schematic
+            .sheets
+            .iter()
+            .map(|sheet| (sheet.id, s.schematic.file_id(sheet)))
+            .collect();
+        let mut result = HashMap::<_, BTreeSet<_>>::new();
+        for c in &s.schematic.components {
+            if let Some(package) = c.package_id {
+                result.entry(package).or_default().insert(Member {
+                    file: files[&c.sheet_id],
+                    occurrence: c.id,
+                    symbol: c.symbol_id,
+                    reference: &c.designator,
+                    value: &c.value,
+                    footprint: c.footprint_id,
+                    locked: c.part_options.lock_designator,
+                    matching_id: &c.part_options.matching_id,
+                });
+            }
+        }
+        result
+    }
+    let before = packages(saved);
+    let after = packages(current);
+    for pkg in before.keys().chain(after.keys()).collect::<BTreeSet<_>>() {
+        if before.get(pkg) != after.get(pkg) {
+            let mut files = before
+                .get(pkg)
+                .into_iter()
+                .chain(after.get(pkg))
+                .flatten()
+                .map(|row| row.file);
+            if let Some(first) = files.next() {
+                links.extend(files.filter(|f| *f != first).map(|f| (first, f)));
+            }
+        }
+    }
     for (a, b) in links.clone() {
         let sheet = |file| {
             current

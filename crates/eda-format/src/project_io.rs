@@ -315,8 +315,42 @@ pub fn validate_project(state: &ProjectState) -> Result<(), FormatError> {
             "schematic documents disagree with manifest".into(),
         ));
     }
+    let mut package_members = HashMap::new();
+    let mut slots: HashMap<Id, Vec<&eda_model::Symbol>> = HashMap::new();
     for item in &state.schematic.components {
         unique(item.id)?;
+        let unit = symbols.get(&item.symbol_id).and_then(|s| s.unit);
+        match (item.package_id, unit) {
+            (Some(id), Some(unit)) => {
+                let properties = (
+                    unit.family,
+                    &item.designator,
+                    &item.value,
+                    item.footprint_id,
+                );
+                if let Some(previous) = package_members.insert(id, properties) {
+                    if previous != properties {
+                        return Err(FormatError::Invalid(
+                            "inconsistent physical package properties".into(),
+                        ));
+                    }
+                } else {
+                    unique(id)?;
+                }
+                let siblings = slots.entry(id).or_default();
+                let symbol = symbols[&item.symbol_id];
+                if siblings.iter().any(|other| other.overlaps_unit(symbol)) {
+                    return Err(FormatError::Invalid("duplicate package unit".into()));
+                }
+                siblings.push(symbol);
+            }
+            (None, None) => (),
+            _ => {
+                return Err(FormatError::Invalid(
+                    "component package identity disagrees with symbol".into(),
+                ));
+            }
+        }
         if !sheet_ids.contains(&item.sheet_id)
             || !symbols.contains_key(&item.symbol_id)
             || item
@@ -370,6 +404,44 @@ pub fn validate_project(state: &ProjectState) -> Result<(), FormatError> {
             ));
         }
     }
+    let mut inventories: HashMap<Id, HashSet<&String>> = HashMap::new();
+    let mut definitions = HashSet::new();
+    let mut physical_pins = HashMap::new();
+    for s in &state.symbols.symbols {
+        if let Some(u) = s.unit {
+            if u.style == 0
+                || !definitions.insert((u.family, u.number, u.style))
+                || !symbols
+                    .get(&u.family)
+                    .is_some_and(|r| r.unit.is_some_and(|v| v.family == u.family))
+            {
+                return Err(FormatError::Invalid(
+                    "duplicate or orphan library part".into(),
+                ));
+            }
+            if u.number == 0 || !symbols.contains_key(&u.family) {
+                return Err(FormatError::Invalid("invalid library unit".into()));
+            }
+            for pin in &s.pins {
+                if let Some(prior_shared) =
+                    physical_pins.insert((u.family, u.style, &pin.number), pin.shared)
+                    && !(prior_shared && pin.shared)
+                {
+                    return Err(FormatError::Invalid(format!(
+                        "pad {} belongs to two parts in one display mode",
+                        pin.number
+                    )));
+                }
+            }
+            if u.style != 1 {
+                continue;
+            }
+            inventories
+                .entry(u.family)
+                .or_default()
+                .extend(s.pins.iter().map(|p| &p.number));
+        }
+    }
     for symbol in &state.symbols.symbols {
         unique(symbol.id)?;
         if let Some(origin) = &symbol.import {
@@ -389,7 +461,12 @@ pub fn validate_project(state: &ProjectState) -> Result<(), FormatError> {
                     .filter(|p| !p.footprint_only)
                     .map(|p| &p.number)
                     .collect();
-                if pin_numbers != electrical
+                if !pin_numbers.is_subset(&electrical)
+                    || symbol
+                        .unit
+                        .and_then(|u| inventories.get(&u.family))
+                        .unwrap_or(&pin_numbers)
+                        != &electrical
                     || pin_numbers.len() != symbol.pins.len()
                     || pad_numbers.len() != footprint.pads.len()
                     || pin_numbers.is_empty()
@@ -427,9 +504,10 @@ pub fn validate_project(state: &ProjectState) -> Result<(), FormatError> {
             }
         }
     }
+    // A just-deleted source can legitimately remain on the board until ECO.
     for component in &state.pcb.components {
         unique(component.id)?;
-        if !schematic_components.contains_key(&component.source_component_id)
+        if component.source_component_id.is_nil()
             || !footprints.contains_key(&component.footprint_id)
         {
             return Err(FormatError::Invalid("PCB component reference".into()));

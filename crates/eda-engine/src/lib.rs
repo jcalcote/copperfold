@@ -17,6 +17,7 @@ pub mod hierarchy;
 mod hug;
 pub use gloss::slide_vertices;
 pub mod library;
+pub mod multipart;
 pub mod queries;
 pub mod reporting;
 pub mod route_nodes;

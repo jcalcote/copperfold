@@ -19,6 +19,8 @@ pub struct LibraryEntry {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LibraryPart {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub other_units: Vec<Symbol>,
     pub symbol: Symbol,
     pub footprint: Footprint,
     #[serde(default)]
@@ -55,6 +57,30 @@ impl LibraryPart {
                 .eq(self.alternates.iter().map(|f| f.id)),
             "alternative identities do not match definitions"
         );
+        let mut definitions = HashSet::new();
+        let mut used_pins = std::collections::HashMap::new();
+        for symbol in std::iter::once(&self.symbol).chain(&self.other_units) {
+            if let Some(unit) = symbol.unit {
+                ensure!(
+                    unit.family == self.symbol.id
+                        && unit.number > 0
+                        && unit.style > 0
+                        && definitions.insert((unit.number, unit.style)),
+                    "invalid or duplicate package unit"
+                );
+                for pin in &symbol.pins {
+                    if let Some(shared) = used_pins.insert((unit.style, &pin.number), pin.shared) {
+                        ensure!(
+                            shared && pin.shared,
+                            "pin {} appears on two units in the same style",
+                            pin.number
+                        );
+                    }
+                }
+            } else {
+                ensure!(self.other_units.is_empty(), "missing unit identity");
+            }
+        }
         let mut ids = HashSet::new();
         for fp in std::iter::once(&self.footprint).chain(&self.alternates) {
             ensure!(ids.insert(fp.id), "duplicate footprint variant");
@@ -83,14 +109,21 @@ impl LibraryPart {
                 numbers.remove(&pad.number);
             }
             ensure!(!numbers.is_empty(), "part has no electrical pads");
-            for pin in &self.symbol.pins {
-                ensure!(
-                    numbers.remove(&pin.number),
-                    "unmatched or duplicate pin {}",
-                    pin.number
-                );
+            let mut physical = HashSet::new();
+            for unit in std::iter::once(&self.symbol).chain(&self.other_units) {
+                let mut local = HashSet::new();
+                for pin in &unit.pins {
+                    ensure!(
+                        numbers.contains(&pin.number) && local.insert(&pin.number),
+                        "unmatched or duplicate pin {}",
+                        pin.number
+                    );
+                    if unit.unit.is_none_or(|u| u.style == 1) {
+                        physical.insert(&pin.number);
+                    }
+                }
             }
-            ensure!(numbers.is_empty(), "footprint contains unmapped pads");
+            ensure!(physical == numbers, "footprint contains unmapped pads");
         }
         Ok(())
     }

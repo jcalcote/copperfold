@@ -21,7 +21,7 @@ pub fn placements(state: &ProjectState) -> Vec<Placement<'_>> {
         .schematic
         .components
         .iter()
-        .map(|c| (c.id, c.value.as_str()))
+        .map(|c| (c.physical_id(), c.value.as_str()))
         .collect();
     let footprints: HashMap<_, _> = state
         .footprints
@@ -221,13 +221,30 @@ pub fn bom_for<'a>(
         .map(|f| (f.id, f.name.as_str()))
         .collect();
     let mut groups = std::collections::BTreeMap::new();
-    for part in &state.schematic.components {
-        let (fitted, comment) = effective(variant, part.id, &part.value);
+    let mut seen = std::collections::HashSet::new();
+    for part in state
+        .schematic
+        .components
+        .iter()
+        .filter(|p| seen.insert(p.physical_id()))
+    {
+        let (fitted, comment) = effective(variant, part.physical_id(), &part.value);
         if !fitted && !include_not_fitted {
             continue;
         }
         groups
-            .entry((part.symbol_id, comment, part.footprint_id, fitted))
+            .entry((
+                state
+                    .symbols
+                    .symbols
+                    .iter()
+                    .find(|s| s.id == part.symbol_id)
+                    .and_then(|s| s.unit)
+                    .map_or(part.symbol_id, |u| u.family),
+                comment,
+                part.footprint_id,
+                fitted,
+            ))
             .or_insert_with(Vec::new)
             .push(part.designator.as_str());
     }
