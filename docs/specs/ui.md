@@ -389,6 +389,8 @@ In **Preferences » Schematic » General**, Optimize Wires & Buses enables the C
 
 ### Read pin numbers on a schematic symbol
 
+Pin graphics and their placement are defined in [Schematic symbol rendering](schematic-symbol-rendering.md).
+
 Pin numbers sit outside the body at the body end of the lead. A horizontal lead underlines its number. On a vertical lead the number reads bottom-to-top, with the entire number to the left of the line. Apply this in screen coordinates so rotating a part preserves readability. Generated symbol outlines leave room for the leads. Imported symbols with explicit lead strokes use their artwork to locate the numbers. At sheet overview scale the editor hides numbers too small to read.
 
 Altium documents designators outside the symbol above the pin line and provides adjustable margins. Copperfold currently uses fixed spacing. Reference checked 2026-12-04. [Altium schematic preferences](https://www.altium.com/documentation/altium-designer/preferences/schematic)
