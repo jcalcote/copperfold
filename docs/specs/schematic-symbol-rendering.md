@@ -40,6 +40,7 @@ All seven designer-downloaded KiCad ZIPs and the independently sourced NOR fixtu
 | --- | --- |
 | ROHM BU4S81G2-TR | AND body constructed with two arcs inside a rectangle. Five ordinary leads. |
 | KiCad 74LVC1G02 | Three arcs define the NOR body. Pin 4 carries an explicit inversion mark. Wiring its external hotspot assigned PCB pad 4 to NOR_OUT. |
+| SnapMagic 74HC02N | One rectangular 14-pin symbol for the entire quad NOR. The four output leads 1Y–4Y are plain. The semicircular notch belongs to the DIP footprint silkscreen. |
 | SN74HC138D | Plain leads. Enable names G2A and G2B have overbar markup. The eight output names have no negation markup. |
 | SN74LVC1G125DBVR | OE has overbar markup. The output has an ordinary lead and output role. |
 | SN74LVC1G14DBVR | Rectangular body and plain leads. The source omits schematic pin 1. ECO retained all five physical pads with pad 1 unassigned. TI identifies DBV pin 1 as N.C. [Manufacturer pinout](https://www.ti.com/lit/ds/symlink/sn74lvc1g14.pdf#page=3) |

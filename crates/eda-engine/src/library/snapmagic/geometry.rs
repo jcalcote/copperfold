@@ -18,19 +18,60 @@ fn mm(value: &str) -> Result<i64> {
     librepcb::mm(value)
 }
 
-fn symbol_arc(item: &Node) -> Result<Vec<Point>> {
+fn three_point_arc(item: &Node) -> Result<Vec<Point>> {
     let a = coord(item.one("start")?)?;
     let m = coord(item.one("mid")?)?;
     let b = coord(item.one("end")?)?;
     let (ux, uy) = (m.x - a.x, m.y - a.y);
     let (vx, vy) = (b.x - m.x, b.y - m.y);
     let cross = i128::from(ux) * i128::from(vy) - i128::from(uy) * i128::from(vx);
-    ensure!(cross != 0, "degenerate symbol arc");
+    ensure!(cross != 0, "degenerate three-point arc");
     let dot = i128::from(ux) * i128::from(vx) + i128::from(uy) * i128::from(vy);
     let sweep = 2. * (cross as f64).atan2(dot as f64).to_degrees();
     let mut vertices = vec![a];
     append_arc(&mut vertices, a, b, sweep)?;
     vertices.push(b);
+    Ok(vertices)
+}
+
+fn footprint_arc(item: &Node) -> Result<Vec<Point>> {
+    if let Some(stroke) = item.children("stroke").next() {
+        ensure!(
+            matches!(stroke.value("type")?, "solid" | "default"),
+            "unsupported silkscreen arc stroke"
+        );
+    }
+    if item.children("angle").next().is_none() {
+        return three_point_arc(item);
+    }
+    ensure!(
+        item.children("mid").next().is_none(),
+        "ambiguous footprint arc"
+    );
+    // In the older spelling, start is the center and end is the first point on
+    // the rim. Reflect the sweep along with Y when converting to native axes.
+    let center = coord(item.one("start")?)?;
+    let start = coord(item.one("end")?)?;
+    let degrees = item.value("angle")?.parse::<f64>()?;
+    ensure!(
+        degrees != 0. && degrees.abs() <= 360.,
+        "invalid footprint arc angle"
+    );
+    let sweep = -degrees.to_radians();
+    let mut vertices = vec![start];
+    librepcb::append_arc_interior(
+        &mut vertices,
+        start,
+        (center.x as f64, center.y as f64),
+        sweep,
+    )?;
+    let (sin, cos) = sweep.sin_cos();
+    let dx = (start.x - center.x) as f64;
+    let dy = (start.y - center.y) as f64;
+    vertices.push(Point::new(
+        center.x + (dx * cos - dy * sin).round() as i64,
+        center.y + (dx * sin + dy * cos).round() as i64,
+    ));
     Ok(vertices)
 }
 
@@ -143,7 +184,7 @@ pub(super) fn symbol(sym: &Node, owner: &str) -> Result<(Vec<Pin>, Vec<SymbolStr
                 }
                 "arc" | "rectangle" | "polyline" => {
                     let pts = if kind == "arc" {
-                        symbol_arc(item)?
+                        three_point_arc(item)?
                     } else if kind == "rectangle" {
                         let a = coord(item.one("start")?)?;
                         let b = coord(item.one("end")?)?;
@@ -324,6 +365,7 @@ pub(super) fn footprint(fp: &Node, owner: &str) -> Result<Footprint> {
                     .or_else(|_| node.one("stroke")?.value("width"))?)?;
                 let vertices = match tag {
                     "fp_line" => vec![coord(node.one("start")?)?, coord(node.one("end")?)?],
+                    "fp_arc" => footprint_arc(node)?,
                     "fp_circle" => {
                         ensure!(
                             node.children("fill")

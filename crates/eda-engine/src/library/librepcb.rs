@@ -239,11 +239,25 @@ pub(super) fn append_arc(
     let k = 0.5 / (angle / 2.).tan();
     let cx = (a.x + b.x) as f64 / 2. - dy * k;
     let cy = (a.y + b.y) as f64 / 2. + dx * k;
-    let r = dx.hypot(dy) / (2. * (angle / 2.).sin().abs());
+    append_arc_interior(vertices, a, (cx, cy), angle)
+}
+
+// Both footprint formats eventually emit the same native legend polylines.
+pub(super) fn append_arc_interior(
+    vertices: &mut Vec<Point>,
+    start: Point,
+    center: (f64, f64),
+    angle: f64,
+) -> Result<()> {
+    let (cx, cy) = center;
+    let dx = start.x as f64 - cx;
+    let dy = start.y as f64 - cy;
+    let r = dx.hypot(dy);
+    ensure!(r > 0., "zero-radius legend arc");
     let step = 2. * (1. - mm("0.005")? as f64 / r).clamp(-1., 1.).acos();
     let count = (angle.abs() / step).ceil() as usize;
     ensure!(count <= 8192, "legend arc exceeds resolution limit");
-    let initial = (a.y as f64 - cy).atan2(a.x as f64 - cx);
+    let initial = dy.atan2(dx);
     for i in 1..count {
         let t = initial + angle * i as f64 / count as f64;
         vertices.push(Point::new(

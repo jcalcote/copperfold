@@ -533,6 +533,52 @@ fn snapmagic_zip_and_folder_preserve_geometry_and_project_owned_model() {
 }
 
 #[test]
+fn kicad_silk_arcs_preserve_the_sweep_in_both_footprint_formats() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("package");
+    copy_tree(
+        &fixture_path().with_file_name("copperfold-kicad-sample"),
+        &src,
+    );
+    let fp = src.join("CF-AXIAL.kicad_mod");
+    let template = fs::read_to_string(&fp).unwrap();
+    let line = "(fp_line (start -1 0) (end 1 0) (layer \"F.SilkS\") (width 0.15))";
+    assert!(template.contains(line));
+    for (degrees, midpoint_y) in [(-180, 3), (180, 1)] {
+        let arcs = [
+            format!(
+                "(fp_arc (start 0 2) (end -1 2) (angle {degrees}) (layer F.SilkS) (width 0.15))"
+            ),
+            format!(
+                "(fp_arc (start -1 2) (mid 0 {midpoint_y}) (end 1 2) (stroke (width 0.15) (type solid)) (layer F.SilkS))"
+            ),
+        ];
+        for arc in arcs {
+            fs::write(&fp, template.replace(line, &arc)).unwrap();
+            let part = open_source("snapmagic", src.to_str().unwrap())
+                .unwrap()
+                .resolve("CF-D2")
+                .unwrap();
+            let [legend] = part.footprint.legend.as_slice() else {
+                panic!("expected one legend arc")
+            };
+            assert_eq!(legend.width, mm("0.15"));
+            assert_eq!(
+                legend.vertices.first(),
+                Some(&Point::new(mm("-1"), mm("-2")))
+            );
+            assert_eq!(legend.vertices.last(), Some(&Point::new(mm("1"), mm("-2"))));
+            let extremum = legend
+                .vertices
+                .iter()
+                .max_by_key(|p| (p.y - mm("-2")).abs())
+                .unwrap();
+            assert!((extremum.y + mm(&midpoint_y.to_string())).abs() <= mm("0.005"));
+        }
+    }
+}
+
+#[test]
 fn snapmagic_stacked_supply_connects_both_lands_and_preserves_process_windows() {
     use eda_engine::{checks, connectivity, geometry, solder_mask};
     use eda_model::schematic::{Aperture, PadProcess};
