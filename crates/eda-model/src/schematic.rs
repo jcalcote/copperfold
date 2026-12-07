@@ -318,6 +318,8 @@ pub struct Symbol {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Pin {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inversion: Option<InversionBubble>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hidden: bool,
     pub id: Id,
@@ -326,6 +328,12 @@ pub struct Pin {
     pub electrical_type: ElectricalType,
     pub position: Point,
     pub required: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InversionBubble {
+    pub center: Point,
+    pub radius: i64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -372,6 +380,9 @@ pub struct PadProcess {
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FootprintPad {
+    /// The source package contains this land but the source symbol gives it no pin.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub footprint_only: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub corner_radius: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

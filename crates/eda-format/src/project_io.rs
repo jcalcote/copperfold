@@ -383,7 +383,13 @@ pub fn validate_project(state: &ProjectState) -> Result<(), FormatError> {
                 })?;
                 let pad_numbers: HashSet<_> = footprint.pads.iter().map(|p| &p.number).collect();
                 let pin_numbers: HashSet<_> = symbol.pins.iter().map(|p| &p.number).collect();
-                if pin_numbers != pad_numbers
+                let electrical: HashSet<_> = footprint
+                    .pads
+                    .iter()
+                    .filter(|p| !p.footprint_only)
+                    .map(|p| &p.number)
+                    .collect();
+                if pin_numbers != electrical
                     || pin_numbers.len() != symbol.pins.len()
                     || pad_numbers.len() != footprint.pads.len()
                     || pin_numbers.is_empty()

@@ -22,7 +22,7 @@ Altium also documents 34 separately placeable IEEE graphics in the schematic lib
 
 ## Implementation and first acceptance fixtures
 
-The current SnapMagic KiCad importer accepts plain and clock pin styles. It converts a clock marking to native artwork. The ESP32-C3 fixture demonstrates this on XTAL_N and XTAL_P. Inverted and inverted-clock pin styles currently produce an import error. Native editing of the four annotation positions and the remaining marks are open. [Importer](../../crates/eda-engine/src/library/snapmagic/geometry.rs) · [ESP32-C3 evidence](workflow-matrix.md#snapmagic-downloaded-part-import)
+The KiCad package importer accepts line, clock, inverted and inverted-clock pins. The ESP32-C3 shows clock wedges on XTAL_N and XTAL_P. A native pin can retain an outside inversion bubble while its inside clock wedge is stored as artwork. Imported whole-name KiCad negation (for example, `~{OE}`) displays as an overbar on the schematic. Partial name negation remains open. Native editing of the four annotation positions and the remaining marks are open. [Importer](../../crates/eda-engine/src/library/snapmagic/geometry.rs) · [ESP32-C3 evidence](workflow-matrix.md#snapmagic-downloaded-part-import)
 
 | Project-owned fixture | Acceptance check |
 | --- | --- |
@@ -31,3 +31,19 @@ The current SnapMagic KiCad importer accepts plain and clock pin styles. It conv
 | Same fixture saved and reopened | Verify marks, pin numbers and names in the desktop, then check that wired pins still compile to their expected nets and map to the same pads through ECO. |
 
 Use the single gate to test annotation rendering independently of multi-unit package support. Exact glyph geometry beyond the documented anchors needs a cited drawing or a labeled Copperfold design choice before a visual match is claimed.
+
+## Logic package checks, 2026-12-06
+
+All seven designer-downloaded KiCad ZIPs and the independently sourced NOR fixture imported, placed and transferred through ECO on a disposable Linux project. The reopened sheet showed the rounded AND body and the NOR output bubble. Use **Components → Import Library Part… → SnapMagic Search → Folder…** to open the [KiCad NOR fixture](../../fixtures/libraries/kicad-74lvc1g02). [Desktop comparison](../verification/library-import/logic-gates.jpg)
+
+| Source part | What the inspected symbol actually exercises |
+| --- | --- |
+| ROHM BU4S81G2-TR | AND body constructed with two arcs inside a rectangle. Five ordinary leads. |
+| KiCad 74LVC1G02 | Three arcs define the NOR body. Pin 4 carries an explicit inversion mark. Wiring its external hotspot assigned PCB pad 4 to NOR_OUT. |
+| SN74HC138D | Plain leads. Enable names G2A and G2B have overbar markup. The eight output names have no negation markup. |
+| SN74LVC1G125DBVR | OE has overbar markup. The output has an ordinary lead and output role. |
+| SN74LVC1G14DBVR | Rectangular body and plain leads. The source omits schematic pin 1. ECO retained all five physical pads with pad 1 unassigned. TI identifies DBV pin 1 as N.C. [Manufacturer pinout](https://www.ti.com/lit/ds/symlink/sn74lvc1g14.pdf#page=3) |
+| CD4040BE | The counter's INPUT_PULSE has a plain lead. The combined wedge and bubble is exercised by a project-authored regression case. |
+| ESP32-C3 and 1N4148 | Existing clock and passive-pin controls. |
+
+Schmitt, high-impedance and active-low edge glyphs require separate source examples that explicitly encode them. A device function alone cannot establish how its symbol should render.

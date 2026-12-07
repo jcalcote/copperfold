@@ -79,7 +79,10 @@ impl LibraryPart {
                     pad.number
                 );
             }
-            ensure!(!numbers.is_empty(), "part has no pads");
+            for pad in fp.pads.iter().filter(|p| p.footprint_only) {
+                numbers.remove(&pad.number);
+            }
+            ensure!(!numbers.is_empty(), "part has no electrical pads");
             for pin in &self.symbol.pins {
                 ensure!(
                     numbers.remove(&pin.number),

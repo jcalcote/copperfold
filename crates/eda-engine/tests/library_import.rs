@@ -677,3 +677,123 @@ fn snapmagic_stacked_supply_connects_both_lands_and_preserves_process_windows() 
         if b.x-a.x==height as f64 && b.y-a.y==width as f64 && r==radius as f64)
     );
 }
+
+#[test]
+fn nor_symbol_preserves_curved_body_inversion_and_hotspot() {
+    let dir = fixture_path().with_file_name("kicad-74lvc1g02");
+    let part = open_source("snapmagic", dir.to_str().unwrap())
+        .unwrap()
+        .resolve("74LVC1G02")
+        .unwrap();
+    let output = part.symbol.pins.iter().find(|p| p.number == "4").unwrap();
+    assert_eq!(output.position, Point::new(mm("12.7"), 0));
+    let bubble = output.inversion.as_ref().unwrap();
+    let shoulder = mm("5.08");
+    assert_eq!(bubble.center, Point::new(shoulder + bubble.radius, 0));
+    assert_eq!(
+        part.symbol
+            .pins
+            .iter()
+            .filter(|p| p.inversion.is_some())
+            .count(),
+        1
+    );
+    assert!(
+        part.symbol
+            .artwork
+            .iter()
+            .any(|g| g.vertices == [output.position, Point::new(shoulder + 2 * bubble.radius, 0)])
+    );
+    // The concave input edge runs through the source midpoint on the right of the chord.
+    let arc = part
+        .symbol
+        .artwork
+        .iter()
+        .find(|g| {
+            g.vertices.first() == Some(&Point::new(mm("-7.62"), mm("-5.08")))
+                && g.vertices.len() > 2
+        })
+        .unwrap();
+    assert_eq!(
+        arc.vertices.last(),
+        Some(&Point::new(mm("-7.62"), mm("5.08")))
+    );
+    assert!((arc.vertices.iter().map(|p| p.x).max().unwrap() - mm("-5.838")).abs() <= mm("0.005"));
+
+    let temp = Temp::new();
+    let path = temp.0.join("nor.edaproj");
+    let mut engine = Engine::new(fixture::empty_project("NOR"));
+    engine.execute(engine.revision(), import(&part)).unwrap();
+    eda_format::project_io::save_all(&path, engine.snapshot()).unwrap();
+    assert!(
+        eda_format::project_io::load_project(&path)
+            .unwrap()
+            .symbols
+            .symbols
+            .contains(&part.symbol)
+    );
+}
+
+#[test]
+fn inverted_clock_and_footprint_only_lands_survive_import() {
+    let temp = Temp::new();
+    let source = temp.0.join("pkg");
+    copy_tree(
+        &fixture_path().with_file_name("copperfold-kicad-sample"),
+        &source,
+    );
+    let sym = source.join("CF-D2.kicad_sym");
+    let data = fs::read_to_string(&sym).unwrap().replace(
+        "pin passive line (at 3 0 180)",
+        "pin input inverted_clock (at 3 1.7e-15 180)",
+    );
+    fs::write(&sym, data).unwrap();
+    let fp = source.join("CF-AXIAL.kicad_mod");
+    let data = fs::read_to_string(&fp).unwrap().replace(
+        "(fp_line",
+        "(pad 3 smd rect (at 0 1) (size 1 1) (layers F.Cu F.Mask F.Paste))\n  (fp_line",
+    );
+    fs::write(&fp, data).unwrap();
+    let resolve = || {
+        open_source("snapmagic", source.to_str().unwrap())
+            .unwrap()
+            .resolve("CF-D2")
+    };
+    let part = resolve().unwrap();
+    let pin = part.symbol.pins.iter().find(|p| p.number == "K").unwrap();
+    assert!(pin.inversion.is_some());
+    assert_eq!(pin.position.y, 0);
+    assert!(
+        part.symbol
+            .artwork
+            .iter()
+            .any(|s| s.vertices.len() == 3 && s.vertices[1].x < s.vertices[0].x)
+    );
+    assert!(
+        part.footprint
+            .pads
+            .iter()
+            .any(|p| p.footprint_only && p.number == "3")
+    );
+    assert!(
+        part.notices
+            .iter()
+            .any(|n| n.contains("pad 3 has no source symbol pin"))
+    );
+    let mut engine = Engine::new(fixture::empty_project("Unbound land"));
+    engine.execute(engine.revision(), import(&part)).unwrap();
+    let path = temp.0.join("lands.edaproj");
+    eda_format::project_io::save_all(&path, engine.snapshot()).unwrap();
+    assert!(
+        eda_format::project_io::load_project(&path)
+            .unwrap()
+            .footprints
+            .footprints
+            .contains(&part.footprint)
+    );
+    let broken = fs::read_to_string(&fp)
+        .unwrap()
+        .replace("pad \"K\"", "pad \"X\"");
+    fs::write(fp, broken).unwrap();
+    assert!(resolve().is_err());
+}

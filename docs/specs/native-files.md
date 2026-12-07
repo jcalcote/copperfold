@@ -63,10 +63,10 @@ The authoritative meaning of each tag is in [domain.md](domain.md). Field IDs be
 | 5 Net label | Schematic `Main` | `1: name text`, `2: x i64`, `3: y i64`, `4: sheet UUID` |
 | 6 Pin binding | Schematic `Main` | `1: component UUID`, `2: symbol_pin UUID`, `3: footprint_pad UUID` |
 | 20 Symbol | Symbol library `Symbols/Data` | `1: name text`. Imported symbols also carry fields 2–6 together: provider text, device key text, source revision text, designator prefix text and default footprint UUID. Optional field 7 is an ordered UUID list of compatible alternative footprints, field 8 stores the STEP model and field 9 stores the pin-name inset in native units. |
-| 21 Pin | Symbol library `Pins/Data` | `1: symbol UUID`, `2: number text`, `3: name text`, `4: electrical_type enum`, `5: x i64`, `6: y i64`, `7: required bool`; optional `8: hidden bool` (default false) |
+| 21 Pin | Symbol library `Pins/Data` | `1: symbol UUID`, `2: number text`, `3: name text`, `4: electrical_type enum`, `5: x i64`, `6: y i64`, `7: required bool`; optional `8: hidden bool` (default false), `9: inversion bubble JSON text` (local center and radius in native units) |
 | 22 Symbol graphic | Symbol library `Graphics/Data` | `1: symbol UUID`, `2: primitive enum (1 polyline, 2 convex filled polygon)`, `3: local point list`, `4: stroke width in native units` |
 | 30 Footprint | Footprint library `Footprints/Data` | `1: name text` |
-| 31 Footprint pad | Footprint library `Pads/Data` | `1: footprint UUID`, `2: number text`, `3: x i64`, `4: y i64`, `5: width i64`, `6: height i64`, `7: drill i64`, `8: layer_mask u64`, `9: shape enum`; optional `10: mask expansion i64`, `11: corner radius i64`, `12: process apertures JSON text` |
+| 31 Footprint pad | Footprint library `Pads/Data` | `1: footprint UUID`, `2: number text`, `3: x i64`, `4: y i64`, `5: width i64`, `6: height i64`, `7: drill i64`, `8: layer_mask u64`, `9: shape enum`; optional `10: mask expansion i64`, `11: corner radius i64`, `12: process apertures JSON text`, `13: footprint-only bool` (default false) |
 | 32 Footprint graphic | Footprint library `Graphics/Data` | `1: footprint UUID`, `2: stroke width i64`, `3: local point list` |
 | 40 Board | PCB `Board/Data` | `1: outline point list`, `2: stack enum` |
 | 48 Round non-plated mounting hole | PCB `Board/Data` | `1: x i64`, `2: y i64`, `3: positive drill diameter i64`, all in native units. Each required record has a persistent hole ID. Zero records represents a board without mounting holes. |

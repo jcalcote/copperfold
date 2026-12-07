@@ -1,10 +1,39 @@
 use super::{Node, id};
-use crate::library::librepcb::mm;
+use crate::library::librepcb::{self, append_arc};
 use anyhow::{Context, Result, bail, ensure};
 use eda_model::{
     ElectricalType, Footprint, FootprintPad, PadShape, Pin, Point,
     schematic::{LegendLine, SymbolStroke},
 };
+// Some third-party exports use scientific notation for near-zero coordinates.
+fn mm(value: &str) -> Result<i64> {
+    if value.contains(['e', 'E']) {
+        let n = value.parse::<f64>()? * (10_000. / 0.0254);
+        ensure!(
+            n.is_finite() && n.abs() <= i32::MAX as f64,
+            "invalid library length {value}"
+        );
+        return Ok(n.round() as i64);
+    }
+    librepcb::mm(value)
+}
+
+fn symbol_arc(item: &Node) -> Result<Vec<Point>> {
+    let a = coord(item.one("start")?)?;
+    let m = coord(item.one("mid")?)?;
+    let b = coord(item.one("end")?)?;
+    let (ux, uy) = (m.x - a.x, m.y - a.y);
+    let (vx, vy) = (b.x - m.x, b.y - m.y);
+    let cross = i128::from(ux) * i128::from(vy) - i128::from(uy) * i128::from(vx);
+    ensure!(cross != 0, "degenerate symbol arc");
+    let dot = i128::from(ux) * i128::from(vx) + i128::from(uy) * i128::from(vy);
+    let sweep = 2. * (cross as f64).atan2(dot as f64).to_degrees();
+    let mut vertices = vec![a];
+    append_arc(&mut vertices, a, b, sweep)?;
+    vertices.push(b);
+    Ok(vertices)
+}
+
 fn coord(node: &Node) -> Result<Point> {
     Ok(Point::new(mm(node.atom(1)?)?, -mm(node.atom(2)?)?))
 }
@@ -38,7 +67,7 @@ pub(super) fn symbol(sym: &Node, owner: &str) -> Result<(Vec<Pin>, Vec<SymbolStr
                     let num = item.value("number")?;
                     let style = item.atom(2)?;
                     ensure!(
-                        matches!(style, "line" | "clock"),
+                        matches!(style, "line" | "clock" | "inverted" | "inverted_clock"),
                         "unsupported pin style {style} on pin {num}"
                     );
                     let hidden = item
@@ -65,7 +94,23 @@ pub(super) fn symbol(sym: &Node, owner: &str) -> Result<(Vec<Pin>, Vec<SymbolStr
                         2 => (-len, 0),
                         _ => (0, len),
                     };
+                    let tip = Point::new(position.x + dx, position.y + dy);
+                    let mut lead_end = tip;
+                    let inversion = if matches!(style, "inverted" | "inverted_clock") && !hidden {
+                        ensure!(len > 0, "inversion bubble requires a pin lead");
+                        let radius = mm("0.635")?.min(len / 3);
+                        ensure!(radius > 0, "inverted lead too short");
+                        let (x, y) = (dx.signum() * radius, dy.signum() * radius);
+                        lead_end = Point::new(tip.x - 2 * x, tip.y - 2 * y);
+                        Some(eda_model::schematic::InversionBubble {
+                            center: Point::new(tip.x - x, tip.y - y),
+                            radius,
+                        })
+                    } else {
+                        None
+                    };
                     pins.push(Pin {
+                        inversion,
                         hidden,
                         id: id(owner, "pin", num),
                         name: item.value("name")?.into(),
@@ -77,9 +122,8 @@ pub(super) fn symbol(sym: &Node, owner: &str) -> Result<(Vec<Pin>, Vec<SymbolStr
                     if hidden {
                         continue;
                     }
-                    if style == "clock" {
+                    if matches!(style, "clock" | "inverted_clock") {
                         let d = mm("0.635")?;
-                        let tip = Point::new(position.x + dx, position.y + dy);
                         let (x, y) = (dx.signum() * d, dy.signum() * d);
                         strokes.push(SymbolStroke {
                             id: id(owner, "clock", num),
@@ -95,13 +139,12 @@ pub(super) fn symbol(sym: &Node, owner: &str) -> Result<(Vec<Pin>, Vec<SymbolStr
                     if len == 0 {
                         continue;
                     }
-                    (
-                        vec![position, Point::new(position.x + dx, position.y + dy)],
-                        mm("0.15")?,
-                    )
+                    (vec![position, lead_end], mm("0.15")?)
                 }
-                "rectangle" | "polyline" => {
-                    let pts = if kind == "rectangle" {
+                "arc" | "rectangle" | "polyline" => {
+                    let pts = if kind == "arc" {
+                        symbol_arc(item)?
+                    } else if kind == "rectangle" {
                         let a = coord(item.one("start")?)?;
                         let b = coord(item.one("end")?)?;
                         vec![a, Point::new(b.x, a.y), b, Point::new(a.x, b.y), a]
@@ -230,6 +273,7 @@ fn pad(node: &Node, owner: &str) -> Result<FootprintPad> {
             }
         });
     Ok(FootprintPad {
+        footprint_only: false,
         corner_radius,
         process,
         id: id(owner, "pad", number),

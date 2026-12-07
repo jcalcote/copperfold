@@ -5465,6 +5465,14 @@ fn draw_symbol(
         }
         for pin in symbol.pins.iter().filter(|p| !p.hidden) {
             let at = view.screen(symbol_world(position, pin.position, rotation));
+            if let Some(bubble) = &pin.inversion {
+                let center = view.screen(symbol_world(position, bubble.center, rotation));
+                painter.circle_stroke(
+                    center,
+                    bubble.radius as f32 / NATIVE_PER_MM * view.camera.scale,
+                    Stroke::new((0.15 * view.camera.scale).max(0.8), color),
+                );
+            }
             // Imported pin leads are stored as two-point artwork strokes
             // beginning at the electrical hotspot.
             if let Some(end) =
@@ -5481,9 +5489,15 @@ fn draw_symbol(
                         _ => None,
                     })
             {
-                let shoulder = view.screen(symbol_world(position, end, rotation));
+                let lead_end = view.screen(symbol_world(position, end, rotation));
+                let shoulder = if let Some(bubble) = &pin.inversion {
+                    let center = view.screen(symbol_world(position, bubble.center, rotation));
+                    center + (center - lead_end)
+                } else {
+                    lead_end
+                };
                 if let Some(bounds) =
-                    draw_pin_number(painter, view, shoulder, at, &pin.number, color)
+                    draw_pin_number(painter, view, lead_end, at, &pin.number, color)
                 {
                     numbers.push(bounds);
                 }
@@ -5495,8 +5509,13 @@ fn draw_symbol(
                     let inward = (shoulder - at).normalized();
                     let vertical = inward.y.abs() > inward.x.abs();
                     let along = if vertical { -Vec2::Y } else { Vec2::X };
+                    let negated = pin
+                        .name
+                        .strip_prefix("~{")
+                        .and_then(|s| s.strip_suffix('}'))
+                        .filter(|s| !s.contains(['{', '}']));
                     let galley = painter.layout_no_wrap(
-                        pin.name.clone(),
+                        negated.unwrap_or(&pin.name).into(),
                         egui::FontId::proportional((1.27 * view.camera.scale).min(13.)),
                         color,
                     );
@@ -5511,6 +5530,12 @@ fn draw_symbol(
                     } else {
                         0.
                     };
+                    if negated.is_some() {
+                        painter.line_segment(
+                            [origin, origin + along * galley.size().x],
+                            Stroke::new(1., color),
+                        );
+                    }
                     painter
                         .add(egui::epaint::TextShape::new(origin, galley, color).with_angle(angle));
                 }

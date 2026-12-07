@@ -204,6 +204,7 @@ fn footprint_pad(n: &Node, fp_id: Id, logical: &Node) -> Result<FootprintPad> {
         _ => bail!("unsupported corner radius"),
     };
     Ok(FootprintPad {
+        footprint_only: false,
         corner_radius: None,
         process: None,
         mask_expansion: None,
@@ -220,7 +221,12 @@ fn footprint_pad(n: &Node, fp_id: Id, logical: &Node) -> Result<FootprintPad> {
 
 // LibrePCB attaches the signed arc sweep to the starting vertex. Bound the
 // sagitta to 0.005 mm before passing the polyline to the native legend and CAM.
-fn append_arc(vertices: &mut Vec<Point>, a: Point, b: Point, degrees: f64) -> Result<()> {
+pub(super) fn append_arc(
+    vertices: &mut Vec<Point>,
+    a: Point,
+    b: Point,
+    degrees: f64,
+) -> Result<()> {
     if degrees == 0.0 {
         return Ok(());
     }
@@ -589,6 +595,7 @@ impl LibrarySource for LibrePcb {
                 .context("signal has no device pad")?;
             let position = schematic_point(n)?;
             pins.push(Pin {
+                inversion: None,
                 hidden: false,
                 id: native_id("pin", id, pin_id),
                 name: signal.value("name")?.into(),

@@ -215,13 +215,21 @@ impl LibrarySource for Package {
         let mp = property(sym, "MP").unwrap_or(key);
         let owner = format!("{}\0{key}", property(sym, "MF").unwrap_or(""));
         let (pins, artwork) = geometry::symbol(sym, &owner)?;
-        let footprint = geometry::footprint(fp, &owner)?;
+        let mut footprint = geometry::footprint(fp, &owner)?;
         let mut notices = vec![
             "Native designator styling is used. Assembly and courtyard drawings are omitted."
                 .into(),
         ];
         if let Some(maker) = property(sym, "MF").or_else(|| property(sym, "MANUFACTURER")) {
             notices.push(format!("Manufacturer: {maker}"));
+        }
+        let pin_numbers: std::collections::HashSet<_> =
+            pins.iter().map(|p| p.number.as_str()).collect();
+        for pad in &mut footprint.pads {
+            if !pin_numbers.contains(pad.number.as_str()) {
+                pad.footprint_only = true;
+                notices.push(format!("Footprint pad {} has no source symbol pin. ECO retains the pad without a schematic net.", pad.number));
+            }
         }
         let step_model = self.model(fp, mp, &mut notices)?;
         let mut digest = Sha256::new();

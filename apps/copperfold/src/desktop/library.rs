@@ -365,6 +365,13 @@ pub(super) fn preview_models(
                     });
                 }
                 for p in symbol.pins.iter().filter(|p| !p.hidden) {
+                    if let Some(bubble) = &p.inversion {
+                        painter.circle_stroke(
+                            screen(bubble.center),
+                            bubble.radius as f32 * scale,
+                            Stroke::new(1., Color32::LIGHT_BLUE),
+                        );
+                    }
                     painter.circle_filled(screen(p.position), 4., color(&p.number));
                 }
                 if let Some(pin) = symbol

@@ -243,10 +243,10 @@ fn known_fields(kind: u8, stream: &str, tag: u16) -> Option<&'static [u16]> {
         (2, "Rules/Data", 47) => Some(&[1, 2, 3, 4, 5]),
         (3, "Symbols/Data", 20) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9]),
         (3, "Graphics/Data", 22) => Some(&[1, 2, 3, 4]),
-        (3, "Pins/Data", 21) => Some(&[1, 2, 3, 4, 5, 6, 7, 8]),
+        (3, "Pins/Data", 21) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9]),
         (4, "Graphics/Data", 32) => Some(&[1, 2, 3]),
         (4, "Footprints/Data", 30) => Some(&[1]),
-        (4, "Pads/Data", 31) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]),
+        (4, "Pads/Data", 31) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]),
         _ => None,
     }
 }
@@ -731,6 +731,13 @@ pub fn encode_symbols(model: &SymbolLibrary) -> Result<NativeDocument, FormatErr
                 number(6, pin.position.y),
                 boolean(7, pin.required),
             ];
+            if let Some(bubble) = &pin.inversion {
+                fields.push(text(
+                    9,
+                    &serde_json::to_string(bubble)
+                        .map_err(|e| FormatError::Invalid(e.to_string()))?,
+                ));
+            }
             if pin.hidden {
                 fields.push(boolean(8, true));
             }
@@ -811,6 +818,10 @@ pub fn decode_symbols(doc: &NativeDocument) -> Result<SymbolLibrary, FormatError
             .get(&owner)
             .ok_or_else(|| FormatError::Invalid("orphan symbol pin".into()))?;
         symbols[*index].pins.push(Pin {
+            inversion: optional(row, 9, 5)?
+                .map(serde_json::from_slice)
+                .transpose()
+                .map_err(|e| FormatError::Invalid(e.to_string()))?,
             hidden: optional(row, 8, 1)?.is_some_and(|b| b == [1]),
             id: row.id,
             number: read_text(row, 2)?,
@@ -869,6 +880,9 @@ pub fn encode_footprints(model: &FootprintLibrary) -> Result<NativeDocument, For
             ];
             if let Some(r) = pad.corner_radius {
                 fields.push(number(11, r));
+            }
+            if pad.footprint_only {
+                fields.push(boolean(13, true));
             }
             if let Some(process) = pad.process {
                 fields.push(text(
@@ -937,6 +951,7 @@ pub fn decode_footprints(doc: &NativeDocument) -> Result<FootprintLibrary, Forma
             _ => return Err(FormatError::Invalid("pad shape".into())),
         };
         footprints[*index].pads.push(FootprintPad {
+            footprint_only: optional(row, 13, 1)?.is_some_and(|b| b == [1]),
             corner_radius: read_optional_number(row, 11)?,
             process: optional(row, 12, 5)?
                 .map(serde_json::from_slice)
