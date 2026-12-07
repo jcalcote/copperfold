@@ -65,7 +65,47 @@ impl Default for SelectionFilter {
     }
 }
 
+/// Axis-aligned local extents rotate with the quarter-turn footprint transforms.
+#[derive(Clone, Copy)]
+pub(super) struct FootprintBody {
+    min: Point,
+    max: Point,
+}
+
+impl FootprintBody {
+    pub(super) fn from_model(fp: &eda_model::Footprint) -> Self {
+        let mut lo = Point::new(i64::MAX, i64::MAX);
+        let mut hi = Point::new(i64::MIN, i64::MIN);
+        let mut include = |p: Point, dx: i64, dy: i64| {
+            lo.x = lo.x.min(p.x - dx);
+            lo.y = lo.y.min(p.y - dy);
+            hi.x = hi.x.max(p.x + dx);
+            hi.y = hi.y.max(p.y + dy);
+        };
+        let margin = (NATIVE_PER_MM * 0.45).round() as i64;
+        for p in &fp.pads {
+            include(p.position, p.width / 2 + margin, p.height / 2 + margin);
+        }
+        for stroke in &fp.legend {
+            for &vertex in &stroke.vertices {
+                include(vertex, stroke.width / 2, stroke.width / 2);
+            }
+        }
+        if lo.x > hi.x {
+            lo = Point::new(-margin, -margin);
+            hi = Point::new(margin, margin);
+        }
+        Self { min: lo, max: hi }
+    }
+
+    pub(super) fn screen(self, c: &eda_model::BoardComponent, view: &View) -> Rect {
+        let screen = |p| view.screen(symbol_world(c.position, p, (c.rotation, c.bottom)));
+        Rect::from_two_pos(screen(self.min), screen(self.max))
+    }
+}
+
 pub(super) struct PcbWorkspace {
+    pub bodies: HashMap<Id, FootprintBody>,
     pub mode: LayerMode,
     pub enabled_modes: [bool; 3],
     pub filter: SelectionFilter,
@@ -81,6 +121,7 @@ pub(super) struct PcbWorkspace {
 impl Default for PcbWorkspace {
     fn default() -> Self {
         Self {
+            bodies: HashMap::new(),
             mode: LayerMode::Normal,
             enabled_modes: [true, false, false],
             filter: SelectionFilter::default(),
@@ -282,6 +323,51 @@ impl DesktopApp {
         }
     }
 
+    pub(super) fn component_hits<'a>(
+        &self,
+        state: &'a ProjectState,
+        view: &View,
+        pos: Pos2,
+    ) -> Vec<&'a eda_model::BoardComponent> {
+        if !self.pcb_ui.filter.components {
+            return Vec::new();
+        }
+        let mut hits: Vec<_> = state
+            .pcb
+            .components
+            .iter()
+            .filter_map(|c| {
+                let side = if c.bottom {
+                    Layer::BottomCopper
+                } else {
+                    Layer::TopCopper
+                };
+                if !self.pick_layer(side) {
+                    return None;
+                }
+                let rect = self.pcb_ui.bodies.get(&c.footprint_id)?.screen(c, view);
+                rect.expand(3.5).contains(pos).then_some((c, side, rect))
+            })
+            .collect();
+        hits.sort_by(|(a, side_a, ra), (b, side_b, rb)| {
+            rb.contains(pos)
+                .cmp(&ra.contains(pos))
+                .then_with(|| {
+                    (Some(b.id) == self.selection.single())
+                        .cmp(&(Some(a.id) == self.selection.single()))
+                })
+                .then_with(|| (*side_b == self.layer).cmp(&(*side_a == self.layer)))
+                .then_with(|| ra.area().total_cmp(&rb.area()))
+                .then_with(|| {
+                    view.screen(a.position)
+                        .distance_sq(pos)
+                        .total_cmp(&view.screen(b.position).distance_sq(pos))
+                })
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        hits.into_iter().map(|(c, _, _)| c).collect()
+    }
+
     pub(super) fn pick_candidates(
         &self,
         state: &ProjectState,
@@ -345,29 +431,11 @@ impl DesktopApp {
                 ));
             }
         }
-        if filter.components {
-            let mut components = state
-                .pcb
-                .components
-                .iter()
-                .filter(|c| {
-                    self.pick_layer(if c.bottom {
-                        Layer::BottomCopper
-                    } else {
-                        Layer::TopCopper
-                    })
-                })
-                .map(|c| (view.screen(c.position).distance(pos), c))
-                .collect::<Vec<_>>();
-            components.sort_by(|a, b| a.0.total_cmp(&b.0));
-            let tolerance = if hits.is_empty() { 24. } else { 6. };
-            hits.extend(
-                components
-                    .into_iter()
-                    .take_while(|(d, _)| *d < tolerance)
-                    .map(|(_, c)| (c.id, format!("Component · {}", c.designator))),
-            );
-        }
+        hits.extend(
+            self.component_hits(state, view, pos)
+                .into_iter()
+                .map(|c| (c.id, format!("Component · {}", c.designator))),
+        );
         hits
     }
     pub(super) fn workspace_dialogs(&mut self, ctx: &egui::Context) {

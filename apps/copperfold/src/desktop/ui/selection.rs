@@ -268,19 +268,11 @@ impl DesktopApp {
             let filter = self.pcb_ui.filter;
             let mask = u64::from(self.pick_layer(Layer::TopCopper))
                 | u64::from(self.pick_layer(Layer::BottomCopper)) << 1;
-            let pads: HashMap<_, _> = state
-                .pcb
-                .pads
-                .iter()
-                .map(|p| (p.id, p.component_id))
-                .collect();
+            let pads: HashSet<_> = state.pcb.pads.iter().map(|p| p.id).collect();
             let vias: HashSet<_> = state.pcb.vias.iter().map(|v| v.id).collect();
-            let mut footprints: HashMap<Id, Rect> = HashMap::new();
             for copper in eda_engine::geometry::copper(state) {
                 let shape = screen_shape(view, copper.shape);
-                let enabled = if let Some(owner) = pads.get(&copper.object_id) {
-                    let bounds = footprints.entry(*owner).or_insert(Rect::NOTHING);
-                    *bounds = bounds.union(extent(shape));
+                let enabled = if pads.contains(&copper.object_id) {
                     filter.pads
                 } else if vias.contains(&copper.object_id) {
                     filter.vias
@@ -297,29 +289,9 @@ impl DesktopApp {
                         Layer::BottomCopper
                     } else {
                         Layer::TopCopper
-                    }) {
-                        let mut r = footprints
-                            .get(&c.id)
-                            .copied()
-                            .unwrap_or_else(|| {
-                                Rect::from_center_size(view.screen(c.position), Vec2::ZERO)
-                            })
-                            .expand(view.camera.scale * 0.45);
-                        if let Some(fp) = state
-                            .footprints
-                            .footprints
-                            .iter()
-                            .find(|f| f.id == c.footprint_id)
-                        {
-                            for pt in fp.legend.iter().flat_map(|stroke| &stroke.vertices) {
-                                let off = eda_engine::geometry::rotate(*pt, c.rotation, c.bottom);
-                                r.extend_with(view.screen(Point::new(
-                                    c.position.x + off.x,
-                                    c.position.y + off.y,
-                                )));
-                            }
-                        }
-                        geom.add(c.id, rect_shape(r));
+                    }) && let Some(body) = self.pcb_ui.bodies.get(&c.footprint_id)
+                    {
+                        geom.add(c.id, rect_shape(body.screen(c, view)));
                     }
                 }
             }

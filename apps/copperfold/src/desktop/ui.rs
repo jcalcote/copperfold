@@ -658,6 +658,12 @@ impl DesktopApp {
                             for (&tab, ids) in &mut self.documents.selections {
                                 selection::retain_present(ids, &state, tab);
                             }
+                            self.pcb_ui.bodies = state
+                                .footprints
+                                .footprints
+                                .iter()
+                                .map(|fp| (fp.id, FootprintBody::from_model(fp)))
+                                .collect();
                             self.ratsnest = ratsnest(&state);
                             self.variants.refresh(&state);
                             self.documents.full_schematic = state
@@ -2889,7 +2895,7 @@ impl DesktopApp {
             if self.tool == Tool::Select && !self.dragging {
                 if response.secondary_clicked()
                     && let Some(pos) = response.interact_pointer_pos()
-                    && let Some(id) = component_at_with_radius(&state, self.tab, &view, pos, 8.)
+                    && let Some(id) = schematic_component_at(&state, &view, pos, 8.)
                     && state
                         .schematic
                         .components
@@ -3574,6 +3580,16 @@ impl DesktopApp {
                     );
                 }
             }
+            if !self.dragging
+                && !self.pcb_ui.click_to_place
+                && let Some(c) = self.component_hits(&state, &view, pos).first()
+                && (handle.is_none() || self.selection.single() == Some(c.id))
+            {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+                response
+                    .clone()
+                    .on_hover_text(format!("{} · drag to move component", c.designator));
+            }
             if let Some(error) = &slide_error {
                 self.blocked_feedback(&painter, &state, &view, pos, error, obstruction);
             }
@@ -3835,20 +3851,19 @@ impl DesktopApp {
                 let origin = ui
                     .input(|input| input.pointer.press_origin())
                     .unwrap_or(pointer);
-                let pad_pickup = if self.tab == Tab::Pcb
-                    && self.smart_component_snap
-                    && self.pcb_ui.filter.components
-                {
-                    component_pad_pickup(
-                        &state,
-                        &view,
-                        origin,
-                        self.pick_layer(Layer::TopCopper),
-                        self.pick_layer(Layer::BottomCopper),
-                    )
+                let body = if self.tab == Tab::Pcb {
+                    self.component_hits(&state, &view, origin).first().copied()
                 } else {
                     None
                 };
+                let pad_pickup = body.filter(|_| self.smart_component_snap).and_then(|part| {
+                    let fp = state
+                        .footprints
+                        .footprints
+                        .iter()
+                        .find(|f| f.id == part.footprint_id)?;
+                    component_pad_pickup(part, fp, &view, origin)
+                });
                 if self.tab.is_schematic() {
                     self.wire_vertex_drag = self
                         .selection
@@ -3877,8 +3892,11 @@ impl DesktopApp {
                             Point::new(0, a.y - pointer.y)
                         };
                     }
-                } else if let Some((id, _)) = pad_pickup {
-                    self.selection.replace(Some(id));
+                } else if let Some(c) = body.filter(|c| {
+                    Some(c.id) == self.selection.single()
+                        || pad_pickup.is_some_and(|(_, distance)| distance < 12.0)
+                }) {
+                    self.selection.replace(Some(c.id));
                 } else if self.tab == Tab::Pcb
                     && let Some(handle) = route_handle_at(
                         &state,
@@ -3903,28 +3921,11 @@ impl DesktopApp {
                         handle.name()
                     );
                 } else {
-                    let hit = component_at_with_radius(
-                        &state,
-                        self.tab,
-                        &view,
-                        origin,
-                        if self.tab.is_schematic() { 8. } else { 24. },
-                    )
-                    .filter(|id| {
-                        if self.tab.is_schematic() {
-                            return self.sch_filter.components;
-                        }
-                        self.tab != Tab::Pcb
-                            || self.pcb_ui.filter.components
-                                && state.pcb.components.iter().any(|c| {
-                                    c.id == *id
-                                        && self.pick_layer(if c.bottom {
-                                            Layer::BottomCopper
-                                        } else {
-                                            Layer::TopCopper
-                                        })
-                                })
-                    });
+                    let hit = if self.tab.is_schematic() && self.sch_filter.components {
+                        schematic_component_at(&state, &view, origin, 8.)
+                    } else {
+                        body.map(|c| c.id)
+                    };
                     self.selection.replace(hit);
                 }
                 let component = match self.tab {
@@ -3972,7 +3973,7 @@ impl DesktopApp {
                         .into();
                     }
                     self.drag_offset = if self.tab == Tab::Pcb {
-                        pad_pickup.map_or(Point::default(), |(_, offset)| offset)
+                        pad_pickup.map_or(Point::default(), |(offset, _)| offset)
                     } else {
                         Point::new(position.x - pointer.x, position.y - pointer.y)
                     };
@@ -3983,8 +3984,7 @@ impl DesktopApp {
                 && response.clicked()
                 && let Some(keep) = self.next_drag_mode
             {
-                if let Some(id) =
-                    component_at_with_radius(&state, Tab::Schematic, &view, pointer, 8.)
+                if let Some(id) = schematic_component_at(&state, &view, pointer, 8.)
                     && let Some(c) = state.schematic.components.iter().find(|c| c.id == id)
                 {
                     self.next_drag_mode = None;
@@ -4072,7 +4072,7 @@ impl DesktopApp {
                         let hit = self
                             .sch_filter
                             .components
-                            .then(|| component_at_with_radius(&state, self.tab, &view, pointer, 8.))
+                            .then(|| schematic_component_at(&state, &view, pointer, 8.))
                             .flatten()
                             .or_else(|| {
                                 self.sch_filter
@@ -5105,53 +5105,27 @@ fn object_position(state: &ProjectState, tab: Tab, id: Id) -> Option<Point> {
     }
 }
 
-// Return the origin offset that places the picked pad exactly under the
-// grid-snapped cursor. A closer component reference point wins the pickup.
+// Choose an anchor after picking the footprint so a nearby package cannot steal it.
 fn component_pad_pickup(
-    state: &ProjectState,
+    part: &eda_model::BoardComponent,
+    fp: &eda_model::Footprint,
     view: &View,
     pointer: Pos2,
-    top: bool,
-    bottom: bool,
-) -> Option<(Id, Point)> {
-    let parts = || {
-        state
-            .pcb
-            .components
-            .iter()
-            .filter(|c| if c.bottom { bottom } else { top })
-    };
-    let mut distance = 12.0_f32.powi(2);
-    for part in parts() {
-        distance = distance.min(view.screen(part.position).distance_sq(pointer));
-    }
-    let footprints: HashMap<_, _> = state
-        .footprints
-        .footprints
+) -> Option<(Point, f32)> {
+    let origin_distance = view.screen(part.position).distance(pointer);
+    fp.pads
         .iter()
-        .map(|f| (f.id, f))
-        .collect();
-    let mut nearest = None;
-    for part in parts() {
-        let Some(fp) = footprints.get(&part.footprint_id) else {
-            continue;
-        };
-        for pad in &fp.pads {
-            let local = eda_engine::geometry::rotate(pad.position, part.rotation, part.bottom);
-            let center = Point::new(part.position.x + local.x, part.position.y + local.y);
-            let gap = view.screen(center).distance_sq(pointer);
-            if gap < distance {
-                distance = gap;
-                nearest = Some((part.id, Point::new(-local.x, -local.y)));
-            }
-        }
-    }
-    nearest
+        .filter_map(|pad| {
+            let offset = eda_engine::geometry::rotate(pad.position, part.rotation, part.bottom);
+            let center = Point::new(part.position.x + offset.x, part.position.y + offset.y);
+            let distance = view.screen(center).distance(pointer);
+            (distance < origin_distance).then_some((Point::new(-offset.x, -offset.y), distance))
+        })
+        .min_by(|a, b| a.1.total_cmp(&b.1))
 }
 
-fn component_at_with_radius(
+fn schematic_component_at(
     state: &ProjectState,
-    tab: Tab,
     view: &View,
     pointer: Pos2,
     radius: f32,
@@ -5188,20 +5162,8 @@ fn component_at_with_radius(
         }
         (component.id, gap)
     });
-    let pcb = state.pcb.components.iter().map(|component| {
-        (
-            component.id,
-            view.screen(component.position).distance_sq(pointer),
-        )
-    });
-    let nearest = match tab {
-        Tab::Schematic | Tab::Child(_) => {
-            schematic.min_by(|left, right| left.1.total_cmp(&right.1))
-        }
-        Tab::Pcb => pcb.min_by(|left, right| left.1.total_cmp(&right.1)),
-        Tab::OutputJob => None,
-    };
-    nearest
+    schematic
+        .min_by(|left, right| left.1.total_cmp(&right.1))
         .filter(|(_, gap)| *gap <= radius.powi(2))
         .map(|(id, _)| id)
 }
@@ -6496,9 +6458,9 @@ fn ratsnest(state: &ProjectState) -> Vec<(Id, Point, Point)> {
 #[cfg(test)]
 mod workspace_tests {
     use super::{
-        Camera, ComponentDraft, CornerStyle, Tab, View, bounds, component_at_with_radius,
-        corner_path, grid_display_stride, grid_native_step, label_ink_penalty, next_designator,
-        object_position, ratsnest, schematic_hotspot_at, symbol_body_corners, symbol_world,
+        Camera, ComponentDraft, CornerStyle, Tab, View, bounds, corner_path, grid_display_stride,
+        grid_native_step, label_ink_penalty, next_designator, object_position, ratsnest,
+        schematic_component_at, schematic_hotspot_at, symbol_body_corners, symbol_world,
         sync_component_draft, visible_canvas, wire_segment_at, wire_vertex_at,
     };
     use eda_model::Point;
@@ -6601,7 +6563,7 @@ mod workspace_tests {
             .expect("fixture component");
         let original = View { rect, camera }.screen(component.position);
         assert_eq!(
-            component_at_with_radius(&state, Tab::Schematic, &View { rect, camera }, original, 8.),
+            schematic_component_at(&state, &View { rect, camera }, original, 8.),
             Some(component.id)
         );
         let pan = Vec2::new(40.0, -25.0);
@@ -6635,6 +6597,57 @@ mod workspace_tests {
     }
 
     #[test]
+    fn dip_body_covers_both_pin_rows_and_the_space_between_after_rotation_and_flip() {
+        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/libraries/kicad-74hc02");
+        let part = eda_engine::library::open_source("snapmagic", folder.to_str().unwrap())
+            .unwrap()
+            .resolve("74HC02")
+            .unwrap();
+        let fp = &part.footprint;
+        let pin = |n: &str| fp.pads.iter().find(|p| p.number == n).unwrap().position;
+        let (first, last) = (pin("1"), pin("8"));
+        let middle = Point::new((first.x + last.x) / 2, (first.y + last.y) / 2);
+        let mut placed = eda_model::BoardComponent {
+            id: eda_model::Id::new_v4(),
+            source_component_id: eda_model::Id::new_v4(),
+            pending_gate_swap: None,
+            legend: None,
+            footprint_id: fp.id,
+            position: Point::new(24_000_000, 2_000_000),
+            rotation: 0,
+            bottom: false,
+            designator: "U1".into(),
+        };
+        let body = super::FootprintBody::from_model(fp);
+        for scale in [8., 32.] {
+            let view = View {
+                rect: Rect::from_min_size(Pos2::ZERO, Vec2::new(800., 600.)),
+                camera: Camera {
+                    center: Vec2::ZERO,
+                    scale,
+                    vertical: -1.,
+                },
+            };
+            for rotation in [0, 90, 180, 270] {
+                for bottom in [true, false] {
+                    placed.rotation = rotation;
+                    placed.bottom = bottom;
+                    let screen = |local| {
+                        view.screen(symbol_world(placed.position, local, (rotation, bottom)))
+                    };
+                    let rect = body.screen(&placed, &view);
+                    assert!(screen(middle).distance(screen(first)) > 24.);
+                    for p in [middle, first, last, pin("7"), pin("14")] {
+                        assert!(rect.contains(screen(p)));
+                    }
+                    assert!(!rect.contains(screen(Point::new(last.x + 10_000_000, middle.y))));
+                }
+            }
+        }
+    }
+
+    #[test]
     fn smart_component_pickup_uses_the_transformed_pad_or_the_closer_origin() {
         let project = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../fixtures/catalog_power_io/design.edaproj");
@@ -6647,7 +6660,13 @@ mod workspace_tests {
             .unwrap();
         part.rotation = 90;
         part.bottom = true;
-        let (id, origin) = (part.id, part.position);
+        let origin = part.position;
+        let fp = state
+            .footprints
+            .footprints
+            .iter()
+            .find(|f| f.id == part.footprint_id)
+            .unwrap();
         let view = View {
             rect: Rect::from_min_size(Pos2::ZERO, Vec2::new(800., 600.)),
             camera: Camera {
@@ -6657,13 +6676,13 @@ mod workspace_tests {
             },
         };
         assert_eq!(
-            super::component_pad_pickup(&state, &view, view.screen(origin), true, true),
+            super::component_pad_pickup(part, fp, &view, view.screen(origin)),
             None
         );
         let pad = Point::new(origin.x, origin.y - 344_488);
         assert_eq!(
-            super::component_pad_pickup(&state, &view, view.screen(pad), true, true),
-            Some((id, Point::new(0, 344_488)))
+            super::component_pad_pickup(part, fp, &view, view.screen(pad)),
+            Some((Point::new(0, 344_488), 0.))
         );
     }
 
@@ -6922,7 +6941,7 @@ mod workspace_tests {
             (component.rotation, component.mirrored),
         ));
         assert_eq!(
-            component_at_with_radius(&state, Tab::Schematic, &view, pointer, 8.),
+            schematic_component_at(&state, &view, pointer, 8.),
             Some(component.id)
         );
     }
