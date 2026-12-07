@@ -269,6 +269,14 @@ pub enum Command {
         sheet_id: Option<Id>,
         strict_matching: bool,
     },
+    StageBoardGateSwap {
+        first: Id,
+        second: Id,
+    },
+    ResolveBoardGateSwap {
+        board_component_id: Id,
+        back_annotate: bool,
+    },
     SwapPackageUnits {
         first: Id,
         second: Id,
@@ -2478,6 +2486,57 @@ fn apply(state: &mut ProjectState, command: Command) -> Result<ApplyEffects, Eng
             }
             Ok((changed, vec![state.schematic.id], vec![]))
         }
+        Command::StageBoardGateSwap { first, second } => {
+            let changed = crate::multipart::stage_board_swap(state, first, second)?;
+            Ok((changed, vec![state.pcb.id], vec![]))
+        }
+        Command::ResolveBoardGateSwap {
+            board_component_id,
+            back_annotate,
+        } => {
+            let board = state
+                .pcb
+                .components
+                .iter()
+                .find(|c| c.id == board_component_id)
+                .ok_or(EngineError::UnknownId)?;
+            let swap = board.pending_gate_swap.ok_or(EngineError::StaleEco)?;
+            let mut changed = vec![board_component_id];
+            let mut docs = vec![state.pcb.id];
+            if back_annotate {
+                let current = |id| {
+                    state
+                        .schematic
+                        .components
+                        .iter()
+                        .find(|c| c.id == id && c.physical_id() == board.source_component_id)
+                        .map(|c| c.symbol_id)
+                };
+                if current(swap.first) != Some(swap.first_symbol)
+                    || current(swap.second) != Some(swap.second_symbol)
+                {
+                    return Err(EngineError::StaleEco);
+                }
+                let (ids, _, _) = apply(
+                    state,
+                    Command::SwapPackageUnits {
+                        first: swap.first,
+                        second: swap.second,
+                    },
+                )?;
+                crate::multipart::check_board_assignments(state, swap.first, swap.second)?;
+                changed.extend(ids);
+                docs.push(state.schematic.id);
+            }
+            state
+                .pcb
+                .components
+                .iter_mut()
+                .find(|c| c.id == board_component_id)
+                .unwrap()
+                .pending_gate_swap = None;
+            Ok((changed, docs, vec![]))
+        }
         Command::SwapPackageUnits { first, second } => {
             let indices = [first, second]
                 .map(|id| state.schematic.components.iter().position(|p| p.id == id));
@@ -3208,6 +3267,14 @@ fn apply(state: &mut ProjectState, command: Command) -> Result<ApplyEffects, Eng
             proposal,
             enabled_row_ids,
         } => {
+            if state
+                .pcb
+                .components
+                .iter()
+                .any(|c| c.pending_gate_swap.is_some())
+            {
+                return Err(EngineError::LibraryImport("Review the pending board gate swap in Design → Update Schematics before executing a forward ECO".into()));
+            }
             if proposal.schematic_revision != state.schematic.revision
                 || proposal.symbol_revision != state.symbols.revision
                 || proposal.footprint_revision != state.footprints.revision

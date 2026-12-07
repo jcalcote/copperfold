@@ -139,7 +139,7 @@ impl NetChange {
     }
 }
 
-fn islands(state: &ProjectState, nets: &[Net]) -> Vec<CopperIsland> {
+pub(crate) fn islands(state: &ProjectState, nets: &[Net]) -> Vec<CopperIsland> {
     let all = copper(state);
     let tracks: HashSet<_> = state.pcb.tracks.iter().map(|t| t.id).collect();
     let vias: HashSet<_> = state.pcb.vias.iter().map(|v| v.id).collect();

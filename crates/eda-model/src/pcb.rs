@@ -30,6 +30,8 @@ pub struct MountingHole {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BoardComponent {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_gate_swap: Option<GateSwap>,
     pub id: Id,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub legend: Option<DesignatorStyle>,
@@ -39,6 +41,15 @@ pub struct BoardComponent {
     pub rotation: u16,
     pub bottom: bool,
     pub designator: String,
+}
+
+/// Occurrences and their reviewed pre-swap definitions, saved with the board.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GateSwap {
+    pub first: Id,
+    pub second: Id,
+    pub first_symbol: Id,
+    pub second_symbol: Id,
 }
 
 /// Manual text geometry in footprint-local coordinates and native lengths.

@@ -344,6 +344,7 @@ pub struct DesktopApp {
     symbol: Option<Id>,
     unit_editor: Option<library_units::UnitEditor>,
     gate_swap: Option<(Id, Id, ProjectRevision)>,
+    review_back_annotation: bool,
     pack_sheet_only: bool,
     pack_strict: bool,
     part_change: Option<(Id, Id, ProjectRevision)>,
@@ -519,6 +520,7 @@ impl DesktopApp {
             symbol: None,
             unit_editor: None,
             gate_swap: None,
+            review_back_annotation: false,
             pack_sheet_only: false,
             pack_strict: false,
             part_change: None,
@@ -1268,6 +1270,10 @@ impl DesktopApp {
                 self.hierarchy_menu(ui);
                 if active && self.tab.is_schematic() && ui.button("Update PCB Document").clicked() {
                     self.propose();
+                    ui.close();
+                }
+                if active && self.tab == Tab::Pcb && ui.button("Update Schematics…").clicked() {
+                    self.review_back_annotation = true;
                     ui.close();
                 }
                 if active && self.tab == Tab::Pcb && ui.button("Edit Board Shape").clicked() {
@@ -4742,6 +4748,7 @@ impl eframe::App for DesktopApp {
         self.review_part_change(ui.ctx());
         self.edit_library_units(ui.ctx());
         self.review_gate_swap(ui.ctx());
+        self.back_annotation_dialog(ui.ctx());
         if self.library_browser.open
             && let Some((part, chosen, symbol_id)) = self.library_browser.show(ui.ctx())
         {

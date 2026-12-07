@@ -52,6 +52,11 @@ fn compatible(a: &Symbol, b: &Symbol) -> bool {
     };
     x.family == y.family
         && x.style == y.style
+        && a.artwork.len() == b.artwork.len()
+        && a.artwork
+            .iter()
+            .zip(&b.artwork)
+            .all(|(a, b)| a.width == b.width && a.filled == b.filled && a.vertices == b.vertices)
         && a.pins.len() == b.pins.len()
         && a.pins.iter().all(|p| {
             b.pins.iter().any(|q| {
@@ -59,6 +64,9 @@ fn compatible(a: &Symbol, b: &Symbol) -> bool {
                     && p.name == q.name
                     && p.electrical_type == q.electrical_type
                     && p.inversion == q.inversion
+                    && p.shared == q.shared
+                    && p.hidden_net == q.hidden_net
+                    && p.hidden == q.hidden
             })
         })
 }
@@ -280,4 +288,215 @@ pub(crate) fn update_definitions(
     eda_format::project_io::validate_project(state)
         .map_err(|e| EngineError::LibraryImport(e.to_string()))?;
     Ok(ids)
+}
+
+fn gate_occurrences(
+    state: &ProjectState,
+    first: Id,
+    second: Id,
+) -> Result<[&eda_model::Component; 2], EngineError> {
+    let component = |id| {
+        state
+            .schematic
+            .components
+            .iter()
+            .find(|c| c.id == id)
+            .ok_or(EngineError::UnknownId)
+    };
+    let (a, b) = (component(first)?, component(second)?);
+    if a.id == b.id
+        || a.package_id.is_none()
+        || a.package_id != b.package_id
+        || a.part_options.lock_part
+        || b.part_options.lock_part
+        || !interchangeable(state, a.symbol_id, b.symbol_id)
+    {
+        return Err(EngineError::LibraryImport(
+            "Choose two interchangeable unlocked gates of one package".into(),
+        ));
+    }
+    Ok([a, b])
+}
+
+/// Check only the affected gates. A change elsewhere does not invalidate a swap.
+pub(crate) fn check_board_assignments(
+    state: &ProjectState,
+    first: Id,
+    second: Id,
+) -> Result<(), EngineError> {
+    let [a, _] = gate_occurrences(state, first, second)?;
+    let board = state
+        .pcb
+        .components
+        .iter()
+        .find(|p| {
+            p.source_component_id == a.physical_id() && Some(p.footprint_id) == a.footprint_id
+        })
+        .ok_or(EngineError::MissingLibraryObject)?;
+    for net in crate::connectivity::compile(state) {
+        for pin in net
+            .pins
+            .iter()
+            .filter(|p| p.component_id == first || p.component_id == second)
+        {
+            let fp = crate::eco::mapped_footprint_pad(
+                state,
+                pin.component_id,
+                pin.symbol_pin_id,
+                &pin.number,
+            );
+            let pad = state
+                .pcb
+                .pads
+                .iter()
+                .find(|p| p.component_id == board.id && Some(p.footprint_pad_id) == fp)
+                .ok_or(EngineError::MissingLibraryObject)?;
+            let actual = state
+                .pcb
+                .nets
+                .iter()
+                .find(|n| Some(n.id) == pad.net_id)
+                .map(|n| n.name.as_str());
+            if net.names.len() > 1 || actual != net.names.first().map(String::as_str) {
+                return Err(EngineError::LibraryImport(format!(
+                    "Pad {} and its schematic connection differ. Review the design changes before swapping.",
+                    pad.number
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn stage_board_swap(
+    state: &mut ProjectState,
+    first: Id,
+    second: Id,
+) -> Result<Vec<Id>, EngineError> {
+    let [a, b] = gate_occurrences(state, first, second)?;
+    let board = state
+        .pcb
+        .components
+        .iter()
+        .find(|p| p.source_component_id == a.physical_id())
+        .ok_or(EngineError::MissingLibraryObject)?;
+    let board_id = board.id;
+    if board.pending_gate_swap.is_some() {
+        return Err(EngineError::LibraryImport(
+            "Resolve the pending swap for this package first".into(),
+        ));
+    }
+    check_board_assignments(state, first, second)?;
+    let swap = eda_model::pcb::GateSwap {
+        first,
+        second,
+        first_symbol: a.symbol_id,
+        second_symbol: b.symbol_id,
+    };
+    let symbol = |id| {
+        state
+            .symbols
+            .symbols
+            .iter()
+            .find(|s| s.id == id)
+            .ok_or(EngineError::MissingLibraryObject)
+    };
+    let (left, right) = (symbol(a.symbol_id)?, symbol(b.symbol_id)?);
+    let pad = |c: &eda_model::Component, p: &eda_model::Pin| {
+        let fp = crate::eco::mapped_footprint_pad(state, c.id, p.id, &p.number);
+        state
+            .pcb
+            .pads
+            .iter()
+            .find(|q| q.component_id == board_id && Some(q.footprint_pad_id) == fp)
+            .ok_or(EngineError::MissingLibraryObject)
+    };
+    let mut moves = HashMap::new();
+    for p in &left.pins {
+        let q = right
+            .pins
+            .iter()
+            .find(|q| {
+                q.position == p.position
+                    && q.name == p.name
+                    && q.electrical_type == p.electrical_type
+                    && q.shared == p.shared
+            })
+            .ok_or(EngineError::InvalidGeometry)?;
+        let (from, to) = (pad(a, p)?, pad(b, q)?);
+        if from.net_id != to.net_id {
+            for (terminal, net) in [(from, to.net_id), (to, from.net_id)] {
+                if moves
+                    .insert(terminal.id, net)
+                    .is_some_and(|previous| previous != net)
+                {
+                    return Err(EngineError::InvalidGeometry);
+                }
+            }
+        }
+    }
+    let mut copper = HashMap::new();
+    let owners: HashMap<_, _> = state.pcb.pads.iter().map(|p| (p.id, p.net_id)).collect();
+    for island in crate::eco::routed_islands(state, &state.pcb.nets) {
+        if !island.pads.iter().any(|id| moves.contains_key(id)) {
+            continue;
+        }
+        let nets: HashSet<_> = island
+            .pads
+            .iter()
+            .filter_map(|p| moves.get(p).or_else(|| owners.get(p)))
+            .copied()
+            .collect();
+        let mut targets = nets.into_iter();
+        let target=targets.next().flatten().filter(|_|targets.next().is_none()).ok_or_else(||EngineError::LibraryImport("A routed connection would bridge the swapped gates. Unroute that connection before swapping.".into()))?;
+        copper.extend(
+            island
+                .tracks
+                .into_iter()
+                .chain(island.vias)
+                .map(|id| (id, target)),
+        );
+    }
+    let mut changed = vec![board_id];
+    for p in &mut state.pcb.pads {
+        if let Some(net) = moves.get(&p.id) {
+            p.net_id = *net;
+            changed.push(p.id);
+        }
+    }
+    for net in &mut state.pcb.nets {
+        if net.member_pad_ids.iter().any(|p| moves.contains_key(p))
+            || moves.values().any(|id| *id == Some(net.id))
+        {
+            net.member_pad_ids = state
+                .pcb
+                .pads
+                .iter()
+                .filter(|p| p.net_id == Some(net.id))
+                .map(|p| p.id)
+                .collect();
+            net.member_pad_ids.sort();
+            changed.push(net.id);
+        }
+    }
+    for (id, net) in state
+        .pcb
+        .tracks
+        .iter_mut()
+        .map(|t| (t.id, &mut t.net_id))
+        .chain(state.pcb.vias.iter_mut().map(|v| (v.id, &mut v.net_id)))
+    {
+        if let Some(target) = copper.get(&id) {
+            *net = *target;
+            changed.push(id);
+        }
+    }
+    state
+        .pcb
+        .components
+        .iter_mut()
+        .find(|p| p.id == board_id)
+        .unwrap()
+        .pending_gate_swap = Some(swap);
+    Ok(changed)
 }

@@ -370,6 +370,11 @@ impl DesktopApp {
             .iter()
             .filter(|c| c.package_id == Some(board.source_component_id))
             .collect();
+        if board.pending_gate_swap.is_some()
+            && ui.button("Review pending schematic update…").clicked()
+        {
+            self.review_back_annotation = true;
+        }
         if units.is_empty() {
             return;
         }
@@ -391,7 +396,10 @@ impl DesktopApp {
                     .find(|s| s.id == c.sheet_id)
                     .map_or("", |s| s.name.as_str());
                 ui.label(format!("{} · {sheet}", label(c)));
-                for other in &units[i + 1..] {
+                for other in units[i + 1..]
+                    .iter()
+                    .filter(|_| board.pending_gate_swap.is_none())
+                {
                     if !c.part_options.lock_part
                         && !other.part_options.lock_part
                         && eda_engine::multipart::interchangeable(
@@ -444,17 +452,88 @@ impl DesktopApp {
                     ui.label(format!("Pad {} ↔ pad {}", pin.number, other.number));
                 }
             }
-            ui.label("Apply the gate assignments on the schematic, then review their pad net changes in Update PCB Document.");
-            apply = ui.button("Apply gate swap").clicked();
+            ui.label("Exchange these PCB pad nets and their connected copper. Design → Update Schematics transfers the part assignments back to the drawing.");
+            apply = ui.button("Swap on PCB").clicked();
             if ui.button("Cancel").clicked() { self.gate_swap = None; }
         });
         if apply {
             if self.revision == Some(rev) {
-                self.execute(Command::SwapPackageUnits { first, second });
+                if self.execute_result(Command::StageBoardGateSwap { first, second }) {
+                    self.status = "Gates swapped on PCB. Use Design → Update Schematics to review the part assignments.".into();
+                }
             } else {
                 self.status = "Project changed. Review the gate assignments again.".into();
             }
             self.gate_swap = None;
+        }
+    }
+}
+
+impl DesktopApp {
+    pub(super) fn back_annotation_dialog(&mut self, ctx: &egui::Context) {
+        if !self.review_back_annotation {
+            return;
+        }
+        let Some(state) = &self.state else {
+            return;
+        };
+        let mut open = true;
+        let mut action = None;
+        egui::Window::new("Update Schematics · Engineering Change Order")
+            .open(&mut open)
+            .show(ctx, |ui| {
+                let mut rows = 0;
+                for board in &state.pcb.components {
+                    let Some(swap) = board.pending_gate_swap else {
+                        continue;
+                    };
+                    rows += 1;
+                    let label = |id: Id| {
+                        state
+                            .symbols
+                            .symbols
+                            .iter()
+                            .find(|s| s.id == id)
+                            .map_or_else(
+                                || id.to_string(),
+                                |s| s.part_designator(&board.designator),
+                            )
+                    };
+                    ui.push_id(board.id, |ui| {
+                        let left = label(swap.first_symbol);
+                        let right = label(swap.second_symbol);
+                        ui.strong(format!("Change sub-part IDs · {left} ↔ {right}"));
+                        ui.horizontal(|ui| {
+                            if ui.button("Execute schematic change").clicked() {
+                                action = Some((board.id, true));
+                            }
+                            if ui
+                                .button("Discard request")
+                                .on_hover_text("Keep PCB edits for review in Update PCB Document")
+                                .clicked()
+                            {
+                                action = Some((board.id, false));
+                            }
+                        });
+                    });
+                }
+                if rows == 0 {
+                    ui.label("No PCB gate swaps await a schematic update.");
+                }
+            });
+        self.review_back_annotation = open;
+        if let Some((board_component_id, back_annotate)) = action
+            && self.execute_result(Command::ResolveBoardGateSwap {
+                board_component_id,
+                back_annotate,
+            })
+        {
+            self.status = if back_annotate {
+                "Applied PCB gate assignments to the schematic"
+            } else {
+                "Discarded the back-annotation request. PCB pad assignments are retained."
+            }
+            .into();
         }
     }
 }

@@ -235,7 +235,7 @@ fn known_fields(kind: u8, stream: &str, tag: u16) -> Option<&'static [u16]> {
         (1, "Main", 6) => Some(&[1, 2, 3]),
         (2, "Board/Data", 40) => Some(&[1, 2]),
         (2, "Board/Data", 48) => Some(&[1, 2, 3]),
-        (2, "Components/Data", 41) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]),
+        (2, "Components/Data", 41) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]),
         (2, "Pads/Data", 42) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]),
         (2, "Nets/Data", 43) => Some(&[1, 2]),
         (2, "Tracks/Data", 44) => Some(&[1, 2, 3, 4]),
@@ -1076,6 +1076,17 @@ pub fn encode_pcb(model: &Pcb) -> Result<NativeDocument, FormatError> {
             small(6, u16::from(component.bottom)),
             text(7, &component.designator),
         ];
+        if let Some(swap) = component.pending_gate_swap {
+            fields.push(uuids(
+                14,
+                &[
+                    swap.first,
+                    swap.second,
+                    swap.first_symbol,
+                    swap.second_symbol,
+                ],
+            )?);
+        }
         if let Some(style) = component.legend {
             if !style.valid() {
                 return Err(FormatError::Invalid("designator style".into()));
@@ -1224,6 +1235,19 @@ pub fn decode_pcb(doc: &NativeDocument) -> Result<Pcb, FormatError> {
             None
         };
         components.push(BoardComponent {
+            pending_gate_swap: if row.fields.iter().any(|f| f.id == 14) {
+                let [first, second, first_symbol, second_symbol] = read_uuids(row, 14)?
+                    .try_into()
+                    .map_err(|_| FormatError::Invalid("part swap identities".into()))?;
+                Some(eda_model::pcb::GateSwap {
+                    first,
+                    second,
+                    first_symbol,
+                    second_symbol,
+                })
+            } else {
+                None
+            },
             legend,
             id: row.id,
             source_component_id: read_uuid(row, 1)?,

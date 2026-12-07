@@ -79,6 +79,8 @@ impl Command {
             Self::UpdateLibraryUnits { .. } => "Edit library parts",
             Self::SetPartOptions { .. } => "Edit package annotation options",
             Self::PackComponents { .. } => "Pack schematic components",
+            Self::StageBoardGateSwap { .. } => "Swap PCB gates",
+            Self::ResolveBoardGateSwap { .. } => "Resolve board gate swap",
             Self::SwapPackageUnits { .. } => "Swap package gates",
             Self::SetComponentUnit { .. } => "Change schematic part",
             Self::SetComponent { .. } => "Edit component properties",

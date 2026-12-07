@@ -663,3 +663,108 @@ fn transferring_one_gate_and_saving_a_package_rename_keeps_both_files_consistent
     first.symbols.push(repeated);
     assert!(eda_format::project_io::validate_project(&s).is_err());
 }
+
+#[test]
+fn board_gate_swap_reassigns_attached_copper_and_survives_reopen_before_back_annotation() {
+    let (mut e, part) = gates();
+    let a = put(&mut e, part.symbol.id, None, "U1");
+    let sb = part
+        .other_units
+        .iter()
+        .find(|s| s.unit.is_some_and(|u| u.number == 2 && u.style == 1))
+        .unwrap();
+    let b = put(&mut e, sb.id, a.package_id, "U1");
+    for (gate, symbol, pin, name) in [(&a, &part.symbol, "1", "OUT_A"), (&b, sb, "4", "OUT_B")] {
+        let p = symbol
+            .pins
+            .iter()
+            .find(|p| p.number == pin)
+            .unwrap()
+            .position;
+        apply(
+            &mut e,
+            Command::PlaceNetLabel {
+                sheet_id: gate.sheet_id,
+                position: at(gate.position.x + p.x, gate.position.y + p.y),
+                name: name.into(),
+            },
+        );
+    }
+    transfer(&mut e);
+    let mut s = e.snapshot().clone();
+    let land = s.pcb.pads.iter().find(|p| p.number == "1").unwrap();
+    let center = eda_engine::geometry::lands(&s)
+        .iter()
+        .find(|p| p.object_id == land.id)
+        .unwrap()
+        .shape
+        .center();
+    let out_a = land.net_id.unwrap();
+    let out_b = s.pcb.nets.iter().find(|p| p.name == "OUT_B").unwrap().id;
+    s.pcb.tracks.push(eda_model::Track {
+        id: eda_model::Id::new_v4(),
+        net_id: out_a,
+        layer: eda_model::Layer::TopCopper,
+        width: 50_000,
+        vertices: vec![center, Point::new(center.x - 200_000, center.y)],
+    });
+    let mut e = Engine::new(s);
+    apply(
+        &mut e,
+        Command::StageBoardGateSwap {
+            first: a.id,
+            second: b.id,
+        },
+    );
+    let state = e.snapshot();
+    assert_eq!(state.pcb.tracks[0].net_id, out_b);
+    assert_eq!(state.schematic.components[0].symbol_id, a.symbol_id);
+    let board = state.pcb.components[0].id;
+    assert!(state.pcb.components[0].pending_gate_swap.is_some());
+    assert_eq!(
+        state
+            .pcb
+            .pads
+            .iter()
+            .find(|p| p.number == "4")
+            .unwrap()
+            .net_id,
+        Some(out_a)
+    );
+    let temp = tempfile::tempdir().unwrap();
+    let file = temp.path().join("swapped.edaproj");
+    eda_format::project_io::save_all(&file, state).unwrap();
+    let mut e = Engine::new(eda_format::project_io::load_project(&file).unwrap());
+    let resolve = || Command::ResolveBoardGateSwap {
+        board_component_id: board,
+        back_annotate: true,
+    };
+    apply(&mut e, resolve());
+    let s = e.snapshot();
+    assert_eq!(
+        s.schematic
+            .components
+            .iter()
+            .find(|p| p.id == a.id)
+            .unwrap()
+            .symbol_id,
+        b.symbol_id
+    );
+    assert!(s.pcb.components[0].pending_gate_swap.is_none());
+    assert!(eco::propose(s, e.revision()).rows.is_empty());
+    assert!(e.related_documents(&[s.pcb.id]).contains(&s.schematic.id));
+    let transaction_id = e.undo_tip().unwrap();
+    apply(&mut e, Command::Undo { transaction_id });
+    assert!(e.snapshot().pcb.components[0].pending_gate_swap.is_some());
+    let bad = Command::DeleteSchematicComponent { component_id: a.id };
+    apply(&mut e, bad);
+    assert!(e.execute(e.revision(), resolve()).is_err());
+    apply(
+        &mut e,
+        Command::ResolveBoardGateSwap {
+            board_component_id: board,
+            back_annotate: false,
+        },
+    );
+    assert!(e.snapshot().pcb.components[0].pending_gate_swap.is_none());
+}

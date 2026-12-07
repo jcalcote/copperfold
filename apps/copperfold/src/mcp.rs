@@ -180,6 +180,9 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
     ) {
         properties.insert("sheet_id".into(),json!({"type":["string","null"],"description":"Optional schematic sheet UUID to scope the previewed change"}));
     }
+    if tool == "eda.pcb_resolve_gate_swap" {
+        properties.insert("back_annotate".into(), json!({"type":"boolean"}));
+    }
     if tool == "eda.schematic_add_component" {
         properties.insert("package_id".into(),json!({"type":"string","description":"Existing physical package UUID for another unit; omit to start a package"}));
         properties.insert("mirrored".into(), json!({"type":"boolean"}));
@@ -260,6 +263,8 @@ fn definitions() -> Vec<Tool> {
         ("eda.library_update_units","Update a complete native unit family, preserving used pin identities and footprint mapping.",vec!["expected_revision","family_id","units"]),
         ("eda.schematic_set_part_options","Set a unit lock, package designator lock, and common PartId matching value.",vec!["expected_revision","component_id","options"]),
         ("eda.schematic_pack_components","Pack compatible unannotated units into existing allocated packages.",vec!["expected_revision","strict_matching"]),
+        ("eda.pcb_stage_gate_swap","Exchange pad nets and their attached copper on two interchangeable gates. Save or review the pending back-annotation.",vec!["expected_revision","first","second"]),
+        ("eda.pcb_resolve_gate_swap","Apply a pending board gate swap to the schematic, or discard its back-annotation request.",vec!["expected_revision","board_component_id","back_annotate"]),
         ("eda.schematic_swap_package_units","Exchange the physical slots of two interchangeable placed gates.",vec!["expected_revision","first","second"]),
         ("eda.schematic_set_component_unit","Change a placed unit to another available unit within its package.",vec!["expected_revision","component_id","symbol_id"]),
         ("eda.schematic_add_component", "Add a component; provide expected_revision, sheet_id, symbol_id, position, rotation, designator, and value.", vec!["expected_revision", "sheet_id", "symbol_id", "position", "rotation", "designator", "value"]),
@@ -421,6 +426,8 @@ impl EdaMcp {
                     "eda.library_update_units"=>"update_library_units",
                     "eda.schematic_set_part_options"=>"set_part_options",
                     "eda.schematic_pack_components"=>"pack_components",
+                    "eda.pcb_stage_gate_swap"=>"stage_board_gate_swap",
+                    "eda.pcb_resolve_gate_swap"=>"resolve_board_gate_swap",
                     "eda.schematic_swap_package_units"=>"swap_package_units",
                     "eda.schematic_set_component_unit"=>"set_component_unit",
                     "eda.schematic_add_component" => "add_component",

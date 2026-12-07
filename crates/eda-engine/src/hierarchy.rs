@@ -519,6 +519,37 @@ pub(crate) fn refactor(
 
 pub(crate) fn save_group(saved: &ProjectState, current: &ProjectState, ids: &[Id]) -> Vec<Id> {
     let mut result: BTreeSet<_> = ids.iter().copied().collect();
+    // Saving a completed board swap also saves the changed sub-part assignments.
+    if saved.pcb != current.pcb {
+        let previous: HashMap<_, _> = saved
+            .schematic
+            .components
+            .iter()
+            .filter(|c| c.package_id.is_some())
+            .map(|c| (c.id, c.symbol_id))
+            .collect();
+        let sheets: HashMap<_, _> = current
+            .schematic
+            .sheets
+            .iter()
+            .map(|s| (s.id, current.schematic.file_id(s)))
+            .collect();
+        let affected: BTreeSet<_> = current
+            .schematic
+            .components
+            .iter()
+            .filter(|c| {
+                c.package_id.is_some() && previous.get(&c.id).is_some_and(|s| *s != c.symbol_id)
+            })
+            .map(|c| sheets[&c.sheet_id])
+            .collect();
+        if !affected.is_empty()
+            && (result.contains(&current.pcb.id) || !affected.is_disjoint(&result))
+        {
+            result.extend(affected);
+            result.insert(current.pcb.id);
+        }
+    }
     if result.is_empty()
         || !saved
             .schematic
