@@ -336,6 +336,10 @@ pub(super) fn preview_models(
     selected: &mut Option<String>,
 ) {
     use egui::{Color32, Stroke};
+    let selected_pin = symbol
+        .pins
+        .iter()
+        .find(|p| p.pad_numbers().any(|n| Some(n) == selected.as_ref()));
     ui.columns(2, |cols| {
         for (index, col) in cols.iter_mut().enumerate() {
             let schematic = index == 0;
@@ -391,7 +395,9 @@ pub(super) fn preview_models(
                     ) * scale
             };
             let color = |number: &String| {
-                if selected.as_ref() == Some(number) {
+                if selected_pin.is_some_and(|p| p.pad_numbers().any(|n| n == number))
+                    || selected.as_ref() == Some(number)
+                {
                     Color32::YELLOW
                 } else {
                     Color32::from_rgb(215, 130, 82)
@@ -420,7 +426,7 @@ pub(super) fn preview_models(
                 if let Some(pin) = symbol
                     .pins
                     .iter()
-                    .find(|p| selected.as_ref() == Some(&p.number))
+                    .find(|p| p.pad_numbers().any(|n| Some(n) == selected.as_ref()))
                 {
                     painter.circle_filled(screen(pin.position), 4., Color32::YELLOW);
                 }
@@ -491,8 +497,15 @@ pub(super) fn preview_models(
         for pin in pins {
             if ui
                 .selectable_label(
-                    selected.as_ref() == Some(&pin.number),
-                    format!("{} = {}", pin.name, pin.number),
+                    selected_pin.is_some_and(|p| p.id == pin.id),
+                    format!(
+                        "{} = {}",
+                        pin.name,
+                        pin.pad_numbers()
+                            .map(String::as_str)
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ),
                 )
                 .clicked()
             {

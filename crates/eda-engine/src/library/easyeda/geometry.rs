@@ -158,6 +158,7 @@ pub(super) fn symbol(
                     stroke(coords.path(field(&groups[6], 1)?)?, 60_000, false);
                 }
                 pins.push(Pin {
+                    additional_pad_numbers: Vec::new(),
                     shared: false,
                     hidden: false,
                     hidden_net: None,

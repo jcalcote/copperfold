@@ -273,7 +273,7 @@ fn read_footprint(
     device: &Node,
     footprint: &Node,
     notices: &mut Vec<String>,
-) -> Result<(Footprint, HashMap<Id, String>)> {
+) -> Result<(Footprint, HashMap<Id, Vec<String>>)> {
     for tag in ["hole", "zone"] {
         ensure!(
             footprint.children(tag).next().is_none(),
@@ -326,16 +326,19 @@ fn read_footprint(
             .parse()
             .context("unconnected device pad")?;
         let pad = footprint_pad(n, fp_id, logical)?;
-        ensure!(
-            signal_numbers.insert(signal, pad.number.clone()).is_none(),
-            "multiple pads on one signal are unsupported"
-        );
+        signal_numbers
+            .entry(signal)
+            .or_insert_with(Vec::new)
+            .push(pad.number.clone());
         pads.push(pad);
     }
     ensure!(
         logical_pads.is_empty() && mappings.is_empty(),
         "incomplete device pin-to-pad mapping"
     );
+    for numbers in signal_numbers.values_mut() {
+        numbers.sort();
+    }
     pads.sort_by_key(|p| p.id);
     let mut legend = Vec::new();
     for polygon in footprint
@@ -604,11 +607,14 @@ impl LibrarySource for LibrePcb {
                 "output" => ElectricalType::Output,
                 role => bail!("unsupported electrical role {role}"),
             };
-            let number = signal_numbers
+            let numbers = signal_numbers
                 .remove(&signal_id)
                 .context("signal has no device pad")?;
             let position = schematic_point(n)?;
+            let mut numbers = numbers.into_iter();
+            let number = numbers.next().context("empty signal pad mapping")?;
             pins.push(Pin {
+                additional_pad_numbers: numbers.collect(),
                 shared: false,
                 hidden_net: None,
                 inversion: None,

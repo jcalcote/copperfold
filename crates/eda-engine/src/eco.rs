@@ -134,39 +134,64 @@ fn detached_routes(
     affected
 }
 
+/// Explicit occurrence bindings take precedence over the legacy number fallback.
+pub fn mapped_footprint_pads(
+    state: &ProjectState,
+    component_id: Id,
+    pin_id: Id,
+    number: &str,
+) -> Vec<Id> {
+    let Some(footprint) = state
+        .schematic
+        .components
+        .iter()
+        .find(|c| c.id == component_id)
+        .and_then(|c| {
+            state
+                .footprints
+                .footprints
+                .iter()
+                .find(|fp| Some(fp.id) == c.footprint_id)
+        })
+    else {
+        return Vec::new();
+    };
+    let mut bindings = state
+        .schematic
+        .bindings
+        .iter()
+        .filter(|b| b.component_id == component_id && b.symbol_pin_id == pin_id)
+        .peekable();
+    if bindings.peek().is_none() {
+        return footprint
+            .pads
+            .iter()
+            .find(|p| p.number == number)
+            .map(|p| p.id)
+            .into_iter()
+            .collect();
+    }
+    bindings
+        .filter_map(|b| {
+            footprint
+                .pads
+                .iter()
+                .find(|p| p.id == b.footprint_pad_id)
+                .map(|p| p.id)
+        })
+        .collect()
+}
+
+/// Commands requiring exactly one physical terminal must reject ambiguous mappings.
 pub fn mapped_footprint_pad(
     state: &ProjectState,
     component_id: Id,
     pin_id: Id,
     number: &str,
 ) -> Option<Id> {
-    let component = state
-        .schematic
-        .components
-        .iter()
-        .find(|component| component.id == component_id)?;
-    let footprint = state
-        .footprints
-        .footprints
-        .iter()
-        .find(|footprint| Some(footprint.id) == component.footprint_id)?;
-    if let Some(binding) = state
-        .schematic
-        .bindings
-        .iter()
-        .find(|binding| binding.component_id == component_id && binding.symbol_pin_id == pin_id)
-    {
-        footprint
-            .pads
-            .iter()
-            .find(|pad| pad.id == binding.footprint_pad_id)
-            .map(|pad| pad.id)
-    } else {
-        footprint
-            .pads
-            .iter()
-            .find(|pad| pad.number == number)
-            .map(|pad| pad.id)
+    match mapped_footprint_pads(state, component_id, pin_id, number).as_slice() {
+        [id] => Some(*id),
+        _ => None,
     }
 }
 
@@ -284,7 +309,7 @@ pub fn propose(state: &ProjectState, revision: ProjectRevision) -> EcoProposal {
                     .find(|symbol| symbol.id == source.symbol_id)
                     .is_none_or(|symbol| {
                         symbol.pins.iter().any(|pin| {
-                            mapped_footprint_pad(state, source.id, pin.id, &pin.number).is_none()
+                            mapped_footprint_pads(state, source.id, pin.id, &pin.number).is_empty()
                         })
                     });
                 let connected_removed = old_pads
@@ -447,21 +472,20 @@ pub fn propose(state: &ProjectState, revision: ProjectRevision) -> EcoProposal {
         let mut dependencies = Vec::new();
         let mut invalid = false;
         for pin in &net.pins {
-            let Some(footprint_pad_id) =
-                mapped_footprint_pad(state, pin.component_id, pin.symbol_pin_id, &pin.number)
-            else {
-                invalid = true;
-                continue;
-            };
+            let lands =
+                mapped_footprint_pads(state, pin.component_id, pin.symbol_pin_id, &pin.number);
             let Some(pcb_component_id) = source_to_pcb.get(&packages[&pin.component_id]) else {
                 invalid = true;
                 continue;
             };
-            let Some(pcb_pad_id) = pad_lookup.get(&(*pcb_component_id, footprint_pad_id)) else {
-                invalid = true;
-                continue;
-            };
-            member_ids.push(*pcb_pad_id);
+            invalid |= lands.is_empty();
+            for land in lands {
+                if let Some(pad_id) = pad_lookup.get(&(*pcb_component_id, land)) {
+                    member_ids.push(*pad_id);
+                } else {
+                    invalid = true;
+                }
+            }
             if let Some(row_id) = add_dependencies.get(&packages[&pin.component_id])
                 && !dependencies.contains(row_id)
             {

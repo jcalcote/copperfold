@@ -156,6 +156,7 @@ pub(super) fn symbol(
                         None
                     };
                     pins.push(Pin {
+                        additional_pad_numbers: Vec::new(),
                         shared: n == 0,
                         hidden_net: None,
                         inversion,

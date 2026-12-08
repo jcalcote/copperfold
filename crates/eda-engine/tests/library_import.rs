@@ -188,7 +188,7 @@ fn malformed_mapping_or_unsupported_copper_never_yields_an_import() {
             .resolve(TRANSISTOR)
             .unwrap_err()
             .to_string()
-            .contains("multiple pads")
+            .contains("signal has no device pad")
     );
     fs::write(&device, original).unwrap();
     let package = folder.join("pkg/5dee62bd-8765-43c3-bd15-3cdaa2af69f7/package.lp");
@@ -877,4 +877,170 @@ fn inverted_clock_and_footprint_only_lands_survive_import() {
         .replace("pad \"K\"", "pad \"X\"");
     fs::write(fp, broken).unwrap();
     assert!(resolve().is_err());
+}
+
+#[test]
+fn shared_switch_contacts_remain_distinct_and_follow_their_terminal_net() {
+    let libraries = fixture_path();
+    let source = open_source("librepcb", libraries.parent().unwrap().to_str().unwrap()).unwrap();
+    let part = source
+        .resolve("0a53dfa6-6acd-446a-a7e5-bddb2946cf30")
+        .unwrap();
+    assert_eq!(part.symbol.pins.len(), 2);
+    assert_eq!(part.footprint.pads.len(), 4);
+    let mut bad = part.clone();
+    bad.symbol.pins[0].additional_pad_numbers.push("4".into());
+    assert!(bad.validate().is_err());
+    let state = fixture::empty_project("Shared switch terminals");
+    let sheet_id = state.schematic.sheets[0].id;
+    let mut engine = Engine::new(state);
+    let at = |x: i64| Coordinate {
+        x: x.to_string(),
+        y: "0".into(),
+        unit: Unit::Native,
+    };
+    engine.execute(engine.revision(), import(&part)).unwrap();
+    engine
+        .execute(
+            engine.revision(),
+            Command::AddComponent {
+                package_id: None,
+                mirrored: false,
+                cut_wire: None,
+                footprint_id: None,
+                sheet_id,
+                symbol_id: part.symbol.id,
+                position: at(0),
+                rotation: 0,
+                designator: "S1".into(),
+                value: "PTS645".into(),
+            },
+        )
+        .unwrap();
+    let sch = &engine.snapshot().schematic;
+    assert_eq!(sch.bindings.len(), 4);
+    for (pin_name, expected) in [("1", ["1", "2"]), ("2", ["3", "4"])] {
+        let pin = part
+            .symbol
+            .pins
+            .iter()
+            .find(|p| p.name == pin_name)
+            .unwrap();
+        assert!(pin.pad_numbers().map(String::as_str).eq(expected));
+        let number_for_binding = |b: &eda_model::PinBinding| {
+            part.footprint
+                .pads
+                .iter()
+                .find(|p| p.id == b.footprint_pad_id)
+                .unwrap()
+                .number
+                .as_str()
+        };
+        assert!(
+            sch.bindings
+                .iter()
+                .filter(|b| b.symbol_pin_id == pin.id)
+                .map(number_for_binding)
+                .eq(expected)
+        );
+    }
+    for (x, wire_end, name) in [
+        (-2_000_000, -4_000_000, "INPUT"),
+        (2_000_000, 4_000_000, "RETURN"),
+    ] {
+        engine
+            .execute(
+                engine.revision(),
+                Command::PlaceWire {
+                    sheet_id,
+                    vertices: vec![at(x), at(wire_end)],
+                },
+            )
+            .unwrap();
+        engine
+            .execute(
+                engine.revision(),
+                Command::PlaceNetLabel {
+                    sheet_id,
+                    position: at(wire_end),
+                    name: name.into(),
+                },
+            )
+            .unwrap();
+    }
+    assert!(eda_engine::checks::erc(engine.snapshot()).is_empty());
+    let apply_eco = |engine: &mut Engine| {
+        let proposal = eco::propose(engine.snapshot(), engine.revision());
+        assert!(!proposal.rows.is_empty() && proposal.rows.iter().all(|r| r.valid));
+        let enabled_row_ids = proposal.rows.iter().map(|r| r.id).collect();
+        engine
+            .execute(
+                engine.revision(),
+                Command::ApplyEco {
+                    proposal,
+                    enabled_row_ids,
+                },
+            )
+            .unwrap();
+    };
+    apply_eco(&mut engine);
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("switch.edaproj");
+    eda_format::project_io::save_all(&path, engine.snapshot()).unwrap();
+    let saved = eda_format::project_io::load_project(&path).unwrap();
+    assert!(saved.symbols.symbols.contains(&part.symbol));
+    assert_eq!(saved.pcb.pads, engine.snapshot().pcb.pads);
+    let pad_ids: std::collections::HashSet<_> = saved.pcb.pads.iter().map(|p| p.id).collect();
+    assert_eq!(pad_ids.len(), 4);
+    for p in &saved.pcb.pads {
+        let net = saved
+            .pcb
+            .nets
+            .iter()
+            .find(|n| Some(n.id) == p.net_id)
+            .unwrap();
+        assert_eq!(
+            net.name,
+            match p.number.as_str() {
+                "1" | "2" => "INPUT",
+                "3" | "4" => "RETURN",
+                _ => panic!("unexpected pad"),
+            }
+        );
+    }
+    assert!(eco::propose(&saved, engine.revision()).rows.is_empty());
+    let mut incomplete = saved.clone();
+    incomplete.schematic.bindings.pop();
+    assert!(eda_format::project_io::validate_project(&incomplete).is_err());
+    let mut changed = Engine::new(saved);
+    let label_id = changed
+        .snapshot()
+        .schematic
+        .labels
+        .iter()
+        .find(|l| l.name == "INPUT")
+        .unwrap()
+        .id;
+    changed
+        .execute(
+            changed.revision(),
+            Command::SetNetLabel {
+                label_id,
+                name: Some("SENSE".into()),
+                position: None,
+            },
+        )
+        .unwrap();
+    apply_eco(&mut changed);
+    let board = &changed.snapshot().pcb;
+    let sense = board.nets.iter().find(|n| n.name == "SENSE").unwrap().id;
+    assert_eq!(
+        board
+            .pads
+            .iter()
+            .filter(|p| p.net_id == Some(sense))
+            .count(),
+        2
+    );
+    assert!(board.pads.iter().all(|p| pad_ids.contains(&p.id)));
 }

@@ -381,6 +381,21 @@ pub fn validate_project(state: &ProjectState) -> Result<(), FormatError> {
             return Err(FormatError::Invalid("label sheet reference".into()));
         }
     }
+    // A multi-land terminal is electrical data. Losing one binding would let an
+    // ECO silently detach a physical pad while the sheet still looks connected.
+    let mut grouped = HashMap::new();
+    for c in state
+        .schematic
+        .components
+        .iter()
+        .filter(|c| c.footprint_id.is_some())
+    {
+        for pin in &symbols[&c.symbol_id].pins {
+            if !pin.additional_pad_numbers.is_empty() {
+                grouped.insert((c.id, pin.id), pin.pad_numbers().collect::<HashSet<_>>());
+            }
+        }
+    }
     for item in &state.schematic.bindings {
         unique(item.id)?;
         let component = schematic_components
@@ -393,16 +408,28 @@ pub fn validate_project(state: &ProjectState) -> Result<(), FormatError> {
             .footprint_id
             .and_then(|id| footprints.get(&id))
             .ok_or_else(|| FormatError::Invalid("pin binding footprint reference".into()))?;
-        if !symbol.pins.iter().any(|pin| pin.id == item.symbol_pin_id)
-            || !footprint
-                .pads
-                .iter()
-                .any(|pad| pad.id == item.footprint_pad_id)
-        {
+        let pad = footprint
+            .pads
+            .iter()
+            .find(|pad| pad.id == item.footprint_pad_id)
+            .ok_or_else(|| FormatError::Invalid("pin binding pin or pad reference".into()))?;
+        if !symbol.pins.iter().any(|pin| pin.id == item.symbol_pin_id) {
             return Err(FormatError::Invalid(
                 "pin binding pin or pad reference".into(),
             ));
         }
+        if let Some(numbers) = grouped.get_mut(&(component.id, item.symbol_pin_id))
+            && !numbers.remove(&pad.number)
+        {
+            return Err(FormatError::Invalid(
+                "unexpected or duplicate shared-signal pad".into(),
+            ));
+        }
+    }
+    if grouped.values().any(|numbers| !numbers.is_empty()) {
+        return Err(FormatError::Invalid(
+            "incomplete shared-signal pad mapping".into(),
+        ));
     }
     let mut inventories: HashMap<Id, HashSet<&String>> = HashMap::new();
     let mut definitions = HashSet::new();
@@ -423,14 +450,16 @@ pub fn validate_project(state: &ProjectState) -> Result<(), FormatError> {
                 return Err(FormatError::Invalid("invalid library unit".into()));
             }
             for pin in &s.pins {
-                if let Some(prior_shared) =
-                    physical_pins.insert((u.family, u.style, &pin.number), pin.shared)
-                    && !(prior_shared && pin.shared)
-                {
-                    return Err(FormatError::Invalid(format!(
-                        "pad {} belongs to two parts in one display mode",
-                        pin.number
-                    )));
+                for number in pin.pad_numbers() {
+                    if let Some(prior_shared) =
+                        physical_pins.insert((u.family, u.style, number), pin.shared)
+                        && !(prior_shared && pin.shared)
+                    {
+                        return Err(FormatError::Invalid(format!(
+                            "pad {} belongs to two parts in one display mode",
+                            number
+                        )));
+                    }
                 }
             }
             if u.style != 1 {
@@ -439,7 +468,7 @@ pub fn validate_project(state: &ProjectState) -> Result<(), FormatError> {
             inventories
                 .entry(u.family)
                 .or_default()
-                .extend(s.pins.iter().map(|p| &p.number));
+                .extend(s.pins.iter().flat_map(|p| p.pad_numbers()));
         }
     }
     for symbol in &state.symbols.symbols {
@@ -454,7 +483,8 @@ pub fn validate_project(state: &ProjectState) -> Result<(), FormatError> {
                     FormatError::Invalid("missing imported default footprint".into())
                 })?;
                 let pad_numbers: HashSet<_> = footprint.pads.iter().map(|p| &p.number).collect();
-                let pin_numbers: HashSet<_> = symbol.pins.iter().map(|p| &p.number).collect();
+                let pin_numbers: HashSet<_> =
+                    symbol.pins.iter().flat_map(|p| p.pad_numbers()).collect();
                 let electrical: HashSet<_> = footprint
                     .pads
                     .iter()
@@ -467,7 +497,12 @@ pub fn validate_project(state: &ProjectState) -> Result<(), FormatError> {
                         .and_then(|u| inventories.get(&u.family))
                         .unwrap_or(&pin_numbers)
                         != &electrical
-                    || pin_numbers.len() != symbol.pins.len()
+                    || pin_numbers.len()
+                        != symbol
+                            .pins
+                            .iter()
+                            .map(|p| 1 + p.additional_pad_numbers.len())
+                            .sum::<usize>()
                     || pad_numbers.len() != footprint.pads.len()
                     || pin_numbers.is_empty()
                 {

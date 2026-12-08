@@ -58,20 +58,11 @@ pub fn erc(state: &ProjectState) -> Vec<Finding> {
             ));
             continue;
         }
-        if let (Some(symbol), Some(footprint)) = (symbol, footprint) {
+        if let Some(symbol) = symbol {
             let mut used_pads = HashSet::new();
             for pin in &symbol.pins {
-                let explicit = state.schematic.bindings.iter().find(|binding| {
-                    binding.component_id == component.id && binding.symbol_pin_id == pin.id
-                });
-                let pad = if let Some(binding) = explicit {
-                    footprint
-                        .pads
-                        .iter()
-                        .find(|pad| pad.id == binding.footprint_pad_id)
-                } else {
-                    footprint.pads.iter().find(|pad| pad.number == pin.number)
-                };
+                let pads =
+                    crate::eco::mapped_footprint_pads(state, component.id, pin.id, &pin.number);
                 let pin_position = || {
                     let delta = crate::geometry::rotate(
                         pin.position,
@@ -83,19 +74,20 @@ pub fn erc(state: &ProjectState) -> Vec<Finding> {
                         component.position.y + delta.y,
                     )
                 };
-                if let Some(pad) = pad {
-                    if !used_pads.insert(pad.id) {
+                for &pad in &pads {
+                    if !used_pads.insert(pad) {
                         findings.push(located(
                             finding(
                                 "ERC_UNMAPPED_PIN",
                                 document_id,
-                                vec![component.id, pin.id, pad.id],
-                                format!("{} pins share pad {}", component.designator, pad.number),
+                                vec![component.id, pin.id, pad],
+                                format!("{} pins share a footprint pad", component.designator),
                             ),
                             pin_position(),
                         ));
                     }
-                } else {
+                }
+                if pads.is_empty() {
                     findings.push(located(
                         finding(
                             "ERC_UNMAPPED_PIN",

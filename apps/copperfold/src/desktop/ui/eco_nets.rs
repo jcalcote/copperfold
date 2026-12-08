@@ -61,8 +61,8 @@ fn pad_name(state: &ProjectState, id: Id, proposal: &EcoProposal) -> String {
             .iter()
             .find(|s| s.id == source.symbol_id)
         && let Some(pin) = symbol.pins.iter().find(|pin| {
-            eda_engine::eco::mapped_footprint_pad(state, source.id, pin.id, &pin.number)
-                == Some(pad.footprint_pad_id)
+            eda_engine::eco::mapped_footprint_pads(state, source.id, pin.id, &pin.number)
+                .contains(&pad.footprint_pad_id)
         })
         && pin.number != pad.number
     {

@@ -268,6 +268,7 @@ pub(crate) fn update_definitions(
                 !new.pins.iter().any(|q| {
                     q.id == p.id
                         && q.number == p.number
+                        && q.additional_pad_numbers == p.additional_pad_numbers
                         && q.position == p.position
                         && q.hidden_net == p.hidden_net
                         && q.shared == p.shared
@@ -318,6 +319,30 @@ fn gate_occurrences(
     Ok([a, b])
 }
 
+fn board_terminals<'a>(
+    state: &'a ProjectState,
+    board: Id,
+    component: Id,
+    pin: Id,
+    number: &str,
+) -> Result<Vec<&'a eda_model::PcbPad>, EngineError> {
+    let lands = crate::eco::mapped_footprint_pads(state, component, pin, number);
+    if lands.is_empty() {
+        return Err(EngineError::MissingLibraryObject);
+    }
+    lands
+        .into_iter()
+        .map(|land| {
+            state
+                .pcb
+                .pads
+                .iter()
+                .find(|p| p.component_id == board && p.footprint_pad_id == land)
+                .ok_or(EngineError::MissingLibraryObject)
+        })
+        .collect()
+}
+
 /// Check only the affected gates. A change elsewhere does not invalidate a swap.
 pub(crate) fn check_board_assignments(
     state: &ProjectState,
@@ -339,29 +364,25 @@ pub(crate) fn check_board_assignments(
             .iter()
             .filter(|p| p.component_id == first || p.component_id == second)
         {
-            let fp = crate::eco::mapped_footprint_pad(
+            for pad in board_terminals(
                 state,
+                board.id,
                 pin.component_id,
                 pin.symbol_pin_id,
                 &pin.number,
-            );
-            let pad = state
-                .pcb
-                .pads
-                .iter()
-                .find(|p| p.component_id == board.id && Some(p.footprint_pad_id) == fp)
-                .ok_or(EngineError::MissingLibraryObject)?;
-            let actual = state
-                .pcb
-                .nets
-                .iter()
-                .find(|n| Some(n.id) == pad.net_id)
-                .map(|n| n.name.as_str());
-            if net.names.len() > 1 || actual != net.names.first().map(String::as_str) {
-                return Err(EngineError::LibraryImport(format!(
-                    "Pad {} and its schematic connection differ. Review the design changes before swapping.",
-                    pad.number
-                )));
+            )? {
+                let actual = state
+                    .pcb
+                    .nets
+                    .iter()
+                    .find(|n| Some(n.id) == pad.net_id)
+                    .map(|n| n.name.as_str());
+                if net.names.len() > 1 || actual != net.names.first().map(String::as_str) {
+                    return Err(EngineError::LibraryImport(format!(
+                        "Pad {} and its schematic connection differ. Review the design changes before swapping.",
+                        pad.number
+                    )));
+                }
             }
         }
     }
@@ -402,15 +423,6 @@ pub(crate) fn stage_board_swap(
             .ok_or(EngineError::MissingLibraryObject)
     };
     let (left, right) = (symbol(a.symbol_id)?, symbol(b.symbol_id)?);
-    let pad = |c: &eda_model::Component, p: &eda_model::Pin| {
-        let fp = crate::eco::mapped_footprint_pad(state, c.id, p.id, &p.number);
-        state
-            .pcb
-            .pads
-            .iter()
-            .find(|q| q.component_id == board_id && Some(q.footprint_pad_id) == fp)
-            .ok_or(EngineError::MissingLibraryObject)
-    };
     let mut moves = HashMap::new();
     for p in &left.pins {
         let q = right
@@ -423,9 +435,15 @@ pub(crate) fn stage_board_swap(
                     && q.shared == p.shared
             })
             .ok_or(EngineError::InvalidGeometry)?;
-        let (from, to) = (pad(a, p)?, pad(b, q)?);
-        if from.net_id != to.net_id {
-            for (terminal, net) in [(from, to.net_id), (to, from.net_id)] {
+        let from = board_terminals(state, board_id, a.id, p.id, &p.number)?;
+        let to = board_terminals(state, board_id, b.id, q.id, &q.number)?;
+        // check_board_assignments established a common net for every terminal in each group.
+        if from[0].net_id != to[0].net_id {
+            for (terminal, net) in from
+                .iter()
+                .map(|pad| (pad, to[0].net_id))
+                .chain(to.iter().map(|pad| (pad, from[0].net_id)))
+            {
                 if moves
                     .insert(terminal.id, net)
                     .is_some_and(|previous| previous != net)

@@ -116,27 +116,34 @@ impl DesktopApp {
         });
         ui.collapsing("Cross Probe Pins", |ui| {
             for pin in &symbol.pins {
-                let mapped =
-                    eda_engine::eco::mapped_footprint_pad(state, component.id, pin.id, &pin.number);
-                let pad =
-                    placed.and_then(|part| {
+                let mapped = eda_engine::eco::mapped_footprint_pads(
+                    state,
+                    component.id,
+                    pin.id,
+                    &pin.number,
+                );
+                for number in pin.pad_numbers() {
+                    let pad = placed.and_then(|part| {
                         state.pcb.pads.iter().find(|p| {
-                            p.component_id == part.id && Some(p.footprint_pad_id) == mapped
+                            p.component_id == part.id
+                                && mapped.contains(&p.footprint_pad_id)
+                                && (mapped.len() == 1 || p.number == *number)
                         })
                     });
-                let label = format!("{}-{} · {}", component.designator, pin.number, pin.name);
-                if ui
-                    .add_enabled(pad.is_some(), egui::Button::new(&label))
-                    .clicked()
-                    && let Some(pad) = pad
-                    && let Some(at) = object_position(state, Tab::Pcb, pad.id)
-                {
-                    self.show_probe_target(
-                        Tab::Pcb,
-                        pad.id,
-                        at,
-                        format!("PCB pad {}-{}", component.designator, pad.number),
-                    );
+                    let label = format!("{}-{} · {}", component.designator, number, pin.name);
+                    if ui
+                        .add_enabled(pad.is_some(), egui::Button::new(&label))
+                        .clicked()
+                        && let Some(pad) = pad
+                        && let Some(at) = object_position(state, Tab::Pcb, pad.id)
+                    {
+                        self.show_probe_target(
+                            Tab::Pcb,
+                            pad.id,
+                            at,
+                            format!("PCB pad {}-{}", component.designator, pad.number),
+                        );
+                    }
                 }
             }
         });
@@ -185,19 +192,24 @@ impl DesktopApp {
                     .full_schematic
                     .as_ref()
                     .unwrap_or(&state.schematic);
-                let binding = full
+                let mut bindings = full
                     .bindings
                     .iter()
-                    .find(|b| b.component_id == component.id && b.symbol_pin_id == pin.id);
-                if binding.map_or(pin.number == pad.number, |b| {
-                    b.footprint_pad_id == pad.footprint_pad_id
-                }) && ui
-                    .button(format!(
-                        "Cross Probe Pin {}-{}",
-                        symbol.part_designator(&component.designator),
-                        pin.number
-                    ))
-                    .clicked()
+                    .filter(|b| b.component_id == component.id && b.symbol_pin_id == pin.id)
+                    .peekable();
+                let matches = if bindings.peek().is_some() {
+                    bindings.any(|b| b.footprint_pad_id == pad.footprint_pad_id)
+                } else {
+                    pin.number == pad.number
+                };
+                if matches
+                    && ui
+                        .button(format!(
+                            "Cross Probe Pin {}-{}",
+                            symbol.part_designator(&component.designator),
+                            pin.number
+                        ))
+                        .clicked()
                 {
                     let delta = eda_engine::geometry::rotate(
                         pin.position,
@@ -247,42 +259,40 @@ impl DesktopApp {
                 if is_sheet && dist > 100. {
                     continue;
                 }
-                let land = eda_engine::eco::mapped_footprint_pad(s, c.id, pin.id, &pin.number);
-                let Some(pad) = s
-                    .pcb
-                    .pads
-                    .iter()
-                    .find(|p| p.component_id == part.id && Some(p.footprint_pad_id) == land)
-                else {
-                    continue;
-                };
-                if !is_sheet && !pcb_ids.iter().any(|(id, _)| *id == pad.id) {
-                    continue;
-                }
-                let Some(pad_point) = object_position(s, Tab::Pcb, pad.id) else {
-                    continue;
-                };
-                let hit = if is_sheet {
-                    dist
-                } else {
-                    view.screen(pad_point).distance_sq(pos)
-                };
-                if closest
-                    .as_ref()
-                    .is_none_or(|(best, _, _, _, _)| hit < *best)
+                let lands = eda_engine::eco::mapped_footprint_pads(s, c.id, pin.id, &pin.number);
+                for pad in
+                    s.pcb.pads.iter().filter(|p| {
+                        p.component_id == part.id && lands.contains(&p.footprint_pad_id)
+                    })
                 {
-                    let (tab, id, at) = if is_sheet {
-                        (Tab::Pcb, pad.id, pad_point)
-                    } else {
-                        (Tab::Schematic, c.id, point)
+                    if !is_sheet && !pcb_ids.iter().any(|(id, _)| *id == pad.id) {
+                        continue;
+                    }
+                    let Some(pad_point) = object_position(s, Tab::Pcb, pad.id) else {
+                        continue;
                     };
-                    closest = Some((
-                        hit,
-                        tab,
-                        id,
-                        at,
-                        format!("{}-{} · {}", c.designator, pin.number, pin.name),
-                    ));
+                    let hit = if is_sheet {
+                        dist
+                    } else {
+                        view.screen(pad_point).distance_sq(pos)
+                    };
+                    if closest
+                        .as_ref()
+                        .is_none_or(|(best, _, _, _, _)| hit < *best)
+                    {
+                        let (tab, id, at) = if is_sheet {
+                            (Tab::Pcb, pad.id, pad_point)
+                        } else {
+                            (Tab::Schematic, c.id, point)
+                        };
+                        closest = Some((
+                            hit,
+                            tab,
+                            id,
+                            at,
+                            format!("{}-{} · {}", c.designator, pin.number, pin.name),
+                        ));
+                    }
                 }
             }
         }

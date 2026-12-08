@@ -20,7 +20,7 @@ Each rule can be enabled/disabled and have its severity set in the supported con
 | `ERC_OUTPUT_CONFLICT` | One compiled net contains two distinct output pins, or two power-output pins, without an explicit allowed override. Passive pins do not count as outputs. | error | Join regulator output and a second synthetic power-output pin. |
 | `ERC_DUPLICATE_DESIGNATOR` | Two component instances in the same project have the same nonempty designator after case-insensitive comparison. | error | Give two resistors the same designator. |
 | `ERC_MISSING_FOOTPRINT` | A placed component intended for PCB transfer has no footprint binding or the referenced footprint is absent. | error | Clear the LED footprint binding. |
-| `ERC_UNMAPPED_PIN` | A schematic pin lacks a unique pad mapping in its bound footprint, or two pins map to one pad when no deliberate shared-pad rule exists. | error | Change U2 pin 4 mapping to nonexistent pad 9. |
+| `ERC_UNMAPPED_PIN` | A schematic pin lacks a mapped pad in its bound footprint, or two pins on one symbol claim the same pad. A terminal may bind several distinct pads. | error | Change U2 pin 4 mapping to nonexistent pad 9. |
 
 The first-slice pin electrical types are `input`, `output`, `passive`, `power_input`, `power_output`, and `no_connect`. The fixture defines which pins are required. Power-output to ordinary input is allowed. The rule set is intentionally smaller than Altium's full Error Reporting and Connection Matrix; later parity rows add more combinations. Altium's Connection Matrix provides the reference for reporting output/output conflicts. [Altium validation settings](https://www.altium.com/documentation/altium-designer/schematic/design-validation)
 

@@ -199,12 +199,16 @@ impl DesktopApp {
                         if ui
                             .add_enabled(
                                 fp.pads.iter().any(|p| p.number == draft.new_pin)
-                                    && !current.pins.iter().any(|p| p.number == draft.new_pin),
+                                    && !current
+                                        .pins
+                                        .iter()
+                                        .any(|p| p.pad_numbers().any(|n| n == &draft.new_pin)),
                                 egui::Button::new("Add pin"),
                             )
                             .clicked()
                         {
                             current.pins.push(eda_model::Pin {
+                                additional_pad_numbers: Vec::new(),
                                 id: Id::new_v4(),
                                 name: String::new(),
                                 number: draft.new_pin.clone(),

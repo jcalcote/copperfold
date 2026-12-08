@@ -380,10 +380,10 @@ impl Symbol {
             a.family == b.family
                 && (a.same_slot(b)
                     || self.pins.iter().any(|p| {
-                        other
-                            .pins
-                            .iter()
-                            .any(|q| p.number == q.number && !(p.shared && q.shared))
+                        other.pins.iter().any(|q| {
+                            !(p.shared && q.shared)
+                                && p.pad_numbers().any(|n| q.pad_numbers().any(|m| m == n))
+                        })
                     }))
         })
     }
@@ -401,6 +401,9 @@ impl Symbol {
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Pin {
+    /// Additional numbered footprint lands belonging to this schematic terminal.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub additional_pad_numbers: Vec<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub shared: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -415,6 +418,12 @@ pub struct Pin {
     pub electrical_type: ElectricalType,
     pub position: Point,
     pub required: bool,
+}
+
+impl Pin {
+    pub fn pad_numbers(&self) -> impl Iterator<Item = &String> {
+        std::iter::once(&self.number).chain(&self.additional_pad_numbers)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

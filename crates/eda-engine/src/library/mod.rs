@@ -70,12 +70,14 @@ impl LibraryPart {
                     "invalid or duplicate package unit"
                 );
                 for pin in &symbol.pins {
-                    if let Some(shared) = used_pins.insert((unit.style, &pin.number), pin.shared) {
-                        ensure!(
-                            shared && pin.shared,
-                            "pin {} appears on two units in the same style",
-                            pin.number
-                        );
+                    for number in pin.pad_numbers() {
+                        if let Some(shared) = used_pins.insert((unit.style, number), pin.shared) {
+                            ensure!(
+                                shared && pin.shared,
+                                "pin {} appears on two units in the same style",
+                                number
+                            );
+                        }
                     }
                 }
             } else {
@@ -114,13 +116,14 @@ impl LibraryPart {
             for unit in std::iter::once(&self.symbol).chain(&self.other_units) {
                 let mut local = HashSet::new();
                 for pin in &unit.pins {
-                    ensure!(
-                        numbers.contains(&pin.number) && local.insert(&pin.number),
-                        "unmatched or duplicate pin {}",
-                        pin.number
-                    );
-                    if unit.unit.is_none_or(|u| u.style == 1) {
-                        physical.insert(&pin.number);
+                    for number in pin.pad_numbers() {
+                        ensure!(
+                            numbers.contains(number) && local.insert(number),
+                            "unmatched or duplicate pin mapping to pad {number}"
+                        );
+                        if unit.unit.is_none_or(|u| u.style == 1) {
+                            physical.insert(number);
+                        }
                     }
                 }
             }

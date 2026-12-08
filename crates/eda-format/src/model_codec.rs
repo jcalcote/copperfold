@@ -243,7 +243,7 @@ fn known_fields(kind: u8, stream: &str, tag: u16) -> Option<&'static [u16]> {
         (2, "Rules/Data", 47) => Some(&[1, 2, 3, 4, 5]),
         (3, "Symbols/Data", 20) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]),
         (3, "Graphics/Data", 22) => Some(&[1, 2, 3, 4]),
-        (3, "Pins/Data", 21) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]),
+        (3, "Pins/Data", 21) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]),
         (4, "Graphics/Data", 32) => Some(&[1, 2, 3]),
         (4, "Footprints/Data", 30) => Some(&[1]),
         (4, "Pads/Data", 31) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]),
@@ -762,6 +762,13 @@ pub fn encode_symbols(model: &SymbolLibrary) -> Result<NativeDocument, FormatErr
                 number(6, pin.position.y),
                 boolean(7, pin.required),
             ];
+            if !pin.additional_pad_numbers.is_empty() {
+                fields.push(text(
+                    12,
+                    &serde_json::to_string(&pin.additional_pad_numbers)
+                        .map_err(|e| FormatError::Invalid(e.to_string()))?,
+                ));
+            }
             if pin.shared {
                 fields.push(boolean(11, true));
             }
@@ -871,6 +878,11 @@ pub fn decode_symbols(doc: &NativeDocument) -> Result<SymbolLibrary, FormatError
             .get(&owner)
             .ok_or_else(|| FormatError::Invalid("orphan symbol pin".into()))?;
         symbols[*index].pins.push(Pin {
+            additional_pad_numbers: optional(row, 12, 5)?
+                .map(serde_json::from_slice)
+                .transpose()
+                .map_err(|e| FormatError::Invalid(e.to_string()))?
+                .unwrap_or_default(),
             shared: optional(row, 11, 1)?.is_some_and(|b| b == [1]),
             hidden_net: optional(row, 10, 5)?
                 .map(|_| read_text(row, 10))
