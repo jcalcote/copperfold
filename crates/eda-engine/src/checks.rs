@@ -358,6 +358,8 @@ pub fn constraints(state: &ProjectState) -> RuleSettings {
         match constraint.rule_id.as_str() {
             "DRC_CLEARANCE" => settings.copper_clearance = value,
             "DRC_TRACK_WIDTH" => settings.default_track_width = value,
+            "TRACK_WIDTH_PREFERRED" => settings.preferred_track_width = Some(value),
+            "DRC_TRACK_WIDTH_MAX" => settings.maximum_track_width = Some(value),
             "DRC_DRILL_COPPER" => settings.drill_copper_clearance = value,
             "DRC_BOARD_EDGE" => settings.board_edge_clearance = value,
             "DRC_ANNULAR_RING" => settings.annular_ring = Some(value),
@@ -641,6 +643,20 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
     }
     for track in &state.pcb.tracks {
         let required = route_width(state, track.net_id, &rules);
+        if let Some(maximum) = rules.maximum_track_width
+            && track.width > maximum
+        {
+            let mut hit = measured_finding(
+                "DRC_TRACK_WIDTH_MAX",
+                document_id,
+                vec![track.id],
+                track.width as f64,
+                maximum,
+                "track exceeds its maximum width",
+            );
+            hit.position = track.vertices.first().copied();
+            findings.push(hit);
+        }
         if track.width < required {
             let mut hit = measured_finding(
                 "DRC_TRACK_WIDTH",

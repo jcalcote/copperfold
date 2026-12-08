@@ -27,7 +27,28 @@ impl Check {
     }
 }
 
+const BATCH_RULES: &[&str] = &[
+    "DRC_CLEARANCE",
+    "DRC_TRACK_WIDTH",
+    "DRC_TRACK_WIDTH_MAX",
+    "DRC_DRILL_COPPER",
+    "DRC_BOARD_EDGE",
+    "DRC_OUTSIDE_BOARD",
+    "DRC_UNROUTED",
+    "DRC_ANNULAR_RING",
+    "DRC_MIN_HOLE_SIZE",
+    "DRC_MAX_HOLE_SIZE",
+    "DRC_HOLE_CLEARANCE",
+    "DRC_SILK_MASK",
+    "DRC_SILK_CLEARANCE",
+    "DRC_SILK_TEXT_WIDTH",
+    "DRC_MASK_SLIVER",
+    "DRC_TESTPOINT_ACCESS",
+    "DRC_TESTPOINT_USAGE",
+];
+
 struct Report {
+    omitted: usize,
     revision: ProjectRevision,
     findings: Vec<Finding>,
     selected: Option<usize>,
@@ -36,6 +57,7 @@ struct Report {
 #[derive(Default)]
 pub(super) struct Diagnostics {
     reports: [Option<Report>; 2],
+    omitted_batch_rules: HashSet<String>,
     active: Check,
     pub(super) eco_errors: Vec<String>,
     pub(super) eco_revision: Option<ProjectRevision>,
@@ -81,7 +103,67 @@ pub(super) fn object_name(state: &ProjectState, id: Id) -> String {
 }
 
 impl DesktopApp {
+    pub(super) fn design_rule_checker(&mut self, ctx: &egui::Context) {
+        if !self.drc_dialog {
+            return;
+        }
+        let mut run = false;
+        let modal = egui::Modal::new(egui::Id::unique("design_rule_checker")).show(ctx, |ui| {
+            ui.heading("Design Rule Checker");
+            ui.label("Rules to check in this batch");
+            egui::ScrollArea::vertical()
+                .max_height(310.)
+                .show(ui, |ui| {
+                    for &rule in BATCH_RULES {
+                        let mut enabled = !self.diagnostics.omitted_batch_rules.contains(rule);
+                        if ui
+                            .checkbox(
+                                &mut enabled,
+                                rule.trim_start_matches("DRC_")
+                                    .replace('_', " ")
+                                    .to_lowercase(),
+                            )
+                            .changed()
+                        {
+                            if enabled {
+                                self.diagnostics.omitted_batch_rules.remove(rule);
+                            } else {
+                                self.diagnostics.omitted_batch_rules.insert(rule.into());
+                            }
+                        }
+                    }
+                });
+            ui.horizontal(|ui| {
+                if ui
+                    .add_enabled(
+                        self.diagnostics.omitted_batch_rules.len() < BATCH_RULES.len(),
+                        egui::Button::new("Run Design Rule Check"),
+                    )
+                    .clicked()
+                {
+                    run = true;
+                    ui.close();
+                }
+                if ui.button("Close").clicked() {
+                    ui.close();
+                }
+            });
+        });
+        if run || modal.should_close() {
+            self.drc_dialog = false;
+        }
+        if run {
+            self.check(Operation::DrcRun);
+        }
+    }
+
     pub(super) fn check(&mut self, operation: Operation) {
+        if matches!(operation, Operation::DrcRun)
+            && self.diagnostics.omitted_batch_rules.len() == BATCH_RULES.len()
+        {
+            self.status = "Select at least one rule in the Design Rule Checker".into();
+            return;
+        }
         let check = if matches!(operation, Operation::DrcRun) {
             Check::Drc
         } else {
@@ -89,12 +171,27 @@ impl DesktopApp {
         };
         match self.client.request(operation) {
             Ok(response) if response.error_code.is_none() => {
-                let Some(findings) = response
+                let Some(mut findings) = response
                     .result
                     .and_then(|v| serde_json::from_value::<Vec<Finding>>(v).ok())
                 else {
                     self.status = "Could not read check results".into();
                     return;
+                };
+                if check == Check::Drc {
+                    findings.retain(|f| !self.diagnostics.omitted_batch_rules.contains(&f.rule_id));
+                }
+                self.show_messages |= check == Check::Drc
+                    || findings.iter().any(|f| {
+                        matches!(
+                            f.severity,
+                            eda_model::rules::Severity::Error | eda_model::rules::Severity::Fatal
+                        )
+                    });
+                let omitted = if check == Check::Drc {
+                    self.diagnostics.omitted_batch_rules.len()
+                } else {
+                    0
                 };
                 self.status = format!(
                     "{} · {} findings at revision {}",
@@ -102,7 +199,11 @@ impl DesktopApp {
                     findings.len(),
                     response.project_revision.sequence
                 );
+                if omitted > 0 {
+                    self.status.push_str(&format!(" · {omitted} rules omitted"));
+                }
                 self.diagnostics.reports[check as usize] = Some(Report {
+                    omitted,
                     revision: response.project_revision,
                     findings,
                     selected: None,
@@ -110,7 +211,6 @@ impl DesktopApp {
                 self.diagnostics.eco_active = false;
                 self.diagnostics.active = check;
                 self.diagnostics.marker = None;
-                self.show_messages = true;
             }
             Ok(response) => {
                 self.status = response
@@ -181,6 +281,12 @@ impl DesktopApp {
             ui.label(format!("Run {} to check this project.", check.name()));
             return;
         };
+        if report.omitted > 0 {
+            ui.label(format!(
+                "Selected batch rules only · {} omitted",
+                report.omitted
+            ));
+        }
         let fresh = Some(report.revision) == self.revision;
         if fresh {
             ui.label(format!(
@@ -494,7 +600,13 @@ impl DesktopApp {
 
 impl DesktopApp {
     pub(super) fn violations_panel(&mut self, ui: &mut egui::Ui) {
-        if ui.button("Run Design Rule Check").clicked() {
+        if ui
+            .add_enabled(
+                self.diagnostics.omitted_batch_rules.len() < BATCH_RULES.len(),
+                egui::Button::new("Run Design Rule Check"),
+            )
+            .clicked()
+        {
             let messages = self.show_messages;
             self.check(Operation::DrcRun);
             self.show_messages = messages;
@@ -503,6 +615,12 @@ impl DesktopApp {
             ui.label("Run DRC to inspect violations.");
             return;
         };
+        if report.omitted > 0 {
+            ui.label(format!(
+                "Selected batch rules only · {} omitted",
+                report.omitted
+            ));
+        }
         let fresh = Some(report.revision) == self.revision;
         ui.label(format!(
             "{} violations · revision {}",

@@ -110,6 +110,19 @@ pub enum AssemblyOutput {
     AssemblyDrawings,
 }
 impl AssemblyOutput {
+    pub fn is_job_output(self) -> bool {
+        matches!(
+            self,
+            Self::FabricationTestpoints
+                | Self::AssemblyTestpoints
+                | Self::AssemblyDrawings
+                | Self::PickPlace
+                | Self::BillOfMaterials
+                | Self::ConsolidatedBom
+                | Self::VariantReport
+        )
+    }
+
     fn key(self) -> &'static str {
         match self {
             Self::BillOfMaterials => "bill_of_materials",
@@ -145,6 +158,21 @@ impl OutputJob {
             && layers.iter().enumerate().all(|(index, layer)| {
                 Self::GERBER_LAYERS.contains(&layer.as_str()) && !layers[..index].contains(layer)
             })
+    }
+
+    pub fn has_job_output(&self, output: AssemblyOutput) -> bool {
+        self.assembly_enabled(output)
+            || self
+                .extensions
+                .get("extension.outputs")
+                .is_some_and(|entries| entries.contains_key(output.key()))
+    }
+
+    pub fn add_job_output(&mut self, output: AssemblyOutput) {
+        self.extensions
+            .entry("extension.outputs".into())
+            .or_default()
+            .insert(output.key().into(), "1".into());
     }
 
     pub fn assembly_enabled(&self, output: AssemblyOutput) -> bool {

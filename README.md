@@ -27,7 +27,7 @@ cp fixtures/power_io_routed/*.eda* "$board_dir/"
 
 1. With **power_io.edasch** open, right-click its document tab and choose **Split Vertical** to see the schematic and PCB side by side.
 2. In the schematic pane, choose **Tools → Cross Probe** and click pin 1 of **J3**, the connector at the lower right of the sheet. The PCB pane centers on its +5V pad. Press **Esc** to leave the tool.
-3. In the Projects panel, double-click **fabrication.edaoutjob** and choose **Generate Outputs** to inspect the Gerber and NC drill files.
+3. In the Projects panel, double-click **fabrication.edaoutjob** and choose **Generate content** under **Output Container** to inspect the Gerber and NC drill files.
 
 To try **Update PCB** from the beginning, substitute `fixtures/power_io` in the copy command above. That version has the populated schematic and an empty PCB. [Power IO starter](fixtures/power_io/README.md) · [Desktop walkthrough](docs/verification/gate4-power-io/README.md)
 

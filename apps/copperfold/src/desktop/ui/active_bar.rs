@@ -129,7 +129,7 @@ fn icon(ui: &mut egui::Ui, kind: Icon, title: &str, active: bool, group: bool) -
 }
 
 impl DesktopApp {
-    fn bar_tool(&mut self, tool: Tool) {
+    pub(super) fn bar_tool(&mut self, tool: Tool) {
         self.reset_editor_interaction();
         self.tool = tool;
         match tool {

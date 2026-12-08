@@ -321,6 +321,9 @@ pub struct DesktopApp {
     jump: jump::Jump,
     jump_marker: Option<(Tab, Point)>,
     focused: Option<(Tab, Point)>,
+    place_accelerator: bool,
+    drc_dialog: bool,
+    recent_projects: Vec<std::path::PathBuf>,
     tool: Tool,
     cross_select: bool,
     selection: Selection,
@@ -340,6 +343,7 @@ pub struct DesktopApp {
     block_editor: schematic_blocks::BlockEditor,
     next_drag_mode: Option<bool>,
     placement_paused: bool,
+    focus_label_name: bool,
     pause_position: Point,
     symbol: Option<Id>,
     unit_editor: Option<library_units::UnitEditor>,
@@ -363,7 +367,8 @@ pub struct DesktopApp {
     routing_mode: ConflictMode,
     last_legal_slide: Option<Point>,
     zero_miter: bool,
-    rule_width: bool,
+    width_mode: route_pick::WidthMode,
+    user_width: String,
     snap_to_copper: bool,
     constraint_net: Option<Id>,
     constraint_rule: String,
@@ -497,6 +502,9 @@ impl DesktopApp {
             jump: Default::default(),
             jump_marker: None,
             focused: None,
+            place_accelerator: false,
+            drc_dialog: false,
+            recent_projects: Vec::new(),
             tool: Tool::Select,
             cross_select: false,
             selection: Default::default(),
@@ -507,7 +515,7 @@ impl DesktopApp {
             wire_segment_drag: None,
             route_drag: None,
             connected_tracks: true,
-            smart_component_snap: false,
+            smart_component_snap: true,
             drag_offset: Point::new(0, 0),
             preview_rotation: 0,
             preview_mirrored: false,
@@ -516,6 +524,7 @@ impl DesktopApp {
             block_editor: Default::default(),
             next_drag_mode: None,
             placement_paused: false,
+            focus_label_name: false,
             pause_position: Point::default(),
             symbol: None,
             unit_editor: None,
@@ -539,7 +548,8 @@ impl DesktopApp {
             routing_mode: ConflictMode::Push,
             last_legal_slide: None,
             zero_miter: false,
-            rule_width: true,
+            width_mode: route_pick::WidthMode::Preferred,
+            user_width: "0.25".into(),
             snap_to_copper: true,
             constraint_net: None,
             constraint_rule: "DRC_CLEARANCE".into(),
@@ -820,6 +830,8 @@ impl DesktopApp {
     }
 
     fn reset_editor_interaction(&mut self) {
+        self.place_accelerator = false;
+        self.focus_label_name = false;
         self.documents.hierarchy.cancel_placement();
         self.next_drag_mode = None;
         self.block_editor.cancel();
@@ -1123,6 +1135,14 @@ impl DesktopApp {
                     ui.close();
                     self.open_project(ui.ctx());
                 }
+                if !self.recent_projects.is_empty() {
+                    ui.menu_button("Recent Projects", |ui| {
+                        if let Some(path) = startup::recent_choices(ui, &self.recent_projects) {
+                            ui.close();
+                            self.request_open_path(ui.ctx(),path);
+                        }
+                    });
+                }
                 if ui
                     .add_enabled(
                         !self.documents.tabs.is_empty(),
@@ -1144,7 +1164,7 @@ impl DesktopApp {
                     ui.close();
                 }
                 if ui.button("Close Project").clicked() {
-                    self.start_close(ui.ctx(), CloseTarget::Window);
+                    self.start_close(ui.ctx(), CloseTarget::Project);
                     ui.close();
                 }
                 if ui.button("Save All").clicked() {
@@ -1236,6 +1256,10 @@ impl DesktopApp {
             }
             if self.tab.is_schematic() && self.documents.focus.is_some() {
                 ui.menu_button("Place", |ui| {
+                    if ui.button("Wire    Ctrl+W").clicked() {
+                        self.bar_tool(Tool::Wire);
+                        ui.close();
+                    }
                     self.terminal_menu(ui);
                     if ui.button("Net Label").clicked() {
                         self.start_label();
@@ -1243,6 +1267,8 @@ impl DesktopApp {
                     }
                 });
             }
+            let pcb_update = self.state.as_ref().and_then(|s| s.manifest.documents.iter().find(|d| d.kind == eda_model::DocumentKind::Pcb))
+                .map_or_else(|| "Update PCB Document".into(), |d| format!("Update PCB Document {}", file_name(&d.path)));
             ui.menu_button("Project", |ui| {
                 self.add_child_button(ui);
                 if ui.button("Variants…").clicked(){
@@ -1259,7 +1285,12 @@ impl DesktopApp {
                         }
                     });
                 }
-                if ui.button("Validate PCB Project").clicked() {
+                if ui.button("Close Project").clicked() {
+                    self.start_close(ui.ctx(), CloseTarget::Project);
+                    ui.close();
+                }
+                let project_name = self.state.as_ref().map_or("", |s| s.manifest.name.as_str());
+                if ui.button(format!("Validate PCB Project {project_name}")).clicked() {
                     self.check(Operation::ErcRun);
                     ui.close();
                 }
@@ -1267,14 +1298,14 @@ impl DesktopApp {
                     self.show_project_options = true;
                     ui.close();
                 }
-                if ui.button("Update PCB Document").clicked() {
+                if ui.button(&pcb_update).clicked() {
                     self.propose();
                     ui.close();
                 }
             });
             ui.menu_button("Design", |ui| {
                 self.hierarchy_menu(ui);
-                if active && self.tab.is_schematic() && ui.button("Update PCB Document").clicked() {
+                if active && self.tab.is_schematic() && ui.button(&pcb_update).clicked() {
                     self.propose();
                     ui.close();
                 }
@@ -1347,7 +1378,7 @@ impl DesktopApp {
             if active && self.tab == Tab::Pcb {
                 ui.menu_button("Reports", |ui| {
                     if ui.button("Board Information…").clicked(){self.show_board_report=true;ui.close();}
-                    if ui.button("Netlist Status…").clicked(){self.report_mils=self.pcb_grid_mils;self.net_status_open=true;ui.close();}
+                    if ui.button("Netlist Status…").clicked(){self.report_mils=self.pcb_grid_mils;self.generate_net_status();self.net_status_open=true;ui.close();}
                     if ui.add_enabled(!self.selection.ids.is_empty(),egui::Button::new("Measure Selected Objects")).clicked(){self.report_mils=self.pcb_grid_mils;self.measure_selection=true;ui.close();}
                     if ui.button("Measure Primitives").clicked(){self.reset_editor_interaction();self.tool=Tool::MeasurePrimitives;self.status="Click two copper primitives to measure their edge clearance".into();ui.close();}
                     if ui.button("Measure Distance    Ctrl+M").clicked() {
@@ -1383,7 +1414,7 @@ impl DesktopApp {
                     ui.close();
                 }
                 if ui.button("Design Rule Check").clicked() {
-                    self.check(Operation::DrcRun);
+                    self.drc_dialog = true;
                     ui.close();
                 }
             });
@@ -1490,6 +1521,9 @@ impl DesktopApp {
             } else {
                 project_name
             };
+            if ui.small_button("Validate Project").clicked() {
+                self.check(Operation::ErcRun);
+            }
             let project = ui.selectable_label(
                 self.documents.focus.is_none(),
                 egui::RichText::new(label).strong(),
@@ -1498,6 +1532,15 @@ impl DesktopApp {
                 self.documents.focus = None;
             }
             project.context_menu(|ui| {
+                if ui.button("Validate Project").clicked() {
+                    self.check(Operation::ErcRun);
+                    ui.close();
+                }
+                if ui.button("Close Project").clicked() {
+                    self.start_close(ui.ctx(), CloseTarget::Project);
+                    ui.close();
+                }
+
                 self.add_child_button(ui);
                 if ui.button("Save Project").clicked() {
                     self.request(Operation::SaveDocument {
@@ -1711,7 +1754,19 @@ impl DesktopApp {
                         egui::Button::selectable(selected, &symbol.name)
                             .sense(Sense::click_and_drag()),
                     );
-                    if (response.clicked() || response.drag_started()) && !selected {
+                    let can_place =
+                        self.tab.is_schematic() && self.documents.tabs.contains(&self.tab);
+                    let mut place = false;
+                    response.context_menu(|ui| {
+                        if ui
+                            .add_enabled(can_place, egui::Button::new("Place"))
+                            .clicked()
+                        {
+                            place = true;
+                            ui.close();
+                        }
+                    });
+                    if (place || response.clicked() || response.drag_started()) && !selected {
                         self.placement_package = None;
                         self.symbol = Some(symbol.id);
                         self.placement_footprint = if symbol.import.is_none() {
@@ -1743,7 +1798,7 @@ impl DesktopApp {
                     if let Some(id) = self.symbol {
                         response.dnd_set_drag_payload(ComponentDrop(id));
                     }
-                    if response.double_clicked() {
+                    if place || (can_place && response.double_clicked()) {
                         self.tool = Tool::Component;
                         self.selection.replace(None);
                         self.placement_paused = false;
@@ -1826,7 +1881,18 @@ impl DesktopApp {
         if self.tab.is_schematic() && self.tool == Tool::Label {
             ui.strong("Net Label");
             ui.label("Net Name");
-            ui.text_edit_singleline(&mut self.label);
+            let mut edit = egui::TextEdit::singleline(&mut self.label).show(ui);
+            if std::mem::take(&mut self.focus_label_name) {
+                edit.response.request_focus();
+                let end = egui::text::CCursor::new(self.label.chars().count());
+                edit.state
+                    .cursor
+                    .set_char_range(Some(egui::text::CCursorRange::two(
+                        egui::text::CCursor::new(0),
+                        end,
+                    )));
+                edit.state.store(ui.ctx(), edit.response.id);
+            }
             if self.placement_paused
                 && ui
                     .add_enabled(
@@ -2321,9 +2387,22 @@ impl DesktopApp {
                     ui.checkbox(&mut self.zero_miter, "Allow 90° slide corners").on_hover_text("Let the two adjoining legs meet when a sliding segment runs out of length.");
                     if self.tool == Tool::Route {
                         ui.checkbox(&mut self.snap_to_copper, "Snap to routed copper and pads");
-                        ui.checkbox(&mut self.rule_width, "Use net width when starting a route");
+                        let mut mode = self.width_mode;
+                        egui::ComboBox::from_label("Width source (3)")
+                            .selected_text(mode.label())
+                            .show_ui(ui, |ui| {
+                                for choice in route_pick::WidthMode::ALL {
+                                    ui.selectable_value(&mut mode, choice, choice.label());
+                                }
+                            });
+                        if mode != self.width_mode {
+                            self.set_width_mode(mode);
+                        }
                         ui.label("Track width mm");
-                        ui.text_edit_singleline(&mut self.width);
+                        if ui.text_edit_singleline(&mut self.width).changed() {
+                            self.width_mode = route_pick::WidthMode::User;
+                            self.user_width.clone_from(&self.width);
+                        }
                         ui.label(format!(
                             "Corner style: {} (Shift+Spacebar)",
                             if self.corner_style == CornerStyle::Track45 {
@@ -2353,6 +2432,39 @@ impl DesktopApp {
         }
     }
 
+    fn job_outputs(
+        &mut self,
+        ui: &mut egui::Ui,
+        job: &eda_model::OutputJob,
+        category: &str,
+        outputs: &[(eda_model::project::AssemblyOutput, &str)],
+    ) {
+        for &(output, name) in outputs {
+            if job.has_job_output(output) {
+                let mut enabled = job.assembly_enabled(output);
+                if ui
+                    .checkbox(&mut enabled, name)
+                    .on_hover_text("Enable this output for the Folder container")
+                    .changed()
+                {
+                    self.execute(Command::SetAssemblyOutput { output, enabled });
+                }
+            }
+        }
+        if outputs
+            .iter()
+            .any(|(output, _)| !job.has_job_output(*output))
+        {
+            ui.menu_button(format!("Add New {category} Output"), |ui| {
+                for &(output, name) in outputs {
+                    if !job.has_job_output(output) && ui.button(name).clicked() {
+                        self.execute(Command::AddJobOutput { output });
+                        ui.close();
+                    }
+                }
+            });
+        }
+    }
     fn output_job_editor(&mut self, ui: &mut egui::Ui, state: &ProjectState) {
         ui.heading(&state.output_job.name);
         ui.separator();
@@ -2379,14 +2491,15 @@ impl DesktopApp {
                     });
                 }
             }
-            let output = eda_model::project::AssemblyOutput::FabricationTestpoints;
-            let mut enabled = state.output_job.assembly_enabled(output);
-            if ui
-                .checkbox(&mut enabled, "Fabrication Testpoints (CSV)")
-                .changed()
-            {
-                self.execute(Command::SetAssemblyOutput { output, enabled });
-            }
+            self.job_outputs(
+                ui,
+                &state.output_job,
+                "Fabrication",
+                &[(
+                    eda_model::project::AssemblyOutput::FabricationTestpoints,
+                    "Fabrication Testpoints (CSV)",
+                )],
+            );
             self.fabrication_controls(ui, state);
             let mut drill_enabled = state.output_job.drill_enabled;
             if ui.checkbox(&mut drill_enabled, "NC Drill Files").changed() {
@@ -2400,21 +2513,35 @@ impl DesktopApp {
         ui.separator();
         ui.heading("Assembly Outputs");
         self.assembly_job_controls(ui, state);
-        let output = eda_model::project::AssemblyOutput::PickPlace;
-        let mut enabled = state.output_job.assembly_enabled(output);
-        if ui.checkbox(&mut enabled, "Pick and Place (CSV)").changed() {
-            self.execute(Command::SetAssemblyOutput { output, enabled });
-        }
+        use eda_model::project::AssemblyOutput;
+        self.job_outputs(
+            ui,
+            &state.output_job,
+            "Assembly",
+            &[
+                (AssemblyOutput::PickPlace, "Pick and Place (CSV)"),
+                (
+                    AssemblyOutput::AssemblyTestpoints,
+                    "Assembly Testpoints (CSV)",
+                ),
+                (AssemblyOutput::AssemblyDrawings, "Assembly Drawings (SVG)"),
+            ],
+        );
         ui.separator();
         ui.heading("Report Outputs");
-        let output = eda_model::project::AssemblyOutput::BillOfMaterials;
-        let mut enabled = state.output_job.assembly_enabled(output);
-        if ui
-            .checkbox(&mut enabled, "Bill of Materials (CSV)")
-            .changed()
-        {
-            self.execute(Command::SetAssemblyOutput { output, enabled });
-        }
+        self.job_outputs(
+            ui,
+            &state.output_job,
+            "Report",
+            &[
+                (AssemblyOutput::BillOfMaterials, "Bill of Materials (CSV)"),
+                (AssemblyOutput::ConsolidatedBom, "Consolidated BOM (CSV)"),
+                (
+                    AssemblyOutput::VariantReport,
+                    "Detailed Variant Report (HTML)",
+                ),
+            ],
+        );
         egui::CollapsingHeader::new("Preview Bill of Materials").show(ui, |ui| {
             egui::ScrollArea::vertical()
                 .id_salt("bom_rows")
@@ -2477,7 +2604,7 @@ impl DesktopApp {
             {
                 self.output_dir = folder.display().to_string();
             }
-            if ui.button("Generate Outputs").clicked() {
+            if ui.button("Generate content").clicked() {
                 self.generate_outputs();
             }
         });
@@ -2664,6 +2791,8 @@ impl DesktopApp {
                 for rule in [
                     "DRC_CLEARANCE",
                     "DRC_TRACK_WIDTH",
+                    "TRACK_WIDTH_PREFERRED",
+                    "DRC_TRACK_WIDTH_MAX",
                     "DRC_DRILL_COPPER",
                     "DRC_ANNULAR_RING",
                     "DRC_MIN_HOLE_SIZE",
@@ -2774,6 +2903,12 @@ impl DesktopApp {
         }
         let visible_area = visible_canvas(ui.available_rect_before_wrap(), ui.clip_rect());
         let (rect, response) = ui.allocate_exact_size(visible_area.size(), Sense::click_and_drag());
+        if response.hovered()
+            && !self.placement_paused
+            && matches!(self.tool, Tool::Wire | Tool::Label | Tool::Route)
+        {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+        }
         // Apply in-place rotation before taking the snapshot shared by painting
         // and the revision-keyed selection cache. Cursor previews edit that snapshot only.
         if self.tab.is_schematic()
@@ -2904,16 +3039,26 @@ impl DesktopApp {
                 {
                     self.selection.replace(Some(id));
                 }
-                if state
-                    .schematic
-                    .components
-                    .iter()
-                    .any(|c| Some(c.id) == self.selection.single() && c.package_id.is_some())
-                {
-                    response.context_menu(|ui| {
-                        ui.menu_button("Part Actions", |ui| self.increment_part_menu(ui));
+                response.context_menu(|ui| {
+                    ui.menu_button("Place", |ui| {
+                        if ui.button("Wire").clicked() {
+                            self.bar_tool(Tool::Wire);
+                            ui.close();
+                        }
+                        if ui.button("Net Label").clicked() {
+                            self.bar_tool(Tool::Label);
+                            ui.close();
+                        }
                     });
-                }
+                    if state
+                        .schematic
+                        .components
+                        .iter()
+                        .any(|c| Some(c.id) == self.selection.single() && c.package_id.is_some())
+                    {
+                        ui.menu_button("Part Actions", |ui| self.increment_part_menu(ui));
+                    }
+                });
             }
         }
         if self.tab.is_schematic() && self.hierarchy_canvas(ui, &response, &view, &state) {
@@ -3012,6 +3157,7 @@ impl DesktopApp {
         {
             self.pause_position = view.native(response.hover_pos().unwrap(), self.grid);
             self.placement_paused = true;
+            self.focus_label_name = self.tool == Tool::Label;
             self.reveal(PanelTab::Properties);
             self.status = "Placement paused; edit Properties, then Resume Placement".into();
         }
@@ -3834,7 +3980,18 @@ impl DesktopApp {
         {
             return;
         }
-        if let Some(pointer) = response.interact_pointer_pos() {
+        let wire_enter = !self.command_help
+            && !self.closing()
+            && self.tool == Tool::Wire
+            && self.tab.is_schematic()
+            && response.hovered()
+            && !ui.ctx().egui_wants_keyboard_input()
+            && !egui::Popup::is_any_open(ui.ctx())
+            && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+        if let Some(pointer) = response
+            .interact_pointer_pos()
+            .or_else(|| wire_enter.then(|| response.hover_pos()).flatten())
+        {
             let point = if self.tab.is_schematic()
                 && matches!(self.tool, Tool::Wire | Tool::Junction | Tool::Label)
             {
@@ -4001,7 +4158,7 @@ impl DesktopApp {
                 }
                 return;
             }
-            if response.clicked() && !self.pcb_ui.click_to_place {
+            if (response.clicked() || wire_enter) && !self.pcb_ui.click_to_place {
                 match (self.tab, self.tool) {
                     (Tab::Schematic | Tab::Child(_), Tool::Component) => {
                         self.place_component_at(&state, point);
@@ -4036,6 +4193,10 @@ impl DesktopApp {
                         }
                     }
                     (Tab::Pcb, Tool::Route) => {
+                        if !self.path.is_empty() && ui.input(|i| i.modifiers.ctrl) {
+                            self.complete_connection(point);
+                            return;
+                        }
                         if let Some(error) = &route_blocked {
                             self.status = error.clone();
                             return;
@@ -4047,12 +4208,7 @@ impl DesktopApp {
                                 self.net = Some(target_net);
                                 self.selection.replace(None);
                                 self.status = format!("Routing · {}", self.conflict_mode().label());
-                                if self.rule_width {
-                                    let rules = eda_engine::checks::constraints(&state);
-                                    let width =
-                                        eda_engine::checks::route_width(&state, target_net, &rules);
-                                    self.width = selection::width_mm(width);
-                                }
+                                self.set_width_mode(self.width_mode);
                                 self.path.push(target_point);
                             } else if self.net == Some(target_net)
                                 && self.path.first() != Some(&target_point)
@@ -4304,6 +4460,10 @@ impl DesktopApp {
         let Some(path) = super::pick_project(Some(directory)) else {
             return;
         };
+        self.request_open_path(ctx, path);
+    }
+
+    fn request_open_path(&mut self, ctx: &egui::Context, path: std::path::PathBuf) {
         let Ok(path) = path.canonicalize() else {
             self.status = format!("Cannot open {}", path.display());
             return;
@@ -4326,6 +4486,8 @@ impl DesktopApp {
     }
 
     fn activate_project(&mut self, path: std::path::PathBuf, client: Client, host: Option<Host>) {
+        self.recent_projects =
+            startup::remember_project(&client.record.manifest_path).unwrap_or_default();
         self.measure_selection = false;
         self.net_status_open = false;
         self.show_board_report = false;
@@ -4404,7 +4566,41 @@ impl DesktopApp {
 }
 
 impl DesktopApp {
+    fn cycle_conflict_mode(&mut self) {
+        let modes = ConflictMode::choices(self.tool == Tool::Route);
+        let index = modes
+            .iter()
+            .position(|&m| m == self.conflict_mode())
+            .unwrap_or(0);
+        self.set_conflict_mode(modes[(index + 1) % modes.len()]);
+        self.last_legal_slide = None;
+        self.status = self.conflict_mode().label().into();
+    }
+    fn cycle_corner_style(&mut self) {
+        self.corner_style = if self.corner_style == CornerStyle::Track45 {
+            CornerStyle::Orthogonal
+        } else {
+            CornerStyle::Track45
+        };
+    }
+    fn retract_route_point(&mut self) {
+        if self.path.len() == 1
+            && let Some(leg) = self.route_legs.pop()
+        {
+            self.layer = leg.layer;
+            self.path = leg
+                .vertices
+                .iter()
+                .filter_map(|coordinate| coordinate.to_native().ok())
+                .collect();
+        } else {
+            self.path.pop();
+        }
+    }
     fn editor_keys(&mut self, ui: &mut egui::Ui) {
+        if self.drc_dialog || self.net_status_open {
+            return;
+        }
         if self.tab != Tab::OutputJob
             && !ui.ctx().text_edit_focused()
             && ui.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::F1))
@@ -4419,6 +4615,11 @@ impl DesktopApp {
             return;
         }
         if ui.input(|input| input.key_pressed(egui::Key::Escape)) {
+            self.place_accelerator = false;
+            if self.tool == Tool::Wire && !self.path.is_empty() && !ui.ctx().text_edit_focused() {
+                self.commit_path();
+                return;
+            }
             if self.tool == Tool::RedefineOutline {
                 self.finish_outline();
                 return;
@@ -4445,6 +4646,32 @@ impl DesktopApp {
         }
         let editor_shortcuts = !ui.ctx().egui_wants_keyboard_input() && self.tab != Tab::OutputJob;
         if editor_shortcuts && self.tab.is_schematic() && !egui::Popup::is_any_open(ui.ctx()) {
+            if self.place_accelerator {
+                self.place_accelerator = false;
+                if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::W)) {
+                    self.bar_tool(Tool::Wire);
+                    return;
+                }
+                if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::N)) {
+                    self.bar_tool(Tool::Label);
+                    return;
+                }
+                self.place_accelerator = !ui.input(|i| {
+                    i.events.iter().any(|e| {
+                        matches!(
+                            e,
+                            egui::Event::Key { pressed: true, .. }
+                                | egui::Event::PointerButton { pressed: true, .. }
+                        )
+                    })
+                });
+            } else if self.tool == Tool::Select
+                && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::P))
+            {
+                self.place_accelerator = true;
+                self.status = "Place · W Wire · N Net Label".into();
+                return;
+            }
             self.block_keys(ui);
         }
         if editor_shortcuts
@@ -4495,14 +4722,7 @@ impl DesktopApp {
             && self.tab == Tab::Pcb
             && ui.input_mut(|input| input.consume_key(egui::Modifiers::SHIFT, egui::Key::R))
         {
-            let modes = ConflictMode::choices(self.tool == Tool::Route);
-            let index = modes
-                .iter()
-                .position(|&m| m == self.conflict_mode())
-                .unwrap_or(0);
-            self.set_conflict_mode(modes[(index + 1) % modes.len()]);
-            self.last_legal_slide = None;
-            self.status = self.conflict_mode().label().into();
+            self.cycle_conflict_mode();
         }
         if editor_shortcuts
             && self.tool == Tool::Select
@@ -4523,11 +4743,11 @@ impl DesktopApp {
                 self.clearance_visible = !self.clearance_visible;
                 return;
             }
-            self.tool = if self.tab == Tab::Pcb {
+            self.bar_tool(if self.tab == Tab::Pcb {
                 Tool::Route
             } else {
                 Tool::Wire
-            };
+            });
         }
         if ui.input(|input| input.modifiers.ctrl && input.key_pressed(egui::Key::PageDown)) {
             self.fit_view = Some(FitTarget::Document);
@@ -4611,31 +4831,21 @@ impl DesktopApp {
             && matches!(self.tool, Tool::Wire | Tool::Route)
             && ui.input(|input| input.key_pressed(egui::Key::Space))
         {
-            if self.tab == Tab::Pcb && ui.input(|input| input.modifiers.shift) {
-                self.corner_style = if self.corner_style == CornerStyle::Track45 {
-                    CornerStyle::Orthogonal
-                } else {
-                    CornerStyle::Track45
-                };
+            if self.tool == Tool::Wire && ui.input(|i| i.modifiers.shift) {
+                self.status = "Orthogonal wire mode · Space reverses the bend".into();
+            } else if self.tab == Tab::Pcb && ui.input(|input| input.modifiers.shift) {
+                self.cycle_corner_style();
             } else {
                 self.corner_forward = !self.corner_forward;
             }
         }
         if !ui.ctx().egui_wants_keyboard_input()
-            && ui.input(|input| input.key_pressed(egui::Key::Backspace))
+            && ui.input(|input| {
+                input.key_pressed(egui::Key::Backspace)
+                    || (self.tool == Tool::Wire && input.key_pressed(egui::Key::Delete))
+            })
         {
-            if self.path.len() == 1
-                && let Some(leg) = self.route_legs.pop()
-            {
-                self.layer = leg.layer;
-                self.path = leg
-                    .vertices
-                    .iter()
-                    .filter_map(|coordinate| coordinate.to_native().ok())
-                    .collect();
-            } else {
-                self.path.pop();
-            }
+            self.retract_route_point();
         }
         if self.tab == Tab::Pcb
             && editor_shortcuts
@@ -4660,7 +4870,8 @@ impl DesktopApp {
             self.selection.replace(None);
             self.component_draft = None;
         }
-        if !ui.ctx().egui_wants_keyboard_input()
+        if self.tool == Tool::Route
+            && !ui.ctx().egui_wants_keyboard_input()
             && ui.input(|input| input.key_pressed(egui::Key::Enter))
         {
             self.commit_path();
@@ -4740,6 +4951,7 @@ impl eframe::App for DesktopApp {
         if self.tab == Tab::Pcb {
             self.workspace_dialogs(ui.ctx());
         }
+        self.design_rule_checker(ui.ctx());
         self.shortcut_window(ui.ctx());
         self.constraint_manager(ui);
         self.floating_panel(ui.ctx());
@@ -6889,6 +7101,82 @@ mod workspace_tests {
             .screen(component.position),
             Pos2::new(250.0, 150.0)
         );
+    }
+
+    #[test]
+    fn escape_and_right_click_keep_the_same_enter_anchored_stub() {
+        use super::{Client, DesktopApp, Host, SessionMode, Tool, egui};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("wire.edaproj");
+        let state = eda_engine::fixture::empty_project("Wire");
+        eda_format::project_io::save_all(&path, &state).unwrap();
+        let host = Host::start(&path, SessionMode::Visible).unwrap();
+        let mut app = DesktopApp::new(Client::attach(&path).unwrap(), Some(host));
+        let ctx = egui::Context::default();
+        let frame = |app: &mut DesktopApp, events| {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1000., 800.))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    app.editor_keys(ui);
+                    app.editor(ui);
+                },
+            )
+            .textures_delta
+            .clear();
+        };
+        let key = |key, pressed| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let end = Pos2::new(800., 600.);
+        let mut expected = None;
+        for keyboard in [true, false] {
+            app.bar_tool(Tool::Wire);
+            for pos in [Pos2::new(740., 600.), end] {
+                frame(&mut app, vec![egui::Event::PointerMoved(pos)]);
+                frame(&mut app, vec![key(egui::Key::Enter, true)]);
+                frame(&mut app, vec![key(egui::Key::Enter, false)]);
+            }
+            assert_eq!(app.path.len(), 2);
+            let finish = |app: &mut DesktopApp| {
+                for pressed in [true, false] {
+                    let event = if keyboard {
+                        key(egui::Key::Escape, pressed)
+                    } else {
+                        egui::Event::PointerButton {
+                            pos: end,
+                            button: egui::PointerButton::Secondary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        }
+                    };
+                    frame(app, vec![event]);
+                }
+            };
+            finish(&mut app);
+            assert!(matches!(app.tool, Tool::Wire));
+            assert!(app.path.is_empty());
+            let wires = app.client.snapshot().unwrap().schematic.wires;
+            assert_eq!(wires.len(), state.schematic.wires.len() + 1);
+            let vertices = wires.last().unwrap().vertices.clone();
+            if let Some(old) = expected.replace(vertices.clone()) {
+                assert_eq!(old, vertices);
+            }
+            finish(&mut app);
+            assert!(matches!(app.tool, Tool::Select));
+            app.change_history(false);
+            assert_eq!(
+                app.client.snapshot().unwrap().schematic.wires,
+                state.schematic.wires
+            );
+        }
     }
 
     #[test]

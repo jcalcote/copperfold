@@ -181,6 +181,9 @@ impl DesktopApp {
         if !self.command_help {
             return;
         }
+        let routing =
+            self.tab == Tab::Pcb && (self.tool == Tool::Route || self.route_drag.is_some());
+        let mut chosen = None;
         egui::Window::new("Interactive Shortcuts")
             .open(&mut self.command_help)
             .resizable(false)
@@ -204,6 +207,9 @@ impl DesktopApp {
                     } else {
                         &[
                             ("Click", "Place route"),
+                            ("Ctrl+click", "Complete connection"),
+                            ("3", "Cycle track width"),
+                            ("Keypad * / Ctrl+Shift+wheel", "Switch layer"),
                             ("Ctrl+W", "Show clearance boundaries"),
                             ("Shift+R", "Change conflict mode"),
                             ("Space", "Reverse bend"),
@@ -223,7 +229,8 @@ impl DesktopApp {
                             ("Click", "Anchor wire"),
                             ("Space", "Reverse bend"),
                             ("Backspace", "Remove last point"),
-                            ("Esc", "Cancel wire"),
+                            ("Enter", "Anchor at cursor"),
+                            ("Esc / right-click", "Finish this wire"),
                         ],
                         Tool::Component => &[
                             ("Click", "Place part"),
@@ -247,10 +254,43 @@ impl DesktopApp {
                 egui::Grid::new("context shortcuts").show(ui, |ui| {
                     for &(key, action) in shortcuts {
                         ui.monospace(key);
-                        ui.label(action);
+                        if routing
+                            && matches!(
+                                key,
+                                "3" | "Ctrl+W"
+                                    | "Shift+R"
+                                    | "Space"
+                                    | "Shift+Space"
+                                    | "Backspace"
+                                    | "Keypad * / Ctrl+Shift+wheel"
+                                    | "Tab"
+                            )
+                        {
+                            if ui.button(action).clicked() {
+                                chosen = Some(key);
+                            }
+                        } else {
+                            ui.label(action);
+                        }
                         ui.end_row();
                     }
                 });
             });
+        if let Some(key) = chosen {
+            self.command_help = false;
+            match key {
+                "3" => self.set_width_mode(self.width_mode.next()),
+                "Ctrl+W" => self.clearance_visible = !self.clearance_visible,
+                "Shift+R" => self.cycle_conflict_mode(),
+                "Space" => self.corner_forward = !self.corner_forward,
+                "Shift+Space" => self.cycle_corner_style(),
+                "Backspace" => self.retract_route_point(),
+                "Keypad * / Ctrl+Shift+wheel" => {
+                    self.activate_layer(pcb_workspace::other_layer(self.layer))
+                }
+                "Tab" => self.pause_route_properties(),
+                _ => unreachable!(),
+            }
+        }
     }
 }

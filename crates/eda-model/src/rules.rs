@@ -24,6 +24,8 @@ pub struct Finding {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RuleSettings {
     pub default_track_width: i64,
+    pub preferred_track_width: Option<i64>,
+    pub maximum_track_width: Option<i64>,
     pub power_track_width: i64,
     pub copper_clearance: i64,
     pub drill_copper_clearance: i64,
@@ -48,6 +50,8 @@ impl Default for RuleSettings {
         let mm = |value| parse_length(value, Unit::Millimeter).expect("fixed rule value");
         Self {
             default_track_width: mm("0.25"),
+            preferred_track_width: None,
+            maximum_track_width: None,
             power_track_width: mm("0.50"),
             copper_clearance: mm("0.20"),
             drill_copper_clearance: mm("0.25"),

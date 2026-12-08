@@ -4,6 +4,7 @@ use std::path::PathBuf;
 pub(super) enum CloseTarget {
     Tab(Tab),
     Window,
+    Project,
     Open(PathBuf),
     New,
 }
@@ -24,6 +25,7 @@ pub(super) struct Documents {
     pub dirty: HashSet<Id>,
     review: Option<CloseReview>,
     exiting: bool,
+    pub project_closed: bool,
 }
 
 impl Default for Documents {
@@ -37,6 +39,7 @@ impl Default for Documents {
             dirty: Default::default(),
             review: None,
             exiting: false,
+            project_closed: false,
         }
     }
 }
@@ -171,6 +174,7 @@ impl DesktopApp {
                     }
                 }
             }
+            CloseTarget::Project => self.documents.project_closed = true,
             CloseTarget::Window => {
                 self.documents.exiting = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);

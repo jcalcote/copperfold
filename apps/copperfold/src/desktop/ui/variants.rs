@@ -582,23 +582,13 @@ impl DesktopApp {
                 );
             }
         }
-        for (output, label) in [
-            (
-                AssemblyOutput::AssemblyTestpoints,
-                "Assembly Testpoints (CSV)",
-            ),
-            (AssemblyOutput::AssemblyDrawings, "Assembly Drawings (SVG)"),
-            (AssemblyOutput::BomNotFitted, "Show Not Fitted in BOM"),
-            (AssemblyOutput::ConsolidatedBom, "Consolidated BOM (CSV)"),
-            (
-                AssemblyOutput::VariantReport,
-                "Detailed Variant Report (HTML)",
-            ),
-        ] {
-            let mut enabled = s.output_job.assembly_enabled(output);
-            if ui.checkbox(&mut enabled, label).changed() {
-                self.execute(Command::SetAssemblyOutput { output, enabled });
-            }
+        let output = AssemblyOutput::BomNotFitted;
+        let mut enabled = s.output_job.assembly_enabled(output);
+        if ui
+            .checkbox(&mut enabled, "Show Not Fitted in BOM")
+            .changed()
+        {
+            self.execute(Command::SetAssemblyOutput { output, enabled });
         }
         egui::CollapsingHeader::new("Pick and Place Setup").show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {

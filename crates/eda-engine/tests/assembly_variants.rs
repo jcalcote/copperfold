@@ -342,3 +342,27 @@ fn a_population_stencil_suppresses_only_unfitted_smd_apertures_on_the_matching_f
     );
     assert_eq!(areas(e.snapshot(), v), [20, 0]);
 }
+
+#[test]
+fn an_added_bom_can_be_disconnected_and_reenabled_without_losing_its_job_entry() {
+    let mut engine = Engine::new(board());
+    let output = AssemblyOutput::BillOfMaterials;
+    engine
+        .execute(engine.revision(), Command::AddJobOutput { output })
+        .unwrap();
+    assert!(engine.snapshot().output_job.has_job_output(output));
+    assert!(!engine.snapshot().output_job.assembly_enabled(output));
+    for enabled in [true, false] {
+        engine
+            .execute(
+                engine.revision(),
+                Command::SetAssemblyOutput { output, enabled },
+            )
+            .unwrap();
+        assert_eq!(
+            engine.snapshot().output_job.assembly_enabled(output),
+            enabled
+        );
+        assert!(engine.snapshot().output_job.has_job_output(output));
+    }
+}

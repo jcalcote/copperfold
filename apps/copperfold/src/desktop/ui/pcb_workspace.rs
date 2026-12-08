@@ -260,6 +260,9 @@ impl DesktopApp {
 
     pub(super) fn pcb_shortcuts(&mut self, ui: &mut egui::Ui) {
         let key = |mods, k| ui.input_mut(|i| i.consume_key(mods, k));
+        if self.tool == Tool::Route && key(egui::Modifiers::NONE, egui::Key::Num3) {
+            self.set_width_mode(self.width_mode.next());
+        }
         if key(egui::Modifiers::SHIFT, egui::Key::S) {
             self.pcb_ui.cycle_mode();
             self.pcb_ui.picker = None;
@@ -287,8 +290,13 @@ impl DesktopApp {
         if (self.tool == Tool::Route || self.route_drag.is_some())
             && self.pcb_ui.paused.is_none()
             && key(egui::Modifiers::NONE, egui::Key::Tab)
-            && let Some((Tab::Pcb, pos)) = self.last_canvas_pointer
         {
+            self.pause_route_properties();
+        }
+    }
+
+    pub(super) fn pause_route_properties(&mut self) {
+        if let Some((Tab::Pcb, pos)) = self.last_canvas_pointer {
             self.pcb_ui.paused = Some(pos);
             self.reveal(PanelTab::Properties);
             self.pcb_ui.click_to_place = self.route_drag.is_some();

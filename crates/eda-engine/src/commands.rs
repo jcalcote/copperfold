@@ -177,6 +177,9 @@ pub enum Command {
         output: eda_model::project::FabricationOutput,
         enabled: bool,
     },
+    AddJobOutput {
+        output: eda_model::project::AssemblyOutput,
+    },
     SetAssemblyOutput {
         output: eda_model::project::AssemblyOutput,
         enabled: bool,
@@ -1505,6 +1508,24 @@ pub fn preview_route_tracks(
     Ok((moved, new))
 }
 
+/// Check the complete route, including vias and displaced tracks, before a one-click commit.
+pub fn legal_route_completion(state: &ProjectState, command: &Command) -> bool {
+    if !matches!(
+        command,
+        Command::CommitRoute { .. } | Command::CommitRouteWithVias { .. }
+    ) {
+        return false;
+    }
+    let mut trial = state.clone();
+    let Ok((changed, _, _)) = apply(&mut trial, command.clone()) else {
+        return false;
+    };
+    let changed: std::collections::HashSet<_> = changed.into_iter().collect();
+    !crate::checks::drc(&trial)
+        .iter()
+        .any(|f| f.rule_id != "DRC_UNROUTED" && f.object_ids.iter().any(|id| changed.contains(id)))
+}
+
 fn finish_route(
     state: &mut ProjectState,
     ids: &mut Vec<Id>,
@@ -1966,9 +1987,22 @@ fn apply(state: &mut ProjectState, command: Command) -> Result<ApplyEffects, Eng
             state.output_job.set_fabrication_enabled(output, enabled);
             Ok((vec![state.output_job.id], vec![state.output_job.id], vec![]))
         }
+        Command::AddJobOutput { output } => {
+            if !output.is_job_output() {
+                return Err(EngineError::InvalidGeometry);
+            }
+            if state.output_job.has_job_output(output) {
+                return Ok((vec![], vec![], vec![]));
+            }
+            state.output_job.add_job_output(output);
+            Ok((vec![state.output_job.id], vec![state.output_job.id], vec![]))
+        }
         Command::SetAssemblyOutput { output, enabled } => {
             if state.output_job.assembly_enabled(output) == enabled {
                 return Ok((vec![], vec![], vec![]));
+            }
+            if output.is_job_output() {
+                state.output_job.add_job_output(output);
             }
             state.output_job.set_assembly_enabled(output, enabled);
             Ok((vec![state.output_job.id], vec![state.output_job.id], vec![]))
@@ -3023,6 +3057,8 @@ fn apply(state: &mut ProjectState, command: Command) -> Result<ApplyEffects, Eng
                 rule_id.as_str(),
                 "DRC_CLEARANCE"
                     | "DRC_TRACK_WIDTH"
+                    | "TRACK_WIDTH_PREFERRED"
+                    | "DRC_TRACK_WIDTH_MAX"
                     | "DRC_DRILL_COPPER"
                     | "DRC_BOARD_EDGE"
                     | "DRC_ANNULAR_RING"

@@ -13,6 +13,7 @@ This repository builds **Copperfold**, an **Altium Designer clone**. The reposit
 
 - When the author authorizes a run of milestones, choose the next end-to-end workflow from the accepted specs and open workflow-matrix gaps. Prioritize gaps that interrupt ordinary work on Power IO.
 - Implement, exercise the desktop workflow on a fixture copy, run the quality gates, record evidence and commit locally. Give a brief progress update and proceed directly to the next in-scope milestone. The author can inspect any checkpoint on demand.
+- For each supported desktop workflow, record two acceptance checks in the workflow matrix. First, exercise the task on a fixture copy and verify its design result (connectivity, geometry, saved state or output). Second, exercise the Altium-documented interaction: normal menu and context-menu entry, default keys, mouse target, feedback, completion and recovery. Record the public source and date, tested platform, observed result and any remaining differences for each check. Report an untested alternate entry as unverified.
 - End the run at its requested finish line or when the author asks to pause. Escalate a material product decision, an action requiring separate authorization, or a blocker that prevents further in-scope progress.
 
 ## Architecture and quality

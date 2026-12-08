@@ -355,3 +355,33 @@ fn batch_reference_stroke_rejects_partial_edits_and_undo_restores_mixed_styles()
         .unwrap();
     assert_eq!(engine.snapshot().pcb.components, original);
 }
+
+#[test]
+fn maximum_track_width_reports_wide_copper_and_preferred_width_is_advisory() {
+    let mut s = board();
+    let max = "0.30";
+    let limit = eda_model::units::parse_length(max, eda_model::Unit::Millimeter).unwrap();
+    let mut wide = s
+        .pcb
+        .tracks
+        .iter()
+        .filter(|t| t.width > limit)
+        .map(|t| t.id)
+        .collect::<Vec<_>>();
+    assert!(!wide.is_empty());
+    let mut findings = check_rule(&mut s, "DRC_TRACK_WIDTH_MAX", max)
+        .into_iter()
+        .map(|f| {
+            assert_eq!(f.required, Some(limit));
+            f.object_ids[0]
+        })
+        .collect::<Vec<_>>();
+    wide.sort_unstable();
+    findings.sort_unstable();
+    assert_eq!(findings, wide);
+    assert!(check_rule(&mut s, "TRACK_WIDTH_PREFERRED", "0.27").is_empty());
+    assert_eq!(
+        checks::constraints(&s).preferred_track_width,
+        eda_model::units::parse_length("0.27", eda_model::Unit::Millimeter).ok()
+    );
+}

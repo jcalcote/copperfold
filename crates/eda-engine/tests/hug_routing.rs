@@ -110,6 +110,15 @@ fn walkaround_reconnects_led_without_displacing_copper() {
     let led = state.pcb.tracks.remove(i);
     let ends = [led.vertices[0], *led.vertices.last().unwrap()];
     let cmd = route(&led, &ends, false);
+    assert!(eda_engine::commands::legal_route_completion(&state, &cmd));
+    let mut undersized = cmd.clone();
+    if let Command::CommitRoute { width, .. } = &mut undersized {
+        *width = "1".into();
+    }
+    assert!(!eda_engine::commands::legal_route_completion(
+        &state,
+        &undersized
+    ));
     let (moved, new) = preview_route_tracks(&state, cmd.clone()).unwrap();
     assert!(moved.is_empty());
     assert!(new[0].vertices.len() > 2);

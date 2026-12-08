@@ -35,9 +35,8 @@ impl DesktopApp {
         let Some(state) = &self.state else {
             return;
         };
-        let mut nets: Vec<_> = state.pcb.nets.iter().collect();
-        nets.sort_by_key(|n| &n.name);
         let mut follow = None;
+        let old_units = self.report_mils;
         let modal = egui::Modal::new(egui::Id::unique("net_status_report")).show(ctx, |ui| {
             ui.heading("Netlist Status");
             ui.horizontal(|ui| {
@@ -45,38 +44,25 @@ impl DesktopApp {
                 ui.selectable_value(&mut self.report_mils, false, "mm");
                 ui.selectable_value(&mut self.report_mils, true, "mil");
             });
-            let factor = if self.report_mils { 1. / 0.0254 } else { 1. };
-            let unit = if self.report_mils { "mil" } else { "mm" };
-            let mut table =
-                format!("Net\tPads\tVias\tTop ({unit})\tBottom ({unit})\tTotal ({unit})\n");
+            let (headers, rows) = net_status_rows(state, self.report_mils);
+            let mut table = headers.join("\t");
+            table.push('\n');
             egui::ScrollArea::vertical()
                 .max_height(340.)
                 .show(ui, |ui| {
                     egui::Grid::new("net_status").striped(true).show(ui, |ui| {
-                        for title in ["Net", "Pads", "Vias", "Top", "Bottom", "Total"] {
+                        for title in headers {
                             ui.strong(title);
                         }
                         ui.end_row();
-                        for n in nets {
-                            if ui.link(&n.name).clicked() {
-                                follow = Some(n.id);
+                        for (id, cells) in rows {
+                            if ui.link(&cells[0]).clicked() {
+                                follow = Some(id);
                                 ui.close();
                             }
-                            let vias = state.pcb.vias.iter().filter(|v| v.net_id == n.id).count();
-                            let mut length = [0.; 2];
-                            for track in state.pcb.tracks.iter().filter(|t| t.net_id == n.id) {
-                                length[usize::from(track.layer == Layer::BottomCopper)] +=
-                                    eda_engine::board_report::track_length_mm(track) * factor;
-                            }
-                            let cells = [
-                                n.member_pad_ids.len().to_string(),
-                                vias.to_string(),
-                                format!("{:.3}", length[0]),
-                                format!("{:.3}", length[1]),
-                                format!("{:.3}", length.iter().sum::<f64>()),
-                            ];
-                            table.push_str(&format!("{}\t{}\n", n.name, cells.join("\t")));
-                            for value in cells {
+                            table.push_str(&cells.join("\t"));
+                            table.push('\n');
+                            for value in &cells[1..] {
                                 ui.label(value);
                             }
                             ui.end_row();
@@ -94,6 +80,9 @@ impl DesktopApp {
         });
         if modal.should_close() {
             self.net_status_open = false;
+        }
+        if old_units != self.report_mils {
+            self.generate_net_status();
         }
         if let Some(id) = follow {
             self.net_status_open = false;
@@ -154,6 +143,120 @@ impl DesktopApp {
         });
         if modal.should_close() {
             self.measure_selection = false;
+        }
+    }
+}
+
+fn net_status_rows(state: &ProjectState, mils: bool) -> ([String; 6], Vec<(Id, [String; 6])>) {
+    let (factor, unit) = if mils {
+        (1. / 0.0254, "mil")
+    } else {
+        (1., "mm")
+    };
+    let headers = [
+        "Net".into(),
+        "Pads".into(),
+        "Vias".into(),
+        format!("Top ({unit})"),
+        format!("Bottom ({unit})"),
+        format!("Total ({unit})"),
+    ];
+    let mut totals: std::collections::HashMap<Id, ([f64; 2], usize)> = Default::default();
+    for track in &state.pcb.tracks {
+        totals.entry(track.net_id).or_default().0
+            [usize::from(track.layer == Layer::BottomCopper)] +=
+            eda_engine::board_report::track_length_mm(track) * factor;
+    }
+    for via in &state.pcb.vias {
+        totals.entry(via.net_id).or_default().1 += 1;
+    }
+    let mut rows: Vec<_> = state
+        .pcb
+        .nets
+        .iter()
+        .map(|net| {
+            let ([top, bottom], vias) = totals.get(&net.id).copied().unwrap_or_default();
+            (
+                net.id,
+                [
+                    net.name.clone(),
+                    net.member_pad_ids.len().to_string(),
+                    vias.to_string(),
+                    format!("{top:.3}"),
+                    format!("{bottom:.3}"),
+                    format!("{:.3}", top + bottom),
+                ],
+            )
+        })
+        .collect();
+    rows.sort_by(|a, b| a.1[0].cmp(&b.1[0]));
+    (headers, rows)
+}
+
+fn write_net_status(
+    state: &ProjectState,
+    mils: bool,
+    directory: &std::path::Path,
+) -> std::io::Result<std::path::PathBuf> {
+    use std::io::Write;
+    let (headers, rows) = net_status_rows(state, mils);
+    std::fs::create_dir_all(directory)?;
+    let path = directory.join("Netlist Status.html");
+    let mut file = tempfile::NamedTempFile::new_in(directory)?;
+    writeln!(
+        file,
+        "<!doctype html><html lang=en><meta charset=utf-8><title>Netlist Status</title><h1>Netlist Status</h1><table><thead><tr>"
+    )?;
+    for heading in headers {
+        write!(file, "<th>{heading}</th>")?;
+    }
+    writeln!(file, "</tr></thead><tbody>")?;
+    for (_, row) in rows {
+        write!(file, "<tr>")?;
+        for cell in row {
+            let escaped = cell
+                .replace('&', "&amp;")
+                .replace('<', "&lt;")
+                .replace('>', "&gt;");
+            write!(file, "<td>{escaped}</td>")?;
+        }
+        writeln!(file, "</tr>")?;
+    }
+    writeln!(file, "</tbody></table></html>")?;
+    file.persist(&path)?;
+    Ok(path)
+}
+
+impl DesktopApp {
+    pub(super) fn generate_net_status(&mut self) {
+        if let (Some(state), Some(dir)) = (&self.state, self.client.record.manifest_path.parent()) {
+            self.status = match write_net_status(state, self.report_mils, &dir.join("Reports")) {
+                Ok(path) => format!("Wrote {}", path.display()),
+                Err(error) => format!("Could not write Netlist Status report: {error}"),
+            };
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn html_report_escapes_net_names_and_replaces_units() {
+        let mut state = eda_format::project_io::load_project(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../fixtures/power_io_routed/power_io.edaproj"),
+        )
+        .unwrap();
+        state.pcb.nets[0].name = "IN<&>".into();
+        let dir = tempfile::tempdir().unwrap();
+        for mils in [false, true] {
+            let path = write_net_status(&state, mils, dir.path()).unwrap();
+            let html = std::fs::read_to_string(path).unwrap();
+            assert!(html.contains("<td>IN&lt;&amp;&gt;</td>"));
+            assert_eq!(html.matches("<td>").count(), 6 * state.pcb.nets.len());
+            assert_eq!(html.contains("Top (mm)"), !mils);
         }
     }
 }

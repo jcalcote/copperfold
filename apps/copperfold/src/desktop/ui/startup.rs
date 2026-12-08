@@ -91,21 +91,87 @@ impl NewProject {
     }
 }
 
+fn recent_file() -> Result<PathBuf> {
+    Ok(Preferences::path()?.with_file_name("recent-projects.json"))
+}
+
+fn read_recent(path: &Path) -> Result<Vec<PathBuf>> {
+    match std::fs::read(path) {
+        Ok(data) => Ok(serde_json::from_slice(&data)?),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+pub(super) fn remember_project(manifest: &Path) -> Result<Vec<PathBuf>> {
+    let path = recent_file()?;
+    let dir = path.parent().context("Missing preferences directory")?;
+    std::fs::create_dir_all(dir)?;
+    let lock = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path.with_extension("lock"))?;
+    lock.lock()?;
+    let mut recent = read_recent(&path)?;
+    recent.retain(|p| p != manifest);
+    recent.insert(0, manifest.to_owned());
+    recent.truncate(12);
+    let mut file = tempfile::NamedTempFile::new_in(dir)?;
+    serde_json::to_writer(file.as_file_mut(), &recent)?;
+    file.persist(&path)?;
+    Ok(recent)
+}
+
+pub(super) fn recent_choices(ui: &mut egui::Ui, recent: &[PathBuf]) -> Option<PathBuf> {
+    let mut chosen = None;
+    for path in recent {
+        if ui.button(path.display().to_string()).clicked() {
+            chosen = Some(path.clone());
+        }
+    }
+    chosen
+}
+
 #[derive(Default)]
 pub(crate) struct Startup {
     editor: Option<Box<DesktopApp>>,
     new_project: NewProject,
     creating: bool,
+    recent: Option<Vec<PathBuf>>,
     error: String,
+}
+
+impl Startup {
+    pub(crate) fn with_editor(mut editor: DesktopApp) -> Self {
+        editor.recent_projects =
+            remember_project(&editor.client.record.manifest_path).unwrap_or_default();
+        Self {
+            editor: Some(Box::new(editor)),
+            ..Default::default()
+        }
+    }
 }
 
 impl eframe::App for Startup {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         if let Some(editor) = &mut self.editor {
             editor.ui(ui, frame);
+            if editor.documents.project_closed {
+                self.recent = Some(editor.recent_projects.clone());
+                self.editor = None;
+                ui.ctx().request_repaint();
+            }
             return;
         }
         let mut open = false;
+        let recent = self.recent.get_or_insert_with(|| {
+            recent_file()
+                .and_then(|p| read_recent(&p))
+                .unwrap_or_default()
+        });
+        let mut selected = None;
         egui::Panel::top("file").show(ui, |ui| {
             egui::MenuBar::new().ui(ui, |ui| {
                 ui.menu_button("File", |ui| {
@@ -130,6 +196,11 @@ impl eframe::App for Startup {
                 }
                 open |= ui.button("Open Project…").clicked();
             });
+            if !recent.is_empty() {
+                ui.separator();
+                ui.heading("Recent Projects");
+                selected = recent_choices(ui, recent);
+            }
             if !self.error.is_empty() {
                 ui.colored_label(ui.visuals().error_fg_color, &self.error);
             }
@@ -148,12 +219,12 @@ impl eframe::App for Startup {
         } else if open {
             super::super::pick_project(None)
         } else {
-            None
+            selected
         };
         if let Some(p) = path {
             match super::super::open_visible(&p) {
                 Ok(Some((client, host))) => {
-                    self.editor = Some(Box::new(DesktopApp::new(client, host)))
+                    *self = Self::with_editor(DesktopApp::new(client, host))
                 }
                 Ok(None) => (),
                 Err(e) => self.error = format!("Could not open {}: {e:#}", p.display()),

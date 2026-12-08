@@ -92,7 +92,9 @@ pub fn run(path: &Path) -> Result<()> {
     let Some((client, host)) = open_visible(path)? else {
         return Ok(());
     };
-    run_window(Box::new(ui::DesktopApp::new(client, host)))
+    run_window(Box::new(ui::startup::Startup::with_editor(
+        ui::DesktopApp::new(client, host),
+    )))
 }
 
 fn run_window(app: Box<dyn eframe::App>) -> Result<()> {
