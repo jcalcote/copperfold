@@ -141,7 +141,9 @@ impl LibraryBrowser {
                 let provider = &PROVIDERS[self.provider];
                 ui.label(provider.locator_label);
                 ui.horizontal(|ui| {
-                    if ui.text_edit_singleline(&mut self.locator).changed() {
+                    if provider.folder_picker
+                        && ui.text_edit_singleline(&mut self.locator).changed()
+                    {
                         self.reset();
                     }
                     if self.locator != provider.default_locator
@@ -201,7 +203,8 @@ impl LibraryBrowser {
                         self.lookup(ctx, None, false);
                     }
                 });
-                if self.locator == "official:all"
+                if provider.key == "librepcb"
+                    && self.locator == "official:all"
                     && ui
                         .add_enabled(
                             self.loading.is_none(),
@@ -293,6 +296,16 @@ impl LibraryBrowser {
                                 });
                         }
                         preview_models(ui, units[self.preview_unit], f, &mut self.pin);
+                    }
+                    if let Some(terms) = part
+                        .symbol
+                        .import
+                        .as_ref()
+                        .and_then(|o| o.source_notice.as_ref())
+                    {
+                        ui.collapsing("Source and rights notice", |ui| {
+                            ui.label(terms);
+                        });
                     }
                     for notice in &part.notices {
                         ui.label(notice);

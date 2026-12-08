@@ -241,7 +241,7 @@ fn known_fields(kind: u8, stream: &str, tag: u16) -> Option<&'static [u16]> {
         (2, "Tracks/Data", 44) => Some(&[1, 2, 3, 4]),
         (2, "Vias/Data", 45) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]),
         (2, "Rules/Data", 47) => Some(&[1, 2, 3, 4, 5]),
-        (3, "Symbols/Data", 20) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]),
+        (3, "Symbols/Data", 20) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]),
         (3, "Graphics/Data", 22) => Some(&[1, 2, 3, 4]),
         (3, "Pins/Data", 21) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]),
         (4, "Graphics/Data", 32) => Some(&[1, 2, 3]),
@@ -728,6 +728,11 @@ pub fn encode_symbols(model: &SymbolLibrary) -> Result<NativeDocument, FormatErr
             ));
         }
         if let Some(origin) = &symbol.import {
+            if let Some(notice) = &origin.source_notice {
+                let mut field = text(14, notice);
+                field.required = false;
+                fields.push(field);
+            }
             if let Some(model) = &origin.step_model {
                 fields.push(text(
                     8,
@@ -803,6 +808,12 @@ pub fn decode_symbols(doc: &NativeDocument) -> Result<SymbolLibrary, FormatError
                 artwork: vec![],
                 import: if row.fields.iter().any(|f| (2..=6).contains(&f.id)) {
                     Some(eda_model::schematic::ImportOrigin {
+                        source_notice: row
+                            .fields
+                            .iter()
+                            .any(|f| f.id == 14)
+                            .then(|| read_text(row, 14))
+                            .transpose()?,
                         step_model: optional(row, 8, 5)?
                             .map(serde_json::from_slice)
                             .transpose()

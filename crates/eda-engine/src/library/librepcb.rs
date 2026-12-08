@@ -642,6 +642,7 @@ impl LibrarySource for LibrePcb {
                 name: device.value("name")?.into(),
                 pins,
                 import: Some(ImportOrigin {
+                    source_notice: None,
                     step_model: None,
                     provider: "librepcb".into(),
                     device_key: id.to_string(),

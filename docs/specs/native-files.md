@@ -153,3 +153,5 @@ A multi-part occurrence optionally stores a package UUID and annotation options 
 One ECO source UUID identifies the physical package. Its footprint can outlive its final schematic occurrence until the user executes the removal ECO. Native validation checks consistent shared package properties, unique slot ownership and a complete normal-mode pin inventory for the selected library device. A change to a package shared between sheet files links their saves through the existing document journal. [Identity decision](../adr/0013-physical-package-and-schematic-parts.md)
 
 A staged PCB gate swap writes an optional field in the board component record containing the two schematic occurrence IDs and their reviewed symbol IDs. The board and its attached copper can be saved before back-annotation. Resolving the request checks the current source identities and pad nets. Saving the resolved change links the board and affected sheet documents.
+
+Imported symbols may carry the source's rights notice in optional UTF-8 field 14 of Symbols/Data tag 20. The writer omits it when absent. The notice accompanies the symbol and its provenance on offline reopen.

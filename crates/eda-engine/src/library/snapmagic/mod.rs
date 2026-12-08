@@ -361,6 +361,7 @@ impl LibrarySource for Package {
             digest.update(bytes);
         }
         let origin = ImportOrigin {
+            source_notice: None,
             step_model,
             alternate_footprint_ids: vec![],
             provider: "snapmagic".into(),

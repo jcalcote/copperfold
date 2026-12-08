@@ -684,6 +684,7 @@ dependencies = [
  "eda-format",
  "eda-model",
  "flate2",
+ "kurbo",
  "serde",
  "serde_json",
  "sha2 0.10.9",

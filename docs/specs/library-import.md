@@ -53,10 +53,26 @@ Rounded-rectangle copper uses the source radius. An SMD pad can open its mask an
 
 A matching packaged STEP file travels with the imported definition and default footprint. The reader matches an explicit model filename or, for exports with no reference, a STEP basename equal to the manufacturer part number. The preview reports unavailable references. Each recognized source file is limited to 8 MiB, the package to 32 MiB of recognized files and 4,096 entries. Older KiCad symbol exports require a fresh modern-format download. Sources checked 2026-12-05. [SnapMagic export formats](https://changelog.snapmagic.com/snapeda-now-supports-kicad-v6-native-format-251075) · [Altium library importer](https://www.altium.com/documentation/altium-designer/components-libraries/importing-existing-libraries-workspace)
 
+## Find an EasyEDA part
+
+Select **EasyEDA / LCSC** in **Components → Import Library Part…**. Submit a manufacturer part number to search tscircuit’s jlcsearch index. The list shows up to 80 candidates with manufacturer part number, package and LCSC order code. Exact manufacturer numbers sort first. Entering a C-number goes directly to an EasyEDA lookup when you select the result. A candidate can lack usable models. Selecting it reports the missing model or unsupported feature in the dialog and leaves the other results available.
+
+Select the desired device to preview its EasyEDA Standard symbol, footprint, pin mapping, source notices and known graphical omissions. **Import into project** retains that preview in the project library. Use **Place**, then **Design → Update PCB Document** to review and execute the placement ECO. Reopening and placing further instances uses the project files offline. CLI and MCP share provider `easyeda`, source `online` and the LCSC order code as the device key.
+
+```sh
+copperfold cli design.edaproj library-search easyeda online ESP32-C3
+copperfold cli design.edaproj library-preview easyeda online C2838500
+copperfold cli design.edaproj library-import easyeda online C2838500
+```
+
+The adapter converts EasyEDA’s 10-mil units relative to each model origin. It supports single-unit symbols with straight pin leads and rectangular, elliptical or polygonal artwork, orthogonal rectangular, circular and obround lands, concentric round plated drills, and centered rectangular stencil cutouts. Every schematic pin must match a numbered physical land. It checks this mapping and the fabrication geometry before enabling import. Hidden pins, multipart symbols, arbitrary pad polygons, slots, and nonrectangular independent stencil regions are outside this profile. Decorative text and filled silkscreen limitations appear in preview. Named 3D references appear as notices. Imported models keep their source terms, order code and content revision. [EasyEDA Standard primitive format](https://docs.easyeda.com/en/DocumentFormat/EasyEDA-Format-Standard/)
+
+Search and single-part preview are user-initiated HTTPS requests with a 20-second timeout. The external search index and EasyEDA service can have different coverage and availability. Neither request used credentials in the tested workflow. The adapter has no shared maintainer account, bulk downloader or paid fallback. No service-level commitment or published quota has been verified. The release review should confirm terms for standalone desktop use and onward distribution of acquired models. [jlcsearch API](https://github.com/tscircuit/docs/blob/main/docs/web-apis/jlcsearch-api.md) · [EasyEDA terms](https://easyeda.com/page/legal) · [Altium manufacturer search and acquisition](https://www.altium.com/documentation/altium-designer/schematic/searching-placing-components)
+
 ## 0.1.0 release gate and planned sources
 
 **0.1.0 requires in-app catalog search by manufacturer part number.** On a clean desktop profile, search for a known part such as ESP32-C3, choose its exact package, preview the symbol and footprint, import and place it, execute its PCB ECO, and reopen the saved project offline. Record the tested part and workflow evidence. Local ZIP import is an internal milestone.
 
 SnapMagic support covers designer-downloaded ZIPs and folders. For integrated catalog search, use an openly distributable catalog or provider-supported access that assigns any usage charges to the individual designer. A shared maintainer account would pool usage across installations and expose the maintainer to the resulting costs. [Library source decision](../adr/0007-library-sources.md)
 
-EasyEDA is a candidate for evaluation. The initial workflow is lookup by LCSC number, preview the retrieved symbol and package, and show whether a model is available. A public lookup for C2040 returned the RP2040 and its package details on 2026-12-05. Verify manufacturer part-number search, desktop usage terms and how quotas and charges are assigned before selecting it. [Lookup used](https://easyeda.com/api/products/C2040/components?version=6.4.19.5) · [Existing converter](https://github.com/uPesy/easyeda2kicad.py) · [Altium component search reference](https://www.altium.com/documentation/altium-designer/tutorial/searching-acquiring-components)
+The ESP32-C3 search, placement, PCB transfer and offline reopen passed on Linux on 2026-12-07. The release gate still needs platform verification and the provider terms review above. [Desktop evidence](workflow-matrix.md#easyeda-manufacturer-part-search)

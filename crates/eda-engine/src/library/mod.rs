@@ -1,5 +1,6 @@
 //! Providers resolve external catalog keys into self-contained native definitions.
 //! Search and preview never modify the project.
+mod easyeda;
 mod librepcb;
 mod official;
 mod registry;
@@ -169,6 +170,17 @@ pub const PROVIDERS: &[Provider] = &[
         folder_picker: true,
         default_locator: "",
         connect: |locator| Ok(Box::new(snapmagic::Package::open(locator)?)),
+    },
+    Provider {
+        key: "easyeda",
+        name: "EasyEDA / LCSC",
+        locator_label: "Search parts via tscircuit, or enter an LCSC number (e.g. C2838500).",
+        default_locator: "online",
+        folder_picker: false,
+        connect: |locator| {
+            ensure!(locator == "online", "use online for the EasyEDA catalog");
+            Ok(Box::new(easyeda::Catalog::new()))
+        },
     },
 ];
 

@@ -206,7 +206,7 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
 
 fn definitions() -> Vec<Tool> {
     [
-        ("eda.library_search", "Search an external library by device name. Use official:all for the LibrePCB registry. Page by offset in groups of 100.", vec!["provider","source","query"]),
+        ("eda.library_search", "Search an external library by device name. Use official:all for LibrePCB or online for EasyEDA manufacturer part number and LCSC search. Page by offset in groups of 100.", vec!["provider","source","query"]),
         ("eda.library_preview", "Preview the native definitions, mapping and limitations of a library device.", vec!["provider","source","key"]),
         ("eda.library_import", "Import a device and footprint into the project for offline placement.", vec!["expected_revision","provider","source","key"]),
         ("eda.project_open", "Return this server's attached visible or background project session.", vec![]),
