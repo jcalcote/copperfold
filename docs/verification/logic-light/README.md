@@ -26,7 +26,7 @@ Logic Light gives an external controller a four-pin header for power, ground, a 
 | OUT | J1.4, U1.4 (Y), R1.1 |
 | LED_A | R1.2, D1.2 (A) |
 
-4. Use the **Wire** icon on the sheet toolbar. For example, click R1.2, then D1.2. The wire finishes at the pin. To draw a short stub, click the pin, click an empty point for the end, then right-click to finish that wire.
+4. Press **Ctrl+W** or use the **Wire** icon on the sheet toolbar. For example, click R1.2, then D1.2. The wire finishes at the pin. To draw a short stub, click the pin, click an empty point for the end, then right-click to finish that wire. In this build Esc discards an unfinished stub.
 5. Use **Place → Net Label** to connect separated stubs by name. With the pointer over the sheet, press **Tab**. Enter **Net Name** in Properties, click **Resume Placement**, then click each matching wire. Repeat for each net. The four-pin inverter symbol in this download maps to five physical lands. Land 1 has no schematic net.
 6. Click **Save All**, then **Project → Validate PCB Project**. Check the ERC tab in **Messages**. The completed sheet below produced zero violations.
 
@@ -34,9 +34,9 @@ Logic Light gives an external controller a four-pin header for power, ground, a 
 
 ## Place and route the board
 
-1. On the schematic choose **Project → Update PCB Document**. Read the ECO before executing it. Expect five **Add component** rows and five **Add net** rows. IN and LED_A each have two pads, VCC and OUT have three each, and GND has four. Click **Validate Changes**, **Execute Changes**, then **Close**.
+1. On the schematic choose **Design → Update PCB Document**. Read the ECO before executing it. Expect five **Add component** rows and five **Add net** rows. IN and LED_A each have two pads, VCC and OUT have three each, and GND has four. Click **Validate Changes**, **Execute Changes**, then **Close**.
 2. On **PCB1.edapcb**, the black area is the board. Drag each footprint from staging onto it. **Fit** at the upper right brings the board and its staged footprints into view. Zoom with **Ctrl + mouse wheel**. Place J1 near an edge, C1 beside U1's supply pins and R1 beside D1. The thin connection lines show what remains to route.
-3. Choose **Route → Interactive Routing**. Click a pad, click to fix bends as needed and click the destination pad to finish. Try the short LED_A connection first. To cross another net on the second layer, start at a top pad, click where you want the via, select **Bottom Layer** below the board and continue to a through-hole pad or a via on the same net. The via and both legs commit together. A right-click drops an unfinished connection. A second right-click exits the tool.
+3. Choose **Route → Interactive Routing**. Click a pad, click to fix bends as needed and click the destination pad to finish. Try the short LED_A connection first. To cross another net on the second layer, start at a top pad, click where you want the via, switch to **Bottom Layer** with the numeric keypad `*`, **Ctrl+Shift+wheel**, or the layer tab below the board and continue to a through-hole pad or a via on the same net. The via and both legs commit together. A right-click drops an unfinished connection. A second right-click exits the tool.
 4. Choose **Tools → Design Rule Check**. Read **Messages → DRC** and resolve findings. **Reports → Netlist Status** shows the pad and via counts and the routed length on each layer. Click **Save All**.
 
 ![Reopened Logic Light PCB showing top and bottom copper, three vias and zero DRC findings](routed.png)
@@ -45,7 +45,9 @@ Logic Light gives an external controller a four-pin header for power, ground, a 
 
 1. In **Projects**, right-click **fabrication.edaoutjob** and choose **Open**. Check **Bill of Materials (CSV)** under **Report Outputs**. Leave the six default Gerber layers, **NC Drill Files** and **Design Rules Check** enabled. Click **Save All**.
 2. Scroll to **Output Container**, check the destination and click **Generate Outputs**. The generated-file list shows the validation status and links to individual files. Inspect the five BOM entries and the two tool sizes in the drill report.
-3. Choose **File → Close Project**, then reopen **LogicLight.edaproj**. From the schematic choose **Project → Update PCB Document** again. The dialog should say **Schematic and PCB are synchronized** with an empty modifications list.
+3. Choose **File → Close Project**, then reopen **LogicLight.edaproj**. From the schematic choose **Design → Update PCB Document** again. The dialog should say **Schematic and PCB are synchronized** with an empty modifications list.
+
+For the Altium menu paths, shortcuts, mouse targets and remaining differences at each step, see the [interaction audit](interactions.md).
 
 ## Verification on Linux, 2026-12-07
 
