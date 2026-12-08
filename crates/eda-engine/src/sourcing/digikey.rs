@@ -5,7 +5,30 @@ use serde_json::{Value, json};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-const HOST: &str = "https://sandbox-api.digikey.com";
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Environment {
+    Sandbox,
+    Production,
+}
+
+impl Environment {
+    fn settings(self) -> (&'static str, &'static str, &'static str, &'static str) {
+        match self {
+            Self::Sandbox => (
+                "https://sandbox-api.digikey.com",
+                "DIGIKEY_CLIENT_ID",
+                "DIGIKEY_CLIENT_SECRET",
+                "digikey-product-information-sandbox",
+            ),
+            Self::Production => (
+                "https://api.digikey.com",
+                "DIGIKEY_PRODUCTION_CLIENT_ID",
+                "DIGIKEY_PRODUCTION_CLIENT_SECRET",
+                "digikey-product-information-production",
+            ),
+        }
+    }
+}
 const PAGE: usize = 20;
 const CHIP: &str = "52";
 const THROUGH: &str = "53";
@@ -17,31 +40,30 @@ pub struct DigiKey {
 }
 impl DigiKey {
     pub fn sandbox() -> Result<Self> {
+        Self::open(Environment::Sandbox)
+    }
+    pub fn open(environment: Environment) -> Result<Self> {
+        let (host, id_var, secret_var, _wallet_service) = environment.settings();
         let read_env = |key| match std::env::var(key) {
             Ok(s) => Ok(Some(s)),
             Err(std::env::VarError::NotPresent) => Ok(None),
             Err(_) => Err(anyhow!("Invalid environment value for {key}")),
         };
-        let credentials = match (
-            read_env("DIGIKEY_CLIENT_ID")?,
-            read_env("DIGIKEY_CLIENT_SECRET")?,
-        ) {
+        let credentials = match (read_env(id_var)?, read_env(secret_var)?) {
             (Some(client_id), Some(client_secret)) => Credentials {
                 client_id,
                 client_secret,
             },
             #[cfg(target_os = "linux")]
-            (None, None) => wallet_credentials()?,
-            _ => bail!(
-                "Set both DIGIKEY_CLIENT_ID and DIGIKEY_CLIENT_SECRET for the sandbox application"
-            ),
+            (None, None) => wallet_credentials(_wallet_service)?,
+            _ => bail!("Set both {id_var} and {secret_var} for this DigiKey application"),
         };
         ensure!(
             !credentials.client_id.trim().is_empty()
                 && !credentials.client_secret.trim().is_empty(),
-            "Both DigiKey sandbox credentials are required"
+            "Both DigiKey credentials are required"
         );
-        Self::connect(HOST, credentials.client_id, credentials.client_secret)
+        Self::connect(host, credentials.client_id, credentials.client_secret)
     }
     fn connect(host: &str, client: String, secret: String) -> Result<Self> {
         let agent: ureq::Agent = ureq::Agent::config_builder()
@@ -66,7 +88,7 @@ impl DigiKey {
                     ("client_id", &client),
                     ("client_secret", &secret),
                 ])
-                .context("DigiKey sandbox token request failed")?;
+                .context("DigiKey token request failed")?;
             let data = read(response)?;
             let token = data["access_token"]
                 .as_str()
@@ -112,20 +134,28 @@ struct Credentials {
 }
 
 #[cfg(target_os = "linux")]
-fn wallet_credentials() -> Result<Credentials> {
+fn wallet_credentials(service: &str) -> Result<Credentials> {
     use std::process::{Command, Stdio};
     let lookup = Command::new("secret-tool")
-        .args(["lookup", "application", "org.copperfold.Copperfold", "service", "digikey-product-information-sandbox"])
+        .args([
+            "lookup",
+            "application",
+            "org.copperfold.Copperfold",
+            "service",
+            service,
+        ])
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output()
-        .context("Linux wallet unavailable. Set DIGIKEY_CLIENT_ID and DIGIKEY_CLIENT_SECRET to use the sandbox")?;
+        .context(
+            "Linux wallet unavailable. Set the credentials for the selected DigiKey environment",
+        )?;
     ensure!(
         lookup.status.success(),
-        "Set up the DigiKey sandbox credentials in your Linux wallet or supply them through the environment"
+        "Set up the selected DigiKey credentials in your Linux wallet or supply them through the environment"
     );
     serde_json::from_slice(&lookup.stdout)
-        .map_err(|_| anyhow!("Invalid DigiKey sandbox credential entry in the Linux wallet"))
+        .map_err(|_| anyhow!("Invalid DigiKey credential entry in the Linux wallet"))
 }
 
 struct CachedToken {
@@ -219,7 +249,7 @@ fn product(v: &Value) -> Option<Product> {
         offers,
         source: v["ProductUrl"]
             .as_str()
-            .unwrap_or("DigiKey Product Information v4 (sandbox)")
+            .unwrap_or("DigiKey Product Information v4")
             .into(),
     })
 }
@@ -236,6 +266,18 @@ fn keyword_request(
             json!({"CategoryFilter":{"Id":category},"ParameterFilters":params});
     }
     json!({"Keywords":keyword,"Limit":limit,"Offset":offset,"FilterOptionsRequest":filters})
+}
+fn result_count(data: &Value) -> Result<usize> {
+    if let Some(total) = data["ProductsCount"].as_u64() {
+        return Ok(usize::try_from(total)?);
+    }
+    // Product Information omits ProductsCount when a valid query has no matches.
+    ensure!(
+        data.get("ProductsCount").is_none()
+            && data["Products"].as_array().is_some_and(Vec::is_empty),
+        "Missing DigiKey result count"
+    );
+    Ok(0)
 }
 fn param_filters(data: &Value, q: &Query, category: &str) -> Result<Option<Vec<Value>>> {
     let mut result = vec![];
@@ -258,7 +300,7 @@ fn param_filters(data: &Value, q: &Query, category: &str) -> Result<Option<Vec<V
                     .as_i64()
                     .is_none_or(|n| n.to_string() == category)
         }) else {
-            if data["ProductsCount"].as_u64() == Some(0) {
+            if result_count(data)? == 0 {
                 return Ok(None);
             }
             bail!("DigiKey did not return the {name} filter for this category");
@@ -293,7 +335,14 @@ fn param_filters(data: &Value, q: &Query, category: &str) -> Result<Option<Vec<V
 impl Supplier for DigiKey {
     fn search(&self, q: &Query, offset: usize) -> Result<Page> {
         let ohms = resistance(&q.text).context("Enter a resistance, or use Exact part number")?;
-        let keyword = format!("{} ohms", ohms as f64 / 1000.);
+        // DigiKey keyword search indexes the scaled label shown in its catalog.
+        let (scale, unit) = match ohms {
+            1_000_000_000.. => (1_000_000_000., "MOhms"),
+            1_000_000.. => (1_000_000., "kOhms"),
+            1..1000 => (1., "mOhms"),
+            _ => (1000., "Ohms"),
+        };
+        let keyword = format!("{} {unit}", ohms as f64 / scale);
         let categories: &[&str] = match q.mount {
             Some(ResistorMount::Surface) => &[CHIP],
             Some(ResistorMount::Axial) => &[THROUGH],
@@ -315,9 +364,7 @@ impl Supplier for DigiKey {
                 skip,
                 params,
             ))?;
-            let count = data["ProductsCount"]
-                .as_u64()
-                .context("Missing DigiKey result count")? as usize;
+            let count = result_count(&data)?;
             if skip >= count {
                 skip -= count;
                 continue;
@@ -455,6 +502,42 @@ mod transport_tests {
             data["Products"].is_array() && data["ProductsCount"].is_u64(),
             "Product Information did not return a keyword-search result"
         );
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "reads from production using the maintainer's local credentials"]
+    fn live_production_resistor_search() -> Result<()> {
+        let api = DigiKey::open(Environment::Production)?;
+        for (mount, package, power, sku) in [
+            (ResistorMount::Surface, "0603", 100, "311-20.0KHRCT-ND"),
+            (ResistorMount::Axial, "Axial", 250, "20.0KXBK-ND"),
+        ] {
+            let query = Query {
+                text: "20k".into(),
+                mount: Some(mount),
+                package: package.into(),
+                power_milliwatts: Some(power),
+                tolerance_ppm: Some(10_000),
+            };
+            let exact = api.lookup(sku)?;
+            ensure!(
+                exact
+                    .products
+                    .first()
+                    .is_some_and(|p| query.accepts(p) && p.offers[0].sku == sku),
+                "Unexpected part returned for {sku}"
+            );
+            let page = api.search(&query, 0)?;
+            ensure!(
+                !page.products.is_empty() && page.products.iter().all(|p| query.accepts(p)),
+                "No matching {package} resistors"
+            );
+            println!(
+                "{package}: {} manufacturer parts on first page",
+                page.products.len()
+            );
+        }
         Ok(())
     }
 

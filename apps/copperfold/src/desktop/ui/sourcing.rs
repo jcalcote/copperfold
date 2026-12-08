@@ -1,4 +1,5 @@
 use super::*;
+use eda_engine::sourcing::digikey::Environment;
 use eda_engine::sourcing::{self as catalog, Page, Product, Query, Supplier};
 use eda_model::schematic::{CatalogPart, ResistorMount};
 use std::sync::mpsc::{Receiver, TryRecvError};
@@ -7,7 +8,7 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 pub(super) struct Browser {
     open: bool,
     query: Query,
-    online: bool,
+    distributor: Option<Environment>,
     exact: bool,
     tolerance: String,
     power: String,
@@ -62,11 +63,11 @@ impl Browser {
         };
         let q = self.query.clone();
         let exact = self.exact;
-        if self.online {
+        if let Some(environment) = self.distributor {
             let (tx, rx) = std::sync::mpsc::channel();
             self.pending = Some(rx);
             std::thread::spawn(move || {
-                let result = catalog::digikey::DigiKey::sandbox().and_then(|provider| {
+                let result = catalog::digikey::DigiKey::open(environment).and_then(|provider| {
                     if exact {
                         provider.lookup(&q.text)
                     } else {
@@ -294,17 +295,31 @@ impl Browser {
             .show(ctx, |ui| {
                 let old = (
                     self.query.clone(),
-                    self.online,
+                    self.distributor,
                     self.exact,
                     self.tolerance.clone(),
                     self.power.clone(),
                 );
                 ui.horizontal(|ui| {
                     ui.label("Source");
-                    ui.selectable_value(&mut self.online, false, "Project + examples (offline)");
-                    ui.selectable_value(&mut self.online, true, "DigiKey sandbox");
+                    ui.selectable_value(
+                        &mut self.distributor,
+                        None,
+                        "Project + examples (offline)",
+                    );
+                    #[cfg(feature = "digikey-production")]
+                    ui.selectable_value(
+                        &mut self.distributor,
+                        Some(Environment::Production),
+                        "DigiKey production",
+                    );
+                    ui.selectable_value(
+                        &mut self.distributor,
+                        Some(Environment::Sandbox),
+                        "DigiKey sandbox",
+                    );
                 });
-                if self.online {
+                if self.distributor == Some(Environment::Sandbox) {
                     ui.weak(
                         "Sandbox uses example data and requires your DigiKey sandbox credentials.",
                     );
@@ -324,7 +339,7 @@ impl Browser {
                 if old
                     != (
                         self.query.clone(),
-                        self.online,
+                        self.distributor,
                         self.exact,
                         self.tolerance.clone(),
                         self.power.clone(),

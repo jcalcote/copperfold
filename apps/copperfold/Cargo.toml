@@ -6,6 +6,9 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
+[features]
+digikey-production = []
+
 [dependencies]
 eda-engine = { path = "../../crates/eda-engine" }
 eda-format = { path = "../../crates/eda-format" }
