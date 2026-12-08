@@ -60,7 +60,34 @@ impl Coordinates {
         pairs.iter().map(|p| self.xy(p, 0)).collect()
     }
     pub fn path(&self, s: &str) -> Result<Vec<Point>> {
+        self.polyline(&BezPath::from_svg(s)?)
+    }
+
+    /// Imported legend ink can follow curves. Pin leads and paste windows still
+    /// use the exact, straight-path reader above.
+    pub fn legend_path(&self, s: &str) -> Result<Vec<Point>> {
+        ensure!(s.len() <= 64 * 1024, "legend path too large");
         let path = BezPath::from_svg(s)?;
+        ensure!(path.is_finite(), "non-finite legend path");
+        let bounds = path.control_box();
+        self.point(bounds.x0, bounds.y0)?;
+        self.point(bounds.x1, bounds.y1)?;
+        const LIMIT: usize = 16_384;
+        let mut lines = Vec::new();
+        // 0.02 EasyEDA units is about 5 micrometers.
+        kurbo::flatten(path, 0.02, |el| {
+            if lines.len() <= LIMIT {
+                lines.push(el);
+            }
+        });
+        ensure!(lines.len() <= LIMIT, "legend has too many vertices");
+        let mut points = self.polyline(&BezPath::from_vec(lines))?;
+        points.dedup();
+        ensure!(points.len() >= 2, "degenerate legend path");
+        Ok(points)
+    }
+
+    fn polyline(&self, path: &BezPath) -> Result<Vec<Point>> {
         let mut points = vec![];
         for el in path.elements() {
             match *el {

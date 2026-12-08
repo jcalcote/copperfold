@@ -2355,7 +2355,9 @@ fn apply(state: &mut ProjectState, command: Command) -> Result<ApplyEffects, Eng
             let mut changed = vec![id];
             if let Some(fp) = footprint_id
                 && symbol.import.as_ref().is_some_and(|o| {
-                    o.footprint_id != fp && !o.alternate_footprint_ids.contains(&fp)
+                    o.provider != crate::fixture::STARTER_PROVIDER
+                        && o.footprint_id != fp
+                        && !o.alternate_footprint_ids.contains(&fp)
                 })
             {
                 return Err(EngineError::MissingLibraryObject);

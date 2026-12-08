@@ -7,6 +7,8 @@ use eda_model::{
 };
 use std::collections::{BTreeMap, HashMap};
 
+pub(crate) const STARTER_PROVIDER: &str = "copperfold";
+
 fn mm(value: &str) -> i64 {
     parse_length(value, Unit::Millimeter).expect("fixture dimension")
 }
@@ -206,6 +208,10 @@ struct Part<'a> {
 }
 
 pub fn power_io() -> ProjectState {
+    build_power_io(false)
+}
+
+fn build_power_io(starter_library: bool) -> ProjectState {
     use ElectricalType::{Input, NoConnect, Output, Passive, PowerInput, PowerOutput};
     let parts = vec![
         Part {
@@ -409,7 +415,19 @@ pub fn power_io() -> ProjectState {
             unit: None,
             pin_name_offset: None,
             artwork: vec![],
-            import: None,
+            import: starter_library.then(|| eda_model::schematic::ImportOrigin {
+                provider: STARTER_PROVIDER.into(),
+                device_key: format!("power-io/{}", part.designator),
+                revision: "1".into(),
+                prefix: part
+                    .designator
+                    .trim_end_matches(|c: char| c.is_ascii_digit())
+                    .into(),
+                footprint_id: footprint.id,
+                alternate_footprint_ids: vec![],
+                source_notice: None,
+                step_model: None,
+            }),
             id: symbol_id,
             name: part.value.into(),
             pins,
@@ -720,7 +738,7 @@ pub fn layout_power_io_schematic(state: &mut ProjectState) {
 
 /// Blank first-slice local project with the supported starter library.
 pub fn empty_project(name: &str) -> ProjectState {
-    let mut state = power_io();
+    let mut state = build_power_io(true);
     state.manifest.name = name.into();
     let hole_spacing = eda_model::Constraint {
         id: Id::new_v4(),

@@ -78,3 +78,9 @@ Search and single-part preview are user-initiated HTTPS requests with a 20-secon
 SnapMagic support covers designer-downloaded ZIPs and folders. For integrated catalog search, use an openly distributable catalog or provider-supported access that assigns any usage charges to the individual designer. A shared maintainer account would pool usage across installations and expose the maintainer to the resulting costs. [Library source decision](../adr/0007-library-sources.md)
 
 The ESP32-C3 search, placement, PCB transfer and offline reopen passed on Linux on 2026-12-07. The release gate still needs platform verification and the provider terms review above. [Desktop evidence](workflow-matrix.md#easyeda-manufacturer-part-search)
+
+## Starter library in a blank project
+
+Each starter device in a newly created project carries its designator prefix and linked footprint in the native library. Placing the first resistor gives R1 and R_0603. Repeated placement gives R2. The same shared placement command builds numbered pin-to-pad bindings for desktop, CLI and MCP. Existing projects retain their stored library and explicit component assignments. Public reference checked 2026-12-07. [Altium component placement tutorial](https://www.altium.com/documentation/altium-designer/tutorial/capturing-schematic)
+
+EasyEDA top-silkscreen regions may contain a single curved contour, including a circular pin-one mark drawn with two SVG arcs. Copperfold approximates this contour as a closed legend outline and reports the fill limitation in the preview. Pin leads and stencil windows retain their straight-geometry checks.

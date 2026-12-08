@@ -309,6 +309,28 @@ mod tests {
     }
 
     #[test]
+    fn curved_pin_one_mark_survives_as_a_closed_legend_outline() {
+        let mut r = device();
+        let doc = &mut r["result"]["packageDetail"]["dataStr"];
+        let x = doc["head"]["x"].as_f64().unwrap();
+        let y = doc["head"]["y"].as_f64().unwrap();
+        let path = format!("M {x} {y} a 1 1 0 1 0 2 0 a 1 1 0 1 0 -2 0 Z");
+        doc["shape"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!(format!("SOLIDREGION~3~~{path}~solid")));
+        let part = convert("C123", &r).unwrap();
+        let mark = &part.footprint.legend.last().unwrap().vertices;
+        assert_eq!(mark.first(), mark.last());
+        assert!(mark.len() > 6);
+        assert!(mark.iter().any(|p| p.y > 90_000));
+        assert!(mark.iter().any(|p| p.y < -90_000));
+        let c = geometry::Coordinates::new(&r["result"]["packageDetail"]["dataStr"], true).unwrap();
+        assert!(c.path(&path).is_err());
+        assert!(c.legend_path("M0 0 L1 0 M3 0 L4 0").is_err());
+    }
+
+    #[test]
     fn reject_incomplete_or_unrepresentable_models() {
         let mut r = device();
         assert!(convert("C456", &r).is_err());

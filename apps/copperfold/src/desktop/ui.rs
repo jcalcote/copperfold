@@ -5003,7 +5003,19 @@ fn bounds(state: &ProjectState, tab: Tab) -> (Point, Point) {
         }
         Tab::Pcb => {
             points.extend(state.pcb.board.outline.iter().copied());
-            points.extend(state.pcb.components.iter().map(|item| item.position));
+            let outlines: std::collections::HashMap<_, _> = state
+                .footprints
+                .footprints
+                .iter()
+                .map(|fp| (fp.id, eda_engine::geometry::footprint_bounds(fp)))
+                .collect();
+            for c in &state.pcb.components {
+                points.extend(eda_engine::geometry::placed_footprint_corners(
+                    c,
+                    outlines.get(&c.footprint_id).copied().unwrap_or_default(),
+                ));
+            }
+            points.extend(state.pcb.vias.iter().map(|via| via.position));
             points.extend(
                 state
                     .pcb

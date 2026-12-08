@@ -1521,13 +1521,111 @@ fn blank_project_template_opens_with_editable_documents() {
     let state = fixture::empty_project("New PCB Project");
     assert!(state.schematic.components.is_empty());
     assert!(state.pcb.components.is_empty());
-    assert!(!state.symbols.symbols.is_empty());
+    for (name, prefix, footprint) in [
+        ("1k", "R", "R_0603"),
+        ("0.1uF 10V", "C", "C_0603"),
+        ("LED", "D", "LED_0603"),
+        ("POWER IO", "J", "HDR_4P_2.54_THT"),
+    ] {
+        let symbol = state
+            .symbols
+            .symbols
+            .iter()
+            .find(|s| s.name == name)
+            .unwrap();
+        let model = symbol.import.as_ref().unwrap();
+        assert_eq!(model.prefix, prefix);
+        assert_eq!(
+            model.footprint_id,
+            state
+                .footprints
+                .footprints
+                .iter()
+                .find(|f| f.name == footprint)
+                .unwrap()
+                .id
+        );
+    }
     let folder = std::env::temp_dir().join(format!("eda-blank-{}", Id::new_v4()));
     let manifest = folder.join("design.edaproj");
     save_all(&manifest, &state).expect("save blank project");
     let loaded = load_project(&manifest).expect("reopen blank project");
     assert_eq!(loaded, state);
     std::fs::remove_dir_all(folder).expect("cleanup");
+}
+
+#[test]
+fn eco_stages_packages_by_their_extents_beyond_a_translated_board() {
+    let mut state = fixture::power_io();
+    for p in &mut state.pcb.board.outline {
+        p.x += 50_000_000;
+        p.y -= 8_000_000;
+    }
+    // A long, asymmetric legend projects beyond the header's lands.
+    let header = state.schematic.components[0].footprint_id.unwrap();
+    let fp = state
+        .footprints
+        .footprints
+        .iter_mut()
+        .find(|f| f.id == header)
+        .unwrap();
+    fp.legend.push(eda_model::schematic::LegendLine {
+        id: Id::new_v4(),
+        width: 200_000,
+        vertices: vec![
+            Point::new(-2_000_000, -5_000_000),
+            Point::new(4_000_000, 5_000_000),
+        ],
+    });
+    let added = |state: &eda_model::ProjectState| {
+        eco::propose(state, eda_model::ProjectRevision::new_session())
+            .rows
+            .into_iter()
+            .filter_map(|row| match row.operation {
+                eco::EcoOperation::AddComponent { component, .. } => Some(component),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let staged = added(&state);
+    let right = state.pcb.board.outline.iter().map(|p| p.x).max().unwrap();
+    let mut boxes = Vec::new();
+    for c in &staged {
+        let fp = state
+            .footprints
+            .footprints
+            .iter()
+            .find(|fp| fp.id == c.footprint_id)
+            .unwrap();
+        let (lo, hi) = eda_engine::geometry::footprint_bounds(fp);
+        let (left, right_edge) = (c.position.x + lo.x, c.position.x + hi.x);
+        let (bottom, top) = (c.position.y + lo.y, c.position.y + hi.y);
+        assert!(left > right);
+        assert!(
+            boxes
+                .iter()
+                .all(|&(l, r, b, t)| right_edge < l || left > r || top < b || bottom > t)
+        );
+        boxes.push((left, right_edge, bottom, top));
+    }
+    assert_eq!(boxes.len(), state.schematic.components.len());
+    // Only the first addition was executed, then the user rotated and moved it.
+    let mut existing = staged[0].clone();
+    existing.rotation = 90;
+    existing.position.x += 20_000_000;
+    let occupied_right = existing.position.x + 5_100_000;
+    state.pcb.components.push(existing);
+    let remaining = added(&state);
+    assert_eq!(remaining.len(), staged.len() - 1);
+    for c in remaining {
+        let fp = state
+            .footprints
+            .footprints
+            .iter()
+            .find(|fp| fp.id == c.footprint_id)
+            .unwrap();
+        assert!(c.position.x + eda_engine::geometry::footprint_bounds(fp).0.x > occupied_right);
+    }
 }
 
 #[test]

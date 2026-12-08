@@ -69,6 +69,41 @@ pub fn rotate(point: Point, rotation: u16, bottom: bool) -> Point {
     }
 }
 
+/// Bounds relative to the library origin, including pad edges and legend strokes.
+pub fn footprint_bounds(footprint: &eda_model::Footprint) -> (Point, Point) {
+    let mut min = Point::default();
+    let mut max = Point::default();
+    let mut include = |p: Point, w: i64, h: i64| {
+        min.x = min.x.min(p.x - (w + 1) / 2);
+        min.y = min.y.min(p.y - (h + 1) / 2);
+        max.x = max.x.max(p.x + (w + 1) / 2);
+        max.y = max.y.max(p.y + (h + 1) / 2);
+    };
+    for pad in &footprint.pads {
+        include(pad.position, pad.width, pad.height);
+    }
+    for line in &footprint.legend {
+        for point in &line.vertices {
+            include(*point, line.width, line.width);
+        }
+    }
+    (min, max)
+}
+
+/// Two opposite world-space corners. Rotation or mirroring may reverse their order.
+pub fn placed_footprint_corners(
+    component: &eda_model::BoardComponent,
+    bounds: (Point, Point),
+) -> [Point; 2] {
+    [bounds.0, bounds.1].map(|point| {
+        let offset = rotate(point, component.rotation, component.bottom);
+        Point::new(
+            component.position.x + offset.x,
+            component.position.y + offset.y,
+        )
+    })
+}
+
 pub fn copper(state: &ProjectState) -> Vec<Copper> {
     build_copper(state, &state.pcb.tracks)
 }

@@ -213,12 +213,39 @@ pub fn propose(state: &ProjectState, revision: ProjectRevision) -> EcoProposal {
         .map(|c| (c.id, c.physical_id()))
         .collect();
     let mut seen_packages = HashSet::new();
-    for (index, source) in state
+    // Stage this ECO beyond the board and previously placed packages. Fill one
+    // column to board height before starting the next, leaving room to pick parts.
+    const GAP: i64 = 1_000_000; // 100 mil
+    let outlines: HashMap<_, _> = state
+        .footprints
+        .footprints
+        .iter()
+        .map(|fp| (fp.id, crate::geometry::footprint_bounds(fp)))
+        .collect();
+    let board = &state.pcb.board.outline;
+    let bottom = board.iter().map(|p| p.y).min().unwrap_or(0);
+    let top = board.iter().map(|p| p.y).max().unwrap_or(bottom);
+    let right = board.iter().map(|p| p.x).max().unwrap_or(0);
+    let mut column_x = state
+        .pcb
+        .components
+        .iter()
+        .flat_map(|c| {
+            crate::geometry::placed_footprint_corners(
+                c,
+                outlines.get(&c.footprint_id).copied().unwrap_or_default(),
+            )
+        })
+        .map(|p| p.x)
+        .fold(right, i64::max)
+        + GAP;
+    let mut next_y = bottom;
+    let mut column_width = 0;
+    for source in state
         .schematic
         .components
         .iter()
         .filter(|c| seen_packages.insert(c.physical_id()))
-        .enumerate()
     {
         if let Some(existing_id) = source_to_pcb.get(&source.physical_id()) {
             let existing = state
@@ -410,7 +437,16 @@ pub fn propose(state: &ProjectState, revision: ProjectRevision) -> EcoProposal {
         });
         let valid = footprint.is_some();
         let footprint_id = source.footprint_id.unwrap_or_else(Id::nil);
-        let position = Point::new(24_000_000, 2_000_000 + index as i64 * 1_500_000);
+        let (lo, hi) = outlines.get(&footprint_id).copied().unwrap_or_default();
+        let height = hi.y - lo.y;
+        if next_y != bottom && next_y + height > top {
+            column_x += column_width + GAP;
+            column_width = 0;
+            next_y = bottom;
+        }
+        let position = Point::new(column_x - lo.x, next_y - lo.y);
+        column_width = column_width.max(hi.x - lo.x);
+        next_y += height + GAP;
         let component = BoardComponent {
             pending_gate_swap: None,
             legend: None,

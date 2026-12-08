@@ -162,7 +162,7 @@ pub(super) fn footprint(key: &str, doc: &Value, notes: &mut BTreeSet<String>) ->
             ),
             "SOLIDREGION" if field(&f, 1)? == "3" => {
                 notes.insert("Filled silkscreen regions are shown as outlines.".into());
-                (c.path(field(&f, 3)?)?, 40_000)
+                (c.legend_path(field(&f, 3)?)?, 40_000)
             }
             "SOLIDREGION" if field(&f, 1)? == "5" && field(&f, 4)? == "solid" => {
                 windows.push(c.path(field(&f, 3)?)?);

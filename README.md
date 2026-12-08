@@ -8,6 +8,10 @@ Copperfold is a free, open-source schematic capture and PCB layout application w
 
 The desktop editor, command-line interface, and built-in Model Context Protocol (MCP) server share one project session. An agent can edit the board you have open, and you can inspect and undo its change in the editor.
 
+## Build your first board
+
+Start Copperfold and choose **New Project…**. The Logic Light walkthrough takes you from a blank sheet to a five-part indicator board. It lists the actual pin connections, shows how to route a via using the layer tabs, and shows what a clean ECO and finished output job look like. [Build Logic Light](docs/verification/logic-light/README.md)
+
 ## Try the Power IO board
 
 ![Power IO schematic and routed PCB open side by side in Copperfold](docs/verification/paired-editors/restored-layout.png)
