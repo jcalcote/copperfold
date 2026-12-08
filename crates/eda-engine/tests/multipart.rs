@@ -30,7 +30,7 @@ fn transfer(engine: &mut Engine) {
 #[test]
 fn split_quad_nor_uses_one_package_across_sheets_and_reopens_offline() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/libraries/kicad-74hc02");
-    let part = open_source("snapmagic", path.to_str().unwrap())
+    let part = open_source("kicad", path.to_str().unwrap())
         .unwrap()
         .resolve("74HC02")
         .unwrap();
@@ -218,7 +218,7 @@ fn split_quad_nor_uses_one_package_across_sheets_and_reopens_offline() {
 
 fn gates() -> (Engine, eda_engine::library::LibraryPart) {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/libraries/kicad-74hc02");
-    let part = open_source("snapmagic", path.to_str().unwrap())
+    let part = open_source("kicad", path.to_str().unwrap())
         .unwrap()
         .resolve("74HC02")
         .unwrap();

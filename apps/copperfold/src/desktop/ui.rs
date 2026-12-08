@@ -6600,7 +6600,7 @@ mod workspace_tests {
     fn dip_body_covers_both_pin_rows_and_the_space_between_after_rotation_and_flip() {
         let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../fixtures/libraries/kicad-74hc02");
-        let part = eda_engine::library::open_source("snapmagic", folder.to_str().unwrap())
+        let part = eda_engine::library::open_source("kicad", folder.to_str().unwrap())
             .unwrap()
             .resolve("74HC02")
             .unwrap();

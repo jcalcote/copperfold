@@ -64,7 +64,7 @@ impl LibraryBrowser {
                     Some(key) => s.resolve(&key).map(|part| Lookup::Preview(Box::new(part))),
                     None => {
                         let entries = s.search_page(&query, offset)?;
-                        if provider == "snapmagic"
+                        if provider == "kicad"
                             && let [entry] = entries.as_slice()
                         {
                             return s
@@ -153,7 +153,7 @@ impl LibraryBrowser {
                         self.locator = provider.default_locator.into();
                         self.reset();
                     }
-                    if provider.key == "snapmagic"
+                    if provider.key == "kicad"
                         && ui.button("Open ZIP…").clicked()
                         && let Some(path) = rfd::FileDialog::new()
                             .add_filter("KiCad package", &["zip"])
@@ -166,7 +166,7 @@ impl LibraryBrowser {
                     }
                     if provider.folder_picker
                         && ui
-                            .button(if provider.key == "snapmagic" {
+                            .button(if provider.key == "kicad" {
                                 "Folder…"
                             } else {
                                 "Browse…"
@@ -177,7 +177,7 @@ impl LibraryBrowser {
                         self.reset();
                         if let Some(path) = path.to_str() {
                             self.locator = path.into();
-                            if provider.key == "snapmagic" {
+                            if provider.key == "kicad" {
                                 self.query.clear();
                                 self.lookup(ctx, None, false);
                             }

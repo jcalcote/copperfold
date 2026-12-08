@@ -1,4 +1,4 @@
-//! Local, modern KiCad packages downloaded from SnapMagic Search.
+//! Local modern KiCad symbol and footprint packages.
 mod geometry;
 use super::{LibraryEntry, LibraryPart, LibrarySource, sexpr::Node};
 use anyhow::{Context, Result, bail, ensure};
@@ -24,6 +24,7 @@ fn property<'a>(symbol: &'a Node, name: &str) -> Option<&'a str> {
         .and_then(|p| p.atom(2).ok())
 }
 fn id(owner: &str, kind: &str, key: &str) -> Id {
+    // This namespace is part of the identity of already-placed pins and pads.
     let digest = Sha256::digest(format!("copperfold/snapmagic/{owner}\0{kind}\0{key}"));
     uuid::Builder::from_custom_bytes(digest[..16].try_into().unwrap()).into_uuid()
 }
@@ -364,7 +365,7 @@ impl LibrarySource for Package {
             source_notice: None,
             step_model,
             alternate_footprint_ids: vec![],
-            provider: "snapmagic".into(),
+            provider: "kicad".into(),
             device_key: key.into(),
             revision: format!("{:x}", digest.finalize()),
             prefix: attr("Reference")

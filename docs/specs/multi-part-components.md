@@ -56,7 +56,7 @@ Use a separately licensed fixture suitable for CI, plus a single-body 74HC02 as 
 
 ## Using the split 74HC02
 
-1. Open a schematic. In **Components → Import Library Part**, choose **SnapMagic Search**, select the repository folder `fixtures/libraries/kicad-74hc02`, search for `74HC02`, preview the device and import it.
+1. Open a schematic. In **Components → Import Library Part**, choose **Import from File**, select the repository folder `fixtures/libraries/kicad-74hc02`, search for `74HC02`, preview the device and import it.
 2. In **Components**, select **74HC02**, **New package**, **Part A** and **Place**. Click twice for U1A and U1B. Press Esc to finish. The drop gesture places one occurrence. Repeated placement uses the available normal units in library order.
 3. Open the sheet for the supply pins. In **Components**, choose **U1** under **Package**, choose **E** under **Part** and click **Place**. The package selector reports how many slots are occupied. A full device rolls over to a new reference on the next placement.
 4. Use **Design → Update PCB Document** to review one DIP-14 footprint. To inspect the assembly count, enable the bill of materials and pick-and-place in the Output Job.

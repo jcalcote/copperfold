@@ -1,11 +1,11 @@
 //! Providers resolve external catalog keys into self-contained native definitions.
 //! Search and preview never modify the project.
 mod easyeda;
+mod kicad;
 mod librepcb;
 mod official;
 mod registry;
 mod sexpr;
-mod snapmagic;
 
 use anyhow::{Context, Result, ensure};
 use eda_model::{Footprint, PadShape, Symbol};
@@ -164,12 +164,12 @@ pub const PROVIDERS: &[Provider] = &[
         connect: |locator| Ok(Box::new(librepcb::LibrePcb::open(locator)?)),
     },
     Provider {
-        key: "snapmagic",
-        name: "SnapMagic Search (formerly SnapEDA)",
-        locator_label: "Downloaded KiCad package",
+        key: "kicad",
+        name: "Import from File",
+        locator_label: "KiCad symbol and footprint package (ZIP or extracted folder)",
         folder_picker: true,
         default_locator: "",
-        connect: |locator| Ok(Box::new(snapmagic::Package::open(locator)?)),
+        connect: |locator| Ok(Box::new(kicad::Package::open(locator)?)),
     },
     Provider {
         key: "easyeda",
@@ -184,11 +184,18 @@ pub const PROVIDERS: &[Provider] = &[
     },
 ];
 
+pub(crate) fn canonical_provider(key: &str) -> &str {
+    match key {
+        "snapmagic" => "kicad",
+        key => key,
+    }
+}
+
 /// The adapter interprets its locator. Search results carry opaque device keys.
 pub fn open_source(provider: &str, locator: &str) -> Result<Box<dyn LibrarySource>> {
     let provider = PROVIDERS
         .iter()
-        .find(|p| p.key == provider)
+        .find(|p| p.key == canonical_provider(provider))
         .with_context(|| format!("unknown library provider {provider}"))?;
     (provider.connect)(locator)
 }

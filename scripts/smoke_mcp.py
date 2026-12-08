@@ -137,7 +137,7 @@ def main():
             return request("tools/call", {"name": "eda.history_" + action,
                            "arguments": arguments})["structuredContent"]
 
-        source = {"provider": "snapmagic", "source": str(ROOT / "fixtures/libraries/copperfold-kicad-sample")}
+        source = {"provider": "kicad", "source": str(ROOT / "fixtures/libraries/copperfold-kicad-sample")}
         key = library_call("search", query="CF-D2")["devices"][0]["key"]
         assert {p["number"] for p in library_call("preview", key=key)["footprint"]["pads"]} == {"A", "K"}
         imported = library_call("import", key=key, expected_revision=imported["project_revision"])

@@ -445,7 +445,7 @@ fn offline_alternate_placement_binds_to_the_selected_model() {
 }
 
 #[test]
-fn snapmagic_zip_and_folder_preserve_geometry_and_project_owned_model() {
+fn kicad_zip_and_folder_preserve_geometry_and_project_owned_model() {
     use std::io::Write;
     let dir = tempfile::tempdir().unwrap();
     let source = dir.path().join("package");
@@ -467,9 +467,12 @@ fn snapmagic_zip_and_folder_preserve_geometry_and_project_owned_model() {
         zip.write_all(&fs::read(e.path()).unwrap()).unwrap();
     }
     zip.finish().unwrap();
-    let reader = |path: &Path| open_source("snapmagic", path.to_str().unwrap()).unwrap();
+    let reader = |path: &Path| open_source("kicad", path.to_str().unwrap()).unwrap();
     let part = reader(&archive).resolve("CF-D2").unwrap();
     assert_eq!(reader(&source).resolve("CF-D2").unwrap(), part);
+    assert_eq!(part.symbol.import.as_ref().unwrap().provider, "kicad");
+    let legacy_source = open_source("snapmagic", archive.to_str().unwrap()).unwrap();
+    assert_eq!(legacy_source.resolve("CF-D2").unwrap(), part);
     let cathode = part
         .footprint
         .pads
@@ -535,6 +538,35 @@ fn snapmagic_zip_and_folder_preserve_geometry_and_project_owned_model() {
 }
 
 #[test]
+fn saved_snapmagic_device_can_be_reimported_by_file() {
+    let path = fixture_path().with_file_name("copperfold-kicad-sample");
+    let part = open_source("kicad", path.to_str().unwrap())
+        .unwrap()
+        .resolve("CF-D2")
+        .unwrap();
+    let mut legacy = part.clone();
+    legacy.symbol.import.as_mut().unwrap().provider = "snapmagic".into();
+    let mut engine = Engine::new(fixture::empty_project("Existing file import"));
+    engine.execute(engine.revision(), import(&legacy)).unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let file = temp.path().join("before.edaproj");
+    eda_format::project_io::save_all(&file, engine.snapshot()).unwrap();
+    let mut engine = Engine::new(eda_format::project_io::load_project(&file).unwrap());
+    assert!(
+        engine
+            .execute(engine.revision(), import(&part))
+            .unwrap()
+            .transaction_id
+            .is_none()
+    );
+    assert!(engine.snapshot().symbols.symbols.contains(&legacy.symbol));
+
+    let mut changed = part;
+    changed.symbol.pins[0].name.push('X');
+    assert!(engine.execute(engine.revision(), import(&changed)).is_err());
+}
+
+#[test]
 fn kicad_silk_arcs_preserve_the_sweep_in_both_footprint_formats() {
     let dir = tempfile::tempdir().unwrap();
     let src = dir.path().join("package");
@@ -557,7 +589,7 @@ fn kicad_silk_arcs_preserve_the_sweep_in_both_footprint_formats() {
         ];
         for arc in arcs {
             fs::write(&fp, template.replace(line, &arc)).unwrap();
-            let part = open_source("snapmagic", src.to_str().unwrap())
+            let part = open_source("kicad", src.to_str().unwrap())
                 .unwrap()
                 .resolve("CF-D2")
                 .unwrap();
@@ -581,7 +613,7 @@ fn kicad_silk_arcs_preserve_the_sweep_in_both_footprint_formats() {
 }
 
 #[test]
-fn snapmagic_stacked_supply_connects_both_lands_and_preserves_process_windows() {
+fn kicad_stacked_supply_connects_both_lands_and_preserves_process_windows() {
     use eda_engine::{checks, connectivity, geometry, solder_mask};
     use eda_model::schematic::{Aperture, PadProcess};
     let dir = tempfile::tempdir().unwrap();
@@ -601,7 +633,7 @@ fn snapmagic_stacked_supply_connects_both_lands_and_preserves_process_windows() 
         (pad 3 smd rect (at 1 1) (size 0.8 0.4) (layers F.Cu F.Mask)))"#;
     fs::write(&fp_path, footprint).unwrap();
     let resolve = || {
-        open_source("snapmagic", dir.path().to_str().unwrap())
+        open_source("kicad", dir.path().to_str().unwrap())
             .unwrap()
             .resolve("STACK")
     };
@@ -730,7 +762,7 @@ fn snapmagic_stacked_supply_connects_both_lands_and_preserves_process_windows() 
 #[test]
 fn nor_symbol_preserves_curved_body_inversion_and_hotspot() {
     let dir = fixture_path().with_file_name("kicad-74lvc1g02");
-    let part = open_source("snapmagic", dir.to_str().unwrap())
+    let part = open_source("kicad", dir.to_str().unwrap())
         .unwrap()
         .resolve("74LVC1G02")
         .unwrap();
@@ -804,7 +836,7 @@ fn inverted_clock_and_footprint_only_lands_survive_import() {
     );
     fs::write(&fp, data).unwrap();
     let resolve = || {
-        open_source("snapmagic", source.to_str().unwrap())
+        open_source("kicad", source.to_str().unwrap())
             .unwrap()
             .resolve("CF-D2")
     };

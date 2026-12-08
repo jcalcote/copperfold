@@ -34,7 +34,7 @@ Use the single gate to test annotation rendering independently of multi-unit pac
 
 ## Logic package checks, 2026-12-06
 
-All seven designer-downloaded KiCad ZIPs and the independently sourced NOR fixture imported, placed and transferred through ECO on a disposable Linux project. The reopened sheet showed the rounded AND body and the NOR output bubble. Use **Components → Import Library Part… → SnapMagic Search → Folder…** to open the [KiCad NOR fixture](../../fixtures/libraries/kicad-74lvc1g02). [Desktop comparison](../verification/library-import/logic-gates.jpg)
+All seven designer-downloaded KiCad ZIPs and the independently sourced NOR fixture imported, placed and transferred through ECO on a disposable Linux project. The reopened sheet showed the rounded AND body and the NOR output bubble. Use **Components → Import Library Part… → Import from File → Folder…** to open the [KiCad NOR fixture](../../fixtures/libraries/kicad-74lvc1g02). [Desktop comparison](../verification/library-import/logic-gates.jpg)
 
 | Source part | What the inspected symbol actually exercises |
 | --- | --- |

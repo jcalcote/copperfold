@@ -2281,18 +2281,27 @@ fn apply(state: &mut ProjectState, command: Command) -> Result<ApplyEffects, Eng
                     documents.push(state.footprints.id);
                 }
             }
-            for symbol in std::iter::once(part.symbol).chain(part.other_units) {
+            for mut symbol in std::iter::once(part.symbol).chain(part.other_units) {
                 if let Some(existing) = state.symbols.symbols.iter_mut().find(|s| {
                     s.id == symbol.id
                         || s.import
                             .as_ref()
                             .zip(symbol.import.as_ref())
                             .is_some_and(|(a, b)| {
-                                a.provider == b.provider
+                                crate::library::canonical_provider(&a.provider)
+                                    == crate::library::canonical_provider(&b.provider)
                                     && a.device_key == b.device_key
                                     && s.unit == symbol.unit
                             })
                 }) {
+                    // Preserve the recorded provider spelling on re-import of an older project.
+                    if let (Some(old), Some(new)) = (&existing.import, &mut symbol.import)
+                        && old.provider != new.provider
+                        && crate::library::canonical_provider(&old.provider)
+                            == crate::library::canonical_provider(&new.provider)
+                    {
+                        new.provider.clone_from(&old.provider);
+                    }
                     if let (Some(old), Some(new)) = (&mut existing.import, &symbol.import)
                         && old.alternate_footprint_ids.is_empty()
                         && !new.alternate_footprint_ids.is_empty()
