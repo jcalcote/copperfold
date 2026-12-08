@@ -61,6 +61,7 @@ fn split_quad_nor_uses_one_package_across_sheets_and_reopens_offline() {
         },
     );
     let make = |n, package_id, sheet_id, designator: &str| Command::AddComponent {
+        catalog_part: None,
         symbol_id: normal(n).id,
         package_id,
         sheet_id,
@@ -242,6 +243,7 @@ fn put(
     apply(
         e,
         Command::AddComponent {
+            catalog_part: None,
             symbol_id: symbol,
             package_id: package,
             sheet_id,

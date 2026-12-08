@@ -267,6 +267,7 @@ mod tests {
             .execute(
                 engine.revision(),
                 Command::AddComponent {
+                    catalog_part: None,
                     package_id: None,
                     mirrored: false,
                     cut_wire: None,

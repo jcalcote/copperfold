@@ -54,7 +54,7 @@ On 2026-12-01 the catalog fixture added independent checks of obround header pad
 
 An Output Job can include `pick-place.csv`. Each placed PCB component contributes its designator, schematic comment, footprint name, reference position in millimeters, rotation in degrees, and board side. The job includes its byte count and SHA-256 in the generated manifest.
 
-The optional project BOM groups schematic parts by library symbol, comment and footprint. The preview and `bill-of-materials.csv` share the same groups, quantities, and ordered designator lists. Components without a footprint remain in the report.
+The optional project BOM groups schematic parts by library symbol, comment and footprint. The preview and `bill-of-materials.csv` share the same groups, quantities, and ordered designator lists. Components without a footprint remain in the report. A sourced part also groups by its selected purchasing identity. BOMs containing sourced rows append Manufacturer, Manufacturer Part Number, Supplier and Supplier Order Code. The consolidated BOM retains separate quantities for distinct order codes. Value-only designs keep their existing columns.
 
 ### Mask expansion per side
 

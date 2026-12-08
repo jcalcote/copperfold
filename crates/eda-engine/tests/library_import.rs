@@ -110,6 +110,7 @@ fn real_device_survives_offline_placement_eco_and_reopen() {
         .execute(
             engine.revision(),
             Command::AddComponent {
+                catalog_part: None,
                 package_id: None,
                 mirrored: false,
                 cut_wire: None,
@@ -408,6 +409,7 @@ fn offline_alternate_placement_binds_to_the_selected_model() {
         .execute(
             engine.revision(),
             Command::AddComponent {
+                catalog_part: None,
                 package_id: None,
                 mirrored: false,
                 cut_wire: None,
@@ -684,6 +686,7 @@ fn kicad_stacked_supply_connects_both_lands_and_preserves_process_windows() {
         .execute(
             engine.revision(),
             Command::AddComponent {
+                catalog_part: None,
                 package_id: None,
                 sheet_id,
                 symbol_id: part.symbol.id,
@@ -904,6 +907,7 @@ fn shared_switch_contacts_remain_distinct_and_follow_their_terminal_net() {
         .execute(
             engine.revision(),
             Command::AddComponent {
+                catalog_part: None,
                 package_id: None,
                 mirrored: false,
                 cut_wire: None,

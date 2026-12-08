@@ -178,6 +178,7 @@ pub fn pick_place(state: &ProjectState) -> String {
 }
 
 pub struct BomLine<'a> {
+    pub catalog: Option<&'a eda_model::schematic::CatalogPart>,
     pub library_reference: &'a str,
     pub value: &'a str,
     pub footprint: &'a str,
@@ -243,6 +244,7 @@ pub fn bom_for<'a>(
                     .map_or(part.symbol_id, |u| u.family),
                 comment,
                 part.footprint_id,
+                part.part_options.catalog_part,
                 fitted,
             ))
             .or_insert_with(Vec::new)
@@ -250,9 +252,11 @@ pub fn bom_for<'a>(
     }
     let mut lines: Vec<_> = groups
         .into_iter()
-        .map(|((symbol, value, fp, fitted), mut designators)| {
+        .map(|((symbol, value, fp, catalog, fitted), mut designators)| {
             designators.sort_unstable();
             BomLine {
+                catalog: catalog
+                    .and_then(|id| state.symbols.catalog_parts.iter().find(|p| p.id == id)),
                 symbol_id: symbol,
                 footprint_id: fp,
                 fitted,
@@ -267,6 +271,22 @@ pub fn bom_for<'a>(
     lines
 }
 
+pub(crate) const SOURCING_COLUMNS: [&str; 4] = [
+    "Manufacturer",
+    "Manufacturer Part Number",
+    "Supplier",
+    "Supplier Order Code",
+];
+pub(crate) fn sourcing_cells(part: Option<&eda_model::schematic::CatalogPart>) -> [&str; 4] {
+    part.map_or([""; 4], |p| {
+        [
+            &p.resistor.manufacturer,
+            &p.resistor.mpn,
+            &p.supplier,
+            &p.order_code,
+        ]
+    })
+}
 pub fn bom_csv(state: &ProjectState) -> String {
     let mut out = String::new();
     let annotated = state
@@ -282,8 +302,13 @@ pub fn bom_csv(state: &ProjectState) -> String {
     if annotated {
         header.push("Fitted");
     }
+    let lines = bill_of_materials(state);
+    let sourced = lines.iter().any(|l| l.catalog.is_some());
+    if sourced {
+        header.extend(SOURCING_COLUMNS);
+    }
     csv_row(&mut out, &header);
-    for line in bill_of_materials(state) {
+    for line in lines {
         let quantity = line.designators.len().to_string();
         let refs = line.designators.join(", ");
         let mut row = vec![
@@ -295,6 +320,9 @@ pub fn bom_csv(state: &ProjectState) -> String {
         ];
         if annotated {
             row.push(if line.fitted { "Fitted" } else { "Not Fitted" });
+        }
+        if sourced {
+            row.extend(sourcing_cells(line.catalog));
         }
         csv_row(&mut out, &row);
     }

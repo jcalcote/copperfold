@@ -517,6 +517,60 @@ pub(crate) fn refactor(
     Ok(())
 }
 
+/// Saving a new sourcing identity must also persist any native definitions it references.
+/// The reverse comparison applies the same dependency to undo and discard.
+fn catalog_save_links(before: &ProjectState, after: &ProjectState) -> Vec<(Id, Id)> {
+    let mut links = vec![];
+    if after.symbols.catalog_parts.is_empty() {
+        return links;
+    }
+    let known: HashSet<_> = before.symbols.catalog_parts.iter().map(|p| p.id).collect();
+    let footprints: HashSet<_> = before.footprints.footprints.iter().map(|p| p.id).collect();
+    let mut acquired = HashSet::new();
+    let mut new_patterns = HashSet::new();
+    for p in after
+        .symbols
+        .catalog_parts
+        .iter()
+        .filter(|p| !known.contains(&p.id))
+    {
+        acquired.insert(p.id);
+        if !footprints.contains(&p.footprint_id) {
+            new_patterns.insert(p.footprint_id);
+        }
+    }
+    if acquired.is_empty() {
+        return links;
+    }
+    if !new_patterns.is_empty() {
+        links.push((after.symbols.id, after.footprints.id));
+    }
+    if after
+        .pcb
+        .components
+        .iter()
+        .any(|p| new_patterns.contains(&p.footprint_id))
+    {
+        links.push((after.pcb.id, after.footprints.id));
+    }
+    let files: HashMap<_, _> = after
+        .schematic
+        .sheets
+        .iter()
+        .map(|s| (s.id, after.schematic.file_id(s)))
+        .collect();
+    for c in &after.schematic.components {
+        if c.part_options
+            .catalog_part
+            .is_some_and(|id| acquired.contains(&id))
+            && let Some(file) = files.get(&c.sheet_id)
+        {
+            links.push((*file, after.symbols.id));
+        }
+    }
+    links
+}
+
 pub(crate) fn save_group(saved: &ProjectState, current: &ProjectState, ids: &[Id]) -> Vec<Id> {
     let mut result: BTreeSet<_> = ids.iter().copied().collect();
     // Saving a completed board swap also saves the changed sub-part assignments.
@@ -550,13 +604,18 @@ pub(crate) fn save_group(saved: &ProjectState, current: &ProjectState, ids: &[Id
             result.insert(current.pcb.id);
         }
     }
+    let catalog_links: BTreeSet<_> = catalog_save_links(saved, current)
+        .into_iter()
+        .chain(catalog_save_links(current, saved))
+        .collect();
     if result.is_empty()
-        || !saved
-            .schematic
-            .sheets
-            .iter()
-            .chain(&current.schematic.sheets)
-            .any(|s| s.file.is_some())
+        || (catalog_links.is_empty()
+            && !saved
+                .schematic
+                .sheets
+                .iter()
+                .chain(&current.schematic.sheets)
+                .any(|s| s.file.is_some()))
     {
         return result.into_iter().collect();
     }
@@ -678,6 +737,7 @@ pub(crate) fn save_group(saved: &ProjectState, current: &ProjectState, ids: &[Id
             }
         }
     }
+    links.extend(catalog_links);
     loop {
         let n = result.len();
         for &(a, b) in &links {

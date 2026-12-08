@@ -23,6 +23,7 @@ mod schematic_blocks;
 mod schematic_nets;
 mod selection;
 mod similar;
+mod sourcing;
 mod variants;
 mod vertices;
 mod zoom;
@@ -354,6 +355,8 @@ pub struct DesktopApp {
     part_change: Option<(Id, Id, ProjectRevision)>,
     placement_package: Option<Id>,
     placement_footprint: Option<Id>,
+    sourcing: sourcing::Browser,
+    placement_catalog: Option<Id>,
     preview_pin: Option<String>,
     designator: String,
     value: String,
@@ -535,6 +538,8 @@ impl DesktopApp {
             part_change: None,
             placement_package: None,
             placement_footprint: None,
+            placement_catalog: None,
+            sourcing: Default::default(),
             preview_pin: None,
             designator: "U1".into(),
             value: String::new(),
@@ -1723,11 +1728,16 @@ impl DesktopApp {
             ui.label("Activate a schematic document to place a component.");
             return;
         }
-        ui.add(
+        let field = ui.add(
             egui::TextEdit::singleline(&mut self.component_search)
                 .hint_text("Search local components"),
         );
         ui.separator();
+        if ui.button("Manufacturer Part Search…").clicked()
+            || (field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+        {
+            self.sourcing.start(&self.component_search, &state);
+        }
         if ui.button("Import Library Part…").clicked() {
             self.library_browser.open = true;
         }
@@ -1737,6 +1747,23 @@ impl DesktopApp {
         egui::ScrollArea::vertical()
             .max_height(260.0)
             .show(ui, |ui| {
+                for p in &state.symbols.catalog_parts {
+                    if !search.is_empty()
+                        && !p.resistor.mpn.to_lowercase().contains(&search)
+                        && !p.order_code.to_lowercase().contains(&search)
+                        && eda_engine::sourcing::resistance(&search)
+                            != Some(p.resistor.resistance_milliohms)
+                    {
+                        continue;
+                    }
+                    let response = ui.selectable_label(
+                        self.placement_catalog == Some(p.id),
+                        format!("{} · {}", p.resistor.mpn, p.order_code),
+                    );
+                    if response.clicked() {
+                        self.select_catalog_part(p, response.double_clicked());
+                    }
+                }
                 for symbol in symbols
                     .iter()
                     .filter(|s| s.unit.is_none_or(|u| u.family == s.id))
@@ -1744,7 +1771,8 @@ impl DesktopApp {
                     if !symbol.name.to_lowercase().contains(&search) {
                         continue;
                     }
-                    let selected = self.symbol == Some(symbol.id)
+                    let selected = (self.symbol == Some(symbol.id)
+                        && self.placement_catalog.is_none())
                         || self.symbol.is_some_and(|id| {
                             symbols.iter().any(|s| {
                                 s.id == id && s.unit.is_some_and(|u| u.family == symbol.id)
@@ -1766,7 +1794,10 @@ impl DesktopApp {
                             ui.close();
                         }
                     });
-                    if (place || response.clicked() || response.drag_started()) && !selected {
+                    if (place || response.clicked() || response.drag_started())
+                        && (!selected || self.placement_catalog.is_some())
+                    {
+                        self.placement_catalog = None;
                         self.placement_package = None;
                         self.symbol = Some(symbol.id);
                         self.placement_footprint = if symbol.import.is_none() {
@@ -1812,6 +1843,25 @@ impl DesktopApp {
             .iter()
             .find(|symbol| Some(symbol.id) == self.symbol)
         {
+            if let Some(p) = self
+                .placement_catalog
+                .and_then(|id| state.symbols.catalog_parts.iter().find(|p| p.id == id))
+            {
+                ui.strong(&p.resistor.mpn);
+                ui.label(format!("{} · {}", p.resistor.value_label(), p.order_code));
+                if let Some(fp) = state
+                    .footprints
+                    .footprints
+                    .iter()
+                    .find(|f| f.id == p.footprint_id)
+                {
+                    ui.label(&fp.name);
+                }
+                if ui.button("Place").clicked() {
+                    self.select_catalog_part(p, true);
+                }
+                return;
+            }
             self.package_picker(ui, &state, symbol);
             let symbol = state
                 .symbols
@@ -2557,8 +2607,14 @@ impl DesktopApp {
                         ] {
                             ui.strong(name);
                         }
+                        let lines = eda_engine::assembly::bill_of_materials(state);
+                        let sourced = lines.iter().any(|l| l.catalog.is_some());
+                        if sourced {
+                            ui.strong("Manufacturer part");
+                            ui.strong("Order code");
+                        }
                         ui.end_row();
-                        for line in eda_engine::assembly::bill_of_materials(state) {
+                        for line in lines {
                             ui.label(line.designators.len().to_string());
                             ui.label(line.designators.join(", "));
                             ui.label(if line.fitted {
@@ -2568,6 +2624,10 @@ impl DesktopApp {
                             });
                             ui.label(line.library_reference);
                             ui.label(line.footprint);
+                            if sourced {
+                                ui.label(line.catalog.map_or("", |p| p.resistor.mpn.as_str()));
+                                ui.label(line.catalog.map_or("", |p| p.order_code.as_str()));
+                            }
                             ui.end_row();
                         }
                     });
@@ -2861,6 +2921,7 @@ impl DesktopApp {
                 }
             };
             if !self.execute_result(Command::AddComponent {
+                catalog_part: self.placement_catalog,
                 package_id: self.placement_package,
                 mirrored: self.preview_mirrored,
                 cut_wire: cut.map(|c| c.wire_id),
@@ -4522,6 +4583,8 @@ impl DesktopApp {
         self.symbol = None;
         self.placement_package = None;
         self.placement_footprint = None;
+        self.placement_catalog = None;
+        self.sourcing = Default::default();
         self.preview_pin = None;
         self.path.clear();
         self.route_legs.clear();
@@ -4961,6 +5024,7 @@ impl eframe::App for DesktopApp {
         self.edit_library_units(ui.ctx());
         self.review_gate_swap(ui.ctx());
         self.back_annotation_dialog(ui.ctx());
+        self.supplier_dialog(ui.ctx());
         if self.library_browser.open
             && let Some((part, chosen, symbol_id)) = self.library_browser.show(ui.ctx())
         {
@@ -4972,6 +5036,7 @@ impl eframe::App for DesktopApp {
                 self.reveal(PanelTab::Components);
                 self.component_search = name.clone();
                 self.symbol = Some(symbol_id);
+                self.placement_catalog = None;
                 self.placement_package = None;
                 self.placement_footprint = Some(chosen);
                 self.preview_pin = None;

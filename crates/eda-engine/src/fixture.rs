@@ -55,7 +55,13 @@ fn pad(
     }
 }
 
-fn two_pad(name: &str, pitch: &str, size: (&str, &str), drill: &str, shape: PadShape) -> Footprint {
+pub(crate) fn two_pad(
+    name: &str,
+    pitch: &str,
+    size: (&str, &str),
+    drill: &str,
+    shape: PadShape,
+) -> Footprint {
     Footprint {
         legend: vec![],
         id: Id::new_v4(),
@@ -484,6 +490,7 @@ fn build_power_io(starter_library: bool) -> ProjectState {
         applied_constraints: vec![],
     };
     let symbols = SymbolLibrary {
+        catalog_parts: vec![],
         id: Id::new_v4(),
         revision: 0,
         symbols,

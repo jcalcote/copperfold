@@ -65,6 +65,7 @@ fn empty_project() -> (ProjectState, Id, Id) {
         schematic,
         pcb,
         symbols: SymbolLibrary {
+            catalog_parts: vec![],
             id: Id::new_v4(),
             revision: 0,
             symbols: vec![Symbol {
@@ -102,6 +103,7 @@ fn stale_edit_rejected_and_undo_advances_revisions() {
     let mut engine = Engine::new(state);
     let r0 = engine.revision();
     let command = Command::AddComponent {
+        catalog_part: None,
         package_id: None,
         mirrored: false,
         cut_wire: None,

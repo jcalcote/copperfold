@@ -241,6 +241,7 @@ fn known_fields(kind: u8, stream: &str, tag: u16) -> Option<&'static [u16]> {
         (2, "Tracks/Data", 44) => Some(&[1, 2, 3, 4]),
         (2, "Vias/Data", 45) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]),
         (2, "Rules/Data", 47) => Some(&[1, 2, 3, 4, 5]),
+        (3, "Symbols/Data", 23) => Some(&[1]),
         (3, "Symbols/Data", 20) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]),
         (3, "Graphics/Data", 22) => Some(&[1, 2, 3, 4]),
         (3, "Pins/Data", 21) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]),
@@ -700,6 +701,10 @@ fn electrical_from_code(value: u16) -> Result<ElectricalType, FormatError> {
 pub fn encode_symbols(model: &SymbolLibrary) -> Result<NativeDocument, FormatError> {
     let mut doc = NativeDocument::new(3, model.id)?;
     doc.revision = model.revision;
+    for part in &model.catalog_parts {
+        let json = serde_json::to_string(part).map_err(|e| FormatError::Invalid(e.to_string()))?;
+        stream_mut(&mut doc, "Symbols/Data").push(record(23, part.id, vec![text(1, &json)]));
+    }
     for symbol in &model.symbols {
         let mut fields = vec![text(1, &symbol.name)];
         if let Some(unit) = symbol.unit {
@@ -900,7 +905,19 @@ pub fn decode_symbols(doc: &NativeDocument) -> Result<SymbolLibrary, FormatError
             required: read_bool(row, 7)?,
         });
     }
+    let mut catalog_parts = Vec::new();
+    for row in stream(doc, "Symbols/Data")?.iter().filter(|r| r.tag == 23) {
+        let part: eda_model::schematic::CatalogPart = serde_json::from_str(&read_text(row, 1)?)
+            .map_err(|e| FormatError::Invalid(e.to_string()))?;
+        if part.id != row.id {
+            return Err(FormatError::Invalid(
+                "catalog part identity mismatch".into(),
+            ));
+        }
+        catalog_parts.push(part);
+    }
     Ok(SymbolLibrary {
+        catalog_parts,
         id: doc.id,
         revision: doc.revision,
         symbols,

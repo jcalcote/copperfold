@@ -75,6 +75,7 @@ impl Command {
             Self::DeleteRoutedCopper { .. } => "Delete routed copper",
             Self::SetTrackWidths { .. } => "Set track widths",
             Self::SetComponentValues { .. } => "Set component values",
+            Self::AcquireResistor { .. } => "Acquire manufacturer part",
             Self::ImportLibraryPart { .. } => "Import library part",
             Self::AddComponent { .. } => "Add component",
             Self::UpdateLibraryUnits { .. } => "Edit library parts",

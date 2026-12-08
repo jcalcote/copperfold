@@ -315,10 +315,31 @@ pub fn validate_project(state: &ProjectState) -> Result<(), FormatError> {
             "schematic documents disagree with manifest".into(),
         ));
     }
+    let mut catalog = HashMap::new();
+    for p in &state.symbols.catalog_parts {
+        unique(p.id)?;
+        if !symbols.contains_key(&p.symbol_id) || !footprints.contains_key(&p.footprint_id) {
+            return Err(FormatError::Invalid(
+                "catalog part references missing CAD".into(),
+            ));
+        }
+        catalog.insert(p.id, p);
+    }
     let mut package_members = HashMap::new();
     let mut slots: HashMap<Id, Vec<&eda_model::Symbol>> = HashMap::new();
     for item in &state.schematic.components {
         unique(item.id)?;
+        if let Some(id) = item.part_options.catalog_part
+            && !catalog.get(&id).is_some_and(|p| {
+                p.symbol_id == item.symbol_id
+                    && Some(p.footprint_id) == item.footprint_id
+                    && p.resistor.value_label() == item.value
+            })
+        {
+            return Err(FormatError::Invalid(
+                "placed component differs from catalog selection".into(),
+            ));
+        }
         let unit = symbols.get(&item.symbol_id).and_then(|s| s.unit);
         match (item.package_id, unit) {
             (Some(id), Some(unit)) => {

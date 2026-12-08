@@ -239,6 +239,8 @@ pub struct Component {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PartOptions {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub catalog_part: Option<Id>,
     pub lock_part: bool,
     pub lock_designator: bool,
     pub matching_id: String,
@@ -519,8 +521,51 @@ impl FootprintPad {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ResistorMount {
+    Surface,
+    Axial,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FixedResistor {
+    pub manufacturer: String,
+    pub mpn: String,
+    pub resistance_milliohms: u64,
+    pub tolerance_ppm: u32,
+    pub power_milliwatts: u32,
+    pub mount: ResistorMount,
+    pub package: String,
+}
+
+impl FixedResistor {
+    pub fn value_label(&self) -> String {
+        let ohms = self.resistance_milliohms as f64 / 1000.;
+        if ohms >= 1e6 {
+            format!("{} MΩ", ohms / 1e6)
+        } else if ohms >= 1e3 {
+            format!("{} kΩ", ohms / 1e3)
+        } else {
+            format!("{ohms} Ω")
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CatalogPart {
+    pub id: Id,
+    pub resistor: FixedResistor,
+    pub supplier: String,
+    pub order_code: String,
+    pub packing: String,
+    pub source: String,
+    pub symbol_id: Id,
+    pub footprint_id: Id,
+}
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SymbolLibrary {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub catalog_parts: Vec<CatalogPart>,
     pub id: Id,
     pub revision: u64,
     pub symbols: Vec<Symbol>,

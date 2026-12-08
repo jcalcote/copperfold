@@ -241,10 +241,15 @@ pub enum Command {
         component_ids: Vec<Id>,
         value: String,
     },
+    AcquireResistor {
+        part: Box<eda_model::schematic::CatalogPart>,
+    },
     ImportLibraryPart {
         part: Box<crate::library::LibraryPart>,
     },
     AddComponent {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        catalog_part: Option<Id>,
         #[serde(default)]
         package_id: Option<Id>,
         #[serde(default)]
@@ -1435,7 +1440,7 @@ pub fn move_schematic_wire_segment(
     crate::wire_slide::apply(state, wire_id, segment_index, target).map(|_| ())
 }
 
-type ApplyEffects = (Vec<Id>, Vec<Id>, Vec<Id>);
+pub(crate) type ApplyEffects = (Vec<Id>, Vec<Id>, Vec<Id>);
 
 pub(crate) fn bind_library_pins(
     symbol: &eda_model::Symbol,
@@ -2276,10 +2281,16 @@ fn apply(state: &mut ProjectState, command: Command) -> Result<ApplyEffects, Eng
                 &mut state.schematic.components,
                 ids,
                 |c| c.id,
-                |c| c.value.clone_from(&value),
+                |c| {
+                    if c.value != value {
+                        c.part_options.catalog_part = None;
+                    }
+                    c.value.clone_from(&value)
+                },
             )?;
             Ok((ids, vec![state.schematic.id], vec![]))
         }
+        Command::AcquireResistor { part } => crate::sourcing::acquire(state, *part),
         Command::ImportLibraryPart { part } => {
             part.validate()
                 .map_err(|e| EngineError::LibraryImport(e.to_string()))?;
@@ -2364,6 +2375,7 @@ fn apply(state: &mut ProjectState, command: Command) -> Result<ApplyEffects, Eng
             Ok((objects, documents, vec![]))
         }
         Command::AddComponent {
+            catalog_part,
             package_id,
             mirrored,
             cut_wire,
@@ -2398,6 +2410,18 @@ fn apply(state: &mut ProjectState, command: Command) -> Result<ApplyEffects, Eng
             }
             let footprint_id =
                 footprint_id.or_else(|| symbol.import.as_ref().map(|o| o.footprint_id));
+            if let Some(selected) = catalog_part
+                && !state.symbols.catalog_parts.iter().any(|p| {
+                    p.id == selected
+                        && p.symbol_id == symbol_id
+                        && Some(p.footprint_id) == footprint_id
+                        && p.resistor.value_label() == value
+                })
+            {
+                return Err(EngineError::LibraryImport(
+                    "Selected catalog part differs from placement".into(),
+                ));
+            }
             if let Some(fp_id) = footprint_id {
                 let fp = state
                     .footprints
@@ -2464,6 +2488,7 @@ fn apply(state: &mut ProjectState, command: Command) -> Result<ApplyEffects, Eng
                 .map(|c| c.part_options.clone())
                 .unwrap_or_default();
             part_options.lock_part = locked_by_default;
+            part_options.catalog_part = catalog_part;
             state.schematic.components.push(Component {
                 part_options,
                 package_id,
@@ -2711,6 +2736,11 @@ fn apply(state: &mut ProjectState, command: Command) -> Result<ApplyEffects, Eng
                 changed.push(component_id);
                 if let Some(name) = designator.clone() {
                     component.designator = name;
+                }
+                if value.as_ref().is_some_and(|v| v != &component.value)
+                    || footprint_id.is_some_and(|fp| fp != component.footprint_id)
+                {
+                    component.part_options.catalog_part = None;
                 }
                 if let Some(value) = value.clone() {
                     component.value = value;
