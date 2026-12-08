@@ -90,7 +90,13 @@ Each acquisition retains the exact manufacturer part, selected offer, provenance
 
 **Production access is pending.** DigiKey documents organization-owned production applications and product-level quotas on the calling application. The standard API agreement discusses websites and internal purchasing applications. The outstanding question for DigiKey is whether independent designers or organizations can use their own production applications in a public desktop client and share the selected part parameters, manufacturer and order codes in project files and BOMs. Copperfold has no shared distributor account. Authenticated provider calls and production access remain unverified. [Production registration](https://developer.digikey.com/tutorials-and-resources/organization-and-production) · [Rate limits](https://developer.digikey.com/tutorials-and-resources/shared-concepts) · [API User Agreement](https://developer.digikey.com/api-user-agreement)
 
-### Existing release criteria
+### First-use search acceptance · 2026-12-08
+
+On a fresh installation with an empty project, open **Components**, enter a resistance and press **Enter**. Copperfold supplies the catalog connection or manages its index automatically. The designer's first action is searching. Catalog downloads, source selection, manual imports and developer credentials must be optional for this workflow. A two-part example catalog is useful for offline placement tests. First-use acceptance requires searchable third-party records beyond those examples.
+
+Exercise both `20k` and a second common resistance absent from the examples on a clean profile. Narrow by mounting, package, tolerance and rated power. Choose an actual manufacturer part with a suitable footprint, place it and verify the purchasing identity in the BOM. Reopen offline and inspect the selected part. Record the source and observations for each query. Provider choice remains open. Altium's documented description search, filters and supplier part numbers inform the interaction. [Manufacturer Part Search](https://www.altium.com/documentation/altium-designer/components-libraries/searching-manufacturer-parts)
+
+### Manufacturer-number release criterion
 
 **0.1.0 requires in-app catalog search by manufacturer part number.** On a clean desktop profile, search for a known part such as ESP32-C3, choose its exact package, preview the symbol and footprint, import and place it, execute its PCB ECO, and reopen the saved project offline. Record the tested part and workflow evidence. Local ZIP import is an internal milestone.
 
