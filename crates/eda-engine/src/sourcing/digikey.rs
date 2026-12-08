@@ -17,11 +17,31 @@ pub struct DigiKey {
 }
 impl DigiKey {
     pub fn sandbox() -> Result<Self> {
-        let client = std::env::var("DIGIKEY_CLIENT_ID")
-            .context("Set DIGIKEY_CLIENT_ID for your DigiKey sandbox application")?;
-        let secret = std::env::var("DIGIKEY_CLIENT_SECRET")
-            .context("Set DIGIKEY_CLIENT_SECRET for your DigiKey sandbox application")?;
-        Self::connect(HOST, client, secret)
+        let read_env = |key| match std::env::var(key) {
+            Ok(s) => Ok(Some(s)),
+            Err(std::env::VarError::NotPresent) => Ok(None),
+            Err(_) => Err(anyhow!("Invalid environment value for {key}")),
+        };
+        let credentials = match (
+            read_env("DIGIKEY_CLIENT_ID")?,
+            read_env("DIGIKEY_CLIENT_SECRET")?,
+        ) {
+            (Some(client_id), Some(client_secret)) => Credentials {
+                client_id,
+                client_secret,
+            },
+            #[cfg(target_os = "linux")]
+            (None, None) => wallet_credentials()?,
+            _ => bail!(
+                "Set both DIGIKEY_CLIENT_ID and DIGIKEY_CLIENT_SECRET for the sandbox application"
+            ),
+        };
+        ensure!(
+            !credentials.client_id.trim().is_empty()
+                && !credentials.client_secret.trim().is_empty(),
+            "Both DigiKey sandbox credentials are required"
+        );
+        Self::connect(HOST, credentials.client_id, credentials.client_secret)
     }
     fn connect(host: &str, client: String, secret: String) -> Result<Self> {
         let agent: ureq::Agent = ureq::Agent::config_builder()
@@ -39,11 +59,14 @@ impl DigiKey {
         {
             c.token.clone()
         } else {
-            let response = agent.post(format!("{host}/v1/oauth2/token")).send_form([
-                ("grant_type", "client_credentials"),
-                ("client_id", &client),
-                ("client_secret", &secret),
-            ])?;
+            let response = agent
+                .post(format!("{host}/v1/oauth2/token"))
+                .send_form([
+                    ("grant_type", "client_credentials"),
+                    ("client_id", &client),
+                    ("client_secret", &secret),
+                ])
+                .context("DigiKey sandbox token request failed")?;
             let data = read(response)?;
             let token = data["access_token"]
                 .as_str()
@@ -77,10 +100,34 @@ impl DigiKey {
                 .header("Authorization", format!("Bearer {}", self.token))
                 .header("X-DIGIKEY-Client-Id", &self.client)
                 .header("Content-Type", "application/json")
-                .send(body.to_string())?,
+                .send(body.to_string())
+                .context("DigiKey Product Information V4 keyword search failed")?,
         )
     }
 }
+#[derive(serde::Deserialize)]
+struct Credentials {
+    client_id: String,
+    client_secret: String,
+}
+
+#[cfg(target_os = "linux")]
+fn wallet_credentials() -> Result<Credentials> {
+    use std::process::{Command, Stdio};
+    let lookup = Command::new("secret-tool")
+        .args(["lookup", "application", "org.copperfold.Copperfold", "service", "digikey-product-information-sandbox"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .context("Linux wallet unavailable. Set DIGIKEY_CLIENT_ID and DIGIKEY_CLIENT_SECRET to use the sandbox")?;
+    ensure!(
+        lookup.status.success(),
+        "Set up the DigiKey sandbox credentials in your Linux wallet or supply them through the environment"
+    );
+    serde_json::from_slice(&lookup.stdout)
+        .map_err(|_| anyhow!("Invalid DigiKey sandbox credential entry in the Linux wallet"))
+}
+
 struct CachedToken {
     host: String,
     client: String,
@@ -318,7 +365,8 @@ impl Supplier for DigiKey {
                 ))
                 .header("Authorization", format!("Bearer {}", self.token))
                 .header("X-DIGIKEY-Client-Id", &self.client)
-                .call()?,
+                .call()
+                .context("DigiKey Product Information V4 part lookup failed")?,
         )?;
         let mut p = product(&data["Product"]).context(
             "DigiKey returned no supported fixed-resistor record with orderable variations",
@@ -397,6 +445,18 @@ mod transport_tests {
     use super::*;
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpListener;
+
+    #[test]
+    #[ignore = "requires a designer-owned DigiKey sandbox application"]
+    fn live_sandbox_product_information() -> Result<()> {
+        let api = DigiKey::sandbox()?;
+        let data = api.keyword(&keyword_request("20000 ohms", CHIP, 1, 0, vec![]))?;
+        ensure!(
+            data["Products"].is_array() && data["ProductsCount"].is_u64(),
+            "Product Information did not return a keyword-search result"
+        );
+        Ok(())
+    }
 
     #[test]
     fn authenticated_requests_filter_before_paging_and_select_exact_order_code() {
