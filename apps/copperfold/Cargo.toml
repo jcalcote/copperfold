@@ -17,7 +17,7 @@ eda-session = { path = "../../crates/eda-session" }
 directories = "6.0.0"
 tempfile = "3.27.0"
 anyhow.workspace = true
-eframe.workspace = true
+eframe = { workspace = true, features = ["links"] }
 rmcp.workspace = true
 rfd = "=0.18.0"
 serde.workspace = true
@@ -30,3 +30,9 @@ embed-resource = "3.0.12"
 
 [lints]
 workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+keyring = { version = "3.6.3", features = ["apple-native"] }
+
+[target.'cfg(windows)'.dependencies]
+keyring = { version = "3.6.3", features = ["windows-native"] }

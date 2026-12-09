@@ -14,6 +14,7 @@ mod jump;
 mod layouts;
 mod library_units;
 mod measure;
+mod mouser_key;
 mod multipart;
 mod net_labels;
 mod object_list;

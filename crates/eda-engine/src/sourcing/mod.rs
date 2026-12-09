@@ -1,5 +1,6 @@
 //! Manufacturer selection is independent of the CAD provider and its model revisions.
 pub mod digikey;
+pub mod mouser;
 use crate::commands::{ApplyEffects, EngineError};
 use eda_model::schematic::{CatalogPart, FixedResistor, PadShape, ResistorMount};
 use eda_model::{ElectricalType, Footprint, Id, ProjectState, Symbol};
@@ -11,6 +12,7 @@ pub struct Offer {
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Product {
+    pub supplier: String,
     pub resistor: FixedResistor,
     pub offers: Vec<Offer>,
     pub source: String,
@@ -137,9 +139,10 @@ impl Supplier for LocalCatalog {
 }
 pub fn merge_product(rows: &mut Vec<Product>, p: Product) {
     if let Some(existing) = rows.iter_mut().find(|v| {
-        v.resistor
-            .manufacturer
-            .eq_ignore_ascii_case(&p.resistor.manufacturer)
+        v.supplier == p.supplier
+            && v.resistor
+                .manufacturer
+                .eq_ignore_ascii_case(&p.resistor.manufacturer)
             && v.resistor.mpn.eq_ignore_ascii_case(&p.resistor.mpn)
     }) {
         for o in p.offers {
@@ -151,20 +154,23 @@ pub fn merge_product(rows: &mut Vec<Product>, p: Product) {
         rows.push(p);
     }
 }
+impl From<&CatalogPart> for Product {
+    fn from(p: &CatalogPart) -> Self {
+        Self {
+            supplier: p.supplier.clone(),
+            resistor: p.resistor.clone(),
+            offers: vec![Offer {
+                sku: p.order_code.clone(),
+                packing: p.packing.clone(),
+            }],
+            source: p.source.clone(),
+        }
+    }
+}
 pub fn project_catalog(state: &ProjectState) -> LocalCatalog {
     let mut rows = vec![];
     for p in &state.symbols.catalog_parts {
-        merge_product(
-            &mut rows,
-            Product {
-                resistor: p.resistor.clone(),
-                offers: vec![Offer {
-                    sku: p.order_code.clone(),
-                    packing: p.packing.clone(),
-                }],
-                source: p.source.clone(),
-            },
-        );
+        merge_product(&mut rows, p.into());
     }
     LocalCatalog(rows)
 }
@@ -177,6 +183,7 @@ pub fn examples() -> LocalCatalog {
                 power_milliwatts,
                 offers: &[(&str, &str)],
                 source: &str| Product {
+        supplier: "DigiKey".into(),
         resistor: FixedResistor {
             manufacturer: "YAGEO".into(),
             mpn: mpn.into(),

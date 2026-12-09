@@ -1,14 +1,25 @@
+mod mouser;
 use super::*;
 use eda_engine::sourcing::digikey::Environment;
 use eda_engine::sourcing::{self as catalog, Page, Product, Query, Supplier};
 use eda_model::schematic::{CatalogPart, ResistorMount};
 use std::sync::mpsc::{Receiver, TryRecvError};
 
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum Source {
+    #[default]
+    Local,
+    DigiKey(Environment),
+    Mouser,
+}
+
 #[derive(Default)]
 pub(super) struct Browser {
     open: bool,
     query: Query,
-    distributor: Option<Environment>,
+    distributor: Source,
+    mouser: mouser::Search,
+    configure_key: bool,
     exact: bool,
     tolerance: String,
     power: String,
@@ -34,6 +45,9 @@ impl Browser {
             ..Default::default()
         };
         self.search(state, 0);
+    }
+    pub(super) fn mouser_key_changed(&mut self) {
+        self.mouser = Default::default();
     }
     fn reset_results(&mut self) {
         self.page = Page::default();
@@ -63,7 +77,7 @@ impl Browser {
         };
         let q = self.query.clone();
         let exact = self.exact;
-        if let Some(environment) = self.distributor {
+        if let Source::DigiKey(environment) = self.distributor {
             let (tx, rx) = std::sync::mpsc::channel();
             self.pending = Some(rx);
             std::thread::spawn(move || {
@@ -114,7 +128,9 @@ impl Browser {
             .position(|o| o.sku.eq_ignore_ascii_case(self.query.text.trim()))
             .unwrap_or(0);
         let saved = state.symbols.catalog_parts.iter().find(|p| {
-            p.resistor == product.resistor && p.order_code == product.offers[self.offer].sku
+            p.resistor == product.resistor
+                && p.supplier == product.supplier
+                && p.order_code == product.offers[self.offer].sku
         });
         let sample = catalog::examples()
             .0
@@ -166,7 +182,7 @@ impl Browser {
             footprints.push(&reference);
         }
         ui.horizontal_wrapped(|ui| {
-            ui.label("DigiKey order code");
+            ui.label(format!("{} order code", p.supplier));
             egui::ComboBox::from_id_salt("order-code")
                 .selected_text(&p.offers[self.offer].sku)
                 .show_ui(ui, |ui| {
@@ -261,7 +277,7 @@ impl Browser {
             let mut part = CatalogPart {
                 id: Id::new_v4(),
                 resistor: r.clone(),
-                supplier: "DigiKey".into(),
+                supplier: p.supplier.clone(),
                 order_code: offer.sku.clone(),
                 packing: offer.packing.clone(),
                 source: p.source.clone(),
@@ -300,26 +316,51 @@ impl Browser {
                     self.tolerance.clone(),
                     self.power.clone(),
                 );
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.label("Source");
                     ui.selectable_value(
                         &mut self.distributor,
-                        None,
+                        Source::Local,
                         "Project + examples (offline)",
                     );
+                    ui.selectable_value(&mut self.distributor, Source::Mouser, "Mouser");
                     #[cfg(feature = "digikey-production")]
                     ui.selectable_value(
                         &mut self.distributor,
-                        Some(Environment::Production),
+                        Source::DigiKey(Environment::Production),
                         "DigiKey production",
                     );
                     ui.selectable_value(
                         &mut self.distributor,
-                        Some(Environment::Sandbox),
+                        Source::DigiKey(Environment::Sandbox),
                         "DigiKey sandbox",
                     );
                 });
-                if self.distributor == Some(Environment::Sandbox) {
+                if old.1 != self.distributor {
+                    self.mouser = Default::default();
+                    self.reset_results();
+                }
+                if self.distributor == Source::Mouser {
+                    if let Some(product) =
+                        self.mouser
+                            .show(ui, &mut self.query.text, state, &mut self.configure_key)
+                    {
+                        self.distributor = Source::Local;
+                        self.query = Query {
+                            text: product.resistor.mpn.clone(),
+                            ..Default::default()
+                        };
+                        self.exact = true;
+                        self.finish(Page {
+                            products: vec![product],
+                            ..Default::default()
+                        });
+                        self.choose(0, state);
+                        self.mouser = Default::default();
+                    }
+                    return;
+                }
+                if self.distributor == Source::DigiKey(Environment::Sandbox) {
                     ui.weak(
                         "Sandbox uses example data and requires your DigiKey sandbox credentials.",
                     );
@@ -415,6 +456,9 @@ impl Browser {
                 }
             });
         self.open = open;
+        if !open {
+            self.mouser = Default::default();
+        }
         placement
     }
 }
@@ -426,7 +470,12 @@ impl DesktopApp {
         let Some(state) = self.state.as_ref() else {
             return;
         };
-        if let Some(p) = self.sourcing.show(ctx, state) {
+        let placement = self.sourcing.show(ctx, state);
+        if std::mem::take(&mut self.sourcing.configure_key) {
+            self.open_supplier_preferences();
+            return;
+        }
+        if let Some(p) = placement {
             if !self.tab.is_schematic() || !self.documents.tabs.contains(&self.tab) {
                 self.status = "Open a schematic to place this part".into();
                 return;

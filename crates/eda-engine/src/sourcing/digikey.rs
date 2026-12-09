@@ -245,6 +245,7 @@ fn product(v: &Value) -> Option<Product> {
         return None;
     }
     Some(Product {
+        supplier: "DigiKey".into(),
         resistor,
         offers,
         source: v["ProductUrl"]

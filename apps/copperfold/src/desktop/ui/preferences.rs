@@ -162,6 +162,9 @@ impl Preferences {
 pub(super) struct PreferencesDialog {
     pub draft: Option<Preferences>,
     page: PreferencePage,
+    new_mouser_key: String,
+    mouser_status: Option<String>,
+    remove_mouser_key: bool,
     error: Option<String>,
 }
 #[derive(Default, PartialEq, Clone, Copy)]
@@ -172,11 +175,19 @@ enum PreferencePage {
     Wiring,
     Graphical,
     Sheet,
+    Providers,
 }
 impl DesktopApp {
     pub(super) fn open_preferences(&mut self) {
         self.preferences_dialog.draft = Some(self.preferences.clone());
         self.preferences_dialog.error = None;
+        self.preferences_dialog.mouser_status = None;
+        self.preferences_dialog.new_mouser_key.clear();
+        self.preferences_dialog.remove_mouser_key = false;
+    }
+    pub(super) fn open_supplier_preferences(&mut self) {
+        self.open_preferences();
+        self.preferences_dialog.page = PreferencePage::Providers;
     }
     pub(super) fn preferences_window(&mut self, ctx: &egui::Context) {
         let dialog = &mut self.preferences_dialog;
@@ -200,6 +211,7 @@ impl DesktopApp {
                         PreferencePage::Wheel,
                         "Mouse Wheel Configuration",
                     );
+                    ui.selectable_value(&mut dialog.page, PreferencePage::Providers, "Parts Providers");
                     ui.strong("Schematic");
                     ui.selectable_value(&mut dialog.page, PreferencePage::Wiring, "General");
                     ui.selectable_value(
@@ -214,7 +226,19 @@ impl DesktopApp {
                     egui::ScrollArea::vertical()
                         .max_height((ctx.content_rect().height() * 0.60).min(530.))
                         .show(ui, |ui| {
-                            if dialog.page == PreferencePage::Sheet {
+                            if dialog.page == PreferencePage::Providers {
+                                ui.heading("Mouser Electronics");
+                                let status = dialog.mouser_status.get_or_insert_with(|| match mouser_key::configured() {
+                                    Ok(true) => "Search API key saved".into(),
+                                    Ok(false) => "No Search API key saved".into(),
+                                    Err(error) => error.to_string(),
+                                });
+                                ui.label(status.as_str());
+                                ui.add_enabled(!dialog.remove_mouser_key, egui::TextEdit::singleline(&mut dialog.new_mouser_key).password(true).hint_text("Enter a new or replacement key"));
+                                ui.label("Leave blank to keep your saved key. OK saves changes to your OS credential store.");
+                                ui.checkbox(&mut dialog.remove_mouser_key, "Remove saved key");
+                                ui.hyperlink_to("Request a Mouser Search API key", "https://www.mouser.com/en/api-search/");
+                            } else if dialog.page == PreferencePage::Sheet {
                                 ui.heading("Default sheet");
                                 ui.label("Used for new desktop projects.");
                                 draft.new_sheet.controls(ui);
@@ -272,7 +296,7 @@ impl DesktopApp {
                 ui.colored_label(Color32::LIGHT_RED, e);
             }
             ui.horizontal(|ui| {
-                if ui.button("Restore page defaults").clicked() {
+                if dialog.page != PreferencePage::Providers && ui.button("Restore page defaults").clicked() {
                     if dialog.page == PreferencePage::Sheet {
                         draft.new_sheet = Default::default();
                     } else if dialog.page == PreferencePage::Graphical {
@@ -300,14 +324,26 @@ impl DesktopApp {
             });
         });
         if save || (edit_sheet && *draft != self.preferences) {
-            if let Err(e) = draft.save() {
+            if *draft != self.preferences
+                && let Err(e) = draft.save()
+            {
                 dialog.error = Some(e.to_string());
                 return;
             }
             self.preferences = draft.clone();
+            if dialog.remove_mouser_key || !dialog.new_mouser_key.trim().is_empty() {
+                let replacement = (!dialog.remove_mouser_key).then(|| dialog.new_mouser_key.trim());
+                if let Err(e) = mouser_key::change(replacement) {
+                    dialog.error = Some(e.to_string());
+                    return;
+                }
+                self.sourcing.mouser_key_changed();
+            }
         }
         if save || cancel || edit_sheet || response.should_close() {
             dialog.draft = None;
+            dialog.new_mouser_key.clear();
+            dialog.remove_mouser_key = false;
         }
         if edit_sheet {
             self.select_tab(Tab::Schematic);
