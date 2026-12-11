@@ -71,3 +71,15 @@ Run network work off the UI thread. Ignore late responses after query, selection
 | Recovery and compatibility | Exercise a failed second provider, stale asynchronous reply, canceled download, bad member digest and unsupported native geometry. Verify intact design files and usable remaining results. Repeat an old CLI/MCP import and reopen an existing project. |
 
 Record both design evidence and observed desktop gestures in the [workflow matrix](workflow-matrix.md). Public catalog transport and a successful file download alone do not complete the release demonstration.
+
+### Distribution review · 2026-12-10
+
+| Provider | Scope of the 0.1.0 candidate |
+| --- | --- |
+| Datasheets.md | The public REST API serves interactive catalog queries and selected downloads. The candidate includes no catalog mirror, manufacturer PDF or downloaded catalog CAD. Each downloaded asset keeps the supplied source notice. Community contributions and manufacturer documents can carry different rights. Review the specific asset before redistributing it with a design. [API](https://datasheets.md/docs/api/rest) · [Terms §§3–5](https://datasheets.md/terms) |
+| EasyEDA / LCSC | Text discovery queries the tscircuit index. Inspecting a chosen C-number requests that single component from EasyEDA. The terms distinguish ordinary individual downloads from systematic automated collection. This review did not establish a general license to redistribute model collections or an agreement guaranteeing the component endpoint to third-party clients. [Index](https://github.com/tscircuit/jlcsearch) · [EasyEDA terms](https://easyeda.com/page/legal) |
+| Mouser | An optional user-supplied Search API key belongs to the enrolled application. Keep the supplier identified on its results. The package includes no key, pricing or stock snapshot. [Search API terms](https://www.mouser.com/apiterms/) |
+| DigiKey | Search DigiKey opens the user's browser. The sandbox option requires separate developer credentials. Production API access is a nondefault development feature. The candidate carries no shared client secret. [Developer agreement](https://developer.digikey.com/api-user-agreement) |
+| LibrePCB and local files | The Catalog Power IO example embeds the identified CC0 LibrePCB models. The archive includes their license. Designers supply their own KiCad downloads, including those obtained from SnapMagic. The source archive's rights travel separately from Copperfold's software licenses. [Fixture provenance](../../fixtures/libraries/README.md) · [LibrePCB libraries](https://librepcb.org/libraries/) |
+
+The [desktop evidence](workflow-matrix.md#part-provider-integration--2026-12-10) covers the exact-MPN and two resistance searches through Datasheets.md. The resistor BOM contained the manufacturer identifiers. Supplier SKU selection for those two records, automatic joins across sources, multiple CAD variants and broader parametric coverage remain unverified.

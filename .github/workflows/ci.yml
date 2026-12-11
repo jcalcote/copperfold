@@ -43,3 +43,19 @@ jobs:
           "${{ runner.temp }}/cam/bin/pip" install gerbonara==1.6.3
           "${{ runner.temp }}/cam/bin/python" scripts/verify_outputs.py
           "${{ runner.temp }}/cam/bin/python" scripts/verify_variant_release.py
+      - uses: actions/setup-python@v5
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        with:
+          python-version: "3.13"
+      - name: Build and package native release candidate
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          cargo build --locked --release -p copperfold
+          python scripts/package_preview.py --smoke
+      - name: Retain tested candidate and checksum
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@v4
+        with:
+          name: copperfold-preview-${{ runner.os }}-${{ runner.arch }}
+          path: dist/
+          if-no-files-found: error

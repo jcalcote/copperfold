@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import pathlib
+import tomllib
 import zipfile
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -25,7 +26,13 @@ The supplied routed fixture starts with zero design-rule findings.
 """
 
 
-def package(executable, destination):
+def example_documents(fixture):
+    manifest, = (ROOT / "fixtures" / fixture).glob("*.edaproj")
+    documents = tomllib.loads(manifest.read_text(encoding="utf-8"))["document"]
+    return [manifest, *(manifest.parent / doc["path"] for doc in documents.values())]
+
+
+def package(executable, destination, report=True):
     with executable.open("rb") as source:
         assert source.read(2) == b"MZ"
         source.seek(0x3c)
@@ -36,11 +43,9 @@ def package(executable, destination):
     destination.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(destination, "w", zipfile.ZIP_DEFLATED) as archive:
         archive.write(executable, "copperfold.exe")
-        for path in sorted((ROOT / "fixtures/power_io_routed").glob("*.eda*")):
-            if path.is_file():
-                archive.write(path, f"Power IO/{path.name}")
-        for path in sorted((ROOT / "fixtures/catalog_power_io").glob("*.eda*")):
-            archive.write(path, f"Catalog Power IO/{path.name}")
+        for fixture, folder in [("power_io_routed", "Power IO"), ("catalog_power_io", "Catalog Power IO")]:
+            for path in example_documents(fixture):
+                archive.write(path, f"{folder}/{path.name}")
         catalog_launch = LAUNCH.replace("Power IO", "Catalog Power IO").replace("power_io.edaproj", "design.edaproj")
         archive.writestr("Open Catalog Power IO.cmd", catalog_launch.replace("\n", "\r\n"))
         archive.writestr("Open Power IO.cmd", LAUNCH.replace("\n", "\r\n"))
@@ -48,7 +53,8 @@ def package(executable, destination):
     with zipfile.ZipFile(destination) as archive:
         assert archive.testzip() is None
         assert archive.read("copperfold.exe") == executable.read_bytes()
-    print(f"{hashlib.sha256(destination.read_bytes()).hexdigest()}  {destination}")
+    if report:
+        print(f"{hashlib.sha256(destination.read_bytes()).hexdigest()}  {destination}")
 
 
 if __name__ == "__main__":

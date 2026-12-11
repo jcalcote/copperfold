@@ -1,0 +1,23 @@
+[drc]
+enabled = 1
+report_format = "json"
+
+[drill]
+enabled = 1
+origin = "relative"
+precision = "4.3"
+separate_plating = 1
+units = "mm"
+
+[gerber]
+enabled = 1
+layers = "top_copper,bottom_copper,top_mask,bottom_mask,top_silkscreen,board_outline"
+mask_polarity = "openings"
+precision = "4.3"
+units = "mm"
+
+[job]
+document_revision = 0
+format_version = 1
+id = "91f11de9-b591-40d8-a249-44e452a3d15c"
+name = "Fabrication"

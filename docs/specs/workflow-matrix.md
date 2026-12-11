@@ -472,3 +472,10 @@ Tested in the Linux desktop on an isolated X11 display with a writable copy of r
 | Route copper | A new top-layer GND track committed in one edit. Dropping a subsequent unfinished connection left the first track in place. Undo restored zero DRC findings and an empty ECO. | Ctrl+W, click J1 pad and an anchor, Tab, change conflict mode, Esc to resume, Backspace, click a new bend, Enter to commit. Esc twice on a subsequent pending connection dropped the preview and exited Interactive Routing. |
 
 A desktop regression also sends pointer clicks, Space, Backspace and Enter during paused wire and route previews, checks the stored drawing coordinate and pending vertices, and exercises both stages of Esc. The Linux runs sampled the entries above. Other entry points, native Windows/macOS gesture delivery and comparison in a live Altium session were not exercised in this pass.
+
+## Packaged preview · 2026-12-10
+
+| Acceptance check | Evidence |
+| --- | --- |
+| Saved design | The extracted Linux 0.1.0 candidate opened its acquired STM32 offline. U1 retained 48 pads and the design had zero ECO rows. Both packaged demo projects passed ERC, DRC, save and reopen. |
+| Desktop interaction | A fresh Linux profile launched without arguments, created a blank project through New Project, searched via Components and Enter, saved the PDF with the native chooser, inspected and placed the CAD, then validated and executed Update PCB and used Save All. Windows and macOS package gestures remain unverified. [Candidate procedure](../verification/0.1.0-rc1.md) · [Altium Manufacturer Part Search](https://www.altium.com/documentation/altium-designer/components-libraries/searching-manufacturer-parts) |

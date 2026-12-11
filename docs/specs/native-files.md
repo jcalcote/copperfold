@@ -158,3 +158,7 @@ A staged PCB gate swap writes an optional field in the board component record co
 Imported symbols may carry the source's rights notice in optional UTF-8 field 14 of Symbols/Data tag 20. The writer omits it when absent. The notice accompanies the symbol and its provenance on offline reopen.
 
 Symbol library Pins/Data tag 21 field 12 stores additional footprint pad numbers as a UTF-8 JSON array. The ordinary pin number in field 2 is the primary mapping. Single-pad terminals omit field 12. When present, the field is marked required so older readers cannot silently drop electrical connections. Each placed, footprint-bound multi-land terminal has one schematic binding record per land. Native validation rejects missing, repeated or unexpected members of its group.
+
+### 0.1.0 compatibility baseline · 2026-12-10
+
+The six [0.1.0 native documents](../../fixtures/compat/0.1.0/) freeze the current writer's schema version 1 bytes for candidate testing. Copperfold created Power IO and applied its initial ECO before the files were captured. The regression verifies the published SHA-256 list, opens a writable copy, saves it and opens it again. Both opens must preserve 17 schematic components, 35 bindings, 17 board components, 35 pads, seven nets and an empty ECO. The older routed fixture separately covers tracks and vias. Retain the original bytes when testing future readers or migrations. The public compatibility commitment begins with the release.

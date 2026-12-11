@@ -108,7 +108,7 @@ Each acquisition retains the exact manufacturer part, selected offer, provenance
 
 On a fresh installation with an empty project, open **Components**, enter a resistance and press **Enter**. Copperfold supplies the catalog connection or manages its index automatically. The designer's first action is searching. Catalog downloads, source selection, manual imports and developer credentials must be optional for this workflow. A two-part example catalog is useful for offline placement tests. First-use acceptance requires searchable third-party records beyond those examples.
 
-Exercise both `20k` and a second common resistance absent from the examples on a clean profile. Narrow by mounting, package, tolerance and rated power. Choose an actual manufacturer part with a suitable footprint, place it and verify the purchasing identity in the BOM. Reopen offline and inspect the selected part. Record the source and observations for each query. Provider choice remains open. Altium's documented description search, filters and supplier part numbers inform the interaction. [Manufacturer Part Search](https://www.altium.com/documentation/altium-designer/components-libraries/searching-manufacturer-parts)
+Exercise both `20k` and a second common resistance absent from the examples on a clean profile. Narrow by mounting, package, tolerance and rated power. Choose an actual manufacturer part with a suitable footprint, place it and verify the purchasing identity in the BOM. Reopen offline and inspect the selected part. Record the source and observations for each query. Datasheets.md supplies the public catalog for the preview. Altium's documented description search, filters and supplier part numbers inform the interaction. [Manufacturer Part Search](https://www.altium.com/documentation/altium-designer/components-libraries/searching-manufacturer-parts)
 
 ### Manufacturer-number release criterion
 
@@ -116,7 +116,7 @@ Exercise both `20k` and a second common resistance absent from the examples on a
 
 SnapMagic support covers designer-downloaded ZIPs and folders. For integrated catalog search, use an openly distributable catalog or provider-supported access that assigns any usage charges to the individual designer. A shared maintainer account would pool usage across installations and expose the maintainer to the resulting costs. [Library source decision](../adr/0007-library-sources.md)
 
-The ESP32-C3 search, placement, PCB transfer and offline reopen passed on Linux on 2026-12-07. The release gate still needs platform verification and the provider terms review above. [Desktop evidence](workflow-matrix.md#easyeda-manufacturer-part-search)
+The ESP32-C3 search, placement, PCB transfer and offline reopen passed on Linux on 2026-12-07. The packaged Linux Datasheets.md demonstration and provider distribution review are recorded separately. Native Windows and macOS package checks remain pending. [Candidate evidence](../verification/0.1.0-rc1.md) · [Provider review](part-providers.md#distribution-review--2026-12-10) [Desktop evidence](workflow-matrix.md#easyeda-manufacturer-part-search)
 
 ## Starter library in a blank project
 

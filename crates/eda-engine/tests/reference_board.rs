@@ -6,9 +6,10 @@ use eda_model::Id;
 use eda_model::{Layer, Point, Unit};
 use sha2::{Digest, Sha256};
 
-#[test]
-fn checked_in_native_fixture_reopens_and_matches_frozen_bytes() {
-    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/power_io");
+fn copy_golden_project(fixture: &str) -> std::path::PathBuf {
+    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures")
+        .join(fixture);
     let folder = std::env::temp_dir().join(format!("eda-golden-{}", Id::new_v4()));
     std::fs::create_dir(&folder).expect("create fixture copy");
     let checksums = std::fs::read_to_string(source.join("SHA256SUMS")).expect("golden hashes");
@@ -18,6 +19,30 @@ fn checked_in_native_fixture_reopens_and_matches_frozen_bytes() {
         assert_eq!(format!("{:x}", Sha256::digest(&bytes)), expected, "{name}");
         std::fs::write(folder.join(name), bytes).expect("copy golden file");
     }
+    folder
+}
+
+#[test]
+fn preview_0_1_0_project_survives_save_and_reopen() {
+    let folder = copy_golden_project("compat/0.1.0");
+    let manifest = folder.join("power_io.edaproj");
+    for _ in 0..2 {
+        let engine = Engine::new(load_project(&manifest).expect("open 0.1.0 project"));
+        let state = engine.snapshot();
+        assert_eq!(state.schematic.components.len(), 17);
+        assert_eq!(state.schematic.bindings.len(), 35);
+        assert_eq!(state.pcb.components.len(), 17);
+        assert_eq!(state.pcb.pads.len(), 35);
+        assert_eq!(state.pcb.nets.len(), 7);
+        assert!(eco::propose(state, engine.revision()).rows.is_empty());
+        save_all(&manifest, state).expect("save compatible project");
+    }
+    std::fs::remove_dir_all(folder).expect("remove compatibility test copy");
+}
+
+#[test]
+fn checked_in_native_fixture_reopens_and_matches_frozen_bytes() {
+    let folder = copy_golden_project("power_io");
     let manifest = folder.join("power_io.edaproj");
     let state = load_project(&manifest).expect("open checked-in fixture");
     assert_eq!(state.schematic.components.len(), 17);
@@ -121,17 +146,7 @@ fn schematic_grid_setting_survives_save_reopen_and_undo() {
 
 #[test]
 fn routed_golden_board_reopens_with_clean_checks_and_stable_native_bytes() {
-    let source =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/power_io_routed");
-    let folder = std::env::temp_dir().join(format!("eda-routed-golden-{}", Id::new_v4()));
-    std::fs::create_dir(&folder).expect("create routed fixture copy");
-    let checksums = std::fs::read_to_string(source.join("SHA256SUMS")).expect("routed hashes");
-    for line in checksums.lines() {
-        let (expected, name) = line.split_once("  ").expect("sha256sum line");
-        let bytes = std::fs::read(source.join(name)).expect("routed file");
-        assert_eq!(format!("{:x}", Sha256::digest(&bytes)), expected, "{name}");
-        std::fs::write(folder.join(name), bytes).expect("copy routed file");
-    }
+    let folder = copy_golden_project("power_io_routed");
     let manifest = folder.join("power_io.edaproj");
     let state = load_project(&manifest).expect("reopen routed board");
     assert_eq!(state.pcb.components.len(), 17);
