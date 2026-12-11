@@ -424,7 +424,7 @@ Altium exposes supplier information on the selected manufacturer part. Copperfol
 
 | Acceptance check | Evidence and remaining work |
 | --- | --- |
-| Design result | Public Datasheets.md search and CAD ZIP retrieval succeeded for STM32F103C8T6. On a Power IO fixture copy the Linux CLI found the KiCad symbol. Native preview stopped at `missing stroke`. Independent download of all four asset kinds in Copperfold, placement, ECO and offline reopen remain open. |
+| Design result | Public Datasheets.md search and CAD ZIP retrieval succeeded for STM32F103C8T6. On a Power IO fixture copy the Linux CLI found the KiCad symbol. Native preview stopped at `missing stroke`. The 0.1.0 desktop demonstration still needs symbol, footprint and datasheet downloads, placement, ECO and offline reopen. Dedicated 3D model access is deferred. |
 | Interaction | The unified manufacturer search, individual asset choices and partial-provider recovery are specified. Desktop interactions for Datasheets.md remain unverified. [Interface and acceptance cases](part-providers.md) |
 
 ## KiCad footprint properties and pin-one marking · 2026-12-10
