@@ -38,3 +38,7 @@ Use `--kicad` to specify a different installation and `--per-library` to change 
 ### After the symbol geometry changes · 2026-12-10
 
 Reran the same 374 orderable parts on Linux with KiCad 10.0.6. **62 imported and saved**, 311 stopped during preview and one had no installed footprint. All 52 baseline successes still imported. Eight additional imports had previously stopped on a symbol circle, including the SN74LVC2G14DBV inverter and MMBTA44 transistor. Two had previously stopped on body text, the GD65232PW and P8X32A-Q44. The five previous foreground-polyline failures now reach later checks or report a concave fill. The count measures complete part imports; a symbol can pass conversion and still have an unsupported footprint.
+
+### Formatted text and concave fills · 2026-12-10
+
+The same 374-part sample produced **64 saved imports**, 309 preview rejections and one missing footprint. All 62 previous successes remained. DSP56301 passed after adding bold annotations. The EE2-4.5NUH relay passed after preserving its retraced contact stems separately from their triangular fills. AD630ARZ passed the subscript that previously blocked it, then reached an unsupported open-collector pin. Two audio jacks now reach an unsupported footprint drawing layer, and the M2GL090T-FG484 reaches a hidden pin.

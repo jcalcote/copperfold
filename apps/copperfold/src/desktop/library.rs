@@ -329,47 +329,6 @@ impl LibraryBrowser {
     }
 }
 
-pub(super) fn draw_symbol_text(
-    painter: &egui::Painter,
-    text: &eda_model::schematic::SymbolText,
-    at: egui::Pos2,
-    height: f32,
-    orientation: (u16, bool),
-    color: egui::Color32,
-) {
-    use eda_model::schematic::TextAnchor;
-    let align = |anchor, reverse| match (anchor, reverse) {
-        (TextAnchor::Start, false) | (TextAnchor::End, true) => egui::Align::Min,
-        (TextAnchor::End, false) | (TextAnchor::Start, true) => egui::Align::Max,
-        (TextAnchor::Center, _) => egui::Align::Center,
-    };
-    let (rotation, mirrored) = orientation;
-    let local = i32::from(text.rotation);
-    let angle = (i32::from(rotation) + if mirrored { -local } else { local }).rem_euclid(360);
-    let flip = angle == 90 || angle == 180;
-    let anchor = egui::Align2([
-        align(text.horizontal, mirrored ^ flip),
-        align(text.vertical, flip),
-    ]);
-    let angle = if angle % 180 == 0 {
-        0.
-    } else {
-        -std::f32::consts::FRAC_PI_2
-    };
-    if height < 1.0 || text.value.is_empty() {
-        return;
-    }
-    let galley = painter.layout_no_wrap(
-        text.value.clone(),
-        egui::FontId::proportional(height.min(256.)),
-        color,
-    );
-    let origin = anchor.anchor_size(at, galley.size()).min;
-    painter.add(
-        egui::epaint::TextShape::new(origin, galley, color).with_angle_and_anchor(angle, anchor),
-    );
-}
-
 pub(super) fn preview_models(
     ui: &mut egui::Ui,
     symbol: &Symbol,
@@ -449,14 +408,10 @@ pub(super) fn preview_models(
                 for g in &symbol.artwork {
                     let pts = g.vertices.iter().map(|&p| screen(p)).collect();
                     let line = Stroke::new((g.width as f32 * scale).max(1.), Color32::LIGHT_BLUE);
-                    painter.add(if g.filled {
-                        egui::Shape::convex_polygon(pts, Color32::LIGHT_BLUE, line)
-                    } else {
-                        egui::Shape::line(pts, line)
-                    });
+                    super::symbol_art::draw_stroke(&painter, g, pts, line);
                 }
                 for text in &symbol.annotations {
-                    draw_symbol_text(
+                    super::symbol_art::draw_symbol_text(
                         &painter,
                         text,
                         screen(text.position),

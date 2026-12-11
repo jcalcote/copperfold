@@ -5834,21 +5834,15 @@ fn draw_symbol(
                 .map(|&p| view.screen(symbol_world(position, p, rotation)))
                 .collect();
             let width = graphic.width as f32 / NATIVE_PER_MM * view.camera.scale;
-            if graphic.filled {
-                painter.add(egui::Shape::convex_polygon(
-                    vertices,
-                    color,
-                    Stroke::new(width, color),
-                ));
+            let width = if graphic.filled {
+                width
             } else {
-                painter.add(egui::Shape::line(
-                    vertices,
-                    Stroke::new(width.max(0.8), color),
-                ));
-            }
+                width.max(0.8)
+            };
+            super::symbol_art::draw_stroke(painter, graphic, vertices, Stroke::new(width, color));
         }
         for text in &symbol.annotations {
-            super::library::draw_symbol_text(
+            super::symbol_art::draw_symbol_text(
                 painter,
                 text,
                 view.screen(symbol_world(position, text.position, rotation)),

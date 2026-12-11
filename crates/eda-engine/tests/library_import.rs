@@ -834,7 +834,11 @@ fn kicad_symbol_drawing_survives_native_save_and_reopen() {
         (circle (center 0 0) (radius 0.3) (stroke (width 0)) (fill (type outline)))
         (polyline (pts (xy 0 0) (xy 2 0) (xy 1 1) (xy 0 0))
             (stroke (width 0)) (fill (type outline)))
-        (text "GAIN" (at 1 2 900) (effects (font (size 1.27 1.27)) (justify right bottom)))
+        (text "V_{Ω}A^{2} ~{EN}" (at 1 2 900) (effects (font (size 1.27 1.27) (bold yes) (italic yes)) (justify right bottom)))
+        (polyline (pts (xy 0 0) (xy 3 0) (xy 3 1) (xy 1 1) (xy 1 3) (xy 0 3))
+            (stroke (width 0.1)) (fill (type outline)))
+        (polyline (pts (xy 0 4) (xy 0 0) (xy 1 1) (xy 0 2))
+            (stroke (width 0.1)) (fill (type outline)))
     "#;
     let resolve = |drawing: &str| {
         fs::write(
@@ -863,7 +867,39 @@ fn kicad_symbol_drawing_survives_native_save_and_reopen() {
     let [label] = part.symbol.annotations.as_slice() else {
         panic!("expected one label")
     };
-    assert_eq!(label.value, "GAIN");
+    assert!(label.bold && label.italic && label.valid());
+    assert_eq!(label.value, "VΩA2 EN");
+    let formatted: Vec<_> = label
+        .spans
+        .iter()
+        .map(|s| (&label.value[s.range.clone()], s.script, s.overbar))
+        .collect();
+    use eda_model::schematic::ScriptPosition::*;
+    assert_eq!(
+        formatted,
+        [
+            ("Ω", Subscript, false),
+            ("2", Superscript, false),
+            ("EN", Baseline, true)
+        ]
+    );
+    let outline = &part.symbol.artwork[3].vertices;
+    for vertices in [outline.clone(), outline.iter().rev().copied().collect()] {
+        let triangles = eda_engine::library::concave_fill_indices(&vertices).unwrap();
+        assert_eq!(triangles.len(), 12);
+        for tri in triangles.as_chunks::<3>().0 {
+            let center_x = tri.iter().map(|&i| vertices[i].x).sum::<i64>() / 3;
+            let center_y = tri.iter().map(|&i| vertices[i].y).sum::<i64>() / 3;
+            assert!(
+                center_x <= mm("1") || center_y >= -mm("1"),
+                "triangle crossed the notch"
+            );
+        }
+    }
+    assert!(part.symbol.artwork[4].filled);
+    assert_eq!(part.symbol.artwork[4].vertices.len(), 3);
+    assert!(!part.symbol.artwork[5].filled);
+    assert_eq!(part.symbol.artwork[5].vertices.len(), 4);
     assert_eq!(label.rotation, 270);
     assert_eq!(label.position, Point::new(mm("1"), mm("-2")));
     assert_eq!(
@@ -882,8 +918,8 @@ fn kicad_symbol_drawing_survives_native_save_and_reopen() {
             .contains(&part.symbol)
     );
     assert!(resolve(&artwork.replace("(radius 0.5)", "(radius 0)")).is_err());
-    assert!(resolve(&artwork.replace("(xy 1 1)", "(xy 0.5 0.5) (xy 1 2)")).is_err());
-    assert!(resolve(&artwork.replace("GAIN", "V_{OUT}")).is_err());
+    assert!(resolve(&artwork.replace("(xy 2 0) (xy 1 1)", "(xy 2 2) (xy 0 2) (xy 2 0)")).is_err());
+    assert!(resolve(&artwork.replace("~{EN}", "~{EN")).is_err());
 }
 
 #[test]

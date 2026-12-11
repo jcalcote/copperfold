@@ -322,16 +322,74 @@ pub struct SymbolStroke {
     pub filled: bool,
 }
 
+/// Whether the contour contains turns in both directions. Either winding is valid.
+pub fn has_reflex_vertex(points: &[Point]) -> bool {
+    let mut first_turn = 0.0_f64;
+    for i in 0..points.len() {
+        let [a, b, c] = [i, i + 1, i + 2].map(|i| points[i % points.len()]);
+        let cross = (b.x as f64 - a.x as f64) * (c.y as f64 - b.y as f64)
+            - (b.y as f64 - a.y as f64) * (c.x as f64 - b.x as f64);
+        if cross != 0.0 {
+            if first_turn != 0.0 && cross.signum() != first_turn {
+                return true;
+            }
+            first_turn = cross.signum();
+        }
+    }
+    false
+}
+
 /// Non-electrical text anchored in symbol-local coordinates.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SymbolText {
     pub value: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub spans: Vec<SymbolTextSpan>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub bold: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub italic: bool,
     pub position: Point,
     pub height: i64,
     /// Clockwise quarter-turn rotation in native (downward Y) coordinates.
     pub rotation: u16,
     pub horizontal: TextAnchor,
     pub vertical: TextAnchor,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SymbolTextSpan {
+    /// Non-overlapping UTF-8 byte range in the annotation's display string.
+    pub range: std::ops::Range<usize>,
+    pub script: ScriptPosition,
+    pub overbar: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ScriptPosition {
+    #[default]
+    Baseline,
+    Subscript,
+    Superscript,
+}
+
+impl SymbolText {
+    pub fn styled(&self) -> bool {
+        self.bold || self.italic || !self.spans.is_empty()
+    }
+
+    pub fn valid(&self) -> bool {
+        let mut end = 0;
+        self.height > 0
+            && matches!(self.rotation, 0 | 90 | 180 | 270)
+            && self.spans.iter().all(|span| {
+                let valid = end <= span.range.start
+                    && !span.range.is_empty()
+                    && self.value.get(span.range.clone()).is_some();
+                end = span.range.end;
+                valid
+            })
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

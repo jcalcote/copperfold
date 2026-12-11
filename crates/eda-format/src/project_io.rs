@@ -533,11 +533,7 @@ pub fn validate_project(state: &ProjectState) -> Result<(), FormatError> {
                 }
             }
         }
-        if symbol
-            .annotations
-            .iter()
-            .any(|text| text.height <= 0 || !matches!(text.rotation, 0 | 90 | 180 | 270))
-        {
+        if symbol.annotations.iter().any(|text| !text.valid()) {
             return Err(FormatError::Invalid("invalid symbol annotation".into()));
         }
         for graphic in &symbol.artwork {

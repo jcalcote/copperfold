@@ -61,6 +61,10 @@ impl LibraryPart {
         let mut definitions = HashSet::new();
         let mut used_pins = std::collections::HashMap::new();
         for symbol in std::iter::once(&self.symbol).chain(&self.other_units) {
+            ensure!(
+                symbol.annotations.iter().all(|t| t.valid()),
+                "invalid symbol annotation"
+            );
             if let Some(unit) = symbol.unit {
                 ensure!(
                     unit.family == self.symbol.id
@@ -131,6 +135,29 @@ impl LibraryPart {
         }
         Ok(())
     }
+}
+
+/// Triangulate a single simple concave contour using local coordinates. The
+/// original vertices remain authoritative for editing and drawing its perimeter.
+pub fn concave_fill_indices(points: &[eda_model::Point]) -> Result<Vec<usize>> {
+    ensure!(
+        points.len() <= 2048,
+        "concave symbol fill exceeds 2048 vertices"
+    );
+    ensure!(
+        crate::board_shape::valid_outline(points),
+        "invalid or intersecting symbol fill"
+    );
+    let xy: Vec<_> = points
+        .iter()
+        .flat_map(|p| [p.x as f64, p.y as f64])
+        .collect();
+    let indices = earcutr::earcut(&xy, &[], 2).context("triangulating symbol fill")?;
+    ensure!(
+        !indices.is_empty() && earcutr::deviation(&xy, &[], 2, &indices) < 1e-8,
+        "incomplete symbol fill"
+    );
+    Ok(indices)
 }
 
 pub trait LibrarySource {

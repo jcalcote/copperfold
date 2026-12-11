@@ -3,7 +3,7 @@ use crate::library::librepcb::{self, append_arc};
 use anyhow::{Context, Result, bail, ensure};
 use eda_model::{
     ElectricalType, Footprint, FootprintPad, PadShape, Pin, Point,
-    schematic::{LegendLine, SymbolStroke, SymbolText, TextAnchor},
+    schematic::{LegendLine, ScriptPosition, SymbolStroke, SymbolText, SymbolTextSpan, TextAnchor},
 };
 // Some third-party exports use scientific notation for near-zero coordinates.
 fn mm(value: &str) -> Result<i64> {
@@ -98,6 +98,53 @@ pub(super) struct SymbolDrawing {
     pub annotations: Vec<SymbolText>,
 }
 
+/// Strip KiCad's markup while retaining formatting over UTF-8 display ranges.
+fn annotation_spans(input: &str) -> Result<(String, Vec<SymbolTextSpan>)> {
+    let mut value = String::new();
+    let mut spans: Vec<SymbolTextSpan> = Vec::new();
+    let mut styles = vec![(ScriptPosition::Baseline, false)];
+    let mut chars = input.chars().peekable();
+    while let Some(c) = chars.next() {
+        let (script, overbar) = *styles.last().unwrap();
+        if matches!(c, '_' | '^' | '~' | '$') && chars.peek() == Some(&'{') {
+            chars.next();
+            let next = match c {
+                '_' if script == ScriptPosition::Baseline => (ScriptPosition::Subscript, overbar),
+                '^' if script == ScriptPosition::Baseline => (ScriptPosition::Superscript, overbar),
+                '~' if !overbar => (script, true),
+                _ => bail!("unsupported nested script or variable in symbol text {input}"),
+            };
+            styles.push(next);
+        } else if c == '}' && styles.len() > 1 {
+            styles.pop();
+        } else {
+            ensure!(
+                c != '{' || styles.len() == 1,
+                "unsupported nested brace in symbol text"
+            );
+            let start = value.len();
+            value.push(c);
+            if script != ScriptPosition::Baseline || overbar {
+                if let Some(last) = spans.last_mut()
+                    && last.script == script
+                    && last.overbar == overbar
+                    && last.range.end == start
+                {
+                    last.range.end = value.len();
+                } else {
+                    spans.push(SymbolTextSpan {
+                        range: start..value.len(),
+                        script,
+                        overbar,
+                    });
+                }
+            }
+        }
+    }
+    ensure!(styles.len() == 1, "unclosed symbol text markup in {input}");
+    Ok((value, spans))
+}
+
 fn symbol_text(item: &Node) -> Result<Option<SymbolText>> {
     let effects = item.one("effects")?;
     if effects
@@ -116,18 +163,24 @@ fn symbol_text(item: &Node) -> Result<Option<SymbolText>> {
             "unsupported symbol text effect"
         );
     }
-    let value = item.atom(1)?;
-    ensure!(
-        !["_{", "^{", "~{", "${"]
-            .iter()
-            .any(|tag| value.contains(tag)),
-        "unsupported symbol text formatting in {value}"
-    );
+    let (value, spans) = annotation_spans(item.atom(1)?)?;
     let font = effects.one("font")?;
+    let (mut bold, mut italic) = (false, false);
     for field in &font.items()[1..] {
         match field.atom(0)? {
             "size" => (),
-            "bold" | "italic" if field.atom(1)? == "no" => (),
+            tag @ ("bold" | "italic") => {
+                let enabled = match field.atom(1)? {
+                    "yes" => true,
+                    "no" => false,
+                    other => bail!("invalid symbol font setting {other}"),
+                };
+                if tag == "bold" {
+                    bold = enabled;
+                } else {
+                    italic = enabled;
+                }
+            }
             other => bail!("unsupported symbol text font attribute {other}"),
         }
     }
@@ -155,7 +208,10 @@ fn symbol_text(item: &Node) -> Result<Option<SymbolText>> {
         }
     }
     Ok(Some(SymbolText {
-        value: value.into(),
+        value,
+        spans,
+        bold,
+        italic,
         position: coord(at)?,
         height,
         rotation: (-(angle / 10)).rem_euclid(360) as u16,
@@ -188,6 +244,41 @@ fn symbol_circle(item: &Node) -> Result<Vec<Point>> {
     Ok(points)
 }
 
+/// A filled polyline can double back along the edge of its fill (e.g. a
+/// relay contact and its stem). Preserve that path for stroking, and remove
+/// zero-area excursions only from the implicitly closed fill boundary.
+fn split_retraced_edges(points: &mut Vec<Point>) -> Option<Vec<Point>> {
+    let mut outline = None;
+    if points.len() > 2048 {
+        return None;
+    }
+    let size = points.len() - usize::from(points.len() > 1 && points.first() == points.last());
+    let mut boundary = points[..size].to_vec();
+    boundary.dedup();
+    while boundary.len() >= 3 {
+        let n = boundary.len();
+        let spike = (0..n).find(|&i| {
+            let [a, b, c] = [(i + n - 1) % n, i, (i + 1) % n].map(|j| boundary[j]);
+            let (x, y) = (i128::from(b.x - a.x), i128::from(b.y - a.y));
+            let (u, v) = (i128::from(c.x - b.x), i128::from(c.y - b.y));
+            x * v == y * u && x * u + y * v < 0
+        });
+        let Some(i) = spike else {
+            break;
+        };
+        outline.get_or_insert_with(|| points.clone());
+        boundary.remove(i);
+        boundary.dedup();
+        if boundary.first() == boundary.last() {
+            boundary.pop();
+        }
+    }
+    if outline.is_some() {
+        *points = boundary;
+    }
+    outline
+}
+
 pub(super) fn symbol(sym: &Node, owner: &str, number: u16, style: u16) -> Result<SymbolDrawing> {
     let mut annotations = Vec::new();
     let mut pins = Vec::new();
@@ -200,6 +291,7 @@ pub(super) fn symbol(sym: &Node, owner: &str, number: u16, style: u16) -> Result
         for item in unit.items().iter().skip(2) {
             let kind = item.atom(0)?;
             let mut filled = false;
+            let mut separate_outline = None;
             let (vertices, width) = match kind {
                 "pin" => {
                     let num = item.value("number")?;
@@ -308,7 +400,8 @@ pub(super) fn symbol(sym: &Node, owner: &str, number: u16, style: u16) -> Result
                             "none" | "background" => (),
                             "outline" if matches!(kind, "rectangle" | "circle" | "polyline") => {
                                 if kind == "polyline" {
-                                    librepcb::validate_convex_fill(&mut pts)?;
+                                    separate_outline = split_retraced_edges(&mut pts);
+                                    librepcb::validate_symbol_fill(&mut pts)?;
                                 } else if kind == "circle" {
                                     pts.pop();
                                 }
@@ -331,9 +424,17 @@ pub(super) fn symbol(sym: &Node, owner: &str, number: u16, style: u16) -> Result
             strokes.push(SymbolStroke {
                 id: id(owner, "graphic", &strokes.len().to_string()),
                 vertices,
-                width,
+                width: if separate_outline.is_some() { 0 } else { width },
                 filled,
             });
+            if let Some(vertices) = separate_outline {
+                strokes.push(SymbolStroke {
+                    id: id(owner, "graphic", &strokes.len().to_string()),
+                    vertices,
+                    width,
+                    filled: false,
+                });
+            }
         }
     }
 

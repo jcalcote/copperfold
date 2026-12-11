@@ -242,7 +242,7 @@ fn known_fields(kind: u8, stream: &str, tag: u16) -> Option<&'static [u16]> {
         (2, "Vias/Data", 45) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]),
         (2, "Rules/Data", 47) => Some(&[1, 2, 3, 4, 5]),
         (3, "Symbols/Data", 23) => Some(&[1]),
-        (3, "Symbols/Data", 20) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]),
+        (3, "Symbols/Data", 20) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]),
         (3, "Graphics/Data", 22) => Some(&[1, 2, 3, 4]),
         (3, "Pins/Data", 21) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]),
         (4, "Graphics/Data", 32) => Some(&[1, 2, 3]),
@@ -723,7 +723,12 @@ pub fn encode_symbols(model: &SymbolLibrary) -> Result<NativeDocument, FormatErr
         if !symbol.annotations.is_empty() {
             let annotations = serde_json::to_string(&symbol.annotations)
                 .map_err(|e| FormatError::Invalid(e.to_string()))?;
-            fields.push(text(15, &annotations));
+            let field = if symbol.annotations.iter().any(|t| t.styled()) {
+                16
+            } else {
+                15
+            };
+            fields.push(text(field, &annotations));
         }
         for graphic in &symbol.artwork {
             stream_mut(&mut doc, "Graphics/Data").push(record(
@@ -731,7 +736,16 @@ pub fn encode_symbols(model: &SymbolLibrary) -> Result<NativeDocument, FormatErr
                 graphic.id,
                 vec![
                     uuid(1, symbol.id),
-                    small(2, if graphic.filled { 2 } else { 1 }),
+                    small(
+                        2,
+                        if !graphic.filled {
+                            1
+                        } else if eda_model::schematic::has_reflex_vertex(&graphic.vertices) {
+                            3
+                        } else {
+                            2
+                        },
+                    ),
                     points(3, &graphic.vertices)?,
                     number(4, graphic.width),
                 ],
@@ -810,6 +824,14 @@ pub fn decode_symbols(doc: &NativeDocument) -> Result<SymbolLibrary, FormatError
         .iter()
         .filter(|row| row.tag == 20)
         .map(|row| {
+            let annotations = match (optional(row, 15, 5)?, optional(row, 16, 5)?) {
+                (Some(_), Some(_)) => {
+                    return Err(FormatError::Invalid(
+                        "duplicate symbol annotation fields".into(),
+                    ));
+                }
+                (plain, styled) => plain.or(styled),
+            };
             Ok(Symbol {
                 unit: read_optional_uuid(row, 10)?
                     .map(|family| {
@@ -823,7 +845,7 @@ pub fn decode_symbols(doc: &NativeDocument) -> Result<SymbolLibrary, FormatError
                     .transpose()?,
                 pin_name_offset: read_optional_number(row, 9)?,
                 artwork: vec![],
-                annotations: optional(row, 15, 5)?
+                annotations: annotations
                     .map(serde_json::from_slice)
                     .transpose()
                     .map_err(|e| FormatError::Invalid(e.to_string()))?
@@ -872,7 +894,7 @@ pub fn decode_symbols(doc: &NativeDocument) -> Result<SymbolLibrary, FormatError
             .ok_or_else(|| FormatError::Invalid("orphan symbol graphic".into()))?;
         let filled = match read_small(row, 2)? {
             1 => false,
-            2 => true,
+            2 | 3 => true,
             _ => return Err(FormatError::Invalid("symbol graphic kind".into())),
         };
         symbols[*index]
