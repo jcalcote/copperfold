@@ -8,12 +8,13 @@ import zipfile
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 LAUNCH = """@echo off
-"%~dp0copperfold.exe" "%~dp0Power IO\\power_io.edaproj"
+start "" "%~dp0copperfold.exe" "%~dp0Power IO\\power_io.edaproj"
 if errorlevel 1 pause
 """
 README = """Copperfold Windows x64 desktop preview
 
-Extract the entire ZIP into a writable folder. Open Catalog Power IO.cmd launches the
+Extract the entire ZIP into a writable folder. Double-click copperfold.exe for the
+Projects window. Open Catalog Power IO.cmd launches the
 new catalog board with its embedded LED, headers and resistor. Open Power IO.cmd
 launches the original routed example.
 The example opens on its schematic sheet. Click power_io.edapcb to see the routed
@@ -21,7 +22,7 @@ board. In the PCB editor, Ctrl+W starts interactive routing and Esc cancels it.
 To reopen the project, use the same launcher. Your edits are saved in Power IO.
 
 The executable also supports CLI and stdio MCP. For example, in PowerShell in
-the extracted folder, run .\\copperfold.exe cli ".\\Power IO\\power_io.edaproj" drc
+the extracted folder, run .\\copperfold.exe cli ".\\Power IO\\power_io.edaproj" drc | Out-Host
 The supplied routed fixture starts with zero design-rule findings.
 """
 
@@ -40,6 +41,13 @@ def package(executable, destination, report=True):
         source.seek(header)
         if source.read(6) != b"PE\0\0\x64\x86":
             raise ValueError("expected an x86-64 Windows PE executable")
+        # PE32+ optional header begins after the signature and 20-byte COFF header.
+        source.seek(header + 24)
+        if source.read(2) != b"\x0b\x02":
+            raise ValueError("expected a PE32+ optional header")
+        source.seek(header + 24 + 68)
+        if int.from_bytes(source.read(2), "little") != 2:
+            raise ValueError("expected Windows GUI subsystem for console-free desktop launch")
     destination.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(destination, "w", zipfile.ZIP_DEFLATED) as archive:
         archive.write(executable, "copperfold.exe")

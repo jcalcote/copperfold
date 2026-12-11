@@ -1,3 +1,5 @@
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 mod cli;
 mod desktop;
 mod mcp;
@@ -26,6 +28,38 @@ fn manifest_filename(name: &str) -> anyhow::Result<String> {
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
+    let desktop_result = match arguments.as_slice() {
+        [] => Some(desktop::choose_and_open()),
+        [mode] if mode == "desktop" => Some(desktop::choose_and_open()),
+        [mode, project] if mode == "desktop" => Some(desktop::run(std::path::Path::new(project))),
+        [project]
+            if std::path::Path::new(project)
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("edaproj")) =>
+        {
+            Some(desktop::run(std::path::Path::new(project)))
+        }
+        _ => None,
+    };
+    if let Some(result) = desktop_result {
+        #[cfg(windows)]
+        if let Err(error) = &result {
+            use std::os::windows::io::AsRawHandle;
+            if std::io::stderr().as_raw_handle().is_null() {
+                rfd::MessageDialog::new()
+                    .set_level(rfd::MessageLevel::Error)
+                    .set_title("Copperfold")
+                    .set_description(format!("{error:#}"))
+                    .show();
+            }
+        }
+        return result;
+    }
+
+    // Command-line modes can use the caller's console. Explorer never takes this path.
+    #[cfg(windows)]
+    let _ = winsafe::AttachConsole(winsafe::PidParent::Parent);
+
     match arguments.as_slice() {
         [recover, action, project, folder] if recover == "recover" && action == "prior-copy" => {
             let source = std::path::Path::new(project).canonicalize()?;
@@ -66,9 +100,6 @@ async fn main() -> anyhow::Result<()> {
             eda_format::project_io::save_all(&path, &state)?;
             println!("{}", path.display());
         }
-        [] => desktop::choose_and_open()?,
-        [mode] if mode == "desktop" => desktop::choose_and_open()?,
-        [mode, project] if mode == "desktop" => desktop::run(std::path::Path::new(project))?,
         [mode, project] if matches!(mode.as_str(), "--background" | "background") => {
             let _host = eda_session::host::Host::start(
                 std::path::Path::new(project),
@@ -85,13 +116,6 @@ async fn main() -> anyhow::Result<()> {
         }
         [mode, rest @ ..] if mode == "cli" => cli::run(rest)?,
         [mode] if matches!(mode.as_str(), "--help" | "-h") => println!("{USAGE}"),
-        [project]
-            if std::path::Path::new(project)
-                .extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("edaproj")) =>
-        {
-            desktop::run(std::path::Path::new(project))?;
-        }
         _ => {
             eprintln!("{USAGE}");
             std::process::exit(2);

@@ -4,7 +4,7 @@
 
 Copperfold is a free, open-source desktop application for schematic capture and PCB layout, written in Rust. It follows Altium Designer's editing conventions so that familiar actions carry over, from wiring a schematic to reviewing an engineering change order (ECO) before it touches the board.
 
-**The 0.1.0 developer preview focuses on designing a two-layer board from a blank schematic through fabrication and assembly outputs.** Projects use Copperfold's native format and keep acquired symbols and footprints locally for offline editing. Altium project import and export are future work. The Linux desktop walkthroughs cover the full board journey. The project also targets Windows and macOS, where interactive verification is still pending. [Workflow coverage](docs/specs/workflow-matrix.md) · [Platform verification](docs/verification/gate6/README.md)
+**The 0.1.0 developer preview focuses on designing a two-layer board from a blank schematic through fabrication and assembly outputs.** Projects use Copperfold's native format and keep acquired symbols and footprints locally for offline editing. Altium project import and export are future work. The Linux desktop walkthroughs cover the full board journey. On Windows, a laptop test confirmed that a PCB edit survived save and reopen. macOS interactive verification is pending. [Workflow coverage](docs/specs/workflow-matrix.md) · [Platform verification](docs/verification/gate6/README.md)
 
 ![Power IO schematic and routed PCB open side by side in Copperfold](docs/verification/paired-editors/restored-layout.png)
 

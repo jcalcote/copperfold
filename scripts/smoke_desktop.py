@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 
@@ -36,6 +37,19 @@ def cli(project, action):
     return reply
 
 
+def check_windows_console(desktop_pid):
+    # Runs in a detached helper. AttachConsole reports ERROR_INVALID_HANDLE (6)
+    # for a live target that has no console, including a normal Explorer launch.
+    import ctypes
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    if kernel.AttachConsole(desktop_pid):
+        raise AssertionError("The visible Copperfold desktop is attached to a console")
+    error = ctypes.get_last_error()
+    if error != 6:
+        raise ctypes.WinError(error)
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix="eda-desktop-") as directory:
         folder = Path(directory)
@@ -55,6 +69,9 @@ def main():
                 else:
                     log.seek(0)
                     raise RuntimeError(f"Desktop failed to start: {log.read()}")
+                if os.name == "nt":
+                    subprocess.run([sys.executable, __file__, "--check-console", str(desktop.pid)],
+                                   creationflags=subprocess.DETACHED_PROCESS, check=True, timeout=10)
                 checked = cli(project, "drc")
                 assert checked["project_revision"]["session_id"] == session
                 assert checked["result"] == [], checked
@@ -92,4 +109,7 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    if sys.argv[1:2] == ["--check-console"]:
+        check_windows_console(int(sys.argv[2]))
+    else:
+        main()

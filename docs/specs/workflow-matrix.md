@@ -479,3 +479,11 @@ A desktop regression also sends pointer clicks, Space, Backspace and Enter durin
 | --- | --- |
 | Saved design | The extracted Linux 0.1.0 candidate opened its acquired STM32 offline. U1 retained 48 pads and the design had zero ECO rows. Both packaged demo projects passed ERC, DRC, save and reopen. |
 | Desktop interaction | A fresh Linux profile launched without arguments, created a blank project through New Project, searched via Components and Enter, saved the PDF with the native chooser, inspected and placed the CAD, then validated and executed Update PCB and used Save All. Windows and macOS package gestures remain unverified. [Candidate procedure](../verification/0.1.0-rc1.md) · [Altium Manufacturer Part Search](https://www.altium.com/documentation/altium-designer/components-libraries/searching-manufacturer-parts) |
+
+### Windows desktop startup · 2026-12-11
+
+| Check | Evidence |
+| --- | --- |
+| Persist a PCB edit | On the Windows laptop the maintainer made a small PCB edit in RC1, saved, reopened the project and observed the edit intact. |
+| Open the application | The Windows laptop run of RC1 opened a console alongside Projects. Closing that console killed the application. The RC2 executable declares the Windows GUI subsystem. Desktop launch, including opening a project by filename, leaves the console unattached. Both example scripts start the GUI and return immediately. Direct Explorer launch of RC2 awaits a native retest. |
+| Preserve other entry points | The executable still accepts CLI and stdio MCP commands through inherited handles. Command modes can attach to an existing parent console. The Windows desktop smoke test now checks that the live visible owner has no attached console, then exercises IPC, DRC and saving. Packaging rejects a console-subsystem executable. Native CI verification of this revision is pending. [Windows standard handles](https://learn.microsoft.com/en-us/windows/console/getstdhandle) · [AttachConsole](https://learn.microsoft.com/en-us/windows/console/attachconsole) |

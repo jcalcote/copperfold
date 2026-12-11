@@ -70,7 +70,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--target", help="Rust target triple (default: host)")
     parser.add_argument("--executable", type=Path, help="override target/release executable")
-    parser.add_argument("--candidate", default="rc1")
+    parser.add_argument("--candidate", default="rc2")
     parser.add_argument("--mingw-licenses", type=Path, help="MinGW-w64 runtime license directory for a GNU Windows cross-build")
     parser.add_argument("--smoke", action="store_true", help="run the packaged executable on this host")
     parser.add_argument("--output", type=Path, default=ROOT / "dist")
