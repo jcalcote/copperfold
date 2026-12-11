@@ -410,3 +410,12 @@ On a disposable Linux Power IO desktop, searched for C&K PTS645Sx70SMTR92, inspe
 | Search and place, interaction | From the schematic, clicked **Components → Manufacturer Part Search → Mouser**. Submitted a keyword with Enter, paged forward and back, selected **Exact part number**, submitted the MPN, clicked the matching row and inspected description, stock, price breaks and links. Clicked through to the local model and **Place on schematic**, clicked the sheet, and pressed Escape to finish. | Altium documents a Manufacturer Part Search panel with supplier choices and parametric filters. Copperfold uses a window and keyword or exact-number requests for Mouser. Panels-menu and context-menu entry, browser link activation and native Windows/macOS interactions remain unverified. |
 
 [Altium workflow, consulted 2026-12-08](https://www.altium.com/documentation/altium-designer/components-libraries/searching-manufacturer-parts) · [Provider behavior and configuration](library-import.md#mouser-catalog-search--2026-12-08)
+
+## DigiKey browser handoff · 2026-12-10
+
+Altium exposes supplier information on the selected manufacturer part. Copperfold offers a browser search using the selected ordering identity. [Altium Manufacturer Part Search, checked 2026-12-10](https://www.altium.com/documentation/altium-designer/components-libraries/searching-manufacturer-parts)
+
+| Acceptance check | Linux desktop observation |
+| --- | --- |
+| Design result | On a Power IO routed fixture copy, the browser handler received the selected DigiKey cut-tape code `311-20.0KHRCT-ND` and axial bulk code `20.0KXBK-ND`. Project documents remained byte-identical. |
+| Interaction | Opened Components → Manufacturer Part Search, selected each offline row and clicked **Search DigiKey** in its details. The search window retained its selection. Used a capture handler to check the actual launch arguments. DigiKey page rendering, live Mouser-row clicks and native Windows/macOS activation remain unverified. |

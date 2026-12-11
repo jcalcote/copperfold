@@ -17,6 +17,7 @@ eda-session = { path = "../../crates/eda-session" }
 directories = "6.0.0"
 tempfile = "3.27.0"
 anyhow.workspace = true
+form_urlencoded = "1.2.3"
 eframe = { workspace = true, features = ["links"] }
 rmcp.workspace = true
 rfd = "=0.18.0"

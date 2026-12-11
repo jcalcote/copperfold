@@ -422,6 +422,7 @@ dependencies = [
  "eda-session",
  "eframe",
  "embed-resource",
+ "form_urlencoded",
  "keyring",
  "rfd",
  "rmcp",

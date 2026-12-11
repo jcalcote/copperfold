@@ -5,6 +5,24 @@ use eda_engine::sourcing::{self as catalog, Page, Product, Query, Supplier};
 use eda_model::schematic::{CatalogPart, ResistorMount};
 use std::sync::mpsc::{Receiver, TryRecvError};
 
+fn digikey_search_url(number: &str) -> Option<String> {
+    let number = number.trim();
+    if number.is_empty() {
+        return None;
+    }
+    let query = form_urlencoded::Serializer::new(String::new())
+        .append_pair("keywords", number)
+        .finish();
+    Some(format!("https://www.digikey.com/en/products?{query}"))
+}
+
+fn search_digikey_link(ui: &mut egui::Ui, number: &str) {
+    if let Some(url) = digikey_search_url(number) {
+        ui.hyperlink_to("Search DigiKey", url)
+            .on_hover_text(format!("Search for {number} in your browser"));
+    }
+}
+
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
 enum Source {
     #[default]
@@ -194,7 +212,15 @@ impl Browser {
                         );
                     }
                 });
-            ui.label(&p.offers[self.offer].packing);
+            let offer = &p.offers[self.offer];
+            ui.label(&offer.packing);
+            let number =
+                if p.supplier.eq_ignore_ascii_case("DigiKey") && !offer.sku.trim().is_empty() {
+                    &offer.sku
+                } else {
+                    &r.mpn
+                };
+            search_digikey_link(ui, number);
         });
         let prev = (self.symbol, self.footprint);
         let reference_symbol = catalog::resistor_symbol(reference.id);
@@ -519,5 +545,20 @@ impl DesktopApp {
         }
         self.tool = Tool::Component;
         self.status = format!("Click the schematic to place {}", p.resistor.mpn);
+    }
+}
+
+#[cfg(test)]
+mod browser_links {
+    use super::digikey_search_url;
+
+    #[test]
+    fn digikey_search_preserves_orderable_suffixes_in_one_query_value() {
+        let url = digikey_search_url("  MCP6H01T-E/LT+A&B#1  ").unwrap();
+        assert_eq!(
+            url,
+            "https://www.digikey.com/en/products?keywords=MCP6H01T-E%2FLT%2BA%26B%231"
+        );
+        assert!(digikey_search_url("  ").is_none());
     }
 }

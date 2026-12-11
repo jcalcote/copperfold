@@ -148,6 +148,9 @@ impl Search {
             ));
         }
         ui.horizontal_wrapped(|ui| {
+            if let Some(mpn) = &part.manufacturer_part_number {
+                search_digikey_link(ui, mpn);
+            }
             for (title, url) in [
                 ("View on Mouser", &part.product_detail_url),
                 ("Datasheet", &part.data_sheet_url),
