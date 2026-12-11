@@ -10,7 +10,7 @@ Copperfold is a free, open-source desktop application for schematic capture and 
 
 ## Run Copperfold
 
-For a packaged build, extract the archive into a writable directory and open Copperfold. The archive includes Power IO and Catalog Power IO. [0.1.0 preview notes](docs/releases/0.1.0.md)
+Download the archive for your platform from the [0.1.0 release](https://github.com/jcalcote/copperfold/releases/tag/v0.1.0), extract it into a writable directory and open Copperfold. The archive includes Power IO and Catalog Power IO. [0.1.0 preview notes](docs/releases/0.1.0.md)
 
 From a checkout with Rust installed through rustup, run:
 
