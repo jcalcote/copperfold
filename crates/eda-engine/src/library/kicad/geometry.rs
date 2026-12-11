@@ -3,7 +3,7 @@ use crate::library::librepcb::{self, append_arc};
 use anyhow::{Context, Result, bail, ensure};
 use eda_model::{
     ElectricalType, Footprint, FootprintPad, PadShape, Pin, Point,
-    schematic::{LegendLine, SymbolStroke},
+    schematic::{LegendLine, SymbolStroke, SymbolText, TextAnchor},
 };
 // Some third-party exports use scientific notation for near-zero coordinates.
 fn mm(value: &str) -> Result<i64> {
@@ -92,12 +92,104 @@ pub(super) fn unit_style(unit: &Node) -> Result<(u16, u16)> {
     let unit = suffix.next().context("missing unit number")?.parse()?;
     Ok((unit, style))
 }
-pub(super) fn symbol(
-    sym: &Node,
-    owner: &str,
-    number: u16,
-    style: u16,
-) -> Result<(Vec<Pin>, Vec<SymbolStroke>)> {
+pub(super) struct SymbolDrawing {
+    pub pins: Vec<Pin>,
+    pub artwork: Vec<SymbolStroke>,
+    pub annotations: Vec<SymbolText>,
+}
+
+fn symbol_text(item: &Node) -> Result<Option<SymbolText>> {
+    let effects = item.one("effects")?;
+    if effects
+        .children("hide")
+        .any(|h| h.atom(1).ok() != Some("no"))
+        || effects
+            .items()
+            .iter()
+            .any(|v| matches!(v, Node::Atom(a) if a == "hide"))
+    {
+        return Ok(None);
+    }
+    for field in &effects.items()[1..] {
+        ensure!(
+            matches!(field.atom(0)?, "font" | "justify" | "hide"),
+            "unsupported symbol text effect"
+        );
+    }
+    let value = item.atom(1)?;
+    ensure!(
+        !["_{", "^{", "~{", "${"]
+            .iter()
+            .any(|tag| value.contains(tag)),
+        "unsupported symbol text formatting in {value}"
+    );
+    let font = effects.one("font")?;
+    for field in &font.items()[1..] {
+        match field.atom(0)? {
+            "size" => (),
+            "bold" | "italic" if field.atom(1)? == "no" => (),
+            other => bail!("unsupported symbol text font attribute {other}"),
+        }
+    }
+    let size = font.one("size")?;
+    let height = mm(size.atom(2)?)?;
+    ensure!(
+        height > 0 && mm(size.atom(1)?)? == height,
+        "unsupported symbol text size"
+    );
+    let at = item.one("at")?;
+    // KiCad symbol graphic text stores angles in tenths of a degree.
+    let angle: i32 = at.atom(3)?.parse()?;
+    ensure!(angle % 900 == 0, "unsupported symbol text rotation {angle}");
+    let mut horizontal = TextAnchor::Center;
+    let mut vertical = TextAnchor::Center;
+    if let Some(justify) = effects.children("justify").next() {
+        for i in 1..justify.items().len() {
+            match justify.atom(i)? {
+                "left" => horizontal = TextAnchor::Start,
+                "right" => horizontal = TextAnchor::End,
+                "top" => vertical = TextAnchor::Start,
+                "bottom" => vertical = TextAnchor::End,
+                other => bail!("unsupported symbol text alignment {other}"),
+            }
+        }
+    }
+    Ok(Some(SymbolText {
+        value: value.into(),
+        position: coord(at)?,
+        height,
+        rotation: (-(angle / 10)).rem_euclid(360) as u16,
+        horizontal,
+        vertical,
+    }))
+}
+
+fn symbol_circle(item: &Node) -> Result<Vec<Point>> {
+    let c = coord(item.one("center")?)?;
+    let r = mm(item.value("radius")?)?;
+    ensure!(r > 0, "invalid symbol circle radius");
+    let extrema = [
+        Point::new(c.x + r, c.y),
+        Point::new(c.x, c.y + r),
+        Point::new(c.x - r, c.y),
+        Point::new(c.x, c.y - r),
+    ];
+    let mut points = Vec::new();
+    for a in extrema {
+        points.push(a);
+        librepcb::append_arc_interior(
+            &mut points,
+            a,
+            (c.x as f64, c.y as f64),
+            std::f64::consts::FRAC_PI_2,
+        )?;
+    }
+    points.push(extrema[0]);
+    Ok(points)
+}
+
+pub(super) fn symbol(sym: &Node, owner: &str, number: u16, style: u16) -> Result<SymbolDrawing> {
+    let mut annotations = Vec::new();
     let mut pins = Vec::new();
     let mut strokes = Vec::new();
     for unit in sym.children("symbol") {
@@ -190,8 +282,16 @@ pub(super) fn symbol(
                     }
                     (vec![position, lead_end], mm("0.15")?)
                 }
-                "arc" | "rectangle" | "polyline" => {
-                    let pts = if kind == "arc" {
+                "text" => {
+                    if let Some(text) = symbol_text(item)? {
+                        annotations.push(text);
+                    }
+                    continue;
+                }
+                "arc" | "circle" | "rectangle" | "polyline" => {
+                    let mut pts = if kind == "circle" {
+                        symbol_circle(item)?
+                    } else if kind == "arc" {
                         three_point_arc(item)?
                     } else if kind == "rectangle" {
                         let a = coord(item.one("start")?)?;
@@ -206,7 +306,14 @@ pub(super) fn symbol(
                     if let Some(fill) = item.children("fill").next() {
                         match fill.value("type")? {
                             "none" | "background" => (),
-                            "outline" if kind == "rectangle" => filled = true,
+                            "outline" if matches!(kind, "rectangle" | "circle" | "polyline") => {
+                                if kind == "polyline" {
+                                    librepcb::validate_convex_fill(&mut pts)?;
+                                } else if kind == "circle" {
+                                    pts.pop();
+                                }
+                                filled = true;
+                            }
                             other => bail!("unsupported {kind} fill {other}"),
                         }
                     }
@@ -255,7 +362,11 @@ pub(super) fn symbol(
             pin.hidden_net = Some(pin.name.clone());
         }
     }
-    Ok((pins, strokes))
+    Ok(SymbolDrawing {
+        pins,
+        artwork: strokes,
+        annotations,
+    })
 }
 
 fn pad(node: &Node, owner: &str) -> Result<FootprintPad> {

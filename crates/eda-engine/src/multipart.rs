@@ -52,6 +52,7 @@ fn compatible(a: &Symbol, b: &Symbol) -> bool {
     };
     x.family == y.family
         && x.style == y.style
+        && a.annotations == b.annotations
         && a.artwork.len() == b.artwork.len()
         && a.artwork
             .iter()

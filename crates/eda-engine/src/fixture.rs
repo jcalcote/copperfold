@@ -420,6 +420,7 @@ fn build_power_io(starter_library: bool) -> ProjectState {
         symbols.push(Symbol {
             unit: None,
             pin_name_offset: None,
+            annotations: vec![],
             artwork: vec![],
             import: starter_library.then(|| eda_model::schematic::ImportOrigin {
                 provider: STARTER_PROVIDER.into(),

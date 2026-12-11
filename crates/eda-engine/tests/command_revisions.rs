@@ -71,6 +71,7 @@ fn empty_project() -> (ProjectState, Id, Id) {
             symbols: vec![Symbol {
                 unit: None,
                 pin_name_offset: None,
+                annotations: vec![],
                 artwork: vec![],
                 import: None,
                 id: symbol_id,

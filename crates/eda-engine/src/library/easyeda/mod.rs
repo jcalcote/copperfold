@@ -173,6 +173,7 @@ fn convert(key: &str, response: &Value) -> Result<LibraryPart> {
             id: id(key, "symbol", ""),
             name: name.into(),
             pins,
+            annotations: vec![],
             artwork,
             unit: None,
             pin_name_offset: Some(200_000),

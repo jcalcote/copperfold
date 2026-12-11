@@ -301,7 +301,11 @@ impl LibrarySource for Package {
                 } else {
                     owner.clone()
                 };
-                let (pins, artwork) = geometry::symbol(body, &part_owner, n, style)?;
+                let geometry::SymbolDrawing {
+                    pins,
+                    artwork,
+                    annotations,
+                } = geometry::symbol(body, &part_owner, n, style)?;
                 if pins.is_empty() && artwork.is_empty() && multi {
                     continue;
                 }
@@ -324,6 +328,7 @@ impl LibrarySource for Package {
                     name: mp.into(),
                     pins,
                     artwork,
+                    annotations,
                     pin_name_offset: None,
                     import: None,
                 });

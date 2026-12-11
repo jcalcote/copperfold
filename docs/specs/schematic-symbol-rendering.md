@@ -22,7 +22,7 @@ Altium also documents 34 separately placeable IEEE graphics in the schematic lib
 
 ## Implementation and first acceptance fixtures
 
-The KiCad package importer accepts line, clock, inverted and inverted-clock pins. The ESP32-C3 shows clock wedges on XTAL_N and XTAL_P. A native pin can retain an outside inversion bubble while its inside clock wedge is stored as artwork. Imported whole-name KiCad negation (for example, `~{OE}`) displays as an overbar on the schematic. Partial name negation remains open. Native editing of the four annotation positions and the remaining marks are open. [Importer](../../crates/eda-engine/src/library/snapmagic/geometry.rs) · [ESP32-C3 evidence](workflow-matrix.md#snapmagic-downloaded-part-import)
+The KiCad package importer accepts line, clock, inverted and inverted-clock pins. The ESP32-C3 shows clock wedges on XTAL_N and XTAL_P. A native pin can retain an outside inversion bubble while its inside clock wedge is stored as artwork. Imported whole-name KiCad negation (for example, `~{OE}`) displays as an overbar on the schematic. Partial name negation remains open. Native editing of the four annotation positions and the remaining marks are open. [Importer](../../crates/eda-engine/src/library/kicad/geometry.rs) · [ESP32-C3 evidence](workflow-matrix.md#snapmagic-downloaded-part-import)
 
 | Project-owned fixture | Acceptance check |
 | --- | --- |
@@ -48,3 +48,9 @@ All seven designer-downloaded KiCad ZIPs and the independently sourced NOR fixtu
 | ESP32-C3 and 1N4148 | Existing clock and passive-pin controls. |
 
 Schmitt, high-impedance and active-low edge glyphs require separate source examples that explicitly encode them. A device function alone cannot establish how its symbol should render.
+
+## Imported symbol drawings · 2026-12-10
+
+KiCad circles retain their center, radius, four axial extrema and stroke width. Curve segments follow the existing 0.005 mm sagitta tolerance. Foreground-filled circles and simple convex polylines use the native filled polygon. A hollow drawn circle is ordinary artwork even when placed beside a pin. Electrical inversion continues to require the source pin annotation.
+
+Plain body text retains the source string, position, size, justification and quarter-turn. The schematic and preview use the same proportional desktop font. Placing, rotating or mirroring a part transforms the anchor, with text kept readable along the transformed axis. KiCad subscript, superscript, overbar formatting, explicit bold/italic fonts and unequal width/height sizes remain unsupported. Concave foreground polygons also remain open. Altium documents graphical primitives and text as part of symbol creation. [Altium symbol creation](https://www.altium.com/documentation/altium-designer/components-libraries/creating-schematic-symbol) · [KiCad source geometry](https://dev-docs.kicad.org/en/file-formats/sexpr-intro/)

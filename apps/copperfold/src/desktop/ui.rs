@@ -5802,7 +5802,7 @@ fn draw_symbol(
     let mut numbers = Vec::new();
     let (designator, value) = labels;
     let corners = symbol_body_corners(symbol);
-    if symbol.artwork.is_empty() {
+    if symbol.artwork.is_empty() && symbol.annotations.is_empty() {
         painter.add(egui::Shape::convex_polygon(
             corners
                 .into_iter()
@@ -5846,6 +5846,16 @@ fn draw_symbol(
                     Stroke::new(width.max(0.8), color),
                 ));
             }
+        }
+        for text in &symbol.annotations {
+            super::library::draw_symbol_text(
+                painter,
+                text,
+                view.screen(symbol_world(position, text.position, rotation)),
+                text.height as f32 / NATIVE_PER_MM * view.camera.scale,
+                rotation,
+                color,
+            );
         }
         for pin in symbol.pins.iter().filter(|p| !p.hidden) {
             let at = view.screen(symbol_world(position, pin.position, rotation));

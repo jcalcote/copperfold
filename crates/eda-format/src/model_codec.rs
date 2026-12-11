@@ -242,7 +242,7 @@ fn known_fields(kind: u8, stream: &str, tag: u16) -> Option<&'static [u16]> {
         (2, "Vias/Data", 45) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]),
         (2, "Rules/Data", 47) => Some(&[1, 2, 3, 4, 5]),
         (3, "Symbols/Data", 23) => Some(&[1]),
-        (3, "Symbols/Data", 20) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]),
+        (3, "Symbols/Data", 20) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]),
         (3, "Graphics/Data", 22) => Some(&[1, 2, 3, 4]),
         (3, "Pins/Data", 21) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]),
         (4, "Graphics/Data", 32) => Some(&[1, 2, 3]),
@@ -720,6 +720,11 @@ pub fn encode_symbols(model: &SymbolLibrary) -> Result<NativeDocument, FormatErr
         if let Some(offset) = symbol.pin_name_offset {
             fields.push(number(9, offset));
         }
+        if !symbol.annotations.is_empty() {
+            let annotations = serde_json::to_string(&symbol.annotations)
+                .map_err(|e| FormatError::Invalid(e.to_string()))?;
+            fields.push(text(15, &annotations));
+        }
         for graphic in &symbol.artwork {
             stream_mut(&mut doc, "Graphics/Data").push(record(
                 22,
@@ -818,6 +823,11 @@ pub fn decode_symbols(doc: &NativeDocument) -> Result<SymbolLibrary, FormatError
                     .transpose()?,
                 pin_name_offset: read_optional_number(row, 9)?,
                 artwork: vec![],
+                annotations: optional(row, 15, 5)?
+                    .map(serde_json::from_slice)
+                    .transpose()
+                    .map_err(|e| FormatError::Invalid(e.to_string()))?
+                    .unwrap_or_default(),
                 import: if row.fields.iter().any(|f| (2..=6).contains(&f.id)) {
                     Some(eda_model::schematic::ImportOrigin {
                         source_notice: row

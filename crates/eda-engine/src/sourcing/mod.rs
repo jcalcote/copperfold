@@ -298,6 +298,7 @@ pub fn resistor_symbol(footprint_id: Id) -> Symbol {
             step_model: None,
         }),
         pins: vec![pin(1, "1", -200), pin(2, "2", 200)],
+        annotations: vec![],
         artwork: vec![
             stroke(
                 3,

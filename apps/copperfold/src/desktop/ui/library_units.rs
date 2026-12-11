@@ -69,6 +69,7 @@ impl UnitEditor {
             u.style = 1;
             s.pins.clear();
             s.artwork.clear();
+            s.annotations.clear();
         }
         s.id = Id::new_v4();
         s.unit = Some(u);

@@ -34,3 +34,7 @@ python3 scripts/check_kicad_corpus.py --report /tmp/copperfold-kicad-corpus.json
 ```
 
 Use `--kicad` to specify a different installation and `--per-library` to change the sample size. The per-device report names the library, symbol, footprint, stage and diagnostic. Compare reports from the same KiCad version and sample size to identify regressions or recovered devices.
+
+### After the symbol geometry changes · 2026-12-10
+
+Reran the same 374 orderable parts on Linux with KiCad 10.0.6. **62 imported and saved**, 311 stopped during preview and one had no installed footprint. All 52 baseline successes still imported. Eight additional imports had previously stopped on a symbol circle, including the SN74LVC2G14DBV inverter and MMBTA44 transistor. Two had previously stopped on body text, the GD65232PW and P8X32A-Q44. The five previous foreground-polyline failures now reach later checks or report a concave fill. The count measures complete part imports; a symbol can pass conversion and still have an unsupported footprint.

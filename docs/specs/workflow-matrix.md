@@ -434,3 +434,10 @@ Altium exposes supplier information on the selected manufacturer part. Copperfol
 | Design result | Resolved the Datasheets.md STM32F103C8T6 ZIP on Linux. The symbol pins and LQFP lands both numbered 1–48. The native preview retained nine legend paths and the packaged STEP model. Imported into a routed Power IO copy and saved both library documents. The filled triangular mark becomes a closed outline with a preview notice. |
 | Interaction | In the Linux desktop, opened Components → Import Library Part → Import from File, supplied the ZIP path and clicked Search. Inspected the symbol and top-view footprint, scrolled through the pin mapping and notices, clicked Import into project and Save All. This exercises the file path. Native chooser and Windows/macOS gestures were not retested. |
 | Library corpus | A repeatable offline probe sampled the installed KiCad libraries and recorded failures per part. [Baseline, limitations and reproduction](../verification/library-import/kicad-corpus.md) |
+
+## Imported schematic artwork · 2026-12-10
+
+| Acceptance check | Evidence |
+| --- | --- |
+| Design result | A project-owned test imports hollow and filled circles, a filled triangle and a justified 90° label, saves the project and compares the entire reopened symbol. Circle extrema, outline width, label anchors and content are checked explicitly. See the [KiCad corpus comparison](../verification/library-import/kicad-corpus.md#after-the-symbol-geometry-changes--2026-12-10). |
+| Interaction | Imported GD65232PW through the CLI into a Power IO fixture copy, reopened in the Linux desktop, searched Components, double-clicked the part, clicked the sheet, ended placement with Escape and used Save All. Zooming showed the inversion artwork and the RS232 and LOGIC body labels. Preview via the file chooser, rotated and mirrored placements, and Windows/macOS rendering remain unverified for this part. [Rendering contract and public reference](schematic-symbol-rendering.md#imported-symbol-drawings--2026-12-10) |

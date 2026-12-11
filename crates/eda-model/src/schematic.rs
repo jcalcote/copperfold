@@ -322,6 +322,25 @@ pub struct SymbolStroke {
     pub filled: bool,
 }
 
+/// Non-electrical text anchored in symbol-local coordinates.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SymbolText {
+    pub value: String,
+    pub position: Point,
+    pub height: i64,
+    /// Clockwise quarter-turn rotation in native (downward Y) coordinates.
+    pub rotation: u16,
+    pub horizontal: TextAnchor,
+    pub vertical: TextAnchor,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TextAnchor {
+    Start,
+    Center,
+    End,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Symbol {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -330,6 +349,8 @@ pub struct Symbol {
     pub pin_name_offset: Option<i64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub artwork: Vec<SymbolStroke>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub annotations: Vec<SymbolText>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub import: Option<ImportOrigin>,
     pub id: Id,

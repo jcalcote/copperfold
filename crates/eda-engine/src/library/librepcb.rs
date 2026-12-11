@@ -397,6 +397,38 @@ fn schematic_point(node: &Node) -> Result<Point> {
     Ok(Point::new(p.x, -p.y))
 }
 
+pub(super) fn validate_convex_fill(vertices: &mut Vec<Point>) -> Result<()> {
+    if vertices.first() == vertices.last() {
+        vertices.pop();
+    }
+    vertices.dedup();
+    ensure!(vertices.len() >= 3, "degenerate filled symbol outline");
+    let mut direction = 0;
+    let mut turn = 0.;
+    for i in 0..vertices.len() {
+        let [a, b, c] = [i, i + 1, i + 2].map(|j| vertices[j % vertices.len()]);
+        let cross = i128::from(b.x - a.x) * i128::from(c.y - b.y)
+            - i128::from(b.y - a.y) * i128::from(c.x - b.x);
+        let dot = i128::from(b.x - a.x) * i128::from(c.x - b.x)
+            + i128::from(b.y - a.y) * i128::from(c.y - b.y);
+        ensure!(cross != 0 || dot > 0, "backtracking filled symbol outline");
+        turn += (cross as f64).atan2(dot as f64);
+        if cross != 0 {
+            ensure!(
+                direction == 0 || direction == cross.signum(),
+                "concave symbol fills are unsupported"
+            );
+            direction = cross.signum();
+        }
+    }
+    ensure!(direction != 0, "degenerate filled symbol outline");
+    ensure!(
+        (turn.abs() - std::f64::consts::TAU).abs() < 1e-6,
+        "self-intersecting filled symbol outline"
+    );
+    Ok(())
+}
+
 fn symbol_artwork(symbol: &Node, device: Id) -> Result<Vec<eda_model::schematic::SymbolStroke>> {
     use eda_model::schematic::SymbolStroke;
     let mut strokes = Vec::new();
@@ -458,24 +490,7 @@ fn symbol_artwork(symbol: &Node, device: Id) -> Result<Vec<eda_model::schematic:
         ensure!(vertices.len() >= 2, "empty symbol outline");
         let filled: bool = polygon.value("fill")?.parse()?;
         if filled {
-            if vertices.first() == vertices.last() {
-                vertices.pop();
-            }
-            ensure!(vertices.len() >= 3, "degenerate filled symbol outline");
-            let mut direction = 0;
-            for i in 0..vertices.len() {
-                let [a, b, c] = [i, i + 1, i + 2].map(|j| vertices[j % vertices.len()]);
-                let cross = i128::from(b.x - a.x) * i128::from(c.y - b.y)
-                    - i128::from(b.y - a.y) * i128::from(c.x - b.x);
-                if cross != 0 {
-                    ensure!(
-                        direction == 0 || direction == cross.signum(),
-                        "concave symbol fills are unsupported"
-                    );
-                    direction = cross.signum();
-                }
-            }
-            ensure!(direction != 0, "degenerate filled symbol outline");
+            validate_convex_fill(&mut vertices)?;
         }
         strokes.push(SymbolStroke {
             id: artwork_id("outline", object_id(polygon)?),
@@ -643,6 +658,7 @@ impl LibrarySource for LibrePcb {
             symbol: Symbol {
                 unit: None,
                 pin_name_offset: None,
+                annotations: vec![],
                 artwork: symbol_artwork(&symbol, id)?,
                 id: symbol_id,
                 name: device.value("name")?.into(),

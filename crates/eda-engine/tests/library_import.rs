@@ -819,6 +819,74 @@ fn kicad_stacked_supply_connects_both_lands_and_preserves_process_windows() {
 }
 
 #[test]
+fn kicad_symbol_drawing_survives_native_save_and_reopen() {
+    use eda_model::schematic::TextAnchor;
+    let dir = Temp::new();
+    let package = dir.0.join("package");
+    copy_tree(
+        &fixture_path().with_file_name("copperfold-kicad-sample"),
+        &package,
+    );
+    let file = package.join("CF-D2.kicad_sym");
+    let template = fs::read_to_string(&file).unwrap();
+    let artwork = r#"
+        (circle (center 1 2) (radius 0.5) (stroke (width 0.15)) (fill (type none)))
+        (circle (center 0 0) (radius 0.3) (stroke (width 0)) (fill (type outline)))
+        (polyline (pts (xy 0 0) (xy 2 0) (xy 1 1) (xy 0 0))
+            (stroke (width 0)) (fill (type outline)))
+        (text "GAIN" (at 1 2 900) (effects (font (size 1.27 1.27)) (justify right bottom)))
+    "#;
+    let resolve = |drawing: &str| {
+        fs::write(
+            &file,
+            template.replacen("(rectangle", &format!("{drawing} (rectangle"), 1),
+        )
+        .unwrap();
+        open_source("kicad", package.to_str().unwrap())
+            .unwrap()
+            .resolve("CF-D2")
+    };
+    let part = resolve(artwork).unwrap();
+    let circle = &part.symbol.artwork[0];
+    assert_eq!(circle.vertices.first(), circle.vertices.last());
+    assert_eq!(circle.width, mm("0.15"));
+    let radius = mm("0.5");
+    for (x, y) in [(radius, 0), (-radius, 0), (0, radius), (0, -radius)] {
+        assert!(
+            circle
+                .vertices
+                .contains(&Point::new(mm("1") + x, mm("-2") + y))
+        );
+    }
+    assert!(part.symbol.artwork[1].filled && part.symbol.artwork[2].filled);
+    assert_eq!(part.symbol.artwork[2].vertices.len(), 3);
+    let [label] = part.symbol.annotations.as_slice() else {
+        panic!("expected one label")
+    };
+    assert_eq!(label.value, "GAIN");
+    assert_eq!(label.rotation, 270);
+    assert_eq!(label.position, Point::new(mm("1"), mm("-2")));
+    assert_eq!(
+        (label.horizontal, label.vertical),
+        (TextAnchor::End, TextAnchor::End)
+    );
+    let mut engine = Engine::new(fixture::empty_project("Drawing"));
+    engine.execute(engine.revision(), import(&part)).unwrap();
+    let path = dir.0.join("drawing.edaproj");
+    eda_format::project_io::save_all(&path, engine.snapshot()).unwrap();
+    assert!(
+        eda_format::project_io::load_project(&path)
+            .unwrap()
+            .symbols
+            .symbols
+            .contains(&part.symbol)
+    );
+    assert!(resolve(&artwork.replace("(radius 0.5)", "(radius 0)")).is_err());
+    assert!(resolve(&artwork.replace("(xy 1 1)", "(xy 0.5 0.5) (xy 1 2)")).is_err());
+    assert!(resolve(&artwork.replace("GAIN", "V_{OUT}")).is_err());
+}
+
+#[test]
 fn nor_symbol_preserves_curved_body_inversion_and_hotspot() {
     let dir = fixture_path().with_file_name("kicad-74lvc1g02");
     let part = open_source("kicad", dir.to_str().unwrap())
