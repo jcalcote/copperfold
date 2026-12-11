@@ -17,6 +17,7 @@ pub(super) struct Package {
     symbols: BTreeMap<String, (String, Node)>,
     footprints: BTreeMap<String, Vec<(String, Node)>>,
     size: u64,
+    external_owner: Option<String>,
 }
 fn property<'a>(symbol: &'a Node, name: &str) -> Option<&'a str> {
     symbol
@@ -73,7 +74,22 @@ impl Package {
                 }
             }
         }
-        for (path, data) in &pkg.files {
+        pkg.index()
+    }
+
+    pub(super) fn from_catalog(owner: String, files: &[(&str, &[u8])]) -> Result<Self> {
+        let mut pkg = Self {
+            external_owner: Some(owner),
+            ..Self::default()
+        };
+        for &(name, data) in files {
+            pkg.read(name, data)?;
+        }
+        pkg.index()
+    }
+
+    fn index(mut self) -> Result<Self> {
+        for (path, data) in &self.files {
             if path.ends_with(".kicad_sym") {
                 let root = Node::parse(data)?;
                 ensure!(
@@ -87,7 +103,7 @@ impl Package {
                     {
                         let name = sym.atom(1)?.to_owned();
                         ensure!(
-                            pkg.symbols
+                            self.symbols
                                 .insert(name.clone(), (path.clone(), sym))
                                 .is_none(),
                             "ambiguous symbol {name}"
@@ -100,17 +116,17 @@ impl Package {
                     matches!(fp.atom(0)?, "module" | "footprint"),
                     "invalid footprint in {path}"
                 );
-                pkg.footprints
+                self.footprints
                     .entry(fp.atom(1)?.to_owned())
                     .or_default()
                     .push((path.clone(), fp));
             }
         }
         ensure!(
-            !pkg.symbols.is_empty(),
+            !self.symbols.is_empty(),
             "choose a modern KiCad export containing a .kicad_sym file"
         );
-        Ok(pkg)
+        Ok(self)
     }
     fn read(&mut self, name: &str, reader: impl Read) -> Result<()> {
         if ![".kicad_sym", ".kicad_mod", ".step", ".stp"]
@@ -262,7 +278,10 @@ impl LibrarySource for Package {
             bail!("ambiguous footprint {reference}")
         };
         let mp = attr("MP").unwrap_or(key);
-        let owner = format!("{}\0{key}", attr("MF").unwrap_or(""));
+        let owner = self
+            .external_owner
+            .clone()
+            .unwrap_or_else(|| format!("{}\0{key}", attr("MF").unwrap_or("")));
         let (_, body) = chain.last().context("missing geometry")?;
         let mut numbers = std::collections::BTreeSet::new();
         let mut modes = std::collections::BTreeSet::new();

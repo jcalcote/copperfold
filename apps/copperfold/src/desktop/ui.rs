@@ -452,6 +452,42 @@ pub struct DesktopApp {
 struct ComponentDrop(Id);
 
 impl DesktopApp {
+    fn acquire_model(
+        &mut self,
+        part: eda_engine::library::LibraryPart,
+        chosen: Id,
+        symbol_id: Id,
+    ) -> bool {
+        let name = part.symbol.name.clone();
+        if self.execute_result(Command::ImportLibraryPart {
+            part: Box::new(part),
+        }) {
+            self.reveal(PanelTab::Components);
+            self.component_search = name.clone();
+            self.symbol = Some(symbol_id);
+            self.placement_catalog = None;
+            self.placement_package = None;
+            self.placement_footprint = Some(chosen);
+            self.preview_pin = None;
+            self.preview_rotation = 0;
+            self.preview_mirrored = false;
+            self.value = name;
+            if let Some(state) = &self.state {
+                self.designator = next_designator(
+                    state,
+                    self.documents
+                        .full_schematic
+                        .as_ref()
+                        .unwrap_or(&state.schematic),
+                    symbol_id,
+                );
+            }
+            true
+        } else {
+            false
+        }
+    }
+
     pub fn new(client: Client, host: Option<Host>) -> Self {
         let output_dir = client
             .record
@@ -1737,7 +1773,7 @@ impl DesktopApp {
         if ui.button("Manufacturer Part Search…").clicked()
             || (field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
         {
-            self.sourcing.start(&self.component_search, &state);
+            self.sourcing.start(&self.component_search);
         }
         if ui.button("Import Library Part…").clicked() {
             self.library_browser.open = true;
@@ -5028,33 +5064,9 @@ impl eframe::App for DesktopApp {
         self.supplier_dialog(ui.ctx());
         if self.library_browser.open
             && let Some((part, chosen, symbol_id)) = self.library_browser.show(ui.ctx())
+            && self.acquire_model(part, chosen, symbol_id)
         {
-            let name = part.symbol.name.clone();
-            if self.execute_result(Command::ImportLibraryPart {
-                part: Box::new(part),
-            }) {
-                self.library_browser.open = false;
-                self.reveal(PanelTab::Components);
-                self.component_search = name.clone();
-                self.symbol = Some(symbol_id);
-                self.placement_catalog = None;
-                self.placement_package = None;
-                self.placement_footprint = Some(chosen);
-                self.preview_pin = None;
-                self.preview_rotation = 0;
-                self.preview_mirrored = false;
-                self.value = name;
-                if let Some(state) = &self.state {
-                    self.designator = next_designator(
-                        state,
-                        self.documents
-                            .full_schematic
-                            .as_ref()
-                            .unwrap_or(&state.schematic),
-                        symbol_id,
-                    );
-                }
-            }
+            self.library_browser.open = false;
         }
         self.eco_dialog(ui);
         self.new_project_dialog(ui);

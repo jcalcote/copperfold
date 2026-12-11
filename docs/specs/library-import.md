@@ -135,3 +135,13 @@ Open **Components → Manufacturer Part Search → Mouser**. Enter a keyword suc
 ### DigiKey browser search
 
 Select a part in **Manufacturer Part Search** and click **Search DigiKey** to open DigiKey's public product search in the default browser. The link uses the selected DigiKey order code when available, including the packaging suffix. On a Mouser result it uses the manufacturer's full part number. It works without a DigiKey credential or Copperfold-hosted service. Copperfold performs the handoff only when clicked.
+
+## Datasheets.md public catalog
+
+Open a schematic, type an MPN in **Components** and press **Enter**. **Manufacturer Part Search** opens on Datasheets.md. Select a manufacturer row to see its package, description, catalog link and listed PDFs. **Download PDF…** saves the selected original document. **Inspect symbol and footprint** fetches the available KiCad models and checks each against the provider's SHA-256. The independent download buttons save those files. A file with a supplied license or attribution downloads in a ZIP with its notice.
+
+**Place on schematic** acquires the validated pair and attaches the symbol to the cursor. Click to place, press **Esc** to finish, then use **Design → Update PCB Document**. **Acquire into project** saves the models for later placement. Copperfold stores native geometry, the manufacturer's part number, the catalog UUID, the CAD content revision and the source notice in the project. A document download alone leaves the design untouched.
+
+For a resistance such as `20k`, the desktop checks six public catalog candidates per page against the individual part's electrical data. Filter by mount, package, tolerance and power, then click **Search**. The results distinguish matching, incomplete and unavailable records. **Next** checks another page. **Search as literal part number** performs a text search, including for numeric MPNs. The BOM includes the selected MPN as the library reference and the resistance as the comment. The catalog supplies no distributor order code in this workflow.
+
+The engine provider key is `datasheets`, the locator is `online`, and the search result key is a component UUID. CLI and MCP library search, preview and import use the same adapter. [Provider specification](part-providers.md) · [Altium Manufacturer Part Search](https://www.altium.com/documentation/altium-designer/components-libraries/searching-manufacturer-parts)

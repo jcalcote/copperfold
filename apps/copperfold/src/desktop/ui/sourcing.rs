@@ -1,3 +1,4 @@
+mod datasheets;
 mod mouser;
 use super::*;
 use eda_engine::sourcing::digikey::Environment;
@@ -23,9 +24,36 @@ fn search_digikey_link(ui: &mut egui::Ui, number: &str) {
     }
 }
 
+fn filters(ui: &mut egui::Ui, query: &mut Query, tolerance: &mut String, power: &mut String) {
+    ui.horizontal_wrapped(|ui| {
+        ui.label("Mount");
+        ui.selectable_value(&mut query.mount, None, "Any");
+        ui.selectable_value(
+            &mut query.mount,
+            Some(ResistorMount::Surface),
+            "Surface mount",
+        );
+        ui.selectable_value(
+            &mut query.mount,
+            Some(ResistorMount::Axial),
+            "Axial through-hole",
+        );
+    });
+    ui.horizontal_wrapped(|ui| {
+        for (label, value, width) in [
+            ("Package", &mut query.package, 95.),
+            ("Tolerance (%)", tolerance, 45.),
+            ("Power (mW)", power, 55.),
+        ] {
+            ui.label(label);
+            ui.add(egui::TextEdit::singleline(value).desired_width(width));
+        }
+    });
+}
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
 enum Source {
     #[default]
+    Datasheets,
     Local,
     DigiKey(Environment),
     Mouser,
@@ -37,6 +65,7 @@ pub(super) struct Browser {
     query: Query,
     distributor: Source,
     mouser: mouser::Search,
+    public: datasheets::Search,
     configure_key: bool,
     exact: bool,
     tolerance: String,
@@ -52,7 +81,7 @@ pub(super) struct Browser {
     pending: Option<Receiver<Result<Page, String>>>,
 }
 impl Browser {
-    pub(super) fn start(&mut self, text: &str, state: &ProjectState) {
+    pub(super) fn start(&mut self, text: &str) {
         *self = Self {
             open: true,
             query: Query {
@@ -62,7 +91,7 @@ impl Browser {
             exact: !text.is_empty() && catalog::resistance(text).is_none(),
             ..Default::default()
         };
-        self.search(state, 0);
+        self.public.submit_on_open = !text.trim().is_empty();
     }
     pub(super) fn mouser_key_changed(&mut self) {
         self.mouser = Default::default();
@@ -160,32 +189,6 @@ impl Browser {
             .or_else(|| sample.then(|| catalog::pattern(product.resistor.mount).id));
         self.confirmed = saved.is_some() || sample;
         self.preview = None;
-    }
-    fn filters(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal_wrapped(|ui| {
-            ui.label("Mount");
-            ui.selectable_value(&mut self.query.mount, None, "Any");
-            ui.selectable_value(
-                &mut self.query.mount,
-                Some(ResistorMount::Surface),
-                "Surface mount",
-            );
-            ui.selectable_value(
-                &mut self.query.mount,
-                Some(ResistorMount::Axial),
-                "Axial through-hole",
-            );
-        });
-        ui.horizontal_wrapped(|ui| {
-            for (label, value, width) in [
-                ("Package", &mut self.query.package, 95.),
-                ("Tolerance (%)", &mut self.tolerance, 45.),
-                ("Power (mW)", &mut self.power, 55.),
-            ] {
-                ui.label(label);
-                ui.add(egui::TextEdit::singleline(value).desired_width(width));
-            }
-        });
     }
     fn models(
         &mut self,
@@ -323,7 +326,12 @@ impl Browser {
         }
         None
     }
-    fn show(&mut self, ctx: &egui::Context, state: &ProjectState) -> Option<CatalogPart> {
+    fn show(
+        &mut self,
+        ctx: &egui::Context,
+        state: &ProjectState,
+        can_place: bool,
+    ) -> Option<CatalogPart> {
         if !self.open {
             return None;
         }
@@ -344,6 +352,7 @@ impl Browser {
                 );
                 ui.horizontal_wrapped(|ui| {
                     ui.label("Source");
+                    ui.selectable_value(&mut self.distributor, Source::Datasheets, "Datasheets.md");
                     ui.selectable_value(
                         &mut self.distributor,
                         Source::Local,
@@ -364,7 +373,12 @@ impl Browser {
                 });
                 if old.1 != self.distributor {
                     self.mouser = Default::default();
+                    self.public = Default::default();
                     self.reset_results();
+                }
+                if self.distributor == Source::Datasheets {
+                    self.public.show(ui, &mut self.query.text, can_place);
+                    return;
                 }
                 if self.distributor == Source::Mouser {
                     if let Some(product) =
@@ -401,7 +415,7 @@ impl Browser {
                 );
                 let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 if !self.exact {
-                    self.filters(ui);
+                    filters(ui, &mut self.query, &mut self.tolerance, &mut self.power);
                 }
                 if old
                     != (
@@ -483,6 +497,7 @@ impl Browser {
             });
         self.open = open;
         if !open {
+            self.public = Default::default();
             self.mouser = Default::default();
         }
         placement
@@ -496,7 +511,26 @@ impl DesktopApp {
         let Some(state) = self.state.as_ref() else {
             return;
         };
-        let placement = self.sourcing.show(ctx, state);
+        let placement = self.sourcing.show(
+            ctx,
+            state,
+            self.tab.is_schematic() && self.documents.tabs.contains(&self.tab),
+        );
+        if let Some((part, unit, place, value)) = self.sourcing.public.acquired.take() {
+            let fp = part.footprint.id;
+            if self.acquire_model(part, fp, unit) {
+                if let Some(value) = value {
+                    self.value = value;
+                }
+                self.sourcing.open = false;
+                if place {
+                    self.placement_paused = false;
+                    self.tool = Tool::Component;
+                    self.status = format!("Click the schematic to place {}", self.value);
+                }
+            }
+            return;
+        }
         if std::mem::take(&mut self.sourcing.configure_key) {
             self.open_supplier_preferences();
             return;

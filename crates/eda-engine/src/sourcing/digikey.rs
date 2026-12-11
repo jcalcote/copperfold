@@ -187,7 +187,7 @@ pub fn tolerance(s: &str) -> Option<u32> {
     .try_into()
     .ok()
 }
-fn power(s: &str) -> Option<u32> {
+pub(crate) fn power(s: &str) -> Option<u32> {
     let s = s.split(',').next()?.trim();
     let (val, scale) = if let Some(mw) = s.strip_suffix("mW") {
         (mw, 1)

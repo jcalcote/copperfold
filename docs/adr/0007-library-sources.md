@@ -37,6 +37,6 @@ On 2026-12-08 Copperfold added direct desktop search with a designer-owned Mouse
 
 ### Independent asset downloads · 2026-12-10
 
-Providers can supply a symbol, footprint, 3D model and datasheet independently for an orderable part. Search and download are read-only with respect to the design. The shared import transaction still requires a validated symbol and compatible footprint for placement. This allows the same manufacturer row to combine CAD, documents and supplier offers while preserving source identity on each selection. The public Datasheets.md adapter is the first planned consumer of this broader discovery contract. [Part provider interface](../specs/part-providers.md)
+Providers can supply a symbol, footprint, 3D model and datasheet independently for an orderable part. Search and download are read-only with respect to the design. The shared import transaction still requires a validated symbol and compatible footprint for placement. This allows the same manufacturer row to combine CAD, documents and supplier offers while preserving source identity on each selection. The public Datasheets.md adapter uses the component UUID for discovery and native model identity. The adapter reads the KiCad rendering manifest and checks each selected CAD member independently. [Part provider interface](../specs/part-providers.md)
 
 The 0.1.0 provider milestone covers symbols, footprints and datasheets. A later milestone can expose the reserved 3D model kind when Copperfold supports a mechanical-model workflow.

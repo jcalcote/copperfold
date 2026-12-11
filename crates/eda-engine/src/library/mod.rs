@@ -1,5 +1,6 @@
 //! Providers resolve external catalog keys into self-contained native definitions.
 //! Search and preview never modify the project.
+pub mod datasheets;
 mod easyeda;
 mod kicad;
 mod librepcb;
@@ -216,6 +217,20 @@ pub const PROVIDERS: &[Provider] = &[
         folder_picker: true,
         default_locator: "",
         connect: |locator| Ok(Box::new(kicad::Package::open(locator)?)),
+    },
+    Provider {
+        key: "datasheets",
+        name: "Datasheets.md",
+        locator_label: "Public manufacturer catalog",
+        folder_picker: false,
+        default_locator: "online",
+        connect: |locator| {
+            ensure!(
+                locator == "online",
+                "use online for the Datasheets.md catalog"
+            );
+            Ok(Box::new(datasheets::Catalog::default()))
+        },
     },
     Provider {
         key: "easyeda",

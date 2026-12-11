@@ -35,7 +35,7 @@ pub trait Supplier {
     fn search(&self, query: &Query, offset: usize) -> anyhow::Result<Page>;
     fn lookup(&self, number: &str) -> anyhow::Result<Page>;
 }
-pub(super) fn scaled_decimal(s: &str, scale: u64) -> Option<u64> {
+pub(crate) fn scaled_decimal(s: &str, scale: u64) -> Option<u64> {
     let (whole, frac) = s.split_once('.').unwrap_or((s, ""));
     if whole.is_empty() && frac.is_empty()
         || !whole
@@ -89,7 +89,10 @@ impl Query {
             || resistance(q) == Some(r.resistance_milliohms)
             || r.mpn.eq_ignore_ascii_case(q)
             || p.offers.iter().any(|o| o.sku.eq_ignore_ascii_case(q)))
-            && self.mount.is_none_or(|v| v == r.mount)
+            && self.accepts_specs(r)
+    }
+    pub fn accepts_specs(&self, r: &FixedResistor) -> bool {
+        self.mount.is_none_or(|v| v == r.mount)
             && self
                 .power_milliwatts
                 .is_none_or(|v| v == r.power_milliwatts)

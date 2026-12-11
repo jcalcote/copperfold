@@ -1,0 +1,403 @@
+use super::*;
+use eda_engine::library::{
+    LibraryPart,
+    datasheets::{Asset, Cad, Catalog, Detail, Hit},
+};
+use std::sync::{Arc, mpsc};
+
+#[derive(Default)]
+enum Load<T> {
+    #[default]
+    Idle,
+    Pending(Receiver<anyhow::Result<T>>),
+    Ready(T),
+    Error(String),
+}
+impl<T: Send + 'static> Load<T> {
+    fn start(
+        ctx: &egui::Context,
+        job: impl FnOnce() -> anyhow::Result<T> + Send + 'static,
+    ) -> Self {
+        let (send, recv) = mpsc::channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let _ = send.send(job());
+            ctx.request_repaint();
+        });
+        Self::Pending(recv)
+    }
+    fn poll(&mut self, ui: &mut egui::Ui, label: &str) {
+        if let Self::Pending(rx) = self {
+            *self = match rx.try_recv() {
+                Ok(Ok(v)) => Self::Ready(v),
+                Ok(Err(e)) => Self::Error(format!("{e:#}")),
+                Err(TryRecvError::Disconnected) => Self::Error("Request interrupted".into()),
+                Err(TryRecvError::Empty) => {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(label);
+                    });
+                    return;
+                }
+            };
+        }
+        if let Self::Error(e) = self {
+            ui.label(e.as_str());
+        }
+    }
+}
+#[derive(Default)]
+struct Selection {
+    id: Option<Id>,
+    details: Load<Detail>,
+    cad: Load<Arc<Cad>>,
+    model: Load<LibraryPart>,
+    unit: usize,
+    pin: Option<String>,
+}
+struct Results {
+    rows: Vec<(Hit, String, Option<Detail>)>,
+    message: String,
+    total: usize,
+    examined: usize,
+    limit: usize,
+}
+#[derive(Default)]
+pub(super) struct Search {
+    pub(super) submit_on_open: bool,
+    page: Load<Results>,
+    keyword: bool,
+    filter: Query,
+    tolerance: String,
+    power: String,
+    offset: usize,
+    selection: Selection,
+    download: Load<String>,
+    pub(super) acquired: Option<(LibraryPart, Id, bool, Option<String>)>,
+}
+const COUNT: usize = 20;
+impl Search {
+    fn search(&mut self, ctx: &egui::Context, text: &str, offset: usize) {
+        self.offset = offset;
+        self.selection = Selection::default();
+        let text = text.to_owned();
+        let by_value = !self.keyword && catalog::resistance(&text).is_some();
+        let mut filter = self.filter.clone();
+        filter.text.clone_from(&text);
+        let tolerance = self.tolerance.clone();
+        let power = self.power.clone();
+        self.page = Load::start(ctx, move || {
+            let service = Catalog::default();
+            if by_value {
+                if !tolerance.trim().is_empty() {
+                    filter.tolerance_ppm = Some(
+                        catalog::digikey::tolerance(&tolerance)
+                            .filter(|v| *v > 0)
+                            .ok_or_else(|| {
+                                anyhow::anyhow!("Enter a positive tolerance in percent")
+                            })?,
+                    );
+                }
+                if !power.trim().is_empty() {
+                    filter.power_milliwatts = Some(
+                        power
+                            .trim()
+                            .parse::<u32>()
+                            .ok()
+                            .filter(|v| *v > 0)
+                            .ok_or_else(|| anyhow::anyhow!("Enter positive power in milliwatts"))?,
+                    );
+                }
+                let limit = 6;
+                let p = service.resistors(&filter, offset, limit)?;
+                let message = format!(
+                    "{} verified matches · {} candidates checked · {} incomplete · {} unavailable",
+                    p.matches.len(),
+                    p.examined,
+                    p.incomplete,
+                    p.unavailable
+                );
+                let rows = p
+                    .matches
+                    .into_iter()
+                    .map(|(hit, detail, r)| {
+                        let label = format!(
+                            "{} · {} · {} · {} · ±{}% · {} mW",
+                            r.mpn,
+                            r.manufacturer,
+                            r.value_label(),
+                            r.package,
+                            r.tolerance_ppm as f64 / 10000.,
+                            r.power_milliwatts
+                        );
+                        (hit, label, Some(detail))
+                    })
+                    .collect();
+                Ok(Results {
+                    rows,
+                    message,
+                    total: p.total_candidates,
+                    examined: p.examined,
+                    limit,
+                })
+            } else {
+                let page = service.find(&text, offset, COUNT)?;
+                let message = format!("{} catalog matches", page.total_count);
+                let examined = page.components.len();
+                let rows = page
+                    .components
+                    .into_iter()
+                    .map(|h| {
+                        let label = format!(
+                            "{} · {} · {}",
+                            h.part_number,
+                            h.manufacturer,
+                            h.category.as_deref().unwrap_or("")
+                        );
+                        (h, label, None)
+                    })
+                    .collect();
+                Ok(Results {
+                    rows,
+                    message,
+                    total: page.total_count,
+                    examined,
+                    limit: COUNT,
+                })
+            }
+        });
+    }
+    fn select(&mut self, ctx: &egui::Context, id: Id, cached: Option<Detail>) {
+        self.selection = Selection {
+            id: Some(id),
+            details: cached.map_or_else(
+                || Load::start(ctx, move || Catalog::default().detail(id)),
+                Load::Ready,
+            ),
+            ..Default::default()
+        };
+    }
+    pub(super) fn show(&mut self, ui: &mut egui::Ui, text: &mut String, can_place: bool) {
+        let field = ui.add(
+            egui::TextEdit::singleline(text)
+                .hint_text("Manufacturer part number, manufacturer or category"),
+        );
+        let before = (
+            self.keyword,
+            self.filter.clone(),
+            self.tolerance.clone(),
+            self.power.clone(),
+        );
+        if catalog::resistance(text).is_some() {
+            ui.checkbox(&mut self.keyword, "Search as literal part number");
+            if !self.keyword {
+                filters(ui, &mut self.filter, &mut self.tolerance, &mut self.power);
+            }
+        }
+        if field.changed()
+            || before
+                != (
+                    self.keyword,
+                    self.filter.clone(),
+                    self.tolerance.clone(),
+                    self.power.clone(),
+                )
+        {
+            self.page = Load::Idle;
+            self.selection = Selection::default();
+        }
+        let submit = std::mem::take(&mut self.submit_on_open)
+            || (field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
+        if (ui
+            .add_enabled(
+                !text.trim().is_empty() && !matches!(self.page, Load::Pending(_)),
+                egui::Button::new("Search"),
+            )
+            .clicked()
+            || submit)
+            && !matches!(self.page, Load::Pending(_))
+            && !text.trim().is_empty()
+        {
+            self.search(ui.ctx(), text, 0);
+        }
+        self.page.poll(ui, "Searching the public catalog…");
+        let mut selected = None;
+        let mut offset = None;
+        if let Load::Ready(page) = &self.page {
+            ui.label(&page.message);
+            egui::ScrollArea::vertical()
+                .id_salt("datasheets-results")
+                .max_height(160.)
+                .show(ui, |ui| {
+                    for (hit, label, cached) in &page.rows {
+                        if ui
+                            .selectable_label(self.selection.id == Some(hit.uuid), label)
+                            .clicked()
+                        {
+                            selected = Some((hit.uuid, cached.clone()));
+                        }
+                    }
+                });
+            ui.horizontal(|ui| {
+                if self.offset > 0 && ui.button("Previous").clicked() {
+                    offset = Some(self.offset.saturating_sub(page.limit));
+                }
+                let end = self.offset + page.examined;
+                if end < page.total && end > self.offset && ui.button("Next").clicked() {
+                    offset = Some(end);
+                }
+            });
+        }
+        if let Some(offset) = offset {
+            self.search(ui.ctx(), text, offset);
+        }
+        if let Some((id, cached)) = selected {
+            self.select(ui.ctx(), id, cached);
+        }
+        self.download.poll(ui, "Saving download…");
+        if let Load::Ready(path) = &self.download {
+            ui.label(format!("Saved {path}"));
+        }
+        let sel = &mut self.selection;
+        let Some(id) = sel.id else { return };
+        ui.separator();
+        ui.hyperlink_to(
+            "Open catalog record",
+            format!("https://app.datasheets.md/public/uuid/{id}"),
+        );
+        sel.details.poll(ui, "Loading part details…");
+        if matches!(sel.details, Load::Error(_)) && ui.button("Retry part details").clicked() {
+            sel.details = Load::start(ui.ctx(), move || Catalog::default().detail(id));
+        }
+        if let Load::Ready(d) = &sel.details {
+            for m in &d.metadata {
+                search_digikey_link(ui, &m.part_number);
+                if let Some(package) = &m.package {
+                    ui.label(format!("Package · {package}"));
+                }
+                if let Some(desc) = &m.description {
+                    ui.label(desc);
+                }
+            }
+            if d.documents.is_empty() {
+                ui.weak("No public datasheet listed");
+            }
+            for doc in &d.documents {
+                ui.push_id(doc.uuid, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        let name = std::path::Path::new(&doc.filename)
+                            .file_name()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("datasheet.pdf");
+                        if ui
+                            .add_enabled(
+                                !matches!(self.download, Load::Pending(_)),
+                                egui::Button::new("Download PDF…"),
+                            )
+                            .clicked()
+                            && let Some(path) =
+                                rfd::FileDialog::new().set_file_name(name).save_file()
+                        {
+                            let uuid = doc.uuid;
+                            self.download = Load::start(ui.ctx(), move || {
+                                Catalog::default().download_pdf(id, uuid, &path)?;
+                                Ok(path.display().to_string())
+                            });
+                        }
+                        if doc.is_main_datasheet {
+                            ui.strong("Main datasheet");
+                        }
+                        ui.label(name);
+                    })
+                });
+            }
+        }
+        sel.cad.poll(ui, "Checking CAD availability…");
+        if matches!(sel.cad, Load::Idle | Load::Error(_))
+            && ui.button("Inspect symbol and footprint").clicked()
+        {
+            sel.cad = Load::start(ui.ctx(), move || Catalog::default().cad(id).map(Arc::new));
+        }
+        if let Load::Ready(cad) = &sel.cad {
+            for (symbol, result, label) in [
+                (true, &cad.symbol, "symbol"),
+                (false, &cad.footprint, "footprint"),
+            ] {
+                match result {
+                    Ok(asset) => {
+                        if ui
+                            .add_enabled(
+                                !matches!(self.download, Load::Pending(_)),
+                                egui::Button::new(format!("Download {label}…")),
+                            )
+                            .clicked()
+                            && let Some(path) = rfd::FileDialog::new()
+                                .set_file_name(asset.download_name())
+                                .save_file()
+                        {
+                            let cad = cad.clone();
+                            self.download = Load::start(ui.ctx(), move || {
+                                let asset: &Asset =
+                                    (if symbol { &cad.symbol } else { &cad.footprint })
+                                        .as_ref()
+                                        .map_err(|e| anyhow::anyhow!("{e}"))?;
+                                asset.save(&path)?;
+                                Ok(path.display().to_string())
+                            });
+                        }
+                    }
+                    Err(e) => {
+                        ui.weak(format!("{label} unavailable · {e}"));
+                    }
+                }
+            }
+            if matches!(sel.model, Load::Idle) && cad.symbol.is_ok() && cad.footprint.is_ok() {
+                let cad = cad.clone();
+                sel.model = Load::start(ui.ctx(), move || cad.preview());
+            }
+        }
+        sel.model.poll(ui, "Validating pin and pad mapping…");
+        if let Load::Ready(part) = &sel.model {
+            let units: Vec<_> = std::iter::once(&part.symbol)
+                .chain(&part.other_units)
+                .collect();
+            if units.len() > 1 {
+                egui::ComboBox::from_label("Part")
+                    .selected_text(units[sel.unit].unit.unwrap().label())
+                    .show_ui(ui, |ui| {
+                        for (i, u) in units.iter().enumerate() {
+                            ui.selectable_value(&mut sel.unit, i, u.unit.unwrap().label());
+                        }
+                    });
+            }
+            let sym = units[sel.unit];
+            ui.strong(&part.symbol.name);
+            ui.horizontal(|ui| {
+                let acquire = ui.button("Acquire into project").clicked();
+                let place = ui
+                    .add_enabled(can_place, egui::Button::new("Place on schematic"))
+                    .clicked();
+                if acquire || place {
+                    self.acquired = Some((
+                        part.clone(),
+                        sym.id,
+                        place,
+                        match &sel.details {
+                            Load::Ready(d) => d.fixed_resistor().map(|r| r.value_label()),
+                            _ => None,
+                        },
+                    ));
+                }
+            });
+            crate::desktop::library::preview_models(ui, sym, &part.footprint, &mut sel.pin);
+            ui.collapsing("Source and import notes", |ui| {
+                if let Some(n) = sym.import.as_ref().and_then(|o| o.source_notice.as_ref()) {
+                    ui.label(n);
+                }
+                for n in &part.notices {
+                    ui.label(n);
+                }
+            });
+        }
+    }
+}
