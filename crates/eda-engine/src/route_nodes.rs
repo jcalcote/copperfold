@@ -157,12 +157,19 @@ pub(super) fn validate(original: &ProjectState, trial: &ProjectState, ids: &[Id]
         .copied()
         .map(Into::into)
         .collect();
+    if crate::keepout::violations(trial, &shapes)
+        .iter()
+        .any(|(_, id, _)| changed.contains(id))
+    {
+        return Err(blocked("Footprint keepout"));
+    }
+    let holes = crate::geometry::nonplated_holes(trial);
     for a in shapes.iter().filter(|s| changed.contains(&s.object_id)) {
         let (inside, gap) = board_distance(a.shape, &outline);
         if !inside || gap < rules.board_edge_clearance as f64 {
             return Err(blocked("Board edge clearance"));
         }
-        if trial.pcb.board.mounting_holes.iter().any(|h| {
+        if holes.iter().any(|h| {
             separation(
                 a.shape,
                 Shape::Circle(h.position.into(), h.diameter as f64 / 2.),

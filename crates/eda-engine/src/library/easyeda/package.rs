@@ -84,6 +84,10 @@ fn pad(key: &str, c: &Coordinates, f: &[&str]) -> Result<FootprintPad> {
         None
     };
     Ok(FootprintPad {
+        clearance: None,
+        paste_expansion: None,
+        zone_connect: None,
+        thermal_angle: None,
         id: id(key, "pad", number),
         number: number.into(),
         position,
@@ -186,6 +190,7 @@ pub(super) fn footprint(key: &str, doc: &Value, notes: &mut BTreeSet<String>) ->
             ),
         };
         legend.push(LegendLine {
+            bottom: false,
             id: id(key, "legend", &i.to_string()),
             vertices: graphic.0,
             width: graphic.1,
@@ -195,6 +200,11 @@ pub(super) fn footprint(key: &str, doc: &Value, notes: &mut BTreeSet<String>) ->
         stencil(&w, &mut pads)?;
     }
     Ok(Footprint {
+        mask_artwork: Vec::new(),
+        paste_artwork: Vec::new(),
+        keepouts: Vec::new(),
+        holes: Vec::new(),
+        process_windows: Vec::new(),
         id: id(key, "footprint", ""),
         name: doc["head"]["c_para"]["package"]
             .as_str()

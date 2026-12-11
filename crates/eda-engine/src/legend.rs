@@ -8,7 +8,7 @@ pub struct LegendStroke {
     pub from: P,
     pub to: P,
 }
-fn glyph(character: char) -> [u8; 7] {
+pub(crate) fn glyph(character: char) -> [u8; 7] {
     match character.to_ascii_uppercase() {
         '0' => [14, 17, 19, 21, 25, 17, 14],
         '1' => [4, 12, 4, 4, 4, 4, 14],
@@ -55,16 +55,17 @@ fn glyph(character: char) -> [u8; 7] {
 pub fn strokes(state: &ProjectState, bottom: bool) -> Vec<LegendStroke> {
     let mut items = Vec::new();
     for component in &state.pcb.components {
-        if component.bottom != bottom {
-            continue;
-        }
         if let Some(fp) = state
             .footprints
             .footprints
             .iter()
             .find(|f| f.id == component.footprint_id)
         {
-            for line in &fp.legend {
+            for line in fp
+                .legend
+                .iter()
+                .filter(|l| (component.bottom ^ l.bottom) == bottom)
+            {
                 for edge in line.vertices.windows(2) {
                     let world = |p| {
                         let q = crate::geometry::rotate(p, component.rotation, component.bottom);
@@ -83,7 +84,9 @@ pub fn strokes(state: &ProjectState, bottom: bool) -> Vec<LegendStroke> {
                 }
             }
         }
-        items.extend(designator(component));
+        if component.bottom == bottom {
+            items.extend(designator(component));
+        }
     }
     items
 }

@@ -40,6 +40,10 @@ fn pad(
     shape: PadShape,
 ) -> FootprintPad {
     FootprintPad {
+        clearance: None,
+        paste_expansion: None,
+        zone_connect: None,
+        thermal_angle: None,
         footprint_only: false,
         corner_radius: None,
         process: None,
@@ -63,6 +67,11 @@ pub(crate) fn two_pad(
     shape: PadShape,
 ) -> Footprint {
     Footprint {
+        mask_artwork: Vec::new(),
+        paste_artwork: Vec::new(),
+        keepouts: Vec::new(),
+        holes: Vec::new(),
+        process_windows: Vec::new(),
         legend: vec![],
         id: Id::new_v4(),
         name: name.into(),
@@ -83,6 +92,11 @@ fn footprints() -> Vec<Footprint> {
             PadShape::Circle,
         ),
         Footprint {
+            mask_artwork: Vec::new(),
+            paste_artwork: Vec::new(),
+            keepouts: Vec::new(),
+            holes: Vec::new(),
+            process_windows: Vec::new(),
             legend: vec![],
             id: Id::new_v4(),
             name: "HDR_4P_2.54_THT".into(),
@@ -113,6 +127,11 @@ fn footprints() -> Vec<Footprint> {
             PadShape::RoundedRectangle,
         ),
         Footprint {
+            mask_artwork: Vec::new(),
+            paste_artwork: Vec::new(),
+            keepouts: Vec::new(),
+            holes: Vec::new(),
+            process_windows: Vec::new(),
             legend: vec![],
             id: Id::new_v4(),
             name: "TO220_3_THT".into(),
@@ -150,6 +169,11 @@ fn footprints() -> Vec<Footprint> {
             PadShape::RoundedRectangle,
         ),
         Footprint {
+            mask_artwork: Vec::new(),
+            paste_artwork: Vec::new(),
+            keepouts: Vec::new(),
+            holes: Vec::new(),
+            process_windows: Vec::new(),
             legend: vec![],
             id: Id::new_v4(),
             name: "SOT23_5".into(),
@@ -192,6 +216,11 @@ fn footprints() -> Vec<Footprint> {
             ],
         },
         Footprint {
+            mask_artwork: Vec::new(),
+            paste_artwork: Vec::new(),
+            keepouts: Vec::new(),
+            holes: Vec::new(),
+            process_windows: Vec::new(),
             legend: vec![],
             id: Id::new_v4(),
             name: "TP_1P0_SMD".into(),

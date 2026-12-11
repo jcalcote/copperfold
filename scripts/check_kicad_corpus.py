@@ -67,13 +67,31 @@ def check(binary, project, package, name, ref, library, footprints):
     return 'imported', ''
 
 
+def compare_reports(previous, current):
+    def read(path):
+        with path.open() as f:
+            return {(r["library"], r["symbol"], r["footprint"]): r["status"]
+                    for line in f if (r := json.loads(line))}
+    before, after = read(previous), read(current)
+    if before.keys() != after.keys():
+        raise SystemExit("Samples differ. Compare reports from the same libraries and sample size.")
+    recovered = [k for k in after if before[k] != "imported" and after[k] == "imported"]
+    lost = [k for k in after if before[k] == "imported" and after[k] != "imported"]
+    print(f"Recovered {len(recovered)} previously rejected parts. Regressions: {len(lost)}.")
+    if lost:
+        raise SystemExit("\n".join(f"Regression: {lib}:{part} ({fp})" for lib, part, fp in lost))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--kicad', type=Path, default=Path('/usr/share/kicad'))
     parser.add_argument('--binary', type=Path, default=ROOT / 'target/debug/copperfold')
     parser.add_argument('--per-library', type=int, default=2)
     parser.add_argument('--report', required=True, type=Path, help='Write one JSON record per sampled device')
+    parser.add_argument('--compare', type=Path, help='Fail if a previously importable device regresses in the same sample')
     args = parser.parse_args()
+    if args.compare and args.report.resolve() == args.compare.resolve():
+        parser.error('Use different paths for the new and comparison reports')
     libraries = sorted((args.kicad / 'symbols').glob('*.kicad_sym'))
     if not libraries or args.per_library < 1:
         parser.error('Expected installed symbol libraries and a positive sample size')
@@ -101,6 +119,8 @@ def main():
             if not roots:
                 empty.append(lib.stem)
     print(json.dumps(dict(libraries=len(libraries), no_assigned_footprint=empty, counts=counts), indent=2))
+    if args.compare:
+        compare_reports(args.compare, args.report)
 
 
 if __name__ == '__main__':

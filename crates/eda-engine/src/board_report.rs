@@ -43,7 +43,7 @@ pub fn board_information(state: &ProjectState) -> String {
         pcb.nets.len(),
         pcb.pads.len(),
         pcb.vias.len(),
-        pcb.board.mounting_holes.len()
+        crate::geometry::nonplated_holes(state).len()
     );
     for (layer, name) in [(Layer::TopCopper, "Top"), (Layer::BottomCopper, "Bottom")] {
         let mut count = 0;

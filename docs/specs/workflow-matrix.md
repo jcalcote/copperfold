@@ -448,3 +448,12 @@ Altium exposes supplier information on the selected manufacturer part. Copperfol
 | --- | --- |
 | Design result | Imported a test symbol with a notched foreground polygon, a retraced contact stem and a justified, rotated bold/italic label containing subscript, superscript and overbar spans. Native save/reopen preserved the drawing. A geometry test checked triangulation in both windings and rejection of a crossing boundary. [Installed KiCad rerun](../verification/library-import/kicad-corpus.md#formatted-text-and-concave-fills--2026-12-10) |
 | Interaction | On a Linux Power IO copy, imported a project-owned test package via CLI, reopened the desktop, searched Components, double-clicked CF-Art, clicked the sheet and ended placement with Escape. Zoomed and saved, then selected the part and pressed Space. The notch, raised/lowered glyphs and EN overbar followed the quarter-turn. File chooser, mirrored placement and native Windows/macOS rendering were not exercised in this check. [Placed artwork](../verification/library-import/symbol-artwork.png) · [Contract and references](schematic-symbol-rendering.md#imported-symbol-drawings--2026-12-10) |
+
+### KiCad library import compatibility · 2026-12-10
+
+| Acceptance check | Linux result | Remaining evidence |
+| --- | --- | --- |
+| Design result on a fixture copy | Imported and placed 74ALVC164245, wired its visible ground terminal, applied the ECO and reopened with all eight ground pads assigned. A separate CAM fixture produced independently parsed paste regions and a nonplated bore. | Per-device report covers preview/import/save for 374 devices. Placement, ERC and CAM were sampled separately. |
+| Desktop interaction | Used the visible desktop-owned session through attached CLI/MCP clients. The existing file chooser and component placement entries did not change. | Mouse targets, keyboard completion, cancel and alternate menu paths were not independently exercised in this pass. |
+
+References checked 2026-12-10. [Altium KiCad import](https://www.altium.com/documentation/altium-designer/design-tools-interfacing/kicad-import) · [Copperfold per-part evidence and remaining cases](../verification/library-import/kicad-corpus.md#connectivity-and-land-patterns--2026-12-10)

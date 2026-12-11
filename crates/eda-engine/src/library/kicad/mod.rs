@@ -1,4 +1,5 @@
 //! Local modern KiCad symbol and footprint packages.
+mod footprint;
 mod geometry;
 use super::{LibraryEntry, LibraryPart, LibrarySource, sexpr::Node};
 use anyhow::{Context, Result, bail, ensure};
@@ -338,7 +339,7 @@ impl LibrarySource for Package {
             "Native designator styling is used. Assembly and courtyard drawings are omitted."
                 .into(),
         ];
-        let mut footprint = geometry::footprint(fp, &owner, &mut notices)?;
+        let mut footprint = footprint::footprint(fp, &owner, &mut notices)?;
         if let Some(maker) = attr("MF").or_else(|| attr("MANUFACTURER")) {
             notices.push(format!("Manufacturer: {maker}"));
         }

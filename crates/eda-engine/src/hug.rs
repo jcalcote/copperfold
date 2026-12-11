@@ -155,6 +155,7 @@ impl Scene {
         let tracks: std::collections::HashSet<_> = state.pcb.tracks.iter().map(|t| t.id).collect();
         let mut obstacles = Vec::new();
         for Copper {
+            clearance,
             object_id,
             net_id,
             layers,
@@ -168,7 +169,7 @@ impl Scene {
             obstacles.push(Obstacle {
                 id: object_id,
                 shape,
-                gap: rad + rules.copper_clearance as f64,
+                gap: rad + rules.copper_clearance.max(clearance) as f64,
                 movable: tracks.contains(&object_id),
             });
             if let Some((p, r)) = drill {
@@ -180,7 +181,7 @@ impl Scene {
                 });
             }
         }
-        for h in &state.pcb.board.mounting_holes {
+        for h in crate::geometry::nonplated_holes(state) {
             obstacles.push(Obstacle {
                 id: h.id,
                 shape: Shape::Circle(h.position.into(), h.diameter as f64 / 2.),

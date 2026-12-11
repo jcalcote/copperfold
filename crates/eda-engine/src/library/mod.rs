@@ -91,11 +91,21 @@ impl LibraryPart {
         let mut ids = HashSet::new();
         for fp in std::iter::once(&self.footprint).chain(&self.alternates) {
             ensure!(ids.insert(fp.id), "duplicate footprint variant");
+            ensure!(
+                fp.valid_process_geometry()
+                    && fp
+                        .keepouts
+                        .iter()
+                        .all(|k| crate::board_shape::valid_outline(&k.polygon)),
+                "invalid footprint process geometry"
+            );
             let mut numbers = HashSet::new();
+            let mut pad_ids = HashSet::new();
             for pad in &fp.pads {
+                numbers.insert(&pad.number);
                 ensure!(
-                    !pad.number.is_empty() && numbers.insert(&pad.number),
-                    "duplicate or empty pad number"
+                    (pad.footprint_only || !pad.number.is_empty()) && pad_ids.insert(pad.id),
+                    "empty electrical pad number or duplicate pad identity"
                 );
                 ensure!(
                     pad.width > 0
@@ -121,9 +131,15 @@ impl LibraryPart {
                 let mut local = HashSet::new();
                 for pin in &unit.pins {
                     for number in pin.pad_numbers() {
+                        ensure!(!number.is_empty(), "symbol pin has no pad number");
                         ensure!(
-                            numbers.contains(number) && local.insert(number),
-                            "unmatched or duplicate pin mapping to pad {number}"
+                            numbers.contains(number),
+                            "unmatched symbol pin {number}: no electrical pad with that number in {}",
+                            fp.name
+                        );
+                        ensure!(
+                            local.insert(number),
+                            "duplicate symbol pin mapping to pad {number}"
                         );
                         if unit.unit.is_none_or(|u| u.style == 1) {
                             physical.insert(number);

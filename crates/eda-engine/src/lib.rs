@@ -5,6 +5,7 @@ pub mod board_shape;
 pub mod checks;
 pub mod commands;
 mod component_drag;
+pub mod keepout;
 pub mod legend;
 pub use component_drag::drag_component;
 pub mod connectivity;

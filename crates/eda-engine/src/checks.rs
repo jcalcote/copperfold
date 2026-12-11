@@ -446,7 +446,8 @@ pub fn route_preview_warning(
         if shapes.iter().any(|other| {
             other.layers & mask != 0
                 && other.net_id != Some(net)
-                && separation(track, other.shape) < rules.copper_clearance as f64
+                && separation(track, other.shape)
+                    < rules.copper_clearance.max(other.clearance) as f64
         }) {
             return Some("Copper clearance");
         }
@@ -584,6 +585,19 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
     let track_ids: HashSet<_> = state.pcb.tracks.iter().map(|track| track.id).collect();
     let via_ids: HashSet<_> = state.pcb.vias.iter().map(|via| via.id).collect();
     let mut findings = legend_findings(state, &rules, &shapes);
+    findings.extend(crate::keepout::violations(state, &shapes).into_iter().map(
+        |(owner, id, at)| {
+            located(
+                finding(
+                    "DRC_FOOTPRINT_KEEPOUT",
+                    document_id,
+                    vec![owner, id],
+                    "Object enters a restricted footprint region".into(),
+                ),
+                at,
+            )
+        },
+    ));
     if state.pcb.pads.iter().any(|p| p.testpoints.contains(&true))
         || state.pcb.vias.iter().any(|p| p.testpoints.contains(&true))
         || state
@@ -776,11 +790,8 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
             s.drill
                 .map(|(_, r)| (s.object_id, s.shape.center(), (2. * r).round() as i64))
         });
-        let mechanical = state
-            .pcb
-            .board
-            .mounting_holes
-            .iter()
+        let mechanical = crate::geometry::nonplated_holes(state)
+            .into_iter()
             .map(|h| (h.id, h.position, h.diameter));
         for (id, at, diameter) in plated.chain(mechanical) {
             let limit = rules
@@ -822,12 +833,16 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
             .iter()
             .filter_map(|s| s.drill.map(|(p, r)| (s.object_id, Shape::Circle(p, r))))
             .collect();
-        bores.extend(state.pcb.board.mounting_holes.iter().map(|h| {
-            (
-                h.id,
-                Shape::Circle(h.position.into(), h.diameter as f64 / 2.),
-            )
-        }));
+        bores.extend(
+            crate::geometry::nonplated_holes(state)
+                .into_iter()
+                .map(|h| {
+                    (
+                        h.id,
+                        Shape::Circle(h.position.into(), h.diameter as f64 / 2.),
+                    )
+                }),
+        );
         for (i, &(a_id, a)) in bores.iter().enumerate() {
             for &(b_id, b) in &bores[i + 1..] {
                 let gap = separation(a, b);
@@ -847,7 +862,7 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
             }
         }
     }
-    for hole in &state.pcb.board.mounting_holes {
+    for hole in crate::geometry::nonplated_holes(state) {
         let bore = Shape::Circle(hole.position.into(), hole.diameter as f64 / 2.0);
         let (inside, edge_gap) = board_distance(bore, &outline);
         if !inside || edge_gap < rules.board_edge_clearance as f64 {
@@ -886,14 +901,15 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
                 continue;
             }
             let gap = separation(a.shape, b.shape);
-            if gap < rules.copper_clearance as f64 {
+            let clearance = rules.copper_clearance.max(a.clearance).max(b.clearance);
+            if gap < clearance as f64 {
                 findings.push(located(
                     measured_finding(
                         "DRC_CLEARANCE",
                         document_id,
                         vec![a.object_id, b.object_id],
                         gap,
-                        rules.copper_clearance,
+                        clearance,
                         "different-net copper clearance is too small",
                     ),
                     gap_position(a.shape, b.shape),

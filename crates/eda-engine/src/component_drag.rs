@@ -21,6 +21,7 @@ fn layer(t: &Track) -> u64 {
 
 fn stroke(t: &Track, pair: &[Point]) -> Copper {
     Copper {
+        clearance: 0,
         object_id: t.id,
         net_id: Some(t.net_id),
         layers: layer(t),
@@ -262,11 +263,12 @@ pub fn drag_component(
         .copied()
         .map(Into::into)
         .collect();
+    let holes = crate::geometry::nonplated_holes(&trial);
     let clear = |s: Copper| {
         let (inside, gap) = board_distance(s.shape, &outline);
         inside
             && gap >= rules.board_edge_clearance as f64
-            && state.pcb.board.mounting_holes.iter().all(|h| {
+            && holes.iter().all(|h| {
                 separation(
                     s.shape,
                     Shape::Circle(h.position.into(), h.diameter as f64 / 2.),

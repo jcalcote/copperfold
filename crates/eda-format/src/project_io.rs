@@ -405,6 +405,16 @@ pub fn validate_project(state: &ProjectState) -> Result<(), FormatError> {
     // A multi-land terminal is electrical data. Losing one binding would let an
     // ECO silently detach a physical pad while the sheet still looks connected.
     let mut grouped = HashMap::new();
+    let lands_by_number: HashMap<_, _> = footprints
+        .values()
+        .map(|fp| {
+            let mut by_number = HashMap::<_, Vec<Id>>::new();
+            for pad in &fp.pads {
+                by_number.entry(&pad.number).or_default().push(pad.id);
+            }
+            (fp.id, by_number)
+        })
+        .collect();
     for c in state
         .schematic
         .components
@@ -412,8 +422,25 @@ pub fn validate_project(state: &ProjectState) -> Result<(), FormatError> {
         .filter(|c| c.footprint_id.is_some())
     {
         for pin in &symbols[&c.symbol_id].pins {
-            if !pin.additional_pad_numbers.is_empty() {
-                grouped.insert((c.id, pin.id), pin.pad_numbers().collect::<HashSet<_>>());
+            let by_number = lands_by_number
+                .get(&c.footprint_id.unwrap())
+                .ok_or_else(|| FormatError::Invalid("missing component footprint".into()))?;
+            if !pin.additional_pad_numbers.is_empty()
+                || by_number.get(&pin.number).is_some_and(|v| v.len() > 1)
+            {
+                let mut ids = HashSet::new();
+                for number in pin.pad_numbers() {
+                    ids.extend(
+                        by_number
+                            .get(number)
+                            .ok_or_else(|| {
+                                FormatError::Invalid("missing shared-signal pad".into())
+                            })?
+                            .iter()
+                            .copied(),
+                    );
+                }
+                grouped.insert((c.id, pin.id), ids);
             }
         }
     }
@@ -440,7 +467,7 @@ pub fn validate_project(state: &ProjectState) -> Result<(), FormatError> {
             ));
         }
         if let Some(numbers) = grouped.get_mut(&(component.id, item.symbol_pin_id))
-            && !numbers.remove(&pad.number)
+            && !numbers.remove(&pad.id)
         {
             return Err(FormatError::Invalid(
                 "unexpected or duplicate shared-signal pad".into(),
@@ -503,7 +530,6 @@ pub fn validate_project(state: &ProjectState) -> Result<(), FormatError> {
                 let footprint = footprints.get(id).ok_or_else(|| {
                     FormatError::Invalid("missing imported default footprint".into())
                 })?;
-                let pad_numbers: HashSet<_> = footprint.pads.iter().map(|p| &p.number).collect();
                 let pin_numbers: HashSet<_> =
                     symbol.pins.iter().flat_map(|p| p.pad_numbers()).collect();
                 let electrical: HashSet<_> = footprint
@@ -524,7 +550,6 @@ pub fn validate_project(state: &ProjectState) -> Result<(), FormatError> {
                             .iter()
                             .map(|p| 1 + p.additional_pad_numbers.len())
                             .sum::<usize>()
-                    || pad_numbers.len() != footprint.pads.len()
                     || pin_numbers.is_empty()
                 {
                     return Err(FormatError::Invalid(
@@ -548,6 +573,11 @@ pub fn validate_project(state: &ProjectState) -> Result<(), FormatError> {
     }
     for footprint in &state.footprints.footprints {
         unique(footprint.id)?;
+        if !footprint.valid_process_geometry() {
+            return Err(FormatError::Invalid(
+                "invalid footprint process geometry".into(),
+            ));
+        }
         for l in &footprint.legend {
             unique(l.id)?;
             if l.width <= 0 || l.vertices.len() < 2 {

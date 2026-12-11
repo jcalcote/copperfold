@@ -42,3 +42,26 @@ Reran the same 374 orderable parts on Linux with KiCad 10.0.6. **62 imported and
 ### Formatted text and concave fills · 2026-12-10
 
 The same 374-part sample produced **64 saved imports**, 309 preview rejections and one missing footprint. All 62 previous successes remained. DSP56301 passed after adding bold annotations. The EE2-4.5NUH relay passed after preserving its retraced contact stems separately from their triangular fills. AD630ARZ passed the subscript that previously blocked it, then reached an unsupported open-collector pin. Two audio jacks now reach an unsupported footprint drawing layer, and the M2GL090T-FG484 reaches a hidden pin.
+
+### Connectivity and land patterns · 2026-12-10
+
+On the same Fedora installation, **355 of 374** sampled devices previewed, imported and saved. All 64 previous successes passed. Of the 310 earlier failures, 291 now save. These counts describe the deterministic sample; each rejected device records its first diagnostic. [Per-device results](kicad-10.0.6-results.jsonl)
+
+| Previous first diagnostic | Devices | Now save |
+| --- | ---: | ---: |
+| Hidden pin | 166 | 159 |
+| Pad layer removal setting | 47 | 46 |
+| Open-collector pin | 37 | 35 |
+| Paste-only pad | 16 | 16 |
+| Other, including the absent footprint | 44 | 35 |
+
+Fourteen devices still require unsupported physical geometry. Seven reach custom copper pads with polygon or circular primitives, two reach 45-degree pad geometry, three require a plated slot, an oblique nonplated slot or a round drill with offset copper, one needs an internal Edge.Cuts contour, and one needs a trapezoidal pad. The other five are a missing BM78 footprint, a pinless decorative symbol and three symbol-to-package mismatches. EA_eDIP320J-8LA supplies pin 78 and pad 48, BSP76 supplies pin 4 without a pad 4, and ECH81 supplies an unnumbered pin. Copperfold rejects these pairs. Part names and the precise importer diagnostic are in the linked results.
+
+In a visible Linux desktop session attached to a copy of routed Power IO, placed 74ALVC164245 as U99 and wired its visible ground pin to a new labeled net. The ECO assigned exactly pads 4, 10, 15, 21, 28, 34, 39 and 45. Applied the ECO and saved. The comparison was empty both immediately and after reopening offline. Commands were issued through the desktop-owned session; the menu and mouse path was not re-exercised. A separate package added two known stencil regions and a 0.906 mm nonplated hole to the same test. Gerbonara 1.6.3 read both regions on top paste, zero on bottom paste and top copper, and one 0.906 mm drill in the nonplated program.
+
+On the same KiCad installation, run the sampler with a new report and the recorded baseline to detect individual regressions even when the overall total improves.
+
+```sh
+python3 scripts/check_kicad_corpus.py --report /tmp/copperfold-kicad-new.jsonl \
+    --compare docs/verification/library-import/kicad-10.0.6-results.jsonl
+```

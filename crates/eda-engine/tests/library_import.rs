@@ -682,13 +682,19 @@ fn kicad_stacked_supply_connects_both_lands_and_preserves_process_windows() {
         (symbol "STACK_1_1"
           (pin power_in line (at 2 0 180) (length 1) (name "VDD") (number "1"))
           (pin power_in line (at 2 0 180) (length 1) hide (name "VDD") (number "2"))
-          (pin bidirectional clock (at -2 0 0) (length 1) (name "IO") (number "3")))))"#;
+          (pin open_collector clock (at -2 0 0) (length 1) (name "IO") (number "3"))
+          (pin passive line (at 2 0 180) (length 1) (hide yes) (name "VDD") (number "4"))
+          (pin no_connect line (at 2 0 180) (length 1) (hide yes) (name "NC") (number "5")))))"#;
     let footprint = r#"(footprint "QFN" (layer F.Cu)
         (pad 1 smd roundrect (at -1 1) (size 0.8 0.4) (roundrect_rratio 0.125) (layers F.Cu F.Mask F.Paste))
         (pad 2 smd rect (at 0 0) (size 0.8 0.8) (layers F.Cu))
         (fp_poly (pts (xy -0.3 -0.2) (xy 0.3 -0.2) (xy 0.3 0.2) (xy -0.3 0.2))
             (layer F.Paste) (width 0.01))
-        (pad 3 smd rect (at 1 1) (size 0.8 0.4) (layers F.Cu F.Mask)))"#;
+        (pad 3 smd rect (at 1 1) (size 0.8 0.4) (layers F.Cu F.Mask))
+        (pad 4 thru_hole circle (at 2 2) (size 1 1) (drill 0.4) (layers *.Cu) (remove_unused_layers no))
+        (pad 4 thru_hole circle (at 3 2) (size 1 1) (drill 0.4) (layers *.Cu) (remove_unused_layers no))
+        (pad 5 smd rect (at 4 2) (size 1 1) (layers F.Cu))
+        (pad "" smd roundrect (at 0.5 2) (size 0.4 0.8) (roundrect_rratio 0.25) (layers F.Paste)))"#;
     fs::write(&fp_path, footprint).unwrap();
     let resolve = || {
         open_source("kicad", dir.path().to_str().unwrap())
@@ -803,6 +809,19 @@ fn kicad_stacked_supply_connects_both_lands_and_preserves_process_windows() {
     assert!(pad("1").net_id.is_some());
     assert_eq!(pad("1").net_id, pad("2").net_id);
     assert!(pad("3").net_id.is_none());
+    let stacked: Vec<_> = state.pcb.pads.iter().filter(|p| p.number == "4").collect();
+    assert_eq!(stacked.len(), 2);
+    assert!(stacked.iter().all(|p| p.net_id == pad("1").net_id));
+    assert!(pad("5").net_id.is_none());
+    assert_eq!(
+        part.symbol
+            .pins
+            .iter()
+            .find(|p| p.number == "3")
+            .unwrap()
+            .electrical_type,
+        eda_model::ElectricalType::OpenCollector
+    );
     let exposed = pad("2").id;
     state.pcb.components[0].rotation = 90;
     state.pcb.components[0].bottom = true;
@@ -811,11 +830,138 @@ fn kicad_stacked_supply_connects_both_lands_and_preserves_process_windows() {
     assert!(mask.iter().all(|p| p.object_id != exposed));
     assert!(solder_mask::paste_openings(&state, &lands, 1, 0).is_empty());
     let paste = solder_mask::paste_openings(&state, &lands, 2, mm("0.1"));
-    assert_eq!(paste.len(), 2);
+    assert_eq!(paste.len(), 3);
+    let component = &state.pcb.components[0];
+    let window = paste.iter().find(|w| w.object_id == component.id).unwrap();
+    let local = geometry::rotate(part.footprint.process_windows[0].position, 90, true);
+    assert_eq!(
+        window.shape.center(),
+        Point::new(
+            component.position.x + local.x,
+            component.position.y + local.y
+        )
+    );
+    assert!(
+        matches!(window.shape, geometry::Shape::RoundedRect(a,b,r) if b.x-a.x == mm("0.8") as f64 && b.y-a.y == mm("0.4") as f64 && (r-mm("0.1") as f64).abs()<=1.)
+    );
+    assert!(lands.iter().all(|p| p.object_id != component.id));
     assert!(
         matches!(paste.iter().find(|p| p.object_id==exposed).unwrap().shape, geometry::Shape::RoundedRect(a,b,r)
         if b.x-a.x==height as f64 && b.y-a.y==width as f64 && r==radius as f64)
     );
+}
+
+#[test]
+fn footprint_rules_and_process_artwork_follow_the_placed_component() {
+    use eda_engine::{checks, export, geometry, solder_mask};
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("package");
+    copy_tree(
+        &fixture_path().with_file_name("copperfold-kicad-sample"),
+        &src,
+    );
+    let path = src.join("CF-AXIAL.kicad_mod");
+    let template = fs::read_to_string(&path).unwrap();
+    let fields = r#"
+        (clearance 0.75)
+        (pad "" np_thru_hole circle (at 3 4) (size 0.95 0.95) (drill 0.95) (layers "*.Cu" "*.Mask"))
+        (zone (layer "F.Cu") (keepout (tracks allowed) (pads not_allowed) (vias not_allowed) (footprints allowed) (copperpour not_allowed))
+           (polygon (pts (xy -10 -10) (xy 10 -10) (xy 10 10) (xy -10 10))))
+        (pad "" smd custom (at 0 2) (size 0.3 0.3) (layers F.Paste)
+          (options (anchor rect)) (primitives (gr_poly (pts (xy 0 -1) (xy 1 0) (xy 0 1)) (width 0) (fill yes))))
+        (fp_circle (center 0 3) (end 0.3 3) (stroke (width 0.1) (type solid)) (fill yes) (layer B.SilkS))"#;
+    fs::write(
+        &path,
+        template.replacen("(pad", &format!("{fields} (pad"), 1),
+    )
+    .unwrap();
+    let part = open_source("kicad", src.to_str().unwrap())
+        .unwrap()
+        .resolve("CF-D2")
+        .unwrap();
+    let mut engine = Engine::new(fixture::empty_project("Rule area"));
+    engine.execute(engine.revision(), import(&part)).unwrap();
+    engine
+        .execute(
+            engine.revision(),
+            Command::AddComponent {
+                sheet_id: engine.snapshot().schematic.sheets[0].id,
+                symbol_id: part.symbol.id,
+                position: Coordinate {
+                    x: "0".into(),
+                    y: "0".into(),
+                    unit: Unit::Millimeter,
+                },
+                rotation: 0,
+                mirrored: false,
+                cut_wire: None,
+                footprint_id: None,
+                package_id: None,
+                catalog_part: None,
+                designator: "D1".into(),
+                value: "D".into(),
+            },
+        )
+        .unwrap();
+    let proposal = eco::propose(engine.snapshot(), engine.revision());
+    let enabled_row_ids = proposal.rows.iter().map(|r| r.id).collect();
+    engine
+        .execute(
+            engine.revision(),
+            Command::ApplyEco {
+                proposal,
+                enabled_row_ids,
+            },
+        )
+        .unwrap();
+    let mut state = engine.snapshot().clone();
+    let c = &mut state.pcb.components[0];
+    c.position = Point::new(mm("20"), mm("20"));
+    c.bottom = true;
+    c.rotation = 90;
+    let project = dir.path().join("board.edaproj");
+    eda_format::project_io::save_all(&project, &state).unwrap();
+    let state = eda_format::project_io::load_project(&project).unwrap();
+    assert!(state.footprints.footprints.contains(&part.footprint));
+    let holes = geometry::nonplated_holes(&state);
+    assert_eq!(holes.len(), 1);
+    assert_eq!(
+        (holes[0].position, holes[0].diameter),
+        (
+            Point::new(mm("20") + mm("4"), mm("20") - mm("3")),
+            mm("0.95")
+        )
+    );
+    let copper = geometry::lands(&state);
+    assert!(
+        copper
+            .iter()
+            .all(|s| s.clearance == mm("0.75") && s.object_id != holes[0].id)
+    );
+    let areas = eda_engine::keepout::placed(&state);
+    assert_eq!(areas.len(), 1);
+    assert_eq!(areas[0].layers, 2);
+    assert!(
+        checks::drc(&state)
+            .iter()
+            .any(|f| f.rule_id == "DRC_FOOTPRINT_KEEPOUT")
+    );
+    assert!(solder_mask::process_artwork(&state, 1, true, None).is_empty());
+    assert_eq!(solder_mask::process_artwork(&state, 2, true, None).len(), 2);
+    let mut state = state;
+    state.output_job.gerber_layers = vec![
+        "top_paste".into(),
+        "bottom_paste".into(),
+        "top_silkscreen".into(),
+    ];
+    let out = dir.path().join("cam");
+    export::generate(&state, engine.revision(), &out).unwrap();
+    let read = |file: &str| fs::read_to_string(out.join(file)).unwrap();
+    assert!(read("nonplated.drl").contains("C0.950"));
+    assert!(!read("plated.drl").contains("C0.950"));
+    assert_eq!(read("bottom_paste.gbr").matches("G36*").count(), 2);
+    assert!(!read("top_paste.gbr").contains("G36*"));
+    assert!(read("top_silkscreen.gbr").contains("C,0.700"));
 }
 
 #[test]

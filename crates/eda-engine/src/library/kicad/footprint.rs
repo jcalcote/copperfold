@@ -1,0 +1,922 @@
+use super::{
+    Node,
+    geometry::{coord, footprint_arc, mm, quarter},
+    id,
+};
+use anyhow::{Context, Result, bail, ensure};
+use eda_model::{
+    Footprint, FootprintPad, PadShape, Point,
+    schematic::{LegendLine, SymbolStroke},
+};
+
+fn pad_geometry(node: &Node) -> Result<(i64, i64, PadShape, Option<i64>)> {
+    let at = node.one("at")?;
+    let size = node.one("size")?;
+    let (mut width, mut height) = (mm(size.atom(1)?)?, mm(size.atom(2)?)?);
+    let angle = at.atom(3).unwrap_or("0");
+    if node.atom(3)? == "circle" {
+        ensure!(angle.parse::<f64>()?.is_finite(), "invalid pad angle");
+    } else if quarter(angle)? % 2 == 1 {
+        std::mem::swap(&mut width, &mut height);
+    }
+    let mut corner_radius = None;
+    let shape = match node.atom(3)? {
+        "rect" => PadShape::Rectangle,
+        "circle" => PadShape::Circle,
+        "oval" => PadShape::Obround,
+        "roundrect" => {
+            let ratio = node.value("roundrect_rratio")?.parse::<f64>()?;
+            ensure!((0.0..=0.5).contains(&ratio), "invalid roundrect radius");
+            if ratio == 0. {
+                PadShape::Rectangle
+            } else if ratio == 0.5 {
+                PadShape::Obround
+            } else {
+                corner_radius = Some((width.min(height) as f64 * ratio).round() as i64);
+                PadShape::RoundedRectangle
+            }
+        }
+        shape => bail!("unsupported land shape or radius {shape}"),
+    };
+    ensure!(
+        width > 0 && height > 0 && (shape != PadShape::Circle || width == height),
+        "invalid pad dimensions"
+    );
+    Ok((width, height, shape, corner_radius))
+}
+
+fn stencil_pad(node: &Node) -> Result<eda_model::schematic::ProcessWindow> {
+    ensure!(
+        node.atom(1)?.is_empty() && node.atom(2)? == "smd",
+        "numbered or drilled stencil pad"
+    );
+    for field in node.items().iter().skip(4) {
+        ensure!(
+            matches!(
+                field.atom(0)?,
+                "at" | "size" | "layers" | "roundrect_rratio" | "uuid" | "tstamp"
+            ),
+            "unsupported stencil pad field {}",
+            field.atom(0)?
+        );
+    }
+    let (width, height, shape, radius) = pad_geometry(node)?;
+    let layers = node.one("layers")?;
+    Ok(eda_model::schematic::ProcessWindow {
+        mask: layers
+            .items()
+            .iter()
+            .skip(1)
+            .any(|l| matches!(l,Node::Atom(a) if a=="F.Mask")),
+        paste: layers
+            .items()
+            .iter()
+            .skip(1)
+            .any(|l| matches!(l,Node::Atom(a) if a=="F.Paste")),
+        position: coord(node.one("at")?)?,
+        width,
+        height,
+        radius: match shape {
+            PadShape::Obround | PadShape::Circle => width.min(height) / 2,
+            _ => radius.unwrap_or(0),
+        },
+    })
+}
+
+fn pad(node: &Node, owner: &str, notices: &mut Vec<String>) -> Result<FootprintPad> {
+    let number = node.atom(1)?;
+    if node.atom(3)? == "custom" {
+        let primitive = node
+            .children("primitives")
+            .next()
+            .and_then(|n| n.items().get(1))
+            .and_then(|n| n.atom(0).ok())
+            .unwrap_or("unknown");
+        bail!("unsupported custom copper pad geometry ({primitive})");
+    }
+    for n in node.items().iter().skip(4) {
+        let tag = n.atom(0)?;
+        if tag == "property" && matches!(n.atom(1)?, "pad_prop_bga" | "pad_prop_heatsink") {
+            notice(
+                notices,
+                &format!(
+                    "KiCad pad classification {} is not exported as a fabrication attribute.",
+                    n.atom(1)?
+                ),
+            );
+            continue;
+        }
+        if tag == "remove_unused_layers" && n.atom(1)? == "no" {
+            continue;
+        }
+        ensure!(
+            matches!(
+                tag,
+                "at" | "size"
+                    | "layers"
+                    | "drill"
+                    | "roundrect_rratio"
+                    | "solder_mask_margin"
+                    | "solder_paste_margin"
+                    | "zone_connect"
+                    | "thermal_bridge_angle"
+                    | "clearance"
+                    | "uuid"
+                    | "tstamp"
+            ),
+            "unsupported pad feature {tag}"
+        );
+    }
+    let (width, height, shape, corner_radius) = pad_geometry(node)?;
+    let at = node.one("at")?;
+    let layers = node.one("layers")?;
+    let mut names: Vec<_> = (1..layers.items().len())
+        .map(|i| layers.atom(i))
+        .collect::<Result<_>>()?;
+    names.sort();
+    let (layer_mask, drill) = match node.atom(2)? {
+        "smd" if names == ["B.Cu"] && node.children("drill").next().is_none() => (2, 0),
+        "smd" | "connect"
+            if names.contains(&"F.Cu")
+                && names
+                    .iter()
+                    .all(|l| matches!(*l, "F.Cu" | "F.Mask" | "F.Paste"))
+                && node.children("drill").next().is_none() =>
+        {
+            (1, 0)
+        }
+        "thru_hole" if names == ["*.Cu", "*.Mask"] || names == ["*.Cu"] => {
+            let hole = node.one("drill")?;
+            ensure!(hole.atom(1)? != "oval", "unsupported plated drill slot");
+            ensure!(
+                hole.items().len() == 2,
+                "unsupported copper offset from drill center"
+            );
+            let d = mm(hole.atom(1)?)?;
+            ensure!(d > 0, "invalid drill");
+            (3, d)
+        }
+        _ => bail!("unsupported pad type or layers {names:?}"),
+    };
+    use eda_model::schematic::{Aperture, PadProcess};
+    let process = (names == ["*.Cu"]
+        || (drill == 0 && !(names.contains(&"F.Mask") && names.contains(&"F.Paste"))))
+    .then(|| PadProcess {
+        mask: if names.contains(&"F.Mask") {
+            Aperture::Land
+        } else {
+            Aperture::Closed
+        },
+        paste: if names.contains(&"F.Paste") {
+            Aperture::Land
+        } else {
+            Aperture::Closed
+        },
+    });
+    let zone_connect = node
+        .children("zone_connect")
+        .next()
+        .map(|n| n.atom(1)?.parse::<u16>().map_err(anyhow::Error::from))
+        .transpose()?;
+    ensure!(
+        zone_connect.is_none_or(|z| z <= 3),
+        "invalid zone connection"
+    );
+    let thermal_angle = node
+        .children("thermal_bridge_angle")
+        .next()
+        .map(|n| n.atom(1))
+        .transpose()?;
+    if let Some(a) = thermal_angle {
+        ensure!(a.parse::<f64>()?.is_finite(), "invalid thermal angle");
+    }
+    if zone_connect.is_some() || thermal_angle.is_some() {
+        notice(
+            notices,
+            "Pad zone settings are retained for future copper pours.",
+        );
+    }
+    let clearance = node
+        .children("clearance")
+        .next()
+        .map(|n| mm(n.atom(1)?))
+        .transpose()?;
+    ensure!(clearance.is_none_or(|c| c >= 0), "negative pad clearance");
+    Ok(FootprintPad {
+        clearance,
+        paste_expansion: node
+            .children("solder_paste_margin")
+            .next()
+            .map(|n| mm(n.atom(1)?))
+            .transpose()?,
+        zone_connect,
+        thermal_angle: thermal_angle.map(str::to_owned),
+        footprint_only: false,
+        corner_radius,
+        process,
+        id: id(owner, "pad", number),
+        number: number.into(),
+        position: coord(at)?,
+        width,
+        height,
+        shape,
+        drill,
+        layer_mask,
+        mask_expansion: node
+            .children("solder_mask_margin")
+            .next()
+            .map(|n| mm(n.atom(1)?))
+            .transpose()?,
+    })
+}
+
+fn notice(notices: &mut Vec<String>, message: &str) {
+    if !notices.iter().any(|n| n == message) {
+        notices.push(message.into());
+    }
+}
+fn silk_text(node: &Node, owner: &str, legend: &mut Vec<LegendLine>) -> Result<()> {
+    let text = node.atom(2)?;
+    ensure!(
+        text.len() <= 256
+            && text.chars().all(|c| c.is_ascii_uppercase()
+                || c.is_ascii_digit()
+                || matches!(c, ' ' | '_' | '-')),
+        "unsupported legend text or substitution {text}"
+    );
+    let effects = node.one("effects")?;
+    ensure!(
+        effects.children("justify").next().is_none(),
+        "unsupported legend text justification"
+    );
+    let font = effects.one("font")?;
+    for f in font.items().iter().skip(1) {
+        ensure!(
+            matches!(f.atom(0)?, "size" | "thickness"),
+            "unsupported legend text font"
+        );
+    }
+    let size = font.one("size")?;
+    let (w, h) = (mm(size.atom(1)?)?, mm(size.atom(2)?)?);
+    let width = mm(font.value("thickness")?)?;
+    ensure!(
+        width > 0 && w > width && h > width,
+        "invalid legend text dimensions"
+    );
+    let at = node.one("at")?;
+    let origin = coord(at)?;
+    let angle = quarter(at.atom(3).unwrap_or("0"))? as u16 * 90;
+    let advance = (w - width) as f64 / 4.75;
+    let local = |x: f64, y: f64| {
+        let delta = crate::geometry::rotate(
+            Point::new(
+                ((x - (text.len() as f64 * 6. - 1.25) / 2.) * advance).round() as i64,
+                ((3. - y) * (h - width) as f64 / 6.).round() as i64,
+            ),
+            angle,
+            false,
+        );
+        Point::new(origin.x + delta.x, origin.y + delta.y)
+    };
+    for (i, ch) in text.chars().enumerate().filter(|(_, c)| *c != ' ') {
+        for (y, bits) in crate::legend::glyph(ch).into_iter().enumerate() {
+            for x in 0..5 {
+                if bits & (1 << (4 - x)) != 0 {
+                    let start = (6 * i + x) as f64;
+                    legend.push(LegendLine {
+                        bottom: node.value("layer")? == "B.SilkS",
+                        id: id(owner, "legend", &legend.len().to_string()),
+                        width,
+                        vertices: vec![local(start, y as f64), local(start + 0.75, y as f64)],
+                    });
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn silk_filled(node: &Node) -> Result<bool> {
+    match node
+        .children("fill")
+        .next()
+        .map(|f| f.atom(1))
+        .transpose()?
+    {
+        None | Some("none" | "no") => Ok(false),
+        Some("solid" | "yes") => Ok(true),
+        Some(fill) => bail!("unsupported silkscreen fill {fill}"),
+    }
+}
+fn custom_paste(node: &Node, owner: &str, paths: &mut Vec<SymbolStroke>) -> Result<()> {
+    ensure!(
+        node.atom(1)?.is_empty() && node.atom(2)? == "smd",
+        "numbered custom paste aperture"
+    );
+    for f in node.items().iter().skip(4) {
+        ensure!(
+            matches!(
+                f.atom(0)?,
+                "at" | "size"
+                    | "layers"
+                    | "options"
+                    | "primitives"
+                    | "zone_connect"
+                    | "thermal_bridge_angle"
+                    | "uuid"
+                    | "tstamp"
+            ),
+            "unsupported custom paste field {}",
+            f.atom(0)?
+        );
+    }
+    let at = node.one("at")?;
+    let offset = coord(at)?;
+    let rotation = quarter(at.atom(3).unwrap_or("0"))? as u16 * 90;
+    let make = |paths: &mut Vec<SymbolStroke>,
+                mut vertices: Vec<Point>,
+                width: i64,
+                filled: bool|
+     -> Result<()> {
+        if filled && vertices.first() == vertices.last() {
+            vertices.pop();
+        }
+        ensure!(
+            width >= 0 && (filled || width > 0),
+            "invalid paste primitive width"
+        );
+        if filled {
+            ensure!(
+                vertices.len() <= 2048 && crate::board_shape::valid_outline(&vertices),
+                "invalid paste polygon"
+            );
+        }
+        for p in &mut vertices {
+            let delta = crate::geometry::rotate(*p, rotation, false);
+            *p = Point::new(offset.x + delta.x, offset.y + delta.y);
+        }
+        paths.push(SymbolStroke {
+            id: id(owner, "paste-path", &paths.len().to_string()),
+            vertices,
+            width,
+            filled,
+        });
+        Ok(())
+    };
+    let size = node.one("size")?;
+    let (w, h) = (mm(size.atom(1)?)?, mm(size.atom(2)?)?);
+    ensure!(w > 0 && h > 0, "empty custom paste anchor");
+    match node.one("options")?.value("anchor")? {
+        "rect" => make(
+            paths,
+            vec![
+                Point::new(-w / 2, -h / 2),
+                Point::new(w - w / 2, -h / 2),
+                Point::new(w - w / 2, h - h / 2),
+                Point::new(-w / 2, h - h / 2),
+            ],
+            0,
+            true,
+        )?,
+        "circle" if w == h => make(paths, vec![Point::default(); 2], w, false)?,
+        a => bail!("unsupported paste anchor {a}"),
+    }
+    for primitive in node.one("primitives")?.items().iter().skip(1) {
+        ensure!(
+            primitive.atom(0)? == "gr_poly",
+            "unsupported custom paste primitive {}",
+            primitive.atom(0)?
+        );
+        let pts = primitive
+            .one("pts")?
+            .items()
+            .iter()
+            .skip(1)
+            .map(|p| {
+                ensure!(p.atom(0)? == "xy", "unsupported paste vertex");
+                coord(p)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        ensure!(
+            silk_filled(primitive)?,
+            "unsupported unfilled custom paste polygon"
+        );
+        make(paths, pts, mm(primitive.value("width")?)?, true)?;
+    }
+    Ok(())
+}
+
+fn keepout(zone: &Node) -> Result<eda_model::schematic::FootprintKeepout> {
+    let restriction = zone
+        .one("keepout")
+        .context("copper fill zones are unsupported")?;
+    let blocked = |name| -> Result<bool> {
+        match restriction.value(name)? {
+            "allowed" => Ok(false),
+            "not_allowed" => Ok(true),
+            _ => bail!("unknown keepout restriction for {name}"),
+        }
+    };
+    for field in restriction.items().iter().skip(1) {
+        ensure!(
+            matches!(
+                field.atom(0)?,
+                "tracks" | "vias" | "pads" | "copperpour" | "footprints"
+            ),
+            "unsupported keepout restriction"
+        );
+    }
+    if let Some(placement) = zone.children("placement").next() {
+        ensure!(
+            placement.value("enabled")? == "no",
+            "placement rule zones are unsupported"
+        );
+    }
+    let layers = zone.one("layers").or_else(|_| zone.one("layer"))?;
+    let mut bits = 0;
+    for i in 1..layers.items().len() {
+        match layers.atom(i)? {
+            "F.Cu" => bits |= 1,
+            "B.Cu" => bits |= 2,
+            "*.Cu" => bits = 3,
+            l if l
+                .strip_prefix("In")
+                .and_then(|s| s.strip_suffix(".Cu"))
+                .is_some_and(|s| s.parse::<u8>().is_ok_and(|n| (1..=30).contains(&n))) => {}
+            l => bail!("unsupported keepout layer {l}"),
+        }
+    }
+    ensure!(bits != 0, "keepout is outside the two supported layers");
+    let mut polygon = zone
+        .one("polygon")?
+        .one("pts")?
+        .items()
+        .iter()
+        .skip(1)
+        .map(|p| {
+            ensure!(p.atom(0)? == "xy", "unsupported curved keepout edge");
+            coord(p)
+        })
+        .collect::<Result<Vec<_>>>()?;
+    if polygon.len() > 1 && polygon.first() == polygon.last() {
+        polygon.pop();
+    }
+    ensure!(
+        polygon.len() <= 2048 && crate::board_shape::valid_outline(&polygon),
+        "invalid keepout polygon"
+    );
+    Ok(eda_model::schematic::FootprintKeepout {
+        polygon,
+        layers: bits,
+        tracks: blocked("tracks")?,
+        vias: blocked("vias")?,
+        pads: blocked("pads")?,
+        pours: blocked("copperpour")?,
+        footprints: blocked("footprints")?,
+    })
+}
+
+pub(super) fn footprint(fp: &Node, owner: &str, notices: &mut Vec<String>) -> Result<Footprint> {
+    let mut pads = vec![];
+    let mut legend = vec![];
+    let mut process_windows = vec![];
+    let mut mask_artwork = Vec::new();
+    let mut paste_artwork = Vec::new();
+    let mut keepouts = Vec::new();
+    let mut holes = Vec::new();
+    ensure!(fp.value("layer")? == "F.Cu", "unsupported footprint side");
+    let local_clearance = fp
+        .children("clearance")
+        .next()
+        .map(|n| mm(n.atom(1)?))
+        .transpose()?;
+    ensure!(
+        local_clearance.is_none_or(|c| c >= 0),
+        "negative footprint clearance"
+    );
+    let paste_margin = fp
+        .children("solder_paste_margin")
+        .next()
+        .map(|n| mm(n.atom(1)?))
+        .transpose()?;
+    let mut occurrences = std::collections::HashMap::<String, usize>::new();
+    let mask_margin = fp
+        .children("solder_mask_margin")
+        .next()
+        .map(|n| mm(n.atom(1)?))
+        .transpose()?;
+    for node in fp.items().iter().skip(2) {
+        let tag = node.atom(0)?;
+        match tag {
+            "property" if node.children("hide").any(|h| h.atom(1).ok() == Some("yes")) => (),
+            "embedded_fonts" | "duplicate_pad_numbers_are_jumpers" if node.atom(1)? == "no" => (),
+            "pad"
+                if node.atom(3)? == "custom"
+                    && node.one("layers")?.items().len() == 2
+                    && matches!(node.value("layers")?, "F.Mask" | "F.Paste") =>
+            {
+                if node.value("layers")? == "F.Mask" {
+                    custom_paste(node, &format!("{owner}/mask"), &mut mask_artwork)?;
+                } else {
+                    custom_paste(node, owner, &mut paste_artwork)?;
+                }
+            }
+            "fp_arc" if node.value("layer")? == "F.Paste" => {
+                let width = mm(node.one("stroke")?.value("width")?)?;
+                ensure!(width > 0, "invalid paste arc width");
+                paste_artwork.push(SymbolStroke {
+                    id: id(owner, "paste-path", &paste_artwork.len().to_string()),
+                    vertices: footprint_arc(node)?,
+                    width,
+                    filled: false,
+                });
+            }
+            "pad"
+                if node.atom(2)? == "smd"
+                    && node
+                        .one("layers")?
+                        .items()
+                        .iter()
+                        .skip(1)
+                        .all(|l| matches!(l,Node::Atom(s) if s=="F.Mask" || s=="F.Paste")) =>
+            {
+                process_windows.push(stencil_pad(node)?)
+            }
+            "pad" if node.atom(2)? == "np_thru_hole" => {
+                ensure!(
+                    node.atom(1)?.is_empty() && node.atom(3)? == "circle",
+                    "unsupported nonplated pad shape or number"
+                );
+                for field in node.items().iter().skip(4) {
+                    ensure!(
+                        matches!(
+                            field.atom(0)?,
+                            "at" | "size"
+                                | "layers"
+                                | "drill"
+                                | "uuid"
+                                | "tstamp"
+                                | "solder_mask_margin"
+                        ),
+                        "unsupported nonplated hole field {}",
+                        field.atom(0)?
+                    );
+                }
+                let bore = node.one("drill")?;
+                ensure!(bore.items().len() == 2, "slotted or offset nonplated drill");
+                let diameter = mm(bore.atom(1)?)?;
+                let size = node.one("size")?;
+                ensure!(
+                    diameter > 0
+                        && diameter == mm(size.atom(1)?)?
+                        && diameter == mm(size.atom(2)?)?,
+                    "nonplated hole has additional land geometry"
+                );
+                let layers = node.one("layers")?;
+                ensure!(
+                    layers
+                        .items()
+                        .iter()
+                        .skip(1)
+                        .all(|l| matches!(l,Node::Atom(s) if s=="*.Cu" || s=="*.Mask"))
+                        && layers
+                            .items()
+                            .iter()
+                            .any(|l| matches!(l,Node::Atom(s) if s=="*.Mask")),
+                    "unsupported nonplated mask layers"
+                );
+                holes.push(eda_model::schematic::FootprintHole {
+                    position: coord(node.one("at")?)?,
+                    diameter,
+                    mask_expansion: node
+                        .children("solder_mask_margin")
+                        .next()
+                        .map(|n| mm(n.atom(1)?))
+                        .transpose()?
+                        .filter(|v| *v != 0)
+                        .or(mask_margin.filter(|v| *v != 0)),
+                });
+            }
+            "pad" => {
+                let mut land = pad(node, owner, notices)
+                    .with_context(|| format!("pad {}", node.atom(1).unwrap_or("?")))?;
+                land.clearance = land.clearance.filter(|c| *c != 0).or(local_clearance);
+                land.mask_expansion = land
+                    .mask_expansion
+                    .filter(|v| *v != 0)
+                    .or(mask_margin.filter(|v| *v != 0));
+                land.paste_expansion = land
+                    .paste_expansion
+                    .filter(|v| *v != 0)
+                    .or(paste_margin.filter(|v| *v != 0));
+                let occurrence = occurrences.entry(land.number.clone()).or_default();
+                if *occurrence > 0 {
+                    land.id = id(
+                        owner,
+                        "repeated-pad",
+                        &format!("{}:{}", land.number, occurrence),
+                    );
+                }
+                *occurrence += 1;
+                pads.push(land);
+            }
+            "zone" => keepouts.push(keepout(node)?),
+            "group" => notice(notices, "KiCad editor groups are flattened."),
+            "point" if matches!(node.value("layer")?, "F.Fab" | "B.Fab") => (),
+            "solder_mask_margin" | "solder_paste_margin" | "clearance" => (),
+            "fp_rect" | "fp_line" if node.value("layer")? == "F.Paste" => {
+                let a = coord(node.one("start")?)?;
+                let b = coord(node.one("end")?)?;
+                let pen = node.one("stroke")?;
+                ensure!(
+                    matches!(pen.value("type")?, "default" | "solid"),
+                    "unsupported paste stroke style"
+                );
+                let stroke = mm(pen.value("width")?)?;
+                let (w, h) = ((a.x - b.x).abs(), (a.y - b.y).abs());
+                if tag == "fp_rect" {
+                    ensure!(
+                        silk_filled(node)? && stroke >= 0,
+                        "unsupported unfilled paste rectangle"
+                    );
+                } else {
+                    ensure!(
+                        stroke > 0 && (w == 0 || h == 0),
+                        "unsupported diagonal paste stroke"
+                    );
+                }
+                process_windows.push(eda_model::schematic::ProcessWindow {
+                    mask: false,
+                    paste: true,
+                    position: Point::new((a.x + b.x) / 2, (a.y + b.y) / 2),
+                    width: w + stroke,
+                    height: h + stroke,
+                    radius: stroke / 2,
+                });
+            }
+            "fp_poly" if matches!(node.value("layer")?, "F.Mask" | "F.Paste") => (),
+            "layer" | "attr" | "descr" | "tags" | "tedit" | "version" | "generator"
+            | "generator_version" | "model" | "uuid" => (),
+            _ if tag.starts_with("fp_") || tag == "property" => {
+                let layer = node.value("layer")?;
+                if matches!(layer, "F.Fab" | "B.Fab" | "F.CrtYd" | "B.CrtYd") {
+                    continue;
+                }
+                if matches!(
+                    layer,
+                    "Dwgs.User" | "Cmts.User" | "User.Drawings" | "User.Comments"
+                ) {
+                    notice(
+                        notices,
+                        "KiCad user drawing and comment layers are omitted.",
+                    );
+                    continue;
+                }
+                ensure!(
+                    matches!(layer, "F.SilkS" | "B.SilkS"),
+                    "unsupported fabrication graphic {tag} on {layer}"
+                );
+                if tag == "fp_text" && node.atom(1)? == "reference"
+                    || tag == "property" && node.atom(1)? == "Reference"
+                {
+                    continue;
+                }
+                if tag == "fp_text" && node.atom(1)? == "user" {
+                    silk_text(node, owner, &mut legend)?;
+                    notice(
+                        notices,
+                        "Fixed silkscreen text uses the native stroke font.",
+                    );
+                    continue;
+                }
+                let mut filled_polygon = false;
+                let vertices = match tag {
+                    "fp_line" => vec![coord(node.one("start")?)?, coord(node.one("end")?)?],
+                    "fp_arc" => footprint_arc(node)?,
+                    "fp_rect" => {
+                        let a = coord(node.one("start")?)?;
+                        let b = coord(node.one("end")?)?;
+                        filled_polygon = silk_filled(node)?;
+                        vec![a, Point::new(b.x, a.y), b, Point::new(a.x, b.y), a]
+                    }
+                    "fp_poly" => {
+                        if let Some(stroke) = node.children("stroke").next() {
+                            ensure!(
+                                matches!(stroke.value("type")?, "default" | "solid"),
+                                "unsupported silkscreen polygon stroke style"
+                            );
+                        }
+                        let mut vertices = node
+                            .one("pts")?
+                            .items()
+                            .iter()
+                            .skip(1)
+                            .map(|point| {
+                                ensure!(
+                                    point.atom(0)? == "xy",
+                                    "unsupported silkscreen polygon vertex"
+                                );
+                                coord(point)
+                            })
+                            .collect::<Result<Vec<_>>>()?;
+                        ensure!(vertices.len() >= 3, "incomplete silkscreen polygon");
+                        if vertices.last() != vertices.first() {
+                            vertices.push(vertices[0]);
+                        }
+                        match node.value("fill")? {
+                            "yes" | "solid" => filled_polygon = true,
+                            "no" | "none" => (),
+                            other => bail!("unsupported silkscreen polygon fill {other}"),
+                        }
+                        vertices
+                    }
+                    "fp_circle" => {
+                        let c = coord(node.one("center")?)?;
+                        let b = coord(node.one("end")?)?;
+                        let radius = ((b.x - c.x) as f64).hypot((b.y - c.y) as f64);
+                        if silk_filled(node)? {
+                            let width = mm(node
+                                .value("width")
+                                .or_else(|_| node.one("stroke")?.value("width"))?)?;
+                            ensure!(
+                                radius > 0. && width >= 0,
+                                "invalid filled silkscreen circle"
+                            );
+                            legend.push(LegendLine {
+                                bottom: layer == "B.SilkS",
+                                id: id(owner, "legend", &legend.len().to_string()),
+                                width: (2. * radius).round() as i64 + width,
+                                vertices: vec![c, c],
+                            });
+                            continue;
+                        }
+                        let steps = (std::f64::consts::PI
+                            / (1. - mm("0.005")? as f64 / radius).clamp(-1., 1.).acos())
+                        .ceil()
+                        .max(8.) as usize;
+                        ensure!(radius > 0. && steps <= 8192, "invalid silk circle");
+                        (0..=steps)
+                            .map(|i| {
+                                let a = std::f64::consts::TAU * (i % steps) as f64 / steps as f64;
+                                Point::new(
+                                    c.x + (radius * a.cos()).round() as i64,
+                                    c.y + (radius * a.sin()).round() as i64,
+                                )
+                            })
+                            .collect()
+                    }
+                    _ => bail!("unsupported legend {tag} on {layer}"),
+                };
+                let width = mm(node
+                    .value("width")
+                    .or_else(|_| node.one("stroke")?.value("width"))
+                    .with_context(|| format!("reading {tag} width on {layer}"))?)?;
+                if filled_polygon {
+                    ensure!(width > 0, "filled silkscreen polygon has no outline width");
+                    let notice = "Filled silkscreen polygons are imported as outlines.";
+                    if !notices.iter().any(|n| n == notice) {
+                        notices.push(notice.into());
+                    }
+                }
+                legend.push(LegendLine {
+                    bottom: layer == "B.SilkS",
+                    id: id(owner, "legend", &legend.len().to_string()),
+                    width,
+                    vertices,
+                });
+            }
+            _ => bail!("unsupported footprint feature {tag}"),
+        }
+    }
+    for poly in fp
+        .children("fp_poly")
+        .filter(|n| matches!(n.value("layer"), Ok("F.Mask" | "F.Paste")))
+    {
+        read_process_polygon(poly, &mut pads)?;
+    }
+    Ok(Footprint {
+        mask_artwork,
+        paste_artwork,
+        keepouts,
+        holes,
+        process_windows,
+        id: id(owner, "footprint", fp.atom(1)?),
+        name: fp.atom(1)?.into(),
+        pads,
+        legend,
+    })
+}
+
+/// Recognize centered rounded-rectangle openings at CAM resolution. Other polygon
+/// shapes must remain unsupported until the native model can retain their outline.
+fn read_process_polygon(poly: &Node, pads: &mut [FootprintPad]) -> Result<()> {
+    use eda_model::schematic::Aperture;
+    for field in poly.items().iter().skip(1) {
+        ensure!(
+            matches!(
+                field.atom(0)?,
+                "pts" | "layer" | "width" | "stroke" | "fill" | "uuid" | "tstamp"
+            ),
+            "unsupported aperture polygon field"
+        );
+    }
+    if let Some(stroke) = poly.children("stroke").next() {
+        ensure!(
+            matches!(stroke.value("type")?, "solid" | "default"),
+            "unsupported aperture stroke style"
+        );
+    }
+    let points = poly
+        .one("pts")?
+        .children("xy")
+        .map(coord)
+        .collect::<Result<Vec<_>>>()?;
+    ensure!(points.len() >= 4, "invalid aperture polygon");
+    let bounds = |v: fn(&Point) -> i64| {
+        let mut values = points.iter().map(v);
+        let first = values.next().unwrap();
+        values.fold((first, first), |(lo, hi), n| (lo.min(n), hi.max(n)))
+    };
+    let (left, right) = bounds(|p| p.x);
+    let (top, bottom) = bounds(|p| p.y);
+    let (w, h) = (right - left, bottom - top);
+    ensure!(w > 0 && h > 0, "empty aperture polygon");
+    let center = Point::new((right + left) / 2, (top + bottom) / 2);
+    let mut matching = pads
+        .iter_mut()
+        .filter(|p| (p.position.x - center.x).abs() <= 1 && (p.position.y - center.y).abs() <= 1);
+    let pad = matching
+        .next()
+        .context("aperture polygon does not match a pad center")?;
+    ensure!(matching.next().is_none(), "ambiguous aperture polygon");
+    let (hx, hy) = (w as f64 / 2., h as f64 / 2.);
+    let local = |p: &Point| ((p.x - center.x) as f64, (p.y - center.y) as f64);
+    // The diagonal support of a rounded rectangle retreats by (2 - sqrt(2))*r.
+    let support = points
+        .iter()
+        .map(local)
+        .map(|(x, y)| x.abs() + y.abs())
+        .fold(0., f64::max);
+    let radius = ((hx + hy - support) / (2. - 2f64.sqrt())).clamp(0., hx.min(hy));
+    let error = |x: f64, y: f64| {
+        let (dx, dy) = (x.abs() - hx + radius, y.abs() - hy + radius);
+        (dx.max(0.).hypot(dy.max(0.)) + dx.max(dy).min(0.) - radius).abs()
+    };
+    let tolerance = mm("0.001")? as f64;
+    let mut winding = 0.;
+    let mut direction = 0.;
+    for (a, b) in points.iter().zip(points.iter().cycle().skip(1)) {
+        let ((ax, ay), (bx, by)) = (local(a), local(b));
+        let turn = (ax * by - ay * bx).atan2(ax * bx + ay * by);
+        if turn.abs() > 1e-10 {
+            ensure!(
+                direction == 0. || direction == turn.signum(),
+                "non-monotonic aperture contour"
+            );
+            direction = turn.signum();
+        }
+        winding += turn;
+        for fraction in [0., 0.25, 0.5, 0.75] {
+            ensure!(
+                error(ax + (bx - ax) * fraction, ay + (by - ay) * fraction) <= tolerance,
+                "unsupported polygon shape on pad {}",
+                pad.number
+            );
+        }
+    }
+    ensure!(
+        (winding.abs() - std::f64::consts::TAU).abs() < 1e-6,
+        "incomplete aperture contour"
+    );
+    let stroke = mm(poly
+        .value("width")
+        .or_else(|_| poly.one("stroke")?.value("width"))?)?;
+    ensure!(
+        stroke >= 0
+            && poly
+                .children("fill")
+                .next()
+                .is_none_or(|n| n.atom(1).ok() == Some("solid")),
+        "unsupported unfilled aperture"
+    );
+    let process = pad
+        .process
+        .as_mut()
+        .context("custom aperture overlaps automatic opening")?;
+    let opening = if poly.value("layer")? == "F.Mask" {
+        &mut process.mask
+    } else {
+        &mut process.paste
+    };
+    ensure!(
+        *opening == Aperture::Closed,
+        "multiple apertures on pad {}",
+        pad.number
+    );
+    *opening = Aperture::Window {
+        width: w + stroke,
+        height: h + stroke,
+        radius: radius.round() as i64 + stroke / 2,
+    };
+    Ok(())
+}

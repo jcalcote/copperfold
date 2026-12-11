@@ -118,6 +118,7 @@ fn size_mm(native: f64) -> Result<String, ExportError> {
 
 #[derive(Clone)]
 enum Item {
+    Region(Vec<P>),
     Flash {
         shape: &'static str,
         width: f64,
@@ -140,6 +141,7 @@ enum Item {
 impl Item {
     fn aperture(&self) -> Result<String, ExportError> {
         match self {
+            Self::Region(_) => Ok("C,0.001".into()),
             Self::RoundedFlash {
                 width,
                 height,
@@ -200,7 +202,7 @@ fn items_for_layer(state: &ProjectState, layer: &str) -> Vec<Item> {
     } else {
         shapes
     };
-    shapes
+    let mut items: Vec<_> = shapes
         .into_iter()
         .filter(|s| s.layers & bit != 0)
         .map(|shape| match shape.shape {
@@ -234,7 +236,29 @@ fn items_for_layer(state: &ProjectState, layer: &str) -> Vec<Item> {
                 to,
             },
         })
-        .collect()
+        .collect();
+    if layer.ends_with("_paste") || layer.ends_with("_mask") {
+        for path in crate::solder_mask::process_artwork(
+            state,
+            bit,
+            layer.ends_with("_paste"),
+            crate::assembly::job_variant(state),
+        ) {
+            let mut points: Vec<_> = path.vertices.into_iter().map(P::from).collect();
+            if path.filled {
+                points.push(points[0]);
+                items.push(Item::Region(points.clone()));
+            }
+            if path.width > 0 {
+                items.extend(points.windows(2).map(|p| Item::Draw {
+                    width: path.width as f64,
+                    from: p[0],
+                    to: p[1],
+                }));
+            }
+        }
+    }
+    items
 }
 
 fn outline_items(state: &ProjectState) -> Vec<Item> {
@@ -290,6 +314,17 @@ fn gerber(items: &[Item], title: &str) -> Result<Vec<u8>, ExportError> {
         let id = aperture_ids[&item.aperture()?];
         output.push_str(&format!("D{id}*\n"));
         match item {
+            Item::Region(points) => {
+                output.push_str("G36*\n");
+                for (index, p) in points.iter().enumerate() {
+                    output.push_str(&format!(
+                        "{}{}*\n",
+                        coord(*p)?,
+                        if index == 0 { "D02" } else { "D01" }
+                    ));
+                }
+                output.push_str("G37*\n");
+            }
             Item::Flash { at, .. } | Item::RoundedFlash { at, .. } => {
                 output.push_str(&format!("{}D03*\n", coord(*at)?))
             }
@@ -343,11 +378,8 @@ pub(crate) fn board_drills(state: &ProjectState) -> Result<DrillFiles, ExportErr
         .into_iter()
         .filter_map(|s| s.drill)
         .map(|(p, r)| (p, r * 2.));
-    let nonplated = state
-        .pcb
-        .board
-        .mounting_holes
-        .iter()
+    let nonplated = crate::geometry::nonplated_holes(state)
+        .into_iter()
         .map(|h| (P::from(h.position), h.diameter as f64));
     Ok([
         ("plated", drill_tools(plated)?),
@@ -437,10 +469,21 @@ pub fn generate(
             } else if matches!(layer.as_str(), "top_silkscreen" | "bottom_silkscreen") {
                 crate::legend::strokes(state, layer == "bottom_silkscreen")
                     .into_iter()
-                    .map(|s| Item::Draw {
-                        width: s.width,
-                        from: s.from,
-                        to: s.to,
+                    .map(|s| {
+                        if s.from.x == s.to.x && s.from.y == s.to.y {
+                            Item::Flash {
+                                shape: "C",
+                                width: s.width,
+                                height: s.width,
+                                at: s.from,
+                            }
+                        } else {
+                            Item::Draw {
+                                width: s.width,
+                                from: s.from,
+                                to: s.to,
+                            }
+                        }
                     })
                     .collect()
             } else {

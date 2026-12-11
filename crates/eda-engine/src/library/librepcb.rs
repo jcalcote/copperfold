@@ -204,6 +204,10 @@ fn footprint_pad(n: &Node, fp_id: Id, logical: &Node) -> Result<FootprintPad> {
         _ => bail!("unsupported corner radius"),
     };
     Ok(FootprintPad {
+        clearance: None,
+        paste_expansion: None,
+        zone_connect: None,
+        thermal_angle: None,
         footprint_only: false,
         corner_radius: None,
         process: None,
@@ -366,6 +370,7 @@ fn read_footprint(
         }
         ensure!(vertices.len() >= 2, "degenerate footprint legend");
         legend.push(eda_model::schematic::LegendLine {
+            bottom: false,
             id: native_id("legend", fp_id, object_id(polygon)?),
             width,
             vertices,
@@ -384,6 +389,11 @@ fn read_footprint(
     }
     Ok((
         Footprint {
+            mask_artwork: Vec::new(),
+            paste_artwork: Vec::new(),
+            keepouts: Vec::new(),
+            holes: Vec::new(),
+            process_windows: Vec::new(),
             id: fp_id,
             name: format!("{} ({})", package.value("name")?, footprint.value("name")?),
             pads,

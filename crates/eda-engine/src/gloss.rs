@@ -52,7 +52,9 @@ impl Neighborhood<'_> {
                 }
             } else {
                 for &s in &new {
-                    if separation(s, other.shape) < self.rules.copper_clearance as f64 {
+                    if separation(s, other.shape)
+                        < self.rules.copper_clearance.max(other.clearance) as f64
+                    {
                         return Some(SlideObstruction {
                             reason: "Copper clearance to another net",
                             object_id: other.object_id,
@@ -394,6 +396,7 @@ pub(super) fn slide_with_movable(
     let local = [SlideEnd::terminal(a, 1), SlideEnd::terminal(b, -1)];
     let fallback =
         (limit.is_none() && line.ends.iter().any(|end| end.follows_leg)).then_some(local);
+    let holes = crate::geometry::nonplated_holes(state);
     for ends in std::iter::once(line.ends).chain(fallback) {
         let candidate = SlideLine { ends, ..line };
         // A branch can require a dogleg instead of following its existing
@@ -412,7 +415,7 @@ pub(super) fn slide_with_movable(
         let end = segment_index + 1 + usize::from(ends[1].follows_leg);
         let mut new = vec![points[start], first, last, points[end]];
         new.dedup();
-        let clears_holes = state.pcb.board.mounting_holes.iter().all(|h| {
+        let clears_holes = holes.iter().all(|h| {
             new.windows(2).all(|p| {
                 separation(
                     region.segment(p),

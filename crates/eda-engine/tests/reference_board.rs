@@ -1570,6 +1570,7 @@ fn eco_stages_packages_by_their_extents_beyond_a_translated_board() {
         .find(|f| f.id == header)
         .unwrap();
     fp.legend.push(eda_model::schematic::LegendLine {
+        bottom: false,
         id: Id::new_v4(),
         width: 200_000,
         vertices: vec![

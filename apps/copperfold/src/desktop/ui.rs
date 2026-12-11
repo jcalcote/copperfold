@@ -6418,6 +6418,24 @@ fn draw_pcb_components(
             } else {
                 eda_engine::solder_mask::openings(state, &shapes, 1 << i, expansion)
             };
+            {
+                let variant = options
+                    .variant
+                    .and_then(|id| state.manifest.variants.get(&id));
+                for path in eda_engine::solder_mask::process_artwork(state, 1 << i, paste, variant)
+                {
+                    let points = path.vertices.iter().map(|&p| view.screen(p)).collect();
+                    super::symbol_art::draw_stroke(
+                        painter,
+                        &path,
+                        points,
+                        Stroke::new(
+                            path.width as f32 / NATIVE_PER_MM * view.camera.scale,
+                            color.gamma_multiply(0.5),
+                        ),
+                    );
+                }
+            }
             for land in openings {
                 draw_land(
                     painter,
@@ -6430,7 +6448,15 @@ fn draw_pcb_components(
             }
         }
     }
-    for hole in &state.pcb.board.mounting_holes {
+    for area in eda_engine::keepout::placed(state) {
+        if area.layers & ((options.top as u64) | ((options.bottom as u64) << 1)) != 0 {
+            painter.add(egui::Shape::closed_line(
+                area.contour.into_iter().map(|p| view.screen(p)).collect(),
+                Stroke::new(1., Color32::from_rgb(205, 112, 190)),
+            ));
+        }
+    }
+    for hole in eda_engine::geometry::nonplated_holes(state) {
         let radius = hole.diameter as f32 * view.camera.scale / (2.0 * NATIVE_PER_MM);
         painter.circle(
             view.screen(hole.position),

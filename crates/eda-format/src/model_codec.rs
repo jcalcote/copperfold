@@ -245,9 +245,9 @@ fn known_fields(kind: u8, stream: &str, tag: u16) -> Option<&'static [u16]> {
         (3, "Symbols/Data", 20) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]),
         (3, "Graphics/Data", 22) => Some(&[1, 2, 3, 4]),
         (3, "Pins/Data", 21) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]),
-        (4, "Graphics/Data", 32) => Some(&[1, 2, 3]),
-        (4, "Footprints/Data", 30) => Some(&[1]),
-        (4, "Pads/Data", 31) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]),
+        (4, "Graphics/Data", 32) => Some(&[1, 2, 3, 4]),
+        (4, "Footprints/Data", 30) => Some(&[1, 2, 3, 4, 5, 6]),
+        (4, "Pads/Data", 31) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]),
         _ => None,
     }
 }
@@ -683,6 +683,11 @@ fn electrical_code(value: ElectricalType) -> u16 {
         ElectricalType::PowerInput => 4,
         ElectricalType::PowerOutput => 5,
         ElectricalType::NoConnect => 6,
+        ElectricalType::OpenCollector => 8,
+        ElectricalType::OpenEmitter => 9,
+        ElectricalType::TriState => 10,
+        ElectricalType::Free => 11,
+        ElectricalType::Unspecified => 12,
     }
 }
 fn electrical_from_code(value: u16) -> Result<ElectricalType, FormatError> {
@@ -694,6 +699,11 @@ fn electrical_from_code(value: u16) -> Result<ElectricalType, FormatError> {
         4 => Ok(ElectricalType::PowerInput),
         5 => Ok(ElectricalType::PowerOutput),
         6 => Ok(ElectricalType::NoConnect),
+        8 => Ok(ElectricalType::OpenCollector),
+        9 => Ok(ElectricalType::OpenEmitter),
+        10 => Ok(ElectricalType::TriState),
+        11 => Ok(ElectricalType::Free),
+        12 => Ok(ElectricalType::Unspecified),
         _ => Err(FormatError::Invalid("pin electrical type".into())),
     }
 }
@@ -960,21 +970,53 @@ pub fn encode_footprints(model: &FootprintLibrary) -> Result<NativeDocument, For
     let mut doc = NativeDocument::new(4, model.id)?;
     doc.revision = model.revision;
     for footprint in &model.footprints {
-        stream_mut(&mut doc, "Footprints/Data").push(record(
-            30,
-            footprint.id,
-            vec![text(1, &footprint.name)],
-        ));
-        for line in &footprint.legend {
-            stream_mut(&mut doc, "Graphics/Data").push(record(
-                32,
-                line.id,
-                vec![
-                    uuid(1, footprint.id),
-                    number(2, line.width),
-                    points(3, &line.vertices)?,
-                ],
+        let mut fields = vec![text(1, &footprint.name)];
+        if !footprint.mask_artwork.is_empty() {
+            fields.push(text(
+                6,
+                &serde_json::to_string(&footprint.mask_artwork)
+                    .map_err(|e| FormatError::Invalid(e.to_string()))?,
             ));
+        }
+        if !footprint.paste_artwork.is_empty() {
+            fields.push(text(
+                5,
+                &serde_json::to_string(&footprint.paste_artwork)
+                    .map_err(|e| FormatError::Invalid(e.to_string()))?,
+            ));
+        }
+        if !footprint.keepouts.is_empty() {
+            fields.push(text(
+                4,
+                &serde_json::to_string(&footprint.keepouts)
+                    .map_err(|e| FormatError::Invalid(e.to_string()))?,
+            ));
+        }
+        if !footprint.holes.is_empty() {
+            fields.push(text(
+                3,
+                &serde_json::to_string(&footprint.holes)
+                    .map_err(|e| FormatError::Invalid(e.to_string()))?,
+            ));
+        }
+        if !footprint.process_windows.is_empty() {
+            fields.push(text(
+                2,
+                &serde_json::to_string(&footprint.process_windows)
+                    .map_err(|e| FormatError::Invalid(e.to_string()))?,
+            ));
+        }
+        stream_mut(&mut doc, "Footprints/Data").push(record(30, footprint.id, fields));
+        for line in &footprint.legend {
+            let mut fields = vec![
+                uuid(1, footprint.id),
+                number(2, line.width),
+                points(3, &line.vertices)?,
+            ];
+            if line.bottom {
+                fields.push(boolean(4, true));
+            }
+            stream_mut(&mut doc, "Graphics/Data").push(record(32, line.id, fields));
         }
         for pad in &footprint.pads {
             let mut fields = vec![
@@ -996,6 +1038,18 @@ pub fn encode_footprints(model: &FootprintLibrary) -> Result<NativeDocument, For
                     },
                 ),
             ];
+            if let Some(value) = pad.clearance {
+                fields.push(number(17, value));
+            }
+            if let Some(x) = pad.paste_expansion {
+                fields.push(number(14, x));
+            }
+            if let Some(z) = pad.zone_connect {
+                fields.push(small(15, z));
+            }
+            if let Some(a) = &pad.thermal_angle {
+                fields.push(text(16, a));
+            }
             if let Some(r) = pad.corner_radius {
                 fields.push(number(11, r));
             }
@@ -1027,7 +1081,40 @@ pub fn decode_footprints(doc: &NativeDocument) -> Result<FootprintLibrary, Forma
         .iter()
         .filter(|row| row.tag == 30)
         .map(|row| {
+            let process_windows: Vec<eda_model::schematic::ProcessWindow> = optional(row, 2, 5)?
+                .map(|_| {
+                    serde_json::from_str(&read_text(row, 2)?)
+                        .map_err(|e| FormatError::Invalid(e.to_string()))
+                })
+                .transpose()?
+                .unwrap_or_default();
+            if process_windows.iter().any(|w| !w.valid()) {
+                return Err(FormatError::Invalid(
+                    "invalid footprint stencil window".into(),
+                ));
+            }
             Ok(Footprint {
+                mask_artwork: optional(row, 6, 5)?
+                    .map(serde_json::from_slice)
+                    .transpose()
+                    .map_err(|e| FormatError::Invalid(e.to_string()))?
+                    .unwrap_or_default(),
+                paste_artwork: optional(row, 5, 5)?
+                    .map(serde_json::from_slice)
+                    .transpose()
+                    .map_err(|e| FormatError::Invalid(e.to_string()))?
+                    .unwrap_or_default(),
+                keepouts: optional(row, 4, 5)?
+                    .map(serde_json::from_slice)
+                    .transpose()
+                    .map_err(|e| FormatError::Invalid(e.to_string()))?
+                    .unwrap_or_default(),
+                holes: optional(row, 3, 5)?
+                    .map(serde_json::from_slice)
+                    .transpose()
+                    .map_err(|e| FormatError::Invalid(e.to_string()))?
+                    .unwrap_or_default(),
+                process_windows,
                 legend: vec![],
                 id: row.id,
                 name: read_text(row, 1)?,
@@ -1048,6 +1135,7 @@ pub fn decode_footprints(doc: &NativeDocument) -> Result<FootprintLibrary, Forma
         footprints[*index]
             .legend
             .push(eda_model::schematic::LegendLine {
+                bottom: optional(row, 4, 1)?.is_some_and(|b| b == [1]),
                 id: row.id,
                 width: read_number(row, 2)?,
                 vertices: read_points(row, 3)?,
@@ -1069,6 +1157,14 @@ pub fn decode_footprints(doc: &NativeDocument) -> Result<FootprintLibrary, Forma
             _ => return Err(FormatError::Invalid("pad shape".into())),
         };
         footprints[*index].pads.push(FootprintPad {
+            clearance: read_optional_number(row, 17)?,
+            paste_expansion: read_optional_number(row, 14)?,
+            zone_connect: optional(row, 15, 6)?
+                .map(|_| read_small(row, 15))
+                .transpose()?,
+            thermal_angle: optional(row, 16, 5)?
+                .map(|_| read_text(row, 16))
+                .transpose()?,
             footprint_only: optional(row, 13, 1)?.is_some_and(|b| b == [1]),
             corner_radius: read_optional_number(row, 11)?,
             process: optional(row, 12, 5)?

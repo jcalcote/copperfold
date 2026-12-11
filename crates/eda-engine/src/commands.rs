@@ -1451,19 +1451,20 @@ pub(crate) fn bind_library_pins(
 ) -> Result<(), EngineError> {
     for pin in &symbol.pins {
         for number in pin.pad_numbers() {
-            let pad = fp
-                .pads
-                .iter()
-                .find(|p| &p.number == number)
-                .ok_or(EngineError::MissingLibraryObject)?;
-            let binding = eda_model::PinBinding {
-                id: Id::new_v4(),
-                component_id: component,
-                symbol_pin_id: pin.id,
-                footprint_pad_id: pad.id,
-            };
-            changed.push(binding.id);
-            bindings.push(binding);
+            let mut matching = fp.pads.iter().filter(|p| &p.number == number).peekable();
+            if matching.peek().is_none() {
+                return Err(EngineError::MissingLibraryObject);
+            }
+            for pad in matching {
+                let binding = eda_model::PinBinding {
+                    id: Id::new_v4(),
+                    component_id: component,
+                    symbol_pin_id: pin.id,
+                    footprint_pad_id: pad.id,
+                };
+                changed.push(binding.id);
+                bindings.push(binding);
+            }
         }
     }
     Ok(())

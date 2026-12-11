@@ -25,9 +25,24 @@ pub fn openings(
         )
         .collect();
     let process = process_windows(state, false);
-    offset_lands(shapes, layer, &process, |s| {
+    let mut apertures = offset_lands(shapes, layer, &process, |s| {
         lands.get(&s.object_id).copied()
-    })
+    });
+    for (hole, margin) in crate::geometry::footprint_bores(state) {
+        let radius = hole.diameter as f64 / 2. + margin.unwrap_or(expansion) as f64;
+        if radius > 0. {
+            apertures.push(Copper {
+                clearance: 0,
+                object_id: hole.id,
+                net_id: None,
+                layers: layer,
+                drill: None,
+                shape: Shape::Circle(hole.position.into(), radius),
+            });
+        }
+    }
+    append_drawn_windows(state, layer, false, &Default::default(), &mut apertures);
+    apertures
 }
 
 /// Stencil apertures belong to single-sided, undrilled surface-mount pads.
@@ -70,13 +85,135 @@ pub fn variant_paste_openings(
         .map(|p| (p.id, p.paste_expansion.unwrap_or(expansion)))
         .collect();
     let process = process_windows(state, true);
-    offset_lands(shapes, layer, &process, |s| {
+    let mut apertures = offset_lands(shapes, layer, &process, |s| {
         if s.layers == layer && s.drill.is_none() {
             pads.get(&s.object_id).copied()
         } else {
             None
         }
-    })
+    });
+    append_drawn_windows(state, layer, true, &omitted, &mut apertures);
+    apertures
+}
+
+pub fn process_artwork(
+    state: &ProjectState,
+    layer: u64,
+    paste: bool,
+    variant: Option<&eda_model::project::AssemblyVariant>,
+) -> Vec<eda_model::schematic::SymbolStroke> {
+    let mut result = Vec::new();
+    let defs: HashMap<_, _> = state
+        .footprints
+        .footprints
+        .iter()
+        .filter(|fp| {
+            if paste {
+                !fp.paste_artwork.is_empty()
+            } else {
+                !fp.mask_artwork.is_empty()
+            }
+        })
+        .map(|fp| (fp.id, fp))
+        .collect();
+    if defs.is_empty() {
+        return result;
+    }
+    for component in &state.pcb.components {
+        if layer != (if component.bottom { 2 } else { 1 })
+            || paste
+                && variant.is_some_and(|v| {
+                    v.vary_paste
+                        && v.parts
+                            .get(&component.source_component_id)
+                            .is_some_and(|p| p.not_fitted)
+                })
+        {
+            continue;
+        }
+        if let Some(fp) = defs.get(&component.footprint_id) {
+            for path in if paste {
+                &fp.paste_artwork
+            } else {
+                &fp.mask_artwork
+            } {
+                let mut path = path.clone();
+                for p in &mut path.vertices {
+                    let delta = crate::geometry::rotate(*p, component.rotation, component.bottom);
+                    *p = eda_model::Point::new(
+                        component.position.x + delta.x,
+                        component.position.y + delta.y,
+                    );
+                }
+                result.push(path);
+            }
+        }
+    }
+    result
+}
+
+fn append_drawn_windows(
+    state: &ProjectState,
+    layer: u64,
+    paste: bool,
+    omitted: &std::collections::HashSet<Id>,
+    apertures: &mut Vec<Copper>,
+) {
+    let definitions: HashMap<_, _> = state
+        .footprints
+        .footprints
+        .iter()
+        .filter(|fp| !fp.process_windows.is_empty())
+        .map(|fp| (fp.id, fp))
+        .collect();
+    if definitions.is_empty() {
+        return;
+    }
+    for component in &state.pcb.components {
+        if layer != (if component.bottom { 2 } else { 1 }) || omitted.contains(&component.id) {
+            continue;
+        }
+        let Some(fp) = definitions.get(&component.footprint_id) else {
+            continue;
+        };
+        for window in fp
+            .process_windows
+            .iter()
+            .filter(|w| if paste { w.paste } else { w.mask })
+        {
+            let offset =
+                crate::geometry::rotate(window.position, component.rotation, component.bottom);
+            let (x, y) = (
+                (component.position.x + offset.x) as f64,
+                (component.position.y + offset.y) as f64,
+            );
+            let (w, h) = if matches!(component.rotation, 90 | 270) {
+                (window.height, window.width)
+            } else {
+                (window.width, window.height)
+            };
+            let lo = P {
+                x: x - w as f64 / 2.,
+                y: y - h as f64 / 2.,
+            };
+            let hi = P {
+                x: x + w as f64 / 2.,
+                y: y + h as f64 / 2.,
+            };
+            apertures.push(Copper {
+                clearance: 0,
+                object_id: component.id,
+                net_id: None,
+                layers: layer,
+                drill: None,
+                shape: if window.radius == 0 {
+                    Shape::Rect(lo, hi)
+                } else {
+                    Shape::RoundedRect(lo, hi, window.radius as f64)
+                },
+            });
+        }
+    }
 }
 
 // A drawn process opening belongs to the footprint, independent of board-rule expansion.

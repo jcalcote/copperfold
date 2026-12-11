@@ -152,6 +152,13 @@ pub(crate) fn compile_islands(state: &ProjectState, join_labels: bool) -> Vec<Co
             .find(|s| s.id == component.symbol_id)
         {
             for pin in &symbol.pins {
+                // A hidden NC still maps to a package pad, but cannot pick up
+                // a wire or another pin at its incidental drawing position.
+                if pin.hidden
+                    && pin.electrical_type == eda_model::schematic::ElectricalType::NoConnect
+                {
+                    continue;
+                }
                 let point = pin_position(component, pin.position);
                 if let Some(net) = &pin.hidden_net {
                     power_nodes.push((component, pin, net, point));

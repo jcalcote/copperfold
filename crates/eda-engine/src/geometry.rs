@@ -38,6 +38,7 @@ impl Shape {
 
 #[derive(Clone, Copy, Debug)]
 pub struct Copper {
+    pub clearance: i64,
     pub object_id: Id,
     pub net_id: Option<Id>,
     pub layers: u64,
@@ -52,7 +53,7 @@ pub(super) fn touches_other_net(a: Copper, b: Copper, clearance: f64, drill_gap:
     {
         return false;
     }
-    separation(a.shape, b.shape) < clearance
+    separation(a.shape, b.shape) < clearance.max(a.clearance.max(b.clearance) as f64)
         || a.drill
             .is_some_and(|(p, r)| separation(Shape::Circle(p, r), b.shape) < drill_gap)
         || b.drill
@@ -102,6 +103,54 @@ pub fn placed_footprint_corners(
             component.position.y + offset.y,
         )
     })
+}
+
+/// Board holes and the round nonplated bores of placed footprints.
+pub fn nonplated_holes(state: &ProjectState) -> Vec<eda_model::pcb::MountingHole> {
+    let mut holes = state.pcb.board.mounting_holes.clone();
+    for (hole, _) in footprint_bores(state) {
+        holes.push(hole);
+    }
+    holes
+}
+
+pub(crate) fn footprint_bores(
+    state: &ProjectState,
+) -> Vec<(eda_model::pcb::MountingHole, Option<i64>)> {
+    use sha2::{Digest, Sha256};
+    let definitions: HashMap<_, _> = state
+        .footprints
+        .footprints
+        .iter()
+        .filter(|f| !f.holes.is_empty())
+        .map(|f| (f.id, &f.holes))
+        .collect();
+    let mut holes = Vec::new();
+    if definitions.is_empty() {
+        return holes;
+    }
+    for c in &state.pcb.components {
+        let Some(local) = definitions.get(&c.footprint_id) else {
+            continue;
+        };
+        for (index, h) in local.iter().enumerate() {
+            let delta = rotate(h.position, c.rotation, c.bottom);
+            let mut digest = Sha256::new();
+            digest.update(c.id.as_bytes());
+            digest.update(c.footprint_id.as_bytes());
+            digest.update((index as u64).to_le_bytes());
+            let id = Id::from_bytes(digest.finalize()[..16].try_into().unwrap());
+            holes.push((
+                eda_model::pcb::MountingHole {
+                    id,
+                    position: Point::new(c.position.x + delta.x, c.position.y + delta.y),
+                    diameter: h.diameter,
+                },
+                h.mask_expansion,
+            ));
+        }
+    }
+    holes
 }
 
 pub fn copper(state: &ProjectState) -> Vec<Copper> {
@@ -180,6 +229,7 @@ fn build_copper(state: &ProjectState, tracks: &[eda_model::Track]) -> Vec<Copper
             pad.layer_mask & 3
         };
         shapes.push(Copper {
+            clearance: pad.clearance.unwrap_or(0),
             object_id: pcb_pad.id,
             net_id: pcb_pad.net_id,
             layers,
@@ -195,6 +245,7 @@ fn build_copper(state: &ProjectState, tracks: &[eda_model::Track]) -> Vec<Copper
         };
         for segment in track.vertices.windows(2) {
             shapes.push(Copper {
+                clearance: 0,
                 object_id: track.id,
                 net_id: Some(track.net_id),
                 layers: layer,
@@ -210,6 +261,7 @@ fn build_copper(state: &ProjectState, tracks: &[eda_model::Track]) -> Vec<Copper
     for via in &state.pcb.vias {
         let center = P::from(via.position);
         shapes.push(Copper {
+            clearance: 0,
             object_id: via.id,
             net_id: Some(via.net_id),
             layers: via.layer_mask & 3,

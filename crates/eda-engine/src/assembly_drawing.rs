@@ -48,7 +48,7 @@ pub fn drawing(state: &ProjectState, bottom: bool) -> String {
         "<polygon points=\"{points}\" fill=\"white\" stroke=\"#333\" stroke-width=\"0.16\"/>"
     )
     .unwrap();
-    for hole in &state.pcb.board.mounting_holes {
+    for hole in crate::geometry::nonplated_holes(state) {
         let (x, y) = project(hole.position);
         let radius = hole.diameter as f64 * MM / 2.;
         writeln!(svg,r##"<circle class="mounting-hole" cx="{x:.6}" cy="{y:.6}" r="{radius:.6}" fill="white" stroke="#555" stroke-width="0.1"/>"##).unwrap();
@@ -111,7 +111,7 @@ pub fn drawing(state: &ProjectState, bottom: bool) -> String {
                 writeln!(svg,r##"<circle class="pin-one" cx="{x:.6}" cy="{y:.6}" r="0.10" fill="#222"><title>Pad 1</title></circle>"##).unwrap();
             }
         }
-        for line in &fp.legend {
+        for line in fp.legend.iter().filter(|l| !l.bottom) {
             let points = line
                 .vertices
                 .iter()

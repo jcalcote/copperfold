@@ -22,7 +22,7 @@ Altium also documents 34 separately placeable IEEE graphics in the schematic lib
 
 ## Implementation and first acceptance fixtures
 
-The KiCad package importer accepts line, clock, inverted and inverted-clock pins. The ESP32-C3 shows clock wedges on XTAL_N and XTAL_P. A native pin can retain an outside inversion bubble while its inside clock wedge is stored as artwork. Imported whole-name KiCad negation (for example, `~{OE}`) displays as an overbar on the schematic. Partial name negation remains open. Native editing of the four annotation positions and the remaining marks are open. [Importer](../../crates/eda-engine/src/library/kicad/geometry.rs) · [ESP32-C3 evidence](workflow-matrix.md#snapmagic-downloaded-part-import)
+The KiCad package importer accepts line, clock, inverted, inverted-clock, active-low input and active-low output pin graphics. Hidden non-power pins carry their source role and remain invisible on the sheet. The ESP32-C3 shows clock wedges on XTAL_N and XTAL_P. A native pin can retain an outside inversion bubble while its inside clock wedge is stored as artwork. Imported whole-name KiCad negation (for example, `~{OE}`) displays as an overbar on the schematic. Partial name negation remains open. Native editing of the four annotation positions and the remaining marks are open. [Importer](../../crates/eda-engine/src/library/kicad/geometry.rs) · [ESP32-C3 evidence](workflow-matrix.md#snapmagic-downloaded-part-import)
 
 | Project-owned fixture | Acceptance check |
 | --- | --- |

@@ -166,9 +166,8 @@ pub fn mapped_footprint_pads(
         return footprint
             .pads
             .iter()
-            .find(|p| p.number == number)
+            .filter(|p| p.number == number)
             .map(|p| p.id)
-            .into_iter()
             .collect();
     }
     bindings
@@ -288,7 +287,7 @@ pub fn propose(state: &ProjectState, revision: ProjectRevision) -> EcoProposal {
                                         assembly_accessible: false,
                                         mask_expansion: pad.mask_expansion,
                                         testpoints: [false; 4],
-                                        paste_expansion: None,
+                                        paste_expansion: pad.paste_expansion,
                                         id: Id::new_v4(),
                                         component_id: *existing_id,
                                         footprint_pad_id: pad.id,
@@ -296,16 +295,21 @@ pub fn propose(state: &ProjectState, revision: ProjectRevision) -> EcoProposal {
                                         net_id: None,
                                     },
                                     |old| {
-                                        let prior_margin = previous_model
-                                            .and_then(|fp| {
-                                                fp.pads
-                                                    .iter()
-                                                    .find(|p| p.id == old.footprint_pad_id)
-                                            })
-                                            .and_then(|p| p.mask_expansion);
+                                        let prior = previous_model.and_then(|fp| {
+                                            fp.pads.iter().find(|p| p.id == old.footprint_pad_id)
+                                        });
                                         PcbPad {
                                             footprint_pad_id: pad.id,
-                                            mask_expansion: if old.mask_expansion == prior_margin {
+                                            paste_expansion: if old.paste_expansion
+                                                == prior.and_then(|p| p.paste_expansion)
+                                            {
+                                                pad.paste_expansion
+                                            } else {
+                                                old.paste_expansion
+                                            },
+                                            mask_expansion: if old.mask_expansion
+                                                == prior.and_then(|p| p.mask_expansion)
+                                            {
                                                 pad.mask_expansion
                                             } else {
                                                 old.mask_expansion
@@ -468,7 +472,7 @@ pub fn propose(state: &ProjectState, revision: ProjectRevision) -> EcoProposal {
                             assembly_accessible: false,
                             mask_expansion: pad.mask_expansion,
                             testpoints: [false; 4],
-                            paste_expansion: None,
+                            paste_expansion: pad.paste_expansion,
                             id: Id::new_v4(),
                             component_id: pcb_id,
                             footprint_pad_id: pad.id,

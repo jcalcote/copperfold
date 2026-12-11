@@ -198,7 +198,7 @@ impl DesktopApp {
                     ));
             }
         }
-        for h in &s.pcb.board.mounting_holes {
+        for h in eda_engine::geometry::nonplated_holes(s) {
             groups.entry(("Nonplated", h.diameter)).or_default().push((
                 "Hole".into(),
                 h.id,

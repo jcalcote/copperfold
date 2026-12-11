@@ -60,7 +60,7 @@ impl Solver {
     }
 
     fn conflicts(&self, driver: &Copper, shape: Shape) -> bool {
-        separation(driver.shape, shape) < self.rules.copper_clearance as f64
+        separation(driver.shape, shape) < self.rules.copper_clearance.max(driver.clearance) as f64
             || driver.drill.is_some_and(|(p, r)| {
                 separation(Shape::Circle(p, r), shape) < self.rules.drill_copper_clearance as f64
             })
@@ -216,6 +216,7 @@ impl Solver {
                 .windows(2)
                 .filter(|p| !original.vertices.windows(2).any(|old| old == *p))
                 .map(|p| Copper {
+                    clearance: 0,
                     object_id: original.id,
                     net_id: Some(original.net_id),
                     layers: layer(&original),
@@ -254,7 +255,7 @@ fn shove_offsets(
             Shape::Capsule(p, q, r) => (p, q, r),
             _ => return Err(PINNED),
         };
-        let clearance = (r + rules.copper_clearance as f64).max(
+        let clearance = (r + rules.copper_clearance.max(hit.clearance) as f64).max(
             hit.drill
                 .map_or(0., |(_, r)| r + rules.drill_copper_clearance as f64),
         );
@@ -327,6 +328,13 @@ pub(crate) fn settle_route(state: &mut ProjectState, new_ids: &[Id]) -> Result<V
         .map(Into::into)
         .collect();
     let all = copper(state);
+    if crate::keepout::violations(state, &all)
+        .iter()
+        .any(|(_, id, _)| new_ids.contains(id))
+    {
+        return Err(EngineError::SlideBlocked("Footprint keepout"));
+    }
+    let holes = crate::geometry::nonplated_holes(state);
     for part in all.iter().filter(|s| new_ids.contains(&s.object_id)) {
         let (inside, gap) = board_distance(part.shape, &outline);
         if !inside || gap < solver.rules.board_edge_clearance as f64 {
@@ -341,7 +349,7 @@ pub(crate) fn settle_route(state: &mut ProjectState, new_ids: &[Id]) -> Result<V
                 return Err(PINNED);
             }
         }
-        if state.pcb.board.mounting_holes.iter().any(|h| {
+        if holes.iter().any(|h| {
             separation(
                 Shape::Circle(h.position.into(), h.diameter as f64 / 2.),
                 part.shape,

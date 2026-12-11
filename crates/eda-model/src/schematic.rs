@@ -290,6 +290,11 @@ pub enum ElectricalType {
     PowerInput,
     PowerOutput,
     NoConnect,
+    OpenCollector,
+    OpenEmitter,
+    TriState,
+    Free,
+    Unspecified,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -515,18 +520,89 @@ pub struct InversionBubble {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LegendLine {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub bottom: bool,
     pub id: Id,
     pub width: i64,
     pub vertices: Vec<Point>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProcessWindow {
+    pub mask: bool,
+    pub paste: bool,
+    pub position: Point,
+    pub width: i64,
+    pub height: i64,
+    pub radius: i64,
+}
+impl ProcessWindow {
+    pub fn valid(&self) -> bool {
+        if !self.mask && !self.paste {
+            return false;
+        }
+        self.width > 0
+            && self.height > 0
+            && (0..=self.width.min(self.height) / 2).contains(&self.radius)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FootprintHole {
+    pub position: Point,
+    pub diameter: i64,
+    pub mask_expansion: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FootprintKeepout {
+    pub polygon: Vec<Point>,
+    pub layers: u64,
+    pub tracks: bool,
+    pub vias: bool,
+    pub pads: bool,
+    pub pours: bool,
+    pub footprints: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Footprint {
+    /// Positive paste regions and strokes, in footprint-local coordinates.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub paste_artwork: Vec<SymbolStroke>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mask_artwork: Vec<SymbolStroke>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keepouts: Vec<FootprintKeepout>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub holes: Vec<FootprintHole>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub process_windows: Vec<ProcessWindow>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub legend: Vec<LegendLine>,
     pub id: Id,
     pub name: String,
     pub pads: Vec<FootprintPad>,
+}
+
+impl Footprint {
+    pub fn valid_process_geometry(&self) -> bool {
+        self.process_windows.iter().all(ProcessWindow::valid)
+            && self.holes.iter().all(|h| h.diameter > 0)
+            && self
+                .paste_artwork
+                .iter()
+                .chain(&self.mask_artwork)
+                .all(|path| {
+                    path.width >= 0
+                        && (path.width > 0 || path.filled)
+                        && path.vertices.len() >= if path.filled { 3 } else { 2 }
+                })
+            && self
+                .keepouts
+                .iter()
+                .all(|k| matches!(k.layers, 1..=3) && (3..=2048).contains(&k.polygon.len()))
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -557,6 +633,16 @@ pub struct PadProcess {
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FootprintPad {
+    /// Local minimum copper clearance in native units.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clearance: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paste_expansion: Option<i64>,
+    /// KiCad zone connection and thermal-spoke angle, retained for copper fills.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zone_connect: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thermal_angle: Option<String>,
     /// The source package contains this land but the source symbol gives it no pin.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub footprint_only: bool,
@@ -582,8 +668,10 @@ impl FootprintPad {
             self.shape == PadShape::RoundedRectangle
                 && (0..=self.width.min(self.height) / 2).contains(&r)
         }) && self.process.is_none_or(|process| {
-            self.drill == 0
-                && matches!(self.layer_mask, 1 | 2)
+            (self.drill == 0 && matches!(self.layer_mask, 1 | 2)
+                || self.layer_mask == 3
+                    && process.mask == Aperture::Closed
+                    && process.paste == Aperture::Closed)
                 && [process.mask, process.paste]
                     .iter()
                     .all(|opening| match *opening {
