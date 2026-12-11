@@ -459,3 +459,16 @@ Altium exposes supplier information on the selected manufacturer part. Copperfol
 | Desktop interaction | Used the visible desktop-owned session through attached CLI/MCP clients. The existing file chooser and component placement entries did not change. | Mouse targets, keyboard completion, cancel and alternate menu paths were not independently exercised in this pass. |
 
 References checked 2026-12-10. [Altium KiCad import](https://www.altium.com/documentation/altium-designer/design-tools-interfacing/kicad-import) · [Copperfold per-part evidence and remaining cases](../verification/library-import/kicad-corpus.md#connectivity-and-land-patterns--2026-12-10)
+
+## First-board editing gestures · 2026-12-10
+
+Tested in the Linux desktop on an isolated X11 display with a writable copy of routed Power IO. Each row records the design change and how it was made. [Public references and interaction contract](ui.md#pausing-a-first-board-gesture-for-properties) · [Earlier menu and keyboard acceptance](../verification/logic-light/interactions.md)
+
+| Gesture | Design result | Observed interaction |
+| --- | --- | --- |
+| Place a component | A second resistor appeared horizontally with the edited 22k value. Undo removed it. | Selected 1k in Components, clicked Place, rotated with Space, pressed Tab, edited Value, clicked canvas Resume and placed on the sheet. Esc ended repeated placement. |
+| Draw a wire | A stub committed with the vertical leg first. Undo removed the whole wire. A separate straight stub committed from the Active Bar and was also undoable. | Started with sequential P, W, clicked an anchor and pressed Tab. Selected Vertical first, clicked empty canvas and pressed Backspace while paused. Esc resumed. Enter anchored the end, Esc finished the wire and a second Esc left Wire. Tested the Active Bar exit on the straight stub. |
+| Move a footprint | J1 followed the new pickup position and rotated by one quarter-turn as one undoable edit. After undo, the original pad alignment and connections returned. | Grabbed J1 by a pad, dragged, pressed Tab and released while paused. Switched off connected tracks, rotated, resumed with Esc and clicked to place. A second run used Shift+F1 → Edit move properties and canvas Resume. The status bar reported “Placed J1”. |
+| Route copper | A new top-layer GND track committed in one edit. Dropping a subsequent unfinished connection left the first track in place. Undo restored zero DRC findings and an empty ECO. | Ctrl+W, click J1 pad and an anchor, Tab, change conflict mode, Esc to resume, Backspace, click a new bend, Enter to commit. Esc twice on a subsequent pending connection dropped the preview and exited Interactive Routing. |
+
+A desktop regression also sends pointer clicks, Space, Backspace and Enter during paused wire and route previews, checks the stored drawing coordinate and pending vertices, and exercises both stages of Esc. The Linux runs sampled the entries above. Other entry points, native Windows/macOS gesture delivery and comparison in a live Altium session were not exercised in this pass.

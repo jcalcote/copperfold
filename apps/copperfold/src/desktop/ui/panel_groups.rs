@@ -433,7 +433,7 @@ impl DesktopApp {
         if inside || egui::Popup::is_any_open(ui.ctx()) {
             self.docks.hold_until[side] = now + 0.30;
         } else if (!self.docks.latched[side] && now > self.docks.hold_until[side])
-            || (ui.input(|i| i.pointer.any_pressed()) && self.pcb_ui.paused.is_none())
+            || (ui.input(|i| i.pointer.any_pressed()) && !self.placement_paused)
         {
             self.docks.peek[side] = false;
         }

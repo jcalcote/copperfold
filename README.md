@@ -2,59 +2,67 @@
 
 # Copperfold
 
-Copperfold is a free, open-source schematic capture and PCB layout application written in Rust. It is an independent project for people who want to design their own boards locally using workflows familiar to Altium Designer users. That goal shapes how you drag a wired component, review an engineering change order (ECO), or cross-probe a schematic pin to find its PCB pad.
+Copperfold is a free, open-source desktop application for schematic capture and PCB layout, written in Rust. It follows Altium Designer's editing conventions so that familiar actions carry over, from wiring a schematic to reviewing an engineering change order (ECO) before it touches the board.
 
-**Developer preview.** On Linux you can take a two-layer board from schematic capture and footprint assignment through ECO review, placement, manual routing, design-rule checks, and Gerber and NC drill output. Copperfold saves projects in its own native format. Altium file exchange is future work. [Desktop walkthrough](docs/verification/gate4-power-io/README.md) · [Workflow coverage and known gaps](docs/specs/workflow-matrix.md)
-
-The desktop editor, command-line interface, and built-in Model Context Protocol (MCP) server share one project session. An agent can edit the board you have open, and you can inspect and undo its change in the editor.
-
-## Build your first board
-
-Start Copperfold and choose **New Project…**. The Logic Light walkthrough takes you from a blank sheet to a five-part indicator board. It lists the actual pin connections, shows how to route a via using the layer tabs, and shows what a clean ECO and finished output job look like. [Build Logic Light](docs/verification/logic-light/README.md)
-
-Search for an orderable part by entering its manufacturer part number in **Components** and pressing **Enter**. The Datasheets.md public catalog works without an API key. Try `STM32F103C8T6` to preview its symbol and footprint, download its datasheet or place it on the sheet. [Catalog workflow](docs/specs/library-import.md#datasheetsmd-public-catalog)
-
-## Try the Power IO board
+**The 0.1.0 developer preview focuses on designing a two-layer board from a blank schematic through fabrication and assembly outputs.** Projects use Copperfold's native format and keep acquired symbols and footprints locally for offline editing. Altium project import and export are future work. The Linux desktop walkthroughs cover the full board journey. The project also targets Windows and macOS, where interactive verification is still pending. [Workflow coverage](docs/specs/workflow-matrix.md) · [Platform verification](docs/verification/gate6/README.md)
 
 ![Power IO schematic and routed PCB open side by side in Copperfold](docs/verification/paired-editors/restored-layout.png)
 
-The Power IO reference design has 17 components and seven nets on a 50 × 30 mm two-layer board. To try it on Linux, run these commands from the repository root with Rust installed. They build Copperfold and open a writable copy of the routed example. [Pinned Rust toolchain](rust-toolchain.toml) · [Routed Power IO project](fixtures/power_io_routed/README.md)
+## Run Copperfold
+
+From a checkout with Rust installed through rustup, run:
 
 ```sh
-cargo build --locked -p copperfold
-board_dir=$(mktemp -d)
-cp fixtures/power_io_routed/*.eda* "$board_dir/"
-./target/debug/copperfold "$board_dir/power_io.edaproj"
+cargo run --locked -p copperfold
 ```
 
-1. With **power_io.edasch** open, right-click its document tab and choose **Split Vertical** to see the schematic and PCB side by side.
-2. In the schematic pane, choose **Tools → Cross Probe** and click pin 1 of **J3**, the connector at the lower right of the sheet. The PCB pane centers on its +5V pad. Press **Esc** to leave the tool.
-3. In the Projects panel, double-click **fabrication.edaoutjob** and choose **Generate content** under **Output Container** to inspect the Gerber and NC drill files.
+Choose **New Project…** to start on a blank schematic or **Open Project…** to open an existing `.edaproj`. For a guided first design, build **Logic Light**, a five-part indicator with a header, a logic gate, an LED, a resistor and a capacitor. The walkthrough includes pin connections, placement, routing a via, and generating a BOM and fabrication files. [Illustrated walkthrough](docs/verification/logic-light/README.md) · [Pinned Rust toolchain](rust-toolchain.toml)
 
-To try **Update PCB** from the beginning, substitute `fixtures/power_io` in the copy command above. That version has the populated schematic and an empty PCB. [Power IO starter](fixtures/power_io/README.md) · [Desktop walkthrough](docs/verification/gate4-power-io/README.md)
+### Try a completed board
 
-On a schematic, open **Components → Import Library Part…**. Choose **EasyEDA / LCSC** to search online by manufacturer part number (try `ESP32-C3`) or LCSC number (try `C2838500`). Select the result with the package you want, inspect its symbol, footprint and pin mapping, then choose **Import into project → Place**. Imported parts stay in the project for offline use.
+Power IO has 17 components and seven nets on a 50 × 30 mm board. From a Linux or macOS shell, open a writable copy:
 
-The same dialog offers the official LibrePCB catalog and **Import from File → Open ZIP…** for a modern KiCad symbol and footprint package, including downloads from SnapMagic. Choose **Folder…** for an extracted package. [Library coverage and limitations](docs/specs/library-import.md)
+```sh
+board_dir=$(mktemp -d)
+cp fixtures/power_io_routed/*.eda* "$board_dir/"
+cargo run --locked -p copperfold -- "$board_dir/power_io.edaproj"
+```
 
-For a smaller routing example, open a copy of `fixtures/catalog_power_io/design.edaproj` with its sibling documents. This is the four-component LED board with two headers, **D1**, and **R1**. [LED example](fixtures/catalog_power_io/README.md) · [Track and component drag examples](docs/verification/catalog-power-io/README.md)
+On Windows, copy the `fixtures/power_io_routed` directory and open its `power_io.edaproj` from Copperfold.
 
-Launch Copperfold and choose **New Project…**, enter a name and click **Create** to open a blank schematic. **Open Project…** opens an existing design. You can also pass a project file to the executable to open it directly. To start a project session without a window, use `copperfold --background <project.edaproj>`.
+1. Right-click the schematic tab and choose **Split Vertical**. In the schematic, choose **Tools → Cross Probe** and click pin 1 of **J3**. The PCB pane centers on its +5V pad. Press **Esc** to leave the tool.
+2. Open **fabrication.edaoutjob** from Projects. Choose **Generate content** under **Output Container** and inspect the generated files.
+3. To try the schematic-to-PCB transfer yourself, start with a copy of `fixtures/power_io`. It has the same design with an empty PCB. Choose **Design → Update PCB Document**, validate the changes and execute the ECO. [Routed Power IO](fixtures/power_io_routed/README.md) · [Empty-board walkthrough](docs/verification/gate4-power-io/README.md) · [Smaller LED example](fixtures/catalog_power_io/README.md)
 
-On Linux, run `python3 scripts/install_linux_desktop.py target/debug/copperfold` to add Copperfold to your application menu and register its taskbar icon. The menu entry opens the Projects screen. To use a release build, pass `target/release/copperfold` instead.
+## Find a part
 
-Linux is the platform used for the desktop walkthroughs. Windows x64 has a cross-built preview. Native Windows and macOS desktop verification is pending. [Platform status](docs/verification/gate6/README.md)
+| Starting point | What to do |
+| --- | --- |
+| Manufacturer part number | In **Components**, type `STM32F103C8T6` and press **Enter**. Manufacturer Part Search opens the public Datasheets.md catalog without an API key. Select the STMicroelectronics row, inspect the symbol and footprint, then place it or save individual assets, including the original PDF. |
+| Resistor value | Search for `20k` and filter by mount, package, tolerance and rated power. Copperfold checks individual catalog records and shows which candidates have enough data to establish a match. |
+| Library or downloaded file | In **Components → Import Library Part…**, choose the LibrePCB catalog, **EasyEDA / LCSC** for online lookup, or **Import from File** for a modern KiCad symbol-and-footprint ZIP or folder, including SnapMagic downloads. Review the pin-to-pad mapping before importing. |
+| Distributor information | Choose **Mouser** in Manufacturer Part Search to use a personal Search API key configured under **Preferences → Parts Providers**. **Search DigiKey** opens a browser search for the selected part. |
+
+Model availability and supported geometry vary by part. After acquisition, the project contains the editable native models. [Provider coverage](docs/specs/part-providers.md) · [Supported library formats and limits](docs/specs/library-import.md)
+
+## Edit and check a design
+
+- **Schematic.** Place and rotate parts, wire with orthogonal segments, move connected symbols, annotate designators, and navigate hierarchical sheets. Cross-probe a pin to its PCB pad. [Desktop editing](docs/specs/ui.md)
+- **PCB.** Review the ECO, place footprints, route manually across two copper layers, slide traces and inspect clearance feedback. During placement, wiring, footprint movement or routing, press **Tab** over the canvas to pause for Properties. Resume to continue the pending edit. **Shift+F1** shows shortcuts for the current stage. [Desktop interaction checks](docs/verification/logic-light/interactions.md)
+- **Verification and outputs.** Run schematic validation and board design-rule checks, locate findings, and generate Gerber, NC drill, BOM, pick-and-place and assembly outputs through an Output Job. Assembly variants can change fitted parts and their reported values. [Output formats](docs/specs/outputs.md) · [Assembly variants](docs/specs/assembly-variants.md)
 
 ## Use the CLI or connect an agent
 
-After closing the editor, run these commands in the same shell to check the example and export it. The CLI can also attach to an open session, so checks can use the current in-memory design.
+The desktop, CLI and built-in Model Context Protocol (MCP) server share one Rust engine and one project session. An attached agent can change a design while you watch and undo its edits. With the Power IO copy above, run:
 
 ```sh
 ./target/debug/copperfold cli "$board_dir/power_io.edaproj" drc
 ./target/debug/copperfold cli "$board_dir/power_io.edaproj" export "$board_dir/cam"
 ```
 
-For an MCP client, set the stdio server command to the absolute path of the built `copperfold` executable. Pass `mcp`, the absolute path to the project manifest, and `attach` as three arguments to work in the open desktop session. Use `background` to allow the server to open a closed project without a window. The `eda.project_get` tool returns the project and revision; edits carry the revision they were based on. [MCP tools](docs/specs/mcp.md) · [Session ownership](docs/specs/session.md)
+For a stdio MCP client, use the absolute path to the `copperfold` executable and pass `mcp`, the absolute manifest path, and `attach`. Use `background` to open a closed project without a window. The desktop is the default when launching Copperfold directly. [MCP tools](docs/specs/mcp.md) · [Session ownership](docs/specs/session.md)
+
+On Linux, `python3 scripts/install_linux_desktop.py target/debug/copperfold` installs an application-menu entry and icon for the built executable.
 
 ## Development
 

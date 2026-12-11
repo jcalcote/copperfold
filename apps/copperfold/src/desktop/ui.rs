@@ -691,6 +691,9 @@ impl DesktopApp {
                     self.status = "Drag canceled because the project changed".into();
                 }
                 self.pcb_ui.clear_gesture();
+                if self.tab == Tab::Pcb {
+                    self.placement_paused = false;
+                }
                 if self.revision != Some(response.project_revision)
                     && self.panes.probe.take().is_some()
                 {
@@ -1988,7 +1991,42 @@ impl DesktopApp {
                     )
                     .clicked()
             {
-                self.placement_paused = false;
+                self.resume_interaction();
+            }
+            return;
+        }
+        if self.tab.is_schematic() && self.tool == Tool::Wire {
+            ui.strong("Wire");
+            ui.label("Orthogonal bend");
+            ui.radio_value(&mut self.corner_forward, true, "Horizontal first");
+            ui.radio_value(&mut self.corner_forward, false, "Vertical first");
+            if self.placement_paused && ui.button("Resume").clicked() {
+                self.resume_interaction();
+            }
+            return;
+        }
+        if self.tab == Tab::Pcb
+            && self.dragging
+            && self.route_drag.is_none()
+            && let Some(c) = state
+                .pcb
+                .components
+                .iter()
+                .find(|c| Some(c.id) == self.selection.single())
+        {
+            ui.strong(format!("Move Component · {}", c.designator));
+            if ui
+                .checkbox(&mut self.connected_tracks, "Drag connected tracks")
+                .changed()
+                && self.connected_tracks
+            {
+                self.set_move_rotation(c.rotation);
+            }
+            if !self.connected_tracks && ui.button("Rotate 90°").clicked() {
+                self.set_move_rotation((self.preview_rotation + 90) % 360);
+            }
+            if self.placement_paused && ui.button("Resume").clicked() {
+                self.resume_interaction();
             }
             return;
         }
@@ -2012,11 +2050,8 @@ impl DesktopApp {
                     self.show_board_report = true;
                 }
             }
-            if self.pcb_ui.paused.is_some() && ui.button("Resume").clicked() {
-                self.pcb_ui.paused = None;
-                if sliding {
-                    self.status = "Click to place the slide · Esc to cancel".into();
-                }
+            if self.placement_paused && ui.button("Resume").clicked() {
+                self.resume_interaction();
             }
         }
         let mut grid_changed = false;
@@ -2252,7 +2287,7 @@ impl DesktopApp {
                         if self.placement_paused {
                             ui.label("Placement paused while you edit these fields.");
                             if ui.button("Resume Placement").clicked() {
-                                self.placement_paused = false;
+                                self.resume_interaction();
                             }
                         } else {
                             ui.label("Press Tab over the schematic to edit before placement.");
@@ -3171,11 +3206,19 @@ impl DesktopApp {
             }
             return;
         }
-        if step_layer && self.tab == Tab::Pcb && self.layer_shown(other_layer(self.layer)) {
+        if step_layer
+            && !self.placement_paused
+            && !self.command_help
+            && self.tab == Tab::Pcb
+            && self.layer_shown(other_layer(self.layer))
+        {
             self.activate_layer(other_layer(self.layer));
         }
         if self.tab == Tab::Pcb
             && self.tool == Tool::Select
+            && !self.dragging
+            && !self.placement_paused
+            && !self.command_help
             && !self.pcb_ui.popup_enabled
             && !ui.ctx().text_edit_focused()
             && let Some(pos) = response.hover_pos()
@@ -3191,18 +3234,20 @@ impl DesktopApp {
             }
         }
         let library_drag = response.dnd_hover_payload::<ComponentDrop>().is_some();
-        let preview_pointer = self
-            .pcb_ui
-            .paused
-            .or_else(|| response.hover_pos())
-            .or_else(|| {
-                library_drag
-                    .then(|| ui.input(|i| i.pointer.latest_pos()))
-                    .flatten()
-            });
-        let slide_pointer = self
-            .pcb_ui
-            .paused
+        if !self.placement_paused
+            && !self.command_help
+            && let Some(pointer) = response.hover_pos()
+        {
+            self.pause_position = view.native(pointer, 0.);
+        }
+        let frozen =
+            (self.placement_paused || self.command_help).then(|| view.screen(self.pause_position));
+        let preview_pointer = frozen.or_else(|| response.hover_pos()).or_else(|| {
+            library_drag
+                .then(|| ui.input(|i| i.pointer.latest_pos()))
+                .flatten()
+        });
+        let slide_pointer = frozen
             .or_else(|| response.interact_pointer_pos())
             .or_else(|| {
                 self.pcb_ui
@@ -3211,6 +3256,8 @@ impl DesktopApp {
                     .flatten()
             });
         if self.tab.is_schematic()
+            && !self.placement_paused
+            && !self.command_help
             && (response.hovered() || self.dragging)
             && !ui.ctx().text_edit_focused()
             && (self.tool == Tool::Component || (self.tool == Tool::Select && self.dragging))
@@ -3248,29 +3295,34 @@ impl DesktopApp {
                 (self.preview_rotation, self.preview_mirrored) = orientation;
             }
         }
-        if self.tab.is_schematic()
-            && matches!(self.tool, Tool::Component | Tool::Label)
+        if (self.tab.is_schematic()
+            && matches!(self.tool, Tool::Component | Tool::Label | Tool::Wire)
+            || self.tab == Tab::Pcb && (self.tool == Tool::Route || self.dragging))
+            && !self.placement_paused
+            && !self.command_help
+            && !ui.ctx().text_edit_focused()
             && response.hovered()
-            && ui.input(|input| input.key_pressed(egui::Key::Tab))
+            && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Tab))
         {
-            self.pause_position = view.native(response.hover_pos().unwrap(), self.grid);
-            self.placement_paused = true;
-            self.focus_label_name = self.tool == Tool::Label;
-            self.reveal(PanelTab::Properties);
-            self.status = "Placement paused; edit Properties, then Resume Placement".into();
+            self.pause_properties();
         }
         if self.dragging
             && self.route_drag.is_none()
             && self.tab == Tab::Pcb
             && !self.connected_tracks
+            && !self.placement_paused
+            && !self.command_help
             && self.wire_vertex_drag.is_none()
             && self.wire_segment_drag.is_none()
             && ui.input(|input| input.key_pressed(egui::Key::Space))
         {
-            self.preview_rotation = (self.preview_rotation + 90) % 360;
-            self.drag_offset = eda_engine::geometry::rotate(self.drag_offset, 90, false);
+            self.set_move_rotation((self.preview_rotation + 90) % 360);
         }
-        if self.dragging && ui.input(|i| i.pointer.button_pressed(egui::PointerButton::Secondary)) {
+        if self.dragging
+            && !self.command_help
+            && !self.placement_paused
+            && ui.input(|i| i.pointer.button_pressed(egui::PointerButton::Secondary))
+        {
             self.dragging = false;
             self.route_drag = None;
             self.pcb_ui.clear_gesture();
@@ -3606,16 +3658,23 @@ impl DesktopApp {
             }
         }
         let mut route_warning = None;
-        if self.placement_paused && self.tab.is_schematic() {
-            let anchor = view.screen(self.pause_position);
-            let pos = anchor.clamp(rect.min, rect.max - Vec2::new(85., 26.));
+        let paused = self.placement_paused;
+        if paused {
+            let anchor = if self.tab.is_schematic() {
+                view.screen(self.pause_position)
+            } else {
+                rect.center()
+            };
+            let pos = anchor.clamp(rect.min, (rect.max - Vec2::new(85., 26.)).max(rect.min));
             egui::Area::new(egui::Id::unique("paused placement"))
                 .fixed_pos(pos)
                 .movable(false)
                 .show(ui.ctx(), |ui| {
-                    let valid = self.tool != Tool::Label || !self.label.trim().is_empty();
-                    if ui.add_enabled(valid, egui::Button::new("Resume")).clicked() {
-                        self.placement_paused = false;
+                    if ui
+                        .add_enabled(self.can_resume(), egui::Button::new("Resume"))
+                        .clicked()
+                    {
+                        self.resume_interaction();
                     }
                 });
         }
@@ -3623,7 +3682,6 @@ impl DesktopApp {
             if self.tab.is_schematic()
                 && (self.tool == Tool::Component || library_drag)
                 && self.symbol.is_some()
-                && !self.placement_paused
             {
                 let position = view.native(pointer, self.grid);
                 if let Some(symbol) = state
@@ -4072,8 +4130,10 @@ impl DesktopApp {
             }
             return;
         }
+        if paused || self.command_help {
+            return;
+        }
         if self.label_canvas(ui, &response, &painter, &state, &view, &label_rects)
-            || self.pcb_ui.paused.is_some()
             || self.selection_gesture(ui, &response, &painter, &state, &view, &label_rects)
         {
             return;
@@ -4386,6 +4446,8 @@ impl DesktopApp {
                     && response.drag_stopped_by(egui::PointerButton::Primary))
                     || (self.pcb_ui.click_to_place && response.clicked()))
             {
+                // The subsequent snapshot refresh is our own commit, not an interrupted drag.
+                self.dragging = false;
                 let position =
                     Point::new(point.x + self.drag_offset.x, point.y + self.drag_offset.y);
                 if self.tab.is_schematic() {
@@ -4475,7 +4537,6 @@ impl DesktopApp {
                 } else if self.connected_tracks
                     && let Some(component_id) = self.selection.single()
                 {
-                    self.dragging = false;
                     if let Some(error) = slide_error {
                         self.status = error;
                     } else if self.execute_result(Command::DragPcbComponent {
@@ -4489,35 +4550,29 @@ impl DesktopApp {
                     .components
                     .iter()
                     .find(|component| Some(component.id) == self.selection.single())
-                {
-                    self.execute(Command::MovePcbComponent {
+                    && self.execute_result(Command::MovePcbComponent {
                         component_id: component.id,
                         position: coordinate(position),
                         rotation: self.preview_rotation,
                         bottom: component.bottom,
-                    });
+                    })
+                {
+                    self.status = format!("Placed {}", component.designator);
                 }
-                self.dragging = false;
                 self.pcb_ui.click_to_place = false;
                 self.wire_vertex_drag = None;
                 self.wire_segment_drag = None;
                 self.route_drag = None;
             }
             if response.clicked_by(egui::PointerButton::Secondary) {
-                match self.tool {
-                    Tool::Wire if self.path.len() >= 2 => self.commit_path(),
-                    Tool::Wire | Tool::Route if !self.path.is_empty() => {
-                        self.path.clear();
-                        self.route_legs.clear();
-                        self.status = "Connection dropped; choose another start point".into();
-                    }
-                    Tool::Select => {}
-                    _ => {
-                        self.tool = Tool::Select;
-                        self.placement_paused = false;
-                        self.path.clear();
-                        self.route_legs.clear();
-                    }
+                if self.finish_connection_stage() {
+                    return;
+                }
+                if self.tool != Tool::Select {
+                    self.tool = Tool::Select;
+                    self.placement_paused = false;
+                    self.path.clear();
+                    self.route_legs.clear();
                 }
             }
         }
@@ -4697,6 +4752,58 @@ impl DesktopApp {
             self.path.pop();
         }
     }
+    fn pause_properties(&mut self) {
+        self.placement_paused = true;
+        self.focus_label_name = self.tool == Tool::Label;
+        if self.tab == Tab::Pcb && self.dragging {
+            self.pcb_ui.click_to_place = true;
+        }
+        self.reveal(PanelTab::Properties);
+        self.status = "Paused · edit Properties, then resume".into();
+    }
+
+    fn can_resume(&self) -> bool {
+        self.tool != Tool::Label || !self.label.trim().is_empty()
+    }
+
+    fn resume_interaction(&mut self) {
+        if !self.can_resume() {
+            self.status = "Enter a net name before resuming placement".into();
+            return;
+        }
+        self.placement_paused = false;
+        self.status = if self.dragging {
+            "Click to place · Esc cancels"
+        } else {
+            "Resumed"
+        }
+        .into();
+    }
+
+    // Esc, right-click and the Active Bar act on the current stage first.
+    fn finish_connection_stage(&mut self) -> bool {
+        if self.path.is_empty() || !matches!(self.tool, Tool::Wire | Tool::Route) {
+            return false;
+        }
+        if self.tool == Tool::Wire {
+            self.commit_path();
+        } else {
+            self.path.clear();
+            self.route_legs.clear();
+            self.status = "Connection dropped · choose another start point".into();
+        }
+        true
+    }
+
+    fn set_move_rotation(&mut self, rotation: u16) {
+        self.drag_offset = eda_engine::geometry::rotate(
+            self.drag_offset,
+            (360 + rotation - self.preview_rotation) % 360,
+            false,
+        );
+        self.preview_rotation = rotation;
+    }
+
     fn editor_keys(&mut self, ui: &mut egui::Ui) {
         if self.drc_dialog || self.net_status_open {
             return;
@@ -4706,6 +4813,9 @@ impl DesktopApp {
             && ui.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::F1))
         {
             self.command_help = !self.command_help;
+            if self.command_help && self.tab == Tab::Pcb && self.dragging {
+                self.pcb_ui.click_to_place = true;
+            }
             return;
         }
         if self.command_help {
@@ -4714,10 +4824,23 @@ impl DesktopApp {
             }
             return;
         }
+        if self.placement_paused {
+            if !egui::Popup::is_any_open(ui.ctx())
+                && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+            {
+                if self.can_resume() {
+                    self.resume_interaction();
+                } else {
+                    self.bar_tool(Tool::Select);
+                    self.status = "Placement canceled".into();
+                }
+                ui.memory_mut(|m| m.stop_text_input());
+            }
+            return;
+        }
         if ui.input(|input| input.key_pressed(egui::Key::Escape)) {
             self.place_accelerator = false;
-            if self.tool == Tool::Wire && !self.path.is_empty() && !ui.ctx().text_edit_focused() {
-                self.commit_path();
+            if !ui.ctx().text_edit_focused() && self.finish_connection_stage() {
                 return;
             }
             if self.tool == Tool::RedefineOutline {
@@ -7284,6 +7407,90 @@ mod workspace_tests {
                 app.client.snapshot().unwrap().schematic.wires,
                 state.schematic.wires
             );
+        }
+    }
+
+    #[test]
+    fn paused_gestures_keep_anchors_and_do_not_commit_from_the_canvas() {
+        use super::{Client, DesktopApp, Host, SessionMode, Tool, egui};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("gesture.edaproj");
+        let initial = eda_engine::fixture::empty_project("Gesture");
+        eda_format::project_io::save_all(&path, &initial).unwrap();
+        let host = Host::start(&path, SessionMode::Visible).unwrap();
+        let mut app = DesktopApp::new(Client::attach(&path).unwrap(), Some(host));
+        let ctx = egui::Context::default();
+        let frame = |app: &mut DesktopApp, events| {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1000., 800.))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    app.editor_keys(ui);
+                    app.editor(ui);
+                },
+            )
+            .textures_delta
+            .clear();
+        };
+        let key = |key, pressed| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let pos = Pos2::new(520., 480.);
+        for (tab, tool) in [(Tab::Schematic, Tool::Wire), (Tab::Pcb, Tool::Route)] {
+            app.tab = tab;
+            app.bar_tool(tool);
+            frame(&mut app, vec![egui::Event::PointerMoved(pos)]);
+            let anchors = vec![Point::new(0, 0), Point::new(1_000_000, 0)];
+            app.path.clone_from(&anchors);
+            for pressed in [true, false] {
+                frame(&mut app, vec![key(egui::Key::Tab, pressed)]);
+            }
+            assert!(app.placement_paused);
+            let anchor = app.pause_position;
+            let next = pos + Vec2::new(180., 120.);
+            frame(&mut app, vec![egui::Event::PointerMoved(next)]);
+            for pressed in [true, false] {
+                frame(
+                    &mut app,
+                    vec![egui::Event::PointerButton {
+                        pos: next,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    }],
+                );
+            }
+            for k in [egui::Key::Backspace, egui::Key::Enter, egui::Key::Space] {
+                for pressed in [true, false] {
+                    frame(&mut app, vec![key(k, pressed)]);
+                }
+            }
+            assert_eq!(app.pause_position, anchor);
+            assert_eq!(app.path, anchors);
+            assert_eq!(
+                app.client.snapshot().unwrap().schematic.wires,
+                initial.schematic.wires
+            );
+            for pressed in [true, false] {
+                frame(&mut app, vec![key(egui::Key::Escape, pressed)]);
+            }
+            assert!(!app.placement_paused);
+            assert_eq!(app.path, anchors);
+            for pressed in [true, false] {
+                frame(&mut app, vec![key(egui::Key::Escape, pressed)]);
+            }
+            assert!(app.path.is_empty());
+            assert!(app.tool == tool);
+            if tab.is_schematic() {
+                app.change_history(false);
+            }
         }
     }
 

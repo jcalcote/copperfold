@@ -115,7 +115,6 @@ pub(super) struct PcbWorkspace {
     picker_toggle: bool,
     pub last_pick: Option<Point>,
     pub layer_list: bool,
-    pub paused: Option<Pos2>,
     pub click_to_place: bool,
 }
 impl Default for PcbWorkspace {
@@ -131,7 +130,6 @@ impl Default for PcbWorkspace {
             picker_toggle: false,
             last_pick: None,
             layer_list: false,
-            paused: None,
             click_to_place: false,
         }
     }
@@ -141,7 +139,6 @@ impl PcbWorkspace {
         self.picker = None;
         self.cycle = false;
         self.last_pick = None;
-        self.paused = None;
         self.click_to_place = false;
         self.layer_list = false;
     }
@@ -286,20 +283,6 @@ impl DesktopApp {
                 .any(|e| matches!(e, egui::Event::Text(t) if t=="*"))
         }) {
             self.activate_layer(other_layer(self.layer));
-        }
-        if (self.tool == Tool::Route || self.route_drag.is_some())
-            && self.pcb_ui.paused.is_none()
-            && key(egui::Modifiers::NONE, egui::Key::Tab)
-        {
-            self.pause_route_properties();
-        }
-    }
-
-    pub(super) fn pause_route_properties(&mut self) {
-        if let Some((Tab::Pcb, pos)) = self.last_canvas_pointer {
-            self.pcb_ui.paused = Some(pos);
-            self.reveal(PanelTab::Properties);
-            self.pcb_ui.click_to_place = self.route_drag.is_some();
         }
     }
 

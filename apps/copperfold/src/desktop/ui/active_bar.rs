@@ -226,23 +226,35 @@ impl DesktopApp {
                 self.bar_tool(Tool::Probe);
             }
             if self.tool == Tool::Route
+                && !self.placement_paused
                 && icon(ui, Icon::Layer, "Change routing layer", false, false).clicked()
             {
                 self.activate_layer(other_layer(self.layer));
             }
-            if (self.placement_paused || self.pcb_ui.paused.is_some())
+            if self.placement_paused
                 && icon(ui, Icon::Resume, "Resume placement", false, false).clicked()
             {
-                self.placement_paused = false;
-                self.pcb_ui.paused = None;
+                self.resume_interaction();
             }
-            if !self.path.is_empty() && icon(ui, Icon::Accept, "Finish", false, false).clicked() {
+            if !self.placement_paused
+                && !self.path.is_empty()
+                && icon(ui, Icon::Accept, "Finish", false, false).clicked()
+            {
                 self.commit_path();
             }
-            if self.tool != Tool::Select
-                && icon(ui, Icon::Cancel, "Cancel (Esc)", false, false).clicked()
-            {
-                self.bar_tool(Tool::Select);
+            if self.tool != Tool::Select && !self.placement_paused {
+                let label = match self.tool {
+                    Tool::Wire if self.path.len() >= 2 => "Finish this wire (Esc)",
+                    Tool::Wire | Tool::Route if !self.path.is_empty() => {
+                        "Drop pending connection (Esc)"
+                    }
+                    _ => "Leave tool (Esc)",
+                };
+                if icon(ui, Icon::Cancel, label, false, false).clicked()
+                    && !self.finish_connection_stage()
+                {
+                    self.bar_tool(Tool::Select);
+                }
             }
         });
     }

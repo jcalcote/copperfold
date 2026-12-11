@@ -126,7 +126,23 @@ impl DesktopApp {
         p.galley(at, galley, Color32::WHITE);
     }
     pub(super) fn canvas_prompt(&self, p: &egui::Painter, s: &ProjectState, v: &View) {
-        let text = if let Some((net, layer, width)) = self.route_context(s) {
+        let text = if self.placement_paused {
+            if self.can_resume() {
+                "Paused · edit Properties · Resume or Esc to continue"
+            } else {
+                "Paused · enter a net name or press Esc to cancel"
+            }
+            .into()
+        } else if self.tab == Tab::Pcb && self.dragging && self.route_drag.is_none() {
+            format!(
+                "Move Component · {} to place · Tab for properties · Esc cancels",
+                if self.pcb_ui.click_to_place {
+                    "click"
+                } else {
+                    "release"
+                }
+            )
+        } else if let Some((net, layer, width)) = self.route_context(s) {
             let name = s
                 .pcb
                 .nets
@@ -149,12 +165,9 @@ impl DesktopApp {
                 Tool::Probe => "Cross Probe · click a pin or pad".into(),
                 Tool::Wire if self.path.is_empty() => "Wire · click a pin or wire to begin".into(),
                 Tool::Wire => {
-                    "Wire · click to anchor · Space changes bend · Backspace steps back".into()
+                    "Wire · click to anchor · Tab for properties · Backspace steps back · Esc finishes".into()
                 }
                 Tool::Route => "Interactive Routing · choose a pad, via or track".into(),
-                Tool::Component if self.placement_paused => {
-                    "Placement paused · edit Properties, then Resume".into()
-                }
                 Tool::Component => {
                     "Place Component · Space rotates · X/Y mirror · Tab edits properties".into()
                 }
@@ -183,14 +196,31 @@ impl DesktopApp {
         }
         let routing =
             self.tab == Tab::Pcb && (self.tool == Tool::Route || self.route_drag.is_some());
+        let moving = self.tab == Tab::Pcb && self.dragging && self.route_drag.is_none();
+        let paused = self.placement_paused;
+        let can_resume = self.can_resume();
         let mut chosen = None;
         egui::Window::new("Interactive Shortcuts")
             .open(&mut self.command_help)
             .resizable(false)
             .show(ctx, |ui| {
-                let shortcuts: &[(&str, &str)] = if self.tab == Tab::Pcb
-                    && (self.tool == Tool::Route || self.route_drag.is_some())
-                {
+                let shortcuts: &[(&str, &str)] = if paused {
+                    if can_resume {
+                        &[("Esc", "Resume")]
+                    } else {
+                        &[("Esc", "Cancel placement")]
+                    }
+                } else if moving {
+                    if self.connected_tracks {
+                        &[("Tab", "Edit move properties"), ("Esc", "Cancel move")]
+                    } else {
+                        &[
+                            ("Space", "Rotate component"),
+                            ("Tab", "Edit move properties"),
+                            ("Esc", "Cancel move"),
+                        ]
+                    }
+                } else if routing {
                     if self.route_drag.is_some() {
                         &[
                             ("Ctrl+W", "Show clearance boundaries"),
@@ -222,11 +252,13 @@ impl DesktopApp {
                 } else {
                     match self.tool {
                         Tool::Wire if self.path.is_empty() => &[
-                            ("Click", "Start wire at a pin or wire"),
+                            ("Click / Enter", "Start wire"),
+                            ("Tab", "Edit wire properties"),
                             ("Esc", "Leave wiring"),
                         ],
                         Tool::Wire => &[
                             ("Click", "Anchor wire"),
+                            ("Tab", "Edit wire properties"),
                             ("Space", "Reverse bend"),
                             ("Backspace", "Remove last point"),
                             ("Enter", "Anchor at cursor"),
@@ -254,18 +286,19 @@ impl DesktopApp {
                 egui::Grid::new("context shortcuts").show(ui, |ui| {
                     for &(key, action) in shortcuts {
                         ui.monospace(key);
-                        if routing
-                            && matches!(
-                                key,
-                                "3" | "Ctrl+W"
-                                    | "Shift+R"
-                                    | "Space"
-                                    | "Shift+Space"
-                                    | "Backspace"
-                                    | "Keypad * / Ctrl+Shift+wheel"
-                                    | "Tab"
-                            )
-                        {
+                        let actionable = match key {
+                            "Tab" => true,
+                            "Esc" => paused,
+                            "Space" => routing || moving || self.tool == Tool::Wire,
+                            "Backspace" => routing || self.tool == Tool::Wire,
+                            "3"
+                            | "Ctrl+W"
+                            | "Shift+R"
+                            | "Shift+Space"
+                            | "Keypad * / Ctrl+Shift+wheel" => routing,
+                            _ => false,
+                        };
+                        if actionable {
                             if ui.button(action).clicked() {
                                 chosen = Some(key);
                             }
@@ -282,13 +315,16 @@ impl DesktopApp {
                 "3" => self.set_width_mode(self.width_mode.next()),
                 "Ctrl+W" => self.clearance_visible = !self.clearance_visible,
                 "Shift+R" => self.cycle_conflict_mode(),
+                "Esc" if paused && can_resume => self.resume_interaction(),
+                "Esc" if paused => self.bar_tool(Tool::Select),
+                "Space" if moving => self.set_move_rotation((self.preview_rotation + 90) % 360),
                 "Space" => self.corner_forward = !self.corner_forward,
                 "Shift+Space" => self.cycle_corner_style(),
                 "Backspace" => self.retract_route_point(),
                 "Keypad * / Ctrl+Shift+wheel" => {
                     self.activate_layer(pcb_workspace::other_layer(self.layer))
                 }
-                "Tab" => self.pause_route_properties(),
+                "Tab" => self.pause_properties(),
                 _ => unreachable!(),
             }
         }
