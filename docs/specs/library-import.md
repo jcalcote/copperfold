@@ -14,6 +14,8 @@ copperfold cli design.edaproj library-import librepcb official:all a30db46d-fbc1
 
 CLI import saves when it started the project owner. When attached to an existing owner it leaves the edit in that session. MCP exposes `eda.library_search(provider, source, query, offset?)`, `eda.library_preview(provider, source, key)`, and `eda.library_import(provider, source, key, expected_revision)`. Preview returns native definitions and notices. Import returns the transaction, revision, and changed IDs.
 
+The [part provider interface](part-providers.md) specifies how discovery, individual downloads and supplier offers feed this import path.
+
 ## Provider contract
 
 A provider registers a key, label, locator description and constructor, then implements `LibrarySource::search` and `resolve`. Keys and revision strings are opaque outside the adapter. Resolve produces a native symbol with stable IDs, artwork, pins, default footprint identity and designator prefix, plus the default footprint and a list of compatible alternatives with numbered pads. A schematic terminal can bind one or more distinct numbered lands. Each physical land has a stable ID and an explicit occurrence binding to its source pin. Shared validation checks the mapping before committing either document. Undo restores both definitions in one transaction. Definitions shared across devices are reused when their identities and contents agree. Placement uses the definitions saved in the project. [Interface](../../crates/eda-engine/src/library/mod.rs) · [Tests](../../crates/eda-engine/tests/library_import.rs)

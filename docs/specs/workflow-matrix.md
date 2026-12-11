@@ -419,3 +419,10 @@ Altium exposes supplier information on the selected manufacturer part. Copperfol
 | --- | --- |
 | Design result | On a Power IO routed fixture copy, the browser handler received the selected DigiKey cut-tape code `311-20.0KHRCT-ND` and axial bulk code `20.0KXBK-ND`. Project documents remained byte-identical. |
 | Interaction | Opened Components → Manufacturer Part Search, selected each offline row and clicked **Search DigiKey** in its details. The search window retained its selection. Used a capture handler to check the actual launch arguments. DigiKey page rendering, live Mouser-row clicks and native Windows/macOS activation remain unverified. |
+
+## Part provider integration · 2026-12-10
+
+| Acceptance check | Evidence and remaining work |
+| --- | --- |
+| Design result | Public Datasheets.md search and CAD ZIP retrieval succeeded for STM32F103C8T6. On a Power IO fixture copy the Linux CLI found the KiCad symbol. Native preview stopped at `missing stroke`. Independent download of all four asset kinds in Copperfold, placement, ECO and offline reopen remain open. |
+| Interaction | The unified manufacturer search, individual asset choices and partial-provider recovery are specified. Desktop interactions for Datasheets.md remain unverified. [Interface and acceptance cases](part-providers.md) |
