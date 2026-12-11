@@ -569,6 +569,62 @@ fn saved_snapmagic_device_can_be_reimported_by_file() {
 }
 
 #[test]
+fn kicad_hidden_footprint_properties_do_not_need_a_graphic_stroke() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("package");
+    copy_tree(
+        &fixture_path().with_file_name("copperfold-kicad-sample"),
+        &src,
+    );
+    let fp = src.join("CF-AXIAL.kicad_mod");
+    let template = fs::read_to_string(&fp).unwrap();
+    let fields = r#"
+        (property "Generator" "example" (at 0 0) (layer F.SilkS) (hide yes))
+        (embedded_fonts no)
+        (duplicate_pad_numbers_are_jumpers no)
+        (fp_poly (pts (xy -1 0) (xy 0 1) (xy 1 0))
+            (stroke (width 0.12) (type solid)) (fill yes) (layer F.SilkS))"#;
+    let resolve = |fields: &str| {
+        fs::write(&fp, template.replacen("(pad", &format!("{fields} (pad"), 1)).unwrap();
+        open_source("kicad", src.to_str().unwrap())
+            .unwrap()
+            .resolve("CF-D2")
+    };
+    let part = resolve(fields).unwrap();
+    let [mark, _line] = part.footprint.legend.as_slice() else {
+        panic!("expected a pin-one outline and the original legend line")
+    };
+    assert_eq!(mark.width, mm("0.12"));
+    assert_eq!(
+        mark.vertices,
+        vec![
+            Point::new(mm("-1"), 0),
+            Point::new(0, mm("-1")),
+            Point::new(mm("1"), 0),
+            Point::new(mm("-1"), 0)
+        ]
+    );
+    assert!(
+        part.notices
+            .iter()
+            .any(|n| n.contains("imported as outlines"))
+    );
+    assert!(
+        resolve(&fields.replace("(hide yes)", "(hide no)"))
+            .unwrap_err()
+            .to_string()
+            .contains("unsupported legend property")
+    );
+    assert!(
+        resolve(&fields.replace("(stroke (width 0.12) (type solid))", ""))
+            .unwrap_err()
+            .to_string()
+            .contains("fp_poly width")
+    );
+    assert!(resolve(&fields.replace("jumpers no", "jumpers yes")).is_err());
+}
+
+#[test]
 fn kicad_silk_arcs_preserve_the_sweep_in_both_footprint_formats() {
     let dir = tempfile::tempdir().unwrap();
     let src = dir.path().join("package");

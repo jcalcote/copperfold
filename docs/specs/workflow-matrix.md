@@ -426,3 +426,11 @@ Altium exposes supplier information on the selected manufacturer part. Copperfol
 | --- | --- |
 | Design result | Public Datasheets.md search and CAD ZIP retrieval succeeded for STM32F103C8T6. On a Power IO fixture copy the Linux CLI found the KiCad symbol. Native preview stopped at `missing stroke`. Independent download of all four asset kinds in Copperfold, placement, ECO and offline reopen remain open. |
 | Interaction | The unified manufacturer search, individual asset choices and partial-provider recovery are specified. Desktop interactions for Datasheets.md remain unverified. [Interface and acceptance cases](part-providers.md) |
+
+## KiCad footprint properties and pin-one marking · 2026-12-10
+
+| Acceptance check | Evidence |
+| --- | --- |
+| Design result | Resolved the Datasheets.md STM32F103C8T6 ZIP on Linux. The symbol pins and LQFP lands both numbered 1–48. The native preview retained nine legend paths and the packaged STEP model. Imported into a routed Power IO copy and saved both library documents. The filled triangular mark becomes a closed outline with a preview notice. |
+| Interaction | In the Linux desktop, opened Components → Import Library Part → Import from File, supplied the ZIP path and clicked Search. Inspected the symbol and top-view footprint, scrolled through the pin mapping and notices, clicked Import into project and Save All. This exercises the file path. Native chooser and Windows/macOS gestures were not retested. |
+| Library corpus | A repeatable offline probe sampled the installed KiCad libraries and recorded failures per part. [Baseline, limitations and reproduction](../verification/library-import/kicad-corpus.md) |

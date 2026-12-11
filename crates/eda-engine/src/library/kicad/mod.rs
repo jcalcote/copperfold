@@ -329,11 +329,11 @@ impl LibrarySource for Package {
                 });
             }
         }
-        let mut footprint = geometry::footprint(fp, &owner)?;
         let mut notices = vec![
             "Native designator styling is used. Assembly and courtyard drawings are omitted."
                 .into(),
         ];
+        let mut footprint = geometry::footprint(fp, &owner, &mut notices)?;
         if let Some(maker) = attr("MF").or_else(|| attr("MANUFACTURER")) {
             notices.push(format!("Manufacturer: {maker}"));
         }

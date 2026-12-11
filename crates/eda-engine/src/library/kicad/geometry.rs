@@ -361,13 +361,15 @@ fn pad(node: &Node, owner: &str) -> Result<FootprintPad> {
     })
 }
 
-pub(super) fn footprint(fp: &Node, owner: &str) -> Result<Footprint> {
+pub(super) fn footprint(fp: &Node, owner: &str, notices: &mut Vec<String>) -> Result<Footprint> {
     let mut pads = vec![];
     let mut legend = vec![];
     ensure!(fp.value("layer")? == "F.Cu", "unsupported footprint side");
     for node in fp.items().iter().skip(2) {
         let tag = node.atom(0)?;
         match tag {
+            "property" if node.children("hide").any(|h| h.atom(1).ok() == Some("yes")) => (),
+            "embedded_fonts" | "duplicate_pad_numbers_are_jumpers" if node.atom(1)? == "no" => (),
             "pad" => pads.push(
                 pad(node, owner).with_context(|| format!("pad {}", node.atom(1).unwrap_or("?")))?,
             ),
@@ -388,12 +390,41 @@ pub(super) fn footprint(fp: &Node, owner: &str) -> Result<Footprint> {
                 {
                     continue;
                 }
-                let width = mm(node
-                    .value("width")
-                    .or_else(|_| node.one("stroke")?.value("width"))?)?;
+                let mut filled_polygon = false;
                 let vertices = match tag {
                     "fp_line" => vec![coord(node.one("start")?)?, coord(node.one("end")?)?],
                     "fp_arc" => footprint_arc(node)?,
+                    "fp_poly" => {
+                        if let Some(stroke) = node.children("stroke").next() {
+                            ensure!(
+                                matches!(stroke.value("type")?, "default" | "solid"),
+                                "unsupported silkscreen polygon stroke style"
+                            );
+                        }
+                        let mut vertices = node
+                            .one("pts")?
+                            .items()
+                            .iter()
+                            .skip(1)
+                            .map(|point| {
+                                ensure!(
+                                    point.atom(0)? == "xy",
+                                    "unsupported silkscreen polygon vertex"
+                                );
+                                coord(point)
+                            })
+                            .collect::<Result<Vec<_>>>()?;
+                        ensure!(vertices.len() >= 3, "incomplete silkscreen polygon");
+                        if vertices.last() != vertices.first() {
+                            vertices.push(vertices[0]);
+                        }
+                        match node.value("fill")? {
+                            "yes" | "solid" => filled_polygon = true,
+                            "no" | "none" => (),
+                            other => bail!("unsupported silkscreen polygon fill {other}"),
+                        }
+                        vertices
+                    }
                     "fp_circle" => {
                         ensure!(
                             node.children("fill")
@@ -419,8 +450,19 @@ pub(super) fn footprint(fp: &Node, owner: &str) -> Result<Footprint> {
                             })
                             .collect()
                     }
-                    _ => bail!("unsupported legend {tag}"),
+                    _ => bail!("unsupported legend {tag} on {layer}"),
                 };
+                let width = mm(node
+                    .value("width")
+                    .or_else(|_| node.one("stroke")?.value("width"))
+                    .with_context(|| format!("reading {tag} width on {layer}"))?)?;
+                if filled_polygon {
+                    ensure!(width > 0, "filled silkscreen polygon has no outline width");
+                    let notice = "Filled silkscreen polygons are imported as outlines.";
+                    if !notices.iter().any(|n| n == notice) {
+                        notices.push(notice.into());
+                    }
+                }
                 legend.push(LegendLine {
                     id: id(owner, "legend", &legend.len().to_string()),
                     width,
