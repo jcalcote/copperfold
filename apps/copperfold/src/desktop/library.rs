@@ -154,9 +154,9 @@ impl LibraryBrowser {
                         self.reset();
                     }
                     if provider.key == "kicad"
-                        && ui.button("Open ZIP…").clicked()
+                        && ui.button("Open File…").clicked()
                         && let Some(path) = rfd::FileDialog::new()
-                            .add_filter("KiCad package", &["zip"])
+                            .add_filter("KiCad package or project", &["zip", "kicad_pro"])
                             .pick_file()
                     {
                         self.reset();

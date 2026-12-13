@@ -241,7 +241,7 @@ fn silk_text(node: &Node, owner: &str, legend: &mut Vec<LegendLine>) -> Result<(
         text.len() <= 256
             && text.chars().all(|c| c.is_ascii_uppercase()
                 || c.is_ascii_digit()
-                || matches!(c, ' ' | '_' | '-')),
+                || matches!(c, ' ' | '_' | '-' | '*')),
         "unsupported legend text or substitution {text}"
     );
     let effects = node.one("effects")?;
@@ -265,7 +265,10 @@ fn silk_text(node: &Node, owner: &str, legend: &mut Vec<LegendLine>) -> Result<(
     );
     let at = node.one("at")?;
     let origin = coord(at)?;
-    let angle = quarter(at.atom(3).unwrap_or("0"))? as u16 * 90;
+    let angle = match at.atom(3).unwrap_or("0") {
+        "unlocked" => 0,
+        angle => quarter(angle)? as u16 * 90,
+    };
     let advance = (w - width) as f64 / 4.75;
     let local = |x: f64, y: f64| {
         let delta = crate::geometry::rotate(
@@ -508,6 +511,11 @@ pub(super) fn footprint(fp: &Node, owner: &str, notices: &mut Vec<String>) -> Re
     for node in fp.items().iter().skip(2) {
         let tag = node.atom(0)?;
         match tag {
+            "sheetname" | "sheetfile" => notice(
+                notices,
+                "KiCad source sheet metadata is omitted from the library footprint.",
+            ),
+            "property" if node.atom(1)? == "ki_fp_filters" && node.items().len() == 3 => (),
             "property" if node.children("hide").any(|h| h.atom(1).ok() == Some("yes")) => (),
             "embedded_fonts" | "duplicate_pad_numbers_are_jumpers" if node.atom(1)? == "no" => (),
             "pad"

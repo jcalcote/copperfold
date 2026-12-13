@@ -1,13 +1,14 @@
 //! LibrePCB record reader. Decimal coordinates and identifiers retain their spelling.
 use anyhow::{Result, anyhow, bail, ensure};
 
+#[derive(Clone, serde::Serialize)]
 pub enum Node {
     Atom(String),
     List(Vec<Node>),
 }
 
 impl Node {
-    pub(super) fn items(&self) -> &[Node] {
+    pub(crate) fn items(&self) -> &[Node] {
         match self {
             Self::List(items) => items,
             Self::Atom(_) => &[],

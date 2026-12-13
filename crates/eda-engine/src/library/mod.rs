@@ -2,11 +2,11 @@
 //! Search and preview never modify the project.
 pub mod datasheets;
 mod easyeda;
-mod kicad;
+pub(crate) mod kicad;
 mod librepcb;
 mod official;
 mod registry;
-mod sexpr;
+pub(crate) mod sexpr;
 
 use anyhow::{Context, Result, ensure};
 use eda_model::{Footprint, PadShape, Symbol};
@@ -213,10 +213,17 @@ pub const PROVIDERS: &[Provider] = &[
     Provider {
         key: "kicad",
         name: "Import from File",
-        locator_label: "KiCad symbol and footprint package (ZIP or extracted folder)",
+        locator_label: "KiCad package (ZIP or folder), or parts from a saved KiCad project",
         folder_picker: true,
         default_locator: "",
-        connect: |locator| Ok(Box::new(kicad::Package::open(locator)?)),
+        connect: |locator| {
+            let path = std::path::Path::new(locator);
+            if path.extension().is_some_and(|e| e == "kicad_pro") {
+                Ok(Box::new(crate::kicad_project::Source::open(path)?))
+            } else {
+                Ok(Box::new(kicad::Package::open(locator)?))
+            }
+        },
     },
     Provider {
         key: "datasheets",

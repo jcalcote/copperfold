@@ -17,6 +17,7 @@ mod gloss;
 pub mod hierarchy;
 mod hug;
 pub use gloss::slide_vertices;
+pub mod kicad_project;
 pub mod library;
 pub mod multipart;
 pub mod queries;

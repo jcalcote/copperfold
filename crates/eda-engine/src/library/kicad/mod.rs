@@ -435,3 +435,87 @@ impl LibrarySource for Package {
         Ok(part)
     }
 }
+
+/// Reduce a placed, front-side footprint to local library coordinates. Board net
+/// and reference assignments belong to the placement, never to a reusable part.
+pub(crate) fn placed_part(symbol: &Node, placed: &Node, key: &str) -> Result<LibraryPart> {
+    let name = symbol.atom(1)?;
+    let fp_name = placed
+        .atom(1)?
+        .rsplit(':')
+        .next()
+        .context("empty footprint name")?;
+    ensure!(
+        placed.value("layer")? == "F.Cu",
+        "back-side footprint extraction is unsupported"
+    );
+    let angle = placed.one("at")?.atom(3).unwrap_or("0").parse::<f64>()?;
+    ensure!(angle.is_finite(), "invalid footprint rotation");
+    let mut items = vec![Node::Atom("footprint".into()), Node::Atom(fp_name.into())];
+    for field in placed.items().iter().skip(2) {
+        let tag = field.atom(0)?;
+        if matches!(tag, "at" | "path" | "sheetname" | "sheetfile") {
+            continue;
+        }
+        let mut field = field.clone();
+        if tag == "pad" || tag == "fp_text" {
+            let Node::List(children) = &mut field else {
+                unreachable!()
+            };
+            if tag == "pad" {
+                children.retain(|f| !matches!(f.atom(0), Ok("net" | "pintype" | "pinfunction")));
+            }
+            for child in children {
+                if child.atom(0).ok() != Some("at") {
+                    continue;
+                }
+                let absolute = child.atom(3).unwrap_or("0").parse::<f64>()?;
+                let rotation = Node::Atom((absolute - angle).rem_euclid(360.).to_string());
+                let Node::List(at) = child else {
+                    unreachable!()
+                };
+                if at.len() == 3 {
+                    at.push(rotation);
+                } else {
+                    at[3] = rotation;
+                }
+            }
+        }
+        items.push(field);
+    }
+    let footprint = Node::List(items);
+    let mut definition = symbol.clone();
+    let Node::List(fields) = &mut definition else {
+        unreachable!()
+    };
+    let prop = fields
+        .iter_mut()
+        .find(|p| p.atom(0).ok() == Some("property") && p.atom(1).ok() == Some("Footprint"))
+        .context("Missing symbol footprint property")?;
+    let Node::List(values) = prop else {
+        unreachable!()
+    };
+    values[2] = Node::Atom(fp_name.into());
+    // Use separate identities for board-local modifications to nominally identical packages.
+    let mut pkg = Package {
+        external_owner: Some(format!("placed-kicad/{key}")),
+        ..Default::default()
+    };
+    let sym_file = "embedded.kicad_sym".to_owned();
+    let fp_file = "placed.kicad_mod".to_owned();
+    pkg.files
+        .insert(sym_file.clone(), serde_json::to_string(&definition)?);
+    pkg.files
+        .insert(fp_file.clone(), serde_json::to_string(&footprint)?);
+    pkg.symbols.insert(name.into(), (sym_file, definition));
+    pkg.footprints
+        .insert(fp_name.into(), vec![(fp_file, footprint)]);
+    let mut part = pkg.resolve(name)?;
+    for unit in std::iter::once(&mut part.symbol).chain(&mut part.other_units) {
+        unit.import
+            .as_mut()
+            .context("missing imported symbol origin")?
+            .device_key = key.into();
+    }
+    Ok(part)
+}

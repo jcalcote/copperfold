@@ -12,6 +12,7 @@ Usage: copperfold [project.edaproj]
        copperfold mcp <project.edaproj> [attach|background|visible]
        copperfold cli <project.edaproj> <project|filter|testpoints|erc|drc|eco|apply-eco|save|export|library-refresh|library-search|library-preview|library-import> [arguments]
        copperfold project create <directory> <name>
+       copperfold project inspect-kicad <project.kicad_pro>
        copperfold fixture create <directory>
        copperfold recover inspect <project.edaproj>
        copperfold recover prior-copy <project.edaproj> <new-directory>";
@@ -70,6 +71,10 @@ async fn main() -> anyhow::Result<()> {
         [recover, inspect, project] if recover == "recover" && inspect == "inspect" => {
             let report =
                 eda_format::project_io::inspect_save_intent(std::path::Path::new(project))?;
+            println!("{}", serde_json::to_string_pretty(&report)?);
+        }
+        [command, action, project] if command == "project" && action == "inspect-kicad" => {
+            let report = eda_engine::kicad_project::inspect(std::path::Path::new(project))?;
             println!("{}", serde_json::to_string_pretty(&report)?);
         }
         [project, create, folder, name] if project == "project" && create == "create" => {

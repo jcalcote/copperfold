@@ -1,0 +1,440 @@
+//! Read the placed occurrences from a modern KiCad project before translating geometry.
+use crate::library::{LibraryEntry, LibraryPart, LibrarySource, kicad, sexpr::Node};
+use anyhow::{Context, Result, bail, ensure};
+use eda_model::Id;
+use serde::Serialize;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::{Path, PathBuf},
+    rc::Rc,
+};
+
+#[derive(Default, Serialize)]
+pub struct Inspection {
+    pub sheets: Vec<SheetInstance>,
+    pub symbols: BTreeMap<String, PlacedSymbol>,
+    pub board: Option<Board>,
+    pub diagnostics: Vec<String>,
+    pub part_check: BTreeMap<Id, PartCheck>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PartCheck {
+    Readable { notices: Vec<String> },
+    Blocked(String),
+}
+
+#[derive(Serialize)]
+pub struct SheetInstance {
+    pub name: String,
+    pub file: PathBuf,
+    pub instance_path: String,
+}
+
+#[derive(Serialize)]
+pub struct PlacedSymbol {
+    pub reference: String,
+    pub unit: u32,
+    pub value: String,
+    pub lib_id: String,
+    pub embedded_symbol: String,
+    pub sheet_file: PathBuf,
+    pub footprint: String,
+    pub on_board: bool,
+}
+
+#[derive(Serialize)]
+pub struct Board {
+    pub footprints: Vec<PlacedFootprint>,
+    pub segments: usize,
+    pub arcs: usize,
+    pub vias: usize,
+    pub copper_zones: usize,
+    pub rule_areas: usize,
+}
+
+#[derive(Serialize)]
+pub struct PlacedFootprint {
+    pub uuid: Id,
+    pub library_id: String,
+    pub reference: String,
+    pub schematic_path: Option<String>,
+    pub pads: Vec<Pad>,
+}
+
+#[derive(Serialize)]
+pub struct Pad {
+    pub number: String,
+    pub net: Option<String>,
+}
+
+fn document(path: &Path, kind: &str) -> Result<Node> {
+    let data = fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+    let node = Node::parse(&data).with_context(|| format!("parsing {}", path.display()))?;
+    ensure!(
+        node.atom(0)? == kind,
+        "expected {kind} in {}",
+        path.display()
+    );
+    Ok(node)
+}
+
+fn property<'a>(node: &'a Node, name: &str) -> Result<&'a str> {
+    node.children("property")
+        .find(|p| p.atom(1).is_ok_and(|key| key.eq_ignore_ascii_case(name)))
+        .with_context(|| format!("missing property {name}"))?
+        .atom(2)
+}
+
+struct Reader<'a> {
+    root: &'a Path,
+    project: &'a str,
+    documents: BTreeMap<PathBuf, Rc<Node>>,
+    visiting: BTreeSet<PathBuf>,
+    report: Inspection,
+}
+
+impl Reader<'_> {
+    fn sheet(&mut self, file: &Path, name: &str, parent_path: Option<&str>) -> Result<()> {
+        let file = file
+            .canonicalize()
+            .with_context(|| format!("opening {}", file.display()))?;
+        let relative = file
+            .strip_prefix(self.root)
+            .context("sheet outside the project directory")?;
+        ensure!(
+            self.visiting.insert(file.clone()),
+            "recursive sheet {}",
+            file.display()
+        );
+        ensure!(
+            self.visiting.len() <= 64 && self.report.sheets.len() < 4096,
+            "sheet hierarchy too large"
+        );
+        let sheet = match self.documents.get(&file) {
+            Some(node) => Rc::clone(node),
+            None => {
+                let node = Rc::new(document(&file, "kicad_sch")?);
+                self.documents.insert(file.clone(), Rc::clone(&node));
+                node
+            }
+        };
+        let instance = match parent_path {
+            Some(path) => path.to_owned(),
+            None => format!("/{}", sheet.value("uuid")?.parse::<Id>()?),
+        };
+        // KiCad board paths omit the root sheet UUID.
+        let (_, board_prefix) = instance[1..].split_once('/').unwrap_or(("", ""));
+        self.report.sheets.push(SheetInstance {
+            name: name.into(),
+            file: relative.to_owned(),
+            instance_path: instance.clone(),
+        });
+        for symbol in sheet.children("symbol") {
+            let id = symbol.value("uuid")?.parse::<Id>()?;
+            let source = symbol.value("lib_id")?;
+            let instances = symbol.one("instances")?;
+            let mut annotation = None;
+            for project_name in [self.project, ""] {
+                let mut paths = instances
+                    .children("project")
+                    .filter(|p| p.atom(1).ok() == Some(project_name))
+                    .flat_map(|p| p.children("path"))
+                    .filter(|p| p.atom(1).ok() == Some(instance.as_str()));
+                annotation = paths.next();
+                ensure!(
+                    paths.next().is_none(),
+                    "ambiguous annotation for {id} on {name}"
+                );
+                if annotation.is_some() {
+                    break;
+                }
+            }
+            let path = annotation.with_context(|| {
+                format!(
+                    "missing annotation for {source} {id} on {name} in {}",
+                    self.project
+                )
+            })?;
+            let reference = path.value("reference")?;
+            let key = if board_prefix.is_empty() {
+                format!("/{id}")
+            } else {
+                format!("/{board_prefix}/{id}")
+            };
+            let part = PlacedSymbol {
+                reference: reference.into(),
+                unit: path.value("unit")?.parse()?,
+                value: property(symbol, "Value")?.into(),
+                lib_id: source.into(),
+                embedded_symbol: symbol
+                    .children("lib_name")
+                    .next()
+                    .map(|p| p.atom(1))
+                    .transpose()?
+                    .unwrap_or(source)
+                    .into(),
+                sheet_file: relative.into(),
+                footprint: property(symbol, "Footprint")?.into(),
+                on_board: !reference.starts_with('#') && symbol.value("on_board")? == "yes",
+            };
+            ensure!(
+                self.report.symbols.insert(key.clone(), part).is_none(),
+                "duplicate symbol path {key}"
+            );
+        }
+        for child in sheet.children("sheet") {
+            let child_file = file
+                .parent()
+                .context("missing sheet directory")?
+                .join(property(child, "Sheetfile")?);
+            let child_name = format!(
+                "{}/{}",
+                name.trim_end_matches('/'),
+                property(child, "Sheetname")?
+            );
+            let path = format!("{instance}/{}", child.value("uuid")?.parse::<Id>()?);
+            self.sheet(&child_file, &child_name, Some(&path))?;
+        }
+        self.visiting.remove(&file);
+        Ok(())
+    }
+}
+
+fn board(pcb: &Node) -> Result<Board> {
+    let mut nets = BTreeMap::new();
+    for net in pcb.children("net") {
+        ensure!(
+            nets.insert(net.atom(1)?, net.atom(2)?).is_none(),
+            "duplicate PCB net ID"
+        );
+    }
+    let mut footprints = Vec::new();
+    for fp in pcb.children("footprint") {
+        let mut pads = Vec::new();
+        for pad in fp.children("pad") {
+            let net = if let Some(net) = pad.children("net").next() {
+                // KiCad 9 uses numeric ID and name. KiCad 10 stores the name directly.
+                let name = if net.items().len() == 3 {
+                    let declared = nets.get(net.atom(1)?).context("undeclared PCB net")?;
+                    ensure!(
+                        *declared == net.atom(2)?,
+                        "pad net disagrees with PCB net table"
+                    );
+                    *declared
+                } else {
+                    ensure!(net.items().len() == 2, "invalid pad net");
+                    net.atom(1)?
+                };
+                Some(name.to_owned())
+            } else {
+                None
+            };
+            pads.push(Pad {
+                number: pad.atom(1)?.into(),
+                net,
+            });
+        }
+        footprints.push(PlacedFootprint {
+            uuid: fp.value("uuid")?.parse()?,
+            library_id: fp.atom(1)?.into(),
+            reference: property(fp, "Reference")?.into(),
+            schematic_path: fp
+                .children("path")
+                .next()
+                .map(|p| p.atom(1))
+                .transpose()?
+                .filter(|p| !p.is_empty())
+                .map(str::to_owned),
+            pads,
+        });
+    }
+    let rule_areas = pcb
+        .children("zone")
+        .filter(|z| z.children("keepout").next().is_some())
+        .count();
+    Ok(Board {
+        footprints,
+        segments: pcb.children("segment").count(),
+        arcs: pcb.children("arc").count(),
+        vias: pcb.children("via").count(),
+        copper_zones: pcb.children("zone").count() - rule_areas,
+        rule_areas,
+    })
+}
+
+pub fn inspect(project: &Path) -> Result<Inspection> {
+    let mut source = Source::open(project)?;
+    for entry in source.search("")? {
+        let status = match source.resolve(&entry.key) {
+            Ok(part) => PartCheck::Readable {
+                notices: part.notices,
+            },
+            Err(error) => PartCheck::Blocked(format!("{error:#}")),
+        };
+        source.report.part_check.insert(entry.key.parse()?, status);
+    }
+    Ok(source.report)
+}
+
+pub(crate) struct Source {
+    report: Inspection,
+    sheets: BTreeMap<PathBuf, Rc<Node>>,
+    footprints: BTreeMap<Id, Node>,
+}
+
+impl Source {
+    pub(crate) fn open(project: &Path) -> Result<Self> {
+        let project = project.canonicalize()?;
+        ensure!(
+            project.extension().and_then(|s| s.to_str()) == Some("kicad_pro"),
+            "choose a .kicad_pro project"
+        );
+        let settings: serde_json::Value = serde_json::from_slice(&fs::read(&project)?)?;
+        ensure!(settings.is_object(), "invalid KiCad project settings");
+        let mut reader = Reader {
+            root: project.parent().context("missing project directory")?,
+            project: project
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .context("invalid project name")?,
+            documents: BTreeMap::new(),
+            visiting: BTreeSet::new(),
+            report: Inspection::default(),
+        };
+        reader.sheet(&project.with_extension("kicad_sch"), "/", None)?;
+        let report = &mut reader.report;
+        let board_path = project.with_extension("kicad_pcb");
+        let pcb_node = if board_path.try_exists()? {
+            Some(document(&board_path, "kicad_pcb")?)
+        } else {
+            None
+        };
+        if let Some(node) = &pcb_node {
+            let pcb = board(node)?;
+            let ids: BTreeSet<_> = pcb.footprints.iter().map(|f| f.uuid).collect();
+            ensure!(
+                ids.len() == pcb.footprints.len(),
+                "duplicate placed footprint UUID"
+            );
+            let mut linked = BTreeSet::new();
+            let mut linked_refs = BTreeSet::new();
+            for fp in &pcb.footprints {
+                let Some(path) = &fp.schematic_path else {
+                    continue;
+                };
+                match report.symbols.get(path) {
+                    None => report.diagnostics.push(format!(
+                        "Footprint {} has unresolved schematic path {path}",
+                        fp.reference
+                    )),
+                    Some(s) => {
+                        if !linked.insert(path) {
+                            bail!("multiple footprints link to {path}");
+                        }
+                        if fp.reference != s.reference {
+                            report.diagnostics.push(format!(
+                                "Footprint {} links to schematic {} at {path}",
+                                fp.reference, s.reference
+                            ));
+                        }
+                        linked_refs.insert(s.reference.as_str());
+                    }
+                }
+            }
+            // A multi-unit package has one footprint for several placed symbols.
+            let missing: BTreeSet<_> = report
+                .symbols
+                .values()
+                .filter(|s| s.on_board && !linked_refs.contains(s.reference.as_str()))
+                .map(|s| &s.reference)
+                .collect();
+            report.diagnostics.extend(
+                missing
+                    .into_iter()
+                    .map(|r| format!("No linked board footprint for {r}")),
+            );
+            report.board = Some(pcb);
+        }
+        let mut footprints = BTreeMap::new();
+        if let Some(Node::List(items)) = pcb_node {
+            for fp in items
+                .into_iter()
+                .filter(|n| n.atom(0).ok() == Some("footprint"))
+            {
+                footprints.insert(fp.value("uuid")?.parse()?, fp);
+            }
+        }
+        let sheets = reader
+            .documents
+            .into_iter()
+            .map(|(p, n)| Ok((p.strip_prefix(reader.root)?.to_owned(), n)))
+            .collect::<Result<_>>()?;
+        Ok(Self {
+            report: reader.report,
+            sheets,
+            footprints,
+        })
+    }
+}
+
+impl LibrarySource for Source {
+    fn search(&self, query: &str) -> Result<Vec<LibraryEntry>> {
+        let Some(board) = &self.report.board else {
+            return Ok(Vec::new());
+        };
+        let query = query.to_lowercase();
+        let mut entries = Vec::new();
+        for fp in &board.footprints {
+            if let Some(symbol) = fp
+                .schematic_path
+                .as_ref()
+                .and_then(|p| self.report.symbols.get(p))
+            {
+                let name = format!(
+                    "{} · {} · {} · {}",
+                    symbol.reference, symbol.value, symbol.embedded_symbol, fp.library_id
+                );
+                if name.to_lowercase().contains(&query) {
+                    entries.push(LibraryEntry {
+                        key: fp.uuid.to_string(),
+                        name,
+                    });
+                }
+            }
+        }
+        entries.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(entries)
+    }
+
+    fn resolve(&self, key: &str) -> Result<LibraryPart> {
+        let id: Id = key.parse()?;
+        let board = self.report.board.as_ref().context("Project has no PCB")?;
+        let fp = board
+            .footprints
+            .iter()
+            .find(|f| f.uuid == id)
+            .context("Unknown placed footprint")?;
+        let symbol = fp
+            .schematic_path
+            .as_ref()
+            .and_then(|p| self.report.symbols.get(p))
+            .context("No linked schematic symbol")?;
+        ensure!(
+            fp.reference == symbol.reference,
+            "Footprint links to a different designator"
+        );
+        let embedded = self.sheets[&symbol.sheet_file].one("lib_symbols")?;
+        let definition = embedded
+            .children("symbol")
+            .find(|s| s.atom(1).ok() == Some(&symbol.embedded_symbol))
+            .context("Missing embedded symbol definition")?;
+        let placed = self
+            .footprints
+            .get(&id)
+            .context("missing board footprint")?;
+        kicad::placed_part(definition, placed, key)
+    }
+}
