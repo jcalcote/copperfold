@@ -10,6 +10,10 @@ use std::path::Path;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ExportError {
+    #[error(
+        "Fabrication output blocked for {0}. Imported footprint geometry requires extended CAM support."
+    )]
+    ExtendedFootprint(String),
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
     #[error("serialization error: {0}")]
@@ -374,6 +378,15 @@ fn drill(holes: &BTreeMap<i64, Vec<P>>) -> Result<Vec<u8>, ExportError> {
 type DrillFiles = [(&'static str, BTreeMap<i64, Vec<P>>); 2];
 
 pub(crate) fn board_drills(state: &ProjectState) -> Result<DrillFiles, ExportError> {
+    if let Some(component) = state.pcb.components.iter().find(|c| {
+        state
+            .footprints
+            .footprints
+            .iter()
+            .any(|f| f.id == c.footprint_id && !f.details.slots.is_empty())
+    }) {
+        return Err(ExportError::ExtendedFootprint(component.designator.clone()));
+    }
     let plated = crate::geometry::lands(state)
         .into_iter()
         .filter_map(|s| s.drill)
@@ -422,6 +435,9 @@ pub fn generate(
     destination: &Path,
 ) -> Result<OutputManifest, ExportError> {
     use eda_model::project::AssemblyOutput;
+    if let Some(component) = crate::checks::extended_footprints(state).next() {
+        return Err(ExportError::ExtendedFootprint(component.designator.clone()));
+    }
     let variant = crate::assembly::job_variant(state);
     if state.output_job.variant_id.is_some() && variant.is_none() {
         return Err(ExportError::Variant(

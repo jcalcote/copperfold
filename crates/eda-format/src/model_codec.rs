@@ -246,7 +246,7 @@ fn known_fields(kind: u8, stream: &str, tag: u16) -> Option<&'static [u16]> {
         (3, "Graphics/Data", 22) => Some(&[1, 2, 3, 4]),
         (3, "Pins/Data", 21) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]),
         (4, "Graphics/Data", 32) => Some(&[1, 2, 3, 4]),
-        (4, "Footprints/Data", 30) => Some(&[1, 2, 3, 4, 5, 6]),
+        (4, "Footprints/Data", 30) => Some(&[1, 2, 3, 4, 5, 6, 7]),
         (4, "Pads/Data", 31) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]),
         _ => None,
     }
@@ -971,6 +971,13 @@ pub fn encode_footprints(model: &FootprintLibrary) -> Result<NativeDocument, For
     doc.revision = model.revision;
     for footprint in &model.footprints {
         let mut fields = vec![text(1, &footprint.name)];
+        if !footprint.details.is_empty() {
+            fields.push(text(
+                7,
+                &serde_json::to_string(&footprint.details)
+                    .map_err(|e| FormatError::Invalid(e.to_string()))?,
+            ));
+        }
         if !footprint.mask_artwork.is_empty() {
             fields.push(text(
                 6,
@@ -1094,6 +1101,11 @@ pub fn decode_footprints(doc: &NativeDocument) -> Result<FootprintLibrary, Forma
                 ));
             }
             Ok(Footprint {
+                details: optional(row, 7, 5)?
+                    .map(serde_json::from_slice)
+                    .transpose()
+                    .map_err(|e| FormatError::Invalid(e.to_string()))?
+                    .unwrap_or_default(),
                 mask_artwork: optional(row, 6, 5)?
                     .map(serde_json::from_slice)
                     .transpose()

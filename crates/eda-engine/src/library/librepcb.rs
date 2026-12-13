@@ -389,6 +389,7 @@ fn read_footprint(
     }
     Ok((
         Footprint {
+            details: Default::default(),
             mask_artwork: Vec::new(),
             paste_artwork: Vec::new(),
             keepouts: Vec::new(),

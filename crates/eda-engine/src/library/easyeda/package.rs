@@ -200,6 +200,7 @@ pub(super) fn footprint(key: &str, doc: &Value, notes: &mut BTreeSet<String>) ->
         stencil(&w, &mut pads)?;
     }
     Ok(Footprint {
+        details: Default::default(),
         mask_artwork: Vec::new(),
         paste_artwork: Vec::new(),
         keepouts: Vec::new(),

@@ -570,6 +570,18 @@ fn legend_findings(
     result
 }
 
+pub(crate) fn extended_footprints(
+    state: &ProjectState,
+) -> impl Iterator<Item = &eda_model::BoardComponent> {
+    state.pcb.components.iter().filter(|c| {
+        state
+            .footprints
+            .footprints
+            .iter()
+            .any(|f| f.id == c.footprint_id && !f.details.is_empty())
+    })
+}
+
 pub fn drc(state: &ProjectState) -> Vec<Finding> {
     let document_id = state.pcb.id;
     let rules = constraints(state);
@@ -585,6 +597,10 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
     let track_ids: HashSet<_> = state.pcb.tracks.iter().map(|track| track.id).collect();
     let via_ids: HashSet<_> = state.pcb.vias.iter().map(|via| via.id).collect();
     let mut findings = legend_findings(state, &rules, &shapes);
+    for component in extended_footprints(state) {
+        findings.push(located(finding("DRC_EXTENDED_FOOTPRINT",document_id,vec![component.id],
+            format!("{} has imported geometry outside full DRC coverage. Fabrication output is blocked.",component.designator)),component.position));
+    }
     findings.extend(crate::keepout::violations(state, &shapes).into_iter().map(
         |(owner, id, at)| {
             located(

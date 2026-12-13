@@ -566,7 +566,36 @@ pub struct FootprintKeepout {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlatedSlot {
+    pub pad: Id,
+    pub width: i64,
+    pub height: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CopperRegion {
+    /// None for electrically unassigned footprint artwork.
+    pub pad: Option<Id>,
+    pub outline: SymbolStroke,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FootprintDetails {
+    pub slots: Vec<PlatedSlot>,
+    pub copper: Vec<CopperRegion>,
+    pub top_legend: Vec<SymbolStroke>,
+}
+
+impl FootprintDetails {
+    pub fn is_empty(&self) -> bool {
+        self.slots.is_empty() && self.copper.is_empty() && self.top_legend.is_empty()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Footprint {
+    #[serde(default, skip_serializing_if = "FootprintDetails::is_empty")]
+    pub details: FootprintDetails,
     /// Positive paste regions and strokes, in footprint-local coordinates.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub paste_artwork: Vec<SymbolStroke>,
@@ -587,12 +616,28 @@ pub struct Footprint {
 
 impl Footprint {
     pub fn valid_process_geometry(&self) -> bool {
-        self.process_windows.iter().all(ProcessWindow::valid)
+        self.details.slots.iter().all(|s| {
+            self.pads.iter().any(|p| {
+                p.id == s.pad
+                    && p.drill > 0
+                    && p.drill == s.width.min(s.height)
+                    && s.width <= p.width
+                    && s.height <= p.height
+                    && p.layer_mask == 3
+            })
+        }) && self
+            .details
+            .copper
+            .iter()
+            .all(|r| r.pad.is_none_or(|id| self.pads.iter().any(|p| p.id == id)))
+            && self.process_windows.iter().all(ProcessWindow::valid)
             && self.holes.iter().all(|h| h.diameter > 0)
             && self
                 .paste_artwork
                 .iter()
                 .chain(&self.mask_artwork)
+                .chain(&self.details.top_legend)
+                .chain(self.details.copper.iter().map(|r| &r.outline))
                 .all(|path| {
                     path.width >= 0
                         && (path.width > 0 || path.filled)

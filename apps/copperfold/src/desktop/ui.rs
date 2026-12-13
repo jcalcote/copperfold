@@ -6481,8 +6481,10 @@ fn draw_pcb_components(
         .collect();
     let pads = || state.pcb.pads.iter().filter_map(|pad| by_id.get(&pad.id));
     draw_pcb_pads(painter, view, options, pads().filter(|pad| pad.layers != 3));
+    draw_footprint_details(painter, state, view, options, false);
     draw_pcb_overlay(painter, state, view, selected, &by_id, options);
     draw_pcb_pads(painter, view, options, pads().filter(|pad| pad.layers == 3));
+    draw_footprint_details(painter, state, view, options, true);
     if options.top || options.bottom {
         for via in &state.pcb.vias {
             let center = view.screen(via.position);
@@ -6705,6 +6707,59 @@ fn draw_pcb_pads<'a>(
                 Color32::from_rgb(25, 47, 42),
             );
         }
+    }
+}
+
+fn draw_footprint_details(
+    painter: &egui::Painter,
+    state: &ProjectState,
+    view: &View,
+    options: PcbViewOptions,
+    slots: bool,
+) {
+    let scale = view.camera.scale / NATIVE_PER_MM;
+    for c in &state.pcb.components {
+        let Some(fp) = state
+            .footprints
+            .footprints
+            .iter()
+            .find(|f| f.id == c.footprint_id && !f.details.is_empty())
+        else {
+            continue;
+        };
+        let screen = |p| {
+            let q = eda_engine::geometry::rotate(p, c.rotation, c.bottom);
+            view.screen(Point::new(c.position.x + q.x, c.position.y + q.y))
+        };
+        if slots {
+            if (options.top || options.bottom) && !fp.details.slots.is_empty() {
+                for pad in &fp.pads {
+                    super::library::draw_slot(painter, fp, pad, screen, scale);
+                }
+            }
+            continue;
+        }
+        let side = if c.bottom {
+            Layer::BottomCopper
+        } else {
+            Layer::TopCopper
+        };
+        if options.mode == LayerMode::Hide && side != options.active {
+            continue;
+        }
+        let visible = if c.bottom {
+            options.bottom
+        } else {
+            options.top
+        };
+        super::library::draw_details(
+            painter,
+            fp,
+            screen,
+            scale,
+            visible.then(|| options.color(side, options.net_color(side, None))),
+            Some(options.color(side, Color32::from_rgb(230, 170, 80))),
+        );
     }
 }
 

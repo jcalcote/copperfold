@@ -376,6 +376,18 @@ pub(super) fn preview_models(
                             Point::new(p.position.x + p.width / 2, p.position.y + p.height / 2),
                         ]
                     })
+                    .chain(
+                        fp.details
+                            .copper
+                            .iter()
+                            .flat_map(|r| r.outline.vertices.iter().copied()),
+                    )
+                    .chain(
+                        fp.details
+                            .top_legend
+                            .iter()
+                            .flat_map(|g| g.vertices.iter().copied()),
+                    )
                     .chain(fp.legend.iter().flat_map(|g| g.vertices.iter().copied()))
                     .collect()
             };
@@ -438,6 +450,14 @@ pub(super) fn preview_models(
                     painter.circle_filled(screen(pin.position), 4., Color32::YELLOW);
                 }
             } else {
+                draw_details(
+                    &painter,
+                    fp,
+                    screen,
+                    scale,
+                    Some(Color32::from_rgb(215, 130, 82)),
+                    Some(Color32::LIGHT_GRAY),
+                );
                 for line in &fp.legend {
                     painter.add(egui::Shape::line(
                         line.vertices.iter().map(|&p| screen(p)).collect(),
@@ -458,7 +478,9 @@ pub(super) fn preview_models(
                         r,
                         color(&p.number),
                     );
-                    if p.drill > 0 {
+                    if fp.details.slots.iter().any(|s| s.pad == p.id) {
+                        draw_slot(&painter, fp, p, screen, scale);
+                    } else if p.drill > 0 {
                         painter.circle_filled(
                             screen(p.position),
                             p.drill as f32 * scale / 2.,
@@ -537,5 +559,56 @@ pub(super) fn preview_models(
                 "surface mount".into()
             }
         ));
+    }
+}
+
+pub(super) fn draw_details(
+    painter: &egui::Painter,
+    fp: &Footprint,
+    screen: impl Fn(Point) -> egui::Pos2,
+    scale: f32,
+    copper: Option<egui::Color32>,
+    silk: Option<egui::Color32>,
+) {
+    for (graphic, color) in fp
+        .details
+        .copper
+        .iter()
+        .map(|r| (&r.outline, copper))
+        .chain(fp.details.top_legend.iter().map(|g| (g, silk)))
+    {
+        if let Some(color) = color {
+            let points = graphic.vertices.iter().copied().map(&screen).collect();
+            super::symbol_art::draw_stroke(
+                painter,
+                graphic,
+                points,
+                egui::Stroke::new(graphic.width as f32 * scale, color),
+            );
+        }
+    }
+}
+
+pub(super) fn draw_slot(
+    painter: &egui::Painter,
+    fp: &Footprint,
+    pad: &eda_model::FootprintPad,
+    screen: impl Fn(Point) -> egui::Pos2,
+    scale: f32,
+) {
+    if let Some(slot) = fp.details.slots.iter().find(|s| s.pad == pad.id) {
+        let dx = (slot.width - pad.drill) / 2;
+        let dy = (slot.height - pad.drill) / 2;
+        let p = pad.position;
+        let ends = [
+            screen(Point::new(p.x - dx, p.y - dy)),
+            screen(Point::new(p.x + dx, p.y + dy)),
+        ];
+        let diameter = (pad.drill as f32 * scale).max(1.);
+        let color = egui::Color32::from_gray(28);
+        painter.line_segment(ends, egui::Stroke::new(diameter, color));
+        for end in ends {
+            painter.circle_filled(end, diameter / 2., color);
+        }
     }
 }

@@ -6,7 +6,7 @@ use super::{
 use anyhow::{Context, Result, bail, ensure};
 use eda_model::{
     Footprint, FootprintPad, PadShape, Point,
-    schematic::{LegendLine, SymbolStroke},
+    schematic::{CopperRegion, FootprintDetails, LegendLine, PlatedSlot, SymbolStroke},
 };
 
 fn pad_geometry(node: &Node) -> Result<(i64, i64, PadShape, Option<i64>)> {
@@ -21,6 +21,7 @@ fn pad_geometry(node: &Node) -> Result<(i64, i64, PadShape, Option<i64>)> {
     }
     let mut corner_radius = None;
     let shape = match node.atom(3)? {
+        "custom" if node.one("options")?.value("anchor")? == "rect" => PadShape::Rectangle,
         "rect" => PadShape::Rectangle,
         "circle" => PadShape::Circle,
         "oval" => PadShape::Obround,
@@ -83,19 +84,83 @@ fn stencil_pad(node: &Node) -> Result<eda_model::schematic::ProcessWindow> {
     })
 }
 
+fn slot_size(node: &Node) -> Result<Option<(i64, i64)>> {
+    let Some(drill) = node.children("drill").next() else {
+        return Ok(None);
+    };
+    if drill.atom(1)? != "oval" {
+        return Ok(None);
+    }
+    ensure!(
+        drill.items().len() == 4 && node.atom(2)? == "thru_hole",
+        "unsupported offset slot"
+    );
+    let (w, h) = (mm(drill.atom(2)?)?, mm(drill.atom(3)?)?);
+    ensure!(w > 0 && h > 0, "invalid slot");
+    Ok(Some(
+        if quarter(node.one("at")?.atom(3).unwrap_or("0"))? % 2 == 0 {
+            (w, h)
+        } else {
+            (h, w)
+        },
+    ))
+}
+
+fn polygon(node: &Node, owner: &str, kind: &str, index: usize) -> Result<SymbolStroke> {
+    ensure!(silk_filled(node)?, "expected filled polygon");
+    if let Some(stroke) = node.children("stroke").next() {
+        ensure!(
+            matches!(stroke.value("type")?, "solid" | "default"),
+            "unsupported polygon stroke"
+        );
+    }
+    let width = mm(node
+        .value("width")
+        .or_else(|_| node.one("stroke")?.value("width"))?)?;
+    let mut vertices = node
+        .one("pts")?
+        .items()
+        .iter()
+        .skip(1)
+        .map(|p| {
+            ensure!(p.atom(0)? == "xy", "unsupported curved polygon");
+            coord(p)
+        })
+        .collect::<Result<Vec<_>>>()?;
+    if vertices.first() == vertices.last() {
+        vertices.pop();
+    }
+    ensure!(
+        width >= 0
+            && (3..=2048).contains(&vertices.len())
+            && crate::board_shape::valid_outline(&vertices),
+        "invalid filled polygon"
+    );
+    Ok(SymbolStroke {
+        id: id(owner, kind, &index.to_string()),
+        vertices,
+        width,
+        filled: true,
+    })
+}
+
 fn pad(node: &Node, owner: &str, notices: &mut Vec<String>) -> Result<FootprintPad> {
     let number = node.atom(1)?;
-    if node.atom(3)? == "custom" {
-        let primitive = node
-            .children("primitives")
-            .next()
-            .and_then(|n| n.items().get(1))
-            .and_then(|n| n.atom(0).ok())
-            .unwrap_or("unknown");
-        bail!("unsupported custom copper pad geometry ({primitive})");
+    let custom = node.atom(3)? == "custom";
+    if custom {
+        ensure!(
+            node.atom(2)? == "smd"
+                && node.one("layers")?.items().len() == 2
+                && node.value("layers")? == "F.Cu"
+                && node.one("primitives")?.items().len() > 1,
+            "unsupported custom copper pad geometry"
+        );
     }
     for n in node.items().iter().skip(4) {
         let tag = n.atom(0)?;
+        if custom && matches!(tag, "primitives" | "options") {
+            continue;
+        }
         if tag == "property" && matches!(n.atom(1)?, "pad_prop_bga" | "pad_prop_heatsink") {
             notice(
                 notices,
@@ -147,12 +212,15 @@ fn pad(node: &Node, owner: &str, notices: &mut Vec<String>) -> Result<FootprintP
         }
         "thru_hole" if names == ["*.Cu", "*.Mask"] || names == ["*.Cu"] => {
             let hole = node.one("drill")?;
-            ensure!(hole.atom(1)? != "oval", "unsupported plated drill slot");
-            ensure!(
-                hole.items().len() == 2,
-                "unsupported copper offset from drill center"
-            );
-            let d = mm(hole.atom(1)?)?;
+            let d = if let Some((w, h)) = slot_size(node)? {
+                w.min(h)
+            } else {
+                ensure!(
+                    hole.items().len() == 2,
+                    "unsupported copper offset from drill center"
+                );
+                mm(hole.atom(1)?)?
+            };
             ensure!(d > 0, "invalid drill");
             (3, d)
         }
@@ -480,6 +548,7 @@ fn keepout(zone: &Node) -> Result<eda_model::schematic::FootprintKeepout> {
 }
 
 pub(super) fn footprint(fp: &Node, owner: &str, notices: &mut Vec<String>) -> Result<Footprint> {
+    let mut details = FootprintDetails::default();
     let mut pads = vec![];
     let mut legend = vec![];
     let mut process_windows = vec![];
@@ -626,6 +695,33 @@ pub(super) fn footprint(fp: &Node, owner: &str, notices: &mut Vec<String>) -> Re
                     );
                 }
                 *occurrence += 1;
+                if let Some((width, height)) = slot_size(node)? {
+                    details.slots.push(PlatedSlot {
+                        pad: land.id,
+                        width,
+                        height,
+                    });
+                }
+                if node.atom(3)? == "custom" {
+                    let rotation = quarter(node.one("at")?.atom(3).unwrap_or("0"))? as u16 * 90;
+                    for primitive in node.one("primitives")?.items().iter().skip(1) {
+                        ensure!(
+                            primitive.atom(0)? == "gr_poly",
+                            "unsupported custom copper primitive"
+                        );
+                        let mut outline =
+                            polygon(primitive, owner, "copper", details.copper.len())?;
+                        for vertex in &mut outline.vertices {
+                            let delta = crate::geometry::rotate(*vertex, rotation, false);
+                            *vertex =
+                                Point::new(land.position.x + delta.x, land.position.y + delta.y);
+                        }
+                        details.copper.push(CopperRegion {
+                            pad: Some(land.id),
+                            outline,
+                        });
+                    }
+                }
                 pads.push(land);
             }
             "zone" => keepouts.push(keepout(node)?),
@@ -662,7 +758,21 @@ pub(super) fn footprint(fp: &Node, owner: &str, notices: &mut Vec<String>) -> Re
                     radius: stroke / 2,
                 });
             }
+            "fp_poly" if node.value("layer")? == "F.Cu" => {
+                details.copper.push(CopperRegion {
+                    pad: None,
+                    outline: polygon(node, owner, "copper", details.copper.len())?,
+                });
+            }
             "fp_poly" if matches!(node.value("layer")?, "F.Mask" | "F.Paste") => (),
+            "fp_text"
+                if node
+                    .value("layer")?
+                    .strip_prefix("User.")
+                    .is_some_and(|n| n.parse::<u8>().is_ok()) =>
+            {
+                notice(notices, "KiCad user-layer text is omitted.");
+            }
             "layer" | "attr" | "descr" | "tags" | "tedit" | "version" | "generator"
             | "generator_version" | "model" | "uuid" => (),
             _ if tag.starts_with("fp_") || tag == "property" => {
@@ -780,6 +890,15 @@ pub(super) fn footprint(fp: &Node, owner: &str, notices: &mut Vec<String>) -> Re
                     .or_else(|_| node.one("stroke")?.value("width"))
                     .with_context(|| format!("reading {tag} width on {layer}"))?)?;
                 if filled_polygon {
+                    if width == 0 && tag == "fp_poly" && layer == "F.SilkS" {
+                        details.top_legend.push(polygon(
+                            node,
+                            owner,
+                            "legend-fill",
+                            details.top_legend.len(),
+                        )?);
+                        continue;
+                    }
                     ensure!(width > 0, "filled silkscreen polygon has no outline width");
                     let notice = "Filled silkscreen polygons are imported as outlines.";
                     if !notices.iter().any(|n| n == notice) {
@@ -800,9 +919,26 @@ pub(super) fn footprint(fp: &Node, owner: &str, notices: &mut Vec<String>) -> Re
         .children("fp_poly")
         .filter(|n| matches!(n.value("layer"), Ok("F.Mask" | "F.Paste")))
     {
-        read_process_polygon(poly, &mut pads)?;
+        if !details.copper.is_empty() && silk_filled(poly)? {
+            let layer = poly.value("layer")?;
+            let paths = if layer == "F.Mask" {
+                &mut mask_artwork
+            } else {
+                &mut paste_artwork
+            };
+            paths.push(polygon(poly, owner, layer, paths.len())?);
+        } else {
+            read_process_polygon(poly, &mut pads)?;
+        }
+    }
+    if !details.is_empty() {
+        notice(
+            notices,
+            "Extended footprint geometry retained. Routing checks are incomplete and fabrication output is blocked when placed.",
+        );
     }
     Ok(Footprint {
+        details,
         mask_artwork,
         paste_artwork,
         keepouts,

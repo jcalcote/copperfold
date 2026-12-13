@@ -67,6 +67,7 @@ pub(crate) fn two_pad(
     shape: PadShape,
 ) -> Footprint {
     Footprint {
+        details: Default::default(),
         mask_artwork: Vec::new(),
         paste_artwork: Vec::new(),
         keepouts: Vec::new(),
@@ -92,6 +93,7 @@ fn footprints() -> Vec<Footprint> {
             PadShape::Circle,
         ),
         Footprint {
+            details: Default::default(),
             mask_artwork: Vec::new(),
             paste_artwork: Vec::new(),
             keepouts: Vec::new(),
@@ -127,6 +129,7 @@ fn footprints() -> Vec<Footprint> {
             PadShape::RoundedRectangle,
         ),
         Footprint {
+            details: Default::default(),
             mask_artwork: Vec::new(),
             paste_artwork: Vec::new(),
             keepouts: Vec::new(),
@@ -169,6 +172,7 @@ fn footprints() -> Vec<Footprint> {
             PadShape::RoundedRectangle,
         ),
         Footprint {
+            details: Default::default(),
             mask_artwork: Vec::new(),
             paste_artwork: Vec::new(),
             keepouts: Vec::new(),
@@ -216,6 +220,7 @@ fn footprints() -> Vec<Footprint> {
             ],
         },
         Footprint {
+            details: Default::default(),
             mask_artwork: Vec::new(),
             paste_artwork: Vec::new(),
             keepouts: Vec::new(),

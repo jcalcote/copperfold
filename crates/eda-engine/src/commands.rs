@@ -2308,6 +2308,7 @@ fn apply(state: &mut ProjectState, command: Command) -> Result<ApplyEffects, Eng
                         continue;
                     }
                     if existing.legend.is_empty()
+                        && existing.details == footprint.details
                         && existing.name == footprint.name
                         && existing.pads == footprint.pads
                     {

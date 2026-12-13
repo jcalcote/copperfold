@@ -1354,3 +1354,103 @@ fn shared_switch_contacts_remain_distinct_and_follow_their_terminal_net() {
     );
     assert!(board.pads.iter().all(|p| pad_ids.contains(&p.id)));
 }
+
+#[test]
+fn placed_custom_copper_slots_and_filled_marks_survive_native_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("package");
+    copy_tree(
+        &fixture_path().with_file_name("copperfold-kicad-sample"),
+        &src,
+    );
+    let polygon = "(pts (xy 0 0) (xy 1 0) (xy 1 1) (xy 0 0.5)) (width 0) (fill yes)";
+    let data = format!(
+        r#"(footprint "CF-AXIAL" (layer F.Cu)
+        (pad "K" thru_hole oval (at 2 0 90) (size 2 1) (drill oval 1.6 0.6) (layers "*.Cu" "*.Mask"))
+        (pad "A" smd custom (at -2 0 90) (size 0.3 0.3) (layers F.Cu)
+            (options (anchor rect)) (primitives (gr_poly {polygon})))
+        (fp_poly {polygon} (layer F.Cu))
+        (fp_poly {polygon} (layer F.Mask))
+        (fp_poly {polygon} (layer F.Paste))
+        (fp_poly {polygon} (layer F.SilkS)))"#
+    );
+    let path = src.join("CF-AXIAL.kicad_mod");
+    fs::write(&path, &data).unwrap();
+    let part = open_source("kicad", src.to_str().unwrap())
+        .unwrap()
+        .resolve("CF-D2")
+        .unwrap();
+    let fp = &part.footprint;
+    let slot = &fp.details.slots[0];
+    assert_eq!((slot.width, slot.height), (mm("0.6"), mm("1.6")));
+    assert_eq!(slot.pad, fp.pads[0].id);
+    assert_eq!(fp.details.copper[0].pad, Some(fp.pads[1].id));
+    assert_eq!(
+        fp.details.copper[0].outline.vertices[1],
+        Point::new(mm("-2"), mm("1"))
+    );
+    assert_eq!(fp.details.copper[1].pad, None);
+    assert_eq!(fp.details.top_legend.len(), 1);
+    assert_eq!(fp.mask_artwork.len(), 1);
+    assert_eq!(fp.paste_artwork.len(), 1);
+    let mut engine = Engine::new(fixture::empty_project("Extended"));
+    engine.execute(engine.revision(), import(&part)).unwrap();
+    engine
+        .execute(
+            engine.revision(),
+            Command::AddComponent {
+                catalog_part: None,
+                package_id: None,
+                mirrored: false,
+                cut_wire: None,
+                footprint_id: Some(fp.id),
+                sheet_id: engine.snapshot().schematic.sheets[0].id,
+                symbol_id: part.symbol.id,
+                position: Coordinate {
+                    x: "10".into(),
+                    y: "10".into(),
+                    unit: Unit::Millimeter,
+                },
+                rotation: 0,
+                designator: "D1".into(),
+                value: "Test".into(),
+            },
+        )
+        .unwrap();
+    let proposal = eco::propose(engine.snapshot(), engine.revision());
+    let enabled_row_ids = proposal.rows.iter().map(|r| r.id).collect();
+    engine
+        .execute(
+            engine.revision(),
+            Command::ApplyEco {
+                proposal,
+                enabled_row_ids,
+            },
+        )
+        .unwrap();
+    let manifest = dir.path().join("Extended.edaproj");
+    eda_format::project_io::save_all(&manifest, engine.snapshot()).unwrap();
+    let saved = eda_format::project_io::load_project(&manifest).unwrap();
+    assert!(saved.footprints.footprints.contains(fp));
+    assert!(
+        eda_engine::checks::drc(&saved)
+            .iter()
+            .any(|f| f.rule_id == "DRC_EXTENDED_FOOTPRINT")
+    );
+    assert!(matches!(
+        eda_engine::export::generate(&saved, engine.revision(), &dir.path().join("output")),
+        Err(eda_engine::export::ExportError::ExtendedFootprint(_))
+    ));
+    for invalid in [
+        data.replace("1.6 0.6", "2.1 0.6"),
+        data.replace("gr_poly", "gr_arc"),
+    ] {
+        fs::write(&path, invalid).unwrap();
+        assert!(
+            open_source("kicad", src.to_str().unwrap())
+                .unwrap()
+                .resolve("CF-D2")
+                .is_err()
+        );
+    }
+}
