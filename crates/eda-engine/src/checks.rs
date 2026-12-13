@@ -18,6 +18,8 @@ fn finding(rule_id: &str, document_id: Id, object_ids: Vec<Id>, explanation: Str
 }
 
 pub fn erc(state: &ProjectState) -> Vec<Finding> {
+    let physical = crate::channels::expanded(state);
+    let state = physical.as_ref();
     let document_id = state.schematic.id;
     let mut findings = Vec::new();
     let mut designators: HashMap<String, Id> = HashMap::new();

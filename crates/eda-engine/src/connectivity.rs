@@ -126,7 +126,7 @@ fn junctions_with_pins(
 }
 
 pub fn compile(state: &ProjectState) -> Vec<CompiledNet> {
-    compile_islands(state, true)
+    compile_islands(&crate::channels::expanded(state), true)
 }
 
 /// Physical islands keep disconnected runs separate even if their labels match.
@@ -300,12 +300,55 @@ pub(crate) fn compile_islands(state: &ProjectState, join_labels: bool) -> Vec<Co
     for (node, pin) in pins {
         by_root.entry(groups.root(node)).or_default().pins.push(pin);
     }
-    for (node, _, name, id) in labels {
-        let net = by_root.entry(groups.root(node)).or_default();
+    // Physical instances retain the native child file identity. Resolve names
+    // only after grouping, so a shared parent supply overrides local aliases.
+    let mut owners = HashMap::new();
+    let mut repeated = HashMap::new();
+    for page in &state.schematic.sheets {
+        if let Some((file, _)) = page.file {
+            let first = *owners.entry(file).or_insert(page.id);
+            if first != page.id {
+                repeated.insert(first, None);
+                repeated.insert(page.id, Some(page.name.as_str()));
+            }
+        }
+    }
+    let mut local = HashMap::<usize, HashMap<Id, Vec<String>>>::new();
+    for (node, sheet, name, id) in labels {
+        let root = groups.root(node);
+        let net = by_root.entry(root).or_default();
         net.drawing_ids.push(id);
-        if !net.names.contains(&name) {
+        if repeated.contains_key(&sheet) {
+            let aliases = local.entry(root).or_default().entry(sheet).or_default();
+            if !aliases.iter().any(|n| n.eq_ignore_ascii_case(&name)) {
+                aliases.push(name);
+            }
+        } else if !net.names.contains(&name) {
             net.names.push(name);
         }
+    }
+    for (root, sheets) in local {
+        let net = by_root.get_mut(&root).expect("local label has a net");
+        // Keep conflicting names within any one sheet visible to ERC.
+        let conflicts = sheets.values().any(|names| names.len() > 1);
+        if !conflicts && !net.names.is_empty() {
+            continue;
+        }
+        let mut aliases: Vec<_> = sheets
+            .into_iter()
+            .flat_map(|(sheet, names)| {
+                let suffix = repeated[&sheet];
+                names.into_iter().map(move |name| match suffix {
+                    Some(channel) => crate::channels::physical_name(&name, channel),
+                    None => name,
+                })
+            })
+            .collect();
+        if !conflicts {
+            aliases.sort();
+            aliases.truncate(1);
+        }
+        net.names.extend(aliases);
     }
     for wire in &state.schematic.wires {
         if let Some(first) = wire

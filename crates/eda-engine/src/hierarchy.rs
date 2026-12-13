@@ -1,4 +1,4 @@
-//! One sheet symbol instantiates one child schematic. Interface matching is scoped
+//! Sheet symbols reference child schematics. Interface matching is scoped
 //! to that instance; an identically named port on another child is unrelated.
 use crate::EngineError;
 use crate::connectivity::{CompiledNet, compile, compile_islands};
@@ -25,16 +25,12 @@ pub(crate) fn add_child(
     name: &str,
     position: Point,
 ) -> Result<Id, EngineError> {
+    if s.schematic.repeated(parent) {
+        return Err(invalid("A repeated channel must remain a leaf sheet"));
+    }
     let name = name.trim();
-    if name.is_empty()
-        || name.len() > 72
-        || !name
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | ' '))
-    {
-        return Err(invalid(
-            "Use letters, digits, spaces, underscores or hyphens for the sheet name",
-        ));
+    if let Some(error) = s.schematic.channel_designator_error(name) {
+        return Err(invalid(error));
     }
     let path = format!("{name}.edasch");
     if s.manifest
@@ -60,6 +56,7 @@ pub(crate) fn add_child(
     child.ports.clear();
     let id = child.id;
     source.symbols.push(SheetSymbol {
+        channel: None,
         id: Id::new_v4(),
         child: id,
         size: None,
@@ -73,6 +70,62 @@ pub(crate) fn add_child(
         format_version: 1,
     });
     s.schematic.sheets.push(child);
+    Ok(id)
+}
+
+pub(crate) fn place_instance(
+    s: &mut ProjectState,
+    parent: Id,
+    child: Id,
+    name: &str,
+    position: Point,
+) -> Result<Id, EngineError> {
+    let name = name.trim();
+    if let Some(error) = s.schematic.channel_designator_error(name) {
+        return Err(invalid(error));
+    }
+    let source = s
+        .schematic
+        .sheets
+        .iter()
+        .find(|p| p.id == child && p.symbols.is_empty())
+        .ok_or_else(|| invalid("Choose a child sheet without subsheets"))?;
+    let entries = source
+        .ports
+        .iter()
+        .enumerate()
+        .map(|(i, t)| {
+            Ok(SheetTerminal {
+                id: Id::new_v4(),
+                position: add(position, Point::new(0, (i as i64 + 1) * ENTRY_PITCH))?,
+                ..t.clone()
+            })
+        })
+        .collect::<Result<Vec<_>, EngineError>>()?;
+    let sheet = s
+        .schematic
+        .sheets
+        .iter_mut()
+        .find(|p| {
+            p.id == parent
+                && p.symbols
+                    .iter()
+                    .any(|sym| sym.child == child && sym.channel.is_none())
+        })
+        .ok_or_else(|| invalid("Choose a child of this sheet"))?;
+    let id = Id::new_v4();
+    add(
+        position,
+        Point::new(SYMBOL_WIDTH, (entries.len() as i64 + 2) * ENTRY_PITCH),
+    )?;
+    sheet.symbols.push(SheetSymbol {
+        id,
+        child,
+        channel: Some(name.into()),
+        position,
+        size: None,
+        entries,
+    });
     Ok(id)
 }
 
@@ -335,6 +388,11 @@ pub(crate) fn refactor(
     use crate::schematic_selection::{Block, Transform};
     if source == target || !s.schematic.sheets.iter().any(|p| p.id == target) {
         return Err(invalid("Choose another sheet"));
+    }
+    if s.schematic.repeated(source) || s.schematic.repeated(target) {
+        return Err(invalid(
+            "Cannot transfer between repeated and single sheets",
+        ));
     }
     let path = sheet_path(&s.schematic, source, target)?;
     let before = compile(s);

@@ -17,11 +17,8 @@ pub struct Placement<'a> {
     pub source_id: Id,
 }
 pub fn placements(state: &ProjectState) -> Vec<Placement<'_>> {
-    let parts: HashMap<_, _> = state
-        .schematic
-        .components
-        .iter()
-        .map(|c| (c.physical_id(), c.value.as_str()))
+    let parts: HashMap<_, _> = crate::channels::occurrences(&state.schematic)
+        .map(|(c, id, _)| (id, c.value.as_str()))
         .collect();
     let footprints: HashMap<_, _> = state
         .footprints
@@ -182,7 +179,7 @@ pub struct BomLine<'a> {
     pub library_reference: &'a str,
     pub value: &'a str,
     pub footprint: &'a str,
-    pub designators: Vec<&'a str>,
+    pub designators: Vec<String>,
     pub fitted: bool,
     pub symbol_id: Id,
     pub footprint_id: Option<Id>,
@@ -223,13 +220,10 @@ pub fn bom_for<'a>(
         .collect();
     let mut groups = std::collections::BTreeMap::new();
     let mut seen = std::collections::HashSet::new();
-    for part in state
-        .schematic
-        .components
-        .iter()
-        .filter(|p| seen.insert(p.physical_id()))
+    for (part, id, designator) in
+        crate::channels::occurrences(&state.schematic).filter(|(_, id, _)| seen.insert(*id))
     {
-        let (fitted, comment) = effective(variant, part.physical_id(), &part.value);
+        let (fitted, comment) = effective(variant, id, &part.value);
         if !fitted && !include_not_fitted {
             continue;
         }
@@ -248,7 +242,7 @@ pub fn bom_for<'a>(
                 fitted,
             ))
             .or_insert_with(Vec::new)
-            .push(part.designator.as_str());
+            .push(designator);
     }
     let mut lines: Vec<_> = groups
         .into_iter()

@@ -9,7 +9,10 @@ pub(super) struct HierarchyUi {
     terminal_name: Option<(bool, String)>,
     terminal: Option<(bool, String)>,
     new_name: Option<String>,
-    placing: Option<String>,
+    placing: Option<(String, Option<Id>)>,
+    choose_instance: Option<(Id, String)>,
+    pub(super) compiled: Option<Id>,
+    channel_cache: Option<(Id, Option<ProjectRevision>, eda_model::Schematic)>,
     comparison: Option<Comparison>,
     sync_placement: Option<SyncPlacement>,
     destination: Option<Id>,
@@ -26,6 +29,7 @@ impl HierarchyUi {
         self.choose_destination = false;
         self.property = None;
         self.placing = None;
+        self.choose_instance = None;
         self.terminal = None;
     }
 }
@@ -54,7 +58,7 @@ struct SheetDrag {
 }
 #[derive(Default)]
 struct Comparison {
-    child: Option<Id>,
+    instance: Option<Id>,
     entry: Option<Id>,
     port: Option<Id>,
     draft: Option<(Id, String, PortDirection)>,
@@ -208,7 +212,153 @@ impl DesktopApp {
             self.documents.hierarchy.choose_destination = false;
         }
     }
+    fn instance_sources(&self) -> Vec<(Id, String, usize, usize)> {
+        let Some(full) = &self.documents.full_schematic else {
+            return vec![];
+        };
+        let Some(page) = self.state.as_ref().and_then(|s| s.schematic.sheets.first()) else {
+            return vec![];
+        };
+        full.sheets
+            .iter()
+            .filter(|c| c.symbols.is_empty() && page.symbols.iter().any(|s| s.child == c.id))
+            .map(|c| {
+                (
+                    c.id,
+                    c.name.clone(),
+                    c.ports.len(),
+                    full.instances(c.id).count(),
+                )
+            })
+            .collect()
+    }
+    pub(super) fn instance_menu(&mut self, ui: &mut egui::Ui) {
+        let choices = self.instance_sources();
+        if ui
+            .add_enabled(
+                !choices.is_empty(),
+                egui::Button::new("Create Sheet Symbol From Sheet…"),
+            )
+            .on_disabled_hover_text("Open a parent sheet with a child that has no subsheets")
+            .clicked()
+        {
+            let (id, name, _, count) = &choices[0];
+            self.documents.hierarchy.choose_instance = Some((*id, format!("{name}{}", count + 1)));
+            ui.close();
+        }
+    }
+    fn instance_dialog(&mut self, ctx: &egui::Context) {
+        let Some((mut child, mut name)) = self.documents.hierarchy.choose_instance.take() else {
+            return;
+        };
+        let choices = self.instance_sources();
+        let mut place = false;
+        let popup = egui::Modal::new(egui::Id::unique("sheet instance")).show(ctx, |ui| {
+            ui.heading("Choose Document to Place");
+            for (id, title, ports, count) in &choices {
+                if ui
+                    .selectable_value(
+                        &mut child,
+                        *id,
+                        format!("{title}.edasch   ·   {ports} ports"),
+                    )
+                    .changed()
+                {
+                    name = format!("{title}{}", count + 1);
+                }
+            }
+            ui.label("Designator");
+            ui.text_edit_singleline(&mut name);
+            let error = self
+                .documents
+                .full_schematic
+                .as_ref()
+                .and_then(|s| s.channel_designator_error(&name));
+            if let Some(message) = error {
+                ui.label(message);
+            }
+            ui.horizontal(|ui| {
+                place = ui
+                    .add_enabled(
+                        error.is_none() && choices.iter().any(|choice| choice.0 == child),
+                        egui::Button::new("Place Sheet Symbol"),
+                    )
+                    .clicked();
+                if ui.button("Cancel").clicked() {
+                    ui.close();
+                }
+            });
+        });
+        if place {
+            self.reset_editor_interaction();
+            self.tool = Tool::Select;
+            self.documents.hierarchy.placing = Some((name, Some(child)));
+            self.status =
+                "Click to place the channel with matching sheet entries · Esc cancels".into();
+        } else if !popup.should_close() {
+            self.documents.hierarchy.choose_instance = Some((child, name));
+        }
+    }
+
+    pub(super) fn channel_tabs(&mut self, ui: &mut egui::Ui) -> Option<eda_model::Schematic> {
+        let page = self.state.as_ref()?.schematic.sheets.first()?;
+        let full = self.documents.full_schematic.as_ref()?;
+        if !full.repeated(page.id) {
+            self.documents.hierarchy.compiled = None;
+            return None;
+        }
+        let choices: Vec<_> = full
+            .instances(page.id)
+            .map(|sym| {
+                (
+                    sym.id,
+                    sym.channel.clone().unwrap_or_else(|| page.name.clone()),
+                )
+            })
+            .collect();
+        let old = self.documents.hierarchy.compiled;
+        let mut selected = old.filter(|id| choices.iter().any(|c| c.0 == *id));
+        egui::Panel::bottom("compiled channels")
+            .resizable(false)
+            .show(ui, |ui| {
+                egui::ScrollArea::horizontal().show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.selectable_value(&mut selected, None, "Editor")
+                            .on_hover_text("Edit the shared source for every channel");
+                        for (id, name) in &choices {
+                            ui.selectable_value(&mut selected, Some(*id), name)
+                                .on_hover_text("Compiled physical channel");
+                        }
+                        if selected.is_some() {
+                            ui.label("Read only · Edit in Editor");
+                        }
+                    });
+                });
+            });
+        if selected != old {
+            self.reset_editor_interaction();
+            self.selection.replace(None);
+            self.tool = Tool::Select;
+            self.documents.hierarchy.compiled = selected;
+        }
+        let id = selected?;
+        if let Some((old, revision, view)) = &self.documents.hierarchy.channel_cache
+            && *old == id
+            && *revision == self.revision
+        {
+            return Some(view.clone());
+        }
+        let mut state = self.state.clone()?;
+        state.schematic = self.documents.full_schematic.clone()?;
+        let view = eda_engine::channels::display_channel(&state, id)?;
+        self.documents.hierarchy.channel_cache = Some((id, self.revision, view.clone()));
+        Some(view)
+    }
+
     pub(super) fn hierarchy_menu(&mut self, ui: &mut egui::Ui) {
+        if self.tab.is_schematic() {
+            self.instance_menu(ui);
+        }
         let Some(full) = &self.documents.full_schematic else {
             return;
         };
@@ -250,6 +400,7 @@ impl DesktopApp {
     }
 
     pub(super) fn hierarchy_dialog(&mut self, ctx: &egui::Context) {
+        self.instance_dialog(ctx);
         self.destination_dialog(ctx);
         if let Some((entry, mut name)) = self.documents.hierarchy.terminal_name.take() {
             let mut place = false;
@@ -301,7 +452,7 @@ impl DesktopApp {
             });
             if place {
                 self.reset_editor_interaction();
-                self.documents.hierarchy.placing = Some(name);
+                self.documents.hierarchy.placing = Some((name, None));
                 self.status =
                     "Click the parent schematic to place the sheet symbol · Esc cancels".into();
             } else if !r.should_close() {
@@ -329,7 +480,7 @@ impl DesktopApp {
         let Some((mut parent, mut sym, mut child)) = pairs
             .iter()
             .copied()
-            .find(|(_, _, c)| Some(c.id) == review.child)
+            .find(|(_, s, _)| Some(s.id) == review.instance)
             .or_else(|| pairs.first().copied())
         else {
             return;
@@ -343,13 +494,19 @@ impl DesktopApp {
             .resizable(true)
             .show(ctx, |ui| {
                 egui::ComboBox::from_id_salt("hierarchy instance")
-                    .selected_text(&child.name)
+                    .selected_text(sym.channel.as_ref().unwrap_or(&child.name))
                     .show_ui(ui, |ui| {
                         for &(p, s, c) in &pairs {
-                            if ui.selectable_label(c.id == child.id, &c.name).clicked() {
+                            if ui
+                                .selectable_label(
+                                    s.id == sym.id,
+                                    s.channel.as_ref().unwrap_or(&c.name),
+                                )
+                                .clicked()
+                            {
                                 (parent, sym, child) = (p, s, c);
                                 review = Comparison {
-                                    child: Some(c.id),
+                                    instance: Some(s.id),
                                     ..Default::default()
                                 };
                             }
@@ -462,12 +619,12 @@ impl DesktopApp {
                     }
                 }
             });
-        let child_id = child.id;
+        let instance_id = sym.id;
         if let Some(c) = command {
             self.execute(c);
         }
         if let Some((entry, owner, tab, term)) = create {
-            review.child = Some(child_id);
+            review.instance = Some(instance_id);
             self.select_tab(tab);
             self.documents.hierarchy.sync_placement = Some(SyncPlacement {
                 owner,
@@ -636,7 +793,7 @@ impl DesktopApp {
             }
             return true;
         }
-        if let Some(name) = self.documents.hierarchy.placing.clone() {
+        if let Some((name, child)) = self.documents.hierarchy.placing.clone() {
             if ui.input(|i| i.key_pressed(egui::Key::Escape)) || response.secondary_clicked() {
                 self.documents.hierarchy.placing = None;
                 self.status = "Sheet placement canceled".into();
@@ -644,6 +801,19 @@ impl DesktopApp {
                 let position = view.native(cursor, self.grid);
                 if response.clicked() {
                     self.documents.hierarchy.placing = None;
+                    if let Some(child) = child {
+                        if self.execute_result(Command::PlaceSheetInstance {
+                            parent: sheet.id,
+                            child,
+                            name: name.clone(),
+                            position: coordinate(position),
+                        }) {
+                            self.status = format!(
+                                "Placed {name} · Open the child sheet to inspect compiled channels"
+                            );
+                        }
+                        return true;
+                    }
                     if self.execute_result(Command::AddChildSheet {
                         parent: sheet.id,
                         name: name.clone(),
@@ -667,7 +837,20 @@ impl DesktopApp {
                 } else {
                     let painter = ui.painter_at(view.rect);
                     self.paint_sheet(&painter, state, view, &self.selection);
-                    let rect = sheet_symbol_rect(view, position, 0);
+                    let count = self
+                        .documents
+                        .full_schematic
+                        .as_ref()
+                        .and_then(|s| s.sheets.iter().find(|p| Some(p.id) == child))
+                        .map_or(0, |p| p.ports.len());
+                    let rect = sheet_symbol_rect(view, position, count);
+                    painter.text(
+                        rect.left_top(),
+                        egui::Align2::LEFT_BOTTOM,
+                        &name,
+                        egui::FontId::proportional(13.),
+                        Color32::DARK_GREEN,
+                    );
                     painter.rect_stroke(
                         rect,
                         0.,
@@ -704,12 +887,16 @@ impl DesktopApp {
                 .find(|t| t.name.eq_ignore_ascii_case(&source.name))
         }) {
             let (tab, at) = (self.tab_for_object(t.id), t.position);
+            let channel = down && full.repeated(sym.child);
             self.select_tab(tab);
+            if channel {
+                self.documents.hierarchy.compiled = Some(sym.id);
+            }
             self.focused = Some((tab, at));
             self.jump_marker = self.focused;
         } else {
             self.documents.hierarchy.comparison = Some(Comparison {
-                child: Some(sym.child),
+                instance: Some(sym.id),
                 ..Default::default()
             });
         }
@@ -739,10 +926,24 @@ impl DesktopApp {
             p.text(
                 rect.left_top(),
                 egui::Align2::LEFT_BOTTOM,
-                name,
+                sym.channel.as_deref().unwrap_or(name),
                 font.clone(),
                 ink,
             );
+            if self
+                .documents
+                .full_schematic
+                .as_ref()
+                .is_some_and(|s| s.repeated(sym.child))
+            {
+                p.text(
+                    rect.left_bottom(),
+                    egui::Align2::LEFT_TOP,
+                    format!("{name}.edasch"),
+                    font.clone(),
+                    ink,
+                );
+            }
             if self.selection.single() == Some(sym.id) {
                 for at in [
                     rect.left_top(),

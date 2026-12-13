@@ -226,7 +226,7 @@ fn known_fields(kind: u8, stream: &str, tag: u16) -> Option<&'static [u16]> {
         (1, "Main", 1) => Some(&[
             1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19,
         ]),
-        (1, "Main", 7) => Some(&[1, 2, 3, 4, 5, 6]),
+        (1, "Main", 7) => Some(&[1, 2, 3, 4, 5, 6, 7]),
         (1, "Main", 8 | 9) => Some(&[1, 2, 3, 4, 5]),
         (1, "Main", 2) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]),
         (1, "Main", 3) => Some(&[1, 2]),
@@ -419,6 +419,9 @@ pub fn encode_schematic(model: &Schematic) -> Result<NativeDocument, FormatError
             ];
             if let Some(size) = symbol.size {
                 fields.extend([number(5, size.x), number(6, size.y)]);
+            }
+            if let Some(name) = &symbol.channel {
+                fields.push(text(7, name));
             }
             main.push(record(7, symbol.id, fields));
             main.extend(
@@ -626,6 +629,9 @@ pub fn decode_schematic(doc: &NativeDocument) -> Result<Schematic, FormatError> 
             .find(|s| s.id == parent)
             .ok_or_else(|| FormatError::Invalid("sheet symbol owner".into()))?;
         sheet.symbols.push(SheetSymbol {
+            channel: optional(row, 7, 5)?
+                .map(|_| read_text(row, 7))
+                .transpose()?,
             id: row.id,
             child: read_uuid(row, 2)?,
             size: match (read_optional_number(row, 5)?, read_optional_number(row, 6)?) {

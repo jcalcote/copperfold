@@ -450,3 +450,230 @@ fn edit_sheet_edges_ports_and_move_tp4_between_siblings() {
         ordered(original.schematic.bindings)
     );
 }
+
+#[test]
+fn five_channels_share_one_editor_and_keep_independent_pcb_links() {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/power_io_hierarchical/power_io.edaproj");
+    let original = load_project(&src).unwrap();
+    let root = original
+        .schematic
+        .sheets
+        .iter()
+        .find(|p| p.file.is_none())
+        .unwrap();
+    let parent = root.id;
+    let child = root.symbols[0].child;
+    let source = original
+        .schematic
+        .components
+        .iter()
+        .find(|c| c.designator == "U2")
+        .unwrap()
+        .id;
+    let mut engine = Engine::new(original.clone());
+    for index in 1..=4 {
+        let command = Command::PlaceSheetInstance {
+            parent,
+            child,
+            name: format!("Zone{index}"),
+            position: mm(index * 36, 205),
+        };
+        let added = run(&mut engine, command.clone());
+        assert_eq!(added.changed_document_ids, [original.schematic.id]);
+        assert!(engine.execute(engine.revision(), command).is_err());
+    }
+    // Tie only the supplies through explicitly named parent stubs.
+    let entries: Vec<_> = engine
+        .snapshot()
+        .schematic
+        .instances(child)
+        .skip(1)
+        .flat_map(|sym| &sym.entries)
+        .filter(|e| matches!(e.name.as_str(), "+5V" | "GND"))
+        .cloned()
+        .collect();
+    assert_eq!(entries.len(), 8);
+    for entry in entries {
+        let at = |dx: i64| Coordinate {
+            x: (entry.position.x + dx).to_string(),
+            y: entry.position.y.to_string(),
+            unit: Unit::Native,
+        };
+        run(
+            &mut engine,
+            Command::PlaceWire {
+                sheet_id: parent,
+                vertices: vec![at(-500000), at(0)],
+            },
+        );
+        run(
+            &mut engine,
+            Command::PlaceNetLabel {
+                sheet_id: parent,
+                name: entry.name,
+                position: at(-500000),
+            },
+        );
+    }
+    let state = engine.snapshot();
+    assert_eq!(state.schematic.components, original.schematic.components);
+    assert_eq!(state.schematic.sheets.len(), 2);
+    let sheet = state
+        .schematic
+        .sheets
+        .iter()
+        .find(|s| s.id == child)
+        .unwrap();
+    for sym in state.schematic.instances(child).skip(1) {
+        assert_eq!(sym.entries.len(), sheet.ports.len());
+        for (entry, port) in sym.entries.iter().zip(&sheet.ports) {
+            assert_eq!((&entry.name, entry.io), (&port.name, port.io));
+            assert_ne!(entry.id, port.id);
+        }
+    }
+    let nets = connectivity::compile(state);
+    for power in ["+5V", "GND"] {
+        let original_count = connectivity::compile(&original)
+            .into_iter()
+            .find(|n| n.names == [power])
+            .unwrap()
+            .pins
+            .len();
+        assert_eq!(
+            nets.iter().find(|n| n.names == [power]).unwrap().pins.len(),
+            original_count + 4
+        );
+    }
+    let mut ids = std::collections::HashSet::new();
+    for index in 1..=4 {
+        let input = nets
+            .iter()
+            .find(|n| n.names == [format!("IO_IN_Zone{index}")])
+            .unwrap();
+        assert_eq!(input.pins.len(), 2);
+        for pin in &input.pins {
+            assert!(ids.insert(pin.component_id));
+        }
+    }
+    assert!(
+        !checks::erc(state)
+            .iter()
+            .any(|f| f.rule_id == "ERC_SHEET_INTERFACE")
+    );
+    let proposal = eco::propose(state, engine.revision());
+    assert!(
+        proposal.rows.iter().all(|r| r.valid),
+        "{:?}",
+        proposal
+            .rows
+            .iter()
+            .filter_map(|r| r.reason.as_ref())
+            .collect::<Vec<_>>()
+    );
+    run(
+        &mut engine,
+        Command::ApplyEco {
+            enabled_row_ids: proposal.rows.iter().map(|r| r.id).collect(),
+            proposal,
+        },
+    );
+    let board = engine.snapshot().pcb.clone();
+    assert_eq!(board.components.len(), original.pcb.components.len() + 8);
+    assert_eq!(board.tracks, original.pcb.tracks);
+    assert!(
+        original
+            .pcb
+            .components
+            .iter()
+            .all(|c| board.components.contains(c))
+    );
+    run(
+        &mut engine,
+        Command::SetComponentValues {
+            component_ids: vec![source],
+            value: "Shared gate".into(),
+        },
+    );
+    let temp = tempfile::tempdir().unwrap();
+    let manifest = temp.path().join("power_io.edaproj");
+    save_all(&manifest, engine.snapshot()).unwrap();
+    let reopened = Engine::new(load_project(&manifest).unwrap());
+    let state = reopened.snapshot();
+    assert_eq!(state.pcb, board);
+    assert_eq!(connectivity::compile(state), nets);
+    assert!(eco::propose(state, reopened.revision()).rows.is_empty());
+    let bom = eda_engine::assembly::bill_of_materials(state);
+    let gates = bom.iter().find(|r| r.value == "Shared gate").unwrap();
+    assert_eq!(
+        gates.designators,
+        ["U2", "U2_Zone1", "U2_Zone2", "U2_Zone3", "U2_Zone4"]
+    );
+    assert_eq!(
+        eda_engine::assembly::placements(state)
+            .iter()
+            .filter(|p| p.value == "Shared gate")
+            .count(),
+        5
+    );
+}
+
+#[test]
+fn channel_undo_and_navigator_follow_physical_identity() {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/power_io_hierarchical/power_io.edaproj");
+    let original = load_project(&src).unwrap();
+    let root = original
+        .schematic
+        .sheets
+        .iter()
+        .find(|s| s.file.is_none())
+        .unwrap();
+    let parent = root.id;
+    let child = root.symbols[0].child;
+    let mut e = Engine::new(original.clone());
+    let added = run(
+        &mut e,
+        Command::PlaceSheetInstance {
+            parent,
+            child,
+            name: "Zone1".into(),
+            position: mm(60, 150),
+        },
+    );
+    let instance = added.changed_object_ids[0];
+    let nets = connectivity::compile(e.snapshot());
+    let input = nets.iter().find(|n| n.names == ["IO_IN_Zone1"]).unwrap();
+    let view = eda_engine::channels::display_channel(e.snapshot(), instance).unwrap();
+    assert!(view.labels.iter().any(|l| l.name == "IO_IN_Zone1"));
+    for pin in &input.pins {
+        let (part, channel, name) =
+            eda_engine::channels::locate(&e.snapshot().schematic, pin.component_id).unwrap();
+        assert_eq!(channel, Some(instance));
+        assert!(
+            view.components
+                .iter()
+                .any(|c| c.id == part.id && c.designator == name)
+        );
+    }
+    assert!(
+        e.execute(
+            e.revision(),
+            Command::AddChildSheet {
+                parent: child,
+                name: "Nested".into(),
+                position: mm(12, 13)
+            }
+        )
+        .is_err()
+    );
+    let transaction_id = added.transaction_id.unwrap();
+    run(&mut e, Command::Undo { transaction_id });
+    assert_eq!(
+        connectivity::compile(e.snapshot()),
+        connectivity::compile(&original)
+    );
+    assert!(eco::propose(e.snapshot(), e.revision()).rows.is_empty());
+    run(&mut e, Command::Redo { transaction_id });
+    assert_eq!(connectivity::compile(e.snapshot()), nets);
+}

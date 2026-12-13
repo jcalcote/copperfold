@@ -407,6 +407,18 @@ Box-select components, wires, labels and junctions together. Drag from a selecte
 
 **Edit » Copy** captures the selected geometry and pin bindings. **Edit » Paste** attaches a copy to the cursor. Click or Enter places it, Space rotates it, and Escape cancels. Keyboard equivalents are Ctrl+C and Ctrl+V on Linux and Windows. A paste assigns new object IDs, retains library bindings and keeps net-label names. **Reset Parts Designators on Paste** defaults on in Graphical Editing. The pasted R? and D? can then be annotated. The desktop clipboard workflow currently covers one project. Cross-project library reconciliation, Smart Paste and a user-chosen clipboard anchor remain open. [Altium clipboard operations](https://www.altium.com/documentation/altium-designer/schematic/placement-editing-techniques) · [Altium graphical editing preferences](https://www.altium.com/documentation/altium-designer/preferences/schematic) · [Power IO verification](../verification/schematic-editing/README.md)
 
+## Explicit multi-channel design
+
+Public references reviewed 2026-12-13. [Creating a multi-channel design](https://www.altium.com/documentation/altium-designer/schematic/creating-multi-channel-design) and [hierarchical sheet commands](https://www.altium.com/documentation/altium-designer/schematic/multi-sheet-hierarchical-designs).
+
+1. Open a parent containing a child with no subsheets. Choose **Design → Create Sheet Symbol From Sheet…** or right-click free space and use **Sheet Actions → Create Sheet Symbol From Sheet…**.
+2. In **Choose Document to Place**, select the existing child and set a distinct designator. Copperfold asks for the designator here. **Place Sheet Symbol** starts a preview. Click to place, or cancel with Escape or right-click. Undo and Redo operate on the entire instance.
+3. Wire the matching entries independently on each symbol. Connect common supplies explicitly on the parent. Synchronize Sheet Entries and Ports selects the channel by designator. Changing source ports later can require synchronizing several symbols.
+4. Ctrl+click a repeated symbol or entry to inspect its physical channel. Ctrl+click a compiled port to return to that symbol. The bottom **Editor** tab edits the shared sheet. The other tabs show physical references and resolved net labels. Copperfold currently makes those views read-only.
+5. Validate and use **Design → Update PCB Document**. New packages stage outside the board for independent placement. Original references remain unchanged. Additional components and local nets use an underscore followed by the designator. Parent labels take precedence over local aliases on connected ports. Conflicting local labels on the same sheet remain visible to ERC.
+
+[Channel identity](../adr/0014-explicit-sheet-channels.md) and [acceptance evidence](workflow-matrix.md#w03-03).
+
 ## Hierarchical schematic editing
 
 **Project → Add Child Schematic** creates a separate schematic document. Click the parent canvas to place its green sheet symbol and open the child. Drag the body to move the symbol, its entries and their connections. Select the body to expose four corner handles. Resize from a free edge so existing entries retain their absolute positions. If a resize would displace an entry, the editor explains how to recover. Each completed gesture is one undo step.

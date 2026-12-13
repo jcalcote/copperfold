@@ -195,6 +195,8 @@ pub fn mapped_footprint_pad(
 }
 
 pub fn propose(state: &ProjectState, revision: ProjectRevision) -> EcoProposal {
+    let physical = crate::channels::expanded(state);
+    let state = physical.as_ref();
     let mut rows = Vec::new();
     let mut source_to_pcb = HashMap::<Id, Id>::new();
     let mut pad_lookup = HashMap::<(Id, Id), Id>::new();

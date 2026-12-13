@@ -83,6 +83,21 @@ fn split_quad_nor_uses_one_package_across_sheets_and_reopens_offline() {
             .is_err()
     );
     apply(&mut eng, make(5, a.package_id, child, "U1"));
+    // The power unit cannot be duplicated independently of the gates.
+    let revision = eng.revision();
+    assert!(
+        eng.execute(
+            revision,
+            Command::PlaceSheetInstance {
+                parent: root,
+                child,
+                name: "Supply2".into(),
+                position: at(23000000, 1000000)
+            }
+        )
+        .is_err()
+    );
+    assert_eq!(eng.revision(), revision);
     for (unit, pin, name) in [
         (1, "1", "OUT_A"),
         (2, "4", "OUT_B"),

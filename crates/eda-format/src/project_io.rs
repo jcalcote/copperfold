@@ -234,7 +234,18 @@ pub fn validate_project(state: &ProjectState) -> Result<(), FormatError> {
     for item in &state.manifest.constraints {
         unique(item.id)?;
     }
+    if state.schematic.package_crosses_channel() {
+        return Err(FormatError::Invalid(
+            "package spans repeated channels".into(),
+        ));
+    }
     let mut parents = HashMap::new();
+    let mut channels: HashSet<_> = state
+        .schematic
+        .sheets
+        .iter()
+        .map(|s| s.name.to_lowercase())
+        .collect();
     for item in &state.schematic.sheets {
         unique(item.id)?;
         if let Some((id, _)) = item.file {
@@ -242,7 +253,23 @@ pub fn validate_project(state: &ProjectState) -> Result<(), FormatError> {
         }
         for symbol in &item.symbols {
             unique(symbol.id)?;
-            if !sheet_ids.contains(&symbol.child) || parents.insert(symbol.child, item.id).is_some()
+            if let Some(name) = &symbol.channel {
+                if name.trim().is_empty()
+                    || !channels.insert(name.to_lowercase())
+                    || !item
+                        .symbols
+                        .iter()
+                        .any(|s| s.channel.is_none() && s.child == symbol.child)
+                    || !state
+                        .schematic
+                        .sheets
+                        .iter()
+                        .any(|s| s.id == symbol.child && s.symbols.is_empty())
+                {
+                    return Err(FormatError::Invalid("invalid repeated channel".into()));
+                }
+            } else if !sheet_ids.contains(&symbol.child)
+                || parents.insert(symbol.child, item.id).is_some()
             {
                 return Err(FormatError::Invalid("sheet symbol target".into()));
             }

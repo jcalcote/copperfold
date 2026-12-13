@@ -45,6 +45,12 @@ pub struct RouteLeg {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "operation", content = "args", rename_all = "snake_case")]
 pub enum Command {
+    PlaceSheetInstance {
+        parent: Id,
+        child: Id,
+        name: String,
+        position: Coordinate,
+    },
     AddChildSheet {
         parent: Id,
         name: String,
@@ -781,6 +787,11 @@ impl Engine {
         let mut next = self.state.clone();
         let label = command.history_label();
         let (objects, mut documents, pending_eco_row_ids) = apply(&mut next, command)?;
+        if documents.contains(&next.schematic.id) && next.schematic.package_crosses_channel() {
+            return Err(EngineError::Hierarchy(
+                "Place all parts of a repeated package on its source sheet".into(),
+            ));
+        }
         if next == self.state {
             return Ok(CommandResult {
                 transaction_id: None,
@@ -1605,6 +1616,21 @@ fn edit_members<T>(
 
 fn apply(state: &mut ProjectState, command: Command) -> Result<ApplyEffects, EngineError> {
     match command {
+        Command::PlaceSheetInstance {
+            parent,
+            child,
+            name,
+            position,
+        } => {
+            let id = crate::hierarchy::place_instance(
+                state,
+                parent,
+                child,
+                &name,
+                position.to_native()?,
+            )?;
+            Ok((vec![id], vec![state.schematic.id], vec![]))
+        }
         Command::AddChildSheet {
             parent,
             name,

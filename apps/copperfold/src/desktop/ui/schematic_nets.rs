@@ -86,26 +86,34 @@ impl DesktopApp {
                 .pins
                 .iter()
                 .filter_map(|pin| {
-                    self.documents
-                        .full_schematic
-                        .as_ref()
-                        .unwrap_or(&state.schematic)
-                        .components
-                        .iter()
-                        .find(|p| p.id == pin.component_id)
-                        .map(|p| (format!("{}-{}", p.designator, pin.number), pin))
+                    eda_engine::channels::locate(
+                        self.documents
+                            .full_schematic
+                            .as_ref()
+                            .unwrap_or(&state.schematic),
+                        pin.component_id,
+                    )
+                    .map(|(part, instance, name)| {
+                        (
+                            format!("{}-{}", name, pin.number),
+                            part.id,
+                            instance,
+                            pin.position,
+                        )
+                    })
                 })
                 .collect();
             rows.sort_by(|a, b| a.0.cmp(&b.0));
             let mut jump = None;
-            for (name, pin) in rows {
+            for (name, id, instance, at) in rows {
                 if ui.link(name).clicked() {
-                    jump = Some((pin.component_id, pin.position));
+                    jump = Some((id, instance, at));
                 }
             }
-            if let Some((id, at)) = jump {
+            if let Some((id, instance, at)) = jump {
                 let tab = self.tab_for_object(id);
                 self.select_tab(tab);
+                self.documents.hierarchy.compiled = instance;
                 self.selection.replace(Some(id));
                 self.focused = Some((tab, at));
                 self.jump_marker = self.focused;

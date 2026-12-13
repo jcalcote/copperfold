@@ -833,6 +833,9 @@ impl DesktopApp {
     }
 
     fn select_tab(&mut self, tab: Tab) {
+        if self.tab != tab {
+            self.documents.hierarchy.compiled = None;
+        }
         if self.tab == Tab::Pcb {
             self.pcb_grid = self.grid;
         }
@@ -910,6 +913,13 @@ impl DesktopApp {
     }
 
     fn execute_result(&mut self, command: Command) -> bool {
+        if self.documents.hierarchy.compiled.is_some()
+            && !matches!(command, Command::ApplyEco { .. })
+        {
+            self.status =
+                "Compiled channel is read only · Select Editor to change all channels".into();
+            return false;
+        }
         let mut succeeded = false;
         if let Some(revision) = self.revision {
             let applied_eco = matches!(&command, Command::ApplyEco { .. });
@@ -3023,6 +3033,11 @@ impl DesktopApp {
     }
 
     fn editor(&mut self, ui: &mut egui::Ui) {
+        let channel = if self.tab.is_schematic() {
+            self.channel_tabs(ui)
+        } else {
+            None
+        };
         let Some(state) = self.state.as_ref() else {
             ui.label("Opening project…");
             return;
@@ -3151,6 +3166,19 @@ impl DesktopApp {
             camera: *camera,
         };
         if self.tab.is_schematic() {
+            if self.documents.hierarchy.compiled.is_some() {
+                if let Some(view) = channel {
+                    state.schematic = view;
+                }
+                if response.clicked()
+                    && ui.input(|i| i.modifiers.ctrl)
+                    && self.sheet_drag_canvas(ui, &response, &view, &state)
+                {
+                    return;
+                }
+                self.paint_sheet(&ui.painter_at(rect), &state, &view, &Selection::default());
+                return;
+            }
             if let Some(dropped) = response.dnd_release_payload::<ComponentDrop>()
                 && let Some(pos) = ui.input(|i| i.pointer.latest_pos())
             {
@@ -3173,6 +3201,7 @@ impl DesktopApp {
                     self.selection.replace(Some(id));
                 }
                 response.context_menu(|ui| {
+                    ui.menu_button("Sheet Actions", |ui| self.instance_menu(ui));
                     ui.menu_button("Place", |ui| {
                         if ui.button("Wire").clicked() {
                             self.bar_tool(Tool::Wire);

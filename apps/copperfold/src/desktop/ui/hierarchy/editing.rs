@@ -1,7 +1,7 @@
 use super::*;
 
 impl DesktopApp {
-    pub(super) fn sheet_drag_canvas(
+    pub(in super::super) fn sheet_drag_canvas(
         &mut self,
         ui: &egui::Ui,
         response: &egui::Response,
@@ -92,10 +92,14 @@ impl DesktopApp {
                         .full_schematic
                         .as_ref()
                         .and_then(|s| {
-                            s.sheets
-                                .iter()
-                                .flat_map(|p| &p.symbols)
-                                .find(|sym| sym.child == sheet.id)
+                            s.sheets.iter().flat_map(|p| &p.symbols).find(|sym| {
+                                sym.child == sheet.id
+                                    && self
+                                        .documents
+                                        .hierarchy
+                                        .compiled
+                                        .is_none_or(|instance| instance == sym.id)
+                            })
                         })
                         .cloned()
                 {
@@ -105,7 +109,16 @@ impl DesktopApp {
                     let child = sheet.symbols.iter().find(|sym| sym.id == id)?.child;
                     s.sheets.iter().find(|p| p.id == child)?.file
                 }) {
+                    let repeated = self.documents.full_schematic.as_ref().is_some_and(|s| {
+                        sheet
+                            .symbols
+                            .iter()
+                            .any(|sym| sym.id == id && s.repeated(sym.child))
+                    });
                     self.select_tab(Tab::Child(tab.0));
+                    if repeated {
+                        self.documents.hierarchy.compiled = Some(id);
+                    }
                     return true;
                 }
             }
@@ -204,7 +217,11 @@ impl DesktopApp {
                     .as_ref()
                     .and_then(|s| s.sheets.iter().find(|p| p.id == sym.child))
                 {
-                    ui.label(&child.name);
+                    ui.label(format!(
+                        "Designator   {}",
+                        sym.channel.as_ref().unwrap_or(&child.name)
+                    ));
+                    ui.label(format!("File Name   {}.edasch", child.name));
                     if ui.button("Open Child Sheet").clicked()
                         && let Some(f) = child.file
                     {

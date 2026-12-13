@@ -36,6 +36,9 @@ pub struct Sheet {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SheetSymbol {
+    /// Additional instance designator. The owning symbol inherits the source name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel: Option<String>,
     pub id: Id,
     pub child: Id,
     pub position: Point,
@@ -69,6 +72,63 @@ pub enum PortDirection {
 }
 
 impl Schematic {
+    pub fn channel_designator_error(&self, name: &str) -> Option<&'static str> {
+        let name = name.trim();
+        if name.is_empty()
+            || name.len() > 72
+            || !name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | ' '))
+        {
+            return Some("Use 1–72 letters, digits, spaces, underscores or hyphens");
+        }
+        if self.sheets.iter().any(|p| {
+            p.name.eq_ignore_ascii_case(name)
+                || p.symbols.iter().any(|sym| {
+                    sym.channel
+                        .as_ref()
+                        .is_some_and(|n| n.eq_ignore_ascii_case(name))
+                })
+        }) {
+            return Some("This sheet designator is already in use");
+        }
+        None
+    }
+
+    /// A package split across a channel boundary has no unambiguous number of copies.
+    pub fn package_crosses_channel(&self) -> bool {
+        let repeated: std::collections::HashSet<_> = self
+            .sheets
+            .iter()
+            .flat_map(|s| &s.symbols)
+            .filter(|sym| sym.channel.is_some())
+            .map(|sym| sym.child)
+            .collect();
+        if repeated.is_empty() {
+            return false;
+        }
+        let mut owners = std::collections::HashMap::new();
+        self.components.iter().any(|part| {
+            let Some(id) = part.package_id else {
+                return false;
+            };
+            let scope = repeated.get(&part.sheet_id).copied();
+            owners
+                .insert(id, scope)
+                .is_some_and(|previous| previous != scope)
+        })
+    }
+
+    pub fn instances(&self, child: Id) -> impl Iterator<Item = &SheetSymbol> {
+        self.sheets
+            .iter()
+            .flat_map(|s| &s.symbols)
+            .filter(move |s| s.child == child)
+    }
+    pub fn repeated(&self, child: Id) -> bool {
+        self.instances(child).any(|s| s.channel.is_some())
+    }
+
     pub fn file_id(&self, sheet: &Sheet) -> Id {
         sheet.file.map_or(self.id, |(id, _)| id)
     }

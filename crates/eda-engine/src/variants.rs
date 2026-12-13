@@ -164,6 +164,8 @@ pub(crate) fn escape_markup(text: &str) -> String {
 }
 
 pub fn detail_report(s: &ProjectState, v: Option<&AssemblyVariant>) -> String {
+    let expanded = crate::channels::expanded(s);
+    let s = expanded.as_ref();
     use std::fmt::Write;
     let title = v.map_or("Base design", |v| &v.name);
     let mut out = format!(
@@ -209,6 +211,8 @@ pub fn physical_output_requested(s: &ProjectState, v: &AssemblyVariant) -> bool 
 /// Placement files depend on the applied ECO. A variant cannot assign a physical
 /// placement to a missing, stale or ambiguous source footprint.
 pub fn placement_problems(s: &ProjectState, v: &AssemblyVariant) -> Vec<String> {
+    let expanded = crate::channels::expanded(s);
+    let s = expanded.as_ref();
     use std::collections::HashMap;
     let mut physical = HashMap::new();
     let mut errors = Vec::new();
