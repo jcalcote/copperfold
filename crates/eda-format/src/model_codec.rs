@@ -224,14 +224,14 @@ fn point(record: &Record, x: u16, y: u16) -> Result<Point, FormatError> {
 fn known_fields(kind: u8, stream: &str, tag: u16) -> Option<&'static [u16]> {
     match (kind, stream, tag) {
         (1, "Main", 1) => Some(&[
-            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19,
+            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20,
         ]),
-        (1, "Main", 7) => Some(&[1, 2, 3, 4, 5, 6, 7]),
+        (1, "Main", 7) => Some(&[1, 2, 3, 4, 5, 6, 7, 8]),
         (1, "Main", 8 | 9) => Some(&[1, 2, 3, 4, 5]),
         (1, "Main", 2) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]),
         (1, "Main", 3) => Some(&[1, 2]),
         (1, "Main", 4) => Some(&[1, 2, 3]),
-        (1, "Main", 5) => Some(&[1, 2, 3, 4]),
+        (1, "Main", 5) => Some(&[1, 2, 3, 4, 5]),
         (1, "Main", 6) => Some(&[1, 2, 3]),
         (2, "Board/Data", 40) => Some(&[1, 2]),
         (2, "Board/Data", 48) => Some(&[1, 2, 3]),
@@ -409,6 +409,9 @@ pub fn encode_schematic(model: &Schematic) -> Result<NativeDocument, FormatError
         if let Some((id, _)) = sheet.file {
             fields.push(uuid(19, id));
         }
+        if sheet.auto_net_names {
+            fields.push(boolean(20, true));
+        }
         main.push(record(1, sheet.id, fields));
         for symbol in &sheet.symbols {
             let mut fields = vec![
@@ -422,6 +425,14 @@ pub fn encode_schematic(model: &Schematic) -> Result<NativeDocument, FormatError
             }
             if let Some(name) = &symbol.channel {
                 fields.push(text(7, name));
+            }
+            if !symbol.annotations.is_empty() {
+                fields.push(field(
+                    8,
+                    5,
+                    serde_json::to_vec(&symbol.annotations)
+                        .map_err(|e| FormatError::Invalid(e.to_string()))?,
+                ));
             }
             main.push(record(7, symbol.id, fields));
             main.extend(
@@ -480,16 +491,16 @@ pub fn encode_schematic(model: &Schematic) -> Result<NativeDocument, FormatError
         ));
     }
     for label in &model.labels {
-        main.push(record(
-            5,
-            label.id,
-            vec![
-                text(1, &label.name),
-                number(2, label.position.x),
-                number(3, label.position.y),
-                uuid(4, label.sheet_id),
-            ],
-        ));
+        let mut fields = vec![
+            text(1, &label.name),
+            number(2, label.position.x),
+            number(3, label.position.y),
+            uuid(4, label.sheet_id),
+        ];
+        if label.global {
+            fields.push(boolean(5, true));
+        }
+        main.push(record(5, label.id, fields));
     }
     for binding in &model.bindings {
         main.push(record(
@@ -560,6 +571,7 @@ pub fn decode_schematic(doc: &NativeDocument) -> Result<Schematic, FormatError> 
                     return Err(FormatError::Invalid("sheet page options".into()));
                 }
                 model.sheets.push(Sheet {
+                    auto_net_names: read_optional_bool(row, 20)?.unwrap_or(false),
                     file: read_optional_uuid(row, 19)?.map(|id| (id, doc.revision)),
                     symbols: vec![],
                     ports: vec![],
@@ -600,6 +612,7 @@ pub fn decode_schematic(doc: &NativeDocument) -> Result<Schematic, FormatError> 
                 sheet_id: read_uuid(row, 3)?,
             }),
             5 => model.labels.push(NetLabel {
+                global: read_optional_bool(row, 5)?.unwrap_or(false),
                 id: row.id,
                 name: read_text(row, 1)?,
                 position: point(row, 2, 3)?,
@@ -629,6 +642,11 @@ pub fn decode_schematic(doc: &NativeDocument) -> Result<Schematic, FormatError> 
             .find(|s| s.id == parent)
             .ok_or_else(|| FormatError::Invalid("sheet symbol owner".into()))?;
         sheet.symbols.push(SheetSymbol {
+            annotations: optional(row, 8, 5)?
+                .map(serde_json::from_slice)
+                .transpose()
+                .map_err(|e| FormatError::Invalid(e.to_string()))?
+                .unwrap_or_default(),
             channel: optional(row, 7, 5)?
                 .map(|_| read_text(row, 7))
                 .transpose()?,

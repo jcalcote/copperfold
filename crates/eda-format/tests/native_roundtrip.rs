@@ -61,6 +61,7 @@ fn optional_extensions_survive_model_edit_and_required_extensions_fail() {
         id: Id::new_v4(),
         revision: 0,
         sheets: vec![Sheet {
+            auto_net_names: false,
             file: None,
             symbols: vec![],
             ports: vec![],

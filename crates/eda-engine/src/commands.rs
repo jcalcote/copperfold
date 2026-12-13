@@ -1614,7 +1614,10 @@ fn edit_members<T>(
     Ok(ids)
 }
 
-fn apply(state: &mut ProjectState, command: Command) -> Result<ApplyEffects, EngineError> {
+pub(crate) fn apply(
+    state: &mut ProjectState,
+    command: Command,
+) -> Result<ApplyEffects, EngineError> {
     match command {
         Command::PlaceSheetInstance {
             parent,
@@ -2548,7 +2551,17 @@ fn apply(state: &mut ProjectState, command: Command) -> Result<ApplyEffects, Eng
                 .find(|c| c.id == component_id)
                 .ok_or(EngineError::UnknownId)?;
             if c.package_id.is_none() {
-                return Err(EngineError::InvalidGeometry);
+                if options
+                    .no_connect
+                    .iter()
+                    .any(|n| !c.part_options.no_connect.contains(n))
+                {
+                    return Err(EngineError::InvalidGeometry);
+                }
+                c.part_options
+                    .no_connect
+                    .retain(|n| options.no_connect.contains(n));
+                return Ok((vec![component_id], vec![state.schematic.id], vec![]));
             }
             let pkg = c.package_id;
             c.part_options.lock_part = options.lock_part;
@@ -3051,6 +3064,7 @@ fn apply(state: &mut ProjectState, command: Command) -> Result<ApplyEffects, Eng
             }
             let id = Id::new_v4();
             state.schematic.labels.push(NetLabel {
+                global: false,
                 id,
                 sheet_id,
                 position: position.to_native()?,

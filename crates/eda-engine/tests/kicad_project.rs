@@ -9,17 +9,17 @@ fn two_instances_use_their_saved_annotations_and_board_land_patterns() {
     let project = at("Dual.kicad_pro");
     fs::write(&project, "{}").unwrap();
     let [root, a, b, symbol, p1, p2, hole] = std::array::from_fn(|_| Id::new_v4());
-    let child = |name, id| {
+    let child = |name, id, x| {
         format!(
-            r#"(sheet (uuid {id})(property "Sheetname" "{name}")(property "Sheetfile" "Channel.kicad_sch"))"#
+            r#"(sheet (at {x} 30)(size 10 20)(uuid {id})(property "Sheetname" "{name}")(property "Sheetfile" "Channel.kicad_sch"))"#
         )
     };
     fs::write(
         at("Dual.kicad_sch"),
         format!(
             "(kicad_sch (uuid {root}) {} {})",
-            child("Left", a),
-            child("Right", b)
+            child("Right", b, 60),
+            child("Left", a, 20)
         ),
     )
     .unwrap();
@@ -30,7 +30,10 @@ fn two_instances_use_their_saved_annotations_and_board_land_patterns() {
         at("Channel.kicad_sch"),
         format!(
             r#"(kicad_sch {embedded}
-       (symbol (uuid {symbol})(lib_id Diode:External)(lib_name CF-D2)(on_board yes)
+       (global_label "VCC" (at 3 0 0))
+       (label "LOCAL_ALIAS" (at 3 0 0))
+       (no_connect (at -3 0))
+       (symbol (at 0 0 0)(uuid {symbol})(lib_id Diode:External)(lib_name CF-D2)(on_board yes)
        (property Reference D1)(property Value LED)(property Footprint Library:Unpublished)
        (instances (project Dual (path "/{root}/{a}"(reference D1)(unit 1)))
                   (project "" (path "/{root}/{b}"(reference D2)(unit 1))))))"#
@@ -56,6 +59,105 @@ fn two_instances_use_their_saved_annotations_and_board_land_patterns() {
     assert_eq!(report.sheets.len(), 3);
     assert!(report.diagnostics.is_empty());
     assert_eq!(report.part_check.len(), 2);
+    // PCB pads deliberately carry other nets. Connectivity comes from the
+    // drawing and must survive the native round trip and physical expansion.
+    let (converted, summary) = kicad_project::convert_schematic(&project).unwrap();
+    assert_eq!(
+        (summary.documents, summary.occurrences, summary.components),
+        (2, 3, 2)
+    );
+    assert_eq!(
+        (
+            summary.matching_groups,
+            summary.schematic_groups,
+            summary.pcb_groups
+        ),
+        (0, 1, 0)
+    );
+    assert!(
+        summary
+            .notices
+            .iter()
+            .any(|n| n.contains("Review connectivity"))
+    );
+    assert_eq!(converted.schematic.components.len(), 1);
+    assert!(
+        summary
+            .nets
+            .contains(&vec![("D1".into(), "K".into()), ("D2".into(), "K".into())])
+    );
+    let path = at("import/Dual.edaproj");
+    eda_format::project_io::save_all(&path, &converted).unwrap();
+    let restored = eda_format::project_io::load_project(&path).unwrap();
+    assert_eq!(
+        restored.schematic.components[0].part_options.no_connect,
+        ["A"]
+    );
+    let mut edit = Engine::new(restored);
+    let proposal = eda_engine::eco::propose(edit.snapshot(), edit.revision());
+    assert!(proposal.rows.iter().all(|r| r.valid));
+    edit.execute(
+        edit.revision(),
+        Command::ApplyEco {
+            enabled_row_ids: proposal.rows.iter().map(|r| r.id).collect(),
+            proposal,
+        },
+    )
+    .unwrap();
+    assert_eq!(edit.snapshot().pcb.nets.len(), 1);
+    assert_eq!(edit.snapshot().pcb.nets[0].name, "VCC");
+    let mut designators: Vec<_> = edit
+        .snapshot()
+        .pcb
+        .components
+        .iter()
+        .map(|c| c.designator.as_str())
+        .collect();
+    designators.sort();
+    assert_eq!(designators, ["D1", "D2"]);
+    assert!(
+        eda_engine::eco::propose(edit.snapshot(), edit.revision())
+            .rows
+            .is_empty()
+    );
+    let mut changed = edit.snapshot().clone();
+    let sheet_id = changed.schematic.components[0].sheet_id;
+    changed.schematic.labels.clear();
+    changed.schematic.wires.push(eda_model::Wire {
+        id: Id::new_v4(),
+        sheet_id,
+        vertices: vec![
+            eda_model::Point::new(-2_000_000, 0),
+            eda_model::Point::new(2_000_000, 0),
+        ],
+    });
+    let mut names: Vec<_> = eda_engine::connectivity::compile(&changed)
+        .into_iter()
+        .flat_map(|n| n.names)
+        .collect();
+    names.sort();
+    assert_eq!(names, ["NetD1_A", "NetD2_A"]);
+    assert_eq!(
+        eda_engine::checks::erc(&changed)
+            .iter()
+            .filter(|f| f.rule_id == "ERC_NO_CONNECT_WIRED")
+            .count(),
+        2
+    );
+    let component = &changed.schematic.components[0];
+    let mut options = component.part_options.clone();
+    options.no_connect.clear();
+    let clear = Command::SetPartOptions {
+        component_id: component.id,
+        options,
+    };
+    let mut corrected = Engine::new(changed);
+    corrected.execute(corrected.revision(), clear).unwrap();
+    assert!(
+        !eda_engine::checks::erc(corrected.snapshot())
+            .iter()
+            .any(|f| f.rule_id == "ERC_NO_CONNECT_WIRED")
+    );
     let source = open_source("kicad", project.to_str().unwrap()).unwrap();
     let matches = source.search("D2").unwrap();
     let key = p2.to_string();

@@ -2716,6 +2716,7 @@ fn editing_net_labels_preserves_identity_and_checks_the_local_anchor() {
             vertices: vec![Point::new(0, y), Point::new(1_000, y)],
         });
         state.schematic.labels.push(eda_model::NetLabel {
+            global: false,
             id: Id::new_v4(),
             sheet_id,
             position: Point::new(500, y),

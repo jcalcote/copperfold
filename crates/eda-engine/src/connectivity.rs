@@ -75,7 +75,7 @@ pub fn schematic_junctions(state: &ProjectState) -> Vec<(Id, Point)> {
     junctions_with_pins(&state.schematic.wires, &pins)
 }
 
-fn pin_position(c: &eda_model::schematic::Component, local: Point) -> Point {
+pub fn pin_position(c: &eda_model::schematic::Component, local: Point) -> Point {
     let delta = crate::geometry::rotate(local, c.rotation, c.mirrored);
     Point::new(c.position.x + delta.x, c.position.y + delta.y)
 }
@@ -194,7 +194,11 @@ pub(crate) fn compile_islands(state: &ProjectState, join_labels: bool) -> Vec<Co
         add(junction.sheet_id, junction.position);
     }
     let mut labels = Vec::new();
+    let mut globals = std::collections::HashSet::new();
     for label in &state.schematic.labels {
+        if label.global {
+            globals.insert(label.id);
+        }
         labels.push((
             add(label.sheet_id, label.position),
             label.sheet_id,
@@ -284,7 +288,12 @@ pub(crate) fn compile_islands(state: &ProjectState, join_labels: bool) -> Vec<Co
             groups.join(entry, port);
         }
         let mut name_anchor = HashMap::<(Id, String), usize>::new();
-        for (node, sheet, name, _) in &labels {
+        for (node, sheet, name, id) in &labels {
+            if globals.contains(id)
+                && let Some(previous) = supplies.insert(name.to_lowercase(), *node)
+            {
+                groups.join(previous, *node);
+            }
             if let Some(first) = name_anchor.insert((*sheet, name.to_lowercase()), *node) {
                 groups.join(first, *node);
             }
@@ -313,12 +322,18 @@ pub(crate) fn compile_islands(state: &ProjectState, join_labels: bool) -> Vec<Co
             }
         }
     }
+    let global_roots: std::collections::HashSet<_> = labels
+        .iter()
+        .filter(|(_, _, _, id)| globals.contains(id))
+        .map(|(node, _, _, _)| groups.root(*node))
+        .collect();
     let mut local = HashMap::<usize, HashMap<Id, Vec<String>>>::new();
     for (node, sheet, name, id) in labels {
         let root = groups.root(node);
         let net = by_root.entry(root).or_default();
         net.drawing_ids.push(id);
-        if repeated.contains_key(&sheet) {
+        if (repeated.contains_key(&sheet) || global_roots.contains(&root)) && !globals.contains(&id)
+        {
             let aliases = local.entry(root).or_default().entry(sheet).or_default();
             if !aliases.iter().any(|n| n.eq_ignore_ascii_case(&name)) {
                 aliases.push(name);
@@ -337,7 +352,7 @@ pub(crate) fn compile_islands(state: &ProjectState, join_labels: bool) -> Vec<Co
         let mut aliases: Vec<_> = sheets
             .into_iter()
             .flat_map(|(sheet, names)| {
-                let suffix = repeated[&sheet];
+                let suffix = repeated.get(&sheet).copied().flatten();
                 names.into_iter().map(move |name| match suffix {
                     Some(channel) => crate::channels::physical_name(&name, channel),
                     None => name,
@@ -372,6 +387,37 @@ pub(crate) fn compile_islands(state: &ProjectState, join_labels: bool) -> Vec<Co
         net.drawing_ids.push(term.id);
         if net.names.is_empty() {
             net.names.push(term.name.clone());
+        }
+    }
+    // Unnamed imported nets receive a compiled name only. A real label or
+    // terminal always wins, and the editable drawing stays unchanged.
+    if join_labels && state.schematic.sheets.iter().any(|s| s.auto_net_names) {
+        let pages: std::collections::HashSet<_> = state
+            .schematic
+            .sheets
+            .iter()
+            .filter(|s| s.auto_net_names)
+            .map(|s| s.id)
+            .collect();
+        let parts: HashMap<_, _> = state
+            .schematic
+            .components
+            .iter()
+            .filter(|c| pages.contains(&c.sheet_id))
+            .map(|c| (c.id, &c.designator))
+            .collect();
+        for net in by_root
+            .values_mut()
+            .filter(|n| n.names.is_empty() && n.pins.len() > 1)
+        {
+            if let Some((reference, pin)) = net
+                .pins
+                .iter()
+                .filter_map(|p| Some((*parts.get(&p.component_id)?, &p.number)))
+                .min()
+            {
+                net.names.push(format!("Net{reference}_{pin}"));
+            }
         }
     }
     let mut nets: Vec<_> = by_root.into_values().collect();

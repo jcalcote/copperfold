@@ -12,6 +12,7 @@ Usage: copperfold [project.edaproj]
        copperfold mcp <project.edaproj> [attach|background|visible]
        copperfold cli <project.edaproj> <project|filter|testpoints|erc|drc|eco|apply-eco|save|export|library-refresh|library-search|library-preview|library-import> [arguments]
        copperfold project create <directory> <name>
+       copperfold project import-kicad-schematic <project.kicad_pro> <new-directory>
        copperfold project inspect-kicad <project.kicad_pro>
        copperfold fixture create <directory>
        copperfold recover inspect <project.edaproj>
@@ -24,6 +25,18 @@ fn manifest_filename(name: &str) -> anyhow::Result<String> {
         "Enter a project name without path separators"
     );
     Ok(format!("{name}.edaproj"))
+}
+
+fn save_import(
+    folder: &std::path::Path,
+    state: &eda_model::ProjectState,
+) -> anyhow::Result<std::path::PathBuf> {
+    use anyhow::Context;
+    let path = folder.join(manifest_filename(&state.manifest.name)?);
+    std::fs::create_dir(folder)
+        .with_context(|| format!("Create a new folder at {}", folder.display()))?;
+    eda_format::project_io::save_all(&path, state)?;
+    Ok(path)
 }
 
 #[tokio::main]
@@ -71,6 +84,14 @@ async fn main() -> anyhow::Result<()> {
         [recover, inspect, project] if recover == "recover" && inspect == "inspect" => {
             let report =
                 eda_format::project_io::inspect_save_intent(std::path::Path::new(project))?;
+            println!("{}", serde_json::to_string_pretty(&report)?);
+        }
+        [command, action, project, directory]
+            if command == "project" && action == "import-kicad-schematic" =>
+        {
+            let (state, report) =
+                eda_engine::kicad_project::convert_schematic(std::path::Path::new(project))?;
+            save_import(std::path::Path::new(directory), &state)?;
             println!("{}", serde_json::to_string_pretty(&report)?);
         }
         [command, action, project] if command == "project" && action == "inspect-kicad" => {

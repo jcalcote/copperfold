@@ -221,7 +221,12 @@ impl DesktopApp {
                         "Designator   {}",
                         sym.channel.as_ref().unwrap_or(&child.name)
                     ));
-                    ui.label(format!("File Name   {}.edasch", child.name));
+                    if let Some((file, _)) = child.file {
+                        ui.label(format!(
+                            "File Name   {}",
+                            self.document_name(Tab::Child(file))
+                        ));
+                    }
                     if ui.button("Open Child Sheet").clicked()
                         && let Some(f) = child.file
                     {

@@ -10,6 +10,7 @@ mod eco_nets;
 mod hierarchy;
 mod history;
 mod holes;
+mod import_wizard;
 mod jump;
 mod layouts;
 mod library_units;
@@ -443,6 +444,7 @@ pub struct DesktopApp {
     inspected_output: Option<(String, Result<eda_engine::export::OutputInspection, String>)>,
     output_result: Option<eda_engine::export::OutputManifest>,
     output_generated_dir: Option<std::path::PathBuf>,
+    import_wizard: import_wizard::ImportWizard,
     new_project_open: bool,
     new_project: startup::NewProject,
     status: String,
@@ -662,6 +664,7 @@ impl DesktopApp {
             inspected_output: None,
             output_result: None,
             output_generated_dir: None,
+            import_wizard: Default::default(),
             new_project_open: false,
             new_project: Default::default(),
             status: preference_error.unwrap_or_else(|| "Ready".into()),
@@ -1190,6 +1193,7 @@ impl DesktopApp {
                     ui.close();
                     self.open_project(ui.ctx());
                 }
+                self.import_wizard.menu(ui);
                 if !self.recent_projects.is_empty() {
                     ui.menu_button("Recent Projects", |ui| {
                         if let Some(path) = startup::recent_choices(ui, &self.recent_projects) {
@@ -1568,6 +1572,25 @@ impl DesktopApp {
                 .unwrap_or(&state.schematic)
                 .components
                 .len();
+            let full = self
+                .documents
+                .full_schematic
+                .as_ref()
+                .unwrap_or(&state.schematic);
+            let repeated = full
+                .sheets
+                .iter()
+                .flat_map(|p| &p.symbols)
+                .any(|s| s.channel.is_some());
+            let physical_count = repeated.then(|| {
+                full.components
+                    .iter()
+                    .map(|c| (c.sheet_id, c.physical_id()))
+                    .collect::<std::collections::HashSet<_>>()
+                    .into_iter()
+                    .map(|(id, _)| full.instances(id).count().max(1))
+                    .sum::<usize>()
+            });
             let pcb_count = state.pcb.components.len();
             let net_count = state.pcb.nets.len();
             let project_id = state.manifest.id;
@@ -1652,7 +1675,13 @@ impl DesktopApp {
                 });
             ui.separator();
             self.variant_project_tree(ui);
-            ui.small(format!("{schematic_count} schematic parts"));
+            if let Some(count) = physical_count {
+                ui.small(format!(
+                    "{schematic_count} symbols · {count} physical parts"
+                ));
+            } else {
+                ui.small(format!("{schematic_count} schematic parts"));
+            }
             ui.small(format!("{pcb_count} PCB parts · {net_count} nets"));
         }
     }
@@ -5222,6 +5251,9 @@ impl eframe::App for DesktopApp {
         }
         self.eco_dialog(ui);
         self.new_project_dialog(ui);
+        if let Some(path) = self.import_wizard.show(ui.ctx()) {
+            self.request_open_path(ui.ctx(), path);
+        }
         self.hierarchy_dialog(ui.ctx());
         self.close_dialog(ui.ctx());
         self.save_layout_dialog(ui.ctx());

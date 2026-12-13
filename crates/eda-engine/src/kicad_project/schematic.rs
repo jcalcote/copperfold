@@ -1,0 +1,479 @@
+//! Convert the source drawings, never using PCB net assignments to infer wiring.
+use super::*;
+use crate::{Command, Coordinate, commands::apply, connectivity, fixture, hierarchy};
+use eda_model::{
+    Junction, NetLabel, Point, ProjectState, Unit, Wire,
+    schematic::{PortDirection, SheetTerminal},
+    units::parse_length,
+};
+
+#[derive(Serialize)]
+pub struct Conversion {
+    pub matching_groups: usize,
+    pub schematic_groups: usize,
+    pub pcb_groups: usize,
+    pub documents: usize,
+    pub occurrences: usize,
+    pub components: usize,
+    pub nets: Vec<Vec<(String, String)>>,
+    pub notices: BTreeSet<String>,
+}
+
+fn xy(node: &Node) -> Result<Point> {
+    let mm = |i| parse_length(node.atom(i)?, Unit::Millimeter).map_err(|e| anyhow::anyhow!("{e}"));
+    Ok(Point::new(mm(1)?, mm(2)?))
+}
+fn at(node: &Node) -> Result<Point> {
+    xy(node.one("at")?)
+}
+fn direction(name: &str) -> Result<PortDirection> {
+    Ok(match name {
+        "input" => PortDirection::Input,
+        "output" => PortDirection::Output,
+        "bidirectional" => PortDirection::Bidirectional,
+        "passive" | "tri_state" | "unspecified" => PortDirection::Unspecified,
+        _ => bail!("Unsupported port direction {name}"),
+    })
+}
+fn terminal(node: &Node, kind: &str) -> Result<SheetTerminal> {
+    Ok(SheetTerminal {
+        id: Id::new_v4(),
+        name: node.atom(1)?.into(),
+        position: at(node)?,
+        io: direction(kind)?,
+    })
+}
+
+fn drawing(
+    state: &mut ProjectState,
+    id: Id,
+    doc: &Node,
+    notices: &mut BTreeSet<String>,
+) -> Result<()> {
+    for kind in ["bus", "bus_entry", "bus_alias", "netclass_flag"] {
+        ensure!(
+            doc.children(kind).next().is_none(),
+            "Unsupported schematic object {kind}"
+        );
+    }
+    for tag in [
+        "text",
+        "text_box",
+        "rectangle",
+        "polyline",
+        "image",
+        "rule_area",
+    ] {
+        if doc.children(tag).next().is_some() {
+            notices.insert(format!("Omitted schematic {tag} objects"));
+        }
+    }
+    let s = &mut state.schematic;
+    let page = s
+        .sheets
+        .iter_mut()
+        .find(|p| p.id == id)
+        .context("missing native sheet")?;
+    page.auto_net_names = true;
+
+    if doc
+        .children("paper")
+        .next()
+        .is_some_and(|p| p.atom(1).ok() != Some("A4"))
+    {
+        notices.insert("Using A4 sheet dimensions".into());
+    }
+    for node in doc.children("hierarchical_label") {
+        page.ports.push(terminal(node, node.value("shape")?)?);
+    }
+    for w in doc.children("wire") {
+        let vertices = w
+            .one("pts")?
+            .children("xy")
+            .map(xy)
+            .collect::<Result<Vec<_>>>()?;
+        ensure!(
+            connectivity::valid_wire(&vertices),
+            "Unsupported wire geometry {vertices:?}"
+        );
+        s.wires.push(Wire {
+            id: Id::new_v4(),
+            sheet_id: id,
+            vertices,
+        });
+    }
+    for j in doc.children("junction") {
+        s.junctions.push(Junction {
+            id: Id::new_v4(),
+            sheet_id: id,
+            position: at(j)?,
+        });
+    }
+    for tag in ["label", "global_label"] {
+        for label in doc.children(tag) {
+            s.labels.push(NetLabel {
+                id: Id::new_v4(),
+                sheet_id: id,
+                position: at(label)?,
+                name: label.atom(1)?.into(),
+                global: tag == "global_label",
+            });
+        }
+    }
+    Ok(())
+}
+
+impl Source {
+    fn populate(
+        &self,
+        state: &mut ProjectState,
+        sheet: &SheetInstance,
+        id: Id,
+        notices: &mut BTreeSet<String>,
+    ) -> Result<BTreeMap<Id, Id>> {
+        let doc = &self.sheets[&sheet.file];
+        drawing(state, id, doc, notices)?;
+        let page = state
+            .schematic
+            .sheets
+            .iter()
+            .find(|p| p.id == id)
+            .context("missing source sheet")?;
+        let file = state.schematic.file_id(page);
+        let stem = sheet
+            .file
+            .file_stem()
+            .and_then(|n| n.to_str())
+            .context("Invalid sheet filename")?;
+        ensure!(
+            !stem.contains(['/', char::from(92), ':']),
+            "Invalid sheet name"
+        );
+        let target = format!("{stem}.edasch");
+        ensure!(
+            !state
+                .manifest
+                .documents
+                .iter()
+                .any(|d| d.id != file && d.path.eq_ignore_ascii_case(&target)),
+            "Duplicate schematic filename {target}"
+        );
+        state
+            .manifest
+            .documents
+            .iter_mut()
+            .find(|d| d.id == file)
+            .context("Missing document")?
+            .path = target;
+        let mut packages = BTreeMap::new();
+        for node in doc.children("symbol") {
+            let uuid = node.value("uuid")?.parse::<Id>()?;
+            let path = path_for(sheet, uuid);
+            let part = self
+                .report
+                .symbols
+                .get(&path)
+                .context("missing symbol instance")?;
+            let position = at(node)?;
+            if part.lib_id.starts_with("power:") {
+                if part.lib_id == "power:PWR_FLAG" {
+                    notices.insert("Power flags omitted from ERC".into());
+                    continue;
+                }
+                state.schematic.labels.push(NetLabel {
+                    id: Id::new_v4(),
+                    sheet_id: id,
+                    position,
+                    name: part.value.clone(),
+                    global: true,
+                });
+                continue;
+            }
+            ensure!(
+                part.on_board && part.unit == 1,
+                "Unsupported off-board or multi-unit symbol {}",
+                part.reference
+            );
+            let fp = self
+                .report
+                .board
+                .as_ref()
+                .and_then(|b| {
+                    b.footprints
+                        .iter()
+                        .find(|f| f.schematic_path.as_ref() == Some(&path))
+                })
+                .with_context(|| format!("Missing footprint for {}", part.reference))?;
+            let library = self
+                .resolve(&fp.uuid.to_string())
+                .with_context(|| format!("Reading {}", part.reference))?;
+            notices.extend(library.notices.iter().cloned());
+            let angle = node
+                .one("at")?
+                .atom(3)
+                .unwrap_or("0")
+                .parse::<i32>()?
+                .rem_euclid(360);
+            ensure!(angle % 90 == 0, "Unsupported angle for {}", part.reference);
+            let mirror = node
+                .children("mirror")
+                .next()
+                .map(|m| m.atom(1))
+                .transpose()?;
+            let rotation = match mirror {
+                None => -angle,
+                Some("x") => 180 + angle,
+                Some("y") => angle,
+                _ => bail!("Unknown mirror axis"),
+            }
+            .rem_euclid(360) as u16;
+            let add = Command::AddComponent {
+                symbol_id: library.symbol.id,
+                footprint_id: Some(library.footprint.id),
+                sheet_id: id,
+                designator: part.reference.clone(),
+                value: part.value.clone(),
+                position: Coordinate {
+                    x: position.x.to_string(),
+                    y: position.y.to_string(),
+                    unit: Unit::Native,
+                },
+                rotation,
+                mirrored: mirror.is_some(),
+                package_id: None,
+                catalog_part: None,
+                cut_wire: None,
+            };
+            apply(
+                state,
+                Command::ImportLibraryPart {
+                    part: Box::new(library),
+                },
+            )?;
+            apply(state, add).with_context(|| format!("Placing {}", part.reference))?;
+            packages.insert(
+                uuid,
+                state
+                    .schematic
+                    .components
+                    .last()
+                    .context("missing placed component")?
+                    .physical_id(),
+            );
+        }
+        for marker in doc.children("no_connect") {
+            let point = at(marker)?;
+            let matches: Vec<_> = state
+                .schematic
+                .components
+                .iter()
+                .enumerate()
+                .filter(|(_, c)| c.sheet_id == id)
+                .flat_map(|(index, c)| {
+                    state
+                        .symbols
+                        .symbols
+                        .iter()
+                        .filter(move |s| s.id == c.symbol_id)
+                        .flat_map(|s| &s.pins)
+                        .filter(move |pin| {
+                            !pin.hidden && connectivity::pin_position(c, pin.position) == point
+                        })
+                        .map(move |pin| (index, pin.number.clone()))
+                })
+                .collect();
+            if let [(index, number)] = matches.as_slice() {
+                state.schematic.components[*index]
+                    .part_options
+                    .no_connect
+                    .push(number.clone());
+            } else {
+                notices.insert(format!(
+                    "{}: no unique visible pin at no-connect {point:?}",
+                    sheet.name
+                ));
+            }
+        }
+        Ok(packages)
+    }
+}
+
+fn path_for(sheet: &SheetInstance, uuid: Id) -> String {
+    let prefix = sheet.instance_path[1..]
+        .split_once('/')
+        .map_or("", |(_, rest)| rest);
+    if prefix.is_empty() {
+        format!("/{uuid}")
+    } else {
+        format!("/{prefix}/{uuid}")
+    }
+}
+
+pub fn convert_schematic(project: &Path) -> Result<(ProjectState, Conversion)> {
+    let source = Source::open(project)?;
+    let report = &source.report;
+    ensure!(
+        report.diagnostics.is_empty(),
+        "Resolve source diagnostics first: {:?}",
+        report.diagnostics
+    );
+    let root = &report.sheets[0];
+    let doc = &source.sheets[&root.file];
+    let mut state = fixture::empty_project(
+        project
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .context("invalid name")?,
+    );
+    state.schematic.sheets[0]
+        .name
+        .clone_from(&state.manifest.name);
+    state.schematic.sheets[0]
+        .page
+        .title
+        .clone_from(&state.manifest.name);
+    let parent = state.schematic.sheets[0].id;
+    let mut notices = BTreeSet::from([
+        "Schematic only. PCB placement, copper and design rules have not been imported.".to_owned(),
+    ]);
+    source.populate(&mut state, root, parent, &mut notices)?;
+    let mut sources = BTreeMap::<PathBuf, (Id, BTreeMap<Id, Id>)>::new();
+    // File serialization order is unrelated to the sheet designators.
+    let mut children: Vec<_> = doc.children("sheet").collect();
+    children.sort_by_key(|s| property(s, "Sheetname").unwrap_or_default().to_lowercase());
+    for node in children {
+        let path = format!("{}/{}", root.instance_path, node.value("uuid")?);
+        let sheet = report
+            .sheets
+            .iter()
+            .find(|s| s.instance_path == path)
+            .context("missing child instance")?;
+        ensure!(
+            source.sheets[&sheet.file]
+                .children("sheet")
+                .next()
+                .is_none(),
+            "Nested sheet {} is unsupported",
+            sheet.name
+        );
+        let name = property(node, "Sheetname")?;
+        let position = at(node)?;
+        let mut annotations = BTreeMap::new();
+        if let Some((id, parts)) = sources.get(&sheet.file) {
+            hierarchy::place_instance(&mut state, parent, *id, name, position)?;
+            for (&uuid, &package) in parts {
+                let occurrence = report
+                    .symbols
+                    .get(&path_for(sheet, uuid))
+                    .context("missing repeated part")?;
+                annotations.insert(package, occurrence.reference.clone());
+            }
+            notices
+                .insert("Repeated channels share the first occurrence's library geometry.".into());
+        } else {
+            let id = hierarchy::add_child(&mut state, parent, name, position)?;
+            let packages = source.populate(&mut state, sheet, id, &mut notices)?;
+            sources.insert(sheet.file.clone(), (id, packages));
+        }
+        let symbol = state.schematic.sheets[0]
+            .symbols
+            .last_mut()
+            .context("missing sheet symbol")?;
+        symbol.annotations = annotations;
+        symbol.size = Some(xy(node.one("size")?)?);
+        symbol.entries = node
+            .children("pin")
+            .map(|pin| terminal(pin, pin.atom(2)?))
+            .collect::<Result<_>>()?;
+    }
+
+    for finding in hierarchy::interface_findings(&state) {
+        notices.insert(finding.explanation);
+    }
+    eda_format::project_io::validate_project(&state)?;
+    let physical = crate::channels::expanded(&state);
+    let refs: BTreeMap<_, _> = physical
+        .schematic
+        .components
+        .iter()
+        .map(|c| (c.id, c.designator.clone()))
+        .collect();
+    ensure!(
+        refs.values()
+            .map(|n| n.to_lowercase())
+            .collect::<BTreeSet<_>>()
+            .len()
+            == refs.len(),
+        "Duplicate physical references"
+    );
+    let mut nets = vec![];
+    for net in connectivity::compile(&physical) {
+        let mut pins: Vec<_> = net
+            .pins
+            .iter()
+            .map(|p| (refs[&p.component_id].clone(), p.number.clone()))
+            .collect();
+        pins.sort();
+        if !pins.is_empty() {
+            nets.push(pins);
+        }
+    }
+    // Hidden NC pins deliberately have no hotspot in the electrical compiler.
+    for c in &physical.schematic.components {
+        if let Some(symbol) = physical
+            .symbols
+            .symbols
+            .iter()
+            .find(|s| s.id == c.symbol_id)
+        {
+            for pin in symbol
+                .pins
+                .iter()
+                .filter(|p| p.hidden && p.electrical_type == eda_model::ElectricalType::NoConnect)
+            {
+                nets.push(vec![(c.designator.clone(), pin.number.clone())]);
+            }
+        }
+    }
+    nets.sort();
+    // An independent check only. Do not repair or create wiring from the board.
+    let mut pads = BTreeMap::new();
+    for fp in report
+        .board
+        .iter()
+        .flat_map(|b| &b.footprints)
+        .filter(|f| f.schematic_path.is_some())
+    {
+        for pad in &fp.pads {
+            if let Some(name) = &pad.net
+                && !name.is_empty()
+                && !pad.number.is_empty()
+            {
+                pads.entry(name)
+                    .or_insert_with(BTreeSet::new)
+                    .insert((fp.reference.clone(), pad.number.clone()));
+            }
+        }
+    }
+    let groups: BTreeSet<_> = nets.iter().filter(|g| g.len() > 1).cloned().collect();
+    let pcb: BTreeSet<Vec<_>> = pads
+        .into_values()
+        .filter(|g| g.len() > 1)
+        .map(|g| g.into_iter().collect())
+        .collect();
+    let matching_groups = groups.intersection(&pcb).count();
+    if groups != pcb {
+        notices.insert(format!("Review connectivity before PCB update. {} schematic groups and {} PCB groups have no exact match.",groups.len()-matching_groups,pcb.len()-matching_groups));
+    }
+    let result = Conversion {
+        matching_groups,
+        schematic_groups: groups.len(),
+        pcb_groups: pcb.len(),
+        documents: state.schematic.sheets.len(),
+        occurrences: report.sheets.len(),
+        components: refs.len(),
+        nets,
+        notices,
+    };
+    Ok((state, result))
+}

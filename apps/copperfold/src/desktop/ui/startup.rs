@@ -138,6 +138,7 @@ pub(super) fn recent_choices(ui: &mut egui::Ui, recent: &[PathBuf]) -> Option<Pa
 pub(crate) struct Startup {
     editor: Option<Box<DesktopApp>>,
     new_project: NewProject,
+    import_wizard: super::import_wizard::ImportWizard,
     creating: bool,
     recent: Option<Vec<PathBuf>>,
     error: String,
@@ -181,6 +182,7 @@ impl eframe::App for Startup {
                             ui.close();
                         }
                     });
+                    self.import_wizard.menu(ui);
                     if ui.button("Open Project…").clicked() {
                         open = true;
                         ui.close();
@@ -205,7 +207,9 @@ impl eframe::App for Startup {
                 ui.colored_label(ui.visuals().error_fg_color, &self.error);
             }
         });
-        let path = if self.creating && self.new_project.dialog(ui.ctx(), &mut self.creating) {
+        let path = if let Some(path) = self.import_wizard.show(ui.ctx()) {
+            Some(path)
+        } else if self.creating && self.new_project.dialog(ui.ctx(), &mut self.creating) {
             match Preferences::load().and_then(|p| self.new_project.create(&p.new_sheet)) {
                 Ok(p) => {
                     self.creating = false;

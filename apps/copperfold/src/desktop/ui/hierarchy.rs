@@ -225,7 +225,9 @@ impl DesktopApp {
             .map(|c| {
                 (
                     c.id,
-                    c.name.clone(),
+                    c.file
+                        .map(|(id, _)| self.document_name(Tab::Child(id)))
+                        .unwrap_or_else(|| c.name.clone()),
                     c.ports.len(),
                     full.instances(c.id).count(),
                 )
@@ -243,7 +245,10 @@ impl DesktopApp {
             .clicked()
         {
             let (id, name, _, count) = &choices[0];
-            self.documents.hierarchy.choose_instance = Some((*id, format!("{name}{}", count + 1)));
+            self.documents.hierarchy.choose_instance = Some((
+                *id,
+                format!("{}{}", name.trim_end_matches(".edasch"), count + 1),
+            ));
             ui.close();
         }
     }
@@ -257,14 +262,10 @@ impl DesktopApp {
             ui.heading("Choose Document to Place");
             for (id, title, ports, count) in &choices {
                 if ui
-                    .selectable_value(
-                        &mut child,
-                        *id,
-                        format!("{title}.edasch   ·   {ports} ports"),
-                    )
+                    .selectable_value(&mut child, *id, format!("{title}   ·   {ports} ports"))
                     .changed()
                 {
-                    name = format!("{title}{}", count + 1);
+                    name = format!("{}{}", title.trim_end_matches(".edasch"), count + 1);
                 }
             }
             ui.label("Designator");
@@ -917,12 +918,12 @@ impl DesktopApp {
             let rect = symbol_rect(view, sym);
             p.rect_filled(rect, 0., Color32::from_rgb(205, 224, 176));
             p.rect_stroke(rect, 0., Stroke::new(1.5, ink), egui::StrokeKind::Inside);
-            let name = self
+            let child = self
                 .documents
                 .full_schematic
                 .as_ref()
-                .and_then(|s| s.sheets.iter().find(|c| c.id == sym.child))
-                .map_or("Sheet", |c| &c.name);
+                .and_then(|s| s.sheets.iter().find(|c| c.id == sym.child));
+            let name = child.map_or("Sheet", |c| c.name.as_str());
             p.text(
                 rect.left_top(),
                 egui::Align2::LEFT_BOTTOM,
@@ -939,7 +940,10 @@ impl DesktopApp {
                 p.text(
                     rect.left_bottom(),
                     egui::Align2::LEFT_TOP,
-                    format!("{name}.edasch"),
+                    child
+                        .and_then(|c| c.file)
+                        .map(|f| self.document_name(Tab::Child(f.0)))
+                        .unwrap_or_default(),
                     font.clone(),
                     ink,
                 );

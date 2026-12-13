@@ -15,6 +15,9 @@ pub struct Schematic {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Sheet {
+    /// Compile unnamed pin groups with a pin-derived net name.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auto_net_names: bool,
     pub id: Id,
     /// Secondary native document identity and revision. The original document owns legacy sheets.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -36,6 +39,9 @@ pub struct Sheet {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SheetSymbol {
+    /// Board-level annotation keyed by logical package identity.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub annotations: std::collections::BTreeMap<Id, String>,
     /// Additional instance designator. The owning symbol inherits the source name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub channel: Option<String>,
@@ -299,6 +305,9 @@ pub struct Component {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PartOptions {
+    /// Intentional open pins on an imported single-unit part.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub no_connect: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub catalog_part: Option<Id>,
     pub lock_part: bool,
@@ -326,6 +335,8 @@ pub struct Junction {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NetLabel {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub global: bool,
     pub id: Id,
     pub sheet_id: Id,
     pub position: Point,

@@ -162,3 +162,7 @@ Symbol library Pins/Data tag 21 field 12 stores additional footprint pad numbers
 ### 0.1.0 compatibility baseline · 2026-12-10
 
 The six [0.1.0 native documents](../../fixtures/compat/0.1.0/) freeze the current writer's schema version 1 bytes for candidate testing. Copperfold created Power IO and applied its initial ECO before the files were captured. The regression verifies the published SHA-256 list, opens a writable copy, saves it and opens it again. Both opens must preserve 17 schematic components, 35 bindings, 17 board components, 35 pads, seven nets and an empty ECO. The older routed fixture separately covers tracks and vias. Retain the original bytes when testing future readers or migrations. The public compatibility commitment begins with the release.
+
+### Imported schematic connectivity · 2026-12-13
+
+Schematic Main tag 1 field 20 is a Boolean enabling pin-derived names for unnamed connections. Tag 5 field 5 marks a global label. Both default to false. Tag 7 field 8 carries a UTF-8 JSON object mapping logical package UUIDs to physical designators on additional instances. Missing maps default to empty. Component part options in tag 2 field 11 can include a `no_connect` array of pin numbers. The writer omits defaults. New fields are required when present so readers unaware of their electrical meaning reject the document. [Identity decision](../adr/0014-explicit-sheet-channels.md)

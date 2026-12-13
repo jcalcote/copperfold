@@ -38,6 +38,10 @@ On Windows, copy the `fixtures/power_io_routed` directory and open its `power_io
 2. Open **fabrication.edaoutjob** from Projects. Choose **Generate content** under **Output Container** and inspect the generated files.
 3. To try the schematic-to-PCB transfer yourself, start with a copy of `fixtures/power_io`. It has the same design with an empty PCB. Choose **Design → Update PCB Document**, validate the changes and execute the ECO. [Routed Power IO](fixtures/power_io_routed/README.md) · [Empty-board walkthrough](docs/verification/gate4-power-io/README.md) · [Smaller LED example](fixtures/catalog_power_io/README.md)
 
+## Import a KiCad schematic
+
+Choose **File → Import Wizard**, select a `.kicad_pro` with its matching schematic and board, and review the proposed files and connectivity comparison. **Finish** creates a new Copperfold project. Repeated child sheets share one editor and retain their physical references. The PCB starts empty. **Design → Update PCB Document** stages the components for layout. [Supported designs and limitations](docs/specs/kicad-project-import.md)
+
 ## Find a part
 
 | Starting point | What to do |

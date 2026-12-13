@@ -188,6 +188,23 @@ impl DesktopApp {
         c: &eda_model::Component,
     ) {
         if c.package_id.is_none() {
+            if !c.part_options.no_connect.is_empty() {
+                ui.collapsing("Imported no-connect pins", |ui| {
+                    for number in &c.part_options.no_connect {
+                        ui.horizontal(|ui| {
+                            ui.label(format!("Pin {number}"));
+                            if ui.small_button("Remove mark").clicked() {
+                                let mut options = c.part_options.clone();
+                                options.no_connect.retain(|n| n != number);
+                                self.execute(Command::SetPartOptions {
+                                    component_id: c.id,
+                                    options,
+                                });
+                            }
+                        });
+                    }
+                });
+            }
             return;
         }
         let mut options = c.part_options.clone();

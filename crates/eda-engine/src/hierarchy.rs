@@ -56,6 +56,7 @@ pub(crate) fn add_child(
     child.ports.clear();
     let id = child.id;
     source.symbols.push(SheetSymbol {
+        annotations: Default::default(),
         channel: None,
         id: Id::new_v4(),
         child: id,
@@ -119,6 +120,7 @@ pub(crate) fn place_instance(
         Point::new(SYMBOL_WIDTH, (entries.len() as i64 + 2) * ENTRY_PITCH),
     )?;
     sheet.symbols.push(SheetSymbol {
+        annotations: Default::default(),
         id,
         child,
         channel: Some(name.into()),
@@ -483,6 +485,7 @@ pub(crate) fn refactor(
                 .any(|l| island.drawing_ids.contains(&l.id) && l.name.eq_ignore_ascii_case(name))
             {
                 s.schematic.labels.push(NetLabel {
+                    global: false,
                     id: Id::new_v4(),
                     sheet_id: sheet,
                     position: at,
@@ -539,6 +542,7 @@ pub(crate) fn refactor(
                 vertices: vec![entry, stub],
             });
             s.schematic.labels.push(NetLabel {
+                global: false,
                 id: Id::new_v4(),
                 sheet_id: parent,
                 position: stub,

@@ -81,7 +81,11 @@ impl DesktopApp {
     }
 
     pub(super) fn label_properties(&mut self, ui: &mut egui::Ui, label: &NetLabel) {
-        ui.strong("Net Label");
+        ui.strong(if label.global {
+            "Global Net Label"
+        } else {
+            "Net Label"
+        });
         if self
             .label_draft
             .as_ref()

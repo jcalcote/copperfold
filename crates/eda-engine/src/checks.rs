@@ -187,6 +187,17 @@ pub fn erc(state: &ProjectState) -> Vec<Finding> {
         .iter()
         .map(|c| (c.id, c.physical_id()))
         .collect();
+    let intentional: HashSet<_> = state
+        .schematic
+        .components
+        .iter()
+        .flat_map(|c| {
+            c.part_options
+                .no_connect
+                .iter()
+                .map(move |number| (c.id, number.as_str()))
+        })
+        .collect();
     for net in nets {
         if net.names.len() > 1 {
             let mut members: Vec<_> = net
@@ -242,6 +253,24 @@ pub fn erc(state: &ProjectState) -> Vec<Finding> {
                 drivers[0].position,
             ));
         }
+        for pin in &net.pins {
+            if intentional.contains(&(pin.component_id, pin.number.as_str()))
+                && (net.wired || !net.names.is_empty() || net.pins.len() > 1)
+            {
+                findings.push(located(
+                    finding(
+                        "ERC_NO_CONNECT_WIRED",
+                        document_id,
+                        vec![pin.component_id, pin.symbol_pin_id],
+                        format!(
+                            "Pin {} is marked no connect but has a connection",
+                            pin.number
+                        ),
+                    ),
+                    pin.position,
+                ));
+            }
+        }
         let mut seen_contacts = HashSet::new();
         let mut contacts = net
             .pins
@@ -252,6 +281,7 @@ pub fn erc(state: &ProjectState) -> Vec<Finding> {
             && let Some(pin) = contacts.next()
             && contacts.next().is_none()
             && pin.required
+            && !intentional.contains(&(pin.component_id, pin.number.as_str()))
             && pin.electrical_type != ElectricalType::NoConnect
         {
             findings.push(located(

@@ -16,17 +16,20 @@ pub(crate) fn physical_name(logical: &str, channel: &str) -> String {
     format!("{logical}_{channel}")
 }
 
+fn reference(symbol: &eda_model::schematic::SheetSymbol, part: &Component, name: &str) -> String {
+    symbol
+        .annotations
+        .get(&part.physical_id())
+        .cloned()
+        .unwrap_or_else(|| physical_name(&part.designator, name))
+}
 pub(crate) fn occurrences(s: &Schematic) -> impl Iterator<Item = (&Component, Id, String)> {
     s.components.iter().flat_map(move |c| {
         std::iter::once((c, c.physical_id(), c.designator.clone())).chain(
             s.instances(c.sheet_id).filter_map(move |sym| {
-                sym.channel.as_ref().map(|name| {
-                    (
-                        c,
-                        scoped(sym.id, c.physical_id()),
-                        physical_name(&c.designator, name),
-                    )
-                })
+                sym.channel
+                    .as_ref()
+                    .map(|name| (c, scoped(sym.id, c.physical_id()), reference(sym, c, name)))
             }),
         )
     })
@@ -69,10 +72,10 @@ pub(crate) fn expanded(state: &ProjectState) -> Cow<'_, ProjectState> {
             }
         }
         for c in &mut copy.components {
+            c.designator = reference(sym, c, &name);
             c.sheet_id = sym.child;
             c.id = id(c.id);
             c.package_id = c.package_id.map(id);
-            c.designator = physical_name(&c.designator, &name);
         }
         for b in &mut copy.bindings {
             b.id = id(b.id);
@@ -115,7 +118,7 @@ pub fn locate(s: &Schematic, component: Id) -> Option<(&Component, Option<Id>, S
                 .iter()
                 .find(|c| c.sheet_id == symbol.child && scoped(symbol.id, c.id) == component)
         {
-            return Some((part, Some(symbol.id), physical_name(&part.designator, name)));
+            return Some((part, Some(symbol.id), reference(symbol, part, name)));
         }
     }
     None
@@ -143,8 +146,13 @@ pub fn display_channel(state: &ProjectState, instance: Id) -> Option<Schematic> 
         }
     };
     if let Some(name) = &symbol.channel {
+        for page in &mut view.sheets {
+            if page.page.title == child.name {
+                page.page.title.clone_from(name);
+            }
+        }
         for c in &mut view.components {
-            c.designator = physical_name(&c.designator, name);
+            c.designator = reference(symbol, c, name);
         }
     }
     let mut names = std::collections::HashMap::new();

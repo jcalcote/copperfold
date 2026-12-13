@@ -63,6 +63,34 @@ impl DesktopApp {
             self.variants.active,
             self.preferences.numeric_unit_suffix,
         );
+        for part in state
+            .schematic
+            .components
+            .iter()
+            .filter(|c| !c.part_options.no_connect.is_empty())
+        {
+            if let Some(symbol) = state
+                .symbols
+                .symbols
+                .iter()
+                .find(|s| s.id == part.symbol_id)
+            {
+                for pin in symbol
+                    .pins
+                    .iter()
+                    .filter(|pin| part.part_options.no_connect.contains(&pin.number))
+                {
+                    let at =
+                        view.screen(eda_engine::connectivity::pin_position(part, pin.position));
+                    for delta in [Vec2::new(4., 4.), Vec2::new(4., -4.)] {
+                        painter.line_segment(
+                            [at - delta, at + delta],
+                            Stroke::new(1.3, Color32::DARK_BLUE),
+                        );
+                    }
+                }
+            }
+        }
         self.draw_sheet_interfaces(painter, state, view);
         rects
     }

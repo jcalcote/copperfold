@@ -438,3 +438,6 @@ impl LibrarySource for Source {
         kicad::placed_part(definition, placed, key)
     }
 }
+
+mod schematic;
+pub use schematic::{Conversion, convert_schematic};
