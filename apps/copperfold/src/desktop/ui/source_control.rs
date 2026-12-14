@@ -1,0 +1,554 @@
+use super::*;
+use eda_engine::vcs::{Action, Report, Status, compare::Diff, conflict};
+use std::thread::JoinHandle;
+
+#[derive(Default)]
+pub(super) struct Panel {
+    status: Status,
+    open: bool,
+    tab: usize,
+    last: Option<Instant>,
+    pub(super) refresh: bool,
+    worker: Option<(Action, JoinHandle<Result<Report, String>>)>,
+    confirmation: Option<(String, Action)>,
+    message: String,
+    comment: String,
+    selected: String,
+    comparison: Option<(String, bool, Diff)>,
+    page: String,
+    branch: String,
+    remote: String,
+    tag: String,
+}
+const TABS: [&str; 4] = ["Commit", "Show History", "Branches & Remotes", "Release"];
+impl Panel {
+    fn show(&mut self, index: usize) {
+        self.tab = index;
+        self.open = true;
+        self.refresh = true;
+        self.confirmation = None;
+    }
+    pub(super) fn menu(&mut self, ui: &mut egui::Ui) {
+        for (i, title) in TABS.iter().enumerate() {
+            if ui.button(format!("{title}…")).clicked() {
+                self.show(i);
+                ui.close();
+            }
+        }
+        if ui.button("Refresh Status").clicked() {
+            self.refresh = true;
+            ui.close();
+        }
+        ui.separator();
+    }
+    pub(super) fn badge(&self, path: &str) -> Option<&str> {
+        let code = self.status.files.get(&path.replace('\\', "/"))?;
+        Some(if conflict(code) {
+            "Conflict"
+        } else if code == "??" {
+            "New"
+        } else {
+            code.trim()
+        })
+    }
+    fn summary_text(&self) -> String {
+        let s = &self.status;
+        if s.changed_on_disk {
+            return "Files changed · Reload…".into();
+        }
+        if s.root.is_empty() {
+            return "Version Control…".into();
+        }
+        let branch = if s.branch.is_empty() {
+            "Detached"
+        } else {
+            &s.branch
+        };
+        let state = if s.files.values().any(|code| conflict(code)) {
+            "Conflict".into()
+        } else if s.files.is_empty() {
+            "Clean".into()
+        } else {
+            format!("{} changed", s.files.len())
+        };
+        format!("Git · {branch} · {state}")
+    }
+    pub(super) fn summary(&mut self, ui: &mut egui::Ui) {
+        if ui
+            .small_button(self.summary_text())
+            .on_hover_text("Review saved project files and revision history")
+            .clicked()
+        {
+            self.show(0);
+        }
+    }
+    fn review(&mut self, ui: &mut egui::Ui, dirty: bool) -> Option<Action> {
+        let mut action = None;
+        ui.horizontal_wrapped(|ui| {
+            ui.strong(self.summary_text());
+            ui.monospace(self.status.head.get(..10).unwrap_or(""));
+            if ui.button("Refresh").clicked() {
+                self.refresh = true;
+            }
+        });
+        if !self.message.is_empty() {
+            ui.label(&self.message);
+        }
+        if self.status.changed_on_disk {
+            ui.colored_label(egui::Color32::ORANGE,"Files changed outside Copperfold. Save is blocked. Reload will preserve unsaved edits in .eda/recovery.");
+            if ui
+                .button(if dirty {
+                    "Back Up Edits & Reload…"
+                } else {
+                    "Reload Project…"
+                })
+                .clicked()
+            {
+                self.confirmation = Some((
+                    "Reload from disk and clear undo history?".into(),
+                    Action::Reload,
+                ));
+            }
+        }
+        if self.status.root.is_empty() {
+            ui.label("Create a local repository and add ignore and binary file rules. No remote required.");
+            return ui
+                .button("Add Project to Version Control")
+                .clicked()
+                .then_some(Action::Init);
+        }
+        ui.small(&self.status.root);
+        ui.horizontal_wrapped(|ui| {
+            for (i, t) in TABS.iter().enumerate() {
+                ui.selectable_value(&mut self.tab, i, *t);
+            }
+        });
+        ui.separator();
+        if dirty {
+            ui.label("Unsaved edits · Save All before committing or changing revisions.");
+        }
+        let s = &self.status;
+        match self.tab {
+            0 => {
+                ui.label("Saved project files · index / working tree");
+                egui::ScrollArea::vertical().max_height(260.).show(ui,|ui|{
+                for (path,code) in &s.files{
+                    ui.horizontal_wrapped(|ui|{
+                        ui.monospace(format!("{code}  {path}"));
+                        if conflict(code){
+                            for (label,theirs) in [("Use ours",false),("Use theirs",true)]{
+                                if ui.button(label).clicked(){
+                                    let prompt=format!("{label} for all of {path}? Back up the file and stage the resolution.");
+                                    let resolve=Action::Resolve{path:path.clone(),theirs};
+                                    self.confirmation=Some((prompt,resolve));
+                                }
+                            }
+                        }
+                    });
+                }
+                if s.files.is_empty(){ui.label("No pending project changes.");}
+            });
+                ui.add(
+                    egui::TextEdit::multiline(&mut self.comment)
+                        .desired_width(f32::INFINITY)
+                        .desired_rows(2)
+                        .hint_text("Describe the design change"),
+                );
+                ui.horizontal_wrapped(|ui|{
+                let ready=!dirty && !s.changed_on_disk && !s.files.is_empty() && !self.comment.trim().is_empty() && !s.files.values().any(|c|conflict(c));
+                if ui.add_enabled(ready,egui::Button::new("Commit")).on_hover_text("Commit all listed files locally").clicked(){
+                    action=Some(Action::Commit(self.comment.clone()));
+                }
+                if ui.add_enabled(!s.head.is_empty(),egui::Button::new("Compare with HEAD")).clicked(){
+                    self.selected=s.head.clone();self.tab=1;action=Some(Action::Compare(s.head.clone()));
+                }
+                let hint="Create missing .gitignore and .gitattributes files. Existing files stay unchanged.";
+                if ui.button("Add missing Git rules").on_hover_text(hint).clicked(){action=Some(Action::Init);}
+            });
+            }
+            1 => {
+                ui.label("Project history · all branches · select a revision");
+                egui::ScrollArea::vertical()
+                    .id_salt("commits")
+                    .max_height(130.)
+                    .show(ui, |ui| {
+                        for (id, label) in &s.history {
+                            if ui
+                                .selectable_value(
+                                    &mut self.selected,
+                                    id.clone(),
+                                    format!("{}  {label}", &id[..10]),
+                                )
+                                .clicked()
+                            {
+                                action = Some(Action::Compare(id.clone()));
+                            }
+                        }
+                    });
+                let id = &self.selected;
+                if !id.is_empty() {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.monospace(&id[..10]);
+                        if ui.button("Compare with editor").clicked() {
+                            action = Some(Action::Compare(id.clone()));
+                        }
+                        if ui.button("Preview merge").clicked() {
+                            action = Some(Action::MergePreview(id.clone()));
+                        }
+                    });
+                    if let Some((rev, merge, d)) = &self.comparison
+                        && id == rev
+                    {
+                        if *merge {
+                            ui.label("Editor → proposed design · creates an undoable edit, preserving the current Git branch.");
+                        } else {
+                            ui.label("Selected revision → editor · restore replaces the design in memory.");
+                        }
+                        if ui
+                            .add_enabled(
+                                !dirty && !d.rows.is_empty(),
+                                egui::Button::new(if *merge {
+                                    "Apply merged design…"
+                                } else {
+                                    "Restore revision…"
+                                }),
+                            )
+                            .clicked()
+                        {
+                            self.confirmation = Some((
+                                format!(
+                                    "Apply changes from {} to the editor? Review before saving.",
+                                    &id[..10]
+                                ),
+                                if *merge {
+                                    Action::ApplyMerge(id.clone())
+                                } else {
+                                    Action::Restore(id.clone())
+                                },
+                            ));
+                        }
+                        draw_diff(ui, d, &mut self.page);
+                    }
+                }
+            }
+            2 => {
+                ui.label("Local branches · switching reloads the project and clears undo history.");
+                ui.horizontal_wrapped(|ui| {
+                    for b in &s.branches {
+                        if ui.selectable_label(*b == s.branch, b).clicked() && *b != s.branch {
+                            self.confirmation = Some((
+                                format!("Switch to {b} and reload?"),
+                                Action::Switch(b.clone()),
+                            ));
+                        }
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.branch).hint_text("New branch name"),
+                    );
+                    if ui.button("Create & Switch").clicked() {
+                        action = Some(Action::Branch(self.branch.trim().into()));
+                    }
+                });
+                ui.separator();
+                if s.remotes.is_empty() {
+                    ui.label("No remotes. Configure one with Git to synchronize.");
+                } else {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label("Remote");
+                        for r in &s.remotes {
+                            ui.selectable_value(&mut self.remote, r.clone(), r);
+                        }
+                    });
+                    if !s.upstream.is_empty() {
+                        ui.label(format!("Tracking {}", s.upstream));
+                    }
+                    let r = &self.remote;
+                    ui.label(format!(
+                        "Synchronize branch {} with the same branch name on {r}.",
+                        s.branch
+                    ));
+                    ui.horizontal(|ui| {
+                        if ui.button("Fetch").clicked() {
+                            action = Some(Action::Fetch(r.clone()));
+                        }
+                        if ui.button("Pull…").clicked() {
+                            let prompt = format!(
+                                "Fast-forward from {r} and reload? Undo history will be cleared."
+                            );
+                            self.confirmation = Some((prompt, Action::FastForward(r.clone())));
+                        }
+                        if ui.button("Push…").clicked() {
+                            let prompt = format!(
+                                "Publish the entire committed history of {} to {r}/{}?",
+                                s.branch, s.branch
+                            );
+                            self.confirmation = Some((prompt, Action::Push(r.clone())));
+                        }
+                    });
+                }
+            }
+            _ => {
+                ui.label("Tag the current commit locally. Release uses the saved Output Job from that tag and requires a clean repository.");
+                ui.horizontal(|ui| {
+                    ui.add(egui::TextEdit::singleline(&mut self.tag).hint_text("Tag name"));
+                    if ui.button("Create Tag").clicked() {
+                        action = Some(Action::Tag(self.tag.trim().into()));
+                    }
+                });
+                ui.horizontal_wrapped(|ui| {
+                    for t in &s.tags {
+                        ui.selectable_value(&mut self.tag, t.clone(), t);
+                    }
+                });
+                ui.label(
+                    "Includes native source, checks and SHA-256 hashes. Requires copper, outline, drill, BOM and pick and place in the Output Job.",
+                );
+                if ui
+                    .add_enabled(
+                        !dirty && !self.tag.is_empty() && s.tags.contains(&self.tag),
+                        egui::Button::new("Release Project…"),
+                    )
+                    .clicked()
+                    && let Some(parent) = rfd::FileDialog::new()
+                        .set_title("Select parent folder for release")
+                        .pick_folder()
+                {
+                    let destination =
+                        parent.join(format!("Copperfold-{}", self.tag.replace(['/', '\\'], "-")));
+                    self.confirmation = Some((
+                        format!("Generate {} from {}?", destination.display(), self.tag),
+                        Action::Release {
+                            tag: self.tag.clone(),
+                            destination,
+                        },
+                    ));
+                }
+            }
+        }
+        action
+    }
+}
+fn draw_diff(ui: &mut egui::Ui, d: &Diff, page: &mut String) {
+    let pages = d
+        .shapes
+        .iter()
+        .map(|s| &s.page)
+        .collect::<std::collections::BTreeSet<_>>();
+    if let Some(first) = pages.first() {
+        if !pages.contains(page) {
+            *page = (*first).clone();
+        }
+        ui.horizontal_wrapped(|ui| {
+            egui::ComboBox::from_id_salt("map")
+                .selected_text(page.as_str())
+                .show_ui(ui, |ui| {
+                    for p in pages {
+                        ui.selectable_value(page, p.clone(), p);
+                    }
+                });
+            ui.colored_label(egui::Color32::LIGHT_RED, "Before");
+            ui.colored_label(egui::Color32::LIGHT_GREEN, "After");
+        });
+        let shapes = || d.shapes.iter().filter(|s| s.page == *page);
+        let pos = |p: &Point| egui::pos2(p.x as f32, p.y as f32);
+        let bounds = egui::Rect::from_points(
+            &shapes()
+                .flat_map(|s| s.points.iter().map(pos))
+                .collect::<Vec<_>>(),
+        );
+        let (rect, painter) =
+            ui.allocate_painter(egui::vec2(ui.available_width(), 200.), egui::Sense::hover());
+        let area = rect.rect.shrink(12.);
+        let scale =
+            (area.width() / bounds.width().max(1.)).min(area.height() / bounds.height().max(1.));
+        for kind in [0, -1, 1] {
+            let color = match kind {
+                -1 => egui::Color32::LIGHT_RED,
+                1 => egui::Color32::LIGHT_GREEN,
+                _ => egui::Color32::GRAY,
+            };
+            for s in shapes().filter(|s| s.kind == kind) {
+                let points = s
+                    .points
+                    .iter()
+                    .map(|p| area.center() + (pos(p) - bounds.center()) * scale)
+                    .collect::<Vec<_>>();
+                if points.len() == 1 {
+                    painter.circle_filled(points[0], if kind == 0 { 2. } else { 4. }, color);
+                    painter.text(
+                        points[0],
+                        egui::Align2::LEFT_BOTTOM,
+                        &s.label,
+                        egui::FontId::monospace(10.),
+                        color,
+                    );
+                } else {
+                    painter.add(egui::Shape::line(
+                        points,
+                        egui::Stroke::new(if kind == 0 { 1. } else { 2.5 }, color),
+                    ));
+                }
+            }
+        }
+    }
+    egui::ScrollArea::vertical()
+        .id_salt("details")
+        .max_height(145.)
+        .show(ui, |ui| {
+            for row in &d.rows {
+                ui.label(row);
+            }
+        });
+}
+impl DesktopApp {
+    pub(super) fn git_dialog(&mut self, ctx: &egui::Context) {
+        let Some(expected_revision) = self.revision else {
+            return;
+        };
+        if self.documents.project_closed {
+            return;
+        }
+        if self
+            .git
+            .worker
+            .as_ref()
+            .is_some_and(|(_, w)| w.is_finished())
+        {
+            let (a, w) = self.git.worker.take().unwrap();
+            self.git.last = Some(Instant::now());
+            match w
+                .join()
+                .unwrap_or_else(|_| Err("Git task interrupted".into()))
+            {
+                Err(e) => {
+                    self.git.message = e.clone();
+                    self.git.comparison = None;
+                    if !matches!(a, Action::Status) {
+                        self.status = e;
+                    }
+                }
+                Ok(r) => {
+                    if r.reloaded {
+                        self.reset_editor_interaction();
+                        self.eco = None;
+                        self.refresh();
+                    }
+                    let g = &mut self.git;
+                    if !matches!(a, Action::Status) {
+                        self.status = r.message.clone();
+                        g.message = r.message;
+                    }
+                    if matches!(a, Action::Commit(_)) {
+                        g.comment.clear();
+                    }
+                    if g.status.stamp != r.status.stamp || r.reloaded {
+                        g.comparison = None;
+                    }
+                    if let Some(d) = r.comparison
+                        && !r.reloaded
+                    {
+                        g.page = d
+                            .shapes
+                            .iter()
+                            .find(|s| s.kind != 0)
+                            .map(|s| s.page.clone())
+                            .unwrap_or_default();
+                        g.comparison =
+                            Some((g.selected.clone(), matches!(a, Action::MergePreview(_)), d));
+                    }
+                    g.status = r.status;
+                    if !g.status.remotes.contains(&g.remote) {
+                        g.remote = g.status.remotes.first().cloned().unwrap_or_default();
+                    }
+                }
+            }
+        }
+        let g = &mut self.git;
+        let mut action = None;
+        if g.open {
+            let mut open = true;
+            egui::Window::new("History & Version Control")
+                .default_size([635., 680.])
+                .open(&mut open)
+                .vscroll(true)
+                .show(ctx, |ui| {
+                    if g.worker.is_some() {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label("Reading Git repository…");
+                        });
+                    } else if let Some((text, a)) = &g.confirmation {
+                        ui.label(text);
+                        let mut close = false;
+                        ui.horizontal(|ui| {
+                            if ui.button("Continue").clicked() {
+                                action = Some(a.clone());
+                                close = true;
+                            }
+                            if ui.button("Cancel").clicked() {
+                                close = true;
+                            }
+                        });
+                        if close {
+                            g.confirmation = None;
+                        }
+                    } else {
+                        action = g.review(ui, !self.documents.dirty.is_empty());
+                    }
+                });
+            g.open = open;
+        }
+        if g.worker.is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+            return;
+        }
+        if action.is_none()
+            && (g.refresh
+                || g.last.is_none()
+                || (!g.open && g.last.is_some_and(|t| t.elapsed().as_secs() >= 15)))
+        {
+            action = Some(Action::Status);
+        }
+        if let Some(a) = action {
+            g.refresh = false;
+            let client = self.client.clone();
+            let stamp = g.status.stamp.clone();
+            let fetch = if let Action::FastForward(remote) = &a {
+                Some(Operation::VersionControl {
+                    action: Action::Fetch(remote.clone()),
+                    stamp: stamp.clone(),
+                    expected_revision,
+                })
+            } else {
+                None
+            };
+            let op = Operation::VersionControl {
+                action: a.clone(),
+                stamp,
+                expected_revision,
+            };
+            g.worker = Some((
+                a,
+                std::thread::spawn(move || {
+                    if let Some(fetch) = fetch
+                        && let Some(error) = client
+                            .request(fetch)
+                            .map_err(|e| e.to_string())?
+                            .error_message
+                    {
+                        return Err(error);
+                    }
+                    let r = client.request(op).map_err(|e| e.to_string())?;
+                    let v = r.result.ok_or_else(|| {
+                        r.error_message
+                            .unwrap_or_else(|| "Git operation failed".into())
+                    })?;
+                    serde_json::from_value(v).map_err(|e| e.to_string())
+                }),
+            ));
+            ctx.request_repaint();
+        }
+    }
+}

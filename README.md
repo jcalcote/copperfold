@@ -75,6 +75,10 @@ Model availability and supported geometry vary by part. After acquisition, the p
 
 **Silkscreen at the board edge.** The PCB editor shows the entire footprint, including any intentional overhang such as a module antenna. When exporting top and bottom Gerbers, Copperfold clips silkscreen to the board outline. Marks entirely outside the board disappear from the plot. The footprint and component placement stay unchanged. Check your fabricator’s required edge clearance separately. [Silkscreen export details](docs/specs/outputs.md#silkscreen-at-the-board-edge)
 
+## Track revisions with Git
+
+On the development branch, install Git and configure your author name and email. Select **Use Git version control** when creating a project, or open **Project → History & Version Control → Commit** on an existing project. Choose **Add Project to Version Control** if needed. Save All, review the listed files, enter a message and commit locally. **Show History** compares saved revisions with the editor. A remote is optional. [Branches, recovery and tagged manufacturing releases](docs/specs/version-control.md)
+
 ## Use the CLI or connect an agent
 
 The desktop, CLI and built-in Model Context Protocol (MCP) server share one Rust engine and one project session. An attached agent can change a design while you watch and undo its edits. With the Power IO copy above, run:

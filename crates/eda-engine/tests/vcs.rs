@@ -1,0 +1,312 @@
+use eda_engine::{
+    Engine,
+    undo::Origin,
+    vcs::{Action, Repo, Report, compare},
+};
+use eda_format::project_io::{load_project, save_all};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
+fn git(root: &Path, args: &[&str]) -> String {
+    let o = Command::new("git")
+        .args(args)
+        .current_dir(root)
+        .output()
+        .unwrap();
+    assert!(
+        o.status.success(),
+        "{args:?} {}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    String::from_utf8(o.stdout).unwrap().trim().into()
+}
+fn setup(dir: &Path) -> PathBuf {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/power_io_routed/power_io.edaproj");
+    let mut state = load_project(&src).unwrap();
+    use eda_model::project::AssemblyOutput::{BillOfMaterials, PickPlace};
+    state.output_job.set_assembly_enabled(BillOfMaterials, true);
+    state.output_job.set_assembly_enabled(PickPlace, true);
+    let path = dir.join("Power IO.edaproj");
+    save_all(&path, &state).unwrap();
+    Repo::new(&path).init().unwrap();
+    git(dir, &["config", "user.name", "Copperfold Test"]);
+    git(dir, &["config", "user.email", "test@example.invalid"]);
+    git(dir, &["config", "commit.gpgsign", "false"]);
+    path
+}
+fn run(p: &Path, engine: &mut Engine, a: Action) -> Report {
+    let r = Repo::new(p);
+    let stamp = r.status(engine.snapshot()).unwrap().stamp;
+    r.run(a, engine, &stamp, false, Origin::Desktop).unwrap()
+}
+#[test]
+fn scoped_commits_history_restore_and_release() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    git(root, &["init", "-b", "main"]);
+    let folder = root.join("design with spaces");
+    let p = setup(&folder);
+    let mut e = Engine::new(load_project(&p).unwrap());
+    fs::write(root.join("note"), "other work").unwrap();
+    git(root, &["add", "note"]);
+    let base = run(&p, &mut e, Action::Commit("First revision".into())).status;
+    assert!(base.files.is_empty(), "{:?}", base.files);
+    assert_eq!(git(root, &["diff", "--cached", "--name-only"]), "note");
+    assert!(!git(root, &["ls-tree", "-r", "--name-only", "HEAD"]).contains(".eda/"));
+    git(root, &["commit", "-m", "note"]);
+    run(&p, &mut e, Action::Tag("A".into()));
+    let dest = root.join("output");
+    run(
+        &p,
+        &mut e,
+        Action::Release {
+            tag: "A".into(),
+            destination: dest.clone(),
+        },
+    );
+    let receipt = fs::read_to_string(dest.join("release.json")).unwrap();
+    for file in [
+        "pick-place.csv",
+        "bill-of-materials.csv",
+        "top_copper.gbr",
+        "board_outline.gbr",
+    ] {
+        assert!(dest.join("Outputs").join(file).is_file());
+        assert!(receipt.contains(file));
+    }
+    assert!(receipt.contains(".drl"));
+    assert!(receipt.contains(&git(root, &["rev-parse", "HEAD"])));
+    assert_eq!(
+        load_project(&dest.join("Source/Power IO.edaproj")).unwrap(),
+        *e.snapshot()
+    );
+    let mut state = e.snapshot().clone();
+    state.schematic.components[0].value = "reviewed".into();
+    save_all(&p, &state).unwrap();
+    e = Engine::new(load_project(&p).unwrap());
+    let r = run(&p, &mut e, Action::Compare(base.head.clone()));
+    assert!(
+        r.comparison
+            .unwrap()
+            .rows
+            .iter()
+            .any(|s| s.contains("reviewed"))
+    );
+    run(&p, &mut e, Action::Commit("Value".into()));
+    run(&p, &mut e, Action::Restore(base.head));
+    assert_ne!(e.snapshot().schematic.components[0].value, "reviewed");
+    assert!(e.undo_tip().is_some());
+    assert!(!e.dirty_documents().is_empty());
+}
+#[test]
+fn local_remote_branch_tag_and_fast_forward() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let p = setup(root);
+    let mut e = Engine::new(load_project(&p).unwrap());
+    let base = run(&p, &mut e, Action::Commit("A".into())).status;
+    let bare = tempfile::tempdir().unwrap();
+    git(bare.path(), &["init", "--bare", "-b", "main"]);
+    git(
+        root,
+        &["remote", "add", "origin", bare.path().to_str().unwrap()],
+    );
+    run(&p, &mut e, Action::Push("origin".into()));
+    assert_eq!(git(bare.path(), &["rev-parse", "HEAD"]), base.head);
+    run(&p, &mut e, Action::Branch("layout".into()));
+    let mut changed = e.snapshot().clone();
+    changed.schematic.components[0].value = "test".into();
+    save_all(&p, &changed).unwrap();
+    e = Engine::new(load_project(&p).unwrap());
+    let second = run(&p, &mut e, Action::Commit("B".into())).status.head;
+    git(root, &["push", "origin", "layout:main"]);
+    let rev = e.revision();
+    run(&p, &mut e, Action::Switch("main".into()));
+    assert_ne!(rev, e.revision());
+    assert_ne!(e.snapshot().schematic.components[0].value, "test");
+    run(&p, &mut e, Action::Fetch("origin".into()));
+    let r = run(&p, &mut e, Action::FastForward("origin".into()));
+    assert_eq!(r.status.head, second);
+    assert_eq!(e.snapshot().schematic.components[0].value, "test");
+}
+#[test]
+fn merge_independent_changes_refuse_same_object() {
+    let a = eda_engine::fixture::power_io();
+    let mut b = a.clone();
+    let mut c = a.clone();
+    b.schematic.components[0].value = "left".into();
+    c.schematic.components[1].value = "right".into();
+    let out = compare::merge(&a, &b, &c).unwrap();
+    assert_eq!(out.schematic.components[0].value, "left");
+    assert_eq!(out.schematic.components[1].value, "right");
+    c.schematic.components[0].value = "conflict".into();
+    assert!(compare::merge(&a, &b, &c).is_err());
+}
+
+#[test]
+fn stale_review_partial_staging_and_conflict_recovery() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let p = setup(root);
+    let mut e = Engine::new(load_project(&p).unwrap());
+    let setup = root.join("experiment.edasim");
+    fs::write(&setup, "base\n").unwrap();
+    let first = run(&p, &mut e, Action::Commit("base".into())).status;
+    let repo = Repo::new(&p);
+    fs::write(&setup, "new\n").unwrap();
+    let stale = repo.run(
+        Action::Commit("stale".into()),
+        &mut e,
+        &first.stamp,
+        false,
+        Origin::Desktop,
+    );
+    assert!(stale.err().unwrap().to_string().contains("Refresh"));
+    git(root, &["add", "experiment.edasim"]);
+    fs::write(&setup, "ours\n").unwrap();
+    let stamp = repo.status(e.snapshot()).unwrap().stamp;
+    assert!(
+        repo.run(
+            Action::Commit("partial".into()),
+            &mut e,
+            &stamp,
+            false,
+            Origin::Desktop
+        )
+        .is_err()
+    );
+    assert_eq!(git(root, &["show", ":experiment.edasim"]), "new");
+    git(root, &["commit", "-am", "ours"]);
+    git(root, &["switch", "-c", "other", &first.head]);
+    fs::write(&setup, "theirs\n").unwrap();
+    git(root, &["commit", "-am", "theirs"]);
+    git(root, &["switch", "main"]);
+    assert!(
+        !Command::new("git")
+            .args(["merge", "other"])
+            .current_dir(root)
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    assert_eq!(
+        repo.status(e.snapshot()).unwrap().files["experiment.edasim"],
+        "UU"
+    );
+    let r = run(
+        &p,
+        &mut e,
+        Action::Resolve {
+            path: "experiment.edasim".into(),
+            theirs: true,
+        },
+    );
+    assert_eq!(git(root, &["show", ":experiment.edasim"]), "theirs");
+    assert_eq!(r.status.files["experiment.edasim"], "M ");
+    let backup = fs::read_dir(root.join(".eda/conflicts"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    assert!(
+        fs::read_to_string(backup.join("experiment.edasim"))
+            .unwrap()
+            .contains("<<<<<<<")
+    );
+}
+
+#[test]
+fn coherent_eco_checkout_and_merge_from_another_branch() {
+    use eda_engine::{Command as Edit, eco};
+    let dir = tempfile::tempdir().unwrap();
+    let p = setup(dir.path());
+    let mut e = Engine::new(load_project(&p).unwrap());
+    let base = run(&p, &mut e, Action::Commit("routed".into())).status.head;
+    run(&p, &mut e, Action::Branch("rename".into()));
+    let id = e
+        .snapshot()
+        .schematic
+        .components
+        .iter()
+        .find(|c| c.designator == "TP4")
+        .unwrap()
+        .id;
+    e.execute(
+        e.revision(),
+        Edit::SetComponent {
+            component_id: id,
+            designator: Some("TP40".into()),
+            value: None,
+            footprint_id: None,
+        },
+    )
+    .unwrap();
+    let proposal = eco::propose(e.snapshot(), e.revision());
+    assert!(!proposal.rows.is_empty());
+    let enabled_row_ids = proposal.rows.iter().map(|r| r.id).collect();
+    e.execute(
+        e.revision(),
+        Edit::ApplyEco {
+            proposal,
+            enabled_row_ids,
+        },
+    )
+    .unwrap();
+    save_all(&p, e.snapshot()).unwrap();
+    e = Engine::new(load_project(&p).unwrap());
+    let diff = run(&p, &mut e, Action::Compare(base)).comparison.unwrap();
+    for page in ["PCB", "Sheet"] {
+        assert!(
+            diff.shapes
+                .iter()
+                .any(|s| s.kind == 1 && s.page.starts_with(page)),
+            "{:?}",
+            diff.rows
+        );
+    }
+    let updated = run(
+        &p,
+        &mut e,
+        Action::Commit("rename TP4 and update board".into()),
+    )
+    .status
+    .head;
+    let clone = tempfile::tempdir().unwrap();
+    git(
+        dir.path(),
+        &["clone", "--local", ".", clone.path().to_str().unwrap()],
+    );
+    let reopened = load_project(&clone.path().join(p.file_name().unwrap())).unwrap();
+    assert_eq!(reopened, *e.snapshot());
+    assert!(eco::propose(&reopened, e.revision()).rows.is_empty());
+    run(&p, &mut e, Action::Switch("main".into()));
+    let before = e.snapshot().clone();
+    let preview = run(&p, &mut e, Action::MergePreview(updated.clone()))
+        .comparison
+        .unwrap();
+    assert!(preview.rows.iter().any(|line| line.contains("TP40")));
+    assert_eq!(*e.snapshot(), before);
+    run(&p, &mut e, Action::ApplyMerge(updated));
+    assert!(
+        e.snapshot()
+            .pcb
+            .components
+            .iter()
+            .any(|c| c.designator == "TP40")
+    );
+    assert!(eco::propose(e.snapshot(), e.revision()).rows.is_empty());
+    let tip = e.undo_tip().unwrap();
+    e.execute(
+        e.revision(),
+        Edit::Undo {
+            transaction_id: tip,
+        },
+    )
+    .unwrap();
+    assert!(e.dirty_documents().is_empty());
+}

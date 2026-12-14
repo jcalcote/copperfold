@@ -7,6 +7,7 @@ These specifications turn the Altium Designer clone goal into observable behavio
 | [Reference sources and comparison boundary](reference-provenance.md) | Project research boundary | Public-document provenance and gate before any live Altium product/output use. |
 | [Desktop design environment](design-environment.md) | Chapter reviewed 2026-12-02 | Cross-editor gestures, document and panel lifecycle, selection, acceptance checks and later topic inventory. |
 | [Desktop workflow and interaction](ui.md) | Draft evidence baseline | Altium-documented first-board journey and first-slice desktop obligations. |
+| [Project version control](version-control.md) | Implemented subset | Local Git, visual revision review, recovery, branches and manufacturing releases. |
 | [Solid polygon pours](polygon-pours.md) | Two-layer desktop slice | Placement, connection styles, order, editing, derived connectivity and output. |
 | [Circuit simulation](simulation.md) | Scoped ngspice analyses | Models, sources, probes and results. |
 | [Workflow matrix](workflow-matrix.md) | Draft evidence baseline | Supported first-slice workflow, evidence, and verification status. |

@@ -70,7 +70,17 @@ impl DesktopApp {
     }
 
     pub(super) fn document_entry(&mut self, ui: &mut egui::Ui, tab: Tab) {
-        let row = ui.selectable_label(self.documents.focus == Some(tab), self.document_label(tab));
+        let mut label = self.document_label(tab);
+        if let Some(d) = self.state.as_ref().and_then(|s| {
+            s.manifest
+                .documents
+                .iter()
+                .find(|d| Some(d.id) == self.document_id(tab))
+        }) && let Some(badge) = self.git.badge(&d.path)
+        {
+            label.push_str(&format!("  [{badge}]"));
+        }
+        let row = ui.selectable_label(self.documents.focus == Some(tab), label);
         if row.clicked() || row.secondary_clicked() {
             self.documents.focus = Some(tab);
         }
@@ -78,6 +88,7 @@ impl DesktopApp {
             self.select_tab(tab);
         }
         row.context_menu(|ui| {
+            ui.menu_button("History & Version Control", |ui| self.git.menu(ui));
             if ui.button("Open").clicked() {
                 self.select_tab(tab);
                 ui.close();

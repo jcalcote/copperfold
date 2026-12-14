@@ -1,0 +1,358 @@
+//! Project-scoped Git operations. All paths are relative to the manifest directory.
+use anyhow::{Context, Result, bail, ensure};
+use eda_model::{ProjectRevision, ProjectState};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+};
+pub mod compare;
+mod revisions;
+const IGNORE: &str = ".eda/\n/outputs/\n/releases/\n.eda-output-*/\n*.swp\n*~\n";
+const ATTR: &str = "*.edasch binary\n*.edapcb binary\n*.edaschlib binary\n*.edapcblib binary\n*.edaproj text eol=lf\n*.edaoutjob text eol=lf\n*.edasim text eol=lf\n";
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct Status {
+    pub root: String,
+    pub branch: String,
+    pub head: String,
+    pub files: BTreeMap<String, String>,
+    pub branches: Vec<String>,
+    pub remotes: Vec<String>,
+    pub tags: Vec<String>,
+    pub history: Vec<(String, String)>,
+    pub changed_on_disk: bool,
+    pub stamp: String,
+    pub upstream: String,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum Action {
+    Status,
+    Init,
+    Commit(String),
+    Reload,
+    Compare(String),
+    Restore(String),
+    Branch(String),
+    Switch(String),
+    Tag(String),
+    Fetch(String),
+    FastForward(String),
+    Push(String),
+    Release { tag: String, destination: PathBuf },
+    Resolve { path: String, theirs: bool },
+    MergePreview(String),
+    ApplyMerge(String),
+}
+#[derive(Default, Serialize, Deserialize)]
+pub struct Report {
+    pub status: Status,
+    pub message: String,
+    pub comparison: Option<compare::Diff>,
+    pub reloaded: bool,
+}
+pub fn files(state: &ProjectState, path: &Path) -> Result<BTreeSet<String>> {
+    let mut set = BTreeSet::from([path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .context("Missing project filename")?
+        .to_string()]);
+    for d in &state.manifest.documents {
+        let name = d.path.replace('\\', "/");
+        safe(&name)?;
+        set.insert(name);
+    }
+    Ok(set)
+}
+fn safe(name: &str) -> Result<()> {
+    ensure!(
+        !name.is_empty()
+            && !name.contains(['\\', '\0', ':'])
+            && name.split('/').all(|s| !s.is_empty()
+                && !matches!(s, "." | "..")
+                && !s.eq_ignore_ascii_case(".git")
+                && !s.eq_ignore_ascii_case(".eda")),
+        "Unsafe project path {name}"
+    );
+    Ok(())
+}
+pub fn fingerprint(path: &Path, state: &ProjectState) -> Result<String> {
+    digest(
+        path.parent().context("Missing project directory")?,
+        files(state, path)?,
+    )
+}
+fn digest(dir: &Path, names: BTreeSet<String>) -> Result<String> {
+    let mut h = Sha256::new();
+    for n in names {
+        h.update(n.as_bytes());
+        h.update([0]);
+        let path = dir.join(n);
+        match fs::File::open(&path) {
+            Ok(mut f) => {
+                h.update([1]);
+                std::io::copy(&mut f, &mut h)?;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => h.update([0]),
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(format!("{:x}", h.finalize()))
+}
+pub struct Repo<'a> {
+    path: &'a Path,
+    dir: &'a Path,
+}
+impl<'a> Repo<'a> {
+    pub fn new(path: &'a Path) -> Self {
+        Self {
+            path,
+            dir: path.parent().unwrap_or(Path::new(".")),
+        }
+    }
+    fn raw(&self, args: &[&str]) -> Result<Vec<u8>> {
+        let mut c = Command::new("git");
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            c.creation_flags(0x08000000);
+        }
+        for k in [
+            "GIT_DIR",
+            "GIT_WORK_TREE",
+            "GIT_INDEX_FILE",
+            "GIT_COMMON_DIR",
+            "GIT_PREFIX",
+        ] {
+            c.env_remove(k);
+        }
+        let out = c
+            .current_dir(self.dir)
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GIT_OPTIONAL_LOCKS", "0")
+            .env("GIT_MERGE_AUTOEDIT", "no")
+            .args([
+                "--no-pager",
+                "--literal-pathspecs",
+                "-c",
+                "color.ui=false",
+                "-c",
+                "core.fsmonitor=false",
+                "-c",
+                "maintenance.auto=false",
+            ])
+            .args(args)
+            .stdin(Stdio::null())
+            .output()
+            .context("Install Git and put it on PATH")?;
+        if !out.status.success() {
+            let error = String::from_utf8_lossy(&out.stderr);
+            bail!("git {} failed · {}", args[0], error.trim())
+        }
+        Ok(out.stdout)
+    }
+    fn git(&self, args: &[&str]) -> Result<String> {
+        Ok(String::from_utf8(self.raw(args)?)?
+            .trim_end_matches(['\n', '\r'])
+            .to_string())
+    }
+    pub fn exists(&self) -> bool {
+        self.dir.ancestors().any(|p| p.join(".git").exists())
+    }
+    pub fn init(&self) -> Result<()> {
+        if !self.exists() {
+            self.git(&["init", "-b", "main"])?;
+        }
+        self.git(&["rev-parse", "--show-toplevel"])?;
+        for (n, s) in [(".gitignore", IGNORE), (".gitattributes", ATTR)] {
+            use std::io::Write;
+            match fs::File::create_new(self.dir.join(n)) {
+                Ok(mut f) => f.write_all(s.as_bytes())?,
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+        Ok(())
+    }
+    fn prefix(&self) -> Result<String> {
+        self.git(&["rev-parse", "--show-prefix"])
+    }
+    fn head(&self) -> String {
+        self.git(&["rev-parse", "--verify", "HEAD"])
+            .unwrap_or_default()
+    }
+    fn managed(&self, state: &ProjectState) -> Result<BTreeSet<String>> {
+        let mut paths = files(state, self.path)?;
+        if !self.head().is_empty()
+            && let Ok(text) = self.git(&[
+                "show",
+                &format!(
+                    "HEAD:./{}",
+                    self.path.file_name().unwrap().to_string_lossy()
+                ),
+            ])
+            && let Ok(old) = eda_format::manifest::parse_project(&text)
+        {
+            for doc in old.documents {
+                safe(&doc.path)?;
+                paths.insert(doc.path);
+            }
+        }
+        for name in [".gitignore", ".gitattributes"] {
+            paths.insert(name.into());
+        }
+        for p in fs::read_dir(self.dir)? {
+            let p = p?;
+            if p.path().extension().is_some_and(|e| e == "edasim") && p.file_type()?.is_file() {
+                paths.insert(
+                    p.file_name()
+                        .into_string()
+                        .map_err(|_| anyhow::anyhow!("Invalid setup filename"))?,
+                );
+            }
+        }
+        for p in self
+            .git(&["ls-files", "-z", "--", "."])?
+            .split_terminator('\0')
+        {
+            if !p.contains('/') && p.ends_with(".edasim") {
+                paths.insert(p.into());
+            }
+        }
+        for name in &paths {
+            safe(name)?;
+        }
+        Ok(paths)
+    }
+    pub fn status(&self, state: &ProjectState) -> Result<Status> {
+        if !self.exists() {
+            return Ok(Status::default());
+        }
+        let root = self.git(&["rev-parse", "--show-toplevel"])?;
+        let prefix = self.prefix()?;
+        let head = self.head();
+        let branch = self
+            .git(&["symbolic-ref", "--quiet", "--short", "HEAD"])
+            .unwrap_or_default();
+        let managed = self.managed(state)?;
+        let mut files = BTreeMap::new();
+        let raw = self.git(&[
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--no-renames",
+            "--untracked-files=all",
+            "--",
+            ".",
+        ])?;
+        for item in raw.split_terminator('\0') {
+            let name = item[3..]
+                .strip_prefix(&prefix)
+                .context("Unexpected Git path")?;
+            if managed.contains(name) {
+                files.insert(name.to_string(), item[..2].into());
+            }
+        }
+        let mut history = vec![];
+        if !head.is_empty() {
+            let mut args = vec![
+                "log",
+                "--all",
+                "--decorate=short",
+                "-80",
+                "--format=%H%x09%as  %d %s",
+                "--",
+            ];
+            args.extend(managed.iter().map(String::as_str));
+            let log = self.git(&args)?;
+            history = log
+                .lines()
+                .filter_map(|l| {
+                    l.split_once('\t')
+                        .map(|(a, b)| (a.to_string(), b.to_string()))
+                })
+                .collect();
+        }
+        let list = |args: &[&str]| -> Result<Vec<String>> {
+            Ok(self.git(args)?.lines().map(String::from).collect())
+        };
+        let stamp = format!(
+            "{:x}",
+            Sha256::digest(format!(
+                "{head}{branch}{files:?}{}{}{}",
+                self.git(&["ls-files", "--stage", "-z", "--", "."])?,
+                self.git(&[
+                    "for-each-ref",
+                    "--format=%(refname) %(objectname)",
+                    "refs/heads",
+                    "refs/tags"
+                ])?,
+                digest(self.dir, managed)?
+            ))
+        );
+        Ok(Status {
+            root,
+            branch,
+            head,
+            files,
+            history,
+            stamp,
+            branches: list(&["branch", "--format=%(refname:short)"])?,
+            remotes: list(&["remote"])?,
+            tags: list(&["tag", "--list"])?,
+            upstream: self
+                .git(&["rev-parse", "--abbrev-ref", "@{upstream}"])
+                .unwrap_or_default(),
+            changed_on_disk: false,
+        })
+    }
+    fn commit(&self, state: &ProjectState, s: &Status, msg: &str) -> Result<String> {
+        ensure!(!msg.trim().is_empty(), "Enter a commit message");
+        ensure!(!s.files.is_empty(), "No project changes to commit");
+        ensure!(
+            !s.files.values().any(|v| conflict(v)
+                || v == "MM"
+                || v == "AM"
+                || v == "MD"
+                || v == "AD"),
+            "Resolve conflicts or partial staging first"
+        );
+        for n in files(state, self.path)? {
+            ensure!(
+                self.dir.join(&n).is_file() && !self.dir.join(&n).is_symlink(),
+                "Missing or linked document {n}"
+            );
+            ensure!(
+                s.files.contains_key(&n)
+                    || self.git(&["ls-files", "--error-unmatch", "--", &n]).is_ok(),
+                "Required document is ignored: {n}"
+            );
+        }
+        let mut add = vec!["add", "--intent-to-add", "--"];
+        for (n, code) in &s.files {
+            if code == "??" {
+                add.push(n)
+            }
+        }
+        if add.len() > 3 {
+            self.git(&add)?;
+        }
+        let mut args = vec!["commit", "--only", "-m", msg.trim(), "--"];
+        args.extend(s.files.keys().map(String::as_str));
+        if let Err(err) = self.git(&args) {
+            if add.len() > 3 && self.head() == s.head {
+                let mut reset = vec!["reset", "-q", "--"];
+                reset.extend_from_slice(&add[3..]);
+                self.git(&reset)
+                    .context("Commit failed. Check Git index for intent-to-add entries")?;
+            }
+            return Err(err);
+        }
+        Ok(format!("Committed {}", self.head()))
+    }
+}
+pub fn conflict(code: &str) -> bool {
+    matches!(code, "DD" | "AU" | "UD" | "UA" | "DU" | "AA" | "UU")
+}

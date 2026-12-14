@@ -222,6 +222,8 @@ fn definitions() -> Vec<Tool> {
         ("eda.simulation_models","Get proposed unreviewed SPICE assignments with source, digest and terminal order for one physical part.",vec!["reference"]),
         ("eda.simulation_fit_diode","Generate an unreviewed SPICE diode asset and estimate IS and N at 27 C from a cited pair of forward voltages and currents. Supply fit {source, volts:[v1,v2], amps:[i1,i2], reviewed:false}. Requires human review.",vec!["fit"]),
         ("eda.simulation_run","Run a typed simulation setup against the current schematic without saving it. No raw SPICE accepted.",vec!["setup"]),
+        ("eda.project_git_status","Read saved Git status, branches and local history for the attached project.",vec![]),
+        ("eda.project_git_compare","Compare the editor design to a full Git commit ID.",vec!["commit"]),
         ("eda.project_get", "Read the project tree and revision token.", vec![]),
         ("eda.pcb_set_via_tenting","Cover or expose selected vias on each face; null leaves that face unchanged.",vec!["expected_revision","via_ids","top","bottom"]),
         ("eda.pcb_set_pad_probe_access","Declare a placed pad accessible on the component side after assembly.",vec!["expected_revision","pad_id","enabled"]),
@@ -396,6 +398,10 @@ impl EdaMcp {
                 let setup=serde_json::from_value(args.remove("setup").ok_or("missing setup")?).map_err(|e|e.to_string())?;
                 let result=eda_engine::simulation::prepare(&parts,&setup).and_then(|d|d.run()).map_err(|e|format!("{e:#}"))?;
                 return Ok(CallToolResult::structured(json!(result)));
+            }
+            "eda.project_git_status" | "eda.project_git_compare" => {
+                let action=if name=="eda.project_git_status"{eda_engine::vcs::Action::Status}else{eda_engine::vcs::Action::Compare(args.get("commit").and_then(Value::as_str).ok_or("missing commit")?.into())};
+                self.client.request(Operation::VersionControl{action,stamp:String::new(),expected_revision:self.client.request(Operation::DocumentStatus).map_err(|e|e.to_string())?.project_revision})
             }
             "eda.project_get" => self.client.request(Operation::ProjectGet),
             "eda.document_status" => self.client.request(Operation::DocumentStatus),

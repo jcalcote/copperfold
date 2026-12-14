@@ -1,6 +1,6 @@
 use crate::ipc::{Operation, Request, Response, read_line_bounded, socket_name};
 use crate::owner::{OwnerError, OwnerRecord, ProjectOwner, SessionMode};
-use eda_engine::{checks, eco, export, queries};
+use eda_engine::{checks, eco, export, queries, vcs};
 use eda_format::project_io::{save_documents, save_one};
 use eda_model::ProjectRevision;
 use interprocess::local_socket::{ListenerOptions, prelude::*};
@@ -95,6 +95,13 @@ fn serve(
     stop: Arc<AtomicBool>,
     ready: &std::sync::mpsc::SyncSender<io::Result<()>>,
 ) -> io::Result<()> {
+    let disk = Arc::new(Mutex::new(
+        vcs::fingerprint(
+            owner.manifest_path(),
+            owner.engine.lock().unwrap().snapshot(),
+        )
+        .map_err(io::Error::other)?,
+    ));
     let name = socket_name(&owner.record.endpoint)?;
     let listener = match ListenerOptions::new().name(name).create_sync() {
         Ok(listener) => {
@@ -113,6 +120,7 @@ fn serve(
         let Ok(mut connection) = connection else {
             continue;
         };
+        let disk = disk.clone();
         let owner_engine = owner.engine.clone();
         let owner_record = owner.record.clone();
         let manifest_path = owner.manifest_path().to_path_buf();
@@ -134,7 +142,7 @@ fn serve(
             let Ok(request) = serde_json::from_slice::<Request>(&bytes) else {
                 return;
             };
-            let response = dispatch(&owner_record, &owner_engine, &manifest_path, request);
+            let response = dispatch(&owner_record, &owner_engine, &manifest_path, &disk, request);
             if let Ok(mut bytes) = serde_json::to_vec(&response) {
                 bytes.push(b'\n');
                 let _ = connection.write_all(&bytes);
@@ -148,6 +156,7 @@ fn dispatch(
     record: &OwnerRecord,
     engine: &Mutex<eda_engine::Engine>,
     manifest_path: &Path,
+    disk: &Mutex<String>,
     request: Request,
 ) -> Response {
     let mut engine = engine.lock().expect("engine mutex poisoned");
@@ -163,7 +172,121 @@ fn dispatch(
             "owner handshake failed",
         );
     }
+    let saving = matches!(
+        &request.operation,
+        Operation::SaveAll | Operation::SaveDocument { .. }
+    ) || matches!(&request.operation,Operation::ResolveDocuments{save,..} if !save.is_empty());
+    let changed = || {
+        vcs::fingerprint(manifest_path, engine.saved_snapshot())
+            .map_or(true, |h| h != *disk.lock().unwrap())
+    };
+    if let Operation::VersionControl {
+        action,
+        stamp,
+        expected_revision,
+    } = request.operation
+    {
+        use vcs::Action;
+        let repo = vcs::Repo::new(manifest_path);
+        if matches!(action, Action::Status) && !repo.exists() {
+            let stamp = match vcs::fingerprint(manifest_path, engine.saved_snapshot()) {
+                Ok(hash) => hash,
+                Err(e) => {
+                    return Response::error(request.request_id, revision, "Disk", e.to_string());
+                }
+            };
+            let status = vcs::Status {
+                changed_on_disk: stamp != *disk.lock().unwrap(),
+                stamp,
+                ..Default::default()
+            };
+            return Response::ok(
+                request.request_id,
+                revision,
+                vcs::Report {
+                    status,
+                    ..Default::default()
+                },
+            );
+        }
+        let external = changed();
+        if revision != expected_revision && !matches!(action, Action::Status) {
+            return Response::error(
+                request.request_id,
+                revision,
+                "StaleRevision",
+                "The project has changed. Refresh and review.",
+            );
+        }
+        if matches!(
+            action,
+            Action::Fetch(_)
+                | Action::Push(_)
+                | Action::Release { .. }
+                | Action::Compare(_)
+                | Action::Status
+        ) {
+            if !engine.dirty_documents().is_empty()
+                && matches!(action, Action::Release { .. } | Action::Push(_))
+            {
+                return Response::error(
+                    request.request_id,
+                    revision,
+                    "Unsaved",
+                    "Save changes first",
+                );
+            }
+            let mut snapshot = eda_engine::Engine::new(engine.snapshot().clone());
+            drop(engine);
+            return match repo.run(action, &mut snapshot, &stamp, external, request.origin) {
+                Ok(report) => Response::ok(request.request_id, revision, report),
+                Err(e) => Response::error(request.request_id, revision, "Git", format!("{e:#}")),
+            };
+        }
+        let reload = matches!(
+            action,
+            Action::Reload | Action::Switch(_) | Action::FastForward(_)
+        );
+        return match repo.run(action, &mut engine, &stamp, external, request.origin) {
+            Ok(report) => {
+                if reload {
+                    *disk.lock().unwrap() =
+                        vcs::fingerprint(manifest_path, engine.saved_snapshot())
+                            .unwrap_or_default();
+                }
+                Response::ok(request.request_id, engine.revision(), report)
+            }
+            Err(e) => Response::error(
+                request.request_id,
+                engine.revision(),
+                "Git",
+                format!("{e:#}"),
+            ),
+        };
+    }
+    if saving && changed() {
+        return Response::error(
+            request.request_id,
+            revision,
+            "ExternalChange",
+            "Project files changed on disk. Preserve your edits and compare in History & Version Control before saving.",
+        );
+    }
+    let response = dispatch_editor(&mut engine, manifest_path, request);
+    if saving && response.error_code.is_none() {
+        *disk.lock().unwrap() =
+            vcs::fingerprint(manifest_path, engine.saved_snapshot()).unwrap_or_default();
+    }
+    response
+}
+fn dispatch_editor(
+    engine: &mut eda_engine::Engine,
+    manifest_path: &Path,
+    request: Request,
+) -> Response {
+    let revision = engine.revision();
     match request.operation {
+        Operation::VersionControl { .. } => unreachable!(),
         Operation::ProjectGet => {
             Response::ok(request.request_id, revision, &engine.snapshot().manifest)
         }

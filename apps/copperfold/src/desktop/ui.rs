@@ -27,6 +27,7 @@ mod schematic_nets;
 mod selection;
 mod similar;
 mod simulation;
+mod source_control;
 mod sourcing;
 mod variants;
 mod vertices;
@@ -409,6 +410,7 @@ pub struct DesktopApp {
     board_edge: Option<(board_shape::Handle, Vec<Point>)>,
     wire_vertices: Option<vertices::Vertices>,
     annotate: Option<bool>,
+    git: source_control::Panel,
     local_versions: Option<history::Versions>,
     review_duplicate_vias: bool,
     show_project_options: bool,
@@ -631,6 +633,7 @@ impl DesktopApp {
             board_edge: None,
             wire_vertices: None,
             annotate: None,
+            git: Default::default(),
             local_versions: None,
             review_duplicate_vias: false,
             show_project_options: false,
@@ -956,6 +959,12 @@ impl DesktopApp {
     }
 
     fn request(&mut self, operation: Operation) {
+        if matches!(
+            operation,
+            Operation::SaveAll | Operation::SaveDocument { .. }
+        ) {
+            self.git.refresh = true;
+        }
         match self.client.request(operation) {
             Ok(response) => {
                 self.status = response.error_message.unwrap_or_else(|| {
@@ -1345,9 +1354,10 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                 }
                 self.component_variant_menu(ui);
 
-                if active && self.tab != Tab::OutputJob {
+                if !self.documents.project_closed {
                     ui.menu_button("History & Version Control", |ui| {
-                        if ui.button("Local History…").clicked() {
+                        self.git.menu(ui);
+                        if active && self.tab != Tab::OutputJob && ui.button("Local History…").clicked() {
                             self.open_local_history();
                             ui.close();
                         }
@@ -1610,6 +1620,7 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
             } else {
                 project_name
             };
+            self.git.summary(ui);
             if ui.small_button("Validate Project").clicked() {
                 self.check(Operation::ErcRun);
             }
@@ -1621,6 +1632,7 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                 self.documents.focus = None;
             }
             project.context_menu(|ui| {
+                ui.menu_button("History & Version Control", |ui| self.git.menu(ui));
                 if ui.button("Validate Project").clicked() {
                     self.check(Operation::ErcRun);
                     ui.close();
@@ -1680,7 +1692,12 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                             } else {
                                 ""
                             };
-                            ui.label(format!("{}{marker}", file_name(&document.path)));
+                            let badge = self
+                                .git
+                                .badge(&document.path)
+                                .map(|b| format!("  [{b}]"))
+                                .unwrap_or_default();
+                            ui.label(format!("{}{marker}{badge}", file_name(&document.path)));
                         }
                     }
                 });
@@ -4738,6 +4755,7 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
         self.board_edge = None;
         self.pcb_ui.clear_gesture();
         self.page_draft = None;
+        self.git = Default::default();
         self.client = client;
         self._host = host;
         self.state = None;
@@ -5313,6 +5331,7 @@ impl eframe::App for DesktopApp {
         self.vertex_dialog(ui.ctx());
         self.annotation_dialog(ui.ctx());
         self.history_dialog(ui.ctx());
+        self.git_dialog(ui.ctx());
         self.duplicate_via_dialog(ui.ctx());
         self.project_options(ui.ctx());
         self.jump_dialog(ui.ctx());

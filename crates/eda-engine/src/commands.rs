@@ -595,6 +595,9 @@ impl Engine {
     pub fn revision(&self) -> ProjectRevision {
         self.revision
     }
+    pub fn saved_snapshot(&self) -> &ProjectState {
+        &self.saved
+    }
     pub fn snapshot(&self) -> &ProjectState {
         &self.state
     }
@@ -3444,5 +3447,35 @@ pub(crate) fn apply(
             Ok((result.executed, documents, result.pending))
         }
         Command::Undo { .. } | Command::Redo { .. } => unreachable!("handled before apply"),
+    }
+}
+
+impl Engine {
+    pub(crate) fn reload_checkout(&mut self, state: ProjectState) {
+        let next = self.revision.next();
+        *self = Self::new(state);
+        self.revision = next;
+    }
+    pub(crate) fn stage_revision(
+        &mut self,
+        mut state: ProjectState,
+        label: String,
+        origin: Origin,
+    ) {
+        let mut ids = vec![state.manifest.id];
+        ids.extend(state.manifest.documents.iter().map(|d| d.id));
+        advance_document_revisions(&self.state, &mut state, &ids);
+        self.redo.clear();
+        self.undo.push(HistoryItem {
+            action: HistoryAction {
+                transaction_id: Id::new_v4(),
+                label,
+                origin,
+            },
+            state: std::mem::replace(&mut self.state, state),
+            changed_document_ids: ids.clone(),
+        });
+        self.update_dirty(&ids);
+        self.revision = self.revision.next();
     }
 }

@@ -329,3 +329,94 @@ fn historical_schematic_restores_in_session_and_can_be_undone_before_save() {
     drop(host);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn external_edits_block_overwrites_without_losing_the_editor_copy() {
+    use eda_engine::vcs::{Action, Report};
+    let folder = std::env::temp_dir().join(format!("copperfold-external-{}", Id::new_v4()));
+    let manifest = folder.join("power_io.edaproj");
+    let state = fixture::power_io();
+    save_all(&manifest, &state).unwrap();
+    let host = Host::start(&manifest, SessionMode::Background).unwrap();
+    let client = Client::attach(&manifest).unwrap();
+    let revision = client
+        .request(Operation::DocumentStatus)
+        .unwrap()
+        .project_revision;
+    let result = client
+        .execute(
+            revision,
+            Command::PlaceNetLabel {
+                sheet_id: state.schematic.sheets[0].id,
+                position: Coordinate {
+                    x: "1".into(),
+                    y: "1".into(),
+                    unit: Unit::Millimeter,
+                },
+                name: "LOCAL".into(),
+            },
+        )
+        .unwrap();
+    assert!(result.error_code.is_none());
+    let mut external = state.clone();
+    external.schematic.components[0].value = "EXTERNAL".into();
+    save_all(&manifest, &external).unwrap();
+    for op in [
+        Operation::SaveAll,
+        Operation::SaveDocument {
+            document_id: state.schematic.id,
+        },
+    ] {
+        assert_eq!(
+            client.request(op).unwrap().error_code.as_deref(),
+            Some("ExternalChange")
+        );
+    }
+    let r = client
+        .request(Operation::VersionControl {
+            action: Action::Status,
+            stamp: String::new(),
+            expected_revision: revision,
+        })
+        .unwrap();
+    let report: Report = serde_json::from_value(r.result.unwrap()).unwrap();
+    assert!(report.status.changed_on_disk);
+    assert_eq!(
+        client.snapshot().unwrap().schematic.labels.len(),
+        state.schematic.labels.len() + 1
+    );
+    assert_eq!(
+        eda_format::project_io::load_project(&manifest)
+            .unwrap()
+            .schematic
+            .components[0]
+            .value,
+        "EXTERNAL"
+    );
+    let r = client
+        .request(Operation::VersionControl {
+            action: Action::Reload,
+            stamp: report.status.stamp,
+            expected_revision: r.project_revision,
+        })
+        .unwrap();
+    assert!(r.error_code.is_none(), "{:?}", r.error_message);
+    assert_eq!(
+        client.snapshot().unwrap().schematic.components[0].value,
+        "EXTERNAL"
+    );
+    let dir = std::fs::read_dir(folder.join(".eda/recovery"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let backup = eda_format::project_io::load_project(&dir.join("power_io.edaproj")).unwrap();
+    assert_eq!(
+        backup.schematic.labels.len(),
+        state.schematic.labels.len() + 1
+    );
+    assert_ne!(backup.schematic.components[0].value, "EXTERNAL");
+    drop(host);
+    std::fs::remove_dir_all(folder).unwrap();
+}

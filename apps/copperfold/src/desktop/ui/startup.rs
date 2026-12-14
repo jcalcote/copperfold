@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 pub(super) struct NewProject {
     name: String,
     location: String,
+    git: bool,
 }
 
 impl Default for NewProject {
@@ -20,6 +21,7 @@ impl Default for NewProject {
             .unwrap_or_else(|| PathBuf::from("."));
         Self {
             name: "New PCB Project".into(),
+            git: false,
             location: location.display().to_string(),
         }
     }
@@ -53,6 +55,14 @@ impl NewProject {
         sheet.height = format.height;
         sheet.page = format.style.clone();
         eda_format::project_io::save_all(&path, &state)?;
+        if self.git {
+            eda_engine::vcs::Repo::new(&path).init().with_context(|| {
+                format!(
+                    "Created {} but Git setup failed. Open the project to retry",
+                    path.display()
+                )
+            })?;
+        }
         Ok(path)
     }
 
@@ -75,6 +85,7 @@ impl NewProject {
                         self.location = p.display().to_string();
                     }
                 });
+                ui.checkbox(&mut self.git,"Use Git version control").on_hover_text("Use an enclosing repository or create a local one. Review and commit from Projects.");
                 let path = self.destination();
                 match &path {
                     Ok(p) => {

@@ -70,6 +70,18 @@ pub fn run(arguments: &[String]) -> Result<()> {
         return Ok(());
     }
     let response = match action.as_str() {
+        "git-status" | "git-compare" => {
+            let action = match (action.as_str(), rest) {
+                ("git-status", []) => eda_engine::vcs::Action::Status,
+                ("git-compare", [id]) => eda_engine::vcs::Action::Compare(id.clone()),
+                _ => bail!("Expected git-status or git-compare <full commit ID>"),
+            };
+            client.request(Operation::VersionControl {
+                action,
+                stamp: String::new(),
+                expected_revision: client.request(Operation::DocumentStatus)?.project_revision,
+            })?
+        }
         "project" => client.request(Operation::ProjectGet)?,
         "testpoints" => {
             let [stage] = rest else {
