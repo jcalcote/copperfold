@@ -95,7 +95,7 @@ def main():
         for license_name in ("LICENSE-MIT", "LICENSE-APACHE"):
             shutil.copyfile(ROOT / license_name, stage / license_name)
         shutil.copyfile(ROOT / "fixtures/libraries/LibrePCB_Base.lplib/LICENSE.txt", stage / "LibrePCB-CC0.txt")
-        shutil.copyfile(ROOT / "docs/releases/0.1.0.md", stage / "Release notes.md")
+        shutil.copyfile(ROOT / f"docs/releases/{version}.md", stage / "Release notes.md")
         notices = stage / "Third-party notices.txt"
         write_notices(notices, target)
         write_toolchain_notices(notices, target, args.mingw_licenses)

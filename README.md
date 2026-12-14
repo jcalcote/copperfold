@@ -4,15 +4,15 @@
 
 Copperfold is a free, open-source desktop application for schematic capture and PCB layout, written in Rust. It follows Altium Designer's editing conventions so that familiar actions carry over, from wiring a schematic to reviewing an engineering change order (ECO) before it touches the board.
 
-**The 0.1.0 developer preview focuses on designing a two-layer board from a blank schematic through fabrication and assembly outputs.** Projects use Copperfold's native format and keep acquired symbols and footprints locally for offline editing. Altium project import and export are future work. The Linux desktop walkthroughs cover the full board journey. On Windows, a laptop test confirmed that a PCB edit survived save and reopen. macOS interactive verification is pending. [Workflow coverage](docs/specs/workflow-matrix.md) · [Platform verification](docs/verification/gate6/README.md)
+**The 0.2.0 developer preview adds KiCad project import, repeated schematic channels, editable copper pours and interactive circuit simulation.** Open an existing two-layer design or start from a blank schematic. Projects store acquired symbols and footprints locally for offline editing. Native Altium document import and export remain future work. [Workflow coverage](docs/specs/workflow-matrix.md) · [Release notes](docs/releases/0.2.0.md)
 
 ![Power IO schematic and routed PCB open side by side in Copperfold](docs/verification/paired-editors/restored-layout.png)
 
 ## Run Copperfold
 
-Download the archive for your platform from the [0.1.0 release](https://github.com/jcalcote/copperfold/releases/tag/v0.1.0), extract it into a writable directory and open Copperfold. The archive includes Power IO and Catalog Power IO. [0.1.0 preview notes](docs/releases/0.1.0.md)
+Download the archive for your platform from the [latest release](https://github.com/jcalcote/copperfold/releases/latest), extract it into a writable directory and open Copperfold. The archive includes Power IO and Catalog Power IO.
 
-**Windows 11.** Copperfold 0.1.0 is unsigned. Smart App Control may block `copperfold.exe` from opening. The release also includes a [Linux x86-64 download](https://github.com/jcalcote/copperfold/releases/download/v0.1.0/copperfold-0.1.0-x86_64-unknown-linux-gnu.tar.gz).
+**Windows 11.** Copperfold is unsigned. Smart App Control may block the executable. The [release downloads](https://github.com/jcalcote/copperfold/releases/latest) also include Linux x86-64 and Apple silicon builds.
 
 From a checkout with Rust installed through rustup, run:
 
@@ -44,7 +44,11 @@ Choose **File → Import Wizard**, select a `.kicad_pro` with its matching schem
 
 ## Simulate a circuit
 
-Development preview archives include ngspice and a ready-to-run Power IO setup. For source builds, install the ngspice executable on PATH. Open a schematic and choose **Simulate → Simulation Dashboard**. Select parts and sources, then use **Simulate → Place Probe** on a wire or pin. Press **F9** for an operating point, transient response or AC sweep. Only selected two-terminal models participate. [Try a Power IO simulation](docs/specs/simulation.md)
+In the 0.2.0 archive, open **Power IO/power_io.edaproj** and press **F9** on the schematic. The bundled solver runs an AC sweep offline. Select **+5V [V]** and move the cursor to 1 kHz to see the bypass network’s response.
+
+![Copperfold Simulation Dashboard showing the Power IO voltage response at 1 kHz](docs/verification/0.2.0/power-io-ac.png)
+
+For source builds, install the ngspice executable on PATH. Open a schematic and choose **Simulate → Simulation Dashboard**. Select parts and sources, then use **Simulate → Place Probe** on a wire or pin. Press **F9** for an operating point, transient response or AC sweep. Only selected two-terminal models participate. [Try a Power IO simulation](docs/specs/simulation.md)
 
 ## Find a part
 
