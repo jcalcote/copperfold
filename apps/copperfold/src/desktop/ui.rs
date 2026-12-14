@@ -3,6 +3,7 @@ mod assembly;
 mod board_nets;
 mod board_reports;
 mod board_shape;
+mod component_editor;
 mod cross_select;
 mod diagnostics;
 mod eco_dialog;
@@ -441,6 +442,7 @@ pub struct DesktopApp {
     board_net_search: String,
     net_name_query: Option<String>,
     highlight_net: Option<Id>,
+    component_editor: Option<component_editor::Editor>,
     library_browser: LibraryBrowser,
     component_search: String,
     hidden_connections: HashSet<Id>,
@@ -664,6 +666,7 @@ impl DesktopApp {
             board_net_search: String::new(),
             net_name_query: None,
             highlight_net: None,
+            component_editor: None,
             library_browser: LibraryBrowser::default(),
             component_search: String::new(),
             hidden_connections: HashSet::new(),
@@ -1201,6 +1204,9 @@ impl DesktopApp {
         egui::MenuBar::new().ui(ui, |ui| {
             ui.menu_button("File", |ui| {
                 ui.menu_button("New", |ui| {
+                    if ui.button("Component…").clicked(){
+                        self.component_editor=Some(component_editor::Editor::new());ui.close();
+                    }
                     if ui.button("Project…").clicked() {
                         self.new_project_open = true;
                         ui.close();
@@ -1845,6 +1851,24 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
         {
             self.sourcing.start(&self.component_search);
         }
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("New Component…").clicked() {
+                self.component_editor = Some(component_editor::Editor::new());
+            }
+            if ui
+                .button("Open Part…")
+                .on_hover_text("Load a Copperfold .edapart copy")
+                .clicked()
+                && let Some(path) = rfd::FileDialog::new()
+                    .add_filter("Copperfold component", &["edapart"])
+                    .pick_file()
+            {
+                match component_editor::Editor::load(&path) {
+                    Ok(editor) => self.component_editor = Some(editor),
+                    Err(e) => self.status = e.to_string(),
+                }
+            }
+        });
         if ui.button("Import Library Part…").clicked() {
             self.library_browser.open = true;
         }
@@ -1893,6 +1917,15 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                         self.tab.is_schematic() && self.documents.tabs.contains(&self.tab);
                     let mut place = false;
                     response.context_menu(|ui| {
+                        if eda_engine::library::authoring::custom(symbol)
+                            && ui.button("Edit Component…").clicked()
+                        {
+                            if let Some(part) = eda_engine::library::authoring::open(&state, symbol)
+                            {
+                                self.component_editor = Some(component_editor::Editor::edit(part));
+                            }
+                            ui.close();
+                        }
                         if ui
                             .add_enabled(can_place, egui::Button::new("Place"))
                             .clicked()
@@ -4755,6 +4788,7 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
         self.board_edge = None;
         self.pcb_ui.clear_gesture();
         self.page_draft = None;
+        self.component_editor = None;
         self.git = Default::default();
         self.client = client;
         self._host = host;
@@ -5225,8 +5259,19 @@ impl eframe::App for DesktopApp {
         ui.ctx().request_repaint_after(Duration::from_millis(500));
         self.polygon_window(ui.ctx());
         self.finish_label_name_on_click(ui.ctx());
-        self.window_close(ui.ctx());
-        if !self.closing() && self.preferences_dialog.draft.is_none() {
+        if self.component_editor.is_none() {
+            self.window_close(ui.ctx());
+        } else if ui.ctx().input(|i| i.viewport().close_requested()) {
+            ui.ctx()
+                .send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            if let Some(e) = &mut self.component_editor {
+                e.request_discard();
+            }
+        }
+        if self.component_editor.is_none()
+            && !self.closing()
+            && self.preferences_dialog.draft.is_none()
+        {
             self.document_keys(ui);
             if !self.documents.tabs.is_empty() && !self.closing() {
                 self.editor_keys(ui);
@@ -5330,6 +5375,7 @@ impl eframe::App for DesktopApp {
         self.selected_length_dialog(ui.ctx());
         self.vertex_dialog(ui.ctx());
         self.annotation_dialog(ui.ctx());
+        self.component_editor_dialog(ui.ctx());
         self.history_dialog(ui.ctx());
         self.git_dialog(ui.ctx());
         self.duplicate_via_dialog(ui.ctx());

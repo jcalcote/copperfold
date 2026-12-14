@@ -8,6 +8,7 @@ These specifications turn the Altium Designer clone goal into observable behavio
 | [Desktop design environment](design-environment.md) | Chapter reviewed 2026-12-02 | Cross-editor gestures, document and panel lifecycle, selection, acceptance checks and later topic inventory. |
 | [Desktop workflow and interaction](ui.md) | Draft evidence baseline | Altium-documented first-board journey and first-slice desktop obligations. |
 | [Project version control](version-control.md) | Implemented subset | Local Git, visual revision review, recovery, branches and manufacturing releases. |
+| [Custom components](component-authoring.md) | Implemented subset | Author symbol, footprint, 3D bodies and simulation model, check assignments and reuse. |
 | [Solid polygon pours](polygon-pours.md) | Two-layer desktop slice | Placement, connection styles, order, editing, derived connectivity and output. |
 | [Circuit simulation](simulation.md) | Scoped ngspice analyses | Models, sources, probes and results. |
 | [Workflow matrix](workflow-matrix.md) | Draft evidence baseline | Supported first-slice workflow, evidence, and verification status. |

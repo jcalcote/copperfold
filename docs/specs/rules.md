@@ -88,3 +88,5 @@ Reference checked 2026-12-03. [Testpoint Rule Types](https://www.altium.com/docu
 ## Production rehearsal · 2026-12-14
 
 Check for a driving output sharing a net with a power output as well as multiple outputs of the same kind. A wired electrical NoConnect pin and a wired explicitly excluded pin use the same configurable ERC rule. Distinct nets in direct copper contact violate clearance even at zero configured separation. [Altium PCB connectivity](https://www.altium.com/documentation/altium-designer/pcb/understanding-connectivity) and [polygon connection rules](https://www.altium.com/documentation/altium-designer/pcb/signal-layer-polygons) checked 2026-12-14. These checks do not establish correct part selection, package pin functions or fabrication capability.
+
+The public [Altium connection matrix and validation workflow](https://www.altium.com/documentation/altium-designer/schematic/design-validation), reviewed 2026-12-14, informs the supported ERC pair checks. A complete configurable pin-type matrix remains open.

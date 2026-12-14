@@ -172,3 +172,7 @@ PCB Board/Data record 40 field 6 (wire 5) holds nonempty board legend strokes as
 ## Simulation attachments (2026-12-14)
 
 Symbol library Symbols/Data tag 20 optional field 17 holds UTF-8 JSON for imported SPICE candidates. Each includes source name, exact source text, SHA-256, definition and optional terminal hints. Omit the field when empty. Older symbols default to no candidates. A selected model is copied into the independent .edasim setup along with its pin map and review state. The source archive is unnecessary after acquisition.
+
+## Custom components · 2026-12-14
+
+A custom component uses the existing symbol and footprint documents. Symbols/Data record 20 has optional field 18 for a JSON array of 3D bodies. Each stores center X/Y, standoff, width, depth, height in native units and a cylindrical flag. Absent means no bodies. The existing field 17 holds the SPICE model and mapping hints. No additional project path is required. See [ADR 0022](../adr/0022-authored-components.md).

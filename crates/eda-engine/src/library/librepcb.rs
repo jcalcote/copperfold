@@ -670,6 +670,7 @@ impl LibrarySource for LibrePcb {
                 name: device.value("name")?.into(),
                 pins,
                 import: Some(ImportOrigin {
+                    bodies: vec![],
                     spice_models: vec![],
                     source_notice: None,
                     step_model: None,

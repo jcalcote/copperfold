@@ -218,6 +218,9 @@ pub(super) fn editor(
             ui.end_row();
         }
     });
+    for text in m.mapping_warnings(&def) {
+        ui.colored_label(Color32::YELLOW, text);
+    }
     if def.is_mosfet() && ui.small_button("Tie body to source").clicked() {
         m.pins[3] = m.pins[2].clone();
         m.reviewed = false;

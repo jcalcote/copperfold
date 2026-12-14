@@ -1,5 +1,6 @@
 //! Providers resolve external catalog keys into self-contained native definitions.
 //! Search and preview never modify the project.
+pub mod authoring;
 pub mod datasheets;
 mod easyeda;
 pub(crate) mod kicad;

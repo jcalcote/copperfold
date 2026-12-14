@@ -1,0 +1,368 @@
+//! Project-owned single-unit components. Editing is isolated until SaveCustomPart.
+use super::LibraryPart;
+use crate::simulation::spice;
+use anyhow::{Context, Result, ensure};
+use eda_model::{
+    ElectricalType, FootprintPad, Id, PadShape, Pin, Point, ProjectState, Symbol,
+    schematic::{Body3d, ImportOrigin, SymbolStroke},
+};
+use std::{collections::HashSet, fmt::Write};
+
+const PROVIDER: &str = "copperfold.custom";
+pub fn mm(v: f64) -> i64 {
+    (v * 50_000_000. / 127.).round() as i64
+}
+pub fn length(v: i64) -> f64 {
+    v as f64 * 127. / 50_000_000.
+}
+pub fn body() -> Body3d {
+    Body3d {
+        center: Point::default(),
+        width: mm(4.),
+        depth: mm(2.),
+        height: mm(1.5),
+        standoff: 0,
+        cylindrical: false,
+    }
+}
+pub fn blank() -> LibraryPart {
+    let mut fp =
+        crate::fixture::two_pad("Custom-2", "2.54", ("1.6", "1.6"), "0.8", PadShape::Circle);
+    fp.pads[0].position.x = mm(-1.27);
+    fp.pads[1].position.x = mm(1.27);
+    let symbol = Symbol {
+        id: Id::new_v4(),
+        name: "Custom".into(),
+        unit: None,
+        pin_name_offset: None,
+        annotations: vec![],
+        artwork: vec![SymbolStroke {
+            id: Id::new_v4(),
+            width: mm(0.25),
+            filled: false,
+            vertices: vec![(-1, -1), (1, -1), (1, 1), (-1, 1), (-1, -1)]
+                .into_iter()
+                .map(|(x, y)| Point::new(x * 1_000_000, y * 1_000_000))
+                .collect(),
+        }],
+        import: Some(ImportOrigin {
+            provider: PROVIDER.into(),
+            device_key: Id::new_v4().to_string(),
+            revision: Id::new_v4().to_string(),
+            prefix: "U".into(),
+            footprint_id: fp.id,
+            bodies: vec![],
+            step_model: None,
+            spice_models: vec![],
+            source_notice: None,
+            alternate_footprint_ids: vec![],
+        }),
+        pins: vec![
+            pin("1", Point::new(-2_000_000, 0)),
+            pin("2", Point::new(2_000_000, 0)),
+        ],
+    };
+    LibraryPart {
+        symbol,
+        footprint: fp,
+        notices: vec![],
+        other_units: vec![],
+        alternates: vec![],
+    }
+}
+pub fn pin(number: &str, position: Point) -> Pin {
+    Pin {
+        id: Id::new_v4(),
+        number: number.into(),
+        name: number.into(),
+        position,
+        required: true,
+        hidden: false,
+        shared: false,
+        hidden_net: None,
+        additional_pad_numbers: vec![],
+        inversion: None,
+        electrical_type: ElectricalType::Passive,
+    }
+}
+pub fn pad(template: &FootprintPad, number: &str, position: Point) -> FootprintPad {
+    FootprintPad {
+        id: Id::new_v4(),
+        number: number.into(),
+        position,
+        ..template.clone()
+    }
+}
+pub fn custom(sym: &Symbol) -> bool {
+    sym.import.as_ref().is_some_and(|o| o.provider == PROVIDER)
+}
+pub fn open(state: &ProjectState, symbol: &Symbol) -> Option<LibraryPart> {
+    if !custom(symbol) {
+        return None;
+    }
+    let id = symbol.import.as_ref()?.footprint_id;
+    let footprint = state
+        .footprints
+        .footprints
+        .iter()
+        .find(|fp| fp.id == id)?
+        .clone();
+    Some(LibraryPart {
+        symbol: symbol.clone(),
+        footprint,
+        notices: vec![],
+        other_units: vec![],
+        alternates: vec![],
+    })
+}
+pub fn duplicate(part: &mut LibraryPart) {
+    let sym = &mut part.symbol;
+    sym.id = Id::new_v4();
+    part.footprint.id = Id::new_v4();
+    for pin in &mut sym.pins {
+        pin.id = Id::new_v4();
+    }
+    for stroke in &mut sym.artwork {
+        stroke.id = Id::new_v4();
+    }
+    for pad in &mut part.footprint.pads {
+        pad.id = Id::new_v4();
+    }
+    for line in &mut part.footprint.legend {
+        line.id = Id::new_v4();
+    }
+    if let Some(o) = &mut sym.import {
+        o.device_key = Id::new_v4().to_string();
+        o.footprint_id = part.footprint.id;
+    }
+}
+pub fn model(text: &str, pins: &[String]) -> Result<spice::SpiceAsset> {
+    let mut assets = spice::discover("Custom.lib", text)?;
+    ensure!(assets.len() == 1, "Define one top-level simulation model");
+    let mut asset = assets.remove(0);
+    let def = spice::definition(&asset)?;
+    ensure!(
+        def.valid_mapping(pins),
+        "Map the model terminals to pin numbers in order"
+    );
+    asset.pin_hints = def
+        .terminals
+        .into_iter()
+        .zip(pins.iter().cloned())
+        .collect();
+    Ok(asset)
+}
+pub fn validate(part: &LibraryPart) -> Result<()> {
+    let sym = &part.symbol;
+    let fp = &part.footprint;
+    ensure!(
+        custom(sym)
+            && sym.unit.is_none()
+            && part.other_units.is_empty()
+            && part.alternates.is_empty(),
+        "Expected a single Copperfold custom component"
+    );
+    let o = sym.import.as_ref().context("No component identity")?;
+    ensure!(
+        !o.prefix.is_empty() && o.prefix.chars().all(|c| c.is_ascii_alphabetic()),
+        "Enter a letter prefix such as U or R"
+    );
+    ensure!(
+        o.bodies.len() <= 256 && o.bodies.iter().all(Body3d::valid),
+        "Check body dimensions"
+    );
+    ensure!(
+        o.spice_models.len() <= 1 && o.step_model.is_none() && o.alternate_footprint_ids.is_empty(),
+        "Unsupported model set"
+    );
+    let valid = |p: Point| {
+        [p.x, p.y]
+            .iter()
+            .all(|n| (-400_000_000..=400_000_000).contains(n))
+    };
+    let mut pins = HashSet::new();
+    for p in &sym.pins {
+        ensure!(
+            valid(p.position) && pins.insert(p.position),
+            "Invalid or stacked pin {}",
+            p.number
+        );
+        ensure!(
+            !p.number.trim().is_empty() && !p.number.contains(char::is_whitespace),
+            "Invalid pin number"
+        );
+    }
+    ensure!(!sym.artwork.is_empty(), "Draw a symbol outline");
+    for (width, vertices) in sym
+        .artwork
+        .iter()
+        .map(|l| (l.width, &l.vertices))
+        .chain(fp.legend.iter().map(|l| (l.width, &l.vertices)))
+    {
+        ensure!(
+            (1..=mm(10.)).contains(&width)
+                && vertices.len() >= 2
+                && vertices.iter().all(|p| valid(*p))
+                && vertices.windows(2).all(|w| w[0] != w[1]),
+            "Check line length, position and stroke width"
+        );
+    }
+    let mut pads = HashSet::new();
+    for p in &fp.pads {
+        ensure!(
+            pads.insert(&p.number) && valid(p.position),
+            "Duplicate or invalid pad {}",
+            p.number
+        );
+        ensure!(
+            p.width <= mm(1000.)
+                && p.height <= mm(1000.)
+                && p.drill < p.width.min(p.height)
+                && p.layer_mask == if p.drill > 0 { 3 } else { 1 },
+            "Check pad {} size, drill and layer",
+            p.number
+        );
+    }
+    for asset in &o.spice_models {
+        let def = spice::definition(asset)?;
+        let mapped: Vec<_> = def
+            .terminals
+            .iter()
+            .map(|t| asset.pin_hints.get(t).cloned().unwrap_or_default())
+            .collect();
+        ensure!(
+            def.valid_mapping(&mapped)
+                && mapped
+                    .iter()
+                    .all(|n| sym.pins.iter().any(|p| p.number == *n)),
+            "SPICE terminal references an unknown or repeated pin"
+        );
+    }
+    part.validate()?;
+    let shapes: Vec<_> = fp
+        .pads
+        .iter()
+        .map(|p| crate::geometry::land_shape(p, p.position.into(), p.width, p.height))
+        .collect();
+    for (i, a) in shapes.iter().enumerate() {
+        for (j, b) in shapes.iter().enumerate().skip(i + 1) {
+            ensure!(
+                crate::geometry::separation(*a, *b) > 0.,
+                "Pads {} and {} touch or overlap",
+                fp.pads[i].number,
+                fp.pads[j].number
+            );
+        }
+    }
+    Ok(())
+}
+/// Called on the command transaction's private copy. The standard import path
+/// then checks all project references and records both library documents.
+pub(crate) fn prepare_save(
+    s: &mut ProjectState,
+    part: &LibraryPart,
+    previous: Option<&str>,
+) -> Result<()> {
+    validate(part)?;
+    let sym = &part.symbol;
+    let fp = &part.footprint;
+    ensure!(
+        !s.symbols
+            .symbols
+            .iter()
+            .any(|other| other.id != sym.id && other.name.eq_ignore_ascii_case(&sym.name)),
+        "Choose a unique component name"
+    );
+    if let Some(rev) = previous {
+        let old = s
+            .symbols
+            .symbols
+            .iter()
+            .find(|x| x.id == sym.id)
+            .and_then(|x| open(s, x))
+            .context("Original component missing")?;
+        let prior = old.symbol.import.as_ref().unwrap();
+        ensure!(
+            prior.revision == rev
+                && old.footprint.id == fp.id
+                && prior.device_key == sym.import.as_ref().unwrap().device_key,
+            "Component changed. Reopen before saving"
+        );
+        let placed = s
+            .schematic
+            .components
+            .iter()
+            .any(|c| c.symbol_id == sym.id || c.footprint_id == Some(fp.id))
+            || s.pcb.components.iter().any(|c| c.footprint_id == fp.id);
+        ensure!(
+            !placed || (old.symbol.pins == sym.pins && old.footprint == *fp),
+            "Component in use. Save a copy for pin or footprint changes"
+        );
+        s.symbols.symbols.retain(|x| x.id != sym.id);
+        s.footprints.footprints.retain(|x| x.id != fp.id);
+    } else {
+        ensure!(
+            !s.symbols.symbols.iter().any(|x| x.id == sym.id)
+                && !s.footprints.footprints.iter().any(|x| x.id == fp.id),
+            "Already in the library. Edit the component or save a copy"
+        );
+    }
+    Ok(())
+}
+
+pub type Vertex = [f64; 3];
+/// Closed independent solids in millimeters. The editor and STL share the mesh.
+pub fn mesh(b: &Body3d) -> Vec<[Vertex; 3]> {
+    if !b.valid() {
+        return vec![];
+    }
+    let x = length(b.center.x);
+    let y = length(b.center.y);
+    let w = length(b.width) / 2.;
+    let d = length(b.depth) / 2.;
+    let lo = length(b.standoff);
+    let hi = lo + length(b.height);
+    let n = if b.cylindrical { 48 } else { 4 };
+    let vertex = |i: usize, z| {
+        let (a, c) = if b.cylindrical {
+            let (s, c) = (i as f64 * std::f64::consts::TAU / n as f64).sin_cos();
+            (c, s)
+        } else {
+            [(-1., -1.), (1., -1.), (1., 1.), (-1., 1.)][i]
+        };
+        [x + w * a, y + d * c, z]
+    };
+    let mut tris = vec![];
+    for i in 0..n {
+        let j = (i + 1) % n;
+        let (a, b, c, d) = (vertex(i, lo), vertex(j, lo), vertex(j, hi), vertex(i, hi));
+        tris.extend([[a, b, c], [a, c, d], [[x, y, lo], b, a], [[x, y, hi], d, c]]);
+    }
+    tris
+}
+pub fn stl(bodies: &[Body3d]) -> Result<String> {
+    ensure!(
+        !bodies.is_empty() && bodies.iter().all(Body3d::valid),
+        "Add a valid body first"
+    );
+    let mut out = String::from("solid copperfold\n");
+    for [a, b, c] in bodies.iter().flat_map(mesh) {
+        let cross =
+            |i: usize, j: usize| (b[i] - a[i]) * (c[j] - a[j]) - (b[j] - a[j]) * (c[i] - a[i]);
+        let [x, y, z] = [cross(1, 2), cross(2, 0), cross(0, 1)];
+        let len = x.hypot(y).hypot(z);
+        writeln!(
+            out,
+            "facet normal {} {} {}\nouter loop",
+            x / len,
+            y / len,
+            z / len
+        )?;
+        for [u, v, w] in [a, b, c] {
+            writeln!(out, "vertex {u} {v} {w}")?;
+        }
+        out.push_str("endloop\nendfacet\n");
+    }
+    out.push_str("endsolid copperfold\n");
+    Ok(out)
+}

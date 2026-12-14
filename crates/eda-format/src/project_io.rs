@@ -549,6 +549,9 @@ pub fn validate_project(state: &ProjectState) -> Result<(), FormatError> {
     for symbol in &state.symbols.symbols {
         unique(symbol.id)?;
         if let Some(origin) = &symbol.import {
+            if origin.bodies.len() > 256 || !origin.bodies.iter().all(|b| b.valid()) {
+                return Err(FormatError::Invalid("Invalid 3D body geometry".into()));
+            }
             let mut seen = HashSet::new();
             for id in std::iter::once(&origin.footprint_id).chain(&origin.alternate_footprint_ids) {
                 if !seen.insert(id) {

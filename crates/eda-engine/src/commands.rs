@@ -255,6 +255,10 @@ pub enum Command {
     AcquireResistor {
         part: Box<eda_model::schematic::CatalogPart>,
     },
+    SaveCustomPart {
+        part: Box<crate::library::LibraryPart>,
+        previous: Option<String>,
+    },
     ImportLibraryPart {
         part: Box<crate::library::LibraryPart>,
     },
@@ -2355,6 +2359,11 @@ pub(crate) fn apply(
             Ok((ids, vec![state.schematic.id], vec![]))
         }
         Command::AcquireResistor { part } => crate::sourcing::acquire(state, *part),
+        Command::SaveCustomPart { part, previous } => {
+            crate::library::authoring::prepare_save(state, &part, previous.as_deref())
+                .map_err(|e| EngineError::LibraryImport(e.to_string()))?;
+            apply(state, Command::ImportLibraryPart { part })
+        }
         Command::ImportLibraryPart { part } => {
             part.validate()
                 .map_err(|e| EngineError::LibraryImport(e.to_string()))?;

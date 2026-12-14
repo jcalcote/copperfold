@@ -117,6 +117,27 @@ impl Assignment {
             reviewed: false,
         })
     }
+    /// Library suggestions may be overridden. Keep divergences visible even
+    /// after an experiment was explicitly reviewed.
+    pub fn mapping_warnings(&self, def: &Definition) -> Vec<String> {
+        def.terminals
+            .iter()
+            .zip(&self.pins)
+            .enumerate()
+            .filter_map(|(index, (terminal, actual))| {
+                let suggested = self
+                    .asset
+                    .pin_hints
+                    .get(terminal)
+                    .or_else(|| self.asset.pin_hints.get(&(index + 1).to_string()))?;
+                (actual != suggested).then(|| {
+                    format!(
+                        "{terminal} maps to pin {actual}. Library mapping specifies {suggested}."
+                    )
+                })
+            })
+            .collect()
+    }
     pub(super) fn validate(&self) -> Result<Definition> {
         let d = definition(&self.asset)?;
         ensure!(

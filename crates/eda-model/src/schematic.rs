@@ -406,7 +406,31 @@ pub struct SpiceAsset {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Body3d {
+    /// Center of the base in the footprint frame. Z is measured from the mounting face.
+    pub center: Point,
+    pub standoff: i64,
+    pub width: i64,
+    pub depth: i64,
+    pub height: i64,
+    pub cylindrical: bool,
+}
+impl Body3d {
+    pub fn valid(&self) -> bool {
+        let limit = 400_000_000;
+        [self.width, self.height, self.depth]
+            .iter()
+            .all(|n| (1..=limit).contains(n))
+            && [self.center.x, self.center.y, self.standoff]
+                .iter()
+                .all(|n| (-limit..=limit).contains(n))
+            && (!self.cylindrical || self.width == self.depth)
+    }
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ImportOrigin {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bodies: Vec<Body3d>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub spice_models: Vec<SpiceAsset>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

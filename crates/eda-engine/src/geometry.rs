@@ -157,6 +157,38 @@ pub(crate) fn footprint_bores(
 pub fn copper(state: &ProjectState) -> Vec<Copper> {
     build_copper(state, &state.pcb.tracks)
 }
+pub(crate) fn land_shape(
+    pad: &eda_model::FootprintPad,
+    center: P,
+    width: i64,
+    height: i64,
+) -> Shape {
+    match pad.shape {
+        PadShape::Circle => Shape::Circle(center, width as f64 / 2.0),
+        PadShape::Rectangle | PadShape::RoundedRectangle | PadShape::Obround => {
+            let min = P {
+                x: center.x - width as f64 / 2.0,
+                y: center.y - height as f64 / 2.0,
+            };
+            let max = P {
+                x: center.x + width as f64 / 2.0,
+                y: center.y + height as f64 / 2.0,
+            };
+            if pad.shape == PadShape::Obround {
+                Shape::RoundedRect(min, max, width.min(height) as f64 / 2.0)
+            } else if pad.shape == PadShape::RoundedRectangle {
+                Shape::RoundedRect(
+                    min,
+                    max,
+                    pad.corner_radius
+                        .map_or(width.min(height) as f64 / 4.0, |r| r as f64),
+                )
+            } else {
+                Shape::Rect(min, max)
+            }
+        }
+    }
+}
 pub fn lands(state: &ProjectState) -> Vec<Copper> {
     build_copper(state, &[])
 }
@@ -199,31 +231,7 @@ fn build_copper(state: &ProjectState, tracks: &[eda_model::Track]) -> Vec<Copper
         } else {
             (pad.width, pad.height)
         };
-        let shape = match pad.shape {
-            PadShape::Circle => Shape::Circle(center, width as f64 / 2.0),
-            PadShape::Rectangle | PadShape::RoundedRectangle | PadShape::Obround => {
-                let min = P {
-                    x: center.x - width as f64 / 2.0,
-                    y: center.y - height as f64 / 2.0,
-                };
-                let max = P {
-                    x: center.x + width as f64 / 2.0,
-                    y: center.y + height as f64 / 2.0,
-                };
-                if pad.shape == PadShape::Obround {
-                    Shape::RoundedRect(min, max, width.min(height) as f64 / 2.0)
-                } else if pad.shape == PadShape::RoundedRectangle {
-                    Shape::RoundedRect(
-                        min,
-                        max,
-                        pad.corner_radius
-                            .map_or(width.min(height) as f64 / 4.0, |r| r as f64),
-                    )
-                } else {
-                    Shape::Rect(min, max)
-                }
-            }
-        };
+        let shape = land_shape(pad, center, width, height);
         let layers = if component.bottom {
             ((pad.layer_mask & 1) << 1) | ((pad.layer_mask & 2) >> 1)
         } else {

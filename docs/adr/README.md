@@ -25,3 +25,4 @@ Each dated ADR records a decision, its reason, consequences, and the specificati
 | [0019](0019-simulation-assets.md) | Keep SPICE candidates with symbols and reviewed assignments with experiments. |
 | [0020](0020-simulation-channels.md) | Assign channels independently and measure shared physical pins once. |
 | [0021](0021-project-git.md) | Review and commit native projects with Git and build manufacturing releases from tags. |
+| [0022](0022-authored-components.md) | Validate linked custom component models in one project transaction. |

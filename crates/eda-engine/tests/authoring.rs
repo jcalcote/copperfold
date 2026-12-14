@@ -1,0 +1,196 @@
+use eda_engine::{
+    Command, Coordinate, Engine, eco, fixture,
+    library::{LibraryPart, authoring::*},
+    simulation,
+};
+use eda_format::project_io::{load_project, save_all};
+use eda_model::{Id, Unit};
+
+fn custom_part() -> LibraryPart {
+    let mut p = blank();
+    let o = p.symbol.import.as_mut().unwrap();
+    o.bodies.push(body());
+    let mut cylinder = body();
+    cylinder.cylindrical = true;
+    cylinder.width = cylinder.depth;
+    cylinder.standoff = mm(1.5);
+    o.bodies.push(cylinder);
+    o.spice_models.push(
+        model(
+            ".subckt CUSTOM P N\nR1 P N 1k\n.ends CUSTOM",
+            &["2".into(), "1".into()],
+        )
+        .unwrap(),
+    );
+    p
+}
+fn save(part: LibraryPart, previous: Option<String>) -> Command {
+    Command::SaveCustomPart {
+        part: Box::new(part),
+        previous,
+    }
+}
+#[test]
+fn create_place_transfer_roundtrip_and_reuse() {
+    let mut e = Engine::new(fixture::empty_project("Custom"));
+    let part = custom_part();
+    e.execute(e.revision(), save(part.clone(), None)).unwrap();
+    assert_eq!(e.dirty_documents().len(), 2);
+    e.execute(
+        e.revision(),
+        Command::AddComponent {
+            catalog_part: None,
+            package_id: None,
+            mirrored: false,
+            cut_wire: None,
+            footprint_id: None,
+            sheet_id: e.snapshot().schematic.sheets[0].id,
+            symbol_id: part.symbol.id,
+            position: Coordinate {
+                x: "30".into(),
+                y: "30".into(),
+                unit: Unit::Millimeter,
+            },
+            rotation: 0,
+            designator: "U1".into(),
+            value: "test".into(),
+        },
+    )
+    .unwrap();
+    assert_eq!(e.snapshot().schematic.bindings.len(), 2);
+    let proposal = eco::propose(e.snapshot(), e.revision());
+    let enabled_row_ids = proposal.rows.iter().map(|r| r.id).collect();
+    e.execute(
+        e.revision(),
+        Command::ApplyEco {
+            proposal,
+            enabled_row_ids,
+        },
+    )
+    .unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("custom.edaproj");
+    save_all(&path, e.snapshot()).unwrap();
+    let s = load_project(&path).unwrap();
+    assert_eq!(s.pcb.pads.len(), 2);
+    assert_eq!(s.pcb.components[0].footprint_id, part.footprint.id);
+    let restored = open(
+        &s,
+        s.symbols
+            .symbols
+            .iter()
+            .find(|x| x.id == part.symbol.id)
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(restored, part);
+    let asset = simulation::schematic_targets(&s).1.models["U1"][0].clone();
+    let suggested = simulation::spice::Assignment::suggest(
+        asset,
+        &simulation::Part {
+            value: String::new(),
+            pins: Default::default(),
+        },
+    )
+    .unwrap();
+    assert_eq!(suggested.pins, ["2", "1"]);
+    assert!(!suggested.reviewed);
+    let mut modified = restored.clone();
+    let rev = modified.symbol.import.as_ref().unwrap().revision.clone();
+    modified.footprint.pads[0].position.x += mm(0.5);
+    assert!(
+        e.execute(e.revision(), save(modified.clone(), Some(rev)))
+            .is_err()
+    );
+    duplicate(&mut modified);
+    modified.symbol.name.push_str(" Copy");
+    e.execute(e.revision(), save(modified, None)).unwrap();
+    assert_eq!(
+        e.snapshot().pcb.components[0].footprint_id,
+        part.footprint.id
+    );
+    let mut other = Engine::new(fixture::empty_project("second"));
+    let mut portable: LibraryPart =
+        serde_json::from_slice(&serde_json::to_vec(&part).unwrap()).unwrap();
+    duplicate(&mut portable);
+    assert_ne!(part.symbol.pins[0].id, portable.symbol.pins[0].id);
+    other
+        .execute(other.revision(), save(portable, None))
+        .unwrap();
+}
+#[test]
+fn edit_undo_reject_stale_and_invalid_models() {
+    let mut e = Engine::new(fixture::empty_project("test"));
+    let mut part = custom_part();
+    e.execute(e.revision(), save(part.clone(), None)).unwrap();
+    let before = e.snapshot().clone();
+    let o = part.symbol.import.as_mut().unwrap();
+    let revision = std::mem::replace(&mut o.revision, Id::new_v4().to_string());
+    part.footprint.pads[0].drill = mm(0.6);
+    e.execute(e.revision(), save(part.clone(), Some(revision.clone())))
+        .unwrap();
+    assert!(
+        e.execute(e.revision(), save(part.clone(), Some(revision)))
+            .is_err()
+    );
+    e.execute(
+        e.revision(),
+        Command::Undo {
+            transaction_id: e.undo_tip().unwrap(),
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        e.snapshot().footprints.footprints,
+        before.footprints.footprints
+    );
+    assert!(model(".control\nshell bad\n.endc", &[]).is_err());
+    let mut invalid = part.clone();
+    invalid.symbol.import.as_mut().unwrap().spice_models[0]
+        .pin_hints
+        .insert("N".into(), "3".into());
+    assert!(validate(&invalid).is_err());
+    part.footprint.pads[0].number = "3".into();
+    assert!(validate(&part).is_err());
+}
+#[test]
+fn bodies_have_closed_meshes_and_positive_volume() {
+    let p = custom_part();
+    let bodies = &p.symbol.import.as_ref().unwrap().bodies;
+    for body in bodies {
+        let mut edges = std::collections::HashMap::new();
+        let mut volume = 0.;
+        for [a, b, c] in mesh(body) {
+            for (x, y) in [(a, b), (b, c), (c, a)] {
+                let key = (x.map(f64::to_bits), y.map(f64::to_bits));
+                *edges.entry(key).or_insert(0) += 1;
+            }
+            volume += a[0] * (b[1] * c[2] - c[1] * b[2])
+                + a[1] * (b[2] * c[0] - c[2] * b[0])
+                + a[2] * (b[0] * c[1] - c[0] * b[1]);
+        }
+        assert!(volume > 0.);
+        for (&(a, b), n) in &edges {
+            assert_eq!(*n, 1);
+            assert_eq!(edges[&(b, a)], 1);
+        }
+    }
+    let output = stl(bodies).unwrap();
+    assert_eq!(output.matches("facet normal").count(), 208);
+    assert!(!output.contains("NaN"));
+}
+
+#[test]
+fn catch_pad_shorts_and_flag_reversed_library_mappings() {
+    let mut part = custom_part();
+    let asset = part.simulation_models()[0].clone();
+    let def = simulation::spice::definition(&asset).unwrap();
+    let assignment = simulation::spice::Assignment {
+        asset,
+        reviewed: true,
+        pins: vec!["1".into(), "2".into()],
+    };
+    assert_eq!(assignment.mapping_warnings(&def).len(), 2);
+    part.footprint.pads[1].position = part.footprint.pads[0].position;
+    assert!(validate(&part).unwrap_err().to_string().contains("overlap"));
+}

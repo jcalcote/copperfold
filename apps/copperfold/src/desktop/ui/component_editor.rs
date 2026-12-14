@@ -1,0 +1,920 @@
+use super::*;
+use anyhow::{Result, ensure};
+use eda_engine::{
+    library::{LibraryPart, authoring as lib},
+    simulation::spice,
+};
+use eda_model::{
+    ElectricalType, PadShape,
+    schematic::{LegendLine, SymbolStroke},
+};
+use egui::{Color32, Pos2, Stroke, vec2};
+use lib::{length, mm};
+
+#[derive(Clone, PartialEq)]
+struct Draft {
+    part: LibraryPart,
+    source: String,
+    mapping: String,
+}
+#[derive(Clone, Copy, PartialEq)]
+enum ToolMode {
+    Select,
+    Terminal,
+    Line,
+    Box,
+}
+pub(super) struct Editor {
+    draft: Draft,
+    initial: Draft,
+    previous: Option<String>,
+    tab: usize,
+    tool: ToolMode,
+    start: Option<Point>,
+    selected: usize,
+    zoom: f32,
+    grid: f64,
+    yaw: f32,
+    message: String,
+    discard: bool,
+    drag_recorded: bool,
+    undo: Vec<Draft>,
+    redo: Vec<Draft>,
+}
+impl Editor {
+    pub(super) fn request_discard(&mut self) {
+        self.discard = true;
+    }
+    pub(super) fn new() -> Self {
+        Self::from_part(lib::blank(), None)
+    }
+    pub(super) fn edit(part: LibraryPart) -> Self {
+        let rev = part.symbol.import.as_ref().unwrap().revision.clone();
+        Self::from_part(part, Some(rev))
+    }
+    pub(super) fn load(path: &std::path::Path) -> Result<Self> {
+        ensure!(
+            path.metadata()?.len() <= 4 * 1024 * 1024,
+            "Component file too large"
+        );
+        let mut part: LibraryPart = serde_json::from_slice(&std::fs::read(path)?)?;
+        lib::validate(&part)?;
+        lib::duplicate(&mut part);
+        Ok(Self::from_part(part, None))
+    }
+    fn from_part(part: LibraryPart, previous: Option<String>) -> Self {
+        let mut source = String::new();
+        let mut mapping = String::new();
+        if let Some(m) = part.simulation_models().first() {
+            source = m.contents.clone();
+            if let Ok(d) = spice::definition(m) {
+                mapping = d
+                    .terminals
+                    .iter()
+                    .map(|n| m.pin_hints.get(n).cloned().unwrap_or_default())
+                    .collect::<Vec<_>>()
+                    .join(" ");
+            }
+        }
+        let draft = Draft {
+            part,
+            source,
+            mapping,
+        };
+        Self {
+            initial: draft.clone(),
+            draft,
+            previous,
+            tab: 0,
+            tool: ToolMode::Select,
+            start: None,
+            selected: 0,
+            zoom: 1.,
+            grid: 1.27,
+            yaw: 35.,
+            message: String::new(),
+            discard: false,
+            drag_recorded: false,
+            undo: vec![],
+            redo: vec![],
+        }
+    }
+    fn build(&self) -> Result<LibraryPart> {
+        let mut part = self.draft.part.clone();
+        let o = part.symbol.import.as_mut().unwrap();
+        o.spice_models.clear();
+        if !self.draft.source.trim().is_empty() {
+            let pins = self
+                .draft
+                .mapping
+                .split_whitespace()
+                .map(str::to_owned)
+                .collect::<Vec<_>>();
+            o.spice_models.push(lib::model(&self.draft.source, &pins)?);
+        }
+        lib::validate(&part)?;
+        Ok(part)
+    }
+    fn reset_tool(&mut self) {
+        self.start = None;
+        self.tool = ToolMode::Select;
+    }
+    fn contents(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal_wrapped(|ui| {
+            ui.heading("Component Editor");
+            ui.label("Name");
+            ui.add(
+                egui::TextEdit::singleline(&mut self.draft.part.symbol.name).desired_width(170.),
+            );
+            ui.label("Prefix");
+            ui.add(
+                egui::TextEdit::singleline(
+                    &mut self.draft.part.symbol.import.as_mut().unwrap().prefix,
+                )
+                .desired_width(42.),
+            );
+            if ui
+                .add_enabled(!self.undo.is_empty(), egui::Button::new("Undo"))
+                .clicked()
+            {
+                self.redo
+                    .push(std::mem::replace(&mut self.draft, self.undo.pop().unwrap()));
+                self.reset_tool();
+            }
+            if ui
+                .add_enabled(!self.redo.is_empty(), egui::Button::new("Redo"))
+                .clicked()
+            {
+                self.undo
+                    .push(std::mem::replace(&mut self.draft, self.redo.pop().unwrap()));
+                self.reset_tool();
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            for (i, name) in [
+                "Symbol",
+                "PCB Footprint",
+                "3D Body",
+                "Simulation Model",
+                "Pin Mapping",
+            ]
+            .iter()
+            .enumerate()
+            {
+                if ui.selectable_value(&mut self.tab, i, *name).changed() {
+                    self.reset_tool();
+                    self.selected = 0;
+                    self.zoom = 1.;
+                    self.grid = if i == 0 { 1.27 } else { 0.1 };
+                }
+            }
+        });
+        ui.separator();
+        match self.tab {
+            0 | 1 => self.geometry(ui),
+            2 => self.bodies(ui),
+            3 => self.simulation(ui),
+            _ => self.mapping(ui),
+        }
+    }
+    fn geometry(&mut self, ui: &mut egui::Ui) {
+        let sch = self.tab == 0;
+        if !sch {
+            ui.horizontal(|ui| {
+                ui.label("Footprint name");
+                ui.text_edit_singleline(&mut self.draft.part.footprint.name);
+            });
+        }
+        ui.horizontal_wrapped(|ui| {
+            for (mode, label) in [
+                (ToolMode::Select, "Select"),
+                (
+                    ToolMode::Terminal,
+                    if sch { "Place Pin" } else { "Place Pad" },
+                ),
+                (ToolMode::Line, "Line"),
+                (ToolMode::Box, "Rectangle"),
+            ] {
+                if ui.selectable_value(&mut self.tool, mode, label).clicked() {
+                    self.start = None;
+                }
+            }
+            ui.label("Grid");
+            ui.add(
+                egui::DragValue::new(&mut self.grid)
+                    .range(0.01..=10.)
+                    .speed(0.01)
+                    .suffix(" mm"),
+            );
+            ui.add(
+                egui::Slider::new(&mut self.zoom, 0.025..=8.)
+                    .logarithmic(true)
+                    .text("Zoom"),
+            );
+            if ui.button("Reset").clicked() {
+                self.zoom = 1.;
+            }
+        });
+        let (r, painter) =
+            ui.allocate_painter(vec2(ui.available_width(), 244.), Sense::click_and_drag());
+        let rect = r.rect;
+        let center = rect.center();
+        let scale = self.zoom * if sch { 24. } else { 32. };
+        let pos = |p: Point| center + vec2(length(p.x) as f32, -length(p.y) as f32) * scale;
+        painter.rect_filled(
+            rect,
+            3.,
+            if sch {
+                Color32::from_rgb(249, 248, 241)
+            } else {
+                Color32::from_gray(16)
+            },
+        );
+        let mut spacing = self.grid as f32 * scale;
+        while spacing < 10. {
+            spacing *= 2.;
+        }
+        for i in 0..=(rect.width() / spacing) as i32 {
+            for j in 0..=(rect.height() / spacing) as i32 {
+                let p = center
+                    + vec2(
+                        (i - (rect.width() / spacing) as i32 / 2) as f32,
+                        (j - (rect.height() / spacing) as i32 / 2) as f32,
+                    ) * spacing;
+                painter.circle_filled(p, 1., Color32::GRAY);
+            }
+        }
+        for dir in [vec2(7., 0.), vec2(0., 7.)] {
+            painter.line_segment(
+                [center - dir, center + dir],
+                Stroke::new(1., Color32::LIGHT_BLUE),
+            );
+        }
+        let color = if sch {
+            Color32::from_rgb(34, 65, 109)
+        } else {
+            Color32::WHITE
+        };
+        let line = |v: &[Point], width| {
+            painter.add(egui::Shape::line(
+                v.iter().copied().map(pos).collect(),
+                Stroke::new((length(width) as f32 * scale).max(1.), color),
+            ));
+        };
+        let part = &self.draft.part;
+        let mut targets = vec![];
+        if sch {
+            for stroke in &part.symbol.artwork {
+                line(&stroke.vertices, stroke.width);
+            }
+            for (i, p) in part.symbol.pins.iter().enumerate() {
+                let here = pos(p.position);
+                targets.push(here);
+                let edge = part
+                    .symbol
+                    .artwork
+                    .iter()
+                    .flat_map(|a| a.vertices.windows(2))
+                    .map(|v| {
+                        let a = pos(v[0]);
+                        let b = pos(v[1]);
+                        let dir = b - a;
+                        a + dir * ((here - a).dot(dir) / dir.length_sq().max(0.0001)).clamp(0., 1.)
+                    })
+                    .min_by(|a, b| a.distance(here).total_cmp(&b.distance(here)))
+                    .unwrap_or(here);
+                painter.line_segment([here, edge], Stroke::new(1.5, color));
+                painter.circle_filled(
+                    here,
+                    4.,
+                    if i == self.selected {
+                        Color32::ORANGE
+                    } else {
+                        Color32::DARK_GREEN
+                    },
+                );
+                painter.text(
+                    here,
+                    egui::Align2::CENTER_BOTTOM,
+                    if p.name == p.number {
+                        p.number.clone()
+                    } else {
+                        format!("{}  {}", p.number, p.name)
+                    },
+                    egui::FontId::monospace(12.),
+                    color,
+                );
+            }
+        } else {
+            for stroke in &part.footprint.legend {
+                line(&stroke.vertices, stroke.width);
+            }
+            for (i, p) in part.footprint.pads.iter().enumerate() {
+                let loc = pos(p.position);
+                targets.push(loc);
+                let size = vec2(length(p.width) as f32, length(p.height) as f32) * scale;
+                let radius = match p.shape {
+                    PadShape::Rectangle => 0.,
+                    PadShape::RoundedRectangle => size.min_elem() / 4.,
+                    _ => size.min_elem() / 2.,
+                };
+                painter.rect_filled(
+                    egui::Rect::from_center_size(loc, size),
+                    radius,
+                    if i == self.selected {
+                        Color32::ORANGE
+                    } else {
+                        Color32::from_rgb(195, 65, 46)
+                    },
+                );
+                if p.drill > 0 {
+                    painter.circle_filled(loc, length(p.drill) as f32 * scale / 2., Color32::BLACK);
+                }
+                painter.text(
+                    loc,
+                    egui::Align2::CENTER_CENTER,
+                    &p.number,
+                    egui::FontId::monospace(12.),
+                    color,
+                );
+            }
+        }
+        if r.secondary_clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.reset_tool();
+        }
+        let snap = |n: f32| mm((n as f64 / scale as f64 / self.grid).round() * self.grid);
+        if let Some(mouse) = r.interact_pointer_pos().or_else(|| r.hover_pos()) {
+            let at = Point::new(snap(mouse.x - center.x), snap(center.y - mouse.y));
+            if let Some(a) = self.start {
+                let style = Stroke::new(2., Color32::ORANGE);
+                if self.tool == ToolMode::Box {
+                    painter.rect_stroke(
+                        egui::Rect::from_two_pos(pos(a), pos(at)),
+                        0.,
+                        style,
+                        egui::StrokeKind::Middle,
+                    );
+                } else {
+                    painter.line_segment([pos(a), pos(at)], style);
+                }
+            }
+            if self.tool != ToolMode::Select {
+                painter.circle_stroke(pos(at), 5., Stroke::new(1.5, Color32::ORANGE));
+            }
+            if self.tool == ToolMode::Select {
+                if r.clicked() || r.drag_started() {
+                    let from = ui.input(|i| i.pointer.press_origin()).unwrap_or(mouse);
+                    self.selected = targets
+                        .iter()
+                        .position(|p| p.distance(from) < 14.)
+                        .unwrap_or(usize::MAX);
+                }
+                if r.dragged() && self.selected < targets.len() {
+                    if sch {
+                        self.draft.part.symbol.pins[self.selected].position = at;
+                    } else {
+                        self.draft.part.footprint.pads[self.selected].position = at;
+                    }
+                }
+            } else if r.clicked() {
+                let part = &mut self.draft.part;
+                if self.tool == ToolMode::Terminal {
+                    if sch {
+                        let n = (1..)
+                            .find(|n| !part.symbol.pins.iter().any(|p| p.number == n.to_string()))
+                            .unwrap();
+                        self.selected = part.symbol.pins.len();
+                        part.symbol.pins.push(lib::pin(&n.to_string(), at));
+                    } else {
+                        let n = part
+                            .symbol
+                            .pins
+                            .iter()
+                            .find(|p| !part.footprint.pads.iter().any(|q| q.number == p.number))
+                            .map(|p| p.number.clone())
+                            .unwrap_or_else(|| (part.footprint.pads.len() + 1).to_string());
+                        let pads = &mut part.footprint.pads;
+                        self.selected = pads.len();
+                        let template = pads
+                            .last()
+                            .cloned()
+                            .unwrap_or_else(|| lib::blank().footprint.pads[0].clone());
+                        pads.push(lib::pad(&template, &n, at));
+                    }
+                } else if let Some(a) = self.start.take() {
+                    let vertices = if self.tool == ToolMode::Box {
+                        vec![a, Point::new(at.x, a.y), at, Point::new(a.x, at.y), a]
+                    } else {
+                        vec![a, at]
+                    };
+                    let id = Id::new_v4();
+                    let width = mm(0.2);
+                    if sch {
+                        part.symbol.artwork.push(SymbolStroke {
+                            id,
+                            vertices,
+                            width,
+                            filled: false,
+                        });
+                    } else {
+                        part.footprint.legend.push(LegendLine {
+                            id,
+                            vertices,
+                            width,
+                            bottom: false,
+                        });
+                    }
+                } else {
+                    self.start = Some(at);
+                }
+            }
+        }
+        ui.weak("Click to place. Drag a pin or pad with Select. Right-click ends placement. All dimensions in mm.");
+        self.rows(ui);
+    }
+    fn rows(&mut self, ui: &mut egui::Ui) {
+        let sch = self.tab == 0;
+        let part = &mut self.draft.part;
+        let mut remove = None;
+        egui::ScrollArea::vertical()
+            .id_salt(("rows", self.tab))
+            .max_height(157.)
+            .show(ui, |ui| {
+                egui::Grid::new(("terminals", self.tab))
+                    .striped(true)
+                    .show(ui, |ui| {
+                        if sch {
+                            use ElectricalType::*;
+                            for t in ["", "Pin", "Name", "Type", "X", "Y", "Required", ""] {
+                                ui.label(t);
+                            }
+                            ui.end_row();
+                            for (i, p) in part.symbol.pins.iter_mut().enumerate() {
+                                ui.selectable_value(&mut self.selected, i, (i + 1).to_string());
+                                field(ui, &mut p.number, 44.);
+                                field(ui, &mut p.name, 92.);
+                                egui::ComboBox::from_id_salt(("type", i))
+                                    .selected_text(format!("{:?}", p.electrical_type))
+                                    .show_ui(ui, |ui| {
+                                        for t in [
+                                            Input,
+                                            Output,
+                                            Bidirectional,
+                                            Passive,
+                                            PowerInput,
+                                            PowerOutput,
+                                            OpenCollector,
+                                            OpenEmitter,
+                                            TriState,
+                                            NoConnect,
+                                            Free,
+                                            Unspecified,
+                                        ] {
+                                            ui.selectable_value(
+                                                &mut p.electrical_type,
+                                                t,
+                                                format!("{t:?}"),
+                                            );
+                                        }
+                                    });
+                                xy(ui, &mut p.position);
+                                ui.checkbox(&mut p.required, "");
+                                if ui.button("Remove").clicked() {
+                                    remove = Some(i);
+                                }
+                                ui.end_row();
+                            }
+                        } else {
+                            for t in [
+                                "", "Pad", "Shape", "X", "Y", "Width", "Height", "Drill", "Layer",
+                                "",
+                            ] {
+                                ui.label(t);
+                            }
+                            ui.end_row();
+                            for (i, p) in part.footprint.pads.iter_mut().enumerate() {
+                                ui.selectable_value(&mut self.selected, i, (i + 1).to_string());
+                                field(ui, &mut p.number, 40.);
+                                egui::ComboBox::from_id_salt(("shape", i))
+                                    .selected_text(format!("{:?}", p.shape))
+                                    .show_ui(ui, |ui| {
+                                        for t in [
+                                            PadShape::Circle,
+                                            PadShape::Rectangle,
+                                            PadShape::RoundedRectangle,
+                                            PadShape::Obround,
+                                        ] {
+                                            ui.selectable_value(&mut p.shape, t, format!("{t:?}"));
+                                        }
+                                    });
+                                xy(ui, &mut p.position);
+                                dim(ui, &mut p.width, 0.001);
+                                if p.shape == PadShape::Circle {
+                                    p.height = p.width;
+                                    ui.label("= W");
+                                } else {
+                                    dim(ui, &mut p.height, 0.001);
+                                }
+                                dim(ui, &mut p.drill, 0.);
+                                p.layer_mask = if p.drill > 0 { 3 } else { 1 };
+                                ui.label(if p.drill > 0 { "Multi" } else { "Top" });
+                                if ui.button("Remove").clicked() {
+                                    remove = Some(i);
+                                }
+                                ui.end_row();
+                            }
+                        }
+                    });
+                if let Some(i) = remove {
+                    if sch {
+                        part.symbol.pins.remove(i);
+                    } else {
+                        part.footprint.pads.remove(i);
+                    }
+                }
+                ui.collapsing(if sch { "Symbol artwork" } else { "Top overlay" }, |ui| {
+                    if sch {
+                        part.symbol
+                            .artwork
+                            .retain_mut(|s| stroke(ui, s.id, &mut s.vertices, &mut s.width));
+                    } else {
+                        part.footprint
+                            .legend
+                            .retain_mut(|s| stroke(ui, s.id, &mut s.vertices, &mut s.width));
+                    }
+                });
+            });
+    }
+    fn bodies(&mut self, ui: &mut egui::Ui) {
+        let part = &mut self.draft.part;
+        let bodies = &mut part.symbol.import.as_mut().unwrap().bodies;
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("Place 3D Body").clicked() {
+                bodies.push(lib::body());
+            }
+            ui.add(egui::Slider::new(&mut self.yaw, -180.0..=180.).text("Rotation"));
+            if ui.button("Export STL…").clicked() {
+                self.message = match lib::stl(bodies) {
+                    Ok(data) => save_file("stl", data.as_bytes()),
+                    Err(e) => e.to_string(),
+                };
+            }
+        });
+        let (r, painter) = ui.allocate_painter(vec2(ui.available_width(), 248.), Sense::drag());
+        if r.dragged() {
+            self.yaw = (self.yaw + r.drag_delta().x + 180.).rem_euclid(360.) - 180.;
+        }
+        painter.rect_filled(r.rect, 3., Color32::from_rgb(19, 32, 48));
+        let (s, c) = self.yaw.to_radians().sin_cos();
+        let rot = |[x, y, z]: lib::Vertex| {
+            let (x, y, z) = (x as f32, y as f32, z as f32);
+            let v = x * s + y * c;
+            (
+                vec2(x * c - y * s, -v * 0.55 - z * 0.835),
+                -v * 0.835 + z * 0.55,
+            )
+        };
+        let mut faces = vec![];
+        for b in bodies.iter() {
+            for tri in lib::mesh(b) {
+                let p = tri.map(rot);
+                let [a, b, d] = p;
+                let u = b.0 - a.0;
+                let v = d.0 - a.0;
+                let normal_z = u.y * v.x - u.x * v.y;
+                if normal_z <= 0. {
+                    continue;
+                }
+                let normal_x = u.y * (d.1 - a.1) - v.y * (b.1 - a.1);
+                let normal_y = v.x * (b.1 - a.1) - u.x * (d.1 - a.1);
+                let light = ((0.35 * normal_x + 0.7 * normal_y + 0.62 * normal_z)
+                    / normal_x.hypot(normal_y).hypot(normal_z))
+                .clamp(0., 1.);
+                let color = Color32::from_rgb(
+                    (50. + 90. * light) as u8,
+                    (90. + 100. * light) as u8,
+                    (118. + 105. * light) as u8,
+                );
+                faces.push((p.iter().map(|v| v.1).sum::<f32>(), p.map(|v| v.0), color));
+            }
+        }
+        faces.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut bounds = egui::Rect::from_center_size(Pos2::ZERO, vec2(1., 1.));
+        for (_, p, _) in &faces {
+            for v in p {
+                bounds.extend_with(v.to_pos2());
+            }
+        }
+        let pads = part
+            .footprint
+            .pads
+            .iter()
+            .map(|p| rot([length(p.position.x), length(p.position.y), 0.]).0)
+            .collect::<Vec<_>>();
+        for p in &pads {
+            bounds.extend_with(p.to_pos2());
+        }
+        let k = ((r.rect.width() - 64.) / bounds.width()).min(206. / bounds.height());
+        let project = |v: egui::Vec2| r.rect.center() + (v - bounds.center().to_vec2()) * k;
+        for (p, pad) in pads.into_iter().zip(&part.footprint.pads) {
+            let at = project(p);
+            painter.circle_filled(at, 5., Color32::ORANGE);
+            painter.text(
+                at,
+                egui::Align2::CENTER_TOP,
+                &pad.number,
+                egui::FontId::monospace(12.),
+                Color32::WHITE,
+            );
+        }
+        for (_, p, color) in faces {
+            let [a, b, c] = p.map(project);
+            painter.add(egui::Shape::convex_polygon(
+                vec![a, b, c],
+                color,
+                Stroke::new(0.65, color),
+            ));
+        }
+        ui.weak("Drag to rotate. Orange dots mark pad centers. X and Y use the footprint origin. Z starts at the mounting face.");
+        egui::ScrollArea::vertical()
+            .max_height(170.)
+            .show(ui, |ui| {
+                egui::Grid::new("solids").show(ui, |ui| {
+                    for h in ["Body", "X", "Y", "Z", "Width", "Depth", "Height", ""] {
+                        ui.label(h);
+                    }
+                    ui.end_row();
+                    bodies.retain_mut(|b| {
+                        ui.checkbox(&mut b.cylindrical, "Cylinder");
+                        xy(ui, &mut b.center);
+                        dim(ui, &mut b.standoff, -1000.);
+                        dim(ui, &mut b.width, 0.001);
+                        if b.cylindrical {
+                            b.depth = b.width;
+                            ui.label("= W");
+                        } else {
+                            dim(ui, &mut b.depth, 0.001);
+                        }
+                        dim(ui, &mut b.height, 0.001);
+                        let keep = !ui.button("Remove").clicked();
+                        ui.end_row();
+                        keep
+                    });
+                });
+            });
+    }
+    fn simulation(&mut self, ui: &mut egui::Ui) {
+        ui.label("Optional SPICE definition · numeric subset · blank removes the model");
+        if self.draft.source.is_empty() && ui.button("Start with two-terminal resistor").clicked() {
+            self.draft.source = ".subckt CUSTOM P N\nR1 P N 1k\n.ends CUSTOM".into();
+            self.draft.mapping = "1 2".into();
+        }
+        ui.add(
+            egui::TextEdit::multiline(&mut self.draft.source)
+                .code_editor()
+                .desired_width(f32::INFINITY)
+                .desired_rows(11)
+                .char_limit(spice::LIMIT),
+        );
+        if self.draft.source.trim().is_empty() {
+            return;
+        }
+        match spice::discover("Custom.lib", &self.draft.source).and_then(|a| {
+            ensure!(a.len() == 1, "Use one top-level definition");
+            spice::definition(&a[0])
+        }) {
+            Ok(d) => {
+                ui.monospace(format!("{}   {}", d.name, d.terminals.join("   ")));
+            }
+            Err(e) => {
+                ui.colored_label(Color32::LIGHT_RED, e.to_string());
+            }
+        }
+        ui.horizontal(|ui| {
+            ui.label("Pin numbers in terminal order");
+            ui.text_edit_singleline(&mut self.draft.mapping);
+        });
+        ui.weak("Separate numbers with spaces. Verify the physical pinout before reviewing a simulation assignment.");
+    }
+    fn mapping(&self, ui: &mut egui::Ui) {
+        let result = self.build();
+        match &result {
+            Ok(_) => {
+                ui.colored_label(Color32::LIGHT_GREEN, "Pin, pad and model references match.");
+            }
+            Err(e) => {
+                ui.colored_label(Color32::LIGHT_RED, e.to_string());
+            }
+        }
+        ui.label("Check each assignment against the package drawing and data sheet.");
+        egui::ScrollArea::vertical()
+            .max_height(360.)
+            .show(ui, |ui| {
+                egui::Grid::new("map_review").striped(true).show(ui, |ui| {
+                    for h in [
+                        "Pin",
+                        "Name",
+                        "Electrical type",
+                        "Pad",
+                        "Pad center (mm)",
+                        "Model terminal",
+                    ] {
+                        ui.strong(h);
+                    }
+                    ui.end_row();
+                    for p in &self.draft.part.symbol.pins {
+                        ui.label(&p.number);
+                        ui.label(&p.name);
+                        ui.label(format!("{:?}", p.electrical_type));
+                        if let Some(pad) = self
+                            .draft
+                            .part
+                            .footprint
+                            .pads
+                            .iter()
+                            .find(|pad| pad.number == p.number)
+                        {
+                            ui.label(&pad.number);
+                            ui.monospace(format!(
+                                "{:.3}, {:.3}",
+                                length(pad.position.x),
+                                length(pad.position.y)
+                            ));
+                        } else {
+                            ui.colored_label(Color32::LIGHT_RED, "Missing");
+                            ui.label("");
+                        }
+                        let terms = result
+                            .as_ref()
+                            .ok()
+                            .into_iter()
+                            .flat_map(|part| part.simulation_models())
+                            .flat_map(|m| &m.pin_hints)
+                            .filter_map(|(k, n)| (n == &p.number).then_some(k.as_str()))
+                            .collect::<Vec<_>>();
+                        ui.label(terms.join(", "));
+                        ui.end_row();
+                    }
+                });
+            });
+    }
+}
+fn field(ui: &mut egui::Ui, text: &mut String, w: f32) {
+    ui.add(egui::TextEdit::singleline(text).desired_width(w));
+}
+fn dim(ui: &mut egui::Ui, n: &mut i64, min: f64) {
+    let mut v = length(*n);
+    if ui
+        .add(
+            egui::DragValue::new(&mut v)
+                .speed(0.01)
+                .range(min..=1000.)
+                .max_decimals(5),
+        )
+        .changed()
+    {
+        *n = mm(v);
+    }
+}
+fn xy(ui: &mut egui::Ui, p: &mut Point) {
+    dim(ui, &mut p.x, -1000.);
+    dim(ui, &mut p.y, -1000.);
+}
+fn stroke(ui: &mut egui::Ui, id: Id, v: &mut [Point], w: &mut i64) -> bool {
+    let mut keep = true;
+    ui.push_id(id, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Width");
+            dim(ui, w, 0.001);
+            for p in v {
+                ui.label("·");
+                xy(ui, p);
+            }
+            keep = !ui.button("Remove").clicked();
+        });
+    });
+    keep
+}
+fn save_file(ext: &str, bytes: &[u8]) -> String {
+    use std::io::Write;
+    let Some(mut path) = rfd::FileDialog::new()
+        .set_file_name(format!("component.{ext}"))
+        .add_filter(ext, &[ext])
+        .save_file()
+    else {
+        return "Export canceled".into();
+    };
+    if path.extension().is_none() {
+        path.set_extension(ext);
+    }
+    match std::fs::File::create_new(&path).and_then(|mut f| f.write_all(bytes)) {
+        Ok(()) => format!("Saved {}", path.display()),
+        Err(e) => format!("Choose a new filename · {e}"),
+    }
+}
+impl DesktopApp {
+    pub(super) fn component_editor_dialog(&mut self, ctx: &egui::Context) {
+        let Some(mut e) = self.component_editor.take() else {
+            return;
+        };
+        let mut close = false;
+        let modal = egui::Modal::new(egui::Id::unique("custom_component"));
+        modal.show(ctx,|ui|{
+            ui.set_width((ctx.content_rect().width()-50.).clamp(300.,900.));
+            let before=e.draft.clone();
+            let stacks=(e.undo.len(),e.redo.len());
+            let height=(ctx.content_rect().height()-165.).clamp(180.,540.);
+            egui::ScrollArea::vertical().id_salt("part_editor").max_height(height).auto_shrink([false,false]).show(ui,|ui|e.contents(ui));
+            let down=ui.input(|i|i.pointer.primary_down());
+            if !down{e.drag_recorded=false;}
+            if before!=e.draft {e.message.clear();}
+            if before!=e.draft && stacks==(e.undo.len(),e.redo.len()){
+                if !e.drag_recorded{
+                    if e.undo.len()>=64{e.undo.remove(0);}
+                    e.undo.push(before);
+                    e.drag_recorded=down;
+                }
+                e.redo.clear();
+            }
+            ui.separator();
+            if !e.message.is_empty(){ui.label(&e.message);}
+            if e.discard{
+                ui.horizontal(|ui|{
+                    ui.label("Discard unsaved component edits?");
+                    if ui.button("Discard").clicked(){close=true;}
+                    if ui.button("Keep Editing").clicked(){e.discard=false;}
+                });
+            }else{
+                ui.horizontal_wrapped(|ui|{
+                    let save=ui.button("Save to Project").clicked() || ui.input_mut(|i|i.consume_key(egui::Modifiers::COMMAND,egui::Key::S));
+                    if save {
+                        match e.build(){
+                            Err(err)=>e.message=err.to_string(),
+                            Ok(mut part)=>{
+                                part.symbol.import.as_mut().unwrap().revision=Id::new_v4().to_string();
+                                let name=part.symbol.name.clone();
+                                let cmd=Command::SaveCustomPart{part:Box::new(part),previous:e.previous.clone()};
+                                if self.execute_result(cmd){
+                                    self.component_search=name.clone();
+                                    self.status=format!("{name} in Components · Save All to write the project libraries");
+                                    close=true;
+                                }else{e.message=self.status.clone();}
+                            }
+                        }
+                    }
+                    let tip="Start an independent draft with new identifiers";
+                    if ui.button("Save as Copy").on_hover_text(tip).clicked(){
+                        lib::duplicate(&mut e.draft.part);
+                        e.previous=None;
+                        e.draft.part.symbol.name.push_str(" Copy");
+                        e.draft.part.footprint.name.push_str(" Copy");
+                        e.undo.clear();e.redo.clear();
+                        e.message="Independent draft · Save to Project when ready".into();
+                    }
+                    if ui.button("Export Part…").clicked(){
+                        e.message=match e.build().and_then(|p|Ok(serde_json::to_vec_pretty(&p)?)){
+                            Ok(bytes)=>save_file("edapart",&bytes),
+                            Err(err)=>err.to_string()
+                        };
+                    }
+                    if ui.button("Cancel").clicked(){
+                        if e.draft==e.initial{close=true;}else{e.discard=true;}
+                    }
+                });
+            }
+        });
+        if !close {
+            self.component_editor = Some(e);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn portable_part_reopens_as_an_independent_editable_draft() {
+        let mut editor = Editor::new();
+        editor
+            .draft
+            .part
+            .symbol
+            .import
+            .as_mut()
+            .unwrap()
+            .bodies
+            .push(lib::body());
+        editor.draft.source = ".subckt RES A B\nR1 A B 1k\n.ends".into();
+        editor.draft.mapping = "2 1".into();
+        let part = editor.build().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("part.edapart");
+        std::fs::write(&file, serde_json::to_vec_pretty(&part).unwrap()).unwrap();
+        let other = Editor::load(&file).unwrap();
+        assert_eq!(other.draft.mapping, "2 1");
+        let copy = other.build().unwrap();
+        assert_ne!(copy.symbol.id, part.symbol.id);
+        assert_eq!(copy.simulation_models(), part.simulation_models());
+        assert_eq!(copy.symbol.import.unwrap().bodies, vec![lib::body()]);
+    }
+}
