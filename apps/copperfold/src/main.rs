@@ -13,6 +13,7 @@ Usage: copperfold [project.edaproj]
        copperfold cli <project.edaproj> <project|filter|testpoints|erc|drc|eco|apply-eco|save|export|library-refresh|library-search|library-preview|library-import> [arguments]
        copperfold project create <directory> <name>
        copperfold project import-kicad-schematic <project.kicad_pro> <new-directory>
+       copperfold project import-kicad-pours <project.edaproj> <project.kicad_pro> <new-directory>
        copperfold project inspect-kicad <project.kicad_pro>
        copperfold fixture create <directory>
        copperfold recover inspect <project.edaproj>
@@ -85,6 +86,19 @@ async fn main() -> anyhow::Result<()> {
             let report =
                 eda_format::project_io::inspect_save_intent(std::path::Path::new(project))?;
             println!("{}", serde_json::to_string_pretty(&report)?);
+        }
+        [command, action, native, source, folder]
+            if command == "project" && action == "import-kicad-pours" =>
+        {
+            let mut state = eda_format::project_io::load_project(native.as_ref())?;
+            eda_engine::kicad_project::import_pours(&mut state, source.as_ref())?;
+            let fills = eda_engine::pours::fill(&state);
+            println!(
+                "{} polygons, {} islands. Imported board minima, default clearance and supported internal pad rules. Review other constraints separately.",
+                state.pcb.board.pours.polygons.len(),
+                fills.len()
+            );
+            println!("{}", save_import(folder.as_ref(), &state)?.display());
         }
         [command, action, project, directory]
             if command == "project" && action == "import-kicad-schematic" =>

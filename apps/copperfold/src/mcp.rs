@@ -24,8 +24,8 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
         let kind = match *name {
             "options" | "transform" | "block" | "page" | "origin" | "offset"
             | "expected_revision" | "position" | "proposal" => "object",
-            "units" | "object_ids" | "via_ids" | "track_ids" | "component_ids" | "vertices"
-            | "enabled_row_ids" | "gerber_layers" | "legs" => "array",
+            "polygons" | "units" | "object_ids" | "via_ids" | "track_ids" | "component_ids"
+            | "vertices" | "enabled_row_ids" | "gerber_layers" | "legs" => "array",
             "snap_grid_native" | "edge_index" | "half_gap_native" | "width_native"
             | "height_native" | "vertex_index" | "segment_index" | "rotation" | "limit" => {
                 "integer"
@@ -239,6 +239,7 @@ fn definitions() -> Vec<Tool> {
         ("eda.schematic_annotate","Assign available references to unannotated components and optionally duplicate designators in one transaction.",vec!["expected_revision","reset_duplicates"]),
         ("eda.schematic_break_wire","Open an interior gap in a wire segment using the specified center and positive half-gap in native units.",vec!["expected_revision","wire_id","segment_index","position","half_gap_native"]),
         ("eda.pcb_move_board_edge","Slide one edge of a rectangular board.",vec!["expected_revision","edge_index","position"]),
+        ("eda.pcb_set_polygons","Replace all polygon definitions in board.pours.polygons using native units. Derived copper rebuilds automatically.",vec!["expected_revision","polygons"]),
         ("eda.pcb_set_board_outline","Replace the perimeter with one simple straight-edged polygon.",vec!["expected_revision","vertices"]),
         ("eda.pcb_move_board","Translate the board and on-board design objects together.",vec!["expected_revision","offset"]),
         ("eda.pcb_set_via_drills","Change the drill size of a group of vias while retaining every copper diameter.",vec!["expected_revision","via_ids","drill","unit"]),
@@ -454,6 +455,7 @@ impl EdaMcp {
                     "eda.schematic_annotate" => "annotate_schematic",
                     "eda.schematic_break_wire" => "break_wire",
                     "eda.pcb_move_board_edge" => "move_board_edge",
+                    "eda.pcb_set_polygons"=>"set_polygons",
                     "eda.pcb_set_board_outline" => "set_board_outline",
                     "eda.pcb_move_board" => "move_board",
                     "eda.pcb_set_via_drills" => "set_via_drills",

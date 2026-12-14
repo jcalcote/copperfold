@@ -1,0 +1,202 @@
+use eda_engine::{Command, Engine, geometry, pours};
+use eda_model::{
+    Id, Layer, Net, Point, ProjectState, Via,
+    pcb::{Connect, Polygon, Zone},
+};
+fn at(x: i64, y: i64) -> Point {
+    Point::new(x * 400000, y * 400000)
+}
+fn rect(a: i64, b: i64, c: i64, d: i64) -> Vec<Point> {
+    vec![at(a, b), at(c, b), at(c, d), at(a, d)]
+}
+fn board() -> ProjectState {
+    let mut s = eda_engine::fixture::empty_project("Pour");
+    let pcb = &mut s.pcb;
+    pcb.board.outline = rect(0, 0, 30, 20);
+    let net = Id::new_v4();
+    pcb.nets = vec![
+        Net {
+            member_pad_ids: vec![],
+            id: net,
+            name: "GND".into(),
+        },
+        Net {
+            member_pad_ids: vec![],
+            id: Id::new_v4(),
+            name: "VCC".into(),
+        },
+    ];
+    pcb.vias = [(5, net), (25, net), (15, pcb.nets[1].id)]
+        .into_iter()
+        .map(|(x, net_id)| Via {
+            layer_mask: 3,
+            id: Id::new_v4(),
+            position: at(x, 10),
+            diameter: 400000,
+            drill: 180000,
+            net_id,
+            tented: [false; 2],
+            testpoints: [false; 4],
+        })
+        .collect();
+    pcb.board.pours.polygons.push(Polygon::new(
+        Layer::BottomCopper,
+        Zone::Pour(net),
+        pcb.board.outline.clone(),
+    ));
+    s
+}
+fn connected(s: &ProjectState) -> bool {
+    geometry::connected_copper(s, s.pcb.vias[0].id).contains(&s.pcb.vias[1].id)
+}
+fn contains(s: &ProjectState, p: Point) -> bool {
+    pours::fill(s).iter().any(|i| {
+        i.contours
+            .iter()
+            .filter(|r| {
+                geometry::inside_polygon(
+                    p.into(),
+                    &r.iter()
+                        .map(|&[x, y]| geometry::P { x, y })
+                        .collect::<Vec<_>>(),
+                )
+            })
+            .count()
+            % 2
+            == 1
+    })
+}
+#[test]
+fn cutouts_repour_and_shelving_are_transactional() {
+    let mut e = Engine::new(board());
+    assert!(connected(e.snapshot()));
+    let mut polygons = e.snapshot().pcb.board.pours.polygons.clone();
+    polygons.push(Polygon::new(
+        Layer::BottomCopper,
+        Zone::Cutout,
+        rect(12, -1, 18, 22),
+    ));
+    e.execute(
+        e.revision(),
+        Command::SetPolygons {
+            polygons: polygons.clone(),
+        },
+    )
+    .unwrap();
+    assert!(!connected(e.snapshot()));
+    assert_eq!(pours::fill(e.snapshot()).len(), 2);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Pour.edaproj");
+    eda_format::project_io::save_all(&path, e.snapshot()).unwrap();
+    let saved = eda_format::project_io::load_project(&path).unwrap();
+    assert_eq!(saved.pcb.board.pours.polygons, polygons);
+    assert!(!connected(&saved));
+    e.execute(
+        e.revision(),
+        Command::Undo {
+            transaction_id: e.undo_tip().unwrap(),
+        },
+    )
+    .unwrap();
+    assert!(connected(e.snapshot()));
+    polygons.pop();
+    polygons[0].shelved = true;
+    e.execute(
+        e.revision(),
+        Command::SetPolygons {
+            polygons: polygons.clone(),
+        },
+    )
+    .unwrap();
+    assert!(pours::fill(e.snapshot()).is_empty());
+    polygons[0].outline.swap(1, 2);
+    assert!(
+        e.execute(e.revision(), Command::SetPolygons { polygons })
+            .is_err()
+    );
+}
+#[test]
+fn moving_foreign_via_changes_void_and_thermal_relief_matches_display() {
+    let mut s = board();
+    assert!(!contains(&s, at(15, 10)));
+    assert!(contains(&s, at(15, 7)));
+    s.pcb.vias[2].position = at(15, 7);
+    assert!(contains(&s, at(15, 10)));
+    assert!(!contains(&s, at(15, 7)));
+    s.pcb.board.pours.polygons[0].vias = Connect::Thermal;
+    assert!(connected(&s));
+    assert!(contains(&s, Point::new(2250000, 4000000)));
+    assert!(!contains(&s, Point::new(2180000, 4180000)));
+    s.pcb.board.pours.polygons[0].vias = Connect::None;
+    assert!(!connected(&s));
+    assert!(pours::fill(&s).is_empty());
+    s.pcb.board.pours.polygons[0].remove_dead = false;
+    assert!(!pours::fill(&s).is_empty());
+    s.pcb.board.pours.polygons[0].min_area = i64::MAX;
+    assert!(pours::fill(&s).is_empty());
+}
+#[test]
+fn priority_and_layer_keepout() {
+    let mut s = board();
+    let mut high = Polygon::new(
+        Layer::BottomCopper,
+        Zone::Pour(s.pcb.nets[1].id),
+        rect(12, 0, 18, 20),
+    );
+    high.priority = 2;
+    s.pcb.board.pours.polygons.push(high);
+    assert!(!connected(&s));
+    assert!(contains(&s, at(15, 5)));
+    s.pcb.board.pours.polygons.push(Polygon::new(
+        Layer::TopCopper,
+        Zone::Keepout,
+        rect(10, 2, 20, 8),
+    ));
+    assert!(contains(&s, at(15, 5)));
+    s.pcb.board.pours.polygons[2].layer = Layer::BottomCopper;
+    assert!(!contains(&s, at(15, 5)));
+}
+
+#[test]
+fn same_net_neighbors_share_their_edge_and_clip_at_the_board() {
+    let mut s = board();
+    s.pcb.board.pours.polygons[0].outline = rect(-5, -2, 16, 22);
+    s.pcb.board.pours.polygons.push(Polygon::new(
+        Layer::BottomCopper,
+        Zone::Pour(s.pcb.nets[0].id),
+        rect(14, -5, 35, 25),
+    ));
+    assert!(connected(&s));
+    assert!(!contains(&s, at(-1, 4)));
+    assert!(
+        eda_engine::checks::drc(&s)
+            .iter()
+            .all(|e| !matches!(e.rule_id.as_str(), "DRC_POLYGON_CLEARANCE" | "DRC_UNROUTED"))
+    );
+}
+#[test]
+fn transfer_normalizes_origin_and_uses_the_zone_net_and_real_rules() {
+    let mut s = board();
+    s.pcb.board.pours.polygons.clear();
+    let temp = tempfile::tempdir().unwrap();
+    let file = temp.path().join("source.kicad_pro");
+    std::fs::write(&file,r#"{"net_settings":{"classes":[{"name":"Default","clearance":0.2}]},"board":{"design_settings":{"rules":{"min_clearance":0,"min_hole_clearance":0.24,"min_copper_edge_clearance":0.5,"min_track_width":0.1}}}}"#).unwrap();
+    std::fs::write(
+        file.with_extension("kicad_pcb"),
+        r#"(kicad_pcb
+ (gr_line (start 10 10)(end 40.48 10)(layer "Edge.Cuts"))
+ (gr_line (start 40.48 30.32)(end 10 30.32)(layer "Edge.Cuts"))
+ (zone (net_name GND)(layer "B.Cu")(connect_pads (clearance 0.5))(min_thickness 0.2)
+ (fill yes (thermal_gap 0.4)(thermal_bridge_width 0.3))
+ (polygon (pts (xy 10 10)(xy 40.48 10)(xy 40.48 30.32)(xy 10 30.32)))))"#,
+    )
+    .unwrap();
+    eda_engine::kicad_project::import_pours(&mut s, &file).unwrap();
+    assert_eq!(s.pcb.board.pours.polygons[0].outline[0], at(0, 20));
+    assert_eq!(
+        eda_engine::checks::constraints(&s).board_edge_clearance,
+        196850
+    );
+    assert!(connected(&s));
+    assert!(eda_engine::kicad_project::import_pours(&mut s, &file).is_err());
+}

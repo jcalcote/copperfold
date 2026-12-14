@@ -18,3 +18,4 @@ Each dated ADR records a decision, its reason, consequences, and the specificati
 | [0012](0012-hierarchical-schematic-documents.md) | Separate schematic files share one project graph and preserve identities during transfers. |
 | [0013](0013-physical-package-and-schematic-parts.md) | Independent schematic occurrences share a stable physical package identity across sheets, PCB and assembly. |
 | [0014](0014-explicit-sheet-channels.md) | Explicit sibling sheet symbols share a logical document and compile to stable physical channels. |
+| [0015](0015-derived-polygon-copper.md) | A persisted pour plan drives derived copper, connectivity and CAM. |

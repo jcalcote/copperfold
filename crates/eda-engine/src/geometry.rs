@@ -538,7 +538,18 @@ pub fn connected_copper(state: &ProjectState, seed: Id) -> Vec<Id> {
         reached.insert(seed);
         queue.extend(parts);
     }
+    let islands = crate::pours::fill(state);
     while let Some(i) = queue.pop() {
+        for island in islands
+            .iter()
+            .filter(|a| a.contacts.contains(&shapes[i].object_id))
+        {
+            for id in &island.contacts {
+                if reached.insert(*id) {
+                    queue.extend(&by_id[id]);
+                }
+            }
+        }
         let a = shapes[i];
         for b in &shapes {
             if a.layers & b.layers != 0

@@ -69,7 +69,7 @@ The authoritative meaning of each tag is in [domain.md](domain.md). Field IDs be
 | 30 Footprint | Footprint library `Footprints/Data` | `1: name text` |
 | 31 Footprint pad | Footprint library `Pads/Data` | `1: footprint UUID`, `2: number text`, `3: x i64`, `4: y i64`, `5: width i64`, `6: height i64`, `7: drill i64`, `8: layer_mask u64`, `9: shape enum`; optional `10: mask expansion i64`, `11: corner radius i64`, `12: process apertures JSON text`, `13: footprint-only bool` (default false) |
 | 32 Footprint graphic | Footprint library `Graphics/Data` | `1: footprint UUID`, `2: stroke width i64`, `3: local point list` |
-| 40 Board | PCB `Board/Data` | `1: outline point list`, `2: stack enum` |
+| 40 Board | PCB `Board/Data` | `1: outline point list`, `2: stack enum`, `3: pour plan` (required UTF-8 JSON bytes when present, wire type 5). Omit the empty plan. Store polygons, native lengths, dead area in squared native units and optional imported rules. Rebuild contours at use. |
 | 48 Round non-plated mounting hole | PCB `Board/Data` | `1: x i64`, `2: y i64`, `3: positive drill diameter i64`, all in native units. Each required record has a persistent hole ID. Zero records represents a board without mounting holes. |
 | 41 PCB component | PCB `Components/Data` | `1: source_component UUID`, `2: footprint UUID`, `3: x i64`, `4: y i64`, `5: rotation u16`, `6: side enum`, `7: designator text`; optional `8: parent_path raw bytes` |
 | 42 PCB pad | PCB `Pads/Data` | `1: pcb_component UUID`, `2: footprint_pad UUID`, `3: number text`; optional `4: net UUID` for a connected pad |

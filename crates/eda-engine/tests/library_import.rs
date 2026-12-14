@@ -1432,15 +1432,12 @@ fn placed_custom_copper_slots_and_filled_marks_survive_native_reopen() {
     eda_format::project_io::save_all(&manifest, engine.snapshot()).unwrap();
     let saved = eda_format::project_io::load_project(&manifest).unwrap();
     assert!(saved.footprints.footprints.contains(fp));
-    assert!(
-        eda_engine::checks::drc(&saved)
-            .iter()
-            .any(|f| f.rule_id == "DRC_EXTENDED_FOOTPRINT")
-    );
-    assert!(matches!(
-        eda_engine::export::generate(&saved, engine.revision(), &dir.path().join("output")),
-        Err(eda_engine::export::ExportError::ExtendedFootprint(_))
-    ));
+    let out = dir.path().join("output");
+    eda_engine::export::generate(&saved, engine.revision(), &out).unwrap();
+    let read = |file: &str| fs::read_to_string(out.join(file)).unwrap();
+    assert_eq!(read("plated.drl").matches("G85").count(), 1);
+    assert_eq!(read("top_copper.gbr").matches("G36*").count(), 2);
+    assert!(read("top_silkscreen.gbr").contains("G36*"));
     for invalid in [
         data.replace("1.6 0.6", "2.1 0.6"),
         data.replace("gr_poly", "gr_arc"),

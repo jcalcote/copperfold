@@ -216,6 +216,9 @@ pub enum Command {
         edge_index: usize,
         position: Coordinate,
     },
+    SetPolygons {
+        polygons: Vec<eda_model::pcb::Polygon>,
+    },
     SetBoardOutline {
         vertices: Vec<Coordinate>,
     },
@@ -482,6 +485,8 @@ pub struct CommandResult {
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum EngineError {
+    #[error("Reassign or remove polygons on the deleted net first")]
+    PolygonNet,
     #[error("{0}")]
     Hierarchy(String),
     #[error("Select only tracks and vias to remove routed copper")]
@@ -547,6 +552,7 @@ impl EngineError {
             Self::WrongUndoTip => "WrongUndoTip",
             Self::WrongRedoTip => "WrongRedoTip",
             Self::StaleEco => "StaleEco",
+            Self::PolygonNet => "PolygonNet",
         }
     }
 }
@@ -791,6 +797,9 @@ impl Engine {
             return Err(EngineError::Hierarchy(
                 "Place all parts of a repeated package on its source sheet".into(),
             ));
+        }
+        if !next.pcb.board.pours.valid(&next.pcb.nets) {
+            return Err(EngineError::PolygonNet);
         }
         if next == self.state {
             return Ok(CommandResult {
@@ -2164,6 +2173,21 @@ pub(crate) fn apply(
                 position.to_native()?,
             )
             .ok_or(EngineError::InvalidGeometry)?;
+            Ok((vec![state.pcb.board.id], vec![state.pcb.id], vec![]))
+        }
+        Command::SetPolygons { polygons } => {
+            state.pcb.board.pours.polygons = polygons;
+            if !state.pcb.board.pours.valid(&state.pcb.nets)
+                || state
+                    .pcb
+                    .board
+                    .pours
+                    .polygons
+                    .iter()
+                    .any(|z| !crate::board_shape::valid_outline(&z.outline))
+            {
+                return Err(EngineError::InvalidGeometry);
+            }
             Ok((vec![state.pcb.board.id], vec![state.pcb.id], vec![]))
         }
         Command::SetBoardOutline { vertices } => {

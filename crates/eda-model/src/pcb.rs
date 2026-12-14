@@ -18,6 +18,8 @@ pub struct Board {
     pub outline: Vec<Point>,
     pub copper_layers: u8,
     #[serde(default)]
+    pub pours: PourPlan,
+    #[serde(default)]
     pub mounting_holes: Vec<MountingHole>,
 }
 
@@ -136,4 +138,102 @@ pub struct Pcb {
     pub tracks: Vec<Track>,
     pub vias: Vec<Via>,
     pub applied_constraints: Vec<Constraint>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PourPlan {
+    pub polygons: Vec<Polygon>,
+    pub imported_rules: Option<BoardRules>,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BoardRules {
+    pub internal: std::collections::BTreeMap<Id, i64>,
+    pub clearance: i64,
+    pub edge: i64,
+    pub hole: i64,
+    pub min_track: i64,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Connect {
+    Direct,
+    Thermal,
+    None,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Zone {
+    Pour(Id),
+    Cutout,
+    Keepout,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Polygon {
+    pub id: Id,
+    pub name: String,
+    pub zone: Zone,
+    pub layer: Layer,
+    pub outline: Vec<Point>,
+    pub priority: i32,
+    pub shelved: bool,
+    pub clearance: i64,
+    pub gap: i64,
+    pub width: i64,
+    pub spokes: u8,
+    pub pads: Connect,
+    pub vias: Connect,
+    pub neck: i64,
+    pub remove_dead: bool,
+    pub min_area: i64,
+}
+impl Polygon {
+    pub fn new(layer: Layer, zone: Zone, outline: Vec<Point>) -> Self {
+        Self {
+            id: Id::new_v4(),
+            name: "Polygon".into(),
+            zone,
+            layer,
+            outline,
+            priority: 0,
+            shelved: false,
+            clearance: 0,
+            gap: 98425,
+            width: 118110,
+            spokes: 4,
+            pads: Connect::Thermal,
+            vias: Connect::Direct,
+            neck: 39370,
+            remove_dead: true,
+            min_area: 0,
+        }
+    }
+    pub fn bit(&self) -> u64 {
+        if self.layer == Layer::TopCopper { 1 } else { 2 }
+    }
+}
+impl PourPlan {
+    pub fn valid(&self, nets: &[Net]) -> bool {
+        let mut ids = std::collections::HashSet::new();
+        let length = |n: i64| (0..=400_000_000).contains(&n);
+        self.imported_rules.as_ref().is_none_or(|r| {
+            r.internal.values().copied().all(length)
+                && [r.clearance, r.edge, r.hole, r.min_track]
+                    .into_iter()
+                    .all(length)
+        }) && self.polygons.iter().all(|z| {
+            ids.insert(z.id)
+                && !z.id.is_nil()
+                && matches!(z.layer, Layer::TopCopper | Layer::BottomCopper)
+                && !matches!(z.zone,Zone::Pour(id) if !nets.iter().any(|n|n.id==id))
+                && matches!(z.spokes, 2 | 4)
+                && z.width > 0
+                && z.gap > 0
+                && z.min_area >= 0
+                && [z.width, z.gap, z.neck, z.clearance]
+                    .into_iter()
+                    .all(length)
+                && z.outline.len() >= 3
+                && z.outline.iter().all(|p| {
+                    p.x.unsigned_abs() < 10_000_000_000 && p.y.unsigned_abs() < 10_000_000_000
+                })
+        })
+    }
 }

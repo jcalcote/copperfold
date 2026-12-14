@@ -441,3 +441,182 @@ impl LibrarySource for Source {
 
 mod schematic;
 pub use schematic::{Conversion, convert_schematic};
+
+/// Transfer positive copper into a routed, origin-normalized board copy.
+pub fn import_pours(state: &mut eda_model::ProjectState, path: &Path) -> Result<()> {
+    use eda_model::{
+        Layer, Point,
+        pcb::{BoardRules, Connect, Polygon, Zone},
+    };
+    let pcb = document(&path.with_extension("kicad_pcb"), "kicad_pcb")?;
+    let project: serde_json::Value = serde_json::from_slice(&fs::read(path)?)?;
+    let mm = |v: f64| (v / 0.00000254).round() as i64;
+    let mut bbox = [
+        f64::INFINITY,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::NEG_INFINITY,
+    ];
+    for edge in pcb
+        .children("gr_line")
+        .filter(|e| e.value("layer").ok() == Some("Edge.Cuts"))
+    {
+        for tag in ["start", "end"] {
+            let a = edge.one(tag)?;
+            let x = a.atom(1)?.parse()?;
+            let y = a.atom(2)?.parse()?;
+            bbox = [
+                bbox[0].min(x),
+                bbox[1].min(y),
+                bbox[2].max(x),
+                bbox[3].max(y),
+            ];
+        }
+    }
+    let [left, top, right, bottom] = bbox;
+    let board = &state.pcb.board;
+    ensure!(
+        board.pours.polygons.is_empty(),
+        "Destination already contains polygons"
+    );
+    ensure!(
+        left.is_finite()
+            && board.outline.iter().map(|p| p.x).min() == Some(0)
+            && board.outline.iter().map(|p| p.y).min() == Some(0)
+            && board
+                .outline
+                .iter()
+                .map(|p| p.x)
+                .max()
+                .is_some_and(|v| v.abs_diff(mm(right - left)) <= 2)
+            && board
+                .outline
+                .iter()
+                .map(|p| p.y)
+                .max()
+                .is_some_and(|v| v.abs_diff(mm(bottom - top)) <= 2),
+        "Board extents differ or missing straight Edge.Cuts"
+    );
+    let rules = &project["board"]["design_settings"]["rules"];
+    let value = |v: &serde_json::Value| -> Result<i64> {
+        Ok(mm(v.as_f64().context("missing KiCad design rule")?))
+    };
+    let default = project["net_settings"]["classes"]
+        .as_array()
+        .context("no net classes")?
+        .iter()
+        .find(|c| c["name"] == "Default")
+        .context("no Default net class")?;
+    let mut internal = BTreeMap::new();
+    let dru = path.with_extension("kicad_dru");
+    if dru.exists() {
+        let text = fs::read_to_string(dru)?;
+        let doc = Node::parse(&format!("(rules {text}\n)"))?;
+        for rule in doc.children("rule") {
+            let cond = rule.value("condition")?;
+            let Some(name) = cond.split('\'').nth(1) else {
+                continue;
+            };
+            if cond != format!("A.memberOfFootprint('{name}') && B.memberOfFootprint('{name}')") {
+                continue;
+            }
+            let c = rule.one("constraint")?;
+            if c.atom(1)? == "clearance"
+                && let Some(v) = c.value("min")?.strip_suffix("mm")
+                && let Some(part) = state.pcb.components.iter().find(|p| p.designator == name)
+            {
+                internal.insert(part.id, mm(v.parse()?));
+            }
+        }
+    }
+    let mut plan = eda_model::pcb::PourPlan {
+        imported_rules: Some(BoardRules {
+            internal,
+            clearance: value(&default["clearance"])?.max(value(&rules["min_clearance"])?),
+            edge: value(&rules["min_copper_edge_clearance"])?,
+            hole: value(&rules["min_hole_clearance"])?,
+            min_track: value(&rules["min_track_width"])?,
+        }),
+        polygons: vec![],
+    };
+    for z in pcb.children("zone") {
+        let zone = if let Some(k) = z.children("keepout").next() {
+            if k.value("copperpour")? != "not_allowed" {
+                continue;
+            }
+            Zone::Keepout
+        } else {
+            let name = z.value("net_name").or_else(|_| z.value("net"))?;
+            Zone::Pour(
+                state
+                    .pcb
+                    .nets
+                    .iter()
+                    .find(|n| n.name == name)
+                    .with_context(|| format!("Unknown zone net {name}"))?
+                    .id,
+            )
+        };
+        let layer = match z.value("layer")? {
+            "F.Cu" => Layer::TopCopper,
+            "B.Cu" => Layer::BottomCopper,
+            _ => bail!("Unsupported zone layer"),
+        };
+        let pts = z.one("polygon")?.one("pts")?;
+        let mut vertices = Vec::new();
+        ensure!(pts.children("arc").next().is_none(), "Curved zone boundary");
+        for xy in pts.children("xy") {
+            vertices.push(Point::new(
+                mm(xy.atom(1)?.parse::<f64>()? - left),
+                mm(bottom - xy.atom(2)?.parse::<f64>()?),
+            ));
+        }
+        ensure!(
+            crate::board_shape::valid_outline(&vertices),
+            "Invalid zone outline"
+        );
+        let mut p = Polygon::new(layer, zone, vertices);
+        p.name = z
+            .value("name")
+            .or_else(|_| z.value("net_name"))
+            .unwrap_or("Polygon")
+            .to_owned();
+        p.priority = z.value("priority").unwrap_or("0").parse()?;
+        if matches!(zone, Zone::Pour(_)) {
+            let cp = z.one("connect_pads")?;
+            p.pads = match cp.atom(1).ok() {
+                Some("yes") => Connect::Direct,
+                Some("no") => Connect::None,
+                None => Connect::Thermal,
+                _ => bail!("Unsupported pad connection"),
+            };
+            p.clearance = mm(cp.value("clearance")?.parse()?);
+            p.neck = mm(z.value("min_thickness")?.parse()?);
+            let fill = z.one("fill")?;
+            ensure!(
+                fill.children("mode").next().is_none(),
+                "Hatched fill is unsupported"
+            );
+            p.gap = mm(fill.value("thermal_gap")?.parse()?);
+            p.width = mm(fill.value("thermal_bridge_width")?.parse()?);
+            match fill.value("island_removal_mode").unwrap_or("0") {
+                "0" => (),
+                "1" => p.remove_dead = false,
+                "2" => {
+                    p.remove_dead = false;
+                    p.min_area = (fill.value("island_area_min")?.parse::<f64>()?
+                        / 0.00000254f64.powi(2))
+                    .round() as i64;
+                }
+                _ => bail!("Unsupported island setting"),
+            }
+        }
+        plan.polygons.push(p);
+    }
+    ensure!(
+        plan.valid(&state.pcb.nets) && !plan.polygons.is_empty(),
+        "Invalid or missing polygons"
+    );
+    state.pcb.board.pours = plan;
+    Ok(())
+}

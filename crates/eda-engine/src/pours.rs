@@ -1,0 +1,408 @@
+//! Rebuildable positive copper. All geometry is in native board coordinates.
+use crate::geometry::{self, Copper, P, Shape};
+use eda_model::{
+    Id, Point, ProjectState,
+    pcb::{Connect, Zone},
+};
+use i_overlay::{
+    core::{fill_rule::FillRule, overlay_rule::OverlayRule::*},
+    float::single::SingleFloatOverlay,
+    mesh::float::{
+        outline::offset::OutlineOffset,
+        style::{LineJoin, OutlineStyle},
+    },
+};
+use std::{cell::RefCell, collections::HashSet, rc::Rc};
+type XY = [f64; 2];
+type Ring = Vec<XY>;
+type Area = Vec<Ring>;
+type Areas = Vec<Area>;
+pub struct Island {
+    pub polygon: Id,
+    pub bit: u64,
+    pub net: Id,
+    pub contours: Area,
+    pub contacts: HashSet<Id>,
+    pub triangles: Vec<usize>,
+}
+struct Cache {
+    pcb: eda_model::Pcb,
+    parts: eda_model::FootprintLibrary,
+    result: Rc<Vec<Island>>,
+}
+thread_local! {static LAST:RefCell<Option<Cache>>=const{RefCell::new(None)};}
+pub fn invalidate() {
+    LAST.with(|c| *c.borrow_mut() = None);
+}
+pub fn fill(s: &ProjectState) -> Rc<Vec<Island>> {
+    if s.pcb.board.pours.polygons.is_empty() {
+        return Rc::default();
+    }
+    LAST.with(|c| {
+        let mut slot = c.borrow_mut();
+        if let Some(hit) = slot.as_ref()
+            && hit.pcb == s.pcb
+            && hit.parts == s.footprints
+        {
+            return hit.result.clone();
+        }
+        let result = Rc::new(build(s));
+        *slot = Some(Cache {
+            pcb: s.pcb.clone(),
+            parts: s.footprints.clone(),
+            result: result.clone(),
+        });
+        result
+    })
+}
+pub(crate) fn area(r: &Ring) -> f64 {
+    r.iter()
+        .zip(r.iter().cycle().skip(1))
+        .map(|(a, b)| a[0] * b[1] - a[1] * b[0])
+        .sum::<f64>()
+        * 0.5
+}
+fn ring(points: &[Point]) -> Ring {
+    let mut r: Ring = points.iter().map(|p| [p.x as f64, p.y as f64]).collect();
+    if area(&r) < 0. {
+        r.reverse();
+    }
+    r
+}
+fn offset(a: &Areas, d: f64) -> Areas {
+    if d == 0. || a.is_empty() {
+        return a.clone();
+    }
+    a.outline(&OutlineStyle::new(d).line_join(LineJoin::Round(0.16)))
+}
+fn rect(x: f64, y: f64, w: f64, h: f64) -> Ring {
+    vec![
+        [x - w, y - h],
+        [x + w, y - h],
+        [x + w, y + h],
+        [x - w, y + h],
+    ]
+}
+// Circumscribe the rounded core so chords cannot reduce clearance.
+fn envelope(shape: Shape, gap: f64) -> Ring {
+    let (a, b, r, segment) = match shape {
+        Shape::Circle(p, r) => (p, p, r, true),
+        Shape::Capsule(a, b, r) => (a, b, r, true),
+        Shape::Rect(a, b) => (a, b, 0., false),
+        Shape::RoundedRect(a, b, r) => (a, b, r, false),
+    };
+    let mut path = Vec::new();
+    let radius = (r + gap) / (std::f64::consts::PI / 40.).cos();
+    let start = if segment {
+        (b.y - a.y).atan2(b.x - a.x)
+    } else {
+        0.
+    };
+    for i in 0..40 {
+        let (y, x) = (start + (i as f64 + 0.5) * std::f64::consts::TAU / 40.).sin_cos();
+        let p = if segment {
+            if !(10..30).contains(&i) { b } else { a }
+        } else {
+            P {
+                x: if x > 0. { b.x - r } else { a.x + r },
+                y: if y > 0. { b.y - r } else { a.y + r },
+            }
+        };
+        path.push([p.x + x * radius, p.y + y * radius]);
+    }
+    path
+}
+fn touches(shape: Shape, outline: &[Vec<P>]) -> bool {
+    let p = shape.center().into();
+    if geometry::inside_polygon(p, &outline[0])
+        && !outline[1..].iter().any(|h| geometry::inside_polygon(p, h))
+    {
+        return true;
+    }
+    let (a, b, r) = match shape {
+        Shape::Circle(p, r) => (p, p, r),
+        Shape::Rect(a, b) | Shape::RoundedRect(a, b, _) => (a, b, 0.),
+        Shape::Capsule(a, b, r) => (a, b, r),
+    };
+    let (x, y, u, v) = (
+        a.x.min(b.x) - r,
+        a.y.min(b.y) - r,
+        a.x.max(b.x) + r,
+        a.y.max(b.y) + r,
+    );
+    outline.iter().any(|ring| {
+        ring.iter()
+            .zip(ring.iter().cycle().skip(1))
+            .any(|(&c, &d)| {
+                c.x.min(d.x) <= u
+                    && c.x.max(d.x) >= x
+                    && c.y.min(d.y) <= v
+                    && c.y.max(d.y) >= y
+                    && geometry::separation(shape, Shape::Capsule(c, d, 0.)) <= 0.
+            })
+    })
+}
+fn build(s: &ProjectState) -> Vec<Island> {
+    let rules = crate::checks::constraints(s);
+    let pcb = &s.pcb;
+    let all = geometry::copper(s);
+    let overrides: std::collections::HashMap<_, _> = s
+        .footprints
+        .footprints
+        .iter()
+        .flat_map(|f| &f.pads)
+        .filter_map(|p| Some((p.id, p.zone_connect?)))
+        .collect();
+    let pads: std::collections::HashMap<_, _> = pcb
+        .pads
+        .iter()
+        .map(|p| {
+            (
+                p.id,
+                match overrides.get(&p.footprint_pad_id) {
+                    Some(0) => Some(Connect::None),
+                    Some(1) => Some(Connect::Thermal),
+                    Some(2) => Some(Connect::Direct),
+                    _ => None,
+                },
+            )
+        })
+        .collect();
+    let mut zones: Vec<_> = pcb
+        .board
+        .pours
+        .polygons
+        .iter()
+        .filter(|z| !z.shelved)
+        .collect();
+    zones.sort_by_key(|z| std::cmp::Reverse(z.priority));
+    let board = offset(
+        &vec![vec![ring(&pcb.board.outline)]],
+        -(rules.board_edge_clearance as f64),
+    );
+    let art = crate::artwork::placed(s);
+    let mut result: Vec<Island> = Vec::new();
+    for z in &zones {
+        let Zone::Pour(net) = z.zone else { continue };
+        let bit = z.bit();
+        let clearance = rules.copper_clearance.max(z.clearance) as f64;
+        let mut body = board.overlay(&ring(&z.outline), Intersect, FillRule::NonZero);
+        let mut cuts: Areas = zones
+            .iter()
+            .filter(|q| q.bit() == bit && !matches!(q.zone, Zone::Pour(_)))
+            .map(|q| vec![ring(&q.outline)])
+            .collect();
+        for island in result.iter().filter(|i| i.bit == bit) {
+            let distance = if net == island.net {
+                0.
+            } else {
+                clearance.max(
+                    zones
+                        .iter()
+                        .find(|p| p.id == island.polygon)
+                        .unwrap()
+                        .clearance as f64,
+                )
+            };
+            cuts.extend(offset(&vec![island.contours.clone()], distance));
+        }
+        for k in crate::keepout::placed(s) {
+            if k.layers & bit != 0 && k.rules.pours {
+                cuts.push(vec![ring(&k.contour)]);
+            }
+        }
+        for r in art
+            .regions
+            .iter()
+            .filter(|r| !r.legend && r.bit == bit && r.net != Some(net))
+        {
+            cuts.extend(offset(
+                &vec![vec![ring(&r.points)]],
+                clearance + r.width as f64 / 2.,
+            ));
+        }
+        for h in &geometry::nonplated_holes(s) {
+            cuts.push(vec![envelope(
+                Shape::Circle(h.position.into(), h.diameter as f64 / 2.),
+                rules.drill_copper_clearance as f64,
+            )]);
+        }
+        for c in all.iter().filter(|c| c.layers & bit != 0) {
+            let gap = clearance.max(c.clearance as f64);
+            if c.net_id != Some(net) {
+                cuts.push(vec![envelope(c.shape, gap)]);
+                if let Some((p, r)) = c.drill {
+                    cuts.push(vec![envelope(
+                        art.bore(c.object_id, p, r),
+                        rules.drill_copper_clearance as f64,
+                    )]);
+                }
+                continue;
+            }
+            let style = if let Some(style) = pads.get(&c.object_id) {
+                style.unwrap_or(z.pads)
+            } else if c.drill.is_some() {
+                z.vias
+            } else {
+                Connect::Direct
+            };
+            match style {
+                Connect::Direct => (),
+                Connect::None => cuts.push(vec![envelope(c.shape, gap.max(z.gap as f64))]),
+                Connect::Thermal => {
+                    let mask = envelope(c.shape, z.gap as f64);
+                    let p = c.shape.center();
+                    let (x, y, w) = (p.x as f64, p.y as f64, z.width as f64 / 2.);
+                    let span = mask
+                        .iter()
+                        .map(|a| (a[0] - x).abs().max((a[1] - y).abs()))
+                        .fold(0., f64::max)
+                        + 1.;
+                    let mut bars = vec![rect(x, y, span, w)];
+                    if z.spokes == 4 {
+                        bars.push(rect(x, y, w, span));
+                    }
+                    cuts.extend(mask.overlay(&bars, Difference, FillRule::NonZero));
+                }
+            }
+        }
+        body = body.overlay(&cuts, Difference, FillRule::NonZero);
+        if z.neck > 0 && !body.is_empty() {
+            let d = z.neck as f64 * 0.5;
+            body = offset(&offset(&body, -d), d).overlay(&body, Intersect, FillRule::NonZero);
+        }
+        for contours in body {
+            let outline: Vec<Vec<_>> = contours
+                .iter()
+                .map(|r| r.iter().map(|&[x, y]| P { x, y }).collect())
+                .collect();
+            let mut contacts: HashSet<_> = all
+                .iter()
+                .filter(|c| {
+                    c.net_id == Some(net) && c.layers & bit != 0 && touches(c.shape, &outline)
+                })
+                .map(|c| c.object_id)
+                .collect();
+            // A higher-priority polygon can supply a return path through a shared edge.
+            // Propagate the union of its terminals when the two fills form one area.
+            let adjacent: Vec<_> = result
+                .iter()
+                .enumerate()
+                .filter(|(_, other)| {
+                    other.net == net
+                        && other.bit == bit
+                        && other.polygon != z.id
+                        && other
+                            .contours
+                            .overlay(&contours, Union, FillRule::NonZero)
+                            .len()
+                            == 1
+                })
+                .map(|(i, _)| i)
+                .collect();
+            for &i in &adjacent {
+                contacts.extend(&result[i].contacts);
+            }
+            for &i in &adjacent {
+                result[i].contacts.clone_from(&contacts);
+            }
+            if contacts.is_empty()
+                && (z.remove_dead
+                    || contours.iter().map(area).sum::<f64>().abs() < z.min_area as f64)
+            {
+                continue;
+            }
+            let mut coords = Vec::new();
+            let mut holes = Vec::new();
+            for r in &contours {
+                if !coords.is_empty() {
+                    holes.push(coords.len() / 2);
+                }
+                coords.extend(r.iter().flatten().copied());
+            }
+            let triangles = earcutr::earcut(&coords, &holes, 2).unwrap_or_default();
+            result.push(Island {
+                polygon: z.id,
+                bit,
+                net,
+                contours,
+                contacts,
+                triangles,
+            });
+        }
+    }
+    result
+}
+pub fn groups(state: &ProjectState, members: &[&Copper]) -> Vec<usize> {
+    let mut groups = geometry::copper_groups(members);
+    let Some(net) = members.first().and_then(|c| c.net_id) else {
+        return groups;
+    };
+    if !state
+        .pcb
+        .board
+        .pours
+        .polygons
+        .iter()
+        .any(|z| !z.shelved && z.zone == Zone::Pour(net))
+    {
+        return groups;
+    }
+    for island in fill(state).iter().filter(|i| i.net == net) {
+        let joined: HashSet<_> = members
+            .iter()
+            .zip(&groups)
+            .filter(|(c, _)| island.contacts.contains(&c.object_id))
+            .map(|(_, g)| *g)
+            .collect();
+        if let Some(&first) = joined.iter().min() {
+            for g in &mut groups {
+                if joined.contains(g) {
+                    *g = first;
+                }
+            }
+        }
+    }
+    groups
+}
+
+/// Recheck final regions after neck filtering and priority clipping. Allow one
+/// native unit for float overlay quantization at coincident boundaries.
+pub(crate) fn clearance_errors(
+    s: &ProjectState,
+    shapes: &[Copper],
+    rules: &eda_model::RuleSettings,
+) -> Vec<(Id, Point)> {
+    let mut errors = Vec::new();
+    let islands = fill(s);
+    for z in &s.pcb.board.pours.polygons {
+        let Zone::Pour(net) = z.zone else { continue };
+        let body: Areas = islands
+            .iter()
+            .filter(|i| i.polygon == z.id)
+            .map(|i| i.contours.clone())
+            .collect();
+        if body.is_empty() {
+            continue;
+        }
+        let gaps: Area = shapes
+            .iter()
+            .filter(|c| c.layers & z.bit() != 0 && c.net_id != Some(net))
+            .map(|c| {
+                envelope(
+                    c.shape,
+                    (rules.copper_clearance.max(z.clearance).max(c.clearance) - 1).max(0) as f64,
+                )
+            })
+            .collect();
+        if let Some([x, y]) = body
+            .overlay(&gaps, Intersect, FillRule::NonZero)
+            .first()
+            .and_then(|a| a.first())
+            .and_then(|r| r.first())
+        {
+            errors.push((z.id, Point::new(*x as i64, *y as i64)));
+        }
+    }
+    errors
+}

@@ -111,6 +111,7 @@ impl DesktopApp {
             .map(|&p| view.screen(p))
             .collect();
         painter.add(egui::Shape::mesh(board_fill(&outline, self.board_color)));
+        self.paint_pours(painter, state, view);
         if self.show_pcb_grid {
             draw_grid(
                 painter,

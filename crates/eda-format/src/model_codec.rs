@@ -233,7 +233,7 @@ fn known_fields(kind: u8, stream: &str, tag: u16) -> Option<&'static [u16]> {
         (1, "Main", 4) => Some(&[1, 2, 3]),
         (1, "Main", 5) => Some(&[1, 2, 3, 4, 5]),
         (1, "Main", 6) => Some(&[1, 2, 3]),
-        (2, "Board/Data", 40) => Some(&[1, 2]),
+        (2, "Board/Data", 40) => Some(&[1, 2, 3]),
         (2, "Board/Data", 48) => Some(&[1, 2, 3]),
         (2, "Components/Data", 41) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]),
         (2, "Pads/Data", 42) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]),
@@ -1251,11 +1251,18 @@ pub fn encode_pcb(model: &Pcb) -> Result<NativeDocument, FormatError> {
     if model.board.copper_layers != 2 {
         return Err(FormatError::Invalid("copper layer count".into()));
     }
-    stream_mut(&mut doc, "Board/Data").push(record(
-        40,
-        model.board.id,
-        vec![points(1, &model.board.outline)?, small(2, 1)],
-    ));
+    stream_mut(&mut doc, "Board/Data").push(record(40, model.board.id, {
+        let mut fields = vec![points(1, &model.board.outline)?, small(2, 1)];
+        if model.board.pours != Default::default() {
+            fields.push(field(
+                3,
+                5,
+                serde_json::to_vec(&model.board.pours)
+                    .map_err(|e| FormatError::Invalid(e.to_string()))?,
+            ));
+        }
+        fields
+    }));
     for hole in &model.board.mounting_holes {
         if hole.diameter <= 0 {
             return Err(FormatError::Invalid("mounting hole diameter".into()));
@@ -1409,6 +1416,11 @@ pub fn decode_pcb(doc: &NativeDocument) -> Result<Pcb, FormatError> {
         });
     }
     let board = Board {
+        pours: optional(board_rows[0], 3, 5)?
+            .map(serde_json::from_slice)
+            .transpose()
+            .map_err(|e| FormatError::Invalid(e.to_string()))?
+            .unwrap_or_default(),
         mounting_holes,
         id: board_rows[0].id,
         outline: read_points(board_rows[0], 1)?,
@@ -1544,6 +1556,9 @@ pub fn decode_pcb(doc: &NativeDocument) -> Result<Pcb, FormatError> {
                 unit: read_text(row, 5)?,
             });
         }
+    }
+    if !board.pours.valid(&nets) {
+        return Err(FormatError::Invalid("invalid polygon settings".into()));
     }
     Ok(Pcb {
         id: doc.id,

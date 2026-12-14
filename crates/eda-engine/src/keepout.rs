@@ -7,7 +7,7 @@ pub struct PlacedKeepout<'a> {
     pub owner: Id,
     pub layers: u64,
     pub contour: Vec<Point>,
-    rules: &'a FootprintKeepout,
+    pub(crate) rules: &'a FootprintKeepout,
 }
 
 pub fn placed(state: &ProjectState) -> Vec<PlacedKeepout<'_>> {

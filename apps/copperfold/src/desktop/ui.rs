@@ -20,6 +20,7 @@ mod multipart;
 mod net_labels;
 mod object_list;
 mod placement;
+mod polygons;
 mod route_pick;
 mod schematic_blocks;
 mod schematic_nets;
@@ -402,6 +403,7 @@ pub struct DesktopApp {
     report_mils: bool,
     show_board_report: bool,
     original_outline: Vec<Point>,
+    polygons: polygons::Manager,
     board_edge: Option<(board_shape::Handle, Vec<Point>)>,
     wire_vertices: Option<vertices::Vertices>,
     annotate: Option<bool>,
@@ -622,6 +624,7 @@ impl DesktopApp {
             report_mils: false,
             show_board_report: false,
             original_outline: Vec::new(),
+            polygons: Default::default(),
             board_edge: None,
             wire_vertices: None,
             annotate: None,
@@ -881,6 +884,7 @@ impl DesktopApp {
     }
 
     fn reset_editor_interaction(&mut self) {
+        self.polygons = Default::default();
         self.place_accelerator = false;
         self.focus_label_name = false;
         self.documents.hierarchy.cancel_placement();
@@ -1326,6 +1330,7 @@ impl DesktopApp {
                     }
                 });
             }
+if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui));}
             let pcb_update = self.state.as_ref().and_then(|s| s.manifest.documents.iter().find(|d| d.kind == eda_model::DocumentKind::Pcb))
                 .map_or_else(|| "Update PCB Document".into(), |d| format!("Update PCB Document {}", file_name(&d.path)));
             ui.menu_button("Project", |ui| {
@@ -1446,7 +1451,7 @@ impl DesktopApp {
                     }
                 });
             }
-            ui.menu_button("Tools", |ui| {
+            ui.menu_button("Tools", |ui| { if active&&self.tab==Tab::Pcb{ui.menu_button("Polygon Pours",|ui|self.polygon_tools(ui));}
                 if self.tab.is_schematic() && active {
                     ui.menu_button("Annotation", |ui| {
                         if ui.button("Annotate Schematics…").clicked() {
@@ -3633,6 +3638,9 @@ impl DesktopApp {
                 self.grid,
                 self.dragging,
             );
+            if self.polygon_canvas(ui, &response, &painter, &view, &state) {
+                return;
+            }
         }
         for track in state
             .pcb
@@ -4863,6 +4871,9 @@ impl DesktopApp {
     }
 
     fn editor_keys(&mut self, ui: &mut egui::Ui) {
+        if self.polygon_active() {
+            return;
+        }
         if self.drc_dialog || self.net_status_open {
             return;
         }
@@ -5166,6 +5177,7 @@ impl eframe::App for DesktopApp {
             self.refresh();
         }
         ui.ctx().request_repaint_after(Duration::from_millis(500));
+        self.polygon_window(ui.ctx());
         self.finish_label_name_on_click(ui.ctx());
         self.window_close(ui.ctx());
         if !self.closing() && self.preferences_dialog.draft.is_none() {
@@ -6978,12 +6990,12 @@ fn pcb_copper_color(layer: Layer) -> Color32 {
 }
 
 fn ratsnest(state: &ProjectState) -> Vec<(Id, Point, Point)> {
-    use eda_engine::geometry::{Shape, copper, copper_groups};
+    use eda_engine::geometry::{Shape, copper};
     let shapes = copper(state);
     let mut lines = Vec::new();
     for net in &state.pcb.nets {
         let members: Vec<_> = shapes.iter().filter(|s| s.net_id == Some(net.id)).collect();
-        let groups = copper_groups(&members);
+        let groups = eda_engine::pours::groups(state, &members);
         let mut pads = Vec::new();
         for (shape, group) in members.into_iter().zip(groups) {
             if !net.member_pad_ids.contains(&shape.object_id) {

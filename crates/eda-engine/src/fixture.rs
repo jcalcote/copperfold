@@ -514,6 +514,7 @@ fn build_power_io(starter_library: bool) -> ProjectState {
         id: Id::new_v4(),
         revision: 0,
         board: Board {
+            pours: Default::default(),
             id: Id::new_v4(),
             outline: vec![at("0", "0"), at("50", "0"), at("50", "30"), at("0", "30")],
             copper_layers: 2,

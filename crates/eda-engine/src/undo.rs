@@ -68,6 +68,7 @@ impl Command {
             Self::AnnotateSchematic { .. } => "Annotate schematic",
             Self::BreakWire { .. } => "Break wire",
             Self::MoveBoardEdge { .. } => "Move board edge",
+            Self::SetPolygons { .. } => "Edit polygons",
             Self::SetBoardOutline { .. } => "Edit board shape",
             Self::MoveBoard { .. } => "Move board",
             Self::SetViaDrills { .. } => "Set via drills",

@@ -10,10 +10,6 @@ use std::path::Path;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ExportError {
-    #[error(
-        "Fabrication output blocked for {0}. Imported footprint geometry requires extended CAM support."
-    )]
-    ExtendedFootprint(String),
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
     #[error("serialization error: {0}")]
@@ -123,6 +119,7 @@ fn size_mm(native: f64) -> Result<String, ExportError> {
 #[derive(Clone)]
 enum Item {
     Region(Vec<P>),
+    Clear(Vec<P>),
     Flash {
         shape: &'static str,
         width: f64,
@@ -145,7 +142,7 @@ enum Item {
 impl Item {
     fn aperture(&self) -> Result<String, ExportError> {
         match self {
-            Self::Region(_) => Ok("C,0.001".into()),
+            Self::Region(_) | Self::Clear(_) => Ok("C,0.001".into()),
             Self::RoundedFlash {
                 width,
                 height,
@@ -318,7 +315,10 @@ fn gerber(items: &[Item], title: &str) -> Result<Vec<u8>, ExportError> {
         let id = aperture_ids[&item.aperture()?];
         output.push_str(&format!("D{id}*\n"));
         match item {
-            Item::Region(points) => {
+            Item::Region(points) | Item::Clear(points) => {
+                if matches!(item, Item::Clear(_)) {
+                    output.push_str("%LPC*%\n");
+                }
                 output.push_str("G36*\n");
                 for (index, p) in points.iter().enumerate() {
                     output.push_str(&format!(
@@ -328,6 +328,9 @@ fn gerber(items: &[Item], title: &str) -> Result<Vec<u8>, ExportError> {
                     ));
                 }
                 output.push_str("G37*\n");
+                if matches!(item, Item::Clear(_)) {
+                    output.push_str("%LPD*%\n");
+                }
             }
             Item::Flash { at, .. } | Item::RoundedFlash { at, .. } => {
                 output.push_str(&format!("{}D03*\n", coord(*at)?))
@@ -355,7 +358,33 @@ fn drill_tools(
     Ok(holes)
 }
 
-fn drill(holes: &BTreeMap<i64, Vec<P>>) -> Result<Vec<u8>, ExportError> {
+type SlotPaths = BTreeMap<(i64, usize), (P, P)>;
+/// Match the plated drill program by tool and ordinal, preserving pad identity
+/// even when multiple objects happen to share a center.
+fn slot_paths(
+    state: &ProjectState,
+    art: &crate::artwork::Artwork,
+) -> Result<SlotPaths, ExportError> {
+    let mut slots = SlotPaths::new();
+    if art.slots.is_empty() {
+        return Ok(slots);
+    }
+    let mut ordinals = BTreeMap::<i64, usize>::new();
+    for land in crate::geometry::lands(state) {
+        if let Some((_, r)) = land.drill {
+            let tool = to_um(r * 2.)?;
+            let index = ordinals.entry(tool).or_default();
+            if let Some((_, Shape::Capsule(a, b, _))) =
+                art.slots.iter().find(|s| s.0 == land.object_id)
+            {
+                slots.insert((tool, *index), (*a, *b));
+            }
+            *index += 1;
+        }
+    }
+    Ok(slots)
+}
+fn drill(slots: Option<&SlotPaths>, holes: &BTreeMap<i64, Vec<P>>) -> Result<Vec<u8>, ExportError> {
     let mut output = String::from("M48\nMETRIC,TZ\n;FILE_FORMAT=4:3\nFMAT,2\nG90\n");
     for (index, diameter) in holes.keys().enumerate() {
         output.push_str(&format!(
@@ -365,10 +394,14 @@ fn drill(holes: &BTreeMap<i64, Vec<P>>) -> Result<Vec<u8>, ExportError> {
         ));
     }
     output.push_str("%\n");
-    for (index, points) in holes.values().enumerate() {
+    for (index, (tool, points)) in holes.iter().enumerate() {
         output.push_str(&format!("T{:02}\n", index + 1));
-        for point in points {
-            output.push_str(&format!("{}\n", coord(*point)?));
+        for (ordinal, point) in points.iter().enumerate() {
+            if let Some(&(a, b)) = slots.and_then(|paths| paths.get(&(*tool, ordinal))) {
+                output.push_str(&format!("{}G85{}\n", coord(a)?, coord(b)?));
+            } else {
+                output.push_str(&format!("{}\n", coord(*point)?));
+            }
         }
     }
     output.push_str("M30\n");
@@ -378,15 +411,6 @@ fn drill(holes: &BTreeMap<i64, Vec<P>>) -> Result<Vec<u8>, ExportError> {
 type DrillFiles = [(&'static str, BTreeMap<i64, Vec<P>>); 2];
 
 pub(crate) fn board_drills(state: &ProjectState) -> Result<DrillFiles, ExportError> {
-    if let Some(component) = state.pcb.components.iter().find(|c| {
-        state
-            .footprints
-            .footprints
-            .iter()
-            .any(|f| f.id == c.footprint_id && !f.details.slots.is_empty())
-    }) {
-        return Err(ExportError::ExtendedFootprint(component.designator.clone()));
-    }
     let plated = crate::geometry::lands(state)
         .into_iter()
         .filter_map(|s| s.drill)
@@ -435,9 +459,6 @@ pub fn generate(
     destination: &Path,
 ) -> Result<OutputManifest, ExportError> {
     use eda_model::project::AssemblyOutput;
-    if let Some(component) = crate::checks::extended_footprints(state).next() {
-        return Err(ExportError::ExtendedFootprint(component.designator.clone()));
-    }
     let variant = crate::assembly::job_variant(state);
     if state.output_job.variant_id.is_some() && variant.is_none() {
         return Err(ExportError::Variant(
@@ -479,8 +500,9 @@ pub fn generate(
             });
             Ok(())
         };
+        let art = crate::artwork::placed(state);
         for layer in &state.output_job.gerber_layers {
-            let items = if layer == "board_outline" {
+            let mut items = if layer == "board_outline" {
                 outline_items(state)
             } else if matches!(layer.as_str(), "top_silkscreen" | "bottom_silkscreen") {
                 crate::legend::strokes(state, layer == "bottom_silkscreen")
@@ -505,6 +527,56 @@ pub fn generate(
             } else {
                 items_for_layer(state, layer)
             };
+            let bit = if layer.starts_with("top") { 1 } else { 2 };
+            let silk = layer.ends_with("_silkscreen");
+            if silk || layer.ends_with("_copper") {
+                for r in art
+                    .regions
+                    .iter()
+                    .filter(|r| r.legend == silk && r.bit == bit)
+                {
+                    let mut path: Vec<P> = r.points.iter().copied().map(Into::into).collect();
+                    if r.filled && !path.is_empty() {
+                        path.push(path[0]);
+                        items.push(Item::Region(path.clone()));
+                    }
+                    if r.width > 0 {
+                        items.extend(path.windows(2).map(|p| Item::Draw {
+                            width: r.width as f64,
+                            from: p[0],
+                            to: p[1],
+                        }));
+                    }
+                }
+            }
+            if layer.ends_with("_copper") {
+                let fills = crate::pours::fill(state);
+                let mut rings: Vec<_> = fills
+                    .iter()
+                    .filter(|i| i.bit == bit)
+                    .flat_map(|i| i.contours.iter().enumerate())
+                    .collect();
+                rings.sort_by(|a, b| {
+                    crate::pours::area(b.1)
+                        .abs()
+                        .total_cmp(&crate::pours::area(a.1).abs())
+                });
+                items.splice(
+                    ..0,
+                    rings.into_iter().map(|(hole, r)| {
+                        let points = r
+                            .iter()
+                            .chain(r.first())
+                            .map(|&[x, y]| P { x, y })
+                            .collect();
+                        if hole == 0 {
+                            Item::Region(points)
+                        } else {
+                            Item::Clear(points)
+                        }
+                    }),
+                );
+            }
             add(&format!("{layer}.gbr"), &gerber(&items, layer)?)?;
         }
         if state
@@ -614,9 +686,13 @@ pub fn generate(
         }
         if state.output_job.drill_enabled {
             let tools = board_drills(state)?;
+            let paths = slot_paths(state, &art)?;
             for (name, holes) in &tools {
                 if !holes.is_empty() {
-                    add(&format!("{name}.drl"), &drill(holes)?)?;
+                    add(
+                        &format!("{name}.drl"),
+                        &drill((*name == "plated").then_some(&paths), holes)?,
+                    )?;
                 }
             }
             if tools.iter().any(|(_, holes)| !holes.is_empty()) {

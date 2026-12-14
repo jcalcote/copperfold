@@ -45,10 +45,10 @@ fn completion_target(
     active: Layer,
     cursor: Point,
 ) -> Option<Point> {
-    use eda_engine::geometry::{Shape, copper, copper_groups, separation};
+    use eda_engine::geometry::{Shape, copper, separation};
     let shapes = copper(state);
     let members: Vec<_> = shapes.iter().filter(|s| s.net_id == Some(net)).collect();
-    let groups = copper_groups(&members);
+    let groups = eda_engine::pours::groups(state, &members);
     let mask = |layer| if layer == Layer::TopCopper { 1 } else { 2 };
     let start_index = members.iter().position(|s| {
         s.layers & mask(first) != 0 && separation(Shape::Circle(start.into(), 0.), s.shape) == 0.

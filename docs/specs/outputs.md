@@ -91,3 +91,9 @@ Altium documents direct report entry points and stage-specific reporting. Copper
 ## Desktop job configuration, 2026-12-07
 
 The single-folder job distinguishes adding an optional output to a category from enabling its checkbox for generation. Assembly drawings, placement, assembly and fabrication testpoints, BOM, consolidated BOM and variant reports support this sequence. Older jobs with these outputs enabled display them immediately. Clearing the checkbox keeps the entry available. Gerber layers, drill and DRC are supplied by the template. **Generate content** runs the configured job and displays its files and validation status. [Altium Output Jobs](https://www.altium.com/documentation/altium-designer/preparing-for-manufacture/output-jobs)
+
+## Positive polygon and extended footprint output · 2026-12-13
+
+[Solid polygon pours](polygon-pours.md) use explicit closed Gerber regions with dark and clear polarity before primitive copper. Transform imported filled legend and copper regions with each occurrence. Emit plated oblong bores as G85 slots under the minor-diameter tool. The tool report counts one hit per slot at the center. Drill diagrams and center-based reports do not describe the complete routed slot path.
+
+Run `python scripts/verify_poured_copper.py path/to/project.edaproj output-folder` with Gerbonara 1.6.3 and Shapely 2.2.0 after saving and exporting. Use the same revision for both arguments. The verifier reads native terminals via the cam_reference example, reconstructs copper in polarity order, subtracts drill apertures, and joins both sides at plated terminals. It samples a 1 µm rim at bores and uses polygon approximations for curves. It fails on missing terminal copper, splits or shorts between assigned nets. It does not certify track widths, unassigned copper, thermal performance, masks, silk or assembly.

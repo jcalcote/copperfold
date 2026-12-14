@@ -31,6 +31,7 @@ fn empty_project() -> (ProjectState, Id, Id) {
         bindings: vec![],
     };
     let board = Board {
+        pours: Default::default(),
         id: Id::new_v4(),
         outline: vec![
             Point::new(0, 0),
