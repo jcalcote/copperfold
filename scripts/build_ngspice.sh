@@ -25,11 +25,20 @@ mv fixed.c src/spicelib/analysis/cktsopt.c
 autoreconf -fi
 suffix=
 case "$(uname -s)" in
-    MINGW*|MSYS*) suffix=.exe; export LDFLAGS="-static -static-libgcc -static-libstdc++" ;;
+    MINGW*|MSYS*)
+        suffix=.exe
+        # Libtool consumes -static for its own libraries. -all-static also
+        # links the MinGW runtime (including winpthreads) into ngspice.exe.
+        ;;
 esac
 ./configure --without-x --without-readline --without-editline --disable-xspice \
     --disable-cider --disable-osdi --disable-klu --without-fftw3 --disable-openmp
-make -j8 -C src
+if [[ "$suffix" == .exe ]]; then
+    make -j8 -C src ngspice_LDFLAGS=-all-static
+    objdump -p src/ngspice.exe | grep 'DLL Name:'
+else
+    make -j8 -C src
+fi
 cp "src/ngspice$suffix" COPYING "$archive" "$dest/"
 echo 'ngspice 47 batch executable. Source and build script included. See COPYING for notices and licenses. Copperfold omits the unavailable RSHUNT fallback in the non-XSPICE build.' > "$dest/README.txt"
 sed -n '34,48p' src/maths/sparse/spalloc.c >> "$dest/README.txt"

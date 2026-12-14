@@ -21,6 +21,11 @@ def verify(archive):
         # No system solver or developer override can mask a broken installation.
         env = dict(os.environ, PATH="")
         env.pop("COPPERFOLD_NGSPICE", None)
+        solver = exe.parent / "simulation" / ("ngspice" + exe.suffix)
+        check = subprocess.run([solver, "--version"], cwd=folder, env=env,
+                               capture_output=True, timeout=15)
+        if check.returncode:
+            raise RuntimeError(f"Bundled ngspice failed to start (0x{check.returncode & 0xffffffff:08x})")
         data = json.loads(subprocess.check_output(
             [exe, "cli", "Power IO/power_io.edaproj", "simulate"],
             cwd=folder, env=env, timeout=45))
