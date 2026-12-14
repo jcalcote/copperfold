@@ -1,0 +1,76 @@
+name: Announce a Copperfold release
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Published release tag (for example v0.2.0)
+        required: true
+        type: string
+      summary:
+        description: Short announcement with release highlights
+        required: true
+        type: string
+      send:
+        description: Send to Discord (leave unchecked to preview)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  announcement:
+    if: github.ref == 'refs/heads/main' && github.repository == 'jcalcote/copperfold'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Preview published release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          SUMMARY: ${{ inputs.summary }}
+        run: |
+          set -eu
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" > release.json
+          python3 - <<'PY'
+          import json, os, pathlib
+          release = json.loads(pathlib.Path("release.json").read_text())
+          tag = os.environ["TAG"]
+          if release["draft"] or not release["published_at"] or release["tag_name"] != tag:
+              raise SystemExit("Choose a published release.")
+          summary = os.environ["SUMMARY"].strip()
+          if not summary or len(summary) > 1500:
+              raise SystemExit("Provide 1–1500 characters of highlights.")
+          url = release["html_url"]
+          message = f"**Copperfold {tag} is available**\n\n{summary}\n\nRelease notes and downloads: <{url}>"
+          print(message)
+          pathlib.Path("message.json").write_text(json.dumps({
+              "content": message, "allowed_mentions": {"parse": []},
+          }))
+          PY
+      - name: Send once to the configured announcements channel
+        if: inputs.send
+        env:
+          WEBHOOK: ${{ secrets.DISCORD_ANNOUNCEMENTS_WEBHOOK }}
+        run: |
+          python3 - <<'PY'
+          import http.client, json, os, pathlib, re
+          from urllib.parse import urlsplit
+          url = urlsplit(os.environ["WEBHOOK"])
+          if (url.scheme != "https" or url.netloc not in ("discord.com", "discordapp.com")
+                  or not re.fullmatch(r"/api/webhooks/[0-9]+/[A-Za-z0-9_-]+", url.path)):
+              raise SystemExit("Check the Discord webhook secret.")
+          conn = http.client.HTTPSConnection("discord.com", timeout=20)
+          # Verify the public Copperfold #announcements destination before posting.
+          conn.request("GET", url.path)
+          metadata = conn.getresponse()
+          if metadata.status != 200 or json.load(metadata).get("channel_id") != "1582073985984766132":
+              raise SystemExit("The configured webhook does not resolve to Copperfold #announcements.")
+          conn.request("POST", url.path + "?wait=true", pathlib.Path("message.json").read_bytes(),
+                       {"Content-Type": "application/json"})
+          response = conn.getresponse()
+          if response.status != 200:
+              raise SystemExit(f"Discord returned HTTP {response.status}. Check the channel before retrying.")
+          print("Posted Discord message", json.load(response)["id"])
+          PY
