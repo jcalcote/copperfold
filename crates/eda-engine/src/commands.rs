@@ -255,6 +255,15 @@ pub enum Command {
     AcquireResistor {
         part: Box<eda_model::schematic::CatalogPart>,
     },
+    SetStepModel {
+        footprint: Id,
+        model: Option<eda_model::schematic::StepModel>,
+    },
+    MechanicalRules {
+        thickness_um: u32,
+        height_um: u32,
+        clearance_um: u32,
+    },
     SaveCustomPart {
         part: Box<crate::library::LibraryPart>,
         previous: Option<String>,
@@ -2359,6 +2368,44 @@ pub(crate) fn apply(
             Ok((ids, vec![state.schematic.id], vec![]))
         }
         Command::AcquireResistor { part } => crate::sourcing::acquire(state, *part),
+        Command::SetStepModel { footprint, model } => {
+            if let Some(m) = &model {
+                crate::mechanical::decode(m)
+                    .map_err(|e| EngineError::LibraryImport(e.to_string()))?;
+            }
+            let fp = state
+                .footprints
+                .footprints
+                .iter_mut()
+                .find(|f| f.id == footprint)
+                .ok_or_else(|| EngineError::LibraryImport("Unknown footprint".into()))?;
+            fp.details.step = model;
+            Ok((vec![footprint], vec![state.footprints.id], vec![]))
+        }
+        Command::MechanicalRules {
+            thickness_um,
+            height_um,
+            clearance_um,
+        } => {
+            if !(10..=50000).contains(&thickness_um) {
+                return Err(EngineError::LibraryImport(
+                    "Board thickness must be 0.01–50 mm".into(),
+                ));
+            }
+            let settings = state
+                .manifest
+                .extensions
+                .entry("extension.mechanical".into())
+                .or_default();
+            for (key, value) in [
+                ("ThicknessUm", thickness_um),
+                ("HeightUm", height_um),
+                ("ClearanceUm", clearance_um),
+            ] {
+                settings.insert(key.into(), value.to_string());
+            }
+            Ok((vec![state.pcb.board.id], vec![state.manifest.id], vec![]))
+        }
         Command::SaveCustomPart { part, previous } => {
             crate::library::authoring::prepare_save(state, &part, previous.as_deref())
                 .map_err(|e| EngineError::LibraryImport(e.to_string()))?;

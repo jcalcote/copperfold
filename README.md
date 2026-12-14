@@ -71,6 +71,8 @@ Model availability and supported geometry vary by part. After acquisition, the p
 
 On the development branch, choose **File → New → Component**. Draw a symbol and footprint, add 3D bodies and an optional SPICE model, then review **Pin Mapping**. Choose **Save to Project** and **Save All**. Double-click the part in Components to place it. [Custom component guide and limitations](docs/specs/component-authoring.md)
 
+With the board open in a development build, press **3** to inspect it in 3D and **2** to return to layout. Use **Checks** to find missing bodies, select a component and choose **3D Body** to attach a STEP file. [Mechanical inspection and STEP export](docs/specs/mechanical.md)
+
 ## Edit and check a design
 
 - **Schematic.** Place and rotate parts, wire with orthogonal segments, move connected symbols, annotate designators, and navigate hierarchical sheets. Cross-probe a pin to its PCB pad. [Desktop editing](docs/specs/ui.md)

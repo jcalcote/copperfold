@@ -34,6 +34,7 @@ pub(super) struct Editor {
     selected: usize,
     zoom: f32,
     grid: f64,
+    step: Option<mechanical::BodyEditor>,
     yaw: f32,
     message: String,
     discard: bool,
@@ -54,7 +55,7 @@ impl Editor {
     }
     pub(super) fn load(path: &std::path::Path) -> Result<Self> {
         ensure!(
-            path.metadata()?.len() <= 4 * 1024 * 1024,
+            path.metadata()?.len() <= 32 * 1024 * 1024,
             "Component file too large"
         );
         let mut part: LibraryPart = serde_json::from_slice(&std::fs::read(path)?)?;
@@ -91,6 +92,7 @@ impl Editor {
             selected: 0,
             zoom: 1.,
             grid: 1.27,
+            step: None,
             yaw: 35.,
             message: String::new(),
             discard: false,
@@ -547,6 +549,27 @@ impl Editor {
     }
     fn bodies(&mut self, ui: &mut egui::Ui) {
         let part = &mut self.draft.part;
+        let fp = &mut part.footprint;
+        if self
+            .step
+            .as_ref()
+            .is_none_or(|e| e.model != fp.details.step)
+        {
+            self.step = Some(mechanical::BodyEditor::new(
+                fp.id,
+                fp.details.step.clone(),
+                ProjectRevision::new_session(),
+            ));
+        }
+        let editor = self.step.as_mut().unwrap();
+        editor.edit(ui, fp);
+        if fp.details.step != editor.model {
+            fp.details.step.clone_from(&editor.model)
+        }
+        if fp.details.step.is_some() {
+            ui.small("STEP replaces primitive bodies in the assembly. Revert to restore them.");
+            return;
+        }
         let bodies = &mut part.symbol.import.as_mut().unwrap().bodies;
         ui.horizontal_wrapped(|ui| {
             if ui.button("Place 3D Body").clicked() {

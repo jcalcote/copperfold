@@ -78,6 +78,8 @@ impl Command {
             Self::SetTrackWidths { .. } => "Set track widths",
             Self::SetComponentValues { .. } => "Set component values",
             Self::AcquireResistor { .. } => "Acquire manufacturer part",
+            Self::SetStepModel { .. } => "Change footprint STEP body",
+            Self::MechanicalRules { .. } => "Change mechanical rules",
             Self::SaveCustomPart { .. } => "Save custom component",
             Self::ImportLibraryPart { .. } => "Import library part",
             Self::AddComponent { .. } => "Add component",

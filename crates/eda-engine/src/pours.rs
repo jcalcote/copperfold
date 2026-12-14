@@ -91,7 +91,7 @@ fn rect(x: f64, y: f64, w: f64, h: f64) -> Ring {
     ]
 }
 // Circumscribe the rounded core so chords cannot reduce clearance.
-fn envelope(shape: Shape, gap: f64) -> Ring {
+pub(crate) fn envelope(shape: Shape, gap: f64) -> Ring {
     let (a, b, r, segment) = match shape {
         Shape::Circle(p, r) => (p, p, r, true),
         Shape::Capsule(a, b, r) => (a, b, r, true),

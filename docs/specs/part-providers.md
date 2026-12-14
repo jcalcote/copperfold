@@ -10,14 +10,14 @@ Target for the 0.1.0 desktop workflow, specified 2026-12-10. The [library import
 
 ## Provider asset kinds
 
-The provider design reserves five asset kinds. Version 0.1.0 exposes three to the designer: schematic symbol, PCB footprint and datasheet. Dedicated 3D model discovery, download and preview are deferred. Availability is recorded **per part and per asset**. A distributor can contribute purchasing information even when it supplies zero files.
+The provider design reserves five asset kinds. Version 0.1.0 exposes three to the designer: schematic symbol, PCB footprint and datasheet. Development builds also use [STEP attachments](mechanical.md) supplied by KiCad and LibrePCB packages. Separate online 3D discovery remains deferred. Availability is recorded **per part and per asset**. A distributor can contribute purchasing information even when it supplies zero files.
 
 | Kind | What the designer can select and download | Additional checks for use in the design |
 | --- | --- | --- |
 | Schematic symbol | Symbol definition, including all units and body styles of a multipart device | Preserve pin numbers, electrical roles, unit membership and artwork. |
 | PCB footprint | A particular package and land-pattern variant, including its pad numbering | Verify package, mapping, dimensions and supported fabrication geometry before placement. |
 | Simulation model | SPICE file and selected definition, currently from a local package or standalone file | Check digest, dialect, terminal order, operating range and [review](simulation.md) before use. |
-| 3D model (deferred) | A particular mechanical model, with its source format and package association | An explicit footprint association, units and placement transform are needed to attach it. An available STEP download makes no claim about rendering support. |
+| 3D model (package or file) | A particular mechanical model, with its source format and package association | An explicit footprint association, units and placement transform are needed to attach it. An available STEP download makes no claim about rendering support. |
 | Datasheet | The selected document and representation, normally the manufacturer's original PDF. Label digitised Markdown separately when available. | Show publisher/source, document identity, revision and language when supplied. Several documents can belong to one orderable part. |
 
 Each offered file has its own **Download** action. **Open datasheet** may also follow a public document URL. A product page or interactive supplier landing page appears as an external link. Download saves the chosen file to a designer-selected destination and leaves the project untouched. A bundled source can satisfy several selections in one request. Extract only the selected members and retain required attribution alongside them. If an asset can only be passed on as an intact archive, label the action **Download package** and list its contents. A missing footprint must still allow downloading an available symbol or PDF.

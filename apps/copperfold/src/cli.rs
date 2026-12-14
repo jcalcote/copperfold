@@ -69,7 +69,48 @@ pub fn run(arguments: &[String]) -> Result<()> {
         }
         return Ok(());
     }
+    if matches!(action.as_str(), "mechanical" | "step-export") {
+        let s = client.snapshot()?;
+        let scene = eda_engine::mechanical::Scene::build(&s, s.output_job.variant_id)?;
+        if action == "step-export" {
+            let [file] = rest else {
+                bail!("Expected output STEP path")
+            };
+            let (data, approx) = scene.step(&s)?;
+            use std::io::Write;
+            std::fs::File::create_new(file)?.write_all(data.as_bytes())?;
+            eprintln!(
+                "{} missing, {} faceted components",
+                scene.missing(),
+                approx.len()
+            );
+        }
+        println!("{}", serde_json::to_string_pretty(&scene.report())?);
+        return Ok(());
+    }
     let response = match action.as_str() {
+        "step-attach" => {
+            let [reference, file] = rest else {
+                bail!("Expected designator and STEP path")
+            };
+            let rev = client.request(Operation::ProjectGet)?.project_revision;
+            let state = client.snapshot()?;
+            let footprint = state
+                .pcb
+                .components
+                .iter()
+                .find(|c| c.designator == *reference)
+                .context("Unknown component")?
+                .footprint_id;
+            let model = eda_engine::mechanical::read(Path::new(file))?;
+            client.execute(
+                rev,
+                Command::SetStepModel {
+                    footprint,
+                    model: Some(model),
+                },
+            )?
+        }
         "git-status" | "git-compare" => {
             let action = match (action.as_str(), rest) {
                 ("git-status", []) => eda_engine::vcs::Action::Status,
@@ -154,8 +195,10 @@ pub fn run(arguments: &[String]) -> Result<()> {
         }
         _ => bail!("unknown CLI action: {action}"),
     };
-    if matches!(action.as_str(), "apply-eco" | "library-import")
-        && host.is_some()
+    if matches!(
+        action.as_str(),
+        "apply-eco" | "library-import" | "step-attach"
+    ) && host.is_some()
         && response.error_code.is_none()
     {
         let saved = client.request(Operation::SaveAll)?;
@@ -164,8 +207,10 @@ pub fn run(arguments: &[String]) -> Result<()> {
         }
     }
     println!("{}", serde_json::to_string_pretty(&response)?);
-    if matches!(action.as_str(), "library-import" | "testpoints" | "filter")
-        && let Some(error) = response.error_message
+    if matches!(
+        action.as_str(),
+        "step-attach" | "library-import" | "testpoints" | "filter"
+    ) && let Some(error) = response.error_message
     {
         bail!("{error}");
     }

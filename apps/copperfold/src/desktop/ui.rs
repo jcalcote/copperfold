@@ -16,12 +16,14 @@ mod jump;
 mod layouts;
 mod library_units;
 mod measure;
+mod mechanical;
 mod mouser_key;
 mod multipart;
 mod net_labels;
 mod object_list;
 mod placement;
 mod polygons;
+mod render3d;
 mod route_pick;
 mod schematic_blocks;
 mod schematic_nets;
@@ -289,6 +291,7 @@ fn sync_component_draft(
 }
 
 pub struct DesktopApp {
+    mechanical: mechanical::View3d,
     simulation: simulation::Dashboard,
     pcb_ui: PcbWorkspace,
     layouts: layouts::LayoutLibrary,
@@ -667,6 +670,7 @@ impl DesktopApp {
             net_name_query: None,
             highlight_net: None,
             component_editor: None,
+            mechanical: Default::default(),
             library_browser: LibraryBrowser::default(),
             component_search: String::new(),
             hidden_connections: HashSet::new(),
@@ -1203,6 +1207,7 @@ impl DesktopApp {
         let active = !self.documents.tabs.is_empty();
         egui::MenuBar::new().ui(ui, |ui| {
             ui.menu_button("File", |ui| {
+                if active && self.tab==Tab::Pcb {ui.menu_button("Export",|ui|{if ui.button("STEP 3D…").clicked(){self.export_step();ui.close();}});}
                 ui.menu_button("New", |ui| {
                     if ui.button("Component…").clicked(){
                         self.component_editor=Some(component_editor::Editor::new());ui.close();
@@ -1464,6 +1469,10 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                 ui.menu_button("Reports", |ui| {
                     if ui.button("Board Information…").clicked(){self.show_board_report=true;ui.close();}
                     if ui.button("Netlist Status…").clicked(){self.report_mils=self.pcb_grid_mils;self.generate_net_status();self.net_status_open=true;ui.close();}
+                    if self.mechanical.active{
+                        if ui.button("Measure 3D Objects · two points").clicked(){self.measure_3d();ui.close();}
+                        return;
+                    }
                     if ui.add_enabled(!self.selection.ids.is_empty(),egui::Button::new("Measure Selected Objects")).clicked(){self.report_mils=self.pcb_grid_mils;self.measure_selection=true;ui.close();}
                     if ui.button("Measure Primitives").clicked(){self.reset_editor_interaction();self.tool=Tool::MeasurePrimitives;self.status="Click two copper primitives to measure their edge clearance".into();ui.close();}
                     if ui.button("Measure Distance    Ctrl+M").clicked() {
@@ -1504,6 +1513,7 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                 }
             });
             ui.menu_button("View", |ui| {
+                if active && self.tab==Tab::Pcb {for (label,on) in [("2D Layout Mode    2",false),("3D Layout Mode    3",true)]{if ui.selectable_label(self.mechanical.active==on,label).clicked(){self.mode(on);ui.close();}}}
                 if active && self.tab==Tab::Pcb{
                     ui.menu_button("Connections",|ui|{
                         if ui.button("Show All").clicked(){self.view_connections=true;self.hidden_connections.clear();ui.close();}
@@ -4791,6 +4801,7 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
         self.component_editor = None;
         self.git = Default::default();
         self.client = client;
+        self.mechanical = Default::default();
         self._host = host;
         self.state = None;
         self.revision = None;
@@ -4943,6 +4954,9 @@ impl DesktopApp {
     }
 
     fn editor_keys(&mut self, ui: &mut egui::Ui) {
+        if self.mechanical_keys(ui) {
+            return;
+        }
         if self.drc_dialog || self.net_status_open {
             return;
         }

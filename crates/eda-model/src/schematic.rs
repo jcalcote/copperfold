@@ -715,6 +715,8 @@ pub struct CopperRegion {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FootprintDetails {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step: Option<StepModel>,
     pub slots: Vec<PlatedSlot>,
     pub copper: Vec<CopperRegion>,
     pub top_legend: Vec<SymbolStroke>,
@@ -722,7 +724,10 @@ pub struct FootprintDetails {
 
 impl FootprintDetails {
     pub fn is_empty(&self) -> bool {
-        self.slots.is_empty() && self.copper.is_empty() && self.top_legend.is_empty()
+        self.step.is_none()
+            && self.slots.is_empty()
+            && self.copper.is_empty()
+            && self.top_legend.is_empty()
     }
 }
 

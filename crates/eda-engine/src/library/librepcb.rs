@@ -52,6 +52,41 @@ impl LibrePcb {
         Ok(Self { roots })
     }
 
+    fn step(&self, package: Id, fp: &Node) -> Result<eda_model::schematic::StepModel> {
+        let mut models = fp.children("3d_model");
+        let id = object_id(models.next().context("No mechanical model")?)?;
+        ensure!(
+            models.next().is_none(),
+            "Multiple 3D models require manual selection"
+        );
+        let path = self
+            .roots
+            .iter()
+            .map(|r| {
+                r.join("pkg")
+                    .join(package.to_string())
+                    .join(format!("{id}.step"))
+            })
+            .find(|p| p.is_file())
+            .context("STEP absent from package")?;
+        let mut model = crate::mechanical::read(&path)?;
+        let xyz = |key| -> Result<[f64; 3]> {
+            let node = fp.one(key)?;
+            Ok([
+                node.atom(1)?.parse()?,
+                node.atom(2)?.parse()?,
+                node.atom(3)?.parse()?,
+            ])
+        };
+        let placement = crate::mechanical::Placement {
+            offset: xyz("3d_position")?,
+            rotation: xyz("3d_rotation")?,
+            ..Default::default()
+        };
+        model.placement = serde_json::to_string(&placement)?;
+        crate::mechanical::Placement::parse(&model.placement)?;
+        Ok(model)
+    }
     fn record(&self, kind: &str, tag: &str, id: Id, digest: &mut Sha256) -> Result<Node> {
         let relative = Path::new(kind).join(id.to_string());
         let mut matches = self
@@ -594,12 +629,30 @@ impl LibrarySource for LibrePcb {
         let mut models = package.children("footprint");
         let first = models.next().context("package has no footprint")?;
         let mut notices = Vec::new();
-        let (footprint, mut signal_numbers) =
+        let (mut footprint, mut signal_numbers) =
             read_footprint(&package, &device, first, &mut notices)?;
+        let mut attach =
+            |fp: &mut Footprint, node: &Node, notices: &mut Vec<String>| -> Result<()> {
+                if node.children("3d_model").next().is_some() {
+                    match self.step(object_id(&package)?, node) {
+                        Ok(m) => {
+                            digest.update(m.contents.as_bytes());
+                            notices.push(format!("{} · STEP {}", fp.name, m.name));
+                            fp.details.step = Some(m);
+                        }
+                        Err(e) => notices.push(format!("{} · {e}", fp.name)),
+                    }
+                }
+                Ok(())
+            };
+        attach(&mut footprint, first, &mut notices)?;
         let mut alternates = Vec::new();
         for model in models {
             match read_footprint(&package, &device, model, &mut notices) {
-                Ok((fp, map)) if map == signal_numbers => alternates.push(fp),
+                Ok((mut fp, map)) if map == signal_numbers => {
+                    attach(&mut fp, model, &mut notices)?;
+                    alternates.push(fp)
+                }
                 Ok(_) => bail!("inconsistent alternative pad mapping"),
                 Err(e) => notices.push(format!("Unavailable {}: {e:#}", model.value("name")?)),
             }
@@ -656,7 +709,7 @@ impl LibrarySource for LibrePcb {
         notices.sort();
         notices.dedup();
         notices.push(format!(
-            "Symbol: {}. Source text, bottom legend, assembly data and 3D models omitted.",
+            "Symbol: {}. Source text, bottom legend and assembly data omitted.",
             variant.value("name")?
         ));
         let part = LibraryPart {

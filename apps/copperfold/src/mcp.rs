@@ -218,6 +218,7 @@ fn definitions() -> Vec<Tool> {
         ("eda.variant_set_components","Edit fitted state or comment, or reset component variations by schematic ID.",vec!["expected_revision","variant_id","component_ids","change"]),
         ("eda.outputs_set_variant","Select a saved variant for assembly outputs. Null selects the base design.",vec!["expected_revision","variant_id"]),
         ("eda.history_actions","Describe the undo and redo tips, including action, origin and transaction ID.",vec![]),
+        ("eda.mechanical_report","Report board and fitted component bounding boxes, missing models and potential mechanical conflicts in mm for the output variant.",vec![]),
         ("eda.simulation_parts","List compiled part values, pins, simulation nets and available SPICE definition names.",vec![]),
         ("eda.simulation_models","Get proposed unreviewed SPICE assignments with source, digest and terminal order for one physical part.",vec!["reference"]),
         ("eda.simulation_fit_diode","Generate an unreviewed SPICE diode asset and estimate IS and N at 27 C from a cited pair of forward voltages and currents. Supply fit {source, volts:[v1,v2], amps:[i1,i2], reviewed:false}. Requires human review.",vec!["fit"]),
@@ -370,6 +371,11 @@ impl EdaMcp {
                 let part = source.resolve(field("key")?).map_err(|e|format!("{e:#}"))?;
                 if name == "eda.library_preview" { return Ok(CallToolResult::structured(json!(part))); }
                 self.client.execute(arg_revision(&mut args)?,Command::ImportLibraryPart{part:Box::new(part)})
+            }
+            "eda.mechanical_report"=>{
+                let state=self.client.snapshot().map_err(|e|e.to_string())?;
+                let scene=eda_engine::mechanical::Scene::build(&state,state.output_job.variant_id).map_err(|e|e.to_string())?;
+                return Ok(CallToolResult::structured(scene.report()));
             }
             "eda.simulation_fit_diode" => {
                 let fit:eda_engine::simulation::Fit=serde_json::from_value(args.remove("fit").ok_or("missing fit")?).map_err(|e|e.to_string())?;

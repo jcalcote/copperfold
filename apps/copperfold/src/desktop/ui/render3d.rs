@@ -1,0 +1,303 @@
+//! Orthographic and perspective software depth buffer for the PCB and model editor.
+use super::*;
+use eda_engine::mechanical::{Bounds, Layer, Surface, V};
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct Camera {
+    pub yaw: f64,
+    pub tilt: f64,
+    pub pan: Vec2,
+    pub zoom: f64,
+    pub perspective: bool,
+    pub show: [bool; 5],
+    pub selected: Option<Id>,
+}
+impl Default for Camera {
+    fn default() -> Self {
+        Self {
+            yaw: -0.24,
+            tilt: 0.63,
+            pan: Vec2::ZERO,
+            zoom: 1.,
+            perspective: false,
+            show: [true; 5],
+            selected: None,
+        }
+    }
+}
+#[derive(Clone, Copy)]
+struct Transform {
+    center: V,
+    origin: V,
+    right: V,
+    up: V,
+    front: V,
+    scale: f64,
+    lens: f64,
+}
+fn dot(a: V, b: V) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+fn sub(a: V, b: V) -> V {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+impl Transform {
+    fn new(c: Camera, b: Bounds, [w, h]: [usize; 2]) -> Self {
+        let center = std::array::from_fn(|i| (b[0][i] + b[1][i]) / 2.);
+        let [x, y, z] = sub(b[1], b[0]);
+        let span = x.max(y).max(z).max(0.1);
+        let scale = 0.78
+            * c.zoom
+            * (w as f64 / x.max(span * 0.35)).min(h as f64 / y.max(z).max(span * 0.35));
+        let (s, k) = c.yaw.sin_cos();
+        let (a, d) = c.tilt.sin_cos();
+        Self {
+            center,
+            origin: [
+                w as f64 / 2. + c.pan.x as f64,
+                h as f64 / 2. + c.pan.y as f64,
+                0.,
+            ],
+            right: [k, -s, 0.],
+            up: [s * d, k * d, a],
+            front: [-s * a, -k * a, d],
+            scale,
+            lens: if c.perspective { 0.36 / span } else { 0. },
+        }
+    }
+    fn project(&self, v: V) -> V {
+        let d = sub(v, self.center);
+        let z = dot(d, self.front);
+        let f = 1. / (1. - self.lens * z).max(0.01);
+        [
+            self.origin[0] + self.scale * dot(d, self.right) * f,
+            self.origin[1] - self.scale * dot(d, self.up) * f,
+            z * f,
+        ]
+    }
+    fn world(&self, [x, y, z]: V) -> V {
+        let f = 1. + self.lens * z;
+        std::array::from_fn(|i| {
+            self.center[i]
+                + ((x - self.origin[0]) * self.right[i] / self.scale
+                    - (y - self.origin[1]) * self.up[i] / self.scale
+                    + z * self.front[i])
+                    / f
+        })
+    }
+}
+pub(super) struct Frame {
+    size: [usize; 2],
+    camera: Camera,
+    t: Transform,
+    z: Vec<f64>,
+    owners: Vec<Option<Id>>,
+    image: egui::TextureHandle,
+}
+impl Frame {
+    fn draw(ui: &egui::Ui, size: [usize; 2], c: Camera, b: Bounds, surfaces: &[Surface]) -> Self {
+        let [w, h] = size;
+        let t = Transform::new(c, b, size);
+        let mut image = egui::ColorImage::filled(size, Color32::from_rgb(25, 34, 47));
+        let mut z = vec![f64::NEG_INFINITY; w * h];
+        let mut owners = vec![None; w * h];
+        for surf in surfaces {
+            if !c.show[surf.layer as usize] {
+                continue;
+            }
+            let color: [f64; 3] = match surf.layer {
+                Layer::Board => [127., 108., 63.],
+                Layer::Mask => [28., 119., 88.],
+                Layer::Silk => [241., 240., 220.],
+                Layer::Copper => [221., 158., 69.],
+                Layer::Body if surf.owner.is_some() && surf.owner == c.selected => {
+                    [255., 168., 54.]
+                }
+                Layer::Body => [143., 161., 184.],
+            };
+            for tri in &surf.triangles {
+                let [a, b, d] = tri.map(|v| t.project(v));
+                let [x, y, _] = a;
+                let [bx, by, bz] = sub(b, a);
+                let [dx, dy, dz] = sub(d, a);
+                let det = bx * dy - by * dx;
+                if det.abs() < 1e-9 {
+                    continue;
+                }
+                let x0 = x.min(b[0]).min(d[0]).floor() as usize;
+                let x1 = w.min(x.max(b[0]).max(d[0]).ceil() as usize);
+                let y0 = y.min(b[1]).min(d[1]).floor() as usize;
+                let y1 = h.min(y.max(b[1]).max(d[1]).ceil() as usize);
+                if x0 >= x1 || y0 >= y1 {
+                    continue;
+                }
+                let nx = (by * dz - bz * dy) * t.scale;
+                let ny = (bz * dx - bx * dz) * t.scale;
+                let light = 0.50
+                    + 0.50
+                        * ((-0.28 * nx - 0.42 * ny + 0.86 * det)
+                            / (nx * nx + ny * ny + det * det).sqrt())
+                        .abs();
+                let [r, g, blue] = color.map(|v| (v * light) as u8);
+                let paint = Color32::from_rgb(r, g, blue);
+                for j in y0..y1 {
+                    let py = j as f64 + 0.5 - y;
+                    for i in x0..x1 {
+                        let px = i as f64 + 0.5 - x;
+                        let u = (px * dy - py * dx) / det;
+                        let v = (py * bx - px * by) / det;
+                        if u < -1e-9 || v < -1e-9 || u + v > 1.000000001 {
+                            continue;
+                        }
+                        let depth = a[2] + u * bz + v * dz;
+                        let idx = j * w + i;
+                        if depth > z[idx] {
+                            z[idx] = depth;
+                            owners[idx] = surf.owner;
+                            image.pixels[idx] =
+                                if surf.layer == Layer::Mask && image.pixels[idx].r() > 150 {
+                                    Color32::from_rgb(44, 137, 96)
+                                } else {
+                                    paint
+                                };
+                        }
+                    }
+                }
+            }
+        }
+        Self {
+            size,
+            camera: c,
+            t,
+            z,
+            owners,
+            image: ui
+                .ctx()
+                .load_texture("Mechanical", image, egui::TextureOptions::LINEAR),
+        }
+    }
+    pub fn project(&self, r: Rect, v: V) -> Pos2 {
+        let [x, y, _] = self.t.project(v);
+        r.min
+            + Vec2::new(
+                x as f32 * r.width() / self.size[0] as f32,
+                y as f32 * r.height() / self.size[1] as f32,
+            )
+    }
+    pub fn pick(&self, r: Rect, p: Pos2) -> Option<(V, Option<Id>)> {
+        let [w, h] = self.size;
+        let x = ((p.x - r.left()) / r.width() * w as f32) as usize;
+        let y = ((p.y - r.top()) / r.height() * h as f32) as usize;
+        if x >= w || y >= h {
+            return None;
+        }
+        let idx = y * w + x;
+        let z = self.z[idx];
+        z.is_finite().then(|| {
+            (
+                self.t.world([x as f64 + 0.5, y as f64 + 0.5, z]),
+                self.owners[idx],
+            )
+        })
+    }
+}
+pub(super) fn canvas(
+    ui: &mut egui::Ui,
+    c: &mut Camera,
+    frame: &mut Option<Frame>,
+    bounds: Bounds,
+    surfaces: &[Surface],
+    size: Vec2,
+) -> egui::Response {
+    let (rect, r) = ui.allocate_exact_size(size, Sense::click_and_drag());
+    let ratio = (1200. / size.x.max(size.y)).min(1.);
+    let size = [size.x, size.y].map(|n| ((n * ratio) as usize).max(1));
+    let secondary = r.dragged_by(egui::PointerButton::Secondary);
+    let mut zoom = 0.;
+    if r.dragged() {
+        let delta = r.drag_delta();
+        if r.dragged_by(egui::PointerButton::Primary)
+            || (secondary && ui.input(|i| i.modifiers.shift))
+        {
+            c.yaw += f64::from(delta.x) * 0.01;
+            c.tilt = (c.tilt + f64::from(delta.y) * 0.01)
+                .clamp(-std::f64::consts::PI, std::f64::consts::PI);
+        } else if secondary && ui.input(|i| i.modifiers.ctrl) {
+            zoom -= delta.y / 20.0;
+        } else {
+            c.pan += delta * ratio
+        }
+    }
+    if r.hovered() {
+        ui.input(|i| {
+            for e in &i.events {
+                if let egui::Event::MouseWheel {
+                    delta,
+                    modifiers,
+                    unit,
+                    ..
+                } = e
+                {
+                    let scale = match unit {
+                        egui::MouseWheelUnit::Point => 1.,
+                        egui::MouseWheelUnit::Line => 32.,
+                        egui::MouseWheelUnit::Page => rect.height(),
+                    };
+                    let d = *delta * scale;
+                    if modifiers.ctrl || modifiers.command {
+                        zoom += d.y / 32.
+                    } else if modifiers.shift {
+                        c.pan.x += (d.y + d.x) * ratio
+                    } else {
+                        c.pan += d * ratio
+                    }
+                }
+            }
+            if i.key_pressed(egui::Key::PageUp) {
+                zoom += 1.
+            }
+            if i.key_pressed(egui::Key::PageDown) {
+                zoom -= 1.
+            }
+        });
+    }
+    if zoom != 0. {
+        let old = c.zoom;
+        c.zoom = (old * 1.14f64.powf(zoom as f64)).clamp(0.05, 100.);
+        let at = (r.hover_pos().unwrap_or(rect.center()) - rect.center()) * ratio;
+        c.pan = at + (c.pan - at) * (c.zoom / old) as f32;
+    }
+    if frame
+        .as_ref()
+        .is_none_or(|f| f.camera != *c || f.size != size)
+    {
+        *frame = Some(Frame::draw(ui, size, *c, bounds, surfaces))
+    }
+    ui.painter().image(
+        frame.as_ref().unwrap().image.id(),
+        rect,
+        Rect::from_min_max(Pos2::ZERO, Pos2::new(1., 1.)),
+        Color32::WHITE,
+    );
+    r
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn surface_measurements_invert_both_projections() {
+        for perspective in [false, true] {
+            let camera = Camera {
+                perspective,
+                zoom: 2.4,
+                pan: Vec2::new(19., -40.),
+                ..Default::default()
+            };
+            let t = Transform::new(camera, [[0., 0., -1.6], [50., 30., 0.]], [780, 591]);
+            for p in [[24., 8., -1.6], [2., 12., 3.5], [18., 10., 0.]] {
+                let q = t.world(t.project(p));
+                assert!(sub(q, p).iter().all(|d| d.abs() < 1e-8));
+            }
+        }
+    }
+}

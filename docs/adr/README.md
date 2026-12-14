@@ -26,3 +26,4 @@ Each dated ADR records a decision, its reason, consequences, and the specificati
 | [0020](0020-simulation-channels.md) | Assign channels independently and measure shared physical pins once. |
 | [0021](0021-project-git.md) | Review and commit native projects with Git and build manufacturing releases from tags. |
 | [0022](0022-authored-components.md) | Validate linked custom component models in one project transaction. |
+| [0023](0023-mechanical-assembly.md) | Share mechanical geometry, retain STEP source and export placed assemblies. |

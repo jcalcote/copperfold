@@ -175,6 +175,9 @@ pub fn validate(part: &LibraryPart) -> Result<()> {
         o.spice_models.len() <= 1 && o.step_model.is_none() && o.alternate_footprint_ids.is_empty(),
         "Unsupported model set"
     );
+    if let Some(m) = &fp.details.step {
+        crate::mechanical::decode(m)?;
+    }
     let valid = |p: Point| {
         [p.x, p.y]
             .iter()

@@ -15,12 +15,12 @@ use std::{
 const REVISION: &str = "dc037a238eb5efcc034dd9d62e5775d5c21e90e4";
 // Hash of sorted "relative path<TAB>file SHA-256<LF>" entries. This pins the
 // selected library bytes independently of GitHub's tar/gzip compression.
-const CONTENT_HASH: &str = "06844c1395bcbdbceb784c903ed187cf175737cd6c1d5bf7377be8e096afa14a";
+const CONTENT_HASH: &str = "b700c0132da9c757b9f54930dc686c33ea086ed52ab323cfa1389e5541b08aeb";
 
 pub(super) fn base() -> Result<PathBuf> {
     let dirs = ProjectDirs::from("org", "eda2", "eda2").context("no user cache directory")?;
     let parent = dirs.cache_dir().join("librepcb");
-    let cached = parent.join(REVISION);
+    let cached = parent.join(format!("{REVISION}-step"));
     if cached.is_dir() {
         return Ok(cached);
     }
@@ -95,6 +95,14 @@ fn extract(reader: impl Read, target: &Path) -> Result<()> {
 pub(super) fn included(path: &str) -> bool {
     match path.split('/').collect::<Vec<_>>().as_slice() {
         [".librepcb-lib" | "library.lp" | "LICENSE.txt"] => true,
+        ["pkg", id, file]
+            if id.parse::<Id>().is_ok()
+                && file
+                    .strip_suffix(".step")
+                    .is_some_and(|stem| stem.parse::<Id>().is_ok()) =>
+        {
+            true
+        }
         [kind, id, name] if id.parse::<Id>().is_ok() => matches!(
             (*kind, *name),
             ("dev", "device.lp" | ".librepcb-dev")
@@ -112,6 +120,9 @@ mod tests {
     #[test]
     fn archive_paths_are_limited_to_library_data() {
         assert!(included("LICENSE.txt"));
+        assert!(included(
+            "pkg/a30db46d-fbc1-410c-950a-d1354cef9aa1/72e4a9fb-9fdb-42ae-9221-03a13ad990f6.step"
+        ));
         assert!(included(
             "dev/a30db46d-fbc1-410c-950a-d1354cef9aa1/device.lp"
         ));

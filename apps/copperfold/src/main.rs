@@ -10,7 +10,7 @@ Usage: copperfold [project.edaproj]
        copperfold desktop [project.edaproj]
        copperfold background <project.edaproj>
        copperfold mcp <project.edaproj> [attach|background|visible]
-       copperfold cli <project.edaproj> <project|git-status|git-compare|filter|testpoints|sim-parts|sim-verify|simulate|erc|drc|eco|apply-eco|save|export|library-refresh|library-search|library-preview|library-import> [arguments]
+       copperfold cli <project.edaproj> <project|mechanical|step-attach|step-export|git-status|git-compare|filter|testpoints|sim-parts|sim-verify|simulate|erc|drc|eco|apply-eco|save|export|library-refresh|library-search|library-preview|library-import> [arguments]
        copperfold project create <directory> <name>
        copperfold project import-kicad <project.kicad_pro> <new-directory>
        copperfold project import-kicad-schematic <project.kicad_pro> <new-directory>

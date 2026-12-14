@@ -176,3 +176,7 @@ Symbol library Symbols/Data tag 20 optional field 17 holds UTF-8 JSON for import
 ## Custom components · 2026-12-14
 
 A custom component uses the existing symbol and footprint documents. Symbols/Data record 20 has optional field 18 for a JSON array of 3D bodies. Each stores center X/Y, standoff, width, depth, height in native units and a cylindrical flag. Absent means no bodies. The existing field 17 holds the SPICE model and mapping hints. No additional project path is required. See [ADR 0022](../adr/0022-authored-components.md).
+
+### Mechanical placement · 2026-12-14
+
+Footprint record field 7 includes an optional JSON `step` member with name, source text and placement. This overrides any default symbol-package STEP association. Placement accepts the retained KiCad transform or JSON with XYZ arrays for offset in mm, rotation in degrees and scale. Apply scale, X/Y/Z rotation, translation, bottom-side X and Z reflection, PCB rotation and board location. The manifest section `extension.mechanical` stores integer micrometre settings `ThicknessUm`, `HeightUm` and `ClearanceUm` (defaults 1600, 0 and 0). Absent fields preserve older projects. Older writers can drop new optional data. Keep a backup. See [mechanical integration](mechanical.md).

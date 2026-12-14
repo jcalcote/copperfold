@@ -106,7 +106,7 @@ pub(super) fn roots(refresh: bool) -> Result<Vec<PathBuf>> {
     let cache = ProjectDirs::from("org", "eda2", "eda2")
         .context("missing cache directory")?
         .cache_dir()
-        .join("librepcb/registry-v2");
+        .join("librepcb/registry-v2-step");
     fs::create_dir_all(&cache)?;
     let manifest = cache.join("active.json");
     if !refresh && manifest.try_exists()? {

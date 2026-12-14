@@ -342,6 +342,10 @@ impl DesktopApp {
 
 impl DesktopApp {
     fn pane_content(&mut self, ui: &mut egui::Ui, tab: Tab, active: bool) {
+        if tab == Tab::Pcb && self.mechanical.active && active {
+            self.mechanical_view(ui);
+            return;
+        }
         let mut body = ui.available_rect_before_wrap();
         if tab == Tab::Pcb {
             let mut strip = body;

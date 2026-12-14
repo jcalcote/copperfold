@@ -8,6 +8,7 @@ pub mod commands;
 mod component_drag;
 pub mod keepout;
 pub mod legend;
+pub mod mechanical;
 pub use component_drag::drag_component;
 pub mod connectivity;
 pub mod eco;
