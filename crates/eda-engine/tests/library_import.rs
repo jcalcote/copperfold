@@ -1428,6 +1428,22 @@ fn placed_custom_copper_slots_and_filled_marks_survive_native_reopen() {
             },
         )
         .unwrap();
+    // ECO stages components outside the outline. Place one before checking its ink.
+    engine
+        .execute(
+            engine.revision(),
+            Command::MovePcbComponent {
+                component_id: engine.snapshot().pcb.components[0].id,
+                position: Coordinate {
+                    x: "10".into(),
+                    y: "10".into(),
+                    unit: Unit::Millimeter,
+                },
+                rotation: 0,
+                bottom: false,
+            },
+        )
+        .unwrap();
     let manifest = dir.path().join("Extended.edaproj");
     eda_format::project_io::save_all(&manifest, engine.snapshot()).unwrap();
     let saved = eda_format::project_io::load_project(&manifest).unwrap();

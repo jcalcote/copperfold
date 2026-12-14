@@ -1717,6 +1717,22 @@ fn populated_board_exports_copper_silkscreen_drill_and_revision_report() {
             },
         )
         .expect("ECO");
+    // ECO stages components outside the outline. Place one before checking its ink.
+    engine
+        .execute(
+            engine.revision(),
+            Command::MovePcbComponent {
+                component_id: engine.snapshot().pcb.components[0].id,
+                position: Coordinate {
+                    x: "10".into(),
+                    y: "10".into(),
+                    unit: Unit::Millimeter,
+                },
+                rotation: 0,
+                bottom: false,
+            },
+        )
+        .unwrap();
     let folder = std::env::temp_dir().join(format!("eda-output-{}", Id::new_v4()));
     let manifest =
         export::generate(engine.snapshot(), engine.revision(), &folder).expect("generate");

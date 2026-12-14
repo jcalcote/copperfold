@@ -1,3 +1,4 @@
+mod silkscreen;
 use crate::checks::drc;
 use crate::geometry::{P, Shape, copper};
 use eda_model::{Id, ProjectRevision, ProjectState};
@@ -548,6 +549,9 @@ pub fn generate(
                         }));
                     }
                 }
+            }
+            if silk {
+                items = silkscreen::clip(items, &state.pcb.board.outline)?;
             }
             if layer.ends_with("_copper") {
                 let fills = crate::pours::fill(state);

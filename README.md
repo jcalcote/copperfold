@@ -59,6 +59,8 @@ Model availability and supported geometry vary by part. After acquisition, the p
 - **PCB.** Review the ECO, place footprints, route manually across two copper layers, slide traces and inspect clearance feedback. During placement, wiring, footprint movement or routing, press **Tab** over the canvas to pause for Properties. Resume to continue the pending edit. **Shift+F1** shows shortcuts for the current stage. [Desktop interaction checks](docs/verification/logic-light/interactions.md)
 - **Verification and outputs.** Run schematic validation and board design-rule checks, locate findings, and generate Gerber, NC drill, BOM, pick-and-place and assembly outputs through an Output Job. Assembly variants can change fitted parts and their reported values. [Output formats](docs/specs/outputs.md) · [Assembly variants](docs/specs/assembly-variants.md)
 
+**Silkscreen at the board edge.** The PCB editor shows the entire footprint, including any intentional overhang such as a module antenna. When exporting top and bottom Gerbers, Copperfold clips silkscreen to the board outline. Marks entirely outside the board disappear from the plot. The footprint and component placement stay unchanged. Check your fabricator’s required edge clearance separately. [Silkscreen export details](docs/specs/outputs.md#silkscreen-at-the-board-edge)
+
 ## Use the CLI or connect an agent
 
 The desktop, CLI and built-in Model Context Protocol (MCP) server share one Rust engine and one project session. An attached agent can change a design while you watch and undo its edits. With the Power IO copy above, run:
