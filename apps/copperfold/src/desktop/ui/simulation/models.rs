@@ -76,6 +76,21 @@ pub(super) fn editor(
     message: &mut String,
 ) {
     ui.horizontal_wrapped(|ui| {
+        ui.menu_button("Generic model…", |ui| {
+            for t in sim::generic::LIBRARY {
+                if ui.button(t.name).on_hover_text(t.note).clicked() {
+                    let vals = t.defaults.iter().map(|x| x.1).collect::<Vec<_>>();
+                    match t
+                        .asset(&vals)
+                        .and_then(|asset| Assignment::suggest(asset, part))
+                    {
+                        Ok(m) => b.model = Model::Spice(Box::new(m)),
+                        Err(e) => *message = e.to_string(),
+                    }
+                    ui.close();
+                }
+            }
+        });
         if ui.button("Load SPICE file…").clicked()
             && let Some(path) = rfd::FileDialog::new()
                 .add_filter("SPICE", spice::EXTENSIONS)
@@ -119,6 +134,39 @@ pub(super) fn editor(
     let Model::Spice(m) = &mut b.model else {
         return;
     };
+    if let Some(t) = sim::generic::LIBRARY
+        .iter()
+        .find(|t| m.asset.source == format!("Generic {}.lib", t.name))
+    {
+        let mut values = m
+            .asset
+            .contents
+            .lines()
+            .filter_map(|line| {
+                line.strip_prefix(".param ")?
+                    .split_once('=')?
+                    .1
+                    .parse::<f64>()
+                    .ok()
+            })
+            .collect::<Vec<_>>();
+        if t.asset(&values).is_ok_and(|a| a == m.asset) {
+            ui.weak(t.note);
+            ui.horizontal_wrapped(|ui| {
+                let before = values.clone();
+                for ((name, _), v) in t.defaults.iter().zip(&mut values) {
+                    number(ui, name, v);
+                }
+                if values != before {
+                    m.reviewed = false;
+                    match t.asset(&values) {
+                        Ok(asset) => m.asset = asset,
+                        Err(e) => *message = e.to_string(),
+                    }
+                }
+            });
+        }
+    }
     let def = match spice::definition(&m.asset) {
         Ok(d) if d.terminals.len() == m.pins.len() => d,
         _ => {

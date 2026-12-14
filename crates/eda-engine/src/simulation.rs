@@ -1,5 +1,6 @@
 //! Small simulation test benches. Build numeric SPICE statements exclusively
 //! from the compiled schematic and typed options. Never interpolate project text.
+pub mod generic;
 pub mod spice;
 use anyhow::{Context, Result, bail, ensure};
 use eda_model::{Id, Point, ProjectState};
@@ -190,6 +191,8 @@ pub struct Source {
     pub dc: f64,
     pub ac: f64,
     pub pulse: bool,
+    pub sine: bool,
+    pub pattern: String,
     pub high: f64,
     pub period: f64,
 }
@@ -202,6 +205,8 @@ impl Default for Source {
             dc: 0.,
             ac: 1.,
             pulse: false,
+            sine: false,
+            pattern: String::new(),
             high: 3.3,
             period: 0.01,
         }
@@ -251,6 +256,7 @@ pub struct Setup {
     pub ground: String,
     pub sources: Vec<Source>,
     pub probes: Vec<String>,
+    pub differential: Vec<[String; 2]>,
     pub voltage_anchors: BTreeMap<String, (Id, Point)>,
     pub currents: Vec<PinProbe>,
     pub analysis: Analysis,
@@ -268,6 +274,7 @@ impl Default for Setup {
             ground: "GND".into(),
             sources: vec![Source::default()],
             probes: vec![],
+            differential: vec![],
             voltage_anchors: Default::default(),
             currents: vec![],
             analysis: Analysis::OperatingPoint,
@@ -362,7 +369,12 @@ pub fn prepare(parts: &Catalog, s: &Setup) -> Result<Deck> {
     let mut edges = vec![];
     let mut dc_paths = vec![];
     for b in &s.parts {
-        ensure!(refs.insert(&b.reference), "Duplicate model {}", b.reference);
+        let pins = b.pins().into_iter().collect::<BTreeSet<_>>();
+        ensure!(
+            refs.insert((&b.reference, pins)),
+            "Duplicate channel pin set on {}",
+            b.reference
+        );
         let part = parts
             .get(&b.reference)
             .with_context(|| format!("Unknown part {}", b.reference))?;
@@ -420,6 +432,7 @@ pub fn prepare(parts: &Catalog, s: &Setup) -> Result<Deck> {
         pending.len() == s.currents.len() && pending.len() <= 32,
         "Duplicate or excessive pin probes"
     );
+    let mut sensors = BTreeMap::new();
     for (i, (b, (nets, def))) in s.parts.iter().zip(&edges).enumerate() {
         // A zero-volt series source measures current into the chosen terminal.
         // Use generated node names only; source text never includes user labels.
@@ -429,6 +442,9 @@ pub fn prepare(parts: &Catalog, s: &Setup) -> Result<Deck> {
                 pin: pin.into(),
             };
             let node = &names[net];
+            if let Some(sensor) = sensors.get(&probe) {
+                return String::clone(sensor);
+            }
             if !pending.remove(&probe) {
                 return node.clone();
             }
@@ -443,6 +459,7 @@ pub fn prepare(parts: &Catalog, s: &Setup) -> Result<Deck> {
                 });
                 pin_power.push((probe.label(), voltage, probe.power_label()));
             }
+            sensors.insert(probe, format!("x{key}"));
             format!("x{key}")
         };
         if let Some(d) = def {
@@ -477,6 +494,9 @@ pub fn prepare(parts: &Catalog, s: &Setup) -> Result<Deck> {
             }
         };
     }
+    if s.analysis == Analysis::Transient && (text.contains(" SW(") || text.contains(" CSW(")) {
+        text += ".options method=gear maxord=2\n";
+    }
     if let Some(pin) = pending.first() {
         bail!(
             "{} pin {} is outside the selected models",
@@ -502,6 +522,34 @@ pub fn prepare(parts: &Catalog, s: &Setup) -> Result<Deck> {
             labels.insert(format!("i(v{i})"), format!("I(V{}) [A]", i + 1));
         }
         text += &format!("{prefix}{i} {p} {n} DC {:e} AC {:e}", src.dc, src.ac);
+        ensure!(
+            u8::from(src.pulse) + u8::from(src.sine) + u8::from(!src.pattern.is_empty()) <= 1,
+            "Choose one waveform"
+        );
+        if src.sine || !src.pattern.is_empty() {
+            let t = src.period;
+            ensure!(
+                t.is_finite() && t > 0. && t.recip().is_finite() && src.high.is_finite(),
+                "Invalid waveform period or amplitude"
+            );
+            if src.sine {
+                text += &format!(" SIN({:e} {:e} {:e})", src.dc, src.high, t.recip());
+            } else {
+                ensure!(
+                    src.pattern.len() <= 256
+                        && src.pattern.bytes().all(|b| b == b'0' || b == b'1')
+                        && (t * 256.).is_finite(),
+                    "Use 1–256 binary digits"
+                );
+                text += " PWL(";
+                for (k, bit) in src.pattern.bytes().enumerate() {
+                    let value = if bit == b'1' { src.high } else { src.dc };
+                    let start = t * k as f64;
+                    text += &format!(" {:e} {value:e} {:e} {value:e}", start, start + t * 0.999);
+                }
+                text += ")";
+            }
+        }
         if src.pulse {
             let t = src.period;
             ensure!(
@@ -535,6 +583,18 @@ pub fn prepare(parts: &Catalog, s: &Setup) -> Result<Deck> {
         seen.len() == nodes.len(),
         "Missing DC path to the reference node. Capacitors and current sources cannot set DC potential."
     );
+    ensure!(s.differential.len() <= 16, "Too many differential probes");
+    let mut pairs = BTreeSet::new();
+    for (i, [a, b]) in s.differential.iter().enumerate() {
+        ensure!(
+            a != b && pairs.insert((a, b)),
+            "Choose different nodes and unique differential pairs"
+        );
+        let p = names.get(a).context("Missing differential + node")?;
+        let n = names.get(b).context("Missing differential − node")?;
+        text += &format!("Ediff{i} diff{i} 0 {p} {n} 1\n");
+        labels.insert(format!("v(diff{i})"), format!("{a} − {b} [V]"));
+    }
     for probe in &s.probes {
         let name = names
             .get(probe)

@@ -23,3 +23,4 @@ Each dated ADR records a decision, its reason, consequences, and the specificati
 | [0017](0017-scoped-simulation.md) | Explicit schematic scopes and typed, reusable test setups run in batch ngspice. |
 | [0018](0018-simulation-probes-and-runtime.md) | Package the batch solver and keep physical probe selections in each simulation setup. |
 | [0019](0019-simulation-assets.md) | Keep SPICE candidates with symbols and reviewed assignments with experiments. |
+| [0020](0020-simulation-channels.md) | Assign channels independently and measure shared physical pins once. |

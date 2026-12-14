@@ -385,3 +385,196 @@ fn transistor_terminals_drive_mapped_devices() {
         assert!((-0.01..-0.0001).contains(&current), "{model}: {current}");
     }
 }
+
+#[test]
+fn generic_models_and_hierarchy_are_bounded() {
+    for t in generic::LIBRARY {
+        let a = t
+            .asset(&t.defaults.iter().map(|p| p.1).collect::<Vec<_>>())
+            .unwrap_or_else(|e| panic!("{}: {e}", t.name));
+        assert!(spice::definition(&a).unwrap().terminals.len() >= 2);
+    }
+    for bad in [
+        ".subckt a p n\nX1 p n a\n.ends",
+        ".subckt a p n\nB1 p n V=shell(1)\n.ends",
+        ".param A={1/0}\n.model X D(IS={A})",
+    ] {
+        assert!(spice::discover("bad", bad).is_err());
+    }
+}
+
+#[test]
+#[ignore = "requires ngspice"]
+fn hierarchical_parameters_are_instance_local() {
+    let (p, mut s) = divider();
+    let Model::Spice(m) = &mut s.parts[0].model else {
+        panic!()
+    };
+    m.asset = spice::discover(
+        "nested.lib",
+        ".subckt CELL A B PARAMS: R=1K
+ R1 A X {R/2}
+ R2 X B {R/2}
+ .ends
+ .subckt TOP H T L
+ X1 H T CELL R=3K
+ X2 T L CELL
+ .ends",
+    )
+    .unwrap()
+    .into_iter()
+    .find(|m| m.definition == "TOP")
+    .unwrap();
+    let plot = prepare(&p, &s).unwrap().run().unwrap();
+    assert!(plot.comparisons[0].passed);
+}
+
+fn template(name: &str, reference: &str, pins: &str) -> Binding {
+    let t = generic::LIBRARY.iter().find(|t| t.name == name).unwrap();
+    let asset = t
+        .asset(&t.defaults.iter().map(|x| x.1).collect::<Vec<_>>())
+        .unwrap();
+    Binding {
+        reference: reference.into(),
+        positive: String::new(),
+        negative: String::new(),
+        model: Model::Spice(Box::new(spice::Assignment {
+            asset,
+            pins: pins.split_whitespace().map(String::from).collect(),
+            reviewed: true,
+        })),
+    }
+}
+fn numbered(nets: &[&str]) -> Part {
+    Part {
+        value: String::new(),
+        pins: nets
+            .iter()
+            .enumerate()
+            .map(|(i, n)| ((i + 1).to_string(), n.to_string()))
+            .collect(),
+    }
+}
+#[test]
+#[ignore = "requires ngspice"]
+fn switched_load_releases_and_shared_pin_measures_both_channels() {
+    let parts: Catalog = [
+        (
+            "U".into(),
+            numbered(&["EN", "OUT", "GND", "VCC", "EN", "OUT2"]),
+        ),
+        ("K".into(), numbered(&["VCC", "OUT", "LINE", "LOAD"])),
+        ("J".into(), numbered(&["LOAD", "GND"])),
+        ("J2".into(), numbered(&["VCC", "OUT2"])),
+    ]
+    .into();
+    let mut s = Setup {
+        parts: vec![
+            template("Darlington sink", "U", "1 2 3 4"),
+            template("Darlington sink", "U", "5 6 3 4"),
+            template("Relay NO", "K", "1 2 3 4"),
+            template("Load", "J", "1 2"),
+            template("Load", "J2", "1 2"),
+        ],
+        sources: vec![
+            Source {
+                positive: "VCC".into(),
+                dc: 5.,
+                ..Default::default()
+            },
+            Source {
+                positive: "EN".into(),
+                pattern: "01110".into(),
+                ..Default::default()
+            },
+            Source {
+                positive: "LINE".into(),
+                sine: true,
+                high: 34.,
+                period: 1. / 60.,
+                ..Default::default()
+            },
+        ],
+        currents: vec![PinProbe {
+            reference: "U".into(),
+            pin: "3".into(),
+        }],
+        differential: vec![["LOAD".into(), "GND".into()]],
+        analysis: Analysis::Transient,
+        stop: 0.06,
+        step: 2e-5,
+        ..Default::default()
+    };
+    let plot = prepare(&parts, &s).unwrap().run().unwrap();
+    let value = |label: &str, at: f64| {
+        plot.traces
+            .iter()
+            .find(|t| t.label == label)
+            .unwrap()
+            .values[plot.axis.partition_point(|t| *t < at)]
+    };
+    assert!(value("LOAD − GND [V]", 0.005).abs() < 0.001);
+    assert!(value("LOAD − GND [V]", 0.021) > 33.);
+    assert!(value("LOAD − GND [V]", 0.051).abs() < 0.001);
+    assert!((value("I(U-3) [A]", 0.03) + 5. / 73. + 5. / 250. + 6.6 / 2700.).abs() < 1e-5);
+    s.parts.push(s.parts[0].clone());
+    assert!(prepare(&parts, &s).is_err());
+}
+#[test]
+#[ignore = "requires ngspice"]
+fn current_switch_and_behavioral_sources_run() {
+    for (model, expected) in [("Optotriac approximation", 5.), ("Comparator", 3.3)] {
+        let parts: Catalog = [
+            ("U".into(), numbered(&["IN", "GND", "OUT", "GND"])),
+            (
+                "R".into(),
+                Part {
+                    value: "1k".into(),
+                    ..numbered(&["VCC", "OUT"])
+                },
+            ),
+        ]
+        .into();
+        let mut s = Setup {
+            parts: vec![
+                template(model, "U", "1 2 3 4"),
+                Binding::suggest("R", &parts["R"]).unwrap(),
+            ],
+            sources: vec![
+                Source {
+                    positive: "IN".into(),
+                    current: model.starts_with("Opto"),
+                    dc: if model.starts_with("Opto") {
+                        -0.001
+                    } else {
+                        1.
+                    },
+                    ..Default::default()
+                },
+                Source {
+                    positive: "VCC".into(),
+                    dc: 5.,
+                    ..Default::default()
+                },
+            ],
+            probes: vec!["OUT".into()],
+            ..Default::default()
+        };
+        let read = |s: &Setup| {
+            prepare(&parts, s)
+                .unwrap()
+                .run()
+                .unwrap()
+                .traces
+                .into_iter()
+                .find(|t| t.label == "OUT [V]")
+                .unwrap()
+                .values[0]
+        };
+        assert!((read(&s) - expected).abs() < 0.1);
+        if model.starts_with("Opto") {
+            s.sources[0].dc = -0.01;
+            assert!(read(&s) < 0.06);
+        }
+    }
+}

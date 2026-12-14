@@ -608,3 +608,12 @@ Public references reviewed 2026-12-14 include [Altium probe targets and current 
 ### 0.3.0 backlog · component authoring · requested 2026-12-14
 
 Separate from simulation execution. A designer should be able to create and edit their own schematic symbol, PCB footprint, 3D model and SPICE model, associate them with a part, verify pin/pad/terminal mappings and placement, save, reopen and reuse the part. Include creating original geometry, beyond attaching existing files. Reuse simulation definitions and provenance. Research the corresponding Altium library editors before specifying interactions. Design-result and interaction checks pending.
+
+### Generic devices and repeated drivers · Linux · 2026-12-14
+
+[Altium simulation preparation](https://www.altium.com/documentation/altium-designer/circuit-simulation/verifying-preparing-project) and [analysis setup](https://www.altium.com/documentation/altium-designer/circuit-simulation/configuring-running), reviewed 2026-12-14.
+
+| Check | Evidence and remaining gaps |
+|---|---|
+| Design result | On a private HVACcine copy, drove U1 channels with 3.3 V patterns offset by 10 ms. Five relay models switched 240 Ω loads on a 24 V RMS 60 Hz source and released. Zone 0 reached 68.49 mA coil current and 33.93 V peak across J1. A 1 GΩ numerical reference anchors AC common. Illustrative parameters only. No bench verification, actual motor, I/O expander logic or supply dynamics. Independent engine tests exercise shared pin current, relay release, scope expansion, current switches and behavioral sources. |
+| Interaction | On an isolated X11 desktop, F9 ran the one-zone setup. Clicked J1 differential trace and sampled the sine wave with the cursor. Observed off, on and off intervals. Template editing, adding channels and choosing source modes by mouse, alternate menu paths and context actions remain unverified. |

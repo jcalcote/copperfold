@@ -455,6 +455,7 @@ impl Dashboard {
         ui.separator();
         ui.strong("Pin assignments");
         let mut remove = None;
+        let mut duplicate = None;
         for (i, b) in self.setup.parts.iter_mut().enumerate() {
             if !q.is_empty()
                 && !b.reference.to_lowercase().contains(&q)
@@ -471,6 +472,11 @@ impl Dashboard {
                         remove = Some(i);
                     }
                     ui.strong(&b.reference);
+                    if matches!(b.model, Model::Spice(_)) && ui.small_button("+ Channel").on_hover_text("Copy this model and remap its signal pins. Shared pins measure total current.").clicked(){
+                        let mut next=b.clone();
+                        if let Model::Spice(m)=&mut next.model{m.reviewed=false}
+                        duplicate=Some(next);
+                    }
                     let Some(part) = self.parts.get(&b.reference) else {
                         ui.label("Missing component");
                         return;
@@ -528,6 +534,9 @@ impl Dashboard {
         if let Some(i) = remove {
             self.setup.parts.remove(i);
         }
+        if let Some(b) = duplicate {
+            self.setup.parts.push(b)
+        }
     }
     fn prepare_ui(&mut self, ui: &mut egui::Ui) {
         if self.setup.analysis == Analysis::OperatingPoint && !self.setup.dc_checks.is_empty() {
@@ -581,10 +590,44 @@ impl Dashboard {
                     ui.horizontal_wrapped(|ui| {
                         number(ui, if s.current { "DC (A)" } else { "DC (V)" }, &mut s.dc);
                         number(ui, "AC magnitude", &mut s.ac);
-                        ui.checkbox(&mut s.pulse, "Pulse");
-                        if s.pulse {
-                            number(ui, "High", &mut s.high);
-                            number(ui, "Period (s)", &mut s.period);
+                        let mode = if s.pulse {
+                            1
+                        } else if s.sine {
+                            2
+                        } else if !s.pattern.is_empty() {
+                            3
+                        } else {
+                            0
+                        };
+                        for (k, name) in ["DC", "Pulse", "Sine", "Digital pattern"]
+                            .iter()
+                            .enumerate()
+                        {
+                            if ui.selectable_label(k == mode, *name).clicked() && mode != k {
+                                s.pulse = k == 1;
+                                s.sine = k == 2;
+                                s.pattern = if k == 3 { "0101".into() } else { String::new() };
+                            }
+                        }
+                        if mode != 0 {
+                            number(ui, if s.sine { "Peak" } else { "High" }, &mut s.high);
+                            number(
+                                ui,
+                                if mode == 3 {
+                                    "Bit time (s)"
+                                } else {
+                                    "Period (s)"
+                                },
+                                &mut s.period,
+                            );
+                        }
+                        if mode == 3 {
+                            ui.label("Bits · hold last");
+                            if ui.text_edit_singleline(&mut s.pattern).lost_focus()
+                                && s.pattern.is_empty()
+                            {
+                                s.pattern = "0".into()
+                            }
                         }
                     });
                 });
@@ -609,6 +652,30 @@ impl Dashboard {
             ui.horizontal(|ui| {
                 ui.label(format!("Current into {} pin {}", pin.reference, pin.pin));
                 !ui.small_button("Remove").clicked()
+            })
+            .inner
+        });
+        if ui.button("+ Differential voltage").clicked() {
+            self.setup.differential.push([
+                nets.iter()
+                    .find(|n| **n != self.setup.ground)
+                    .cloned()
+                    .unwrap_or_default(),
+                self.setup.ground.clone(),
+            ]);
+        }
+        let mut i = 0;
+        self.setup.differential.retain_mut(|[p, n]| {
+            i += 1;
+            ui.push_id(("diff", i), |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("+");
+                    choose(ui, "positive", p, &nets);
+                    ui.label("−");
+                    choose(ui, "negative", n, &nets);
+                    !ui.small_button("Remove pair").clicked()
+                })
+                .inner
             })
             .inner
         });

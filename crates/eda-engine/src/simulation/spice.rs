@@ -1,5 +1,6 @@
 //! Parse a deliberately small numeric SPICE dialect. A downloaded file is data.
 //! Only allow-listed devices, generated identifiers and parsed numbers reach ngspice.
+mod expand;
 use super::*;
 pub use eda_model::schematic::SpiceAsset;
 use sha2::{Digest, Sha256};
@@ -27,6 +28,7 @@ pub struct Definition {
 }
 #[derive(Debug)]
 struct Device {
+    id: String,
     kind: char,
     nodes: Vec<String>,
     value: String,
@@ -167,6 +169,8 @@ fn numeric(s: &str) -> Result<f64> {
 fn primitive(kind: &str, attrs: &[&str]) -> Result<Primitive> {
     let (kind, device, pins, keys): (&'static str, char, &'static [&'static str], &str) = match kind
     {
+        "SW" => ("SW", 'S', &["P", "N", "CP", "CN"], "RON ROFF VT VH"),
+        "CSW" => ("CSW", 'W', &[], "RON ROFF IT IH"),
         "D" => (
             "D",
             'D',
@@ -203,7 +207,7 @@ fn primitive(kind: &str, attrs: &[&str]) -> Result<Primitive> {
         if key == "LEVEL" {
             ensure!(v == 1., "Only level 1 MOS models supported")
         }
-        if matches!(key, "IS" | "N" | "BF" | "BR" | "KP") {
+        if matches!(key, "RON" | "ROFF" | "IS" | "N" | "BF" | "BR" | "KP") {
             ensure!(v > 0., "{key} must be positive")
         }
         params += &format!(" {key}={v:e}");
@@ -238,7 +242,7 @@ fn parse(text: &str) -> Result<Vec<Definition>> {
     let mut current: Option<Definition> = None;
     let mut names = BTreeSet::new();
     let mut devices = BTreeSet::new();
-    for line in lines {
+    for line in expand::flatten(lines)? {
         let upper = line.to_ascii_uppercase();
         let mut tokens = upper.split_whitespace();
         let cmd = tokens.next().context("Empty SPICE statement")?;
@@ -312,32 +316,50 @@ fn parse(text: &str) -> Result<Vec<Definition>> {
                 ensure!(devices.insert(cmd.to_owned()), "Duplicate device {cmd}");
                 let kind = cmd.chars().next().unwrap();
                 let count = match kind {
-                    'R' | 'C' | 'L' | 'D' => 2,
+                    'R' | 'C' | 'L' | 'D' | 'B' | 'V' | 'I' | 'W' => 2,
                     'Q' => 3,
-                    'E' | 'G' | 'M' => 4,
+                    'E' | 'G' | 'M' | 'S' => 4,
                     _ => bail!("Unsupported subcircuit statement {cmd}"),
                 };
                 ensure!(
-                    args.len() == count + 1,
+                    if kind == 'B' {
+                        args.len() > count
+                    } else {
+                        args.len() == count + 1 + usize::from(kind == 'W')
+                    },
                     "Expected {count} nodes and one value or model for {cmd}"
                 );
                 for arg in &args[..count] {
                     ident(arg)?
                 }
-                let value = if matches!(kind, 'D' | 'Q' | 'M') {
-                    ident(args[count])?;
-                    args[count].into()
+                let mut nodes = args[..count]
+                    .iter()
+                    .map(|v| v.to_string())
+                    .collect::<Vec<_>>();
+                let value = if kind == 'B' {
+                    let expr = args[count..].join("");
+                    let parsed = expand::behavior(&expr, &mut nodes)?;
+                    format!("{}{}", &expr[..2], parsed)
+                } else if matches!(kind, 'D' | 'Q' | 'M' | 'S' | 'W') {
+                    if kind == 'W' {
+                        ident(args[2])?;
+                        nodes.push(args[2].into());
+                    }
+                    let key = args.last().unwrap();
+                    ident(key)?;
+                    key.to_string()
                 } else {
                     let v = numeric(args[count])?;
                     ensure!(
-                        matches!(kind, 'E' | 'G') || v > 0.,
+                        matches!(kind, 'E' | 'G' | 'V' | 'I') || v > 0.,
                         "Expected positive passive value"
                     );
                     format!("{v:e}")
                 };
                 d.devices.push(Device {
+                    id: cmd.into(),
                     kind,
-                    nodes: args[..count].iter().map(|v| v.to_string()).collect(),
+                    nodes,
                     value,
                 });
             }
@@ -346,7 +368,15 @@ fn parse(text: &str) -> Result<Vec<Definition>> {
     ensure!(current.is_none(), "Missing .ENDS");
     for d in &mut subs {
         for device in &d.devices {
-            if matches!(device.kind, 'D' | 'Q' | 'M') {
+            if matches!(device.kind, 'D' | 'Q' | 'M' | 'S' | 'W') {
+                if device.kind == 'W' {
+                    ensure!(
+                        d.devices
+                            .iter()
+                            .any(|x| x.kind == 'V' && x.id == device.nodes[2]),
+                        "Expected current sensing voltage source"
+                    );
+                }
                 let key = &device.value;
                 let m = d
                     .models
@@ -361,10 +391,14 @@ fn parse(text: &str) -> Result<Vec<Definition>> {
         }
     }
     for (name, m) in globals {
+        if m.device == 'W' {
+            continue;
+        }
         let terminals = m.pins.iter().map(|p| p.to_string()).collect::<Vec<_>>();
         subs.push(Definition {
             name: name.clone(),
             devices: vec![Device {
+                id: "primitive".into(),
                 kind: m.device,
                 nodes: terminals.clone(),
                 value: name.clone(),
@@ -395,17 +429,27 @@ impl Definition {
         }
         for (j, device) in self.devices.iter().enumerate() {
             deck += &format!("{}s{index}_{j}", device.kind);
-            for pin in &device.nodes {
+            let mut expr = device.value.clone();
+            for (k, pin) in device.nodes.iter().enumerate() {
+                if k == 2 && device.kind == 'W' {
+                    let sensor = self.devices.iter().position(|x| x.id == *pin).unwrap();
+                    deck += &format!(" Vs{index}_{sensor}");
+                    continue;
+                }
                 let n = nodes.len();
                 let id = nodes
                     .entry(pin.clone())
                     .or_insert_with(|| format!("u{index}_{n}"));
-                deck += &format!(" {id}");
+                if k >= 2 && device.kind == 'B' {
+                    expr = expr.replace(&format!("@{k}@"), id);
+                } else {
+                    deck += &format!(" {id}");
+                }
             }
-            let value = if matches!(device.kind, 'D' | 'Q' | 'M') {
+            let value = if matches!(device.kind, 'D' | 'Q' | 'M' | 'S' | 'W') {
                 &models[&device.value]
             } else {
-                &device.value
+                &expr
             };
             deck += &format!(" {value}\n");
         }
@@ -420,7 +464,8 @@ impl Definition {
         let mut graph: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
         for d in &self.devices {
             let pairs: &[(usize, usize)] = match d.kind {
-                'R' | 'L' | 'D' | 'E' => &[(0, 1)],
+                'B' if d.value.starts_with("V=") => &[(0, 1)],
+                'R' | 'L' | 'D' | 'E' | 'V' | 'S' | 'W' => &[(0, 1)],
                 'Q' => &[(0, 1), (1, 2)],
                 'M' => &[(0, 2), (2, 3)],
                 _ => &[],
