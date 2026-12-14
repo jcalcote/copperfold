@@ -218,8 +218,9 @@ fn definitions() -> Vec<Tool> {
         ("eda.variant_set_components","Edit fitted state or comment, or reset component variations by schematic ID.",vec!["expected_revision","variant_id","component_ids","change"]),
         ("eda.outputs_set_variant","Select a saved variant for assembly outputs. Null selects the base design.",vec!["expected_revision","variant_id"]),
         ("eda.history_actions","Describe the undo and redo tips, including action, origin and transaction ID.",vec![]),
-        ("eda.simulation_parts","List compiled part values, pins and simulation nets.",vec![]),
-        ("eda.simulation_fit_diode","Estimate IS and N at 27 C from a cited pair of forward voltages and currents. Supply fit {source, volts:[v1,v2], amps:[i1,i2], reviewed:false}. Requires human review.",vec!["fit"]),
+        ("eda.simulation_parts","List compiled part values, pins, simulation nets and available SPICE definition names.",vec![]),
+        ("eda.simulation_models","Get proposed unreviewed SPICE assignments with source, digest and terminal order for one physical part.",vec!["reference"]),
+        ("eda.simulation_fit_diode","Generate an unreviewed SPICE diode asset and estimate IS and N at 27 C from a cited pair of forward voltages and currents. Supply fit {source, volts:[v1,v2], amps:[i1,i2], reviewed:false}. Requires human review.",vec!["fit"]),
         ("eda.simulation_run","Run a typed simulation setup against the current schematic without saving it. No raw SPICE accepted.",vec!["setup"]),
         ("eda.project_get", "Read the project tree and revision token.", vec![]),
         ("eda.pcb_set_via_tenting","Cover or expose selected vias on each face; null leaves that face unchanged.",vec!["expected_revision","via_ids","top","bottom"]),
@@ -371,11 +372,27 @@ impl EdaMcp {
             "eda.simulation_fit_diode" => {
                 let fit:eda_engine::simulation::Fit=serde_json::from_value(args.remove("fit").ok_or("missing fit")?).map_err(|e|e.to_string())?;
                 let (sat,n)=fit.parameters().map_err(|e|e.to_string())?;
-                return Ok(CallToolResult::structured(json!({"source":fit.source,"is_amps":sat,"n":n,"confidence":"two-point approximation, forward region only","reviewed":false})));
+                let candidate=eda_engine::simulation::spice::fitted_diode(&fit).map_err(|e|e.to_string())?;
+                return Ok(CallToolResult::structured(json!({"spice_asset":candidate,"source":fit.source,"is_amps":sat,"n":n,"confidence":"two-point approximation, forward region only","reviewed":false})));
             }
-            "eda.simulation_parts"|"eda.simulation_run" => {
-                let parts=eda_engine::simulation::catalog(&self.client.snapshot().map_err(|e|e.to_string())?);
-                if name=="eda.simulation_parts"{return Ok(CallToolResult::structured(json!({"parts":parts})));}
+            "eda.simulation_parts"|"eda.simulation_models"|"eda.simulation_run" => {
+                let (parts, targets)=eda_engine::simulation::schematic_targets(&self.client.snapshot().map_err(|e|e.to_string())?);
+                if name=="eda.simulation_parts"{
+                    let definitions=targets.models.iter().map(|(reference,assets)|(reference,assets.iter().map(|a| &a.definition).collect::<Vec<_>>())).collect::<std::collections::BTreeMap<_,_>>();
+                    return Ok(CallToolResult::structured(json!({"parts":parts,"spice_models":definitions})));
+                }
+                if name=="eda.simulation_models" {
+                    use eda_engine::simulation::spice;
+                    let reference=args.get("reference").and_then(|s|s.as_str()).ok_or("missing reference")?;
+                    let part=parts.get(reference).ok_or("unknown reference")?;
+                    let mut models=Vec::new();
+                    for asset in targets.models.get(reference).into_iter().flat_map(|a|a.iter()){
+                        let terminals=spice::definition(asset).map_err(|e|e.to_string())?.terminals;
+                        let proposed=spice::Assignment::suggest(asset.clone(),part).map_err(|e|e.to_string())?;
+                        models.push(json!({"terminals":terminals,"assignment":proposed}));
+                    }
+                    return Ok(CallToolResult::structured(json!({"reference":reference,"models":models})));
+                }
                 let setup=serde_json::from_value(args.remove("setup").ok_or("missing setup")?).map_err(|e|e.to_string())?;
                 let result=eda_engine::simulation::prepare(&parts,&setup).and_then(|d|d.run()).map_err(|e|format!("{e:#}"))?;
                 return Ok(CallToolResult::structured(json!(result)));

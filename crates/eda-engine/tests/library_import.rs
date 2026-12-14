@@ -455,8 +455,18 @@ fn kicad_zip_and_folder_preserve_geometry_and_project_owned_model() {
         &fixture_path().with_file_name("copperfold-kicad-sample"),
         &source,
     );
+    let sym = source.join("CF-D2.kicad_sym");
+    fs::write(
+        &sym,
+        fs::read_to_string(&sym).unwrap().replace(
+            "(property \"MP\"",
+            "(property \"Sim.Pins\" \"A=A K=K\") (property \"MP\"",
+        ),
+    )
+    .unwrap();
     let model = "ISO-10303-21;\nEND-ISO-10303-21;";
     fs::write(source.join("CF-D2.step"), model).unwrap();
+    fs::write(source.join("CF-D2.lib"), ".model CF-D2 D(IS=1n N=1.7)").unwrap();
     let archive = dir.path().join("renamed.zip");
     let mut zip = zip::ZipWriter::new(fs::File::create(&archive).unwrap());
     for entry in fs::read_dir(&source).unwrap() {
@@ -472,6 +482,21 @@ fn kicad_zip_and_folder_preserve_geometry_and_project_owned_model() {
     let reader = |path: &Path| open_source("kicad", path.to_str().unwrap()).unwrap();
     let part = reader(&archive).resolve("CF-D2").unwrap();
     assert_eq!(reader(&source).resolve("CF-D2").unwrap(), part);
+    assert_eq!(
+        reader(&archive).simulation_models("CF-D2").unwrap(),
+        part.simulation_models()
+    );
+    assert_eq!(part.simulation_models()[0].definition, "CF-D2");
+    assert_eq!(part.simulation_models()[0].pin_hints["K"], "K");
+    fs::write(source.join("CF-D2.lib"), ".include other.lib").unwrap();
+    let skipped = reader(&source).resolve("CF-D2").unwrap();
+    assert!(skipped.simulation_models().is_empty());
+    assert!(
+        skipped
+            .notices
+            .iter()
+            .any(|s| s.contains("Simulation model skipped"))
+    );
     assert_eq!(part.symbol.import.as_ref().unwrap().provider, "kicad");
     let legacy_source = open_source("snapmagic", archive.to_str().unwrap()).unwrap();
     assert_eq!(legacy_source.resolve("CF-D2").unwrap(), part);
@@ -525,6 +550,10 @@ fn kicad_zip_and_folder_preserve_geometry_and_project_owned_model() {
         .iter()
         .find(|s| s.id == part.symbol.id)
         .unwrap();
+    assert_eq!(
+        restored.import.as_ref().unwrap().spice_models,
+        part.simulation_models()
+    );
     assert_eq!(
         restored
             .import

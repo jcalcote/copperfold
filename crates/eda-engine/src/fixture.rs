@@ -458,6 +458,7 @@ fn build_power_io(starter_library: bool) -> ProjectState {
             annotations: vec![],
             artwork: vec![],
             import: starter_library.then(|| eda_model::schematic::ImportOrigin {
+                spice_models: vec![],
                 provider: STARTER_PROVIDER.into(),
                 device_key: format!("power-io/{}", part.designator),
                 revision: "1".into(),

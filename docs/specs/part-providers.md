@@ -10,12 +10,13 @@ Target for the 0.1.0 desktop workflow, specified 2026-12-10. The [library import
 
 ## Provider asset kinds
 
-The provider design reserves four asset kinds. Version 0.1.0 exposes three to the designer: schematic symbol, PCB footprint and datasheet. Dedicated 3D model discovery, download and preview are deferred. Availability is recorded **per part and per asset**. A distributor can contribute purchasing information even when it supplies zero files.
+The provider design reserves five asset kinds. Version 0.1.0 exposes three to the designer: schematic symbol, PCB footprint and datasheet. Dedicated 3D model discovery, download and preview are deferred. Availability is recorded **per part and per asset**. A distributor can contribute purchasing information even when it supplies zero files.
 
 | Kind | What the designer can select and download | Additional checks for use in the design |
 | --- | --- | --- |
 | Schematic symbol | Symbol definition, including all units and body styles of a multipart device | Preserve pin numbers, electrical roles, unit membership and artwork. |
 | PCB footprint | A particular package and land-pattern variant, including its pad numbering | Verify package, mapping, dimensions and supported fabrication geometry before placement. |
+| Simulation model | SPICE file and selected definition, currently from a local package or standalone file | Check digest, dialect, terminal order, operating range and [review](simulation.md) before use. |
 | 3D model (deferred) | A particular mechanical model, with its source format and package association | An explicit footprint association, units and placement transform are needed to attach it. An available STEP download makes no claim about rendering support. |
 | Datasheet | The selected document and representation, normally the manufacturer's original PDF. Label digitised Markdown separately when available. | Show publisher/source, document identity, revision and language when supplied. Several documents can belong to one orderable part. |
 
@@ -83,3 +84,9 @@ Record both design evidence and observed desktop gestures in the [workflow matri
 | LibrePCB and local files | The Catalog Power IO example embeds the identified CC0 LibrePCB models. The archive includes their license. Designers supply their own KiCad downloads, including those obtained from SnapMagic. The source archive's rights travel separately from Copperfold's software licenses. [Fixture provenance](../../fixtures/libraries/README.md) · [LibrePCB libraries](https://librepcb.org/libraries/) |
 
 The [desktop evidence](workflow-matrix.md#part-provider-integration--2026-12-10) covers the exact-MPN and two resistance searches through Datasheets.md. The resistor BOM contained the manufacturer identifiers. Supplier SKU selection for those two records, automatic joins across sources, multiple CAD variants and broader parametric coverage remain unverified.
+
+## Simulation attachments (2026-12-14)
+
+LibrarySource::simulation_models returns candidates for a record, empty by default. A KiCad archive or folder can supply lib, mod, mdl, ckt, sub, cir, sp, spi and spice files. Resolve Sim.Library or Spice_Lib_File inside the package, preferring an exact path over a unique basename. Otherwise match the stem to MP or symbol key. Sim.Name or Spice_Model selects a definition. Sim.Pins supplies suggested terminal mapping. Limit candidates to 64 definitions and 2 MiB of aggregate source per part. Invalid explicit associations produce a notice and leave CAD import available. Preview offers **Save model as…** independently of project import.
+
+The [Datasheets.md REST reference](https://datasheets.md/docs/api/rest) reviewed 2026-12-14 did not document a dedicated SPICE download. No online adapter advertises standalone SPICE retrieval. A datasheet link alone gives no evidence of model availability.

@@ -291,6 +291,7 @@ pub fn resistor_symbol(footprint_id: Id) -> Symbol {
         unit: None,
         pin_name_offset: None,
         import: Some(ImportOrigin {
+            spice_models: vec![],
             provider: crate::fixture::STARTER_PROVIDER.into(),
             device_key: "fixed-resistor".into(),
             prefix: "R".into(),

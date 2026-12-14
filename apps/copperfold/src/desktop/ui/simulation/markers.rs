@@ -21,9 +21,9 @@ impl Dashboard {
                 }
                 if !self.setup.parts.iter().any(|b| {
                     self.parts.get(&b.reference).is_some_and(|p| {
-                        [&b.positive, &b.negative]
-                            .iter()
-                            .any(|key| p.pins.get(*key) == Some(&site.net))
+                        b.pins()
+                            .into_iter()
+                            .any(|key| p.pins.get(key) == Some(&site.net))
                     })
                 }) {
                     return Err("Outside simulation scope · select the connected model in Models");
@@ -39,9 +39,12 @@ impl Dashboard {
             }
             ProbeTool::Current => {
                 let pin = site.pin.as_ref().ok_or("Choose a pin endpoint")?;
-                if !self.setup.parts.iter().any(|b| {
-                    b.reference == pin.reference && (b.positive == pin.pin || b.negative == pin.pin)
-                }) {
+                if !self
+                    .setup
+                    .parts
+                    .iter()
+                    .any(|b| b.reference == pin.reference && b.pins().contains(&pin.pin.as_str()))
+                {
                     return Err("Pin outside simulation scope · check Models and pin assignment");
                 }
                 if !self.setup.currents.contains(pin) {
@@ -419,6 +422,7 @@ mod tests {
         assert_eq!(d.setup.currents.len(), 1);
         assert!(sim::prepare(&d.parts, &d.setup).is_ok());
         d.plot = Some(Plot {
+            comparisons: vec![],
             analysis: Analysis::Ac,
             axis: vec![1., 10.],
             traces: vec![sim::Trace {

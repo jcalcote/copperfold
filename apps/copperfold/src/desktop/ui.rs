@@ -2160,6 +2160,15 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                 {
                     self.placed_part_picker(ui, &state, component);
                     self.probe_component_pins(ui, &state, component);
+                    let available = state
+                        .symbols
+                        .symbols
+                        .iter()
+                        .find(|s| s.id == component.symbol_id)
+                        .and_then(|s| s.import.as_ref())
+                        .map_or(0, |o| o.spice_models.len());
+                    self.simulation
+                        .component_models(ui, &component.designator, available);
                     if self.component_draft.as_ref().map(|draft| draft.id) != Some(component.id) {
                         self.component_draft = Some(ComponentDraft {
                             id: component.id,

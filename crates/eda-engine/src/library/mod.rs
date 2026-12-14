@@ -31,7 +31,14 @@ pub struct LibraryPart {
 }
 
 impl LibraryPart {
+    pub fn simulation_models(&self) -> &[eda_model::schematic::SpiceAsset] {
+        self.symbol.import.as_ref().map_or(&[], |o| &o.spice_models)
+    }
+
     pub fn validate(&self) -> Result<()> {
+        for model in self.simulation_models() {
+            crate::simulation::spice::definition(model)?;
+        }
         let origin = self
             .symbol
             .import
@@ -178,6 +185,10 @@ pub fn concave_fill_indices(points: &[eda_model::Point]) -> Result<Vec<usize>> {
 }
 
 pub trait LibrarySource {
+    /// Providers with independent electrical models can return them without a CAD pair.
+    fn simulation_models(&self, _key: &str) -> Result<Vec<eda_model::schematic::SpiceAsset>> {
+        Ok(vec![])
+    }
     fn search(&self, query: &str) -> Result<Vec<LibraryEntry>>;
     fn search_page(&self, query: &str, offset: usize) -> Result<Vec<LibraryEntry>> {
         Ok(self

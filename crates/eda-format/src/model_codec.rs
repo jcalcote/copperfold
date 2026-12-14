@@ -242,7 +242,9 @@ fn known_fields(kind: u8, stream: &str, tag: u16) -> Option<&'static [u16]> {
         (2, "Vias/Data", 45) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]),
         (2, "Rules/Data", 47) => Some(&[1, 2, 3, 4, 5]),
         (3, "Symbols/Data", 23) => Some(&[1]),
-        (3, "Symbols/Data", 20) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]),
+        (3, "Symbols/Data", 20) => {
+            Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17])
+        }
         (3, "Graphics/Data", 22) => Some(&[1, 2, 3, 4]),
         (3, "Pins/Data", 21) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]),
         (4, "Graphics/Data", 32) => Some(&[1, 2, 3, 4]),
@@ -786,6 +788,15 @@ pub fn encode_symbols(model: &SymbolLibrary) -> Result<NativeDocument, FormatErr
             ));
         }
         if let Some(origin) = &symbol.import {
+            if !origin.spice_models.is_empty() {
+                let mut field = text(
+                    17,
+                    &serde_json::to_string(&origin.spice_models)
+                        .map_err(|e| FormatError::Invalid(e.to_string()))?,
+                );
+                field.required = false;
+                fields.push(field);
+            }
             if let Some(notice) = &origin.source_notice {
                 let mut field = text(14, notice);
                 field.required = false;
@@ -886,6 +897,11 @@ pub fn decode_symbols(doc: &NativeDocument) -> Result<SymbolLibrary, FormatError
                     .unwrap_or_default(),
                 import: if row.fields.iter().any(|f| (2..=6).contains(&f.id)) {
                     Some(eda_model::schematic::ImportOrigin {
+                        spice_models: optional(row, 17, 5)?
+                            .map(serde_json::from_slice)
+                            .transpose()
+                            .map_err(|e| FormatError::Invalid(e.to_string()))?
+                            .unwrap_or_default(),
                         source_notice: row
                             .fields
                             .iter()

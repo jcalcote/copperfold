@@ -1,0 +1,5 @@
+* Project-owned three-terminal divider. Model pin order differs from the test symbol.
+.SUBCKT DIVIDER HI TAP LO
+Rtop HI TAP 3K
+Rbottom TAP LO 1K
+.ENDS DIVIDER

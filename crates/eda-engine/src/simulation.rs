@@ -1,5 +1,6 @@
 //! Small simulation test benches. Build numeric SPICE statements exclusively
 //! from the compiled schematic and typed options. Never interpolate project text.
+pub mod spice;
 use anyhow::{Context, Result, bail, ensure};
 use eda_model::{Id, Point, ProjectState};
 use serde::{Deserialize, Serialize};
@@ -23,6 +24,7 @@ pub fn catalog(s: &ProjectState) -> Catalog {
 
 #[derive(Default)]
 pub struct Targets {
+    pub models: BTreeMap<String, std::sync::Arc<[spice::SpiceAsset]>>,
     pub wires: BTreeMap<Id, String>,
     pub pins: BTreeMap<Id, Vec<(Point, String, String)>>,
 }
@@ -38,6 +40,27 @@ pub fn schematic_targets(s: &ProjectState) -> (Catalog, Targets) {
         .map(|c| (c.id, c))
         .collect();
     let mut parts = Catalog::new();
+    let assets: BTreeMap<_, _> = s
+        .symbols
+        .symbols
+        .iter()
+        .filter_map(|sym| {
+            let origin = sym.import.as_ref()?;
+            (!origin.spice_models.is_empty()).then(|| {
+                (
+                    sym.id,
+                    std::sync::Arc::<[spice::SpiceAsset]>::from(origin.spice_models.as_slice()),
+                )
+            })
+        })
+        .collect();
+    for c in refs.values() {
+        if let Some(models) = assets.get(&c.symbol_id) {
+            targets
+                .models
+                .insert(c.designator.clone(), (*models).clone());
+        }
+    }
     for net in crate::connectivity::compile_islands(&physical, true) {
         let name = match net.names.as_slice() {
             [name] => name.clone(),
@@ -119,8 +142,16 @@ pub enum Model {
     Capacitor,
     Inductor,
     Diode(Fit),
+    Spice(Box<spice::Assignment>),
 }
 impl Binding {
+    pub fn pins(&self) -> Vec<&str> {
+        match &self.model {
+            Model::Spice(m) => m.pins.iter().map(String::as_str).collect(),
+            _ => vec![&self.positive, &self.negative],
+        }
+    }
+
     pub fn suggest(reference: &str, part: &Part) -> Option<Self> {
         let model = match reference.chars().next()?.to_ascii_uppercase() {
             'R' => Model::Resistor,
@@ -197,8 +228,25 @@ impl PinProbe {
     }
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DcCheck {
+    pub trace: String,
+    pub expected: f64,
+    pub tolerance: f64,
+    pub source: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Comparison {
+    pub check: DcCheck,
+    pub simulated: f64,
+    pub passed: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Setup {
+    pub dc_checks: Vec<DcCheck>,
     pub parts: Vec<Binding>,
     pub ground: String,
     pub sources: Vec<Source>,
@@ -215,6 +263,7 @@ pub struct Setup {
 impl Default for Setup {
     fn default() -> Self {
         Self {
+            dc_checks: vec![],
             parts: vec![],
             ground: "GND".into(),
             sources: vec![Source::default()],
@@ -292,6 +341,7 @@ pub fn passive(raw: &str) -> Result<f64> {
 
 #[derive(Debug)]
 pub struct Deck {
+    dc_checks: Vec<DcCheck>,
     pub text: String,
     labels: BTreeMap<String, String>,
     pin_power: Vec<(String, Option<String>, String)>,
@@ -321,14 +371,28 @@ pub fn prepare(parts: &Catalog, s: &Setup) -> Result<Deck> {
                 .get(key)
                 .with_context(|| format!("{} pin {key} has no compiled net", b.reference))
         };
-        let a = pin(&b.positive)?;
-        let z = pin(&b.negative)?;
-        ensure!(a != z, "{} has shorted model pins", b.reference);
-        nodes.extend([a, z]);
-        edges.push((a, z));
-        if b.model != Model::Capacitor {
-            dc_paths.push((a, z));
-        }
+        let nets = b.pins().into_iter().map(pin).collect::<Result<Vec<_>>>()?;
+        let def = if let Model::Spice(m) = &b.model {
+            let d = m
+                .validate()
+                .with_context(|| format!("{} · {}", b.reference, m.asset.definition))?;
+            for (i, j) in d.dc_paths() {
+                dc_paths.push((nets[i], j.map_or(&s.ground, |idx| nets[idx])));
+            }
+            Some(d)
+        } else {
+            if b.model != Model::Capacitor {
+                dc_paths.push((nets[0], nets[1]));
+            }
+            None
+        };
+        ensure!(
+            nets.iter().any(|n| *n != nets[0]),
+            "{} has shorted model pins",
+            b.reference
+        );
+        nodes.extend(nets.iter().copied());
+        edges.push((nets, def));
     }
     ensure!(
         nodes.contains(&s.ground),
@@ -356,7 +420,7 @@ pub fn prepare(parts: &Catalog, s: &Setup) -> Result<Deck> {
         pending.len() == s.currents.len() && pending.len() <= 32,
         "Duplicate or excessive pin probes"
     );
-    for (i, (b, (a, z))) in s.parts.iter().zip(&edges).enumerate() {
+    for (i, (b, (nets, def))) in s.parts.iter().zip(&edges).enumerate() {
         // A zero-volt series source measures current into the chosen terminal.
         // Use generated node names only; source text never includes user labels.
         let mut terminal = |pin: &str, net: &String, side: &str| {
@@ -381,11 +445,24 @@ pub fn prepare(parts: &Catalog, s: &Setup) -> Result<Deck> {
             }
             format!("x{key}")
         };
-        let a = terminal(&b.positive, a, "p");
-        let z = terminal(&b.negative, z, "n");
+        if let Some(d) = def {
+            let terminals = b
+                .pins()
+                .into_iter()
+                .zip(nets)
+                .enumerate()
+                .map(|(k, (pin, net))| terminal(pin, net, &format!("t{k}")))
+                .collect::<Vec<_>>();
+            text += &d.emit(i, &terminals);
+            ensure!(text.len() <= 4 * 1024 * 1024, "Simulation deck too large");
+            continue;
+        }
+        let a = terminal(&b.positive, nets[0], "p");
+        let z = terminal(&b.negative, nets[1], "n");
         let raw = &parts[&b.reference].value;
         let v = || passive(raw).with_context(|| format!("{} value {raw}", b.reference));
         text += &match &b.model {
+            Model::Spice(_) => unreachable!("handled above"),
             Model::Resistor => format!("R{i} {a} {z} {:e}\n", v()?),
             Model::Capacitor => format!("C{i} {a} {z} {:e}\n", v()?),
             Model::Inductor => format!("L{i} {a} {z} {:e}\n", v()?),
@@ -503,7 +580,29 @@ pub fn prepare(parts: &Catalog, s: &Setup) -> Result<Deck> {
         }
     };
     text += ".end\n";
+    let dc_checks = if s.analysis == Analysis::OperatingPoint {
+        s.dc_checks.clone()
+    } else {
+        vec![]
+    };
+    ensure!(dc_checks.len() <= 32, "Too many DC checks");
+    for check in &dc_checks {
+        ensure!(
+            check.expected.is_finite()
+                && check.tolerance.is_finite()
+                && check.tolerance >= 0.
+                && !check.source.trim().is_empty(),
+            "DC checks need a source, finite target and nonnegative absolute tolerance"
+        );
+        ensure!(
+            labels.values().any(|l| l == &check.trace)
+                || pin_power.iter().any(|(_, _, l)| l == &check.trace),
+            "DC check needs an active trace: {}",
+            check.trace
+        );
+    }
     Ok(Deck {
+        dc_checks,
         text,
         labels,
         pin_power,
@@ -514,6 +613,7 @@ pub fn prepare(parts: &Catalog, s: &Setup) -> Result<Deck> {
 
 #[derive(Debug, Serialize)]
 pub struct Plot {
+    pub comparisons: Vec<Comparison>,
     pub axis: Vec<f64>,
     pub traces: Vec<Trace>,
     pub analysis: Analysis,
@@ -672,7 +772,24 @@ impl Deck {
                 phase_deg: vec![],
             });
         }
+        let comparisons = self
+            .dc_checks
+            .iter()
+            .map(|check| {
+                let simulated = traces
+                    .iter()
+                    .find(|t| t.label == check.trace)
+                    .context("Missing DC measurement")?
+                    .values[0];
+                Ok(Comparison {
+                    check: check.clone(),
+                    simulated,
+                    passed: (simulated - check.expected).abs() <= check.tolerance,
+                })
+            })
+            .collect::<Result<_>>()?;
         Ok(Plot {
+            comparisons,
             axis,
             traces,
             analysis: self.analysis,

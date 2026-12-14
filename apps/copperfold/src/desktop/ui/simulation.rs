@@ -1,5 +1,6 @@
 use super::*;
 mod markers;
+mod models;
 #[derive(Clone, Copy, PartialEq)]
 enum ProbeTool {
     Voltage,
@@ -15,6 +16,8 @@ use std::{collections::BTreeSet, path::PathBuf};
 pub(super) struct Dashboard {
     pub open: bool,
     initialized: bool,
+    focus_part: Option<String>,
+    file_models: HashMap<String, Vec<sim::spice::SpiceAsset>>,
     targets: sim::Targets,
     requested: Option<ProbeTool>,
     placing: Option<ProbeTool>,
@@ -66,6 +69,7 @@ impl DesktopApp {
         if !d.open && d.requested.is_none() {
             return;
         }
+        d.focus_model();
         let mut open = d.open;
         egui::Window::new("Simulation Dashboard")
             .open(&mut open)
@@ -209,6 +213,7 @@ impl Dashboard {
         match sim::load(&path) {
             Ok(s) => {
                 self.setup = s;
+                self.file_models.clear();
                 self.hidden = false;
                 self.file = path;
                 self.invalidate();
@@ -435,12 +440,11 @@ impl Dashboard {
                         .changed()
                     {
                         if use_part {
-                            let b = Binding::suggest(name, part).unwrap_or_else(|| Binding {
-                                reference: name.clone(),
-                                positive: part.pins.keys().next().unwrap().clone(),
-                                negative: part.pins.keys().nth(1).unwrap().clone(),
-                                model: empty_diode(),
-                            });
+                            let b = models::suggested(
+                                name,
+                                part,
+                                self.targets.models.get(name).map_or(&[][..], AsRef::as_ref),
+                            );
                             self.setup.parts.push(b);
                         } else {
                             self.setup.parts.retain(|b| &b.reference != name);
@@ -452,6 +456,15 @@ impl Dashboard {
         ui.strong("Pin assignments");
         let mut remove = None;
         for (i, b) in self.setup.parts.iter_mut().enumerate() {
+            if !q.is_empty()
+                && !b.reference.to_lowercase().contains(&q)
+                && !self
+                    .parts
+                    .get(&b.reference)
+                    .is_some_and(|p| p.value.to_lowercase().contains(&q))
+            {
+                continue;
+            }
             ui.push_id(i, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     if ui.small_button("Remove").clicked() {
@@ -464,15 +477,17 @@ impl Dashboard {
                     };
                     ui.label(&part.value);
                     let pins = part.pins.keys().cloned().collect();
-                    ui.label("+");
-                    let before = (&b.positive.clone(), &b.negative.clone());
-                    choose(ui, "p", &mut b.positive, &pins);
-                    ui.label("−");
-                    choose(ui, "n", &mut b.negative, &pins);
-                    if before != (&b.positive, &b.negative)
-                        && let Model::Diode(f) = &mut b.model
-                    {
-                        f.reviewed = false;
+                    if !matches!(b.model, Model::Spice(_)) {
+                        ui.label("+");
+                        let before = (&b.positive.clone(), &b.negative.clone());
+                        choose(ui, "p", &mut b.positive, &pins);
+                        ui.label("−");
+                        choose(ui, "n", &mut b.negative, &pins);
+                        if before != (&b.positive, &b.negative)
+                            && let Model::Diode(f) = &mut b.model
+                        {
+                            f.reviewed = false;
+                        }
                     }
                     for (kind, name) in [
                         (Model::Resistor, "R"),
@@ -487,8 +502,26 @@ impl Dashboard {
                         }
                     }
                 });
+                if let Some(part) = self.parts.get(&b.reference) {
+                    let assets = self
+                        .targets
+                        .models
+                        .get(&b.reference)
+                        .map_or(&[][..], AsRef::as_ref);
+                    let files = self.file_models.entry(b.reference.clone()).or_default();
+                    models::editor(ui, b, part, assets, files, &mut self.message);
+                }
                 if let Model::Diode(f) = &mut b.model {
                     fit_ui(ui, f);
+                    if let Ok(asset) = sim::spice::fitted_diode(f)
+                        && ui.button("Use estimated SPICE model").clicked()
+                    {
+                        b.model = Model::Spice(Box::new(sim::spice::Assignment {
+                            asset,
+                            pins: vec![b.positive.clone(), b.negative.clone()],
+                            reviewed: false,
+                        }));
+                    }
                 }
             });
         }
@@ -497,10 +530,24 @@ impl Dashboard {
         }
     }
     fn prepare_ui(&mut self, ui: &mut egui::Ui) {
+        if self.setup.analysis == Analysis::OperatingPoint && !self.setup.dc_checks.is_empty() {
+            ui.strong("DC reference checks");
+            self.setup.dc_checks.retain_mut(|check| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(&check.trace);
+                    number(ui, "Expected", &mut check.expected);
+                    number(ui, "±", &mut check.tolerance);
+                    ui.label("Source");
+                    ui.text_edit_singleline(&mut check.source);
+                    !ui.button("Remove check").clicked()
+                })
+                .inner
+            });
+        }
         let mut nets = BTreeSet::new();
         for b in &self.setup.parts {
             if let Some(p) = self.parts.get(&b.reference) {
-                for k in [&b.positive, &b.negative] {
+                for k in b.pins() {
                     if let Some(n) = p.pins.get(k) {
                         nets.insert(n.clone());
                     }
@@ -600,6 +647,22 @@ impl Dashboard {
                 self.measured.clear();
             }
         });
+        for result in &p.comparisons {
+            let c = &result.check;
+            ui.label(format!(
+                "{} · {} · {:.5e} vs {:.5e} ± {:.3e} · {}",
+                if result.passed {
+                    "PASS"
+                } else {
+                    "OUTSIDE LIMIT"
+                },
+                c.trace,
+                result.simulated,
+                c.expected,
+                c.tolerance,
+                c.source
+            ));
+        }
         let t = &p.traces[self.trace];
         if (self
             .setup
@@ -713,8 +776,19 @@ impl Dashboard {
             "{axis}     {}    {reading} {unit}",
             t.label.split(" [").next().unwrap_or_default()
         ));
+        if p.analysis == Analysis::OperatingPoint
+            && ui.button("Add datasheet check for this trace…").clicked()
+        {
+            self.setup.dc_checks.push(sim::DcCheck {
+                trace: t.label.clone(),
+                expected: self.measured.trim().parse().unwrap_or_default(),
+                tolerance: 0.,
+                source: String::new(),
+            });
+            self.page = 1;
+        }
         ui.horizontal(|ui| {
-            ui.label(format!("Bench reading ({unit})"));
+            ui.label(format!("Bench or datasheet ({unit})"));
             ui.add(egui::TextEdit::singleline(&mut self.measured).desired_width(100.));
             if let Ok(m) = self.measured.trim().parse::<f64>()
                 && m.is_finite()

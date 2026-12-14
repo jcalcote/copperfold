@@ -168,3 +168,7 @@ The six [0.1.0 native documents](../../fixtures/compat/0.1.0/) freeze the curren
 Schematic Main tag 1 field 20 is a Boolean enabling pin-derived names for unnamed connections. Tag 5 field 5 marks a global label. Both default to false. Tag 7 field 8 carries a UTF-8 JSON object mapping logical package UUIDs to physical designators on additional instances. Missing maps default to empty. Component part options in tag 2 field 11 can include a `no_connect` array of pin numbers. The writer omits defaults. New fields are required when present so readers unaware of their electrical meaning reject the document. [Identity decision](../adr/0014-explicit-sheet-channels.md)
 
 PCB Board/Data record 40 field 6 (wire 5) holds nonempty board legend strokes as JSON bytes using the footprint LegendLine shape, in board coordinates. Absent means empty. Introduced 2026-12-13.
+
+## Simulation attachments (2026-12-14)
+
+Symbol library Symbols/Data tag 20 optional field 17 holds UTF-8 JSON for imported SPICE candidates. Each includes source name, exact source text, SHA-256, definition and optional terminal hints. Omit the field when empty. Older symbols default to no candidates. A selected model is copied into the independent .edasim setup along with its pin map and review state. The source archive is unnecessary after acquisition.

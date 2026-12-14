@@ -396,7 +396,19 @@ pub enum ElectricalType {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpiceAsset {
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub pin_hints: std::collections::BTreeMap<String, String>,
+    pub source: String,
+    pub definition: String,
+    pub contents: String,
+    pub sha256: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ImportOrigin {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub spice_models: Vec<SpiceAsset>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_notice: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

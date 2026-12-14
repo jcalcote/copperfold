@@ -307,6 +307,19 @@ impl LibraryBrowser {
                             ui.label(terms);
                         });
                     }
+                    let mut shown = std::collections::BTreeSet::new();
+                    for asset in part.simulation_models() {
+                        if !shown.insert(&asset.sha256) {
+                            continue;
+                        }
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(format!("SPICE · {}", asset.source))
+                                .on_hover_text(&asset.sha256);
+                            if ui.button("Save model as…").clicked() {
+                                save_model(asset, &mut self.message);
+                            }
+                        });
+                    }
                     for notice in &part.notices {
                         ui.label(notice);
                     }
@@ -611,4 +624,25 @@ pub(super) fn draw_slot(
             painter.circle_filled(end, diameter / 2., color);
         }
     }
+}
+
+pub(super) fn save_model(asset: &eda_model::schematic::SpiceAsset, message: &mut String) {
+    use std::io::Write;
+    let Some(path) = rfd::FileDialog::new()
+        .set_file_name("model.lib")
+        .save_file()
+    else {
+        return;
+    };
+    let write = || -> std::io::Result<()> {
+        let mut tmp =
+            tempfile::NamedTempFile::new_in(path.parent().unwrap_or(std::path::Path::new(".")))?;
+        tmp.write_all(asset.contents.as_bytes())?;
+        tmp.persist(&path)?;
+        Ok(())
+    };
+    *message = match write() {
+        Ok(()) => format!("Saved SPICE source to {}", path.display()),
+        Err(e) => format!("Cannot save model · {e}"),
+    };
 }

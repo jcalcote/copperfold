@@ -52,7 +52,9 @@ In the 0.2.0 archive, open **Power IO/power_io.edaproj** and press **F9** on the
 
 ![Copperfold Simulation Dashboard showing the Power IO voltage response at 1 kHz](docs/verification/0.2.0/power-io-ac.png)
 
-For source builds, install the ngspice executable on PATH. Open a schematic and choose **Simulate → Simulation Dashboard**. Select parts and sources, then use **Simulate → Place Probe** on a wire or pin. Press **F9** for an operating point, transient response or AC sweep. Only selected two-terminal models participate. [Try a Power IO simulation](docs/specs/simulation.md)
+For source builds, install the ngspice executable on PATH. Open a schematic and choose **Simulate → Simulation Dashboard**. Select parts and sources, then use **Simulate → Place Probe** on a wire or pin. Press **F9** for an operating point, transient response or AC sweep. Only selected models participate. [Try a Power IO simulation](docs/specs/simulation.md)
+
+On the development branch, try the [Power IO divider experiment](fixtures/simulation/power-io-divider.edasim) with **Open setup…** and **F9**. The [simulation guide](docs/specs/simulation.md#acquire-and-verify-spice-models) covers SPICE files, model pin assignments and operating-point checks.
 
 ## Find a part
 

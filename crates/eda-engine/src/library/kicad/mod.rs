@@ -2,6 +2,7 @@
 mod footprint;
 mod geometry;
 use super::{LibraryEntry, LibraryPart, LibrarySource, sexpr::Node};
+use crate::simulation::spice;
 use anyhow::{Context, Result, bail, ensure};
 use eda_model::{
     Id, Symbol,
@@ -14,6 +15,8 @@ const FILE_LIMIT: u64 = 8 * 1024 * 1024;
 #[derive(Default)]
 pub(super) struct Package {
     files: BTreeMap<String, String>,
+    spice_files: BTreeMap<String, String>,
+    spice_size: u64,
     symbols: BTreeMap<String, (String, Node)>,
     footprints: BTreeMap<String, Vec<(String, Node)>>,
     size: u64,
@@ -129,6 +132,28 @@ impl Package {
         Ok(self)
     }
     fn read(&mut self, name: &str, reader: impl Read) -> Result<()> {
+        if name
+            .rsplit_once('.')
+            .is_some_and(|(_, ext)| spice::EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str()))
+        {
+            // Optional sidecars never prevent CAD acquisition. Do not follow paths from a symbol.
+            if self.spice_size < 8 * 1024 * 1024 {
+                let mut raw = vec![];
+                reader
+                    .take((spice::LIMIT + 1) as u64)
+                    .read_to_end(&mut raw)?;
+                self.spice_size += raw.len() as u64;
+                if raw.len() <= spice::LIMIT
+                    && let Ok(text) = String::from_utf8(raw)
+                {
+                    ensure!(
+                        self.spice_files.insert(name.into(), text).is_none(),
+                        "Duplicate SPICE member"
+                    );
+                }
+            }
+            return Ok(());
+        }
         if ![".kicad_sym", ".kicad_mod", ".step", ".stp"]
             .iter()
             .any(|e| name.to_ascii_lowercase().ends_with(e))
@@ -221,6 +246,80 @@ impl Package {
     }
 }
 impl LibrarySource for Package {
+    fn simulation_models(&self, key: &str) -> Result<Vec<spice::SpiceAsset>> {
+        let selected = serde_json::from_str::<[String; 2]>(key).ok();
+        let key = selected.as_ref().map_or(key, |pair| &pair[0]);
+        let chain = self.lineage(key)?;
+        let attr = |name| {
+            chain
+                .iter()
+                .find_map(|(_, node)| property(node, name))
+                .filter(|s| !s.is_empty())
+        };
+        let mp = attr("MP").unwrap_or(key);
+        let explicit = attr("Sim.Library").or_else(|| attr("Spice_Lib_File"));
+        let definition = attr("Sim.Name").or_else(|| attr("Spice_Model"));
+        let mut matches: Vec<_> = self
+            .spice_files
+            .iter()
+            .filter(|(path, _)| {
+                let stem = Path::new(path)
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or_default();
+                match explicit {
+                    Some(file) => {
+                        path.as_str() == file
+                            || path.rsplit('/').next() == file.rsplit(['/', '\\']).next()
+                    }
+                    None => stem.eq_ignore_ascii_case(mp) || stem.eq_ignore_ascii_case(key),
+                }
+            })
+            .collect();
+        if let Some(file) = explicit {
+            if self.spice_files.contains_key(file) {
+                matches.retain(|(p, _)| p.as_str() == file);
+            }
+            ensure!(
+                matches.len() == 1,
+                "Missing, oversized or ambiguous model file {file}"
+            );
+        }
+        let mut result = vec![];
+        for (path, contents) in matches {
+            let mut models = spice::discover(path, contents)?;
+            if let Some(name) = definition {
+                models.retain(|m| m.definition.eq_ignore_ascii_case(name));
+                ensure!(!models.is_empty(), "No definition {name} in {path}");
+            }
+            if let Some(mapping) = attr("Sim.Pins") {
+                for model in &mut models {
+                    for pair in mapping.split_whitespace() {
+                        let (pin, terminal) = pair
+                            .split_once('=')
+                            .context("Invalid Sim.Pins assignment")?;
+                        ensure!(
+                            !pin.is_empty()
+                                && !terminal.is_empty()
+                                && model
+                                    .pin_hints
+                                    .insert(terminal.to_ascii_uppercase(), pin.into())
+                                    .is_none(),
+                            "Ambiguous Sim.Pins assignment"
+                        );
+                    }
+                }
+            }
+            result.extend(models);
+            ensure!(
+                result.len() <= 64
+                    && result.iter().map(|m| m.contents.len()).sum::<usize>() <= 2 * 1024 * 1024,
+                "Too many model candidates"
+            );
+        }
+        Ok(result)
+    }
+
     fn search(&self, query: &str) -> Result<Vec<LibraryEntry>> {
         let mut entries = vec![];
         for key in self.symbols.keys() {
@@ -374,6 +473,13 @@ impl LibrarySource for Package {
             }
         }
         let step_model = self.model(fp, mp, &mut notices)?;
+        let spice_models = match self.simulation_models(key) {
+            Ok(v) => v,
+            Err(e) => {
+                notices.push(format!("Simulation model skipped · {e:#}"));
+                vec![]
+            }
+        };
         let mut digest = Sha256::new();
         let mut source_files = std::collections::HashSet::new();
         for bytes in chain
@@ -386,7 +492,15 @@ impl LibrarySource for Package {
             digest.update((bytes.len() as u64).to_le_bytes());
             digest.update(bytes);
         }
+        for m in &spice_models {
+            notices.push(format!(
+                "SPICE · {} · {} · review terminal mapping before simulation",
+                m.definition, m.source
+            ));
+            digest.update(serde_json::to_vec(m)?);
+        }
         let origin = ImportOrigin {
+            spice_models,
             source_notice: None,
             step_model,
             alternate_footprint_ids: vec![],
@@ -420,6 +534,7 @@ impl LibrarySource for Package {
             let mut source = origin.clone();
             if symbol.id != family {
                 source.step_model = None;
+                source.spice_models.clear();
             }
             symbol.import = Some(source);
         }

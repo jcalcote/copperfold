@@ -1,0 +1,48 @@
+{
+  "parts": [
+    {
+      "reference": "J3",
+      "positive": "",
+      "negative": "",
+      "model": {
+        "Spice": {
+          "asset": {
+            "source": "divider.lib",
+            "definition": "DIVIDER",
+            "contents": "* Project-owned three-terminal divider. Model pin order differs from the test symbol.\n.SUBCKT DIVIDER HI TAP LO\nRtop HI TAP 3K\nRbottom TAP LO 1K\n.ENDS DIVIDER\n",
+            "sha256": "a6d2c86fb22dc9421d1825eb1853e8485102b08bd76e2c7be21080b764527c60"
+          },
+          "pins": [
+            "1",
+            "3",
+            "2"
+          ],
+          "reviewed": true
+        }
+      }
+    }
+  ],
+  "sources": [
+    {
+      "positive": "+5V",
+      "dc": 5
+    }
+  ],
+  "probes": [
+    "IO_IN"
+  ],
+  "currents": [
+    {
+      "reference": "J3",
+      "pin": "2"
+    }
+  ],
+  "dc_checks": [
+    {
+      "trace": "IO_IN [V]",
+      "expected": 1.25,
+      "tolerance": 0.001,
+      "source": "Ideal divider: 5 V × 1k / (3k + 1k)"
+    }
+  ]
+}

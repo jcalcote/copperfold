@@ -1,0 +1,3 @@
+* Project-owned illustrative diode model. Not a manufacturer part.
+.model CF-D2 D (IS=2.5n N=1.75
++ RS=0.6 CJO=4p)
