@@ -578,3 +578,43 @@ fn current_switch_and_behavioral_sources_run() {
         }
     }
 }
+
+#[test]
+#[ignore = "requires ngspice"]
+fn sweep_checks_limits_and_temperature_and_is_reproducible() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures");
+    let state =
+        eda_format::project_io::load_project(&root.join("power_io_routed/power_io.edaproj"))
+            .unwrap();
+    let s = load(&root.join("simulation/power-io-sweep.edasim")).unwrap();
+    let p = prepare(&catalog(&state), &s).unwrap().run().unwrap();
+    assert_eq!(
+        p.passes().map(Plot::passed).collect::<Vec<_>>(),
+        [false, true, true, true, false]
+    );
+    assert!((p.more[3].readings[0].maximum - 1.375).abs() < 1e-8);
+    let (c, mut s) = rc();
+    s.sweep = Some(analysis::Sweep::default());
+    let d = prepare(&c, &s).unwrap();
+    assert!(d.text.contains(".temp 0\n"));
+    let p = d.run().unwrap();
+    assert_eq!(p.more[2].varied["°C"], 75.);
+    s.analysis = Analysis::Transient;
+    s.sweep = Some(analysis::Sweep {
+        target: "All passives".into(),
+        monte_carlo: true,
+        runs: 4,
+        ..Default::default()
+    });
+    let run = || prepare(&c, &s).unwrap().run().unwrap();
+    let a = run();
+    let b = run();
+    for (x, y) in a.passes().zip(b.passes()) {
+        assert_eq!(x.varied, y.varied);
+        assert!((950.0..1050.).contains(&x.varied["R1"]));
+        assert!((0.95e-6..1.05e-6).contains(&x.varied["C1"]));
+    }
+    assert_ne!(a.varied, a.more[0].varied);
+    s.sweep.as_mut().unwrap().runs = 65;
+    assert!(prepare(&c, &s).is_err());
+}

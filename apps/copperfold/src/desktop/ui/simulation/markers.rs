@@ -226,7 +226,7 @@ impl DesktopApp {
                 continue;
             }
             let mut text = label.clone();
-            if let Some(plot) = &d.plot
+            if let Some(plot) = d.plot.as_ref().and_then(|root| root.passes().nth(d.pass))
                 && plot.analysis == Analysis::OperatingPoint
                 && let Some(t) = plot.traces.iter().find(|t| t.label == label)
             {
@@ -422,6 +422,9 @@ mod tests {
         assert_eq!(d.setup.currents.len(), 1);
         assert!(sim::prepare(&d.parts, &d.setup).is_ok());
         d.plot = Some(Plot {
+            more: vec![],
+            varied: Default::default(),
+            readings: vec![],
             comparisons: vec![],
             analysis: Analysis::Ac,
             axis: vec![1., 10.],

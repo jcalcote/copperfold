@@ -1,4 +1,5 @@
 use super::*;
+mod analysis;
 mod markers;
 mod models;
 #[derive(Clone, Copy, PartialEq)]
@@ -33,6 +34,8 @@ pub(super) struct Dashboard {
     message: String,
     worker: Option<std::thread::JoinHandle<anyhow::Result<Plot>>>,
     plot: Option<Plot>,
+    pass: usize,
+    stacked: BTreeSet<String>,
     trace: usize,
     sample: usize,
     phase: bool,
@@ -203,6 +206,7 @@ impl Dashboard {
     }
     fn invalidate(&mut self) {
         self.plot = None;
+        self.pass = 0;
         self.worker = None;
         self.measured.clear();
         self.sample = 0;
@@ -214,6 +218,7 @@ impl Dashboard {
             Ok(s) => {
                 self.setup = s;
                 self.file_models.clear();
+                self.stacked.clear();
                 self.hidden = false;
                 self.file = path;
                 self.invalidate();
@@ -246,6 +251,14 @@ impl Dashboard {
                                 .probes
                                 .iter()
                                 .any(|net| t.label == format!("{net} [V]"))
+                        })
+                        .or_else(|| {
+                            plot.traces.iter().position(|t| {
+                                self.setup
+                                    .differential
+                                    .iter()
+                                    .any(|[a, b]| t.label == format!("{a} − {b} [V]"))
+                            })
                         })
                         .or_else(|| {
                             plot.traces.iter().position(|t| {
@@ -539,6 +552,7 @@ impl Dashboard {
         }
     }
     fn prepare_ui(&mut self, ui: &mut egui::Ui) {
+        analysis::settings(ui, &mut self.setup);
         if self.setup.analysis == Analysis::OperatingPoint && !self.setup.dc_checks.is_empty() {
             ui.strong("DC reference checks");
             self.setup.dc_checks.retain_mut(|check| {
@@ -704,7 +718,24 @@ impl Dashboard {
             ui.label("Run a simulation to see results.");
             return;
         };
+        let p = analysis::passes(ui, p, &mut self.pass, &mut self.sample, &mut self.measured);
         ui.horizontal_wrapped(|ui| {
+            ui.menu_button("Add waveform…", |ui| {
+                for t in &p.traces {
+                    let mut on = self.stacked.contains(&t.label);
+                    if ui.checkbox(&mut on, &t.label).changed() {
+                        if on {
+                            self.stacked.insert(t.label.clone());
+                        } else {
+                            self.stacked.remove(&t.label);
+                        }
+                    }
+                }
+                if ui.button("Clear additional plots").clicked() {
+                    self.stacked.clear();
+                    ui.close();
+                }
+            });
             for (i, t) in p.traces.iter().enumerate() {
                 if ui.selectable_value(&mut self.trace, i, &t.label).changed() {
                     self.measured.clear();
@@ -818,6 +849,21 @@ impl Dashboard {
             {
                 self.measured.clear();
             }
+        }
+        let before = self.sample;
+        analysis::strips(
+            ui,
+            p,
+            self.trace,
+            &self.stacked,
+            self.phase,
+            &mut self.sample,
+        );
+        if self.sample != before {
+            self.measured.clear();
+        }
+        if !self.phase {
+            analysis::add_limit(ui, t, &mut self.setup, &mut self.page);
         }
         let y = v[self.sample];
         let axis = match p.analysis {

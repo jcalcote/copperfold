@@ -1,5 +1,6 @@
 //! Small simulation test benches. Build numeric SPICE statements exclusively
 //! from the compiled schematic and typed options. Never interpolate project text.
+pub mod analysis;
 pub mod generic;
 pub mod spice;
 use anyhow::{Context, Result, bail, ensure};
@@ -251,6 +252,8 @@ pub struct Comparison {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Setup {
+    pub sweep: Option<analysis::Sweep>,
+    pub limits: Vec<analysis::Limit>,
     pub dc_checks: Vec<DcCheck>,
     pub parts: Vec<Binding>,
     pub ground: String,
@@ -270,6 +273,8 @@ impl Default for Setup {
     fn default() -> Self {
         Self {
             dc_checks: vec![],
+            sweep: None,
+            limits: vec![],
             parts: vec![],
             ground: "GND".into(),
             sources: vec![Source::default()],
@@ -348,6 +353,9 @@ pub fn passive(raw: &str) -> Result<f64> {
 
 #[derive(Debug)]
 pub struct Deck {
+    more: Vec<Deck>,
+    limits: Vec<analysis::Limit>,
+    varied: BTreeMap<String, f64>,
     dc_checks: Vec<DcCheck>,
     pub text: String,
     labels: BTreeMap<String, String>,
@@ -356,6 +364,12 @@ pub struct Deck {
     end: f64,
 }
 pub fn prepare(parts: &Catalog, s: &Setup) -> Result<Deck> {
+    if let Some(w) = &s.sweep {
+        return analysis::prepare_sweep(parts, s, w);
+    }
+    prepare_one(parts, s, 27.)
+}
+fn prepare_one(parts: &Catalog, s: &Setup, temp: f64) -> Result<Deck> {
     ensure!(
         !s.parts.is_empty() && s.parts.len() <= 1000,
         "Select 1–1000 models"
@@ -424,7 +438,7 @@ pub fn prepare(parts: &Catalog, s: &Setup) -> Result<Deck> {
             )
         })
         .collect();
-    let mut text = String::from("Copperfold simulation\n.options filetype=ascii\n.temp 27\n");
+    let mut text = format!("Copperfold simulation\n.options filetype=ascii\n.temp {temp}\n");
     let mut labels = BTreeMap::new();
     let mut pin_power = Vec::new();
     let mut pending: BTreeSet<_> = s.currents.iter().cloned().collect();
@@ -661,7 +675,22 @@ pub fn prepare(parts: &Catalog, s: &Setup) -> Result<Deck> {
             check.trace
         );
     }
+    ensure!(s.limits.len() <= 32, "Too many limits");
+    for l in &s.limits {
+        ensure!(
+            l.min.is_finite()
+                && l.max.is_finite()
+                && l.min <= l.max
+                && (labels.values().any(|v| v == &l.trace)
+                    || pin_power.iter().any(|(_, _, v)| v == &l.trace)),
+            "Check trace and range for {}",
+            l.trace
+        );
+    }
     Ok(Deck {
+        more: vec![],
+        varied: Default::default(),
+        limits: s.limits.clone(),
         dc_checks,
         text,
         labels,
@@ -673,6 +702,12 @@ pub fn prepare(parts: &Catalog, s: &Setup) -> Result<Deck> {
 
 #[derive(Debug, Serialize)]
 pub struct Plot {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub more: Vec<Plot>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub varied: BTreeMap<String, f64>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub readings: Vec<analysis::Reading>,
     pub comparisons: Vec<Comparison>,
     pub axis: Vec<f64>,
     pub traces: Vec<Trace>,
@@ -685,7 +720,7 @@ pub struct Trace {
     pub phase_deg: Vec<f64>,
 }
 impl Deck {
-    pub fn run(&self) -> Result<Plot> {
+    fn solve(&self) -> Result<Plot> {
         let dir = tempfile::tempdir()?;
         let path = dir.path();
         let raw = path.join("plot.raw");
@@ -849,6 +884,9 @@ impl Deck {
             })
             .collect::<Result<_>>()?;
         Ok(Plot {
+            more: vec![],
+            varied: Default::default(),
+            readings: vec![],
             comparisons,
             axis,
             traces,

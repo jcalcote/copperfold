@@ -617,3 +617,12 @@ Separate from simulation execution. A designer should be able to create and edit
 |---|---|
 | Design result | On a private HVACcine copy, drove U1 channels with 3.3 V patterns offset by 10 ms. Five relay models switched 240 Ω loads on a 24 V RMS 60 Hz source and released. Zone 0 reached 68.49 mA coil current and 33.93 V peak across J1. A 1 GΩ numerical reference anchors AC common. Illustrative parameters only. No bench verification, actual motor, I/O expander logic or supply dynamics. Independent engine tests exercise shared pin current, relay release, scope expansion, current switches and behavioral sources. |
 | Interaction | On an isolated X11 desktop, F9 ran the one-zone setup. Clicked J1 differential trace and sampled the sine wave with the cursor. Observed off, on and off intervals. Template editing, adding channels and choosing source modes by mouse, alternate menu paths and context actions remain unverified. |
+
+### Repeated analyses and waveform comparison · Linux · 2026-12-14
+
+[Altium analysis setup](https://www.altium.com/documentation/altium-designer/circuit-simulation/configuring-running) and [results](https://www.altium.com/documentation/altium-designer/circuit-simulation/results), reviewed 2026-12-14.
+
+| Check | Evidence and remaining gaps |
+|---|---|
+| Design result | Power IO supply sweep yielded 1.125–1.375 V over five passes. Only endpoints failed the chosen range. ngspice tests ran a four-temperature sequence and checked deterministic R and C tolerances across repeated seeded runs. |
+| Interaction | On a disposable X11 Power IO copy, pressed F9, selected pass 3 and observed PASS and 1.25 V on the schematic. On HVACcine selected the differential load voltage, added K1 current and Z0 drive via Add waveform, resized the window and clicked to compare all three at one time. Sweep creation by mouse, alternate menus, context commands and other platforms unverified. |
