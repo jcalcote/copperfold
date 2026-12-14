@@ -50,6 +50,26 @@ jobs:
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         with:
           python-version: "3.13"
+      - name: Install Windows batch solver toolchain
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && runner.os == 'Windows'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          install: mingw-w64-ucrt-x86_64-gcc autotools bison flex make curl tar gzip
+      - name: Build Windows batch solver
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && runner.os == 'Windows'
+        shell: msys2 {0}
+        run: bash scripts/build_ngspice.sh target/solver
+      - name: Build Unix batch solver
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && runner.os != 'Windows'
+        run: |
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            brew install automake autoconf libtool bison flex
+            export PATH="$(brew --prefix bison)/bin:$(brew --prefix flex)/bin:$PATH"
+          else
+            sudo apt-get install -y automake autoconf libtool bison flex
+          fi
+          bash scripts/build_ngspice.sh target/solver
       - name: Build and package native release candidate
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         run: |

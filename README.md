@@ -44,7 +44,7 @@ Choose **File → Import Wizard**, select a `.kicad_pro` with its matching schem
 
 ## Simulate a circuit
 
-With the optional ngspice executable on PATH, open a schematic and choose **Simulate → Simulation Dashboard**. Select parts, sources and probes, then press **F9** for an operating point, transient response or AC sweep. Only selected two-terminal models participate. [Try a Power IO simulation](docs/specs/simulation.md)
+Development preview archives include ngspice and a ready-to-run Power IO setup. For source builds, install the ngspice executable on PATH. Open a schematic and choose **Simulate → Simulation Dashboard**. Select parts and sources, then use **Simulate → Place Probe** on a wire or pin. Press **F9** for an operating point, transient response or AC sweep. Only selected two-terminal models participate. [Try a Power IO simulation](docs/specs/simulation.md)
 
 ## Find a part
 

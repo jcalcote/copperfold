@@ -4,7 +4,7 @@ use sha2::{Digest, Sha256};
 use std::borrow::Cow;
 
 /// A board link must survive edits, renumbering and document reordering.
-fn scoped(instance: Id, source: Id) -> Id {
+pub fn scoped(instance: Id, source: Id) -> Id {
     let hash = Sha256::new()
         .chain_update(instance.as_bytes())
         .chain_update(source.as_bytes())

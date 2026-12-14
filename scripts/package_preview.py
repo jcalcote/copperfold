@@ -68,6 +68,8 @@ def write_toolchain_notices(destination, target, mingw_licenses):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--solver", type=Path, default=ROOT / "target/solver",
+                        help="matching batch solver built by scripts/build_ngspice.sh")
     parser.add_argument("--target", help="Rust target triple (default: host)")
     parser.add_argument("--executable", type=Path, help="override target/release executable")
     parser.add_argument("--candidate", help="optional prerelease suffix, for example rc2")
@@ -100,17 +102,29 @@ def main():
         (stage / "BUILD.txt").write_text(
             f"Copperfold {label}\nTarget {target}\nCommit {output('git', 'rev-parse', 'HEAD').strip()}\n"
             f"Executable SHA256 {hashlib.sha256(exe.read_bytes()).hexdigest()}\n", encoding="utf-8")
+        solver = "ngspice.exe" if platform == "windows" else "ngspice"
+        runtime = stage / ("Copperfold.app/Contents/MacOS" if platform == "macos" else "") / "simulation"
+        runtime.mkdir(parents=True)
+        for filename in (solver, "COPYING", "README.txt", "build_ngspice.sh", "ngspice_47+ds.orig.tar.gz"):
+            source = args.solver / filename
+            if not source.is_file():
+                raise ValueError(f"Missing {source}. Run scripts/build_ngspice.sh for the target platform.")
+            shutil.copyfile(source, runtime / filename)
+        (runtime / solver).chmod(0o755)
+        example = ROOT / "fixtures/simulation/power-io-bypass.edasim"
         if platform == "windows":
             package_windows(exe, archive, report=False)
             with zipfile.ZipFile(archive, "a", zipfile.ZIP_DEFLATED) as bundle:
-                for item in sorted(stage.iterdir()):
-                    bundle.write(item, item.name)
+                bundle.write(example, "Power IO/power_io.edasim")
+                for item in sorted(stage.rglob("*")):
+                    if item.is_file():
+                        bundle.write(item, item.relative_to(stage))
         else:
             install = stage / name
             if platform == "macos":
                 contents = stage / "Copperfold.app/Contents"
                 install = contents / "MacOS" / name
-                install.parent.mkdir(parents=True)
+                install.parent.mkdir(parents=True, exist_ok=True)
                 with (contents / "Info.plist").open("wb") as f:
                     plistlib.dump(dict(CFBundleExecutable=name, CFBundleName="Copperfold",
                                        CFBundleIdentifier="io.github.jcalcote.copperfold",
@@ -122,6 +136,7 @@ def main():
                 (stage / folder).mkdir()
                 for path in example_documents(fixture):
                     shutil.copyfile(path, stage / folder / path.name)
+            shutil.copyfile(example, stage / "Power IO/power_io.edasim")
             with tarfile.open(archive, "w:gz", compresslevel=6) as bundle:
                 for item in sorted(stage.iterdir()):
                     bundle.add(item, item.name)

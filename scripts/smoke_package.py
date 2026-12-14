@@ -2,6 +2,7 @@
 """Check the checksum, executable and example designs in an extracted native package."""
 import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -17,6 +18,15 @@ def verify(archive):
         shutil.unpack_archive(archive, folder)
         exe, = [p for p in folder.rglob("*") if p.name in ("copperfold", "copperfold.exe") and p.is_file()]
         assert hashlib.sha256(exe.read_bytes()).hexdigest() in (folder / "BUILD.txt").read_text()
+        # No system solver or developer override can mask a broken installation.
+        env = dict(os.environ, PATH="")
+        env.pop("COPPERFOLD_NGSPICE", None)
+        data = json.loads(subprocess.check_output(
+            [exe, "cli", "Power IO/power_io.edaproj", "simulate"],
+            cwd=folder, env=env, timeout=45))
+        volts = next(t for t in data["traces"] if t["label"] == "+5V [V]")
+        assert abs(volts["values"][30] - 0.84673) < 0.00001
+        print("Bundled ngspice passed the Power IO AC sweep.")
         for design in ("Power IO/power_io.edaproj", "Catalog Power IO/design.edaproj"):
             for action in ("erc", "drc", "save", "eco"):
                 raw = subprocess.check_output([exe, "cli", design, action], cwd=folder, timeout=45)

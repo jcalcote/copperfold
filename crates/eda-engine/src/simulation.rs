@@ -1,7 +1,7 @@
 //! Small simulation test benches. Build numeric SPICE statements exclusively
 //! from the compiled schematic and typed options. Never interpolate project text.
 use anyhow::{Context, Result, bail, ensure};
-use eda_model::ProjectState;
+use eda_model::{Id, Point, ProjectState};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -18,6 +18,18 @@ pub struct Part {
 }
 pub type Catalog = BTreeMap<String, Part>;
 pub fn catalog(s: &ProjectState) -> Catalog {
+    schematic_targets(s).0
+}
+
+#[derive(Default)]
+pub struct Targets {
+    pub wires: BTreeMap<Id, String>,
+    pub pins: BTreeMap<Id, Vec<(Point, String, String)>>,
+}
+
+/// Map physical drawing IDs to the same compiled names used in the deck.
+pub fn schematic_targets(s: &ProjectState) -> (Catalog, Targets) {
+    let mut targets = Targets::default();
     let physical = crate::channels::expanded(s);
     let refs: BTreeMap<_, _> = physical
         .schematic
@@ -26,7 +38,7 @@ pub fn catalog(s: &ProjectState) -> Catalog {
         .map(|c| (c.id, c))
         .collect();
     let mut parts = Catalog::new();
-    for net in crate::connectivity::compile(s) {
+    for net in crate::connectivity::compile_islands(&physical, true) {
         let name = match net.names.as_slice() {
             [name] => name.clone(),
             [] if net.pins.len() > 1 => net
@@ -43,7 +55,17 @@ pub fn catalog(s: &ProjectState) -> Catalog {
                 .unwrap_or_default(),
             _ => continue,
         };
+        for id in net.drawing_ids {
+            targets.wires.insert(id, name.clone());
+        }
         for p in net.pins {
+            if !p.hidden {
+                targets.pins.entry(p.component_id).or_default().push((
+                    p.position,
+                    p.number.clone(),
+                    name.clone(),
+                ));
+            }
             if let Some(c) = refs.get(&p.component_id) {
                 let part = parts.entry(c.designator.clone()).or_insert_with(|| Part {
                     value: c.value.clone(),
@@ -53,7 +75,7 @@ pub fn catalog(s: &ProjectState) -> Catalog {
             }
         }
     }
-    parts
+    (parts, targets)
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -161,6 +183,19 @@ pub enum Analysis {
     Transient,
     Ac,
 }
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct PinProbe {
+    pub reference: String,
+    pub pin: String,
+}
+impl PinProbe {
+    pub fn power_label(&self) -> String {
+        format!("P({}-{}) [W]", self.reference, self.pin)
+    }
+    pub fn label(&self) -> String {
+        format!("I({}-{}) [A]", self.reference, self.pin)
+    }
+}
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Setup {
@@ -168,6 +203,8 @@ pub struct Setup {
     pub ground: String,
     pub sources: Vec<Source>,
     pub probes: Vec<String>,
+    pub voltage_anchors: BTreeMap<String, (Id, Point)>,
+    pub currents: Vec<PinProbe>,
     pub analysis: Analysis,
     pub stop: f64,
     pub step: f64,
@@ -182,6 +219,8 @@ impl Default for Setup {
             ground: "GND".into(),
             sources: vec![Source::default()],
             probes: vec![],
+            voltage_anchors: Default::default(),
+            currents: vec![],
             analysis: Analysis::OperatingPoint,
             stop: 0.005,
             step: 0.00001,
@@ -255,6 +294,7 @@ pub fn passive(raw: &str) -> Result<f64> {
 pub struct Deck {
     pub text: String,
     labels: BTreeMap<String, String>,
+    pin_power: Vec<(String, Option<String>, String)>,
     analysis: Analysis,
     end: f64,
 }
@@ -309,8 +349,40 @@ pub fn prepare(parts: &Catalog, s: &Setup) -> Result<Deck> {
         })
         .collect();
     let mut text = String::from("Copperfold simulation\n.options filetype=ascii\n.temp 27\n");
+    let mut labels = BTreeMap::new();
+    let mut pin_power = Vec::new();
+    let mut pending: BTreeSet<_> = s.currents.iter().cloned().collect();
+    ensure!(
+        pending.len() == s.currents.len() && pending.len() <= 32,
+        "Duplicate or excessive pin probes"
+    );
     for (i, (b, (a, z))) in s.parts.iter().zip(&edges).enumerate() {
-        let (a, z) = (&names[a], &names[z]);
+        // A zero-volt series source measures current into the chosen terminal.
+        // Use generated node names only; source text never includes user labels.
+        let mut terminal = |pin: &str, net: &String, side: &str| {
+            let probe = PinProbe {
+                reference: b.reference.clone(),
+                pin: pin.into(),
+            };
+            let node = &names[net];
+            if !pending.remove(&probe) {
+                return node.clone();
+            }
+            let key = format!("{i}{side}");
+            text += &format!("Vs{key} {node} x{key} 0\n");
+            labels.insert(format!("i(vs{key})"), probe.label());
+            if s.analysis == Analysis::OperatingPoint {
+                let voltage = (net != &s.ground).then(|| {
+                    let label = format!("{net} [V]");
+                    labels.insert(format!("v({node})"), label.clone());
+                    label
+                });
+                pin_power.push((probe.label(), voltage, probe.power_label()));
+            }
+            format!("x{key}")
+        };
+        let a = terminal(&b.positive, a, "p");
+        let z = terminal(&b.negative, z, "n");
         let raw = &parts[&b.reference].value;
         let v = || passive(raw).with_context(|| format!("{} value {raw}", b.reference));
         text += &match &b.model {
@@ -328,7 +400,13 @@ pub fn prepare(parts: &Catalog, s: &Setup) -> Result<Deck> {
             }
         };
     }
-    let mut labels = BTreeMap::new();
+    if let Some(pin) = pending.first() {
+        bail!(
+            "{} pin {} is outside the selected models",
+            pin.reference,
+            pin.pin
+        );
+    }
     for (i, src) in s.sources.iter().enumerate() {
         let p = names
             .get(&src.positive)
@@ -428,6 +506,7 @@ pub fn prepare(parts: &Catalog, s: &Setup) -> Result<Deck> {
     Ok(Deck {
         text,
         labels,
+        pin_power,
         analysis: s.analysis,
         end,
     })
@@ -452,7 +531,18 @@ impl Deck {
         let raw = path.join("plot.raw");
         let log = path.join("log");
         fs::write(path.join("test.cir"), &self.text)?;
-        let exe = std::env::var_os("COPPERFOLD_NGSPICE").unwrap_or_else(|| "ngspice".into());
+        let exe = std::env::var_os("COPPERFOLD_NGSPICE")
+            .map(std::path::PathBuf::from)
+            .or_else(|| {
+                std::env::current_exe()
+                    .ok()
+                    .map(|p| {
+                        p.with_file_name("simulation")
+                            .join(format!("ngspice{}", std::env::consts::EXE_SUFFIX))
+                    })
+                    .filter(|p| p.is_file())
+            })
+            .unwrap_or_else(|| "ngspice".into());
         let mut cmd = Command::new(exe);
         #[cfg(windows)]
         {
@@ -566,6 +656,22 @@ impl Deck {
             count == axis.len() && axis.windows(2).all(|w| w[1] > w[0]),
             "Missing or unordered samples"
         );
+        for (current, voltage, label) in &self.pin_power {
+            let read = |key: &String| {
+                traces
+                    .iter()
+                    .find(|t| &t.label == key)
+                    .map(|t| t.values[0])
+                    .context("Missing pin measurement")
+            };
+            let watts = read(current)? * voltage.as_ref().map(read).transpose()?.unwrap_or(0.);
+            ensure!(watts.is_finite(), "Invalid pin power");
+            traces.push(Trace {
+                label: label.clone(),
+                values: vec![watts],
+                phase_deg: vec![],
+            });
+        }
         Ok(Plot {
             axis,
             traces,

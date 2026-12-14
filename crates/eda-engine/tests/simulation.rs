@@ -111,3 +111,63 @@ fn current_source_drives_power_io_bypass_network() {
     setup.sources.remove(0);
     assert!(prepare(&parts, &setup).is_err());
 }
+
+#[test]
+fn probe_setup_round_trip_and_scope() {
+    let (c, mut s) = rc();
+    s.currents.push(PinProbe {
+        reference: "R1".into(),
+        pin: "2".into(),
+    });
+    s.voltage_anchors.insert(
+        "OUT".into(),
+        (eda_model::Id::new_v4(), eda_model::Point::new(120, 300)),
+    );
+    let d = tempfile::tempdir().unwrap();
+    let f = d.path().join("demo.edasim");
+    save(&f, &s).unwrap();
+    assert_eq!(load(&f).unwrap(), s);
+    assert!(prepare(&c, &s).is_ok());
+    s.currents[0].pin = "3".into();
+    assert!(prepare(&c, &s).is_err());
+}
+
+#[test]
+#[ignore = "requires ngspice"]
+fn current_into_each_pin_and_dc_pin_power() {
+    let (mut c, mut s) = rc();
+    c.get_mut("C1").unwrap().value = "1k".into();
+    s.parts
+        .iter_mut()
+        .find(|b| b.reference == "C1")
+        .unwrap()
+        .model = Model::Resistor;
+    for pin in ["1", "2"] {
+        s.currents.push(PinProbe {
+            reference: "R1".into(),
+            pin: pin.into(),
+        });
+    }
+    let plot = prepare(&c, &s).unwrap().run().unwrap();
+    for (label, expected) in [
+        ("OUT [V]", 0.5),
+        ("I(R1-1) [A]", 0.0005),
+        ("I(R1-2) [A]", -0.0005),
+        ("P(R1-1) [W]", 0.0005),
+        ("P(R1-2) [W]", -0.00025),
+    ] {
+        let t = plot.traces.iter().find(|t| t.label == label).unwrap();
+        assert!((t.values[0] - expected).abs() < 1e-10, "{label}");
+    }
+    for analysis in [Analysis::Transient, Analysis::Ac] {
+        s.analysis = analysis;
+        s.sources[0].ac = 1.;
+        let p = prepare(&c, &s).unwrap().run().unwrap();
+        assert!(
+            p.traces
+                .iter()
+                .any(|t| t.label == "I(R1-2) [A]" && t.values.len() == p.axis.len())
+        );
+        assert!(!p.traces.iter().any(|t| t.label.ends_with("[W]")));
+    }
+}

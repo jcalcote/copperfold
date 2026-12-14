@@ -1,4 +1,11 @@
 use super::*;
+mod markers;
+#[derive(Clone, Copy, PartialEq)]
+enum ProbeTool {
+    Voltage,
+    Current,
+}
+
 use eda_engine::simulation::{
     self as sim, Analysis, Binding, Catalog, Fit, Model, Plot, Setup, Source,
 };
@@ -8,6 +15,11 @@ use std::{collections::BTreeSet, path::PathBuf};
 pub(super) struct Dashboard {
     pub open: bool,
     initialized: bool,
+    targets: sim::Targets,
+    requested: Option<ProbeTool>,
+    placing: Option<ProbeTool>,
+    hidden: bool,
+    locate: Option<String>,
     pub run: bool,
     file: PathBuf,
     setup: Setup,
@@ -26,7 +38,7 @@ pub(super) struct Dashboard {
 impl DesktopApp {
     pub(super) fn simulation_window(&mut self, ctx: &egui::Context) {
         let d = &mut self.simulation;
-        if !d.open {
+        if !d.open && !d.initialized && d.requested.is_none() {
             return;
         }
         let Some(s) = &self.state else { return };
@@ -38,23 +50,60 @@ impl DesktopApp {
             d.initialized = true;
         }
         if d.revision != self.revision {
-            d.parts = if let Some(full) = &self.documents.full_schematic {
+            (d.parts, d.targets) = if let Some(full) = &self.documents.full_schematic {
                 let mut project = s.clone();
                 project.schematic = full.clone();
-                sim::catalog(&project)
+                sim::schematic_targets(&project)
             } else {
-                sim::catalog(s)
+                sim::schematic_targets(s)
             };
+            if d.revision.is_some() {
+                d.message = "Design changed · run again".into();
+            }
             d.revision = self.revision;
             d.invalidate();
         }
-        let mut open = true;
+        if !d.open && d.requested.is_none() {
+            return;
+        }
+        let mut open = d.open;
         egui::Window::new("Simulation Dashboard")
             .open(&mut open)
             .default_size([740., 545.])
             .min_width(540.)
             .show(ctx, |ui| d.contents(ui));
         d.open = open;
+        if let Some(label) = d.locate.take() {
+            let full = self
+                .documents
+                .full_schematic
+                .as_ref()
+                .unwrap_or(&s.schematic);
+            if let Some((id, channel, at)) = d.marker_location(full, &label) {
+                d.open = false;
+                d.hidden = false;
+                let tab = self.tab_for_object(id);
+                self.select_tab(tab);
+                self.bar_tool(Tool::Select);
+                self.documents.hierarchy.compiled = channel;
+                self.focused = Some((tab, at));
+                self.status = format!("{label} · click the marker to return to Results");
+            } else {
+                d.message = "Cannot locate this probe · check its net and place it again".into();
+            }
+            return;
+        }
+        if let Some(tool) = d.requested.take() {
+            self.bar_tool(Tool::Select);
+            self.simulation.placing = Some(tool);
+            self.simulation.hidden = false;
+            self.simulation.open = false;
+            self.status = match tool {
+                ProbeTool::Voltage => "Voltage probe · click a wire or pin · Esc cancels",
+                ProbeTool::Current => "Current probe · click a modeled pin · Esc cancels",
+            }
+            .into();
+        }
     }
 }
 fn choose(ui: &mut egui::Ui, key: &str, selected: &mut String, choices: &BTreeSet<String>) {
@@ -107,10 +156,38 @@ fn fit_ui(ui: &mut egui::Ui, f: &mut Fit) {
     }
 }
 impl Dashboard {
+    pub(super) fn cancel_probe(&mut self) {
+        self.placing = None;
+    }
+    fn probe_menu(&mut self, ui: &mut egui::Ui, label: &str) {
+        ui.menu_button(label, |ui| {
+            for (tool, name) in [
+                (ProbeTool::Voltage, "Voltage"),
+                (ProbeTool::Current, "Current"),
+            ] {
+                if ui.button(name).clicked() {
+                    self.requested = Some(tool);
+                    ui.close();
+                }
+            }
+        });
+    }
     pub(super) fn menu(&mut self, ui: &mut egui::Ui) {
         ui.menu_button("Simulate", |ui| {
             if ui.button("Simulation Dashboard").clicked() {
                 self.open = true;
+                ui.close();
+            }
+            self.probe_menu(ui, "Place Probe");
+            if ui
+                .button(if self.hidden {
+                    "Show Probes"
+                } else {
+                    "Hide Probes"
+                })
+                .clicked()
+            {
+                self.hidden = !self.hidden;
                 ui.close();
             }
             if ui.button("Run Simulation    F9").clicked() {
@@ -132,6 +209,7 @@ impl Dashboard {
         match sim::load(&path) {
             Ok(s) => {
                 self.setup = s;
+                self.hidden = false;
                 self.file = path;
                 self.invalidate();
                 self.page = 0;
@@ -158,7 +236,17 @@ impl Dashboard {
                     self.trace = plot
                         .traces
                         .iter()
-                        .position(|t| t.label.ends_with("[V]"))
+                        .position(|t| {
+                            self.setup
+                                .probes
+                                .iter()
+                                .any(|net| t.label == format!("{net} [V]"))
+                        })
+                        .or_else(|| {
+                            plot.traces.iter().position(|t| {
+                                self.setup.currents.iter().any(|p| t.label == p.label())
+                            })
+                        })
                         .unwrap_or(0);
                     self.plot = Some(plot);
                     self.page = 2;
@@ -465,6 +553,18 @@ impl Dashboard {
             });
         }
         ui.separator();
+        ui.horizontal(|ui| {
+            ui.strong("Probes");
+            self.probe_menu(ui, "Add");
+            ui.checkbox(&mut self.hidden, "Hide on schematic");
+        });
+        self.setup.currents.retain(|pin| {
+            ui.horizontal(|ui| {
+                ui.label(format!("Current into {} pin {}", pin.reference, pin.pin));
+                !ui.small_button("Remove").clicked()
+            })
+            .inner
+        });
         ui.strong("Voltage probes");
         ui.label("Voltage source currents are recorded automatically.");
         nets.extend(self.setup.probes.clone());
@@ -479,6 +579,7 @@ impl Dashboard {
                         self.setup.probes.push(net);
                     } else {
                         self.setup.probes.retain(|p| p != &net);
+                        self.setup.voltage_anchors.remove(&net);
                     }
                 }
             }
@@ -500,6 +601,20 @@ impl Dashboard {
             }
         });
         let t = &p.traces[self.trace];
+        if (self
+            .setup
+            .probes
+            .iter()
+            .any(|net| t.label == format!("{net} [V]"))
+            || self
+                .setup
+                .currents
+                .iter()
+                .any(|p| t.label == p.label() || t.label == p.power_label()))
+            && ui.button("Show on schematic").clicked()
+        {
+            self.locate = Some(t.label.clone());
+        }
         let v = if self.phase { &t.phase_deg } else { &t.values };
         if p.axis.len() > 1 {
             let (rect, r) = ui.allocate_exact_size(
@@ -582,6 +697,8 @@ impl Dashboard {
         };
         let unit = if self.phase {
             "°"
+        } else if t.label.ends_with("[W]") {
+            "W"
         } else if t.label.ends_with("[A]") {
             "A"
         } else {

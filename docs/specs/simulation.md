@@ -4,9 +4,20 @@ Public references reviewed 2026-12-13 include Altium [verification and preparati
 
 ## Run the Power IO experiment
 
-Install the ngspice executable on PATH or set COPPERFOLD_NGSPICE to its absolute path before starting Copperfold. The shared library alone is insufficient. Open a copy of the routed Power IO project. Select **Simulate → Simulation Dashboard** on the schematic, then **Open setup…** and select [power-io-bypass.edasim](../../fixtures/simulation/power-io-bypass.edasim). Press **Verify** and **Run Simulation** or **F9**.
+Development preview archives include a batch solver and a Power IO setup loaded automatically on first dashboard use. Keep the simulation directory beside the executable. For source builds, install ngspice on PATH or set COPPERFOLD_NGSPICE to its absolute path. The shared library alone is insufficient. Open a copy of the routed Power IO project. Select **Simulate → Simulation Dashboard** on the schematic, then, for a source checkout, **Open setup…** and select [power-io-bypass.edasim](../../fixtures/simulation/power-io-bypass.edasim). Press **Verify** and **Run Simulation** or **F9**.
 
 This test drives 1 mA AC into +5V. It holds LED_A at ground with an ideal zero-volt source, so R1 and C2 form a parallel load. All other parts are excluded. Click the +5V trace and choose sample 30. At 1 kHz expect 0.84673 V and about −32.14° phase. Switching between the current and voltage traces changes units.
+
+## Probe the schematic
+
+Following [Altium probe placement](https://www.altium.com/documentation/altium-designer/circuit-simulation/verifying-preparing-project) and [operating point display](https://www.altium.com/documentation/altium-designer/circuit-simulation/configuring-running), reviewed 2026-12-14.
+
+1. Select models and sources first. For repeated sheets, open the physical channel tab. Choose **Simulate → Place Probe** or **Sources & probes → Add**. The dashboard moves out of the way.
+2. Hover to preview the target. Click a wire or pin endpoint for **Voltage**, or a modeled pin endpoint for **Current**. The status bar explains rejected targets. Esc or right-click cancels. Placement finishes after one successful click. Only one voltage marker per non-reference net is stored. Placing another on that net moves it. A dashboard-only voltage selection uses a connected pin until placed explicitly.
+3. Press **F9**. In Results, select a probe trace and choose **Show on schematic**. In Select mode, click a colored tag to return to the trace. **Simulate → Hide Probes** temporarily hides all tags. Operating Point adds DC values to the tags. Positive current enters the chosen pin. The accompanying DC power is the pin voltage relative to the reference multiplied by that signed current. Sum both terminal powers for device dissipation. AC and transient tags select waveforms.
+4. Under **Sources & probes**, clear a voltage checkbox or remove a pin current. Use **Save setup as…** to persist changes. Existing setups without locations or currents remain readable. Probe locations belong to the experiment, outside schematic undo and PCB synchronization. Re-place a marker if edits remove its wire or change the pinned location. A dangling model assignment fails verification.
+
+The setup stores voltage anchors by compiled object ID and native point, and currents by physical reference and pin. The engine inserts ideal zero-volt series sources in the temporary deck only. DC pin voltage channels used for power count toward the 32 saved solver outputs. Derived power traces are calculated after parsing. Source currents without a physical pin remain dashboard-only. The dashboard, menu, single-click completion and explicit setup save are the supported paths. Active Bar and Properties editing for probes remain open.
 
 ## Prepare another experiment
 
@@ -24,4 +35,4 @@ Use SI values, engineering prefixes (M is mega, m is milli), or embedded decimal
 
 The CLI actions after `copperfold cli project.edaproj` are `sim-parts`, `sim-verify [file.edasim]` and `simulate [file.edasim]`. The first lists compiled pins, the second prints the generated deck and the third returns JSON with axis and traces. MCP provides eda.simulation_parts, eda.simulation_fit_diode and eda.simulation_run. Fit returns an unreviewed estimate. Run takes a setup object using the same schema as the example. No arbitrary SPICE directives or file includes are accepted.
 
-Runs allow up to 1,000 two-terminal models, 16 sources and 32 outputs. Requested steps are capped at 50,000. The local process has a 20-second time limit and a 64 MiB raw data limit. This implementation uses a floating dashboard, explicit component scope and net lists. Graphical placement of probes, compile masks, full-sheet automatic model selection, model file import, arbitrary waveform expressions and Altium result documents remain open.
+Runs allow up to 1,000 two-terminal models, 16 sources and 32 outputs. Requested steps are capped at 50,000. The local process has a 20-second time limit and a 64 MiB raw data limit. This implementation uses a floating dashboard, explicit component scope and net lists. Differential and independent power probes, compile masks, full-sheet automatic model selection, model file import, arbitrary waveform expressions and Altium result documents remain open.

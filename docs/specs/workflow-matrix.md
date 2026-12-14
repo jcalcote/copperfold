@@ -585,3 +585,13 @@ Linux x86-64, isolated X11 desktop, Fedora ngspice 47. [Altium verification and 
 |---|---|
 | Design result | A temporary HVACcine copy with the shared channel changed to US Legal portrait converted via CLI with 5 documents, 9 occurrences and all 160 connectivity groups matching. Checked the saved channel dimensions and A4 dimensions on the other four files. Native reopen succeeded. The KiCad integration test asserts A3 portrait and custom child dimensions both before and after native reload. |
 | Interaction | [Altium Page Options](https://www.altium.com/documentation/altium-designer/schematic) reviewed 2026-12-14. Properties → Document Options → Page Options uses the same size list as conversion. Import Wizard, border double-click, preset selection and undo were not exercised in this check. Printing remains open. |
+
+### Schematic simulation probes and offline package · 2026-12-14
+
+Public references reviewed 2026-12-14 include [Altium probe targets and current direction](https://www.altium.com/documentation/altium-designer/circuit-simulation/verifying-preparing-project) and [operating point display](https://www.altium.com/documentation/altium-designer/circuit-simulation/configuring-running). Linux x86-64, ngspice 47. See [simulation](simulation.md) for limitations.
+
+| Check | Evidence |
+|---|---|
+| Design result | On a routed Power IO copy, the egui test placed a current probe at R1 and a voltage anchor on +5V without changing the design revision. Reloaded the experiment and prepared the deck. Real solver tests measured both current directions, DC pin power, transient and AC. With temporary HVACcine setups, R81 pin 2 read −80.257 µA and −64.412 µW at 0.802568 V. Reset measured 2.07672 V at 0.99738 ms. No bench measurements. |
+| Interaction | Injected pointer clicks in the editor on Linux. Verified pin and wire targets, opening Results from a tag using a synthetic AC plot, and returning to the wire via the location request. The test initiated the tools directly. Menu traversal, Dashboard Add, F9, Show on schematic button click, cancellation, DC tag appearance and repeated channel navigation remain unverified in a live window. No Active Bar or context-menu probe entry. |
+| Package | Built the private solver and packaged a stripped debug Copperfold executable on Linux. Extracted the archive, cleared PATH and removed the solver override. Power IO ran at 0.84673 V at 1 kHz. Both examples passed ERC, DRC, save and ECO checks. Windows and macOS builds and native desktop startup with the packaged runtime remain unverified. |

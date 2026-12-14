@@ -887,6 +887,7 @@ impl DesktopApp {
     }
 
     fn reset_editor_interaction(&mut self) {
+        self.simulation.cancel_probe();
         self.polygons = Default::default();
         self.place_accelerator = false;
         self.focus_label_name = false;
@@ -3216,6 +3217,7 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                     return;
                 }
                 self.paint_sheet(&ui.painter_at(rect), &state, &view, &Selection::default());
+                self.simulation_markers(&ui.painter_at(rect), &response, &view, &state);
                 return;
             }
             if let Some(dropped) = response.dnd_release_payload::<ComponentDrop>()
@@ -3227,7 +3229,7 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                 self.tool = Tool::Select;
                 return;
             }
-            if self.tool == Tool::Select && !self.dragging {
+            if self.tool == Tool::Select && !self.dragging && !self.simulation.is_placing() {
                 if response.secondary_clicked()
                     && let Some(pos) = response.interact_pointer_pos()
                     && let Some(id) = schematic_component_at(&state, &view, pos, 8.)
@@ -3907,6 +3909,9 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
             {
                 painter.circle_filled(view.screen(*last), 3., Color32::from_rgb(201, 88, 0));
             }
+        }
+        if self.tab.is_schematic() && self.simulation_markers(&painter, &response, &view, &state) {
+            return;
         }
         self.canvas_prompt(&painter, &state, &view);
         if self.tool == Tool::Probe {
@@ -4924,6 +4929,7 @@ impl DesktopApp {
             return;
         }
         if ui.input(|input| input.key_pressed(egui::Key::Escape)) {
+            self.simulation.cancel_probe();
             self.place_accelerator = false;
             if !ui.ctx().text_edit_focused() && self.finish_connection_stage() {
                 return;
