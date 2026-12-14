@@ -25,10 +25,21 @@ pub fn openings(
         )
         .collect();
     let process = process_windows(state, false);
-    let mut apertures = offset_lands(shapes, layer, &process, |s| {
+    let mut apertures = offset_lands(shapes, layer, &process, true, |s| {
         lands.get(&s.object_id).copied()
     });
-    for (hole, margin) in crate::geometry::footprint_bores(state) {
+    let mounting = state
+        .pcb
+        .board
+        .mounting_holes
+        .iter()
+        .filter(|h| h.mask_open[side])
+        .cloned()
+        .map(|h| (h, None));
+    for (hole, margin) in crate::geometry::footprint_bores(state)
+        .into_iter()
+        .chain(mounting)
+    {
         let radius = hole.diameter as f64 / 2. + margin.unwrap_or(expansion) as f64;
         if radius > 0. {
             apertures.push(Copper {
@@ -85,7 +96,7 @@ pub fn variant_paste_openings(
         .map(|p| (p.id, p.paste_expansion.unwrap_or(expansion)))
         .collect();
     let process = process_windows(state, true);
-    let mut apertures = offset_lands(shapes, layer, &process, |s| {
+    let mut apertures = offset_lands(shapes, layer, &process, false, |s| {
         if s.layers == layer && s.drill.is_none() {
             pads.get(&s.object_id).copied()
         } else {
@@ -257,6 +268,7 @@ fn offset_lands(
     shapes: &[Copper],
     layer: u64,
     process: &HashMap<Id, (Aperture, bool)>,
+    mask: bool,
     expansion: impl Fn(&Copper) -> Option<i64>,
 ) -> Vec<Copper> {
     shapes
@@ -295,7 +307,15 @@ fn offset_lands(
                         Shape::Rect(a, b)
                     }
                 }
-                _ => offset(s.shape, amount as f64)?,
+                // A radial mask margin sweeps a disk around each sharp corner.
+                // Explicit windows and stencil apertures keep their own shape.
+                _ => {
+                    let base = match s.shape {
+                        Shape::Rect(a, b) if mask && amount > 0 => Shape::RoundedRect(a, b, 0.),
+                        other => other,
+                    };
+                    offset(base, amount as f64)?
+                }
             };
             Some(Copper {
                 shape,
@@ -344,5 +364,20 @@ mod tests {
         assert!(matches!(offset(land,-15.),Some(Shape::Rect(a,b)) if a.x==15. && b.y==45.));
         assert!(offset(land, -30.).is_none());
         assert!(offset(Shape::Circle(P { x: 0., y: 0. }, 4.), -5.).is_none());
+    }
+
+    #[test]
+    fn positive_mask_margin_rounds_sharp_lands_without_changing_paste() {
+        let land = Copper {
+            clearance: 0,
+            object_id: Id::new_v4(),
+            net_id: None,
+            layers: 1,
+            drill: None,
+            shape: Shape::Rect(P { x: 0., y: 0. }, P { x: 100., y: 60. }),
+        };
+        let aperture = |mask| offset_lands(&[land], 1, &HashMap::new(), mask, |_| Some(5))[0].shape;
+        assert!(matches!(aperture(true),Shape::RoundedRect(a,b,5.) if a.x == -5. && b.y == 65.));
+        assert!(matches!(aperture(false),Shape::Rect(a,b) if a.x == -5. && b.y == 65.));
     }
 }

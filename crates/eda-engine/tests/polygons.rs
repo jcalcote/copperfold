@@ -200,3 +200,51 @@ fn transfer_normalizes_origin_and_uses_the_zone_net_and_real_rules() {
     assert!(connected(&s));
     assert!(eda_engine::kicad_project::import_pours(&mut s, &file).is_err());
 }
+
+#[test]
+fn mask_transfer_is_atomic_and_preserves_independent_faces_on_reopen() {
+    let mut s = board();
+    let id = Id::new_v4();
+    s.pcb
+        .board
+        .mounting_holes
+        .push(eda_model::pcb::MountingHole {
+            id,
+            position: at(5, 5),
+            diameter: 1_259_843,
+            mask_open: [false; 2],
+        });
+    let temp = tempfile::tempdir().unwrap();
+    let file = temp.path().join("source.kicad_pro");
+    let pcb = file.with_extension("kicad_pcb");
+    let source = r#"(kicad_pcb
+      (setup (tenting front))
+      (gr_line (start 10 10)(end 40.48 10)(layer "Edge.Cuts"))
+      (gr_line (start 40.48 30.32)(end 10 30.32)(layer "Edge.Cuts"))
+      (footprint "hole" (at 15.08 25.24)
+        (pad "" np_thru_hole circle (at 0 0)(size 3.2 3.2)(drill 3.2)(layers "*.Cu" "B.Mask"))))"#;
+    for bad in [
+        source.replace("15.08", "15.2"),
+        source.replace("(setup", "(via (tenting back))(setup"),
+        source.replace("(size 3.2", "(size 3.3"),
+    ] {
+        std::fs::write(&pcb, bad).unwrap();
+        let before = s.pcb.clone();
+        assert!(eda_engine::kicad_project::import_masks(&mut s, &file).is_err());
+        assert_eq!(s.pcb, before);
+    }
+    std::fs::write(&pcb, source).unwrap();
+    eda_engine::kicad_project::import_masks(&mut s, &file).unwrap();
+    let path = temp.path().join("Pour.edaproj");
+    eda_format::project_io::save_all(&path, &s).unwrap();
+    let saved = eda_format::project_io::load_project(&path).unwrap();
+    assert_eq!(saved.pcb.board.via_tenting, [true, false]);
+    assert!(saved.pcb.vias.iter().all(|v| v.tented == [true, false]));
+    assert_eq!(saved.pcb.board.mounting_holes[0].mask_open, [false, true]);
+    let shapes = geometry::copper(&saved);
+    let mask = |layer| eda_engine::solder_mask::openings(&saved, &shapes, layer, 0);
+    assert!(mask(1).is_empty());
+    assert_eq!(mask(2).len(), 4);
+    assert!(mask(2).iter().any(|m| m.object_id == id));
+    assert!(eda_engine::solder_mask::paste_openings(&saved, &shapes, 2, 0).is_empty());
+}

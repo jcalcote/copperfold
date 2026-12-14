@@ -18,11 +18,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let copy = folder.join(path.file_name().ok_or("expected project filename")?);
         let mm = |s| parse_length(s, Unit::Millimeter);
         state.pcb.board.mounting_holes.push(MountingHole {
+            mask_open: [false; 2],
             id: Id::from_u128(0x90ed73e3_78c6_422d_aac0_ce89284229a2),
             position: Point::new(mm("3")?, mm("3")?),
             diameter: mm("3.2")?,
         });
         if assembly.is_some() {
+            state.pcb.board.mounting_holes[0].mask_open = [true, false];
             let part = state
                 .pcb
                 .components

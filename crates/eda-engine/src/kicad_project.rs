@@ -451,51 +451,10 @@ pub fn import_pours(state: &mut eda_model::ProjectState, path: &Path) -> Result<
     let pcb = document(&path.with_extension("kicad_pcb"), "kicad_pcb")?;
     let project: serde_json::Value = serde_json::from_slice(&fs::read(path)?)?;
     let mm = |v: f64| (v / 0.00000254).round() as i64;
-    let mut bbox = [
-        f64::INFINITY,
-        f64::INFINITY,
-        f64::NEG_INFINITY,
-        f64::NEG_INFINITY,
-    ];
-    for edge in pcb
-        .children("gr_line")
-        .filter(|e| e.value("layer").ok() == Some("Edge.Cuts"))
-    {
-        for tag in ["start", "end"] {
-            let a = edge.one(tag)?;
-            let x = a.atom(1)?.parse()?;
-            let y = a.atom(2)?.parse()?;
-            bbox = [
-                bbox[0].min(x),
-                bbox[1].min(y),
-                bbox[2].max(x),
-                bbox[3].max(y),
-            ];
-        }
-    }
-    let [left, top, right, bottom] = bbox;
-    let board = &state.pcb.board;
+    let (left, bottom) = board_origin(state, &pcb)?;
     ensure!(
-        board.pours.polygons.is_empty(),
+        state.pcb.board.pours.polygons.is_empty(),
         "Destination already contains polygons"
-    );
-    ensure!(
-        left.is_finite()
-            && board.outline.iter().map(|p| p.x).min() == Some(0)
-            && board.outline.iter().map(|p| p.y).min() == Some(0)
-            && board
-                .outline
-                .iter()
-                .map(|p| p.x)
-                .max()
-                .is_some_and(|v| v.abs_diff(mm(right - left)) <= 2)
-            && board
-                .outline
-                .iter()
-                .map(|p| p.y)
-                .max()
-                .is_some_and(|v| v.abs_diff(mm(bottom - top)) <= 2),
-        "Board extents differ or missing straight Edge.Cuts"
     );
     let rules = &project["board"]["design_settings"]["rules"];
     let value = |v: &serde_json::Value| -> Result<i64> {
@@ -618,5 +577,145 @@ pub fn import_pours(state: &mut eda_model::ProjectState, path: &Path) -> Result<
         "Invalid or missing polygons"
     );
     state.pcb.board.pours = plan;
+    Ok(())
+}
+
+fn board_origin(state: &eda_model::ProjectState, pcb: &Node) -> Result<(f64, f64)> {
+    let mm = |v: f64| (v / 0.00000254).round() as i64;
+    let mut bbox = [
+        f64::INFINITY,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::NEG_INFINITY,
+    ];
+    for edge in pcb
+        .children("gr_line")
+        .filter(|e| e.value("layer").ok() == Some("Edge.Cuts"))
+    {
+        for tag in ["start", "end"] {
+            let a = edge.one(tag)?;
+            let x = a.atom(1)?.parse()?;
+            let y = a.atom(2)?.parse()?;
+            bbox = [
+                bbox[0].min(x),
+                bbox[1].min(y),
+                bbox[2].max(x),
+                bbox[3].max(y),
+            ];
+        }
+    }
+    let [left, top, right, bottom] = bbox;
+    let board = &state.pcb.board;
+    ensure!(
+        left.is_finite()
+            && board.outline.iter().map(|p| p.x).min() == Some(0)
+            && board.outline.iter().map(|p| p.y).min() == Some(0)
+            && board
+                .outline
+                .iter()
+                .map(|p| p.x)
+                .max()
+                .is_some_and(|v| v.abs_diff(mm(right - left)) <= 2)
+            && board
+                .outline
+                .iter()
+                .map(|p| p.y)
+                .max()
+                .is_some_and(|v| v.abs_diff(mm(bottom - top)) <= 2),
+        "Board extents differ or missing straight Edge.Cuts"
+    );
+    Ok((left, bottom))
+}
+
+/// Apply source-wide defaults to an already routed board, including replacement
+/// vias. Only match standalone round hole footprints by center and diameter.
+pub fn import_masks(state: &mut eda_model::ProjectState, path: &Path) -> Result<()> {
+    let pcb = document(&path.with_extension("kicad_pcb"), "kicad_pcb")?;
+    let (left, bottom) = board_origin(state, &pcb)?;
+    let setup = pcb.one("setup")?;
+    let flags = setup.one("tenting")?;
+    let mut tent = [false; 2];
+    for i in 1..flags.items().len() {
+        match flags.atom(i)? {
+            "front" => tent[0] = true,
+            "back" => tent[1] = true,
+            _ => bail!("Unsupported KiCad tenting setting"),
+        }
+    }
+    ensure!(
+        pcb.children("via")
+            .all(|via| via.children("tenting").next().is_none()),
+        "Per-via tenting overrides require manual review"
+    );
+    ensure!(
+        setup
+            .value("pad_to_mask_clearance")
+            .unwrap_or("0")
+            .parse::<f64>()?
+            == 0.,
+        "Nonzero source mask expansion requires manual review"
+    );
+    let mm = |v: f64| (v / 0.00000254).round() as i64;
+    let mut faces = BTreeMap::new();
+    for fp in pcb.children("footprint") {
+        let Ok(pad) = fp.one("pad") else { continue };
+        if pad.atom(2)? != "np_thru_hole" || pad.atom(3)? != "circle" {
+            continue;
+        }
+        let origin = fp.one("at")?;
+        let loc = pad.one("at")?;
+        if loc.atom(1)?.parse::<f64>()? != 0. || loc.atom(2)?.parse::<f64>()? != 0. {
+            continue;
+        }
+        let x = mm(origin.atom(1)?.parse::<f64>()? - left);
+        let y = mm(bottom - origin.atom(2)?.parse::<f64>()?);
+        let dia = mm(pad.value("drill")?.parse()?);
+        let mut matching = state.pcb.board.mounting_holes.iter().filter(|h| {
+            h.position.x.abs_diff(x) <= 2
+                && h.position.y.abs_diff(y) <= 2
+                && h.diameter.abs_diff(dia) <= 2
+        });
+        let Some(hole) = matching.next() else {
+            continue;
+        };
+        ensure!(matching.next().is_none(), "Ambiguous mounting hole");
+        ensure!(
+            mm(pad.value("size")?.parse()?) == dia
+                && mm(pad.one("size")?.atom(2)?.parse()?) == dia
+                && pad.one("drill")?.items().len() == 2
+                && [pad, fp].iter().all(|n| n
+                    .value("solder_mask_margin")
+                    .unwrap_or("0")
+                    .parse::<f64>()
+                    == Ok(0.)),
+            "Custom hole mask dimensions require manual review"
+        );
+        let layers = pad.one("layers")?;
+        let mut mask = [false; 2];
+        for i in 1..layers.items().len() {
+            match layers.atom(i)? {
+                "*.Mask" => mask = [true; 2],
+                "F.Mask" => mask[0] = true,
+                "B.Mask" => mask[1] = true,
+                _ => (),
+            }
+        }
+        ensure!(
+            faces.insert(hole.id, mask).is_none(),
+            "Duplicate source hole"
+        );
+    }
+    ensure!(
+        faces.len() == state.pcb.board.mounting_holes.len(),
+        "Could not match every native mounting hole to a standalone round KiCad hole"
+    );
+    for h in &mut state.pcb.board.mounting_holes {
+        h.mask_open = faces[&h.id];
+    }
+    state.pcb.board.via_tenting = tent;
+    for via in &mut state.pcb.vias {
+        via.tented = tent;
+    }
+    state.pcb.revision += 1;
     Ok(())
 }

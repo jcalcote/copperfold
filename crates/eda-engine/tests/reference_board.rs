@@ -2129,6 +2129,7 @@ fn mounting_hole_checks_copper_and_failed_drill_leaves_no_output_set() {
     let mut state = load_project(&path).unwrap();
     let via = &state.pcb.vias[0];
     let hole = eda_model::pcb::MountingHole {
+        mask_open: [false; 2],
         id: Id::new_v4(),
         position: via.position,
         diameter: via.drill,

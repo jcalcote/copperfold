@@ -146,6 +146,8 @@ pub enum Command {
         unit: Unit,
     },
     SetMountingHole {
+        #[serde(default)]
+        mask_open: Option<[bool; 2]>,
         hole_id: Option<Id>,
         position: Coordinate,
         diameter: String,
@@ -1904,6 +1906,7 @@ pub(crate) fn apply(
             Ok((vec![via_id], vec![state.pcb.id], vec![]))
         }
         Command::SetMountingHole {
+            mask_open,
             hole_id,
             position,
             diameter,
@@ -1916,7 +1919,8 @@ pub(crate) fn apply(
                 return Err(EngineError::InvalidGeometry);
             }
             let id = hole_id.unwrap_or_else(Id::new_v4);
-            let hole = eda_model::pcb::MountingHole {
+            let mut hole = eda_model::pcb::MountingHole {
+                mask_open: mask_open.unwrap_or_default(),
                 id,
                 position,
                 diameter,
@@ -1929,6 +1933,9 @@ pub(crate) fn apply(
                     .iter_mut()
                     .find(|h| h.id == id)
                     .ok_or(EngineError::UnknownId)?;
+                if mask_open.is_none() {
+                    hole.mask_open = old.mask_open;
+                }
                 *old = hole;
             } else {
                 state.pcb.board.mounting_holes.push(hole);
@@ -3394,7 +3401,7 @@ pub(crate) fn apply(
                     let id = Id::new_v4();
                     state.pcb.vias.push(Via {
                         testpoints: [false; 4],
-                        tented: [false; 2],
+                        tented: state.pcb.board.via_tenting,
                         id,
                         net_id,
                         position: transition,

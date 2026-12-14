@@ -233,8 +233,8 @@ fn known_fields(kind: u8, stream: &str, tag: u16) -> Option<&'static [u16]> {
         (1, "Main", 4) => Some(&[1, 2, 3]),
         (1, "Main", 5) => Some(&[1, 2, 3, 4, 5]),
         (1, "Main", 6) => Some(&[1, 2, 3]),
-        (2, "Board/Data", 40) => Some(&[1, 2, 3]),
-        (2, "Board/Data", 48) => Some(&[1, 2, 3]),
+        (2, "Board/Data", 40) => Some(&[1, 2, 3, 4, 5]),
+        (2, "Board/Data", 48) => Some(&[1, 2, 3, 4, 5]),
         (2, "Components/Data", 41) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]),
         (2, "Pads/Data", 42) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]),
         (2, "Nets/Data", 43) => Some(&[1, 2]),
@@ -1245,6 +1245,19 @@ fn layer_from_code(value: u16) -> Result<Layer, FormatError> {
     }
 }
 
+fn encode_faces(fields: &mut Vec<Field>, faces: [bool; 2]) {
+    for (field, enabled) in [4, 5].into_iter().zip(faces) {
+        if enabled {
+            fields.push(boolean(field, true));
+        }
+    }
+}
+fn decode_faces(row: &Record) -> Result<[bool; 2], FormatError> {
+    Ok([
+        read_optional_bool(row, 4)?.unwrap_or_default(),
+        read_optional_bool(row, 5)?.unwrap_or_default(),
+    ])
+}
 pub fn encode_pcb(model: &Pcb) -> Result<NativeDocument, FormatError> {
     let mut doc = NativeDocument::new(2, model.id)?;
     doc.revision = model.revision;
@@ -1261,21 +1274,22 @@ pub fn encode_pcb(model: &Pcb) -> Result<NativeDocument, FormatError> {
                     .map_err(|e| FormatError::Invalid(e.to_string()))?,
             ));
         }
+        encode_faces(&mut fields, model.board.via_tenting);
         fields
     }));
     for hole in &model.board.mounting_holes {
         if hole.diameter <= 0 {
             return Err(FormatError::Invalid("mounting hole diameter".into()));
         }
-        stream_mut(&mut doc, "Board/Data").push(record(
-            48,
-            hole.id,
-            vec![
+        stream_mut(&mut doc, "Board/Data").push(record(48, hole.id, {
+            let mut fields = vec![
                 number(1, hole.position.x),
                 number(2, hole.position.y),
                 number(3, hole.diameter),
-            ],
-        ));
+            ];
+            encode_faces(&mut fields, hole.mask_open);
+            fields
+        }));
     }
     for component in &model.components {
         let mut fields = vec![
@@ -1410,12 +1424,14 @@ pub fn decode_pcb(doc: &NativeDocument) -> Result<Pcb, FormatError> {
             return Err(FormatError::Invalid("mounting hole diameter".into()));
         }
         mounting_holes.push(eda_model::pcb::MountingHole {
+            mask_open: decode_faces(row)?,
             id: row.id,
             position: point(row, 1, 2)?,
             diameter,
         });
     }
     let board = Board {
+        via_tenting: decode_faces(board_rows[0])?,
         pours: optional(board_rows[0], 3, 5)?
             .map(serde_json::from_slice)
             .transpose()

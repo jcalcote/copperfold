@@ -5,7 +5,7 @@ import math
 
 from gerbonara import ExcellonFile, GerberFile
 from gerbonara.apertures import ApertureMacroInstance, CircleAperture, RectangleAperture, ObroundAperture
-from gerbonara.graphic_objects import Flash, Line
+from gerbonara.graphic_objects import Flash, Line, Region
 from gerbonara.graphic_primitives import Circle, Rectangle
 from gerbonara.utils import MM
 
@@ -43,7 +43,7 @@ def stroke(start, end, width):
     return item("line", *a, *b, width)
 
 
-def expected_geometry(state, *, archived_y_down=False):
+def expected_geometry(state, *, archived_y_down=False, clip_legend=True):
     pcb = state["pcb"]
     images = {name: Counter() for name in (
         "top_copper", "bottom_copper", "top_mask", "bottom_mask", "board_outline",
@@ -84,6 +84,9 @@ def expected_geometry(state, *, archived_y_down=False):
                 if min(spans) <= 0:
                     continue
                 opening = shape
+                if shape == "rectangle" and kind == "mask" and radial > 0:
+                    opening = "rounded_rectangle"
+                    spans.append(radial)
                 if shape == "rounded_rectangle":
                     radius = dimensions[2] + radial
                     if radius > 0:
@@ -117,12 +120,36 @@ def expected_geometry(state, *, archived_y_down=False):
         images["plated"][item("hole", *center, mm(via["drill"]))] += 1
     for hole in pcb["board"]["mounting_holes"]:
         images["nonplated"][item("hole", *point(hole["position"]), mm(hole["diameter"]))] += 1
+        for side, enabled in zip(("top", "bottom"), hole.get("mask_open", (False, False))):
+            span = mm(hole["diameter"]) + 2 * radial_offsets["mask", side]
+            if enabled and span > 0:
+                images[f"{side}_mask"][item("circle", *point(hole["position"]), span)] += 1
     for track in pcb["tracks"]:
         for a, b in pairwise(map(point, track["vertices"])):
             images[track["layer"]][stroke(a, b, mm(track["width"]))] += 1
     outline = list(map(point, pcb["board"]["outline"]))
     for a, b in pairwise(outline + outline[:1]):
         images["board_outline"][stroke(a, b, 0.1)] += 1
+
+    # The rectangular Power IO fixture has whole strokes outside the perimeter
+    # before placement. Nine horizontal glyph strokes cross the right edge
+    # when routed. Archived exports predate clipping.
+    if clip_legend:
+        xs, ys = zip(*outline)
+        assert set(outline) == {(x, y) for x in (min(xs), max(xs)) for y in (min(ys), max(ys))}
+
+    def legend(side, a, b, width):
+        if clip_legend:
+            for axis, bounds in enumerate((xs, ys)):
+                if (max(a[axis], b[axis]) + width/2 <= min(bounds)
+                        or min(a[axis], b[axis]) - width/2 >= max(bounds)):
+                    return
+            if a[1] == b[1] and a[0] < max(xs) < b[0]:
+                images[f"{side}_silkscreen"][item("right_clip", a[0]-width/2, a[1]-width/2,
+                                                     max(xs), a[1]+width/2)] += 1
+                return
+        images[f"{side}_silkscreen"][stroke(a, b, width)] += 1
+
     for c in components.values():
         side = "bottom" if c["bottom"] else "top"
         direction = -1 if c["bottom"] else 1
@@ -136,7 +163,7 @@ def expected_geometry(state, *, archived_y_down=False):
                     x, y = -y, x
                 vertices.append((ox + x, oy + y))
             for a, b in pairwise(vertices):
-                images[f"{side}_silkscreen"][stroke(a, b, mm(line["width"]))] += 1
+                legend(side, a, b, mm(line["width"]))
         style = c.get("legend")
         if style and not style["visible"]:
             continue
@@ -159,7 +186,7 @@ def expected_geometry(state, *, archived_y_down=False):
                 for col in range(5):
                     if bits & (16 >> col):
                         x, y = (6*i + col)*pixel, (row if archived_y_down else 6-row)*pixel
-                        images[f"{side}_silkscreen"][stroke(label_point(x,y), label_point(x+0.75*pixel,y),width)] += 1
+                        legend(side, label_point(x,y), label_point(x+0.75*pixel,y),width)
     return images
 
 
@@ -179,6 +206,15 @@ def verify_rounded_macro(aperture):
 
 def gerber_objects(path):
     for o in GerberFile.open(path).objects:
+        if isinstance(o, Region) and path.name.endswith("_silkscreen.gbr"):
+            assert o.polarity_dark and o.unit == MM and not any(o.arc_centers)
+            xs, ys = zip(*o.outline)
+            r = (max(ys)-min(ys))/2
+            expected = math.pi*r*r/2 + (max(xs)-min(xs)-r)*2*r
+            area = abs(sum(x*v-y*u for (x,y),(u,v) in pairwise(o.outline + o.outline[:1])))/2
+            assert abs(area-expected) <= 0.001 * (max(xs)-min(xs)+2*r)
+            yield item("right_clip", min(xs), min(ys), max(xs), max(ys))
+            continue
         ap = o.aperture
         assert o.polarity_dark and o.unit == MM and ap.unit == MM
         if isinstance(o, Line):
@@ -200,8 +236,8 @@ def gerber_objects(path):
             raise AssertionError(f"{path}: unexpected Gerber object {o}")
 
 
-def verify_geometry(folder, state, *, archived_y_down=False):
-    expected = expected_geometry(state, archived_y_down=archived_y_down)
+def verify_geometry(folder, state, *, archived_y_down=False, clip_legend=True):
+    expected = expected_geometry(state, archived_y_down=archived_y_down, clip_legend=clip_legend)
     files = {}
     for name, objects in expected.items():
         drill = name in ("plated", "nonplated")

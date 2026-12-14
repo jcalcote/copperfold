@@ -19,12 +19,18 @@ pub struct Board {
     pub copper_layers: u8,
     #[serde(default)]
     pub pours: PourPlan,
+    /// Top and bottom defaults for new through vias.
+    #[serde(default)]
+    pub via_tenting: [bool; 2],
     #[serde(default)]
     pub mounting_holes: Vec<MountingHole>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MountingHole {
+    /// Positive solder mask apertures, top then bottom.
+    #[serde(default)]
+    pub mask_open: [bool; 2],
     pub id: Id,
     pub position: Point,
     pub diameter: i64,

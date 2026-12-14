@@ -6,11 +6,13 @@ pub(super) struct HoleEditor {
     x: String,
     y: String,
     size: String,
+    mask_open: [bool; 2],
 }
 impl HoleEditor {
     pub(super) fn new() -> Self {
         Self {
             open: true,
+            mask_open: [true; 2],
             x: "0".into(),
             y: "0".into(),
             size: "3.2".into(),
@@ -50,6 +52,7 @@ impl DesktopApp {
                             h.x = x;
                             h.y = y;
                             h.size = size;
+                            h.mask_open = hole.mask_open;
                             self.focused = Some((Tab::Pcb, hole.position));
                         }
                     }
@@ -65,6 +68,11 @@ impl DesktopApp {
                 ui.label(label);
                 ui.text_edit_singleline(value);
             }
+            ui.horizontal(|ui| {
+                ui.label("Solder mask openings");
+                ui.checkbox(&mut h.mask_open[0], "Top");
+                ui.checkbox(&mut h.mask_open[1], "Bottom");
+            });
             let position = Coordinate {
                 x: h.x.clone(),
                 y: h.y.clone(),
@@ -93,6 +101,7 @@ impl DesktopApp {
                     .clicked()
                 {
                     command = Some(Command::SetMountingHole {
+                        mask_open: Some(h.mask_open),
                         hole_id: h.selected.as_ref().map(|v| v.id),
                         position,
                         diameter: h.size.clone(),

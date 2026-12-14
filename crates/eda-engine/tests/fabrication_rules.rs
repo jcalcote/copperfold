@@ -41,6 +41,7 @@ fn annular_ring_equality_passes_and_smaller_rings_identify_the_vias() {
 fn drill_range_includes_nonplated_holes_and_accepts_the_limits() {
     let mut s = board();
     let hole = eda_model::pcb::MountingHole {
+        mask_open: [false; 2],
         id: Id::new_v4(),
         position: eda_model::Point::new(1000000, 1000000),
         diameter: eda_model::units::parse_length("3.2", eda_model::Unit::Millimeter).unwrap(),

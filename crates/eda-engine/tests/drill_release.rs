@@ -15,6 +15,7 @@ fn plots_group_by_program_and_diameter_and_preserve_symbols_under_filters() {
         .board
         .mounting_holes
         .push(eda_model::pcb::MountingHole {
+            mask_open: [false; 2],
             id: Id::new_v4(),
             position: Point::new(123, 567),
             diameter: s.pcb.vias[0].drill,

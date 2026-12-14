@@ -94,7 +94,7 @@ def check_population(folder, variant):
     native = native_reference(project)
     absent = {"R1", "D2"} if variant == "economy" else set()
     assert native["variant"]["name"] == variant
-    verify_routed(outputs, state=native)
+    verify_routed(outputs, state=native, clip_legend=False)
     check_placements(outputs, native, absent)
     check_drawings(outputs, native, absent)
     bom = {d: row for row in table(outputs, "bill-of-materials.csv") for d in row["Designators"].split(", ")}
@@ -111,9 +111,11 @@ def check_population(folder, variant):
     fresh = folder / "new"
     result = cli("cli", project, "export", fresh)
     assert result["assembly_variant"] == archived["assembly_variant"]
+    verify_routed(fresh, state=native)
     for entry in result["files"]:
         # The DRC envelope and release manifest carry the new session revision.
-        if entry["path"] != "drc.json":
+        # The archived top legend predates edge clipping. Both plots are checked above.
+        if entry["path"] not in ("drc.json", "top_silkscreen.gbr"):
             assert (fresh / entry["path"]).read_bytes() == (outputs / entry["path"]).read_bytes(), entry["path"]
 
 

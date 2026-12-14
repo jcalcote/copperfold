@@ -162,6 +162,7 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
         );
     }
     if tool == "eda.pcb_set_mounting_hole" {
+        properties.insert("mask_open".into(),json!({"type":"array","items":{"type":"boolean"},"minItems":2,"maxItems":2,"description":"Open solder mask on top and bottom respectively. Omission preserves existing faces."}));
         properties.insert("hole_id".into(),json!({"type":"string","description":"Existing hole UUID to edit; omit to create a new hole"}));
     }
     if tool == "eda.schematic_transform_component" {
