@@ -54,7 +54,7 @@ In the 0.2.0 archive, open **Power IO/power_io.edaproj** and press **F9** on the
 
 For source builds, install the ngspice executable on PATH. Open a schematic and choose **Simulate → Simulation Dashboard**. Select parts and sources, then use **Simulate → Place Probe** on a wire or pin. Press **F9** for an operating point, transient response or AC sweep. Only selected models participate. [Try a Power IO simulation](docs/specs/simulation.md)
 
-On the development branch, try the [Power IO divider experiment](fixtures/simulation/power-io-divider.edasim) with **Open setup…** and **F9**. The [simulation guide](docs/specs/simulation.md#acquire-and-verify-spice-models) covers SPICE files, model pin assignments and operating-point checks.
+On the development branch, use **Open setup…** and **F9** with routed Power IO to try a [three-terminal divider](fixtures/simulation/power-io-divider.edasim), [supply sweep](fixtures/simulation/power-io-sweep.edasim) or [digital buffer](fixtures/simulation/power-io-logic.edasim). Compare traces with **Add waveform…**. The [simulation guide](docs/specs/simulation.md#acquire-and-verify-spice-models) covers SPICE files, model pin assignments and operating-point checks.
 
 ## Find a part
 

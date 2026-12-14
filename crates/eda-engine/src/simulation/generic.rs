@@ -12,6 +12,13 @@ impl Template {
             values.len() == self.defaults.len() && values.iter().all(|v| v.is_finite() && *v > 0.),
             "Use positive SI values"
         );
+        if matches!(self.name, "Relay NO" | "Schmitt buffer") {
+            let i = if self.name == "Relay NO" { 2 } else { 0 };
+            ensure!(
+                values[i] > values[i + 1],
+                "Rising threshold must exceed falling threshold"
+            );
+        }
         let mut s = format!("* Copperfold generic {}. {}\n", self.name, self.note);
         for ((key, _), v) in self.defaults.iter().zip(values) {
             s += &format!(".param {key}={v:e}\n");
@@ -86,5 +93,53 @@ M1 D G S S CH
     device!("PMOS","Three-terminal Level 1 switch with body tied to source. Default geometry.",["Vth":1.5,"Kp":0.1],".subckt MOS D G S
 M1 D G S S CH
 .model CH PMOS(LEVEL=1 VTO={-Vth} KP={Kp})
+.ends"),
+    device!("Buffer","Smooth logic transition, RC output, ideal supply sensing. No input clamps or supply loading.",["Threshold":1.65,"Slope":20.,"Rout":25.,"Cap":1e-11],".subckt Buffer A Y VCC REF
+B1 N REF V=0.5*V(VCC,REF)*(1+tanh((V(A,REF)-{Threshold})*{Slope}))
+R1 N Y {Rout}
+C1 Y REF {Cap}
+.ends"),
+    device!("Inverter","Smooth logic transition, RC output, ideal supply sensing. No input clamps or supply loading.",["Threshold":1.65,"Slope":20.,"Rout":25.,"Cap":1e-11],".subckt Inverter A Y VCC REF
+B1 N REF V=0.5*V(VCC,REF)*(1+-tanh((V(A,REF)-{Threshold})*{Slope}))
+R1 N Y {Rout}
+C1 Y REF {Cap}
+.ends"),
+    device!("AND","Smooth logic transition, RC output, ideal supply sensing. No input clamps or supply loading.",["Threshold":1.65,"Slope":20.,"Rout":25.,"Cap":1e-11],".subckt AND A B Y VCC REF
+B1 N REF V=0.5*V(VCC,REF)*(1+min(tanh((V(A,REF)-{Threshold})*{Slope}),tanh((V(B,REF)-{Threshold})*{Slope})))
+R1 N Y {Rout}
+C1 Y REF {Cap}
+.ends"),
+    device!("NAND","Smooth logic transition, RC output, ideal supply sensing. No input clamps or supply loading.",["Threshold":1.65,"Slope":20.,"Rout":25.,"Cap":1e-11],".subckt NAND A B Y VCC REF
+B1 N REF V=0.5*V(VCC,REF)*(1+-min(tanh((V(A,REF)-{Threshold})*{Slope}),tanh((V(B,REF)-{Threshold})*{Slope})))
+R1 N Y {Rout}
+C1 Y REF {Cap}
+.ends"),
+    device!("OR","Smooth logic transition, RC output, ideal supply sensing. No input clamps or supply loading.",["Threshold":1.65,"Slope":20.,"Rout":25.,"Cap":1e-11],".subckt OR A B Y VCC REF
+B1 N REF V=0.5*V(VCC,REF)*(1+max(tanh((V(A,REF)-{Threshold})*{Slope}),tanh((V(B,REF)-{Threshold})*{Slope})))
+R1 N Y {Rout}
+C1 Y REF {Cap}
+.ends"),
+    device!("NOR","Smooth logic transition, RC output, ideal supply sensing. No input clamps or supply loading.",["Threshold":1.65,"Slope":20.,"Rout":25.,"Cap":1e-11],".subckt NOR A B Y VCC REF
+B1 N REF V=0.5*V(VCC,REF)*(1+-max(tanh((V(A,REF)-{Threshold})*{Slope}),tanh((V(B,REF)-{Threshold})*{Slope})))
+R1 N Y {Rout}
+C1 Y REF {Cap}
+.ends"),
+    device!("XOR","Smooth logic transition, RC output, ideal supply sensing. No input clamps or supply loading.",["Threshold":1.65,"Slope":20.,"Rout":25.,"Cap":1e-11],".subckt XOR A B Y VCC REF
+B1 N REF V=0.5*V(VCC,REF)*(1+-tanh((V(A,REF)-{Threshold})*{Slope})*tanh((V(B,REF)-{Threshold})*{Slope}))
+R1 N Y {Rout}
+C1 Y REF {Cap}
+.ends"),
+    device!("XNOR","Smooth logic transition, RC output, ideal supply sensing. No input clamps or supply loading.",["Threshold":1.65,"Slope":20.,"Rout":25.,"Cap":1e-11],".subckt XNOR A B Y VCC REF
+B1 N REF V=0.5*V(VCC,REF)*(1+tanh((V(A,REF)-{Threshold})*{Slope})*tanh((V(B,REF)-{Threshold})*{Slope}))
+R1 N Y {Rout}
+C1 Y REF {Cap}
+.ends"),
+    device!("Schmitt buffer","Hysteretic input switch and finite output resistance. Illustrative thresholds, no supply current.",["Rising":3.,"Falling":1.5,"Rout":25.,"Cap":1e-11],".subckt SCHMITT A Y VCC REF
+S1 VCC CTRL A REF TRIP
+R1 CTRL REF 1MEG
+E1 N REF CTRL REF 1
+R2 N Y {Rout}
+C1 Y REF {Cap}
+.model TRIP SW(Ron=1 Roff=1T VT={(Rising+Falling)/2} VH={(Rising-Falling)/2})
 .ends"),
 ];

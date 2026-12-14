@@ -187,3 +187,51 @@ pub(super) fn strips(
         paint.vline(x(*sample), r.y_range(), Stroke::new(1., Color32::YELLOW));
     }
 }
+
+pub(super) fn buses(ui: &mut egui::Ui, s: &mut Setup, nets: &BTreeSet<String>) {
+    let mut i = 0;
+    s.buses.retain_mut(|bus| {
+        i += 1;
+        ui.push_id(("bus", i), |ui| {
+            ui.group(|ui| {
+                ui.strong(format!("Digital bus {i} · bits from left to right"));
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Reference");
+                    choose(ui, "ref", &mut bus.reference, nets);
+                    number(ui, "Low (V)", &mut bus.low);
+                    number(ui, "High (V)", &mut bus.high);
+                    number(ui, "Word time (s)", &mut bus.period);
+                });
+                ui.horizontal_wrapped(|ui| {
+                    for (j, net) in bus.nets.iter_mut().enumerate() {
+                        choose(ui, &format!("bit{j}"), net, nets);
+                    }
+                    if bus.nets.len() < 16 && ui.small_button("+ Bit").clicked() {
+                        bus.nets.push(String::new());
+                    }
+                    if bus.nets.len() > 1 && ui.small_button("− Bit").clicked() {
+                        bus.nets.pop();
+                    }
+                });
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Words");
+                    ui.text_edit_singleline(&mut bus.words);
+                    !ui.small_button("Remove bus").clicked()
+                })
+                .inner
+            })
+            .inner
+        })
+        .inner
+    });
+    if ui.button("+ Digital bus").clicked() {
+        s.buses.push(sim::digital::Bus {
+            nets: vec![String::new(), String::new()],
+            reference: s.ground.clone(),
+            low: 0.,
+            high: 3.3,
+            period: 0.001,
+            words: "00 01 10 11".into(),
+        });
+    }
+}

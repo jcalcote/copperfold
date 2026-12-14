@@ -626,3 +626,12 @@ Separate from simulation execution. A designer should be able to create and edit
 |---|---|
 | Design result | Power IO supply sweep yielded 1.125–1.375 V over five passes. Only endpoints failed the chosen range. ngspice tests ran a four-temperature sequence and checked deterministic R and C tolerances across repeated seeded runs. |
 | Interaction | On a disposable X11 Power IO copy, pressed F9, selected pass 3 and observed PASS and 1.25 V on the schematic. On HVACcine selected the differential load voltage, added K1 current and Z0 drive via Add waveform, resized the window and clicked to compare all three at one time. Sweep creation by mouse, alternate menus, context commands and other platforms unverified. |
+
+### Digital patterns and mixed-signal models · Linux · 2026-12-14
+
+[Altium digital stimuli](https://www.altium.com/documentation/altium-designer/circuit-simulation/verifying-preparing-project), reviewed 2026-12-14. Copperfold uses voltage patterns and generic analog approximations.
+
+| Check | Evidence and remaining gaps |
+|---|---|
+| Design result | Reopened Power IO buffer and verified 0101100 and separate rising/falling behavior. Six two-input gate tests exercised every binary input pair. Malformed bus words and duplicate bits rejected. A five-line bus drove all five HVACcine channels with a 10 ms stagger. All loads returned below 1 mV. Solver tests also covered an NJF and a source-tied NMOS. |
+| Interaction | F9 on a Power IO copy restored input/output strips. Selected the Schmitt model again, retained mappings and review and ran again. Verified small capacitor formatting. On an HVACcine copy, chose Project setups → Five-zones, pressed F9 and scrolled the five saved traces with the shared cursor. Bus editing, the MOS tie button, alternate context actions and other platforms remain unverified. |

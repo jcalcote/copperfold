@@ -1,0 +1,53 @@
+{
+  "waveforms": ["IO_IN [V]", "IO_OUT [V]"],
+  "parts": [
+    {
+      "reference": "U2",
+      "positive": "",
+      "negative": "",
+      "model": {
+        "Spice": {
+          "pins": [
+            "2",
+            "4",
+            "5",
+            "3"
+          ],
+          "reviewed": true,
+          "asset": {
+            "source": "Generic Schmitt buffer.lib",
+            "contents": "* Copperfold generic Schmitt buffer. Hysteretic input switch and finite output resistance. Illustrative thresholds, no supply current.\n.param Rising=3e0\n.param Falling=1.5e0\n.param Rout=2.5e1\n.param Cap=1e-11\n.subckt SCHMITT A Y VCC REF\nS1 VCC CTRL A REF TRIP\nR1 CTRL REF 1MEG\nE1 N REF CTRL REF 1\nR2 N Y {Rout}\nC1 Y REF {Cap}\n.model TRIP SW(Ron=1 Roff=1T VT={(Rising+Falling)/2} VH={(Rising-Falling)/2})\n.ends",
+            "definition": "SCHMITT",
+            "sha256": "b4dd380fad9cb98329a2b717a969212f016beb1749cc8d68eda4071c08c70dd7"
+          }
+        }
+      }
+    }
+  ],
+  "sources": [
+    {
+      "positive": "+5V",
+      "dc": 5
+    },
+    {
+      "positive": "IO_IN",
+      "high": 5,
+      "pattern": "0101100",
+      "period": 0.001
+    }
+  ],
+  "analysis": "Transient",
+  "step": 5e-06,
+  "stop": 0.007,
+  "probes": [
+    "IO_OUT",
+    "IO_IN"
+  ],
+  "limits": [
+    {
+      "trace": "IO_OUT [V]",
+      "min": -0.1,
+      "max": 5.1
+    }
+  ]
+}

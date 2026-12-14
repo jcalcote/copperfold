@@ -187,7 +187,7 @@ impl Library {
             }
             let n = match kind {
                 'M' | 'E' | 'G' | 'S' => 4,
-                'Q' => 3,
+                'Q' | 'J' => 3,
                 _ => 2,
             };
             ensure!(args.len() > n, "Incomplete device {id}");
@@ -197,7 +197,7 @@ impl Library {
                 .collect::<Vec<_>>()
                 .join(" ");
             let mut tail = args[n..].iter().map(|s| s.to_string()).collect::<Vec<_>>();
-            if matches!(kind, 'D' | 'M' | 'Q' | 'S' | 'W')
+            if matches!(kind, 'D' | 'M' | 'J' | 'Q' | 'S' | 'W')
                 && local.contains(tail.last().unwrap().as_str())
             {
                 let key = tail.last_mut().unwrap();

@@ -352,6 +352,7 @@ fn connector_experiment_round_trips_with_embedded_divider() {
 #[ignore = "requires ngspice"]
 fn transistor_terminals_drive_mapped_devices() {
     for (model, terms, gate) in [
+        ("NJF(VTO=-2 BETA=1m)", vec!["D", "G", "S"], -1.),
         ("NPN(IS=1e-14 BF=100)", vec!["C", "B", "E"], 0.65),
         ("NMOS(LEVEL=1 VTO=1 KP=1m)", vec!["D", "G", "S", "B"], 2.0),
     ] {
@@ -368,6 +369,14 @@ fn transistor_terminals_drive_mapped_devices() {
             .map(|p| p.to_string())
             .collect();
         assignment.reviewed = true;
+        if model.starts_with("NMOS") {
+            assignment.pins[3] = "1".into();
+            assert!(
+                spice::definition(&assignment.asset)
+                    .unwrap()
+                    .valid_mapping(&assignment.pins)
+            );
+        }
         setup.parts[0].model = Model::Spice(Box::new(assignment));
         setup.dc_checks.clear();
         setup.sources.push(Source {
@@ -617,4 +626,84 @@ fn sweep_checks_limits_and_temperature_and_is_reproducible() {
     assert_ne!(a.varied, a.more[0].varied);
     s.sweep.as_mut().unwrap().runs = 65;
     assert!(prepare(&c, &s).is_err());
+}
+
+#[test]
+#[ignore = "requires ngspice"]
+fn logic_gates_follow_parallel_bus_truth_tables() {
+    let parts: Catalog = [("U".into(), numbered(&["A", "B", "Y", "VCC", "GND"]))].into();
+    let mut s = Setup {
+        sources: vec![Source {
+            positive: "VCC".into(),
+            dc: 3.3,
+            ..Default::default()
+        }],
+        buses: vec![digital::Bus {
+            nets: vec!["A".into(), "B".into()],
+            reference: "GND".into(),
+            low: 0.,
+            high: 3.3,
+            period: 0.001,
+            words: "00 01 10 11".into(),
+        }],
+        probes: vec!["Y".into()],
+        analysis: Analysis::Transient,
+        step: 0.00001,
+        stop: 0.004,
+        ..Default::default()
+    };
+    for (gate, truth) in [
+        ("AND", "0001"),
+        ("OR", "0111"),
+        ("NAND", "1110"),
+        ("NOR", "1000"),
+        ("XOR", "0110"),
+        ("XNOR", "1001"),
+    ] {
+        s.parts = vec![template(gate, "U", "1 2 3 4 5")];
+        let p = prepare(&parts, &s).unwrap().run().unwrap();
+        let trace = p.traces.iter().find(|t| t.label == "Y [V]").unwrap();
+        for (i, bit) in truth.bytes().enumerate() {
+            let y = trace.values[p.axis.partition_point(|x| *x < (i as f64 + 0.5) * 0.001)];
+            assert!(
+                (y - f64::from(bit - b'0') * 3.3).abs() < 0.01,
+                "{gate} word {i} output {y}"
+            );
+        }
+    }
+    s.buses[0].words = "01 1".into();
+    assert!(prepare(&parts, &s).is_err());
+    s.buses[0].words = "01".into();
+    s.buses[0].nets[1] = "A".into();
+    assert!(prepare(&parts, &s).is_err());
+}
+#[test]
+#[ignore = "requires ngspice"]
+fn power_io_buffer_propagates_bits_with_hysteresis() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures");
+    let state =
+        eda_format::project_io::load_project(&root.join("power_io_routed/power_io.edaproj"))
+            .unwrap();
+    let mut s = load(&root.join("simulation/power-io-logic.edasim")).unwrap();
+    let run = |setup: &Setup| prepare(&catalog(&state), setup).unwrap().run().unwrap();
+    let p = run(&s);
+    assert!(p.passed());
+    let output = |plot: &Plot, at: f64| {
+        plot.traces
+            .iter()
+            .find(|t| t.label == "IO_OUT [V]")
+            .unwrap()
+            .values[plot.axis.partition_point(|t| *t < at)]
+    };
+    for (i, b) in s.sources[1].pattern.bytes().enumerate() {
+        assert!((output(&p, (i as f64 + 0.5) * 0.001) - f64::from(b - b'0') * 5.).abs() < 0.01);
+    }
+    s.sources[1].pattern.clear();
+    s.sources[1].sine = true;
+    s.sources[1].period = 0.004;
+    s.sources[1].dc = 2.;
+    s.sources[1].high = 2.;
+    let p = run(&s);
+    assert!(output(&p, 0.002) > 4.9);
+    assert!(output(&p, 0.004) < 0.1);
 }

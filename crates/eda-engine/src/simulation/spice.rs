@@ -120,9 +120,7 @@ impl Assignment {
     pub(super) fn validate(&self) -> Result<Definition> {
         let d = definition(&self.asset)?;
         ensure!(
-            d.terminals.len() == self.pins.len()
-                && self.pins.iter().all(|p| !p.is_empty())
-                && self.pins.iter().collect::<BTreeSet<_>>().len() == self.pins.len(),
+            d.valid_mapping(&self.pins),
             "Assign a distinct schematic pin to every model terminal"
         );
         ensure!(
@@ -169,6 +167,12 @@ fn numeric(s: &str) -> Result<f64> {
 fn primitive(kind: &str, attrs: &[&str]) -> Result<Primitive> {
     let (kind, device, pins, keys): (&'static str, char, &'static [&'static str], &str) = match kind
     {
+        "NJF" | "PJF" => (
+            if kind == "NJF" { "NJF" } else { "PJF" },
+            'J',
+            &["D", "G", "S"],
+            "VTO BETA LAMBDA RD RS CGS CGD PB IS FC B KF AF TNOM",
+        ),
         "SW" => ("SW", 'S', &["P", "N", "CP", "CN"], "RON ROFF VT VH"),
         "CSW" => ("CSW", 'W', &[], "RON ROFF IT IH"),
         "D" => (
@@ -317,7 +321,7 @@ fn parse(text: &str) -> Result<Vec<Definition>> {
                 let kind = cmd.chars().next().unwrap();
                 let count = match kind {
                     'R' | 'C' | 'L' | 'D' | 'B' | 'V' | 'I' | 'W' => 2,
-                    'Q' => 3,
+                    'Q' | 'J' => 3,
                     'E' | 'G' | 'M' | 'S' => 4,
                     _ => bail!("Unsupported subcircuit statement {cmd}"),
                 };
@@ -340,7 +344,7 @@ fn parse(text: &str) -> Result<Vec<Definition>> {
                     let expr = args[count..].join("");
                     let parsed = expand::behavior(&expr, &mut nodes)?;
                     format!("{}{}", &expr[..2], parsed)
-                } else if matches!(kind, 'D' | 'Q' | 'M' | 'S' | 'W') {
+                } else if matches!(kind, 'D' | 'J' | 'Q' | 'M' | 'S' | 'W') {
                     if kind == 'W' {
                         ident(args[2])?;
                         nodes.push(args[2].into());
@@ -368,7 +372,7 @@ fn parse(text: &str) -> Result<Vec<Definition>> {
     ensure!(current.is_none(), "Missing .ENDS");
     for d in &mut subs {
         for device in &d.devices {
-            if matches!(device.kind, 'D' | 'Q' | 'M' | 'S' | 'W') {
+            if matches!(device.kind, 'D' | 'J' | 'Q' | 'M' | 'S' | 'W') {
                 if device.kind == 'W' {
                     ensure!(
                         d.devices
@@ -412,6 +416,19 @@ fn parse(text: &str) -> Result<Vec<Definition>> {
 }
 
 impl Definition {
+    pub fn is_mosfet(&self) -> bool {
+        self.devices.len() == 1
+            && self.devices[0].kind == 'M'
+            && self.terminals == ["D", "G", "S", "B"]
+            && self.devices[0].nodes == self.terminals
+    }
+    pub fn valid_mapping(&self, pins: &[String]) -> bool {
+        if pins.len() != self.terminals.len() || pins.iter().any(String::is_empty) {
+            return false;
+        }
+        let distinct = pins.iter().collect::<BTreeSet<_>>().len();
+        distinct == pins.len() || self.is_mosfet() && distinct == 3 && pins[2] == pins[3]
+    }
     pub(super) fn emit(&self, index: usize, terminals: &[String]) -> String {
         let mut deck = String::new();
         let mut nodes: BTreeMap<_, _> = self
@@ -446,7 +463,7 @@ impl Definition {
                     deck += &format!(" {id}");
                 }
             }
-            let value = if matches!(device.kind, 'D' | 'Q' | 'M' | 'S' | 'W') {
+            let value = if matches!(device.kind, 'D' | 'J' | 'Q' | 'M' | 'S' | 'W') {
                 &models[&device.value]
             } else {
                 &expr
@@ -467,6 +484,7 @@ impl Definition {
                 'B' if d.value.starts_with("V=") => &[(0, 1)],
                 'R' | 'L' | 'D' | 'E' | 'V' | 'S' | 'W' => &[(0, 1)],
                 'Q' => &[(0, 1), (1, 2)],
+                'J' => &[(0, 2)],
                 'M' => &[(0, 2), (2, 3)],
                 _ => &[],
             };

@@ -76,7 +76,7 @@ impl DesktopApp {
         let mut open = d.open;
         egui::Window::new("Simulation Dashboard")
             .open(&mut open)
-            .default_size([740., 545.])
+            .default_size([780., 685.])
             .min_width(540.)
             .show(ctx, |ui| d.contents(ui));
         d.open = open;
@@ -127,9 +127,19 @@ fn choose(ui: &mut egui::Ui, key: &str, selected: &mut String, choices: &BTreeSe
         });
 }
 fn number(ui: &mut egui::Ui, name: &str, v: &mut f64) {
-    let speed = (v.abs() * 0.01).max(1e-9);
+    let speed = if *v == 0. {
+        1e-6
+    } else {
+        (v.abs() * 0.01).max(1e-20)
+    };
     ui.label(name);
-    ui.add(egui::DragValue::new(v).speed(speed).max_decimals(12));
+    let small = *v != 0. && v.abs() < 0.0001;
+    let editor = egui::DragValue::new(v).speed(speed).max_decimals(20);
+    if small {
+        ui.add(editor.custom_formatter(|x, _| format!("{x:.5e}")));
+    } else {
+        ui.add(editor);
+    }
 }
 fn fit_ui(ui: &mut egui::Ui, f: &mut Fit) {
     ui.label("Forward diode estimate · two points from the same temperature curve");
@@ -218,7 +228,7 @@ impl Dashboard {
             Ok(s) => {
                 self.setup = s;
                 self.file_models.clear();
-                self.stacked.clear();
+                self.stacked = self.setup.waveforms.iter().skip(1).cloned().collect();
                 self.hidden = false;
                 self.file = path;
                 self.invalidate();
@@ -266,6 +276,11 @@ impl Dashboard {
                             })
                         })
                         .unwrap_or(0);
+                    if let Some(name) = self.setup.waveforms.first()
+                        && let Some(i) = plot.traces.iter().position(|t| &t.label == name)
+                    {
+                        self.trace = i;
+                    }
                     self.plot = Some(plot);
                     self.page = 2;
                 }
@@ -322,6 +337,12 @@ impl Dashboard {
                     .set_file_name(self.file.file_name().unwrap_or_default().to_string_lossy())
                     .save_file()
             {
+                if let Some(plot) = &self.plot {
+                    let name = &plot.traces[self.trace].label;
+                    self.setup.waveforms = std::iter::once(name.clone())
+                        .chain(self.stacked.iter().filter(|t| *t != name).cloned())
+                        .collect();
+                }
                 match sim::save(&p, &self.setup) {
                     Ok(()) => {
                         self.file = p;
@@ -613,7 +634,7 @@ impl Dashboard {
                         } else {
                             0
                         };
-                        for (k, name) in ["DC", "Pulse", "Sine", "Digital pattern"]
+                        for (k, name) in ["DC", "Pulse / clock", "Sine", "Digital pattern"]
                             .iter()
                             .enumerate()
                         {
@@ -637,10 +658,12 @@ impl Dashboard {
                         }
                         if mode == 3 {
                             ui.label("Bits · hold last");
-                            if ui.text_edit_singleline(&mut s.pattern).lost_focus()
-                                && s.pattern.is_empty()
-                            {
-                                s.pattern = "0".into()
+                            ui.text_edit_singleline(&mut s.pattern);
+                            if s.pattern.is_empty() {
+                                s.pattern = " ".into();
+                            }
+                            if !s.pattern.trim().is_empty() {
+                                s.pattern = s.pattern.trim().to_string();
                             }
                         }
                     });
@@ -650,6 +673,7 @@ impl Dashboard {
         if let Some(i) = remove {
             self.setup.sources.remove(i);
         }
+        analysis::buses(ui, &mut self.setup, &nets);
         if ui.button("+ Add source").clicked() {
             self.setup.sources.push(Source {
                 negative: self.setup.ground.clone(),

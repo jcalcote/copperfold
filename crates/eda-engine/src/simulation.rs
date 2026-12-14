@@ -1,6 +1,7 @@
 //! Small simulation test benches. Build numeric SPICE statements exclusively
 //! from the compiled schematic and typed options. Never interpolate project text.
 pub mod analysis;
+pub mod digital;
 pub mod generic;
 pub mod spice;
 use anyhow::{Context, Result, bail, ensure};
@@ -252,6 +253,10 @@ pub struct Comparison {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Setup {
+    /// Primary trace followed by additional strips. Presentation only.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub waveforms: Vec<String>,
+    pub buses: Vec<digital::Bus>,
     pub sweep: Option<analysis::Sweep>,
     pub limits: Vec<analysis::Limit>,
     pub dc_checks: Vec<DcCheck>,
@@ -273,6 +278,8 @@ impl Default for Setup {
     fn default() -> Self {
         Self {
             dc_checks: vec![],
+            buses: vec![],
+            waveforms: vec![],
             sweep: None,
             limits: vec![],
             parts: vec![],
@@ -364,6 +371,14 @@ pub struct Deck {
     end: f64,
 }
 pub fn prepare(parts: &Catalog, s: &Setup) -> Result<Deck> {
+    if !s.buses.is_empty() {
+        let mut expanded = s.clone();
+        ensure!(s.buses.len() <= 8, "Use at most eight buses");
+        for bus in std::mem::take(&mut expanded.buses) {
+            expanded.sources.extend(bus.compile()?);
+        }
+        return prepare(parts, &expanded);
+    }
     if let Some(w) = &s.sweep {
         return analysis::prepare_sweep(parts, s, w);
     }
@@ -393,6 +408,11 @@ fn prepare_one(parts: &Catalog, s: &Setup, temp: f64) -> Result<Deck> {
             .get(&b.reference)
             .with_context(|| format!("Unknown part {}", b.reference))?;
         let pin = |key: &str| {
+            ensure!(
+                !key.is_empty(),
+                "{} · Map every model terminal to a connected pin",
+                b.reference
+            );
             part.pins
                 .get(key)
                 .with_context(|| format!("{} pin {key} has no compiled net", b.reference))
@@ -518,6 +538,7 @@ fn prepare_one(parts: &Catalog, s: &Setup, temp: f64) -> Result<Deck> {
             pin.pin
         );
     }
+    let mut drives = BTreeSet::new();
     for (i, src) in s.sources.iter().enumerate() {
         let p = names
             .get(&src.positive)
@@ -532,6 +553,12 @@ fn prepare_one(parts: &Catalog, s: &Setup, temp: f64) -> Result<Deck> {
 
         let prefix = if src.current { "I" } else { "V" };
         if !src.current {
+            ensure!(
+                drives.insert((p.min(n), p.max(n))),
+                "Parallel ideal voltage sources on {} and {}. Check bus and source assignments.",
+                src.positive,
+                src.negative
+            );
             dc_paths.push((&src.positive, &src.negative));
             labels.insert(format!("i(v{i})"), format!("I(V{}) [A]", i + 1));
         }

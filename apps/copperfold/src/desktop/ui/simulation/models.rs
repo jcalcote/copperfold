@@ -79,12 +79,26 @@ pub(super) fn editor(
         ui.menu_button("Generic model…", |ui| {
             for t in sim::generic::LIBRARY {
                 if ui.button(t.name).on_hover_text(t.note).clicked() {
+                    if matches!(&b.model, Model::Spice(m) if m.asset.source==format!("Generic {}.lib",t.name)) {
+                        ui.close();
+                        continue;
+                    }
                     let vals = t.defaults.iter().map(|x| x.1).collect::<Vec<_>>();
                     match t
                         .asset(&vals)
                         .and_then(|asset| Assignment::suggest(asset, part))
                     {
-                        Ok(m) => b.model = Model::Spice(Box::new(m)),
+                        Ok(mut m) => {
+                            if let Model::Spice(old)=&b.model
+                                && let Ok(a)=spice::definition(&old.asset)
+                                && let Ok(b)=spice::definition(&m.asset)
+                                && a.terminals==b.terminals
+                                && b.valid_mapping(&old.pins)
+                            {
+                                m.pins.clone_from(&old.pins);
+                            }
+                            b.model=Model::Spice(Box::new(m));
+                        }
                         Err(e) => *message = e.to_string(),
                     }
                     ui.close();
@@ -204,9 +218,11 @@ pub(super) fn editor(
             ui.end_row();
         }
     });
-    if m.pins.iter().all(|p| part.pins.contains_key(p))
-        && m.pins.iter().collect::<BTreeSet<_>>().len() == m.pins.len()
-    {
+    if def.is_mosfet() && ui.small_button("Tie body to source").clicked() {
+        m.pins[3] = m.pins[2].clone();
+        m.reviewed = false;
+    }
+    if m.pins.iter().all(|p| part.pins.contains_key(p)) && def.valid_mapping(&m.pins) {
         ui.checkbox(
             &mut m.reviewed,
             "I reviewed the model, pin mapping and operating range",
