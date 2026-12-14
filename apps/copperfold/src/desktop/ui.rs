@@ -1511,11 +1511,11 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                     self.open_jump();
                     ui.close();
                 }
-                if active && self.tab != Tab::OutputJob && ui.button("Zoom In").clicked() {
+                if active && self.tab != Tab::OutputJob && ui.add(egui::Button::new("Zoom In").shortcut_text("PgUp")).on_hover_text("Shift+PgUp for a smaller step").clicked() {
                     self.zoom_request = Some(1.5);
                     ui.close();
                 }
-                if active && self.tab != Tab::OutputJob && ui.button("Zoom Out").clicked() {
+                if active && self.tab != Tab::OutputJob && ui.add(egui::Button::new("Zoom Out").shortcut_text("PgDn")).on_hover_text("Shift+PgDn for a smaller step").clicked() {
                     self.zoom_request = Some(1.0 / 1.5);
                     ui.close();
                 }
@@ -4877,9 +4877,6 @@ impl DesktopApp {
     }
 
     fn editor_keys(&mut self, ui: &mut egui::Ui) {
-        if self.polygon_active() {
-            return;
-        }
         if self.drc_dialog || self.net_status_open {
             return;
         }
@@ -4897,6 +4894,19 @@ impl DesktopApp {
             if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
                 self.command_help = false;
             }
+            return;
+        }
+        if self.tab != Tab::OutputJob
+            && !self.jump.open
+            && !self.zoom_open
+            && self.similar.seed.is_none()
+            && !ui.ctx().text_edit_focused()
+            && !egui::Popup::is_any_open(ui.ctx())
+            && ui.memory(|m| m.is_above_modal_layer(ui.layer_id()))
+        {
+            self.page_zoom_keys(ui);
+        }
+        if self.polygon_active() {
             return;
         }
         if self.placement_paused {
@@ -5046,22 +5056,6 @@ impl DesktopApp {
             } else {
                 Tool::Wire
             });
-        }
-        if editor_shortcuts && self.tab == Tab::Pcb && !egui::Popup::is_any_open(ui.ctx()) {
-            ui.input(|input| {
-                if !input.modifiers.ctrl && !input.modifiers.alt && !input.modifiers.command {
-                    let factor = if input.modifiers.shift { 1.05 } else { 1.5 };
-                    if input.key_pressed(egui::Key::PageUp) {
-                        self.zoom_request = Some(factor);
-                    }
-                    if input.key_pressed(egui::Key::PageDown) {
-                        self.zoom_request = Some(1. / factor);
-                    }
-                }
-            });
-        }
-        if ui.input(|input| input.modifiers.ctrl && input.key_pressed(egui::Key::PageDown)) {
-            self.fit_view = Some(FitTarget::Document);
         }
         if self.tab.is_schematic()
             && !ui.ctx().egui_wants_keyboard_input()
