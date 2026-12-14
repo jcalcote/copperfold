@@ -19,3 +19,7 @@ Open the PCB. Choose **Place → Polygon Pour**. Confirm the net and layer. The 
 ## Limits and departures
 
 The initial properties window and the board-outline shortcut are Copperfold choices. Connection settings live on polygons with imported pad overrides. Full Design Rules scoping, thermal angle control, corner-mode cycling, arc edges, insert/remove vertex handles, hatching, targeted cutouts, automatic stitching, negative planes and extra layers remain open. Island cleanup uses contacts to existing primitives, without proving a return path's electrical quality. Higher priority islands rejected before a lower priority pour cannot be rescued by that later pour. The clearance recheck covers primitives and does not certify fabrication tolerances. Large boards can pause during repour.
+
+## Pad relief orientation · 2026-12-14
+
+[Altium polygon connection style](https://www.altium.com/documentation/altium-designer/pcb/signal-layer-polygons) governs direct, relief and no-connect behavior. For native round pads without an override use four diagonal spokes by default, consistent with [KiCad's writer defaults](https://docs.kicad.org/doxygen/pcb__writer__v9_8cpp_source.html). The pad's thermal angle overrides the default. Transform in the footprint frame, including placement rotation and mirroring. Rectangular relief starts on the axes. Vias retain their independent connection settings. Apply the ordinary obstacle, neck and island filters to the result. Existing boards repour on load. Inspect changed plots before fabrication.

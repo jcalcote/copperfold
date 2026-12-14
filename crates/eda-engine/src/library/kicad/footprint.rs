@@ -261,7 +261,7 @@ fn pad(node: &Node, owner: &str, notices: &mut Vec<String>) -> Result<FootprintP
     if zone_connect.is_some() || thermal_angle.is_some() {
         notice(
             notices,
-            "Pad connection overrides apply to solid pours. Custom thermal angles are retained only.",
+            "Pad connection overrides apply to solid pours. Review the regenerated thermal spoke angles.",
         );
     }
     let clearance = node

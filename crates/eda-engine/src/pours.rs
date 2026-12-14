@@ -75,6 +75,13 @@ fn offset(a: &Areas, d: f64) -> Areas {
     }
     a.outline(&OutlineStyle::new(d).line_join(LineJoin::Round(0.16)))
 }
+fn spoke(x: f64, y: f64, span: f64, half_width: f64, angle: f64) -> Ring {
+    let (sin, cos) = angle.to_radians().sin_cos();
+    rect(0., 0., span, half_width)
+        .into_iter()
+        .map(|[u, v]| [x + u * cos - v * sin, y + u * sin + v * cos])
+        .collect()
+}
 fn rect(x: f64, y: f64, w: f64, h: f64) -> Ring {
     vec![
         [x - w, y - h],
@@ -151,7 +158,7 @@ fn build(s: &ProjectState) -> Vec<Island> {
         .footprints
         .iter()
         .flat_map(|f| &f.pads)
-        .filter_map(|p| Some((p.id, p.zone_connect?)))
+        .map(|p| (p.id, p))
         .collect();
     let pads: std::collections::HashMap<_, _> = pcb
         .pads
@@ -159,7 +166,10 @@ fn build(s: &ProjectState) -> Vec<Island> {
         .map(|p| {
             (
                 p.id,
-                match overrides.get(&p.footprint_pad_id) {
+                match overrides
+                    .get(&p.footprint_pad_id)
+                    .and_then(|land| land.zone_connect)
+                {
                     Some(0) => Some(Connect::None),
                     Some(1) => Some(Connect::Thermal),
                     Some(2) => Some(Connect::Direct),
@@ -168,6 +178,30 @@ fn build(s: &ProjectState) -> Vec<Island> {
             )
         })
         .collect();
+    let rotations = pcb
+        .components
+        .iter()
+        .map(|c| (c.id, (c.rotation as f64, c.bottom)))
+        .collect::<std::collections::HashMap<_, _>>();
+    let angles = pcb
+        .pads
+        .iter()
+        .filter_map(|p| {
+            let land = overrides.get(&p.footprint_pad_id)?;
+            let (rot, bottom) = rotations.get(&p.component_id)?;
+            let angle = land
+                .thermal_angle
+                .as_deref()
+                .and_then(|s| s.parse::<f64>().ok())
+                .filter(|a| a.is_finite())
+                .unwrap_or(if land.shape == eda_model::PadShape::Circle {
+                    45.
+                } else {
+                    0.
+                });
+            Some((p.id, rot + if *bottom { -angle } else { angle }))
+        })
+        .collect::<std::collections::HashMap<_, _>>();
     let mut zones: Vec<_> = pcb
         .board
         .pours
@@ -255,12 +289,13 @@ fn build(s: &ProjectState) -> Vec<Island> {
                     let (x, y, w) = (p.x as f64, p.y as f64, z.width as f64 / 2.);
                     let span = mask
                         .iter()
-                        .map(|a| (a[0] - x).abs().max((a[1] - y).abs()))
+                        .map(|a| (a[0] - x).hypot(a[1] - y))
                         .fold(0., f64::max)
                         + 1.;
-                    let mut bars = vec![rect(x, y, span, w)];
+                    let angle = angles.get(&c.object_id).copied().unwrap_or_default();
+                    let mut bars = vec![spoke(x, y, span, w, angle)];
                     if z.spokes == 4 {
-                        bars.push(rect(x, y, w, span));
+                        bars.push(spoke(x, y, span, w, angle + 90.));
                     }
                     cuts.extend(mask.overlay(&bars, Difference, FillRule::NonZero));
                 }

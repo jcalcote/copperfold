@@ -2,6 +2,7 @@ use eda_model::{Manifest, Severity};
 use serde::{Deserialize, Serialize};
 
 pub const ERC_RULES: &[(&str, &str)] = &[
+    ("ERC_NO_CONNECT_WIRED", "Connected no-connect pins"),
     ("ERC_UNUSED_SUBPART", "Unused sub-part in component"),
     ("ERC_SHEET_INTERFACE", "Unmatched sheet entries and ports"),
     ("ERC_DUPLICATE_DESIGNATOR", "Duplicate designators"),

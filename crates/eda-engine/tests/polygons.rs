@@ -248,3 +248,61 @@ fn mask_transfer_is_atomic_and_preserves_independent_faces_on_reopen() {
     assert!(mask(2).iter().any(|m| m.object_id == id));
     assert!(eda_engine::solder_mask::paste_openings(&saved, &shapes, 2, 0).is_empty());
 }
+
+#[test]
+fn round_pad_uses_diagonal_thermal_unless_an_explicit_angle_is_present() {
+    let mut s = eda_format::project_io::load_project(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/power_io_routed/power_io.edaproj"),
+    )
+    .unwrap();
+    let pad = s
+        .pcb
+        .pads
+        .iter()
+        .find(|p| p.net_id.is_some())
+        .unwrap()
+        .clone();
+    s.pcb.pads = vec![pad.clone()];
+    s.pcb.tracks.clear();
+    s.pcb.vias.clear();
+    let c = s
+        .pcb
+        .components
+        .iter_mut()
+        .find(|c| c.id == pad.component_id)
+        .unwrap();
+    c.position = at(10, 10);
+    c.rotation = 0;
+    c.bottom = false;
+    let land = |s: &mut ProjectState, angle: Option<String>| {
+        let p = s
+            .footprints
+            .footprints
+            .iter_mut()
+            .flat_map(|fp| &mut fp.pads)
+            .find(|p| p.id == pad.footprint_pad_id)
+            .unwrap();
+        p.position = Point::new(0, 0);
+        p.shape = eda_model::PadShape::Circle;
+        p.width = 240000;
+        p.height = p.width;
+        p.drill = 160000;
+        p.layer_mask = 3;
+        p.thermal_angle = angle;
+    };
+    land(&mut s, None);
+    let mut poly = Polygon::new(
+        Layer::BottomCopper,
+        Zone::Pour(pad.net_id.unwrap()),
+        rect(5, 5, 15, 15),
+    );
+    poly.gap = 200000;
+    poly.neck = 0;
+    s.pcb.board.pours.polygons = vec![poly];
+    let diagonal = Point::new(4150000, 4150000);
+    let horizontal = Point::new(4210000, 4000000);
+    assert!(contains(&s, diagonal) && !contains(&s, horizontal));
+    land(&mut s, Some("0".into()));
+    assert!(!contains(&s, diagonal) && contains(&s, horizontal));
+}

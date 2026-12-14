@@ -386,3 +386,49 @@ fn maximum_track_width_reports_wide_copper_and_preferred_width_is_advisory() {
         eda_model::units::parse_length("0.27", eda_model::Unit::Millimeter).ok()
     );
 }
+
+#[test]
+fn zero_spacing_does_not_permit_a_short() {
+    let mut s = board();
+    let mut via = s.pcb.vias[0].clone();
+    via.id = Id::new_v4();
+    via.net_id = s.pcb.nets.iter().find(|n| n.id != via.net_id).unwrap().id;
+    let id = via.id;
+    s.pcb.vias.push(via);
+    assert!(
+        check_rule(&mut s, "DRC_CLEARANCE", "0")
+            .iter()
+            .any(|f| f.object_ids.contains(&id))
+    );
+}
+#[test]
+fn connected_no_connect_and_mixed_drivers_are_reported() {
+    use eda_model::ElectricalType::*;
+    let mut s = board();
+    let net = eda_engine::connectivity::compile(&s)
+        .into_iter()
+        .find(|n| n.pins.len() > 1 && n.pins[0].symbol_pin_id != n.pins[1].symbol_pin_id)
+        .unwrap();
+    let set = |s: &mut ProjectState, i: usize, t| {
+        s.symbols
+            .symbols
+            .iter_mut()
+            .flat_map(|x| &mut x.pins)
+            .find(|p| p.id == net.pins[i].symbol_pin_id)
+            .unwrap()
+            .electrical_type = t
+    };
+    set(&mut s, 0, NoConnect);
+    assert!(
+        checks::erc(&s)
+            .iter()
+            .any(|f| f.rule_id == "ERC_NO_CONNECT_WIRED")
+    );
+    set(&mut s, 0, Output);
+    set(&mut s, 1, PowerOutput);
+    assert!(
+        checks::erc(&s)
+            .iter()
+            .any(|f| f.rule_id == "ERC_OUTPUT_CONFLICT")
+    );
+}

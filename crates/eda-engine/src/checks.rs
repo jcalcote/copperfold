@@ -236,10 +236,9 @@ pub fn erc(state: &ProjectState) -> Vec<Finding> {
                     && drivers_seen.insert((physical[&pin.component_id], &pin.number))
             })
             .collect();
-        if outputs.len() > 1 || power_outputs.len() > 1 {
+        if outputs.len() + power_outputs.len() > 1 {
             let drivers: Vec<_> = [&outputs, &power_outputs]
                 .into_iter()
-                .filter(|group| group.len() > 1)
                 .flatten()
                 .copied()
                 .collect();
@@ -254,7 +253,8 @@ pub fn erc(state: &ProjectState) -> Vec<Finding> {
             ));
         }
         for pin in &net.pins {
-            if intentional.contains(&(pin.component_id, pin.number.as_str()))
+            if (pin.electrical_type == ElectricalType::NoConnect
+                || intentional.contains(&(pin.component_id, pin.number.as_str())))
                 && (net.wired || !net.names.is_empty() || net.pins.len() > 1)
             {
                 findings.push(located(
@@ -1018,7 +1018,7 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
                 .unwrap_or(rules.copper_clearance)
                 .max(a.clearance)
                 .max(b.clearance);
-            if gap.round() < clearance as f64 {
+            if gap.round() < clearance as f64 || (gap <= 0. && clearance == 0) {
                 findings.push(located(
                     measured_finding(
                         "DRC_CLEARANCE",
