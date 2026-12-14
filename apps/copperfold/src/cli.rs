@@ -49,6 +49,26 @@ pub fn run(arguments: &[String]) -> Result<()> {
     };
     let client = Client::attach_as(path, eda_engine::undo::Origin::Cli)
         .context("attach to project owner")?;
+    if matches!(action.as_str(), "sim-parts" | "simulate" | "sim-verify") {
+        use eda_engine::simulation;
+        let parts = simulation::catalog(&client.snapshot()?);
+        if action == "sim-parts" {
+            println!("{}", serde_json::to_string_pretty(&parts)?);
+        } else {
+            let setup = match rest {
+                [] => path.with_extension("edasim"),
+                [file] => file.into(),
+                _ => bail!("Expected one .edasim setup"),
+            };
+            let deck = simulation::prepare(&parts, &simulation::load(&setup)?)?;
+            if action == "simulate" {
+                println!("{}", serde_json::to_string(&deck.run()?)?);
+            } else {
+                println!("{}", deck.text);
+            }
+        }
+        return Ok(());
+    }
     let response = match action.as_str() {
         "project" => client.request(Operation::ProjectGet)?,
         "testpoints" => {

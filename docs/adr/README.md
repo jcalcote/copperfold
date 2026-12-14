@@ -20,3 +20,4 @@ Each dated ADR records a decision, its reason, consequences, and the specificati
 | [0014](0014-explicit-sheet-channels.md) | Explicit sibling sheet symbols share a logical document and compile to stable physical channels. |
 | [0015](0015-derived-polygon-copper.md) | A persisted pour plan drives derived copper, connectivity and CAM. |
 | [0016](0016-silkscreen-export.md) | Clip silkscreen at export while preserving full footprint geometry. |
+| [0017](0017-scoped-simulation.md) | Explicit schematic scopes and typed, reusable test setups run in batch ngspice. |

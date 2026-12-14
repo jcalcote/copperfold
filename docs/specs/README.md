@@ -8,11 +8,12 @@ These specifications turn the Altium Designer clone goal into observable behavio
 | [Desktop design environment](design-environment.md) | Chapter reviewed 2026-12-02 | Cross-editor gestures, document and panel lifecycle, selection, acceptance checks and later topic inventory. |
 | [Desktop workflow and interaction](ui.md) | Draft evidence baseline | Altium-documented first-board journey and first-slice desktop obligations. |
 | [Solid polygon pours](polygon-pours.md) | Two-layer desktop slice | Placement, connection styles, order, editing, derived connectivity and output. |
+| [Circuit simulation](simulation.md) | Scoped ngspice analyses | Models, sources, probes and results. |
 | [Workflow matrix](workflow-matrix.md) | Draft evidence baseline | Supported first-slice workflow, evidence, and verification status. |
 | [Schematic symbol rendering](schematic-symbol-rendering.md) | Public reference and proposed rendering contract | Pin marks, placement, transformations and visual verification. |
 | [Multi-part component placement](multi-part-components.md) | Implemented and exercised on the split 74HC02 | Independently placed gates and power units, package annotation, ECO and manufacturing identity. |
 | [Part provider interface](part-providers.md) | Target contract, 2026-12-10 | Manufacturer search, supplier offers, independent asset downloads, matching and acquisition. |
-| [KiCad project import](kicad-project-import.md) | Schematic conversion, source inspection and placed-part acquisition | Sheet instances, embedded definitions, board links and conversion acceptance. |
+| [KiCad project import](kicad-project-import.md) | Two-layer board and schematic conversion | Sheet instances, embedded definitions, board links and conversion acceptance. |
 | [Library import](library-import.md) | Implemented subset | Catalog adapters, external device resolution, native symbols, footprints and offline placement. |
 | [Domain identity and authority](domain.md) | Draft contract | Persistent identity, authoritative design facts, units, derived views, and first-slice invariants. |
 | [Shared commands](commands.md) | Proposed contract | Queries, mutations, revisions, errors, and undo. |

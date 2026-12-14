@@ -22,7 +22,7 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
     let mut properties = Map::new();
     for name in required {
         let kind = match *name {
-            "options" | "transform" | "block" | "page" | "origin" | "offset"
+            "options" | "transform" | "block" | "page" | "origin" | "offset" | "setup" | "fit"
             | "expected_revision" | "position" | "proposal" => "object",
             "polygons" | "units" | "object_ids" | "via_ids" | "track_ids" | "component_ids"
             | "vertices" | "enabled_row_ids" | "gerber_layers" | "legs" => "array",
@@ -218,6 +218,9 @@ fn definitions() -> Vec<Tool> {
         ("eda.variant_set_components","Edit fitted state or comment, or reset component variations by schematic ID.",vec!["expected_revision","variant_id","component_ids","change"]),
         ("eda.outputs_set_variant","Select a saved variant for assembly outputs. Null selects the base design.",vec!["expected_revision","variant_id"]),
         ("eda.history_actions","Describe the undo and redo tips, including action, origin and transaction ID.",vec![]),
+        ("eda.simulation_parts","List compiled part values, pins and simulation nets.",vec![]),
+        ("eda.simulation_fit_diode","Estimate IS and N at 27 C from a cited pair of forward voltages and currents. Supply fit {source, volts:[v1,v2], amps:[i1,i2], reviewed:false}. Requires human review.",vec!["fit"]),
+        ("eda.simulation_run","Run a typed simulation setup against the current schematic without saving it. No raw SPICE accepted.",vec!["setup"]),
         ("eda.project_get", "Read the project tree and revision token.", vec![]),
         ("eda.pcb_set_via_tenting","Cover or expose selected vias on each face; null leaves that face unchanged.",vec!["expected_revision","via_ids","top","bottom"]),
         ("eda.pcb_set_pad_probe_access","Declare a placed pad accessible on the component side after assembly.",vec!["expected_revision","pad_id","enabled"]),
@@ -364,6 +367,18 @@ impl EdaMcp {
                 let part = source.resolve(field("key")?).map_err(|e|format!("{e:#}"))?;
                 if name == "eda.library_preview" { return Ok(CallToolResult::structured(json!(part))); }
                 self.client.execute(arg_revision(&mut args)?,Command::ImportLibraryPart{part:Box::new(part)})
+            }
+            "eda.simulation_fit_diode" => {
+                let fit:eda_engine::simulation::Fit=serde_json::from_value(args.remove("fit").ok_or("missing fit")?).map_err(|e|e.to_string())?;
+                let (sat,n)=fit.parameters().map_err(|e|e.to_string())?;
+                return Ok(CallToolResult::structured(json!({"source":fit.source,"is_amps":sat,"n":n,"confidence":"two-point approximation, forward region only","reviewed":false})));
+            }
+            "eda.simulation_parts"|"eda.simulation_run" => {
+                let parts=eda_engine::simulation::catalog(&self.client.snapshot().map_err(|e|e.to_string())?);
+                if name=="eda.simulation_parts"{return Ok(CallToolResult::structured(json!({"parts":parts})));}
+                let setup=serde_json::from_value(args.remove("setup").ok_or("missing setup")?).map_err(|e|e.to_string())?;
+                let result=eda_engine::simulation::prepare(&parts,&setup).and_then(|d|d.run()).map_err(|e|format!("{e:#}"))?;
+                return Ok(CallToolResult::structured(json!(result)));
             }
             "eda.project_get" => self.client.request(Operation::ProjectGet),
             "eda.document_status" => self.client.request(Operation::DocumentStatus),

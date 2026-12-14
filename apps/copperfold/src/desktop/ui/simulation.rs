@@ -1,0 +1,617 @@
+use super::*;
+use eda_engine::simulation::{
+    self as sim, Analysis, Binding, Catalog, Fit, Model, Plot, Setup, Source,
+};
+use std::{collections::BTreeSet, path::PathBuf};
+
+#[derive(Default)]
+pub(super) struct Dashboard {
+    pub open: bool,
+    initialized: bool,
+    pub run: bool,
+    file: PathBuf,
+    setup: Setup,
+    parts: Catalog,
+    revision: Option<ProjectRevision>,
+    search: String,
+    page: usize,
+    message: String,
+    worker: Option<std::thread::JoinHandle<anyhow::Result<Plot>>>,
+    plot: Option<Plot>,
+    trace: usize,
+    sample: usize,
+    phase: bool,
+    measured: String,
+}
+impl DesktopApp {
+    pub(super) fn simulation_window(&mut self, ctx: &egui::Context) {
+        let d = &mut self.simulation;
+        if !d.open {
+            return;
+        }
+        let Some(s) = &self.state else { return };
+        if !d.initialized {
+            d.file = self.client.record.manifest_path.with_extension("edasim");
+            if d.file.exists() {
+                d.read(d.file.clone());
+            }
+            d.initialized = true;
+        }
+        if d.revision != self.revision {
+            d.parts = if let Some(full) = &self.documents.full_schematic {
+                let mut project = s.clone();
+                project.schematic = full.clone();
+                sim::catalog(&project)
+            } else {
+                sim::catalog(s)
+            };
+            d.revision = self.revision;
+            d.invalidate();
+        }
+        let mut open = true;
+        egui::Window::new("Simulation Dashboard")
+            .open(&mut open)
+            .default_size([740., 545.])
+            .min_width(540.)
+            .show(ctx, |ui| d.contents(ui));
+        d.open = open;
+    }
+}
+fn choose(ui: &mut egui::Ui, key: &str, selected: &mut String, choices: &BTreeSet<String>) {
+    egui::ComboBox::from_id_salt(key)
+        .selected_text(if selected.is_empty() {
+            "Choose…"
+        } else {
+            selected.as_str()
+        })
+        .show_ui(ui, |ui| {
+            for name in choices {
+                ui.selectable_value(selected, name.clone(), name);
+            }
+        });
+}
+fn number(ui: &mut egui::Ui, name: &str, v: &mut f64) {
+    let speed = (v.abs() * 0.01).max(1e-9);
+    ui.label(name);
+    ui.add(egui::DragValue::new(v).speed(speed).max_decimals(12));
+}
+fn fit_ui(ui: &mut egui::Ui, f: &mut Fit) {
+    ui.label("Forward diode estimate · two points from the same temperature curve");
+    let old = f.clone();
+    ui.horizontal(|ui| {
+        ui.label("Source / figure");
+        ui.text_edit_singleline(&mut f.source);
+    });
+    ui.horizontal_wrapped(|ui| {
+        for i in 0..2 {
+            number(ui, "V", &mut f.volts[i]);
+            number(ui, "A", &mut f.amps[i]);
+        }
+    });
+    if *f != old {
+        f.reviewed = false;
+    }
+    match f.parameters() {
+        Ok((sat, n)) => {
+            ui.label(format!(
+                "IS {sat:.3e} A    N {n:.3}    Forward range only · approximate"
+            ));
+            ui.checkbox(
+                &mut f.reviewed,
+                "Reviewed source points and anode (+) / cathode (−) mapping",
+            );
+        }
+        Err(e) => {
+            ui.label(e.to_string());
+        }
+    }
+}
+impl Dashboard {
+    pub(super) fn menu(&mut self, ui: &mut egui::Ui) {
+        ui.menu_button("Simulate", |ui| {
+            if ui.button("Simulation Dashboard").clicked() {
+                self.open = true;
+                ui.close();
+            }
+            if ui.button("Run Simulation    F9").clicked() {
+                self.open = true;
+                self.run = true;
+                ui.close();
+            }
+        });
+    }
+    fn invalidate(&mut self) {
+        self.plot = None;
+        self.worker = None;
+        self.measured.clear();
+        self.sample = 0;
+        self.trace = 0;
+        self.phase = false;
+    }
+    fn read(&mut self, path: PathBuf) {
+        match sim::load(&path) {
+            Ok(s) => {
+                self.setup = s;
+                self.file = path;
+                self.invalidate();
+                self.page = 0;
+                self.message = "Setup loaded. Review scope and sources.".into();
+            }
+            Err(e) => self.message = format!("Cannot load setup · {e:#}"),
+        }
+    }
+    fn contents(&mut self, ui: &mut egui::Ui) {
+        if self.worker.as_ref().is_some_and(|w| w.is_finished()) {
+            let result = self
+                .worker
+                .take()
+                .unwrap()
+                .join()
+                .unwrap_or_else(|_| Err(anyhow::anyhow!("Simulation stopped")));
+            match result {
+                Ok(plot) => {
+                    self.message = format!(
+                        "Samples · {}    Traces · {}",
+                        plot.axis.len(),
+                        plot.traces.len()
+                    );
+                    self.trace = plot
+                        .traces
+                        .iter()
+                        .position(|t| t.label.ends_with("[V]"))
+                        .unwrap_or(0);
+                    self.plot = Some(plot);
+                    self.page = 2;
+                }
+                Err(e) => self.message = format!("{e:#}"),
+            }
+        }
+        ui.horizontal_wrapped(|ui| {
+            ui.menu_button("Project setups", |ui| {
+                let mut paths = std::fs::read_dir(
+                    self.file
+                        .parent()
+                        .unwrap_or_else(|| std::path::Path::new(".")),
+                )
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| p.extension().is_some_and(|x| x == "edasim") && p.is_file())
+                .collect::<Vec<_>>();
+                paths.sort();
+                if paths.is_empty() {
+                    ui.label("No saved setups here");
+                }
+                for path in paths {
+                    if ui
+                        .button(path.file_stem().unwrap_or_default().to_string_lossy())
+                        .clicked()
+                    {
+                        self.read(path);
+                        ui.close();
+                    }
+                }
+            });
+            if ui.button("Open setup…").clicked()
+                && let Some(p) = rfd::FileDialog::new()
+                    .add_filter("Simulation", &["edasim"])
+                    .set_directory(
+                        self.file
+                            .parent()
+                            .unwrap_or_else(|| std::path::Path::new(".")),
+                    )
+                    .pick_file()
+            {
+                self.read(p);
+            }
+            if ui.button("Save setup as…").clicked()
+                && let Some(p) = rfd::FileDialog::new()
+                    .set_directory(
+                        self.file
+                            .parent()
+                            .unwrap_or_else(|| std::path::Path::new(".")),
+                    )
+                    .add_filter("Simulation", &["edasim"])
+                    .set_file_name(self.file.file_name().unwrap_or_default().to_string_lossy())
+                    .save_file()
+            {
+                match sim::save(&p, &self.setup) {
+                    Ok(()) => {
+                        self.file = p;
+                        self.message = "Saved simulation setup".into();
+                    }
+                    Err(e) => self.message = e.to_string(),
+                }
+            }
+            ui.weak(self.file.file_name().unwrap_or_default().to_string_lossy())
+                .on_hover_text(self.file.display().to_string());
+        });
+        ui.separator();
+        ui.horizontal_wrapped(|ui| {
+            for (i, name) in ["1  Models", "2  Sources & probes", "3  Results"]
+                .iter()
+                .enumerate()
+            {
+                ui.selectable_value(&mut self.page, i, *name);
+            }
+        });
+        let old = self.setup.clone();
+        ui.separator();
+        egui::ScrollArea::vertical()
+            .id_salt("simulation_body")
+            .max_height((ui.available_height() - 140.).max(350.))
+            .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                match self.page {
+                    0 => self.models(ui),
+                    1 => self.prepare_ui(ui),
+                    _ => self.results(ui),
+                }
+            });
+        ui.separator();
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Analysis");
+            for (a, label) in [
+                (Analysis::OperatingPoint, "Operating Point"),
+                (Analysis::Transient, "Transient"),
+                (Analysis::Ac, "AC Sweep"),
+            ] {
+                ui.selectable_value(&mut self.setup.analysis, a, label);
+            }
+        });
+        ui.horizontal_wrapped(|ui| match self.setup.analysis {
+            Analysis::Transient => {
+                number(ui, "Step (s)", &mut self.setup.step);
+                number(ui, "Stop (s)", &mut self.setup.stop);
+            }
+            Analysis::Ac => {
+                number(ui, "Start (Hz)", &mut self.setup.start_hz);
+                number(ui, "End (Hz)", &mut self.setup.end_hz);
+                ui.label("Points / decade");
+                ui.add(egui::DragValue::new(&mut self.setup.per_decade));
+            }
+            _ => {}
+        });
+        if old != self.setup {
+            self.invalidate();
+            self.message = "Setup changed · verify before running".into();
+        }
+        ui.horizontal_wrapped(|ui| {
+            let verify = ui.button("Verify").clicked();
+            if self.worker.is_some() {
+                ui.spinner();
+                ui.label("Running ngspice…");
+                ui.ctx().request_repaint_after(Duration::from_millis(80));
+            }
+            let run = ui
+                .add_enabled(
+                    self.worker.is_none(),
+                    egui::Button::new("Run Simulation   F9"),
+                )
+                .clicked()
+                || std::mem::take(&mut self.run);
+            if verify || run {
+                match sim::prepare(&self.parts, &self.setup) {
+                    Ok(deck) if run => {
+                        self.invalidate();
+                        self.message.clear();
+                        self.worker = Some(std::thread::spawn(move || deck.run()));
+                        ui.ctx().request_repaint();
+                    }
+                    Ok(_) => {
+                        self.message = "Selected models, connections and sources verified".into()
+                    }
+                    Err(e) => self.message = format!("{e:#}"),
+                }
+            }
+            ui.label(&self.message);
+        });
+    }
+    fn models(&mut self, ui: &mut egui::Ui) {
+        ui.label("Only selected models participate. Other components and unused pins are open.");
+        ui.horizontal(|ui| {
+            ui.label("Find by reference or value");
+            ui.text_edit_singleline(&mut self.search);
+            ui.label(format!("{} selected", self.setup.parts.len()));
+        });
+        let q = self.search.trim().to_lowercase();
+        egui::ScrollArea::vertical()
+            .id_salt("model_list")
+            .max_height(160.)
+            .show(ui, |ui| {
+                for (name, part) in &self.parts {
+                    if !q.is_empty()
+                        && !name.to_lowercase().contains(&q)
+                        && !part.value.to_lowercase().contains(&q)
+                    {
+                        continue;
+                    }
+                    if part.pins.len() < 2 {
+                        continue;
+                    }
+                    let mut use_part = self.setup.parts.iter().any(|b| &b.reference == name);
+                    if ui
+                        .checkbox(
+                            &mut use_part,
+                            format!(
+                                "{name}    {}    {}",
+                                part.value,
+                                part.pins
+                                    .iter()
+                                    .map(|(p, n)| format!("{p} · {n}"))
+                                    .collect::<Vec<_>>()
+                                    .join("     ")
+                            ),
+                        )
+                        .changed()
+                    {
+                        if use_part {
+                            let b = Binding::suggest(name, part).unwrap_or_else(|| Binding {
+                                reference: name.clone(),
+                                positive: part.pins.keys().next().unwrap().clone(),
+                                negative: part.pins.keys().nth(1).unwrap().clone(),
+                                model: empty_diode(),
+                            });
+                            self.setup.parts.push(b);
+                        } else {
+                            self.setup.parts.retain(|b| &b.reference != name);
+                        }
+                    }
+                }
+            });
+        ui.separator();
+        ui.strong("Pin assignments");
+        let mut remove = None;
+        for (i, b) in self.setup.parts.iter_mut().enumerate() {
+            ui.push_id(i, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    if ui.small_button("Remove").clicked() {
+                        remove = Some(i);
+                    }
+                    ui.strong(&b.reference);
+                    let Some(part) = self.parts.get(&b.reference) else {
+                        ui.label("Missing component");
+                        return;
+                    };
+                    ui.label(&part.value);
+                    let pins = part.pins.keys().cloned().collect();
+                    ui.label("+");
+                    let before = (&b.positive.clone(), &b.negative.clone());
+                    choose(ui, "p", &mut b.positive, &pins);
+                    ui.label("−");
+                    choose(ui, "n", &mut b.negative, &pins);
+                    if before != (&b.positive, &b.negative)
+                        && let Model::Diode(f) = &mut b.model
+                    {
+                        f.reviewed = false;
+                    }
+                    for (kind, name) in [
+                        (Model::Resistor, "R"),
+                        (Model::Capacitor, "C"),
+                        (Model::Inductor, "L"),
+                        (empty_diode(), "Diode"),
+                    ] {
+                        let same =
+                            std::mem::discriminant(&kind) == std::mem::discriminant(&b.model);
+                        if ui.selectable_label(same, name).clicked() && !same {
+                            b.model = kind;
+                        }
+                    }
+                });
+                if let Model::Diode(f) = &mut b.model {
+                    fit_ui(ui, f);
+                }
+            });
+        }
+        if let Some(i) = remove {
+            self.setup.parts.remove(i);
+        }
+    }
+    fn prepare_ui(&mut self, ui: &mut egui::Ui) {
+        let mut nets = BTreeSet::new();
+        for b in &self.setup.parts {
+            if let Some(p) = self.parts.get(&b.reference) {
+                for k in [&b.positive, &b.negative] {
+                    if let Some(n) = p.pins.get(k) {
+                        nets.insert(n.clone());
+                    }
+                }
+            }
+        }
+        if nets.is_empty() {
+            ui.label("Select components in Models first.");
+            return;
+        }
+        ui.horizontal(|ui| {
+            ui.label("Reference node");
+            choose(ui, "ground", &mut self.setup.ground, &nets);
+        });
+        let mut remove = None;
+        for (i, s) in self.setup.sources.iter_mut().enumerate() {
+            ui.push_id(i, |ui| {
+                ui.group(|ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.strong(format!("{}{}", if s.current { "I" } else { "V" }, i + 1));
+                        ui.selectable_value(&mut s.current, false, "Voltage");
+                        ui.selectable_value(&mut s.current, true, "Current");
+                        ui.label("+");
+                        choose(ui, "plus", &mut s.positive, &nets);
+                        ui.label("−");
+                        choose(ui, "minus", &mut s.negative, &nets);
+                        if ui.small_button("Remove").clicked() {
+                            remove = Some(i);
+                        }
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        number(ui, if s.current { "DC (A)" } else { "DC (V)" }, &mut s.dc);
+                        number(ui, "AC magnitude", &mut s.ac);
+                        ui.checkbox(&mut s.pulse, "Pulse");
+                        if s.pulse {
+                            number(ui, "High", &mut s.high);
+                            number(ui, "Period (s)", &mut s.period);
+                        }
+                    });
+                });
+            });
+        }
+        if let Some(i) = remove {
+            self.setup.sources.remove(i);
+        }
+        if ui.button("+ Add source").clicked() {
+            self.setup.sources.push(Source {
+                negative: self.setup.ground.clone(),
+                ..Default::default()
+            });
+        }
+        ui.separator();
+        ui.strong("Voltage probes");
+        ui.label("Voltage source currents are recorded automatically.");
+        nets.extend(self.setup.probes.clone());
+        ui.horizontal_wrapped(|ui| {
+            for net in nets {
+                let mut on = self.setup.probes.contains(&net);
+                if !on && net == self.setup.ground {
+                    continue;
+                }
+                if ui.checkbox(&mut on, &net).changed() {
+                    if on {
+                        self.setup.probes.push(net);
+                    } else {
+                        self.setup.probes.retain(|p| p != &net);
+                    }
+                }
+            }
+        });
+    }
+    fn results(&mut self, ui: &mut egui::Ui) {
+        let Some(p) = &self.plot else {
+            ui.label("Run a simulation to see results.");
+            return;
+        };
+        ui.horizontal_wrapped(|ui| {
+            for (i, t) in p.traces.iter().enumerate() {
+                if ui.selectable_value(&mut self.trace, i, &t.label).changed() {
+                    self.measured.clear();
+                }
+            }
+            if p.analysis == Analysis::Ac && ui.checkbox(&mut self.phase, "Phase (°)").changed() {
+                self.measured.clear();
+            }
+        });
+        let t = &p.traces[self.trace];
+        let v = if self.phase { &t.phase_deg } else { &t.values };
+        if p.axis.len() > 1 {
+            let (rect, r) = ui.allocate_exact_size(
+                egui::vec2(ui.available_width(), 208.),
+                Sense::click_and_drag(),
+            );
+            let paint = ui.painter_at(rect);
+            paint.rect_filled(rect, 4., Color32::from_rgb(11, 24, 38));
+            let x = |i: usize| {
+                if p.analysis == Analysis::Ac {
+                    p.axis[i].log10()
+                } else {
+                    p.axis[i]
+                }
+            };
+            let last = v.len() - 1;
+            let min = v.iter().copied().fold(f64::INFINITY, f64::min);
+            let max = v.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            let pos = |i| {
+                Pos2::new(
+                    rect.left() + rect.width() * ((x(i) - x(0)) / (x(last) - x(0))) as f32,
+                    rect.bottom()
+                        - 10.
+                        - (rect.height() - 20.)
+                            * if min == max {
+                                0.5
+                            } else {
+                                ((v[i] - min) / (max - min)) as f32
+                            },
+                )
+            };
+            for i in 1..10 {
+                paint.vline(
+                    rect.left() + rect.width() * i as f32 / 10.,
+                    rect.y_range(),
+                    Stroke::new(1., Color32::from_gray(49)),
+                );
+            }
+            paint.add(egui::Shape::line(
+                (0..v.len()).map(pos).collect(),
+                Stroke::new(1.8, Color32::LIGHT_GREEN),
+            ));
+            if let Some(mouse) = r.interact_pointer_pos() {
+                self.sample = (0..v.len())
+                    .min_by(|&i, &j| {
+                        (pos(i).x - mouse.x)
+                            .abs()
+                            .total_cmp(&(pos(j).x - mouse.x).abs())
+                    })
+                    .unwrap();
+                self.measured.clear();
+            }
+            paint.vline(
+                pos(self.sample).x,
+                rect.y_range(),
+                Stroke::new(1., Color32::YELLOW),
+            );
+            ui.label(format!(
+                "{:.4e} – {:.4e} {}     min {min:.5e}    max {max:.5e}",
+                p.axis[0],
+                p.axis[last],
+                if p.analysis == Analysis::Ac {
+                    "Hz (log)"
+                } else {
+                    "s"
+                }
+            ));
+            if ui
+                .add(egui::Slider::new(&mut self.sample, 0..=last).text("Sample"))
+                .changed()
+            {
+                self.measured.clear();
+            }
+        }
+        let y = v[self.sample];
+        let axis = match p.analysis {
+            Analysis::OperatingPoint => "DC".into(),
+            Analysis::Ac => format!("{:.5e} Hz", p.axis[self.sample]),
+            Analysis::Transient => format!("{:.5e} s", p.axis[self.sample]),
+        };
+        let unit = if self.phase {
+            "°"
+        } else if t.label.ends_with("[A]") {
+            "A"
+        } else {
+            "V"
+        };
+        let reading = if y.abs() >= 0.001 || y == 0. {
+            format!("{y:.6}")
+        } else {
+            format!("{y:.6e}")
+        };
+        ui.strong(format!(
+            "{axis}     {}    {reading} {unit}",
+            t.label.split(" [").next().unwrap_or_default()
+        ));
+        ui.horizontal(|ui| {
+            ui.label(format!("Bench reading ({unit})"));
+            ui.add(egui::TextEdit::singleline(&mut self.measured).desired_width(100.));
+            if let Ok(m) = self.measured.trim().parse::<f64>()
+                && m.is_finite()
+            {
+                ui.label(format!("Measured − simulated   {:.5e}", m - y));
+            }
+        });
+    }
+}
+fn empty_diode() -> Model {
+    Model::Diode(Fit {
+        source: String::new(),
+        volts: [0.; 2],
+        amps: [0.; 2],
+        reviewed: false,
+    })
+}

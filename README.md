@@ -42,6 +42,10 @@ On Windows, copy the `fixtures/power_io_routed` directory and open its `power_io
 
 Choose **File → Import Wizard**, select a `.kicad_pro` with its matching schematic and board, and review the proposed files and connectivity comparison. **Finish** creates a new Copperfold project. Repeated child sheets share one editor and retain their physical references. The wizard imports supported two-layer layouts by default. Check routing, manufacturing notices and optional repairs before finishing. Select **Schematics only** to start with an empty board. [Supported designs and limitations](docs/specs/kicad-project-import.md)
 
+## Simulate a circuit
+
+With the optional ngspice executable on PATH, open a schematic and choose **Simulate → Simulation Dashboard**. Select parts, sources and probes, then press **F9** for an operating point, transient response or AC sweep. Only selected two-terminal models participate. [Try a Power IO simulation](docs/specs/simulation.md)
+
 ## Find a part
 
 | Starting point | What to do |

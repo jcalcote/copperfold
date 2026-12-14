@@ -1,0 +1,16 @@
+{
+  "parts": [
+    {"reference":"R1", "positive":"1", "negative":"2", "model":"Resistor"},
+    {"reference": "C2", "positive": "1", "negative": "2", "model": "Capacitor"}
+  ],
+  "ground": "GND",
+  "sources": [
+    {"positive": "LED_A", "negative":"GND", "dc":0, "ac":0},
+    {"current": true, "positive": "GND", "negative": "+5V", "dc": 0, "ac": 0.001}
+  ],
+  "probes": ["+5V"],
+  "analysis": "Ac",
+  "start_hz": 100,
+  "end_hz": 100000,
+  "per_decade": 30
+}

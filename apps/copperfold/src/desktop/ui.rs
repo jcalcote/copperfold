@@ -26,6 +26,7 @@ mod schematic_blocks;
 mod schematic_nets;
 mod selection;
 mod similar;
+mod simulation;
 mod sourcing;
 mod variants;
 mod vertices;
@@ -286,6 +287,7 @@ fn sync_component_draft(
 }
 
 pub struct DesktopApp {
+    simulation: simulation::Dashboard,
     pcb_ui: PcbWorkspace,
     layouts: layouts::LayoutLibrary,
     docks: DockState,
@@ -507,6 +509,7 @@ impl DesktopApp {
             .err()
             .map(|e| format!("Could not load Preferences: {e}"));
         let mut app = Self {
+            simulation: Default::default(),
             preferences: loaded_preferences.unwrap_or_default(),
             preferences_dialog: Default::default(),
             documents: Default::default(),
@@ -1439,6 +1442,7 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                     }
                 });
             }
+                if active && self.tab.is_schematic(){self.simulation.menu(ui);}
             if active && self.tab == Tab::Pcb {
                 ui.menu_button("Reports", |ui| {
                     if ui.button("Board Information…").clicked(){self.show_board_report=true;ui.close();}
@@ -1557,6 +1561,7 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
     }
 
     fn panel_menu(&mut self, ui: &mut egui::Ui) {
+        ui.checkbox(&mut self.simulation.open, "Simulation Dashboard");
         self.panel_entries(ui);
         ui.checkbox(&mut self.show_messages, "Messages");
     }
@@ -4705,6 +4710,7 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
     }
 
     fn activate_project(&mut self, path: std::path::PathBuf, client: Client, host: Option<Host>) {
+        self.simulation = Default::default();
         self.recent_projects =
             startup::remember_project(&client.record.manifest_path).unwrap_or_default();
         self.measure_selection = false;
@@ -5280,6 +5286,14 @@ impl eframe::App for DesktopApp {
             self.request_open_path(ui.ctx(), path);
         }
         self.hierarchy_dialog(ui.ctx());
+        if self.tab.is_schematic()
+            && !ui.ctx().text_edit_focused()
+            && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F9))
+        {
+            self.simulation.open = true;
+            self.simulation.run = true;
+        }
+        self.simulation_window(ui.ctx());
         self.close_dialog(ui.ctx());
         self.save_layout_dialog(ui.ctx());
         self.drill_group_dialog(ui.ctx());

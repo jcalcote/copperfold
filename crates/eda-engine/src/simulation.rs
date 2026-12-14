@@ -1,0 +1,590 @@
+//! Small simulation test benches. Build numeric SPICE statements exclusively
+//! from the compiled schematic and typed options. Never interpolate project text.
+use anyhow::{Context, Result, bail, ensure};
+use eda_model::ProjectState;
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::Path,
+    process::{Command, Stdio},
+    time::{Duration, Instant},
+};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Part {
+    pub value: String,
+    pub pins: BTreeMap<String, String>,
+}
+pub type Catalog = BTreeMap<String, Part>;
+pub fn catalog(s: &ProjectState) -> Catalog {
+    let physical = crate::channels::expanded(s);
+    let refs: BTreeMap<_, _> = physical
+        .schematic
+        .components
+        .iter()
+        .map(|c| (c.id, c))
+        .collect();
+    let mut parts = Catalog::new();
+    for net in crate::connectivity::compile(s) {
+        let name = match net.names.as_slice() {
+            [name] => name.clone(),
+            [] if net.pins.len() > 1 => net
+                .pins
+                .iter()
+                .filter_map(|p| {
+                    Some(format!(
+                        "Net{}_{}",
+                        refs.get(&p.component_id)?.designator,
+                        p.number
+                    ))
+                })
+                .min()
+                .unwrap_or_default(),
+            _ => continue,
+        };
+        for p in net.pins {
+            if let Some(c) = refs.get(&p.component_id) {
+                let part = parts.entry(c.designator.clone()).or_insert_with(|| Part {
+                    value: c.value.clone(),
+                    pins: BTreeMap::new(),
+                });
+                part.pins.insert(p.number, name.clone());
+            }
+        }
+    }
+    parts
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Fit {
+    pub source: String,
+    pub volts: [f64; 2],
+    pub amps: [f64; 2],
+    pub reviewed: bool,
+}
+impl Fit {
+    /// Two forward points, ideal exponential region at 27 degrees Celsius.
+    pub fn parameters(&self) -> Result<(f64, f64)> {
+        let [v, w] = self.volts;
+        let [i, j] = self.amps;
+        ensure!(
+            !self.source.trim().is_empty() && v > 0. && w > v && j > i && i > 0.,
+            "Enter a source and two increasing positive V/I pairs"
+        );
+        let slope = (w - v) / (j / i).ln();
+        let n = slope / 0.0258649;
+        let saturation = i * (-v / slope).exp();
+        ensure!(
+            (0.5..=10.).contains(&n) && saturation > 0. && saturation < i * 0.001,
+            "Points outside supported exponential region"
+        );
+        Ok((saturation, n))
+    }
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Binding {
+    pub reference: String,
+    pub positive: String,
+    pub negative: String,
+    pub model: Model,
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Model {
+    Resistor,
+    Capacitor,
+    Inductor,
+    Diode(Fit),
+}
+impl Binding {
+    pub fn suggest(reference: &str, part: &Part) -> Option<Self> {
+        let model = match reference.chars().next()?.to_ascii_uppercase() {
+            'R' => Model::Resistor,
+            'L' => Model::Inductor,
+            'C' => Model::Capacitor,
+            'D' => Model::Diode(Fit {
+                source: String::new(),
+                volts: [0.; 2],
+                amps: [0.; 2],
+                reviewed: false,
+            }),
+            _ => return None,
+        };
+        if part.pins.len() != 2 {
+            return None;
+        }
+        let mut keys = part.pins.keys().cloned();
+        let (mut positive, mut negative) = (keys.next()?, keys.next()?);
+        if matches!(model, Model::Diode(_)) && (positive == "1" || positive == "K") {
+            std::mem::swap(&mut positive, &mut negative);
+        }
+        Some(Self {
+            reference: reference.into(),
+            positive,
+            negative,
+            model,
+        })
+    }
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Source {
+    pub current: bool,
+    pub positive: String,
+    pub negative: String,
+    pub dc: f64,
+    pub ac: f64,
+    pub pulse: bool,
+    pub high: f64,
+    pub period: f64,
+}
+impl Default for Source {
+    fn default() -> Self {
+        Self {
+            current: false,
+            positive: String::new(),
+            negative: "GND".into(),
+            dc: 0.,
+            ac: 1.,
+            pulse: false,
+            high: 3.3,
+            period: 0.01,
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub enum Analysis {
+    #[default]
+    OperatingPoint,
+    Transient,
+    Ac,
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Setup {
+    pub parts: Vec<Binding>,
+    pub ground: String,
+    pub sources: Vec<Source>,
+    pub probes: Vec<String>,
+    pub analysis: Analysis,
+    pub stop: f64,
+    pub step: f64,
+    pub start_hz: f64,
+    pub end_hz: f64,
+    pub per_decade: u16,
+}
+impl Default for Setup {
+    fn default() -> Self {
+        Self {
+            parts: vec![],
+            ground: "GND".into(),
+            sources: vec![Source::default()],
+            probes: vec![],
+            analysis: Analysis::OperatingPoint,
+            stop: 0.005,
+            step: 0.00001,
+            start_hz: 1.,
+            end_hz: 1e6,
+            per_decade: 30,
+        }
+    }
+}
+pub fn passive(raw: &str) -> Result<f64> {
+    let raw = raw.trim();
+    ensure!(!raw.contains(['\n', '\r']), "Expected one value");
+    let raw = if let Some((v, rating)) = raw.rsplit_once(' ')
+        && rating
+            .strip_suffix('V')
+            .is_some_and(|n| n.parse::<f64>().is_ok_and(|n| n.is_finite() && n > 0.))
+    {
+        v
+    } else {
+        raw
+    };
+    let value = raw.trim().replace(['µ', 'μ'], "u").replace('Ω', "");
+    let raw = value
+        .trim_end_matches("Ohm")
+        .trim_end_matches("ohm")
+        .trim_end_matches(['F', 'H'])
+        .trim();
+    if let Ok(v) = raw.parse::<f64>()
+        && v > 0.
+        && v.is_finite()
+    {
+        return Ok(v);
+    }
+    let idx = raw
+        .find(|c: char| c.is_ascii_alphabetic())
+        .context("Expected an engineering value")?;
+    let (first, tail) = raw.split_at(idx);
+    let (mult, rest) = if let Some(t) = tail
+        .strip_prefix("Meg")
+        .or_else(|| tail.strip_prefix("meg"))
+    {
+        (1e6, t)
+    } else {
+        let mult = match &tail[..1] {
+            "R" | "r" => 1.,
+            "k" | "K" => 1e3,
+            "M" => 1e6,
+            "G" => 1e9,
+            "m" => 1e-3,
+            "u" => 1e-6,
+            "n" => 1e-9,
+            "p" => 1e-12,
+            _ => bail!("Unsupported value {value}"),
+        };
+        (mult, &tail[1..])
+    };
+    ensure!(
+        rest.bytes().all(|d| d.is_ascii_digit()),
+        "Unexpected unit in {value}"
+    );
+    let v = if rest.is_empty() {
+        first.trim().parse::<f64>()?
+    } else {
+        format!("{first}.{rest}").parse::<f64>()?
+    } * mult;
+    ensure!(v.is_finite() && v > 0., "Expected a positive value");
+    Ok(v)
+}
+
+#[derive(Debug)]
+pub struct Deck {
+    pub text: String,
+    labels: BTreeMap<String, String>,
+    analysis: Analysis,
+    end: f64,
+}
+pub fn prepare(parts: &Catalog, s: &Setup) -> Result<Deck> {
+    ensure!(
+        !s.parts.is_empty() && s.parts.len() <= 1000,
+        "Select 1–1000 models"
+    );
+    ensure!(
+        !s.sources.is_empty() && s.sources.len() <= 16,
+        "Add 1–16 sources"
+    );
+    let mut nodes = BTreeSet::new();
+    let mut refs = BTreeSet::new();
+    let mut edges = vec![];
+    let mut dc_paths = vec![];
+    for b in &s.parts {
+        ensure!(refs.insert(&b.reference), "Duplicate model {}", b.reference);
+        let part = parts
+            .get(&b.reference)
+            .with_context(|| format!("Unknown part {}", b.reference))?;
+        let pin = |key: &str| {
+            part.pins
+                .get(key)
+                .with_context(|| format!("{} pin {key} has no compiled net", b.reference))
+        };
+        let a = pin(&b.positive)?;
+        let z = pin(&b.negative)?;
+        ensure!(a != z, "{} has shorted model pins", b.reference);
+        nodes.extend([a, z]);
+        edges.push((a, z));
+        if b.model != Model::Capacitor {
+            dc_paths.push((a, z));
+        }
+    }
+    ensure!(
+        nodes.contains(&s.ground),
+        "Choose a reference net in the selected circuit"
+    );
+    let names: BTreeMap<_, _> = nodes
+        .iter()
+        .enumerate()
+        .map(|(i, &n)| {
+            (
+                n,
+                if n == &s.ground {
+                    "0".into()
+                } else {
+                    format!("n{i}")
+                },
+            )
+        })
+        .collect();
+    let mut text = String::from("Copperfold simulation\n.options filetype=ascii\n.temp 27\n");
+    for (i, (b, (a, z))) in s.parts.iter().zip(&edges).enumerate() {
+        let (a, z) = (&names[a], &names[z]);
+        let raw = &parts[&b.reference].value;
+        let v = || passive(raw).with_context(|| format!("{} value {raw}", b.reference));
+        text += &match &b.model {
+            Model::Resistor => format!("R{i} {a} {z} {:e}\n", v()?),
+            Model::Capacitor => format!("C{i} {a} {z} {:e}\n", v()?),
+            Model::Inductor => format!("L{i} {a} {z} {:e}\n", v()?),
+            Model::Diode(f) => {
+                let (sat, n) = f.parameters()?;
+                ensure!(
+                    f.reviewed,
+                    "Review {} datasheet fit and polarity",
+                    b.reference
+                );
+                format!(".model dm{i} D(IS={sat:e} N={n:e})\nD{i} {a} {z} dm{i}\n")
+            }
+        };
+    }
+    let mut labels = BTreeMap::new();
+    for (i, src) in s.sources.iter().enumerate() {
+        let p = names
+            .get(&src.positive)
+            .context("Source + must connect to the selected circuit")?;
+        let n = names
+            .get(&src.negative)
+            .context("Source − must connect to the selected circuit")?;
+        ensure!(
+            p != n && src.dc.is_finite() && src.ac.is_finite(),
+            "Invalid or shorted source"
+        );
+
+        let prefix = if src.current { "I" } else { "V" };
+        if !src.current {
+            dc_paths.push((&src.positive, &src.negative));
+            labels.insert(format!("i(v{i})"), format!("I(V{}) [A]", i + 1));
+        }
+        text += &format!("{prefix}{i} {p} {n} DC {:e} AC {:e}", src.dc, src.ac);
+        if src.pulse {
+            let t = src.period;
+            ensure!(
+                t.is_finite() && t > 0. && src.high.is_finite(),
+                "Invalid pulse"
+            );
+            text += &format!(
+                " PULSE({:e} {:e} 0 {:e} {:e} {:e} {t:e})",
+                src.dc,
+                src.high,
+                t / 1000.,
+                t / 1000.,
+                t / 2.
+            );
+        }
+        text.push('\n');
+    }
+    let mut seen = BTreeSet::from([&s.ground]);
+    loop {
+        let count = seen.len();
+        for &(a, b) in &dc_paths {
+            if seen.contains(a) || seen.contains(b) {
+                seen.extend([a, b]);
+            }
+        }
+        if seen.len() == count {
+            break;
+        }
+    }
+    ensure!(
+        seen.len() == nodes.len(),
+        "Missing DC path to the reference node. Capacitors and current sources cannot set DC potential."
+    );
+    for probe in &s.probes {
+        let name = names
+            .get(probe)
+            .with_context(|| format!("Missing probe net {probe}"))?;
+        ensure!(probe != &s.ground, "Choose a non-reference probe");
+        labels.insert(format!("v({name})"), format!("{probe} [V]"));
+    }
+    ensure!(
+        !labels.is_empty() && labels.len() <= 32,
+        "Choose 1–32 outputs"
+    );
+    text += &format!(
+        ".save {}\n",
+        labels.keys().cloned().collect::<Vec<_>>().join(" ")
+    );
+    let end = match s.analysis {
+        Analysis::OperatingPoint => {
+            text += ".op\n";
+            0.
+        }
+        Analysis::Transient => {
+            ensure!(
+                s.step > 0. && s.stop >= s.step && s.stop.is_finite() && s.stop / s.step <= 50000.,
+                "Choose a positive step and stop time (maximum 50,000 steps)"
+            );
+            text += &format!(".tran {:e} {:e}\n", s.step, s.stop);
+            s.stop
+        }
+        Analysis::Ac => {
+            ensure!(
+                s.sources.iter().any(|v| v.ac != 0.),
+                "AC requires non-zero excitation"
+            );
+            ensure!(
+                s.start_hz > 0.
+                    && s.end_hz > s.start_hz
+                    && s.per_decade > 0
+                    && (s.end_hz / s.start_hz).log10() * f64::from(s.per_decade) <= 50000.,
+                "Invalid frequency range or too many samples"
+            );
+            text += &format!(".ac dec {} {:e} {:e}\n", s.per_decade, s.start_hz, s.end_hz);
+            s.end_hz / 10f64.powf(1. / f64::from(s.per_decade))
+        }
+    };
+    text += ".end\n";
+    Ok(Deck {
+        text,
+        labels,
+        analysis: s.analysis,
+        end,
+    })
+}
+
+#[derive(Debug, Serialize)]
+pub struct Plot {
+    pub axis: Vec<f64>,
+    pub traces: Vec<Trace>,
+    pub analysis: Analysis,
+}
+#[derive(Debug, Serialize)]
+pub struct Trace {
+    pub label: String,
+    pub values: Vec<f64>,
+    pub phase_deg: Vec<f64>,
+}
+impl Deck {
+    pub fn run(&self) -> Result<Plot> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path();
+        let raw = path.join("plot.raw");
+        let log = path.join("log");
+        fs::write(path.join("test.cir"), &self.text)?;
+        let exe = std::env::var_os("COPPERFOLD_NGSPICE").unwrap_or_else(|| "ngspice".into());
+        let mut cmd = Command::new(exe);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x08000000);
+        }
+        let mut child = cmd
+            .current_dir(path)
+            .args(["-n", "-b", "-r", "plot.raw", "test.cir"])
+            .stdin(Stdio::null())
+            .stdout(fs::File::create(&log)?)
+            .stderr(fs::File::create(path.join("errors"))?)
+            .spawn()
+            .context(
+                "Install ngspice on PATH or set COPPERFOLD_NGSPICE to its absolute executable path",
+            )?;
+        let start = Instant::now();
+        let status = loop {
+            if let Some(status) = child.try_wait()? {
+                break status;
+            }
+            if start.elapsed() > Duration::from_secs(20)
+                || raw.metadata().is_ok_and(|m| m.len() > 64 * 1024 * 1024)
+            {
+                let _ = child.kill();
+                let _ = child.wait();
+                bail!("Simulation exceeded time or data limit")
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        };
+        let errors = fs::read_to_string(path.join("errors"))?;
+        ensure!(
+            status.success()
+                && !errors.to_lowercase().contains("singular matrix")
+                && !errors.contains("aborted"),
+            "ngspice could not solve this circuit. Check the DC path to ground. {}",
+            errors.chars().take(512).collect::<String>()
+        );
+        ensure!(
+            raw.metadata()?.len() <= 64 * 1024 * 1024,
+            "Result too large"
+        );
+        self.parse(&fs::read_to_string(raw)?)
+    }
+    fn parse(&self, raw: &str) -> Result<Plot> {
+        let (head, data) = raw
+            .split_once("Values:")
+            .context("Expected ASCII ngspice output")?;
+        let vars = head
+            .rsplit_once("Variables:")
+            .context("No simulation variables")?
+            .1
+            .lines()
+            .filter_map(|l| l.split_whitespace().nth(1))
+            .collect::<Vec<_>>();
+        let skip = usize::from(self.analysis != Analysis::OperatingPoint);
+        ensure!(
+            vars.len() == self.labels.len() + skip,
+            "Unexpected output count"
+        );
+        let mut traces = vars[skip..]
+            .iter()
+            .map(|&v| {
+                Ok(Trace {
+                    label: self.labels.get(v).context("Unexpected output")?.clone(),
+                    values: vec![],
+                    phase_deg: vec![],
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let mut values = data.split_whitespace();
+        let count = head
+            .lines()
+            .find_map(|l| l.strip_prefix("No. Points:"))
+            .context("Missing sample count")?
+            .trim()
+            .parse::<usize>()?;
+        let mut axis = vec![];
+        while let Some(index) = values.next() {
+            ensure!(
+                index.parse::<usize>()? == axis.len(),
+                "Unexpected sample index"
+            );
+            if skip == 0 {
+                axis.push(0.)
+            }
+            for i in 0..vars.len() {
+                let sample = values.next().context("Truncated simulation")?;
+                let (re, im) = sample.split_once(',').unwrap_or((sample, "0"));
+                let (x, y) = (re.parse::<f64>()?, im.parse::<f64>()?);
+                ensure!(x.is_finite(), "Invalid sample");
+                if i < skip {
+                    axis.push(x);
+                    continue;
+                }
+                let t = &mut traces[i - skip];
+                if self.analysis == Analysis::Ac {
+                    ensure!(y.is_finite(), "Invalid complex sample");
+                    t.values.push(x.hypot(y));
+                    t.phase_deg.push(y.atan2(x).to_degrees());
+                } else {
+                    t.values.push(x);
+                }
+            }
+        }
+        ensure!(
+            axis.last().is_some_and(|&v| v >= self.end * 0.999999),
+            "Incomplete simulation"
+        );
+        ensure!(
+            count == axis.len() && axis.windows(2).all(|w| w[1] > w[0]),
+            "Missing or unordered samples"
+        );
+        Ok(Plot {
+            axis,
+            traces,
+            analysis: self.analysis,
+        })
+    }
+}
+pub fn load(path: &Path) -> Result<Setup> {
+    Ok(serde_json::from_slice(&fs::read(path)?)?)
+}
+pub fn save(path: &Path, setup: &Setup) -> Result<()> {
+    ensure!(
+        path.extension().is_some_and(|ext| ext == "edasim"),
+        "Choose a .edasim setup file"
+    );
+    let mut f =
+        tempfile::NamedTempFile::new_in(path.parent().context("Missing project directory")?)?;
+    serde_json::to_writer_pretty(f.as_file_mut(), setup)?;
+    f.as_file().sync_all()?;
+    f.persist(path)?;
+    Ok(())
+}
