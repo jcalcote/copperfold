@@ -444,14 +444,22 @@ pub use schematic::{Conversion, convert_schematic};
 
 /// Transfer positive copper into a routed, origin-normalized board copy.
 pub fn import_pours(state: &mut eda_model::ProjectState, path: &Path) -> Result<()> {
+    let pcb = document(&path.with_extension("kicad_pcb"), "kicad_pcb")?;
+    read_pours(state, path, &pcb, true)
+}
+fn read_pours(
+    state: &mut eda_model::ProjectState,
+    path: &Path,
+    pcb: &Node,
+    require_pour: bool,
+) -> Result<()> {
     use eda_model::{
         Layer, Point,
         pcb::{BoardRules, Connect, Polygon, Zone},
     };
-    let pcb = document(&path.with_extension("kicad_pcb"), "kicad_pcb")?;
     let project: serde_json::Value = serde_json::from_slice(&fs::read(path)?)?;
     let mm = |v: f64| (v / 0.00000254).round() as i64;
-    let (left, bottom) = board_origin(state, &pcb)?;
+    let (left, bottom) = board_origin(state, pcb)?;
     ensure!(
         state.pcb.board.pours.polygons.is_empty(),
         "Destination already contains polygons"
@@ -573,7 +581,7 @@ pub fn import_pours(state: &mut eda_model::ProjectState, path: &Path) -> Result<
         plan.polygons.push(p);
     }
     ensure!(
-        plan.valid(&state.pcb.nets) && !plan.polygons.is_empty(),
+        plan.valid(&state.pcb.nets) && (!require_pour || !plan.polygons.is_empty()),
         "Invalid or missing polygons"
     );
     state.pcb.board.pours = plan;
@@ -589,7 +597,9 @@ fn board_origin(state: &eda_model::ProjectState, pcb: &Node) -> Result<(f64, f64
         f64::NEG_INFINITY,
     ];
     for edge in pcb
-        .children("gr_line")
+        .items()
+        .iter()
+        .filter(|e| matches!(e.atom(0), Ok("gr_line" | "gr_rect")))
         .filter(|e| e.value("layer").ok() == Some("Edge.Cuts"))
     {
         for tag in ["start", "end"] {
@@ -631,7 +641,10 @@ fn board_origin(state: &eda_model::ProjectState, pcb: &Node) -> Result<(f64, f64
 /// vias. Only match standalone round hole footprints by center and diameter.
 pub fn import_masks(state: &mut eda_model::ProjectState, path: &Path) -> Result<()> {
     let pcb = document(&path.with_extension("kicad_pcb"), "kicad_pcb")?;
-    let (left, bottom) = board_origin(state, &pcb)?;
+    read_masks(state, &pcb)
+}
+fn read_masks(state: &mut eda_model::ProjectState, pcb: &Node) -> Result<()> {
+    let (left, bottom) = board_origin(state, pcb)?;
     let setup = pcb.one("setup")?;
     let flags = setup.one("tenting")?;
     let mut tent = [false; 2];
@@ -719,3 +732,6 @@ pub fn import_masks(state: &mut eda_model::ProjectState, path: &Path) -> Result<
     state.pcb.revision += 1;
     Ok(())
 }
+
+mod layout;
+pub use layout::{convert_project, suggested_link};

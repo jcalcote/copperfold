@@ -5041,6 +5041,19 @@ impl DesktopApp {
                 Tool::Wire
             });
         }
+        if editor_shortcuts && self.tab == Tab::Pcb && !egui::Popup::is_any_open(ui.ctx()) {
+            ui.input(|input| {
+                if !input.modifiers.ctrl && !input.modifiers.alt && !input.modifiers.command {
+                    let factor = if input.modifiers.shift { 1.05 } else { 1.5 };
+                    if input.key_pressed(egui::Key::PageUp) {
+                        self.zoom_request = Some(factor);
+                    }
+                    if input.key_pressed(egui::Key::PageDown) {
+                        self.zoom_request = Some(1. / factor);
+                    }
+                }
+            });
+        }
         if ui.input(|input| input.modifiers.ctrl && input.key_pressed(egui::Key::PageDown)) {
             self.fit_view = Some(FitTarget::Document);
         }
@@ -6857,6 +6870,24 @@ fn draw_pcb_overlay(
     } else {
         HashMap::new()
     };
+    for line in &state.pcb.board.legend {
+        let side = if line.bottom {
+            Layer::BottomCopper
+        } else {
+            Layer::TopCopper
+        };
+        if options.mode == LayerMode::Hide && side != options.active {
+            continue;
+        }
+        let color = options.color(side, Color32::from_rgb(230, 170, 80));
+        painter.add(egui::Shape::line(
+            line.vertices.iter().map(|&p| view.screen(p)).collect(),
+            Stroke::new(
+                (line.width as f32 / NATIVE_PER_MM * view.camera.scale).max(0.5),
+                color,
+            ),
+        ));
+    }
     for component in &state.pcb.components {
         let side = if component.bottom {
             Layer::BottomCopper

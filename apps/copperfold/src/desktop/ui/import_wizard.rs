@@ -4,9 +4,19 @@ use eda_model::ProjectState;
 use eframe::egui;
 use std::path::{Path, PathBuf};
 
+struct Preview {
+    state: ProjectState,
+    report: Conversion,
+    link: Option<(String, eda_model::Track)>,
+}
 #[derive(Default)]
 pub(super) struct ImportWizard {
     pub open: bool,
+    schematic_only: bool,
+    link: Option<(String, eda_model::Track)>,
+    repair: bool,
+    accept_micro: bool,
+    pending: Option<std::thread::JoinHandle<anyhow::Result<Preview>>>,
     source: String,
     destination: String,
     preview: Option<(ProjectState, Conversion)>,
@@ -37,9 +47,44 @@ impl ImportWizard {
         ui.set_width(540.);
         ui.heading("Import Wizard");
         ui.strong("KiCad Design Files");
-        ui.label("Convert schematics and linked library parts. The new PCB starts empty. Use Update PCB Document to transfer the design.");
+        ui.label("Import schematics and linked library parts into a new project. Review board changes before finishing.");
         ui.separator();
-        if let Some((state, report)) = &self.preview {
+        if self.pending.as_ref().is_some_and(|p| p.is_finished()) {
+            match self
+                .pending
+                .take()
+                .unwrap()
+                .join()
+                .unwrap_or_else(|_| Err(anyhow::anyhow!("Import worker stopped")))
+            {
+                Ok(Preview {
+                    state,
+                    report,
+                    link,
+                }) => {
+                    self.destination = Path::new(self.source.trim())
+                        .with_file_name(format!("{}-Copperfold", state.manifest.name))
+                        .display()
+                        .to_string();
+                    self.link = link;
+                    self.repair = false;
+                    self.accept_micro = false;
+                    self.preview = Some((state, report));
+                }
+                Err(e) => self.error = format!("{e:#}"),
+            }
+        }
+        if self.pending.is_some() {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(100));
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label("Reading design and checking connectivity…");
+            });
+            if ui.button("Cancel").clicked() {
+                ui.close();
+            }
+        } else if let Some((state, report)) = &self.preview {
             ui.strong("Proposed project structure");
             ui.label(format!(
                 "{} sheets · {} instances · {} physical components",
@@ -55,6 +100,25 @@ impl ImportWizard {
                 ui.label(comparison);
             } else {
                 ui.colored_label(ui.visuals().warn_fg_color, comparison);
+            }
+            if let Some(summary) = &report.board_summary {
+                ui.strong(summary);
+                if let Some((label, _)) = &self.link {
+                    ui.checkbox(&mut self.repair, label);
+                }
+                if report.microvias > 0 {
+                    ui.colored_label(
+                        ui.visuals().warn_fg_color,
+                        format!(
+                            "{} microvias · drilling process cannot be preserved",
+                            report.microvias
+                        ),
+                    );
+                    ui.checkbox(
+                        &mut self.accept_micro,
+                        "Keep dimensions as two-layer vias for engineering review",
+                    );
+                }
             }
             ui.label("New project folder");
             ui.horizontal(|ui| {
@@ -93,10 +157,20 @@ impl ImportWizard {
             ui.horizontal(|ui| {
                 back = ui.button("Back").clicked();
                 if ui
-                    .add_enabled(available, egui::Button::new("Finish"))
+                    .add_enabled(
+                        available && (report.microvias == 0 || self.accept_micro),
+                        egui::Button::new("Finish"),
+                    )
                     .clicked()
                 {
-                    match crate::save_import(folder, state) {
+                    let mut output = state.clone();
+                    if self.repair
+                        && let Some((_, track)) = &self.link
+                    {
+                        output.pcb.tracks.push(track.clone());
+                        output.pcb.revision += 1;
+                    }
+                    match crate::save_import(folder, &output) {
                         Ok(path) => {
                             *finished = Some(path);
                             ui.close();
@@ -113,6 +187,10 @@ impl ImportWizard {
                 self.error.clear();
             }
         } else {
+            ui.checkbox(
+                &mut self.schematic_only,
+                "Schematics only (start with an empty PCB)",
+            );
             ui.label("KiCad project (.kicad_pro) with matching schematic and PCB");
             ui.horizontal(|ui| {
                 ui.add(egui::TextEdit::singleline(&mut self.source).desired_width(425.));
@@ -129,18 +207,27 @@ impl ImportWizard {
                     .add_enabled(!self.source.trim().is_empty(), egui::Button::new("Next"))
                     .clicked()
                 {
-                    let project = Path::new(self.source.trim());
-                    match convert_schematic(project) {
-                        Ok((state, report)) => {
-                            self.error.clear();
-                            self.destination = project
-                                .with_file_name(format!("{}-Copperfold", state.manifest.name))
-                                .display()
-                                .to_string();
-                            self.preview = Some((state, report));
-                        }
-                        Err(err) => self.error = format!("{err:#}"),
-                    }
+                    let project = PathBuf::from(self.source.trim());
+                    let only = self.schematic_only;
+                    self.error.clear();
+                    self.pending = Some(std::thread::spawn(move || {
+                        let convert = if only {
+                            convert_schematic
+                        } else {
+                            eda_engine::kicad_project::convert_project
+                        };
+                        let (state, report) = convert(&project)?;
+                        let link = if only {
+                            None
+                        } else {
+                            eda_engine::kicad_project::suggested_link(&state)
+                        };
+                        Ok(Preview {
+                            state,
+                            report,
+                            link,
+                        })
+                    }));
                 }
                 if ui.button("Cancel").clicked() {
                     ui.close();

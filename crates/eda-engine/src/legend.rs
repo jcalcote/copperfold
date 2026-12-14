@@ -46,6 +46,9 @@ pub(crate) fn glyph(character: char) -> [u8; 7] {
         'X' => [17, 17, 10, 4, 10, 17, 17],
         'Y' => [17, 17, 10, 4, 4, 4, 4],
         'Z' => [31, 1, 2, 4, 8, 16, 31],
+        '+' => [0, 4, 4, 31, 4, 4, 0],
+        '/' => [1, 1, 2, 4, 8, 16, 16],
+        '.' => [0, 0, 0, 0, 0, 6, 6],
         '-' => [0, 0, 0, 31, 0, 0, 0],
         '*' => [0, 4, 21, 14, 21, 4, 0],
         '_' => [0, 0, 0, 0, 0, 0, 31],
@@ -55,6 +58,23 @@ pub(crate) fn glyph(character: char) -> [u8; 7] {
 
 pub fn strokes(state: &ProjectState, bottom: bool) -> Vec<LegendStroke> {
     let mut items = Vec::new();
+    for line in state
+        .pcb
+        .board
+        .legend
+        .iter()
+        .filter(|line| line.bottom == bottom)
+    {
+        for e in line.vertices.windows(2) {
+            items.push(LegendStroke {
+                owner: line.id,
+                text: false,
+                width: line.width as f64,
+                from: e[0].into(),
+                to: e[1].into(),
+            });
+        }
+    }
     for component in &state.pcb.components {
         if let Some(fp) = state
             .footprints

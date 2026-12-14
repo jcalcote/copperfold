@@ -9,6 +9,8 @@ use eda_model::{
 
 #[derive(Serialize)]
 pub struct Conversion {
+    pub microvias: usize,
+    pub board_summary: Option<String>,
     pub matching_groups: usize,
     pub schematic_groups: usize,
     pub pcb_groups: usize,
@@ -466,6 +468,8 @@ pub fn convert_schematic(project: &Path) -> Result<(ProjectState, Conversion)> {
         notices.insert(format!("Review connectivity before PCB update. {} schematic groups and {} PCB groups have no exact match.",groups.len()-matching_groups,pcb.len()-matching_groups));
     }
     let result = Conversion {
+        microvias: 0,
+        board_summary: None,
         matching_groups,
         schematic_groups: groups.len(),
         pcb_groups: pcb.len(),

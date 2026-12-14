@@ -233,7 +233,7 @@ fn known_fields(kind: u8, stream: &str, tag: u16) -> Option<&'static [u16]> {
         (1, "Main", 4) => Some(&[1, 2, 3]),
         (1, "Main", 5) => Some(&[1, 2, 3, 4, 5]),
         (1, "Main", 6) => Some(&[1, 2, 3]),
-        (2, "Board/Data", 40) => Some(&[1, 2, 3, 4, 5]),
+        (2, "Board/Data", 40) => Some(&[1, 2, 3, 4, 5, 6]),
         (2, "Board/Data", 48) => Some(&[1, 2, 3, 4, 5]),
         (2, "Components/Data", 41) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]),
         (2, "Pads/Data", 42) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]),
@@ -1275,6 +1275,14 @@ pub fn encode_pcb(model: &Pcb) -> Result<NativeDocument, FormatError> {
             ));
         }
         encode_faces(&mut fields, model.board.via_tenting);
+        if !model.board.legend.is_empty() {
+            fields.push(field(
+                6,
+                5,
+                serde_json::to_vec(&model.board.legend)
+                    .map_err(|e| FormatError::Invalid(e.to_string()))?,
+            ));
+        }
         fields
     }));
     for hole in &model.board.mounting_holes {
@@ -1432,6 +1440,11 @@ pub fn decode_pcb(doc: &NativeDocument) -> Result<Pcb, FormatError> {
     }
     let board = Board {
         via_tenting: decode_faces(board_rows[0])?,
+        legend: optional(board_rows[0], 6, 5)?
+            .map(serde_json::from_slice)
+            .transpose()
+            .map_err(|e| FormatError::Invalid(e.to_string()))?
+            .unwrap_or_default(),
         pours: optional(board_rows[0], 3, 5)?
             .map(serde_json::from_slice)
             .transpose()

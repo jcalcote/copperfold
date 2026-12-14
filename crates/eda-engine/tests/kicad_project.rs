@@ -187,6 +187,62 @@ fn two_instances_use_their_saved_annotations_and_board_land_patterns() {
     eda_format::project_io::save_all(&native, engine.snapshot()).unwrap();
     let state = eda_format::project_io::load_project(&native).unwrap();
     assert!(state.footprints.footprints.contains(&part.footprint));
+
+    // Exercise both orientations with a routed, two-instance variant. Pad K
+    // is the global supply, A is explicitly no-connect on both occurrences.
+    fs::write(&project,r#"{"net_settings":{"classes":[{"name":"Default","clearance":0.2}]},"board":{"design_settings":{"rules":{"min_clearance":0,"min_hole_clearance":0.24,"min_copper_edge_clearance":0.5,"min_track_width":0.1}}}}"#).unwrap();
+    for bottom in [false, true] {
+        let mut fp = placed(p1, a, "D1", 1, 2)
+            .replace("(net 1 D1)", "")
+            .replace("(size 3 1)", "(size 3 1)(net 1 VCC)");
+        if bottom {
+            fp = fp.replace("F.", "B.");
+        }
+        let other = fp
+            .replace(&p1.to_string(), &p2.to_string())
+            .replace(&a.to_string(), &b.to_string())
+            .replace("D1", "D2")
+            .replace("50 50 90", "60 50 90");
+        let y = 51;
+        let layer = if bottom { "B.Cu" } else { "F.Cu" };
+        let text = format!(
+            r#"(kicad_pcb(layers (0 F.Cu signal)(31 B.Cu signal))(setup(tenting front back))
+          (net 1 VCC) {fp} {other}
+          (gr_rect(start 40 40)(end 70 60)(layer Edge.Cuts))
+          (gr_line(start 41 42)(end 42 42)(layer B.SilkS)(stroke(width 0.15)))
+          (segment(start 50 {y})(end 60 {y})(layer {layer})(width 0.2)(net 1))
+          (via micro(at 55 {y})(size 0.4)(drill 0.1)(layers F.Cu B.Cu)(net 1)))"#
+        );
+        fs::write(at("Dual.kicad_pcb"), &text).unwrap();
+        let (s, r) = kicad_project::convert_project(&project).unwrap();
+        assert_eq!(r.microvias, 1);
+        assert!(
+            s.pcb
+                .components
+                .iter()
+                .all(|c| c.bottom == bottom && c.rotation == 90)
+        );
+        assert_eq!(s.pcb.tracks[0].net_id, s.pcb.nets[0].id);
+        assert_eq!(s.pcb.vias[0].tented, [true, true]);
+        assert_eq!(s.pcb.board.legend.len(), 1);
+        assert!(
+            !eda_engine::checks::drc(&s)
+                .iter()
+                .any(|f| f.rule_id == "DRC_UNROUTED")
+        );
+        let path = temp.path().join(format!("board-{bottom}/Dual.edaproj"));
+        eda_format::project_io::save_all(&path, &s).unwrap();
+        assert_eq!(
+            eda_format::project_io::load_project(&path).unwrap().pcb,
+            s.pcb
+        );
+        fs::write(
+            at("Dual.kicad_pcb"),
+            text.replace("(width 0.2)(net 1)", "(width 0.2)(net 99)"),
+        )
+        .unwrap();
+        assert!(kicad_project::convert_project(&project).is_err());
+    }
     fs::write(
         at("Dual.kicad_pcb"),
         pcb.replace("(net 2 D2))", "(net 2 D1))"),

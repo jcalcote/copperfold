@@ -12,6 +12,7 @@ Usage: copperfold [project.edaproj]
        copperfold mcp <project.edaproj> [attach|background|visible]
        copperfold cli <project.edaproj> <project|filter|testpoints|erc|drc|eco|apply-eco|save|export|library-refresh|library-search|library-preview|library-import> [arguments]
        copperfold project create <directory> <name>
+       copperfold project import-kicad <project.kicad_pro> <new-directory>
        copperfold project import-kicad-schematic <project.kicad_pro> <new-directory>
        copperfold project import-kicad-masks <project.edaproj> <project.kicad_pro> <new-directory>
        copperfold project import-kicad-pours <project.edaproj> <project.kicad_pro> <new-directory>
@@ -114,10 +115,14 @@ async fn main() -> anyhow::Result<()> {
             println!("{}", save_import(folder.as_ref(), &state)?.display());
         }
         [command, action, project, directory]
-            if command == "project" && action == "import-kicad-schematic" =>
+            if command == "project"
+                && matches!(action.as_str(), "import-kicad-schematic" | "import-kicad") =>
         {
-            let (state, report) =
-                eda_engine::kicad_project::convert_schematic(std::path::Path::new(project))?;
+            let (state, report) = if action == "import-kicad" {
+                eda_engine::kicad_project::convert_project(project.as_ref())?
+            } else {
+                eda_engine::kicad_project::convert_schematic(project.as_ref())?
+            };
             save_import(std::path::Path::new(directory), &state)?;
             println!("{}", serde_json::to_string_pretty(&report)?);
         }

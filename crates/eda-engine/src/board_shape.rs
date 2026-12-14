@@ -127,6 +127,11 @@ pub(crate) fn translate_board(
         Ok(())
     };
     let mut changed = vec![pcb.board.id];
+    for line in &mut pcb.board.legend {
+        for p in &mut line.vertices {
+            translate(p)?;
+        }
+    }
     for z in &mut pcb.board.pours.polygons {
         for p in &mut z.outline {
             translate(p)?;

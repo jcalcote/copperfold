@@ -436,7 +436,42 @@ impl LibrarySource for Package {
     }
 }
 
-/// Reduce a placed, front-side footprint to local library coordinates. Board net
+// A back-side placement stores mirrored local X and swapped layer names.
+// Undo both here. The placement mirror then applies exactly once in the PCB.
+fn unflip(node: &mut Node) -> Result<()> {
+    let Node::List(fields) = node else {
+        return Ok(());
+    };
+    let Some(Node::Atom(tag)) = fields.first() else {
+        return Ok(());
+    };
+    match tag.as_str() {
+        "at" | "start" | "end" | "mid" | "center" | "xy" | "offset" => {
+            if let Some(Node::Atom(x)) = fields.get_mut(1) {
+                *x = (-x.parse::<f64>()?).to_string();
+            }
+        }
+        "layer" | "layers" => {
+            for f in fields.iter_mut().skip(1) {
+                if let Node::Atom(s) = f {
+                    if let Some(rest) = s.strip_prefix("B.") {
+                        *s = format!("F.{rest}");
+                    } else if let Some(rest) = s.strip_prefix("F.") {
+                        *s = format!("B.{rest}");
+                    }
+                }
+            }
+        }
+        "justify" => fields.retain(|n| !matches!(n,Node::Atom(a) if a=="mirror")),
+        "model" => return Ok(()),
+        _ => (),
+    }
+    for f in fields.iter_mut().skip(1) {
+        unflip(f)?;
+    }
+    Ok(())
+}
+/// Reduce a placed footprint to local library coordinates. Board net
 /// and reference assignments belong to the placement, never to a reusable part.
 pub(crate) fn placed_part(symbol: &Node, placed: &Node, key: &str) -> Result<LibraryPart> {
     let name = symbol.atom(1)?;
@@ -446,8 +481,8 @@ pub(crate) fn placed_part(symbol: &Node, placed: &Node, key: &str) -> Result<Lib
         .next()
         .context("empty footprint name")?;
     ensure!(
-        placed.value("layer")? == "F.Cu",
-        "back-side footprint extraction is unsupported"
+        matches!(placed.value("layer")?, "F.Cu" | "B.Cu"),
+        "unsupported footprint layer"
     );
     let angle = placed.one("at")?.atom(3).unwrap_or("0").parse::<f64>()?;
     ensure!(angle.is_finite(), "invalid footprint rotation");
@@ -458,6 +493,9 @@ pub(crate) fn placed_part(symbol: &Node, placed: &Node, key: &str) -> Result<Lib
             continue;
         }
         let mut field = field.clone();
+        if placed.value("layer")? == "B.Cu" {
+            unflip(&mut field)?;
+        }
         if tag == "pad" || tag == "fp_text" {
             let Node::List(children) = &mut field else {
                 unreachable!()

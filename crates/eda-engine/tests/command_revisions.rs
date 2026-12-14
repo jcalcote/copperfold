@@ -32,6 +32,7 @@ fn empty_project() -> (ProjectState, Id, Id) {
     };
     let board = Board {
         via_tenting: [false; 2],
+        legend: vec![],
         pours: Default::default(),
         id: Id::new_v4(),
         outline: vec![

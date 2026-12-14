@@ -14,6 +14,8 @@ pub enum Layer {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Board {
+    #[serde(default)]
+    pub legend: Vec<crate::schematic::LegendLine>,
     pub id: Id,
     pub outline: Vec<Point>,
     pub copper_layers: u8,
