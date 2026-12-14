@@ -46,6 +46,40 @@ fn terminal(node: &Node, kind: &str) -> Result<SheetTerminal> {
     })
 }
 
+fn paper_size(paper: &Node) -> Result<Option<(i64, i64)>> {
+    let name = match paper.atom(1)? {
+        // KiCad writes custom dimensions in final orientation.
+        "User" => {
+            ensure!(
+                paper.items().len() == 4,
+                "Expected custom paper width and height"
+            );
+            let mm = |i| {
+                parse_length(paper.atom(i)?, Unit::Millimeter).map_err(|e| anyhow::anyhow!("{e}"))
+            };
+            return Ok(Some((mm(2)?, mm(3)?)));
+        }
+        "A" | "USLetter" => "Letter",
+        "B" | "USLedger" => "Tabloid",
+        "USLegal" => "Legal",
+        "C" => "ANSI C",
+        "D" => "ANSI D",
+        "E" => "ANSI E",
+        name => name,
+    };
+    let Some(&(_, w, h)) = eda_model::schematic::STANDARD_PAPER
+        .iter()
+        .find(|p| p.0 == name)
+    else {
+        return Ok(None);
+    };
+    match paper.items().len() {
+        2 => Ok(Some((w, h))),
+        3 if paper.atom(2)? == "portrait" => Ok(Some((h, w))),
+        _ => bail!("Invalid paper orientation for {name}"),
+    }
+}
+
 fn drawing(
     state: &mut ProjectState,
     id: Id,
@@ -78,12 +112,26 @@ fn drawing(
         .context("missing native sheet")?;
     page.auto_net_names = true;
 
-    if doc
-        .children("paper")
-        .next()
-        .is_some_and(|p| p.atom(1).ok() != Some("A4"))
-    {
-        notices.insert("Using A4 sheet dimensions".into());
+    if doc.children("paper").next().is_some() {
+        let paper = doc.one("paper")?;
+        if let Some((width, height)) =
+            paper_size(paper).with_context(|| format!("Invalid paper on {}", page.name))?
+        {
+            ensure!(
+                page.page.fits(width, height),
+                "Paper on {} must accommodate the sheet margins",
+                page.name
+            );
+            (page.width, page.height) = (width, height);
+        } else {
+            notices.insert(format!(
+                "{}: unknown paper '{}', using A4 landscape",
+                page.name,
+                paper.atom(1)?
+            ));
+            let (_, w, h) = eda_model::schematic::A4_PAPER;
+            (page.width, page.height) = (w, h);
+        }
     }
     for node in doc.children("hierarchical_label") {
         page.ports.push(terminal(node, node.value("shape")?)?);
@@ -480,4 +528,50 @@ pub fn convert_schematic(project: &Path) -> Result<(ProjectState, Conversion)> {
         notices,
     };
     Ok((state, result))
+}
+
+#[cfg(test)]
+mod paper_tests {
+    use super::*;
+
+    #[test]
+    fn standard_aliases_and_custom_orientation() {
+        for (spec, w, h) in [
+            ("A4", "297", "210"),
+            ("A5 portrait", "148", "210"),
+            ("USLetter", "279.4", "215.9"),
+            ("USLegal portrait", "215.9", "355.6"),
+            ("USLedger", "431.8", "279.4"),
+            ("E", "1117.6", "863.6"),
+            ("User 172.5 301", "172.5", "301"),
+        ] {
+            let paper = Node::parse(&format!("(paper {spec})")).unwrap();
+            let mm = |s| parse_length(s, Unit::Millimeter).unwrap();
+            assert_eq!(paper_size(&paper).unwrap(), Some((mm(w), mm(h))), "{spec}");
+        }
+    }
+
+    #[test]
+    fn unknown_size_warns_and_invalid_dimensions_fail() {
+        let mut state = fixture::empty_project("Paper");
+        let id = state.schematic.sheets[0].id;
+        let mut notices = BTreeSet::new();
+        let mut read = |spec| {
+            drawing(
+                &mut state,
+                id,
+                &Node::parse(&format!("(kicad_sch (paper {spec}))")).unwrap(),
+                &mut notices,
+            )
+        };
+        for bad in ["User 300", "User -1 300", "User 0 0", "A3 sideways"] {
+            assert!(read(bad).is_err());
+        }
+        read("Unknown").unwrap();
+        assert!(
+            notices
+                .iter()
+                .any(|n| n.contains("Unknown") && n.contains("A4"))
+        );
+    }
 }

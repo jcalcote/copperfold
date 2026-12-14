@@ -1,6 +1,33 @@
 use crate::{Id, Point};
 use serde::{Deserialize, Serialize};
 
+// Exact tenths of a millimeter, rounded once to native drawing units.
+const fn paper(label: &'static str, w: i64, h: i64) -> (&'static str, i64, i64) {
+    (
+        label,
+        (w * 5_000_000 + 63) / 127,
+        (h * 5_000_000 + 63) / 127,
+    )
+}
+
+pub const A4_PAPER: (&str, i64, i64) = paper("A4", 2970, 2100);
+
+/// Landscape dimensions shared by schematic Page Options and document import.
+pub const STANDARD_PAPER: &[(&str, i64, i64)] = &[
+    paper("A5", 2100, 1480),
+    A4_PAPER,
+    paper("A3", 4200, 2970),
+    paper("A2", 5940, 4200),
+    paper("A1", 8410, 5940),
+    paper("A0", 11890, 8410),
+    paper("Letter", 2794, 2159),
+    paper("Legal", 3556, 2159),
+    paper("Tabloid", 4318, 2794),
+    paper("ANSI C", 5588, 4318),
+    paper("ANSI D", 8636, 5588),
+    paper("ANSI E", 11176, 8636),
+];
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Schematic {
     pub id: Id,

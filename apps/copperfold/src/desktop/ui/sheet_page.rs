@@ -2,19 +2,10 @@
 use super::*;
 use eda_model::{
     Sheet,
-    schematic::{PageStyle, ZoneOrigin},
+    schematic::{PageStyle, STANDARD_PAPER, ZoneOrigin},
 };
 use serde::{Deserialize, Serialize};
 
-const STANDARD: [(&str, f64, f64); 7] = [
-    ("A4", 297., 210.),
-    ("A3", 420., 297.),
-    ("A2", 594., 420.),
-    ("A1", 841., 594.),
-    ("A0", 1189., 841.),
-    ("Letter", 279.4, 215.9),
-    ("Tabloid", 431.8, 279.4),
-];
 fn native(mm: f64) -> i64 {
     (mm * 50_000_000. / 127.).round() as i64
 }
@@ -30,9 +21,10 @@ pub(super) struct PageFormat {
 }
 impl Default for PageFormat {
     fn default() -> Self {
+        let (_, width, height) = eda_model::schematic::A4_PAPER;
         Self {
-            width: native(297.),
-            height: native(210.),
+            width,
+            height,
             style: PageStyle::default(),
         }
     }
@@ -54,21 +46,17 @@ impl PageFormat {
         let portrait = self.height > self.width;
         let long = self.width.max(self.height);
         let short = self.width.min(self.height);
-        let name = STANDARD
+        let name = STANDARD_PAPER
             .iter()
-            .find(|(_, w, h)| native(*w) == long && native(*h) == short)
+            .find(|(_, w, h)| *w == long && *h == short)
             .map_or("Custom", |s| s.0);
         ui.label("Sheet size");
         egui::ComboBox::from_id_salt("paper")
             .selected_text(name)
             .show_ui(ui, |ui| {
-                for (label, w, h) in STANDARD {
+                for &(label, w, h) in STANDARD_PAPER {
                     if ui.selectable_label(name == label, label).clicked() {
-                        (self.width, self.height) = if portrait {
-                            (native(h), native(w))
-                        } else {
-                            (native(w), native(h))
-                        };
+                        (self.width, self.height) = if portrait { (h, w) } else { (w, h) };
                     }
                 }
             });

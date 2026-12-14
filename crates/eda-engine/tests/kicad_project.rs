@@ -17,7 +17,7 @@ fn two_instances_use_their_saved_annotations_and_board_land_patterns() {
     fs::write(
         at("Dual.kicad_sch"),
         format!(
-            "(kicad_sch (uuid {root}) {} {})",
+            "(kicad_sch (paper A3 portrait) (uuid {root}) {} {})",
             child("Right", b, 60),
             child("Left", a, 20)
         ),
@@ -29,7 +29,7 @@ fn two_instances_use_their_saved_annotations_and_board_land_patterns() {
     fs::write(
         at("Channel.kicad_sch"),
         format!(
-            r#"(kicad_sch {embedded}
+            r#"(kicad_sch (paper "User" 320.5 425) {embedded}
        (global_label "VCC" (at 3 0 0))
        (label "LOCAL_ALIAS" (at 3 0 0))
        (no_connect (at -3 0))
@@ -89,6 +89,16 @@ fn two_instances_use_their_saved_annotations_and_board_land_patterns() {
     let path = at("import/Dual.edaproj");
     eda_format::project_io::save_all(&path, &converted).unwrap();
     let restored = eda_format::project_io::load_project(&path).unwrap();
+    let mm = |s| parse_length(s, Unit::Millimeter).unwrap();
+    for state in [&converted, &restored] {
+        let sizes = state
+            .schematic
+            .sheets
+            .iter()
+            .map(|sheet| (sheet.width, sheet.height))
+            .collect::<Vec<_>>();
+        assert_eq!(sizes, [(mm("297"), mm("420")), (mm("320.5"), mm("425"))]);
+    }
     assert_eq!(
         restored.schematic.components[0].part_options.no_connect,
         ["A"]

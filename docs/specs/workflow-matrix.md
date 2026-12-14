@@ -578,3 +578,10 @@ Linux x86-64, isolated X11 desktop, Fedora ngspice 47. [Altium verification and 
 
 - **Design result.** Linux, disposable routed Power IO. Both editor views returned to the same bounds after each reciprocal zoom pair. The regression test checks camera scale, quick Shift release, two presses in one frame and Ctrl+PgDn fit.
 - **Interaction.** In isolated X11, exercised PgUp, PgDn, Shift+PgUp and Shift+PgDn over both canvases after Ctrl+PgDn. The old handler skipped schematic tabs entirely and could lose Shift on a quick press. The corrected handler reads modifiers on each key event and leaves focused text fields and modal dialogs alone. View menu labels advertise the keys. Alternate menu invocation, child tabs and other platforms unverified.
+
+### Imported schematic paper · 2026-12-14 · Linux
+
+| Check | Evidence |
+|---|---|
+| Design result | A temporary HVACcine copy with the shared channel changed to US Legal portrait converted via CLI with 5 documents, 9 occurrences and all 160 connectivity groups matching. Checked the saved channel dimensions and A4 dimensions on the other four files. Native reopen succeeded. The KiCad integration test asserts A3 portrait and custom child dimensions both before and after native reload. |
+| Interaction | [Altium Page Options](https://www.altium.com/documentation/altium-designer/schematic) reviewed 2026-12-14. Properties → Document Options → Page Options uses the same size list as conversion. Import Wizard, border double-click, preset selection and undo were not exercised in this check. Printing remains open. |

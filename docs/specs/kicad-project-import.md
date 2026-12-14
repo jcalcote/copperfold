@@ -59,3 +59,9 @@ The schematic ECO owns native identities. Match by linked occurrence, pad number
 Microvias require explicit acknowledgement in the wizard. The preview describes the unmodified board. For a sole unrouted finding between nearby pads of one part, the wizard may offer an unchecked short 45/90 link. Offer only if the whole repoured trial passes DRC. This Copperfold-specific choice never changes the source or the schematic. Review schematic notices independently.
 
 Board silk lines and text are translated to strokes. Text uses the Copperfold glyph set, approximate line spacing and alignment. Check unsupported marks, text box borders, graphic-only footprints and font substitutions manually. Reference placement remains editable. Board strokes translate with Move Board.
+
+## Schematic paper · 2026-12-14
+
+Each imported drawing retains its physical page dimensions. Named paper uses landscape unless marked portrait. Custom paper uses the supplied width and height in millimeters in that order. Repeated instances share their source document's page. Changing paper never rescales or rotates electrical objects. The importer and Page Options share the standard sizes. An unknown name yields an A4 landscape fallback with a notice. Invalid dimensions or an orientation the reader cannot interpret on a named standard fail conversion. Copperfold supplies the border and title block. Printing remains separate work.
+
+References reviewed 2026-12-14 include [KiCad file syntax](https://dev-docs.kicad.org/en/file-formats/sexpr-intro/), [KiCad paper dimensions and serialization](https://github.com/KiCad/kicad-source-mirror/blob/master/common/page_info.cpp) and [Altium schematic Page Options](https://www.altium.com/documentation/altium-designer/schematic).
