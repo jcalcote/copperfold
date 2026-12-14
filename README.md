@@ -8,6 +8,10 @@ Copperfold is a free, open-source desktop application for schematic capture and 
 
 ![Power IO schematic and routed PCB open side by side in Copperfold](docs/verification/paired-editors/restored-layout.png)
 
+## Community
+
+[Join the Copperfold Discord](https://discord.gg/G2psDGFWH2) for release announcements in **#announcements** and discussion in **#general**. Please report reproducible bugs in [GitHub Issues](https://github.com/jcalcote/copperfold/issues) so we can track fixes.
+
 ## Run Copperfold
 
 Download the archive for your platform from the [latest release](https://github.com/jcalcote/copperfold/releases/latest), extract it into a writable directory and open Copperfold. The archive includes Power IO and Catalog Power IO.
