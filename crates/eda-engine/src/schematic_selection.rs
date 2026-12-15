@@ -44,8 +44,31 @@ impl Transform {
 
 impl Block {
     pub fn capture(s: &ProjectState, ids: &[Id]) -> Result<Self, EngineError> {
+        Self::capture_on_sheet(s, ids, false).map(|(block, _, _)| block)
+    }
+
+    // Sheet interfaces retain their own identities. Include them for movement
+    // without making them available for clipboard duplication or bulk deletion.
+    fn capture_on_sheet(
+        s: &ProjectState,
+        ids: &[Id],
+        moving: bool,
+    ) -> Result<(Self, Id, Option<Point>), EngineError> {
         let selected: HashSet<_> = ids.iter().copied().collect();
         let sch = &s.schematic;
+        let interfaces: Vec<_> = sch
+            .sheets
+            .iter()
+            .filter(|_| moving)
+            .flat_map(|page| {
+                page.ports
+                    .iter()
+                    .map(|p| (p.id, p.position))
+                    .chain(page.symbols.iter().map(|sym| (sym.id, sym.position)))
+                    .filter(|(id, _)| selected.contains(id))
+                    .map(move |(_, at)| (page.id, at))
+            })
+            .collect();
         let b = Self {
             components: sch
                 .components
@@ -78,7 +101,12 @@ impl Block {
                 .cloned()
                 .collect(),
         };
-        if selected.len() != b.components.len() + b.wires.len() + b.labels.len() + b.junctions.len()
+        if selected.len()
+            != b.components.len()
+                + b.wires.len()
+                + b.labels.len()
+                + b.junctions.len()
+                + interfaces.len()
             || selected.is_empty()
         {
             return Err(EngineError::UnknownId);
@@ -89,13 +117,29 @@ impl Block {
             .map(|x| x.sheet_id)
             .chain(b.wires.iter().map(|x| x.sheet_id))
             .chain(b.junctions.iter().map(|x| x.sheet_id))
-            .chain(b.labels.iter().map(|x| x.sheet_id));
+            .chain(b.labels.iter().map(|x| x.sheet_id))
+            .chain(interfaces.iter().map(|(sheet, _)| *sheet));
         let sheet = sheets.next().ok_or(EngineError::UnknownId)?;
         if sheets.any(|s| s != sheet) {
             return Err(EngineError::InvalidGeometry);
         }
-        Ok(b)
+        let interface_anchor = interfaces
+            .iter()
+            .map(|(_, p)| *p)
+            .min_by_key(|p| (p.x, p.y));
+        Ok((b, sheet, interface_anchor))
     }
+
+    pub fn move_anchor(s: &ProjectState, ids: &[Id]) -> Result<Point, EngineError> {
+        let (block, _, other) = Self::capture_on_sheet(s, ids, true)?;
+        block
+            .anchor()
+            .into_iter()
+            .chain(other)
+            .min_by_key(|p| (p.x, p.y))
+            .ok_or(EngineError::UnknownId)
+    }
+
     pub fn anchor(&self) -> Option<Point> {
         self.components
             .iter()
@@ -266,6 +310,16 @@ fn contacts(s: &ProjectState, selected: &HashSet<Id>, sheet: Id) -> Vec<Contact>
             }
         }
     }
+    for page in s.schematic.sheets.iter().filter(|p| p.id == sheet) {
+        for port in &page.ports {
+            mark(port.position, port.id, false);
+        }
+        for symbol in &page.symbols {
+            for entry in &symbol.entries {
+                mark(entry.position, symbol.id, false);
+            }
+        }
+    }
     let wires: Vec<_> = s
         .schematic
         .wires
@@ -336,18 +390,11 @@ pub fn reposition(
     t: Transform,
     keep: bool,
 ) -> Result<Vec<Id>, EngineError> {
-    let mut block = Block::capture(s, ids)?;
-    let sheet = block
-        .components
-        .first()
-        .map(|x| x.sheet_id)
-        .or_else(|| block.wires.first().map(|x| x.sheet_id))
-        .or_else(|| block.labels.first().map(|x| x.sheet_id))
-        .or_else(|| block.junctions.first().map(|x| x.sheet_id))
-        .ok_or(EngineError::UnknownId)?;
+    let (mut block, sheet, _) = Block::capture_on_sheet(s, ids, true)?;
+    let selected: HashSet<_> = ids.iter().copied().collect();
     block.transform(t, s)?;
     let boundary = if keep {
-        contacts(s, &ids.iter().copied().collect(), sheet)
+        contacts(s, &selected, sheet)
     } else {
         vec![]
     };
@@ -371,6 +418,28 @@ pub fn reposition(
     replace_objects!(junctions);
     let mut bridges = HashSet::new();
     let mut changed = ids.to_vec();
+    let page = target
+        .sheets
+        .iter_mut()
+        .find(|p| p.id == sheet)
+        .ok_or(EngineError::UnknownId)?;
+    for port in page.ports.iter_mut().filter(|p| selected.contains(&p.id)) {
+        port.position = t.point(port.position)?;
+    }
+    for symbol in page
+        .symbols
+        .iter_mut()
+        .filter(|sym| selected.contains(&sym.id))
+    {
+        if t.rotation != 0 {
+            return Err(EngineError::InvalidRotation);
+        }
+        symbol.position = t.point(symbol.position)?;
+        for entry in &mut symbol.entries {
+            entry.position = t.point(entry.position)?;
+            changed.push(entry.id);
+        }
+    }
     for contact in boundary {
         let a = contact.site;
         let b = t.point(a)?;

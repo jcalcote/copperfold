@@ -221,6 +221,7 @@ impl PickGeometry {
 impl DesktopApp {
     fn selection_geometry(
         &self,
+        painter: &egui::Painter,
         state: &ProjectState,
         view: &View,
         labels: &[(Id, Rect)],
@@ -228,6 +229,17 @@ impl DesktopApp {
         let mut geom = PickGeometry::default();
         if self.tab.is_schematic() {
             let f = self.sch_filter;
+            for page in &state.schematic.sheets {
+                for port in &page.ports {
+                    let bounds = hierarchy::port_rect(painter, view, state, port).union(
+                        Rect::from_center_size(view.screen(port.position), Vec2::ZERO),
+                    );
+                    geom.add(port.id, rect_shape(bounds));
+                }
+                for symbol in &page.symbols {
+                    geom.add(symbol.id, rect_shape(hierarchy::symbol_rect(view, symbol)));
+                }
+            }
             if f.wires {
                 for wire in &state.schematic.wires {
                     for edge in wire.vertices.windows(2) {
@@ -331,7 +343,8 @@ impl DesktopApp {
             .as_ref()
             .is_none_or(|(cached, _)| *cached != key)
         {
-            self.selection.geometry = Some((key, self.selection_geometry(state, view, labels)));
+            self.selection.geometry =
+                Some((key, self.selection_geometry(painter, state, view, labels)));
         }
         let geom = &self
             .selection

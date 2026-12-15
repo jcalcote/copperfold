@@ -123,7 +123,16 @@ impl DesktopApp {
                 }
             }
             if response.clicked() || response.drag_started_by(egui::PointerButton::Primary) {
-                self.selection.replace(Some(id));
+                if response.drag_started_by(egui::PointerButton::Primary)
+                    && self.selection.ids.len() > 1
+                    && self.selection.contains(id)
+                {
+                    return false;
+                }
+                self.selection.pick(
+                    Some(id),
+                    response.clicked() && ui.input(|i| i.modifiers.shift),
+                );
                 if response.double_clicked() {
                     self.reveal(PanelTab::Properties);
                 }

@@ -1003,7 +1003,7 @@ impl DesktopApp {
                 Color32::from_rgb(255, 223, 148),
                 Stroke::new(1., ink),
             ));
-            if self.selection.single() == Some(t.id) {
+            if self.selection.contains(t.id) {
                 p.rect_stroke(
                     r.expand(2.),
                     0.,
@@ -1016,7 +1016,12 @@ impl DesktopApp {
     }
 }
 
-fn port_rect(p: &egui::Painter, view: &View, state: &ProjectState, t: &SheetTerminal) -> Rect {
+pub(super) fn port_rect(
+    p: &egui::Painter,
+    view: &View,
+    state: &ProjectState,
+    t: &SheetTerminal,
+) -> Rect {
     let font = egui::FontId::proportional((view.camera.scale * 1.9).clamp(8., 19.));
     let size = p
         .layout_no_wrap(t.name.clone(), font, Color32::BLACK)
@@ -1044,7 +1049,7 @@ fn port_rect(p: &egui::Painter, view: &View, state: &ProjectState, t: &SheetTerm
     )
 }
 
-fn symbol_rect(view: &View, s: &SheetSymbol) -> Rect {
+pub(super) fn symbol_rect(view: &View, s: &SheetSymbol) -> Rect {
     let d = s.dimensions();
     Rect::from_two_pos(
         view.screen(s.position),

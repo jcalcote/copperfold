@@ -229,3 +229,100 @@ fn pasted_branch_rekeys_parts_and_bindings_but_preserves_named_net_and_clipboard
     assert_eq!(engine.snapshot().schematic.bindings, copied.bindings);
     assert_eq!(engine.snapshot().schematic.components, copied.components);
 }
+
+#[test]
+fn wired_sheet_interfaces_follow_the_selected_sheet_only() {
+    use eda_model::schematic::PortDirection;
+    let mut engine = Engine::new(eda_engine::fixture::empty_project("Hierarchy"));
+    let parent = engine.snapshot().schematic.sheets[0].id;
+    let mut add = |cmd| {
+        engine
+            .execute(engine.revision(), cmd)
+            .unwrap()
+            .changed_object_ids[0]
+    };
+    let origin = Point::new(2_000_000, 2_000_000);
+    let child = add(Command::AddChildSheet {
+        parent,
+        name: "Driver".into(),
+        position: at(origin),
+    });
+    let entry_pos = Point::new(origin.x, origin.y + 2_000_000);
+    let symbol = engine.snapshot().schematic.sheets[0].symbols[0].id;
+    let mut add = |cmd| {
+        engine
+            .execute(engine.revision(), cmd)
+            .unwrap()
+            .changed_object_ids[0]
+    };
+    let terminal = |owner, position| Command::PlaceSheetTerminal {
+        owner,
+        position: at(position),
+        name: "ENABLE".into(),
+        io: PortDirection::Input,
+    };
+    let entry = add(terminal(symbol, entry_pos));
+    let port = add(terminal(child, origin));
+    let wire = add(Command::PlaceWire {
+        sheet_id: child,
+        vertices: vec![at(origin), at(Point::new(6_000_000, origin.y))],
+    });
+    let before = engine.snapshot().clone();
+    let mut engine = Engine::new(before.clone());
+    let transform = Transform {
+        anchor: origin,
+        destination: Point::new(5_000_000, 6_000_000),
+        rotation: 0,
+    };
+    let cmd = |object_ids| Command::RepositionSchematicSelection {
+        object_ids,
+        transform,
+        keep_connections: true,
+    };
+    assert!(
+        engine
+            .execute(engine.revision(), cmd(vec![port, symbol]))
+            .is_err()
+    );
+    assert!(Block::capture(engine.snapshot(), &[wire, port]).is_err());
+    let moved = engine
+        .execute(engine.revision(), cmd(vec![wire, port]))
+        .unwrap();
+    let s = engine.snapshot();
+    let page = &s.schematic.sheets[1];
+    assert_eq!(page.ports[0].position, transform.destination);
+    assert_eq!(s.schematic.wires[0].vertices[0], transform.destination);
+    assert_eq!(s.schematic.sheets[0], before.schematic.sheets[0]);
+    assert_eq!(
+        engine.dirty_documents().iter().copied().collect::<Vec<_>>(),
+        [page.file.unwrap().0]
+    );
+    let joined = |state: &ProjectState| {
+        connectivity::compile(state).iter().any(|n| {
+            [wire, port, entry]
+                .iter()
+                .all(|id| n.drawing_ids.contains(id))
+        })
+    };
+    assert!(joined(s));
+    engine
+        .execute(
+            engine.revision(),
+            Command::Undo {
+                transaction_id: moved.transaction_id.unwrap(),
+            },
+        )
+        .unwrap();
+    assert_eq!(engine.snapshot().schematic.wires, before.schematic.wires);
+    assert_eq!(
+        engine.snapshot().schematic.sheets[1].ports,
+        before.schematic.sheets[1].ports
+    );
+    engine
+        .execute(engine.revision(), cmd(vec![symbol]))
+        .unwrap();
+    let sym = &engine.snapshot().schematic.sheets[0].symbols[0];
+    assert_eq!(sym.position, transform.destination);
+    assert_eq!(sym.entries[0].position, Point::new(5_000_000, 8_000_000));
+    assert!(joined(engine.snapshot()));
+}

@@ -1299,6 +1299,10 @@ impl DesktopApp {
                         self.schematic_edit_menu(ui);
                         self.refactor_menu(ui);
                         ui.menu_button("Select", |ui| {
+                            if ui.add(egui::Button::new("All").shortcut_text("Ctrl+A")).clicked(){
+                                self.select_all_on_sheet();
+                                ui.close();
+                            }
                             if ui.button("Connection").clicked() {
                                 self.reset_editor_interaction();
                                 self.tool = Tool::SelectConnection;

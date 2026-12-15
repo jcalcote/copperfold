@@ -53,9 +53,7 @@ impl DesktopApp {
                 .as_ref()
                 .filter(|(id, _)| *id == s.manifest.id)
                 .and_then(|(_, b)| b.anchor()),
-            Action::Move { .. } => Block::capture(s, &self.selection.ids)
-                .ok()
-                .and_then(|b| b.anchor()),
+            Action::Move { .. } => Block::move_anchor(s, &self.selection.ids).ok(),
         };
         if let Some(anchor) = anchor {
             self.tool = Tool::Select;
@@ -101,9 +99,7 @@ impl DesktopApp {
             .cloned()
         {
             self.orient_part(&c, (c.rotation + turn) % 360, c.mirrored);
-        } else if let Ok(block) = Block::capture(state, &self.selection.ids)
-            && let Some(anchor) = block.anchor()
-        {
+        } else if let Ok(anchor) = Block::move_anchor(state, &self.selection.ids) {
             self.execute(Command::RepositionSchematicSelection {
                 object_ids: self.selection.ids.clone(),
                 transform: Transform {
@@ -201,8 +197,27 @@ impl DesktopApp {
             self.block_editor.offset = None;
         }
     }
+    pub(super) fn select_all_on_sheet(&mut self) {
+        if self.documents.hierarchy.compiled.is_some() {
+            return;
+        }
+        let Some(state) = &self.state else { return };
+        let mut ids: Vec<_> = sheet_ids(&state.schematic).into_iter().collect();
+        ids.sort_unstable();
+        self.reset_editor_interaction();
+        self.tool = Tool::Select;
+        self.status = format!(
+            "{} objects selected · drag a selected object to reposition",
+            ids.len()
+        );
+        self.selection.ids = ids;
+    }
     pub(super) fn block_keys(&mut self, ui: &mut egui::Ui) {
         if self.tool != Tool::Select || self.block_editor.gesture.is_some() {
+            return;
+        }
+        if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::A)) {
+            self.select_all_on_sheet();
             return;
         }
         let (copy, paste) = ui.input(|i| {
@@ -376,5 +391,11 @@ fn sheet_ids(s: &eda_model::Schematic) -> HashSet<Id> {
         .chain(s.wires.iter().map(|x| x.id))
         .chain(s.labels.iter().map(|x| x.id))
         .chain(s.junctions.iter().map(|x| x.id))
+        .chain(s.sheets.iter().flat_map(|p| {
+            p.ports
+                .iter()
+                .map(|t| t.id)
+                .chain(p.symbols.iter().map(|sym| sym.id))
+        }))
         .collect()
 }

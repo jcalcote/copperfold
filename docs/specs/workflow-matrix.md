@@ -776,3 +776,11 @@ Public [placed components](https://www.altium.com/documentation/altium-designer/
 | Task | Design result | Interaction result |
 | --- | --- | --- |
 | Keep text clear at different zoom levels | Before correction, U1's value crossed the body after two zoom-out steps. Repeating placement with the new renderer kept the gap through page fit and reopen. Regression test compares automatic designator, manual long value and ground caption bounds across six scales. | Page Up four times, Ctrl+Shift drag value beside U1, Ctrl+S, Page Down four times, reopen and zoom in. Main captions readable at page fit on this display. Small pin numbers require closer inspection. Wheel zoom and other display densities unverified for this check. |
+
+### 2026-12-15 · Move an entire schematic with hierarchy
+
+Linux X11, software Vulkan. Reviewed [Altium shortcuts](https://www.altium.com/documentation/altium-designer/shortcut-keys/schematic-editors) and [selection movement](https://www.altium.com/documentation/altium-designer/schematic/placement-editing-techniques) on 2026-12-15.
+
+| Task | Design result | Interaction result |
+| --- | --- | --- |
+| Move the active sheet drawing | A disposable hierarchical project reproduced the failed drag when ports were omitted. After correction every port, component, label, junction and wire vertex reopened with one common displacement. Pin bindings matched and only the child document changed. Engine tests cover a wired parent/child pair, cross-sheet rejection and undo. | Rectangle selected wired ports. Dragging by a component and releasing moved the group. Ctrl+Z restored it. Ctrl+A then dragging by a port and Ctrl+S succeeded. Power IO preview copy exercised Edit → Select → All, drag, release and undo. Shift-click and context-menu equivalents unverified. |
