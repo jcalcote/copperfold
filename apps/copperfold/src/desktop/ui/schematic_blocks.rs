@@ -1,5 +1,5 @@
 use super::*;
-use eda_engine::schematic_selection::{Block, Transform};
+use eda_engine::schematic_selection::{Block, Transform, Translation};
 
 #[derive(Clone, Copy)]
 enum Action {
@@ -7,6 +7,7 @@ enum Action {
     Paste,
 }
 struct Gesture {
+    revision: Option<ProjectRevision>,
     action: Action,
     anchor: Point,
     rotation: u16,
@@ -15,11 +16,85 @@ struct Gesture {
 }
 #[derive(Default)]
 pub(super) struct BlockEditor {
+    previous: Option<(ProjectRevision, Translation, eda_model::Schematic)>,
+    conflicts: HashSet<Id>,
+    connected: Option<bool>,
     clipboard: Option<(Id, Block)>,
     gesture: Option<Gesture>,
     offset: Option<[String; 2]>,
 }
 impl BlockEditor {
+    pub(super) fn paint_feedback(
+        &self,
+        painter: &egui::Painter,
+        view: &View,
+        original: &ProjectState,
+        trial: &ProjectState,
+        pointer: Pos2,
+    ) {
+        let Some(ok) = self.connected else {
+            return;
+        };
+        let ink = if ok {
+            Color32::from_rgb(0, 119, 69)
+        } else {
+            Color32::from_rgb(200, 38, 36)
+        };
+        let stroke = Stroke::new(2.5, ink);
+        if !ok {
+            for wire in trial
+                .schematic
+                .wires
+                .iter()
+                .filter(|w| self.conflicts.contains(&w.id))
+            {
+                painter.line(
+                    wire.vertices.iter().map(|p| view.screen(*p)).collect(),
+                    stroke,
+                );
+            }
+            for sheet in &trial.schematic.sheets {
+                for term in sheet
+                    .ports
+                    .iter()
+                    .chain(sheet.symbols.iter().flat_map(|sym| &sym.entries))
+                {
+                    if self.conflicts.contains(&term.id) {
+                        painter.circle_stroke(view.screen(term.position), 7., stroke);
+                    }
+                }
+            }
+            for &id in &self.conflicts {
+                if let Some(p) = object_position(trial, Tab::Schematic, id) {
+                    painter.circle_stroke(view.screen(p), 7., stroke);
+                }
+            }
+        }
+        let old: HashSet<_> = eda_engine::connectivity::schematic_junctions(original)
+            .into_iter()
+            .collect();
+        for j in eda_engine::connectivity::schematic_junctions(trial) {
+            if !old.contains(&j) {
+                painter.circle_stroke(view.screen(j.1), 6., stroke);
+            }
+        }
+        let at = pointer + Vec2::new(16., -15.);
+        painter.circle_filled(at, 10., ink);
+        let white = Stroke::new(2.2, Color32::WHITE);
+        if ok {
+            painter.line(
+                vec![
+                    at + Vec2::new(-5., 0.),
+                    at + Vec2::new(-1., 4.),
+                    at + Vec2::new(5., -4.),
+                ],
+                white,
+            );
+        } else {
+            painter.line_segment([at - Vec2::Y * 6., at + Vec2::Y], white);
+            painter.circle_filled(at + Vec2::Y * 5., 1.4, Color32::WHITE);
+        }
+    }
     pub(super) fn busy(&self) -> bool {
         self.gesture.is_some() || self.offset.is_some()
     }
@@ -58,6 +133,7 @@ impl DesktopApp {
         if let Some(anchor) = anchor {
             self.tool = Tool::Select;
             self.block_editor.gesture = Some(Gesture {
+                revision: self.revision,
                 action,
                 anchor,
                 rotation: 0,
@@ -264,6 +340,8 @@ impl DesktopApp {
         view: &View,
         s: &mut ProjectState,
     ) -> bool {
+        self.block_editor.connected = None;
+        self.block_editor.conflicts.clear();
         if self.block_editor.gesture.is_none()
             && self.tool == Tool::Select
             && self.selection.ids.len() > 1
@@ -272,6 +350,7 @@ impl DesktopApp {
             && self.selection.hit_selected(at, self.revision)
         {
             self.block_editor.gesture = Some(Gesture {
+                revision: self.revision,
                 action: Action::Move {
                     keep: self.preferences.always_drag ^ ui.input(|i| i.modifiers.ctrl),
                 },
@@ -284,7 +363,16 @@ impl DesktopApp {
         let Some(g) = &mut self.block_editor.gesture else {
             return false;
         };
-        if response.secondary_clicked() {
+        if g.revision != self.revision
+            || response.secondary_clicked()
+            || ui.input(|i| i.pointer.secondary_released())
+            || (g.mouse_drag
+                && ui.input(|i| i.pointer.secondary_down())
+                && response.drag_stopped_by(egui::PointerButton::Primary))
+            || (g.mouse_drag
+                && !ui.input(|i| i.pointer.primary_down())
+                && !response.drag_stopped_by(egui::PointerButton::Primary))
+        {
             self.block_editor.gesture = None;
             self.status = "Canceled".into();
             return true;
@@ -292,7 +380,20 @@ impl DesktopApp {
         let pointer = response
             .interact_pointer_pos()
             .or_else(|| response.hover_pos());
-        let Some(pointer) = pointer else { return true };
+        let Some(pointer) = pointer else {
+            if g.mouse_drag && !ui.input(|i| i.pointer.primary_down()) {
+                self.block_editor.cancel();
+            }
+            return true;
+        };
+        if g.mouse_drag
+            && response.drag_stopped_by(egui::PointerButton::Primary)
+            && !response.rect.contains(pointer)
+        {
+            self.block_editor.cancel();
+            self.status = "Canceled · outside sheet view".into();
+            return true;
+        }
         if ui.input(|i| i.key_pressed(egui::Key::Space)) {
             g.rotation = (g.rotation
                 + if ui.input(|i| i.modifiers.shift) {
@@ -311,6 +412,11 @@ impl DesktopApp {
             response.drag_stopped_by(egui::PointerButton::Primary)
         } else {
             response.clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter))
+        };
+        let translation = if matches!(g.action, Action::Move { keep: true }) {
+            Translation::new(&g.ids, t)
+        } else {
+            None
         };
         let preview = match g.action {
             Action::Paste => {
@@ -331,22 +437,52 @@ impl DesktopApp {
                     })
             }
             Action::Move { keep } => {
-                eda_engine::schematic_selection::reposition(s, &g.ids, t, keep).map(|_| {
-                    Command::RepositionSchematicSelection {
-                        object_ids: g.ids.clone(),
-                        transform: t,
-                        keep_connections: keep,
+                let result = if let Some((rev, last, before)) = &self.block_editor.previous
+                    && Some(*rev) == self.revision
+                    && before.id == s.schematic.id
+                    && translation.as_ref().is_some_and(|new| new.reverses(last))
+                {
+                    s.schematic.clone_from(before);
+                    Ok(())
+                } else {
+                    eda_engine::schematic_selection::preview(
+                        s,
+                        &g.ids,
+                        t,
+                        keep,
+                        &mut self.block_editor.conflicts,
+                    )
+                };
+                if keep {
+                    self.block_editor.connected = Some(result.is_ok());
+                    if result.is_err() && self.block_editor.conflicts.is_empty() {
+                        self.block_editor.conflicts.extend(&g.ids);
                     }
+                }
+                result.map(|_| Command::RepositionSchematicSelection {
+                    object_ids: g.ids.clone(),
+                    transform: t,
+                    keep_connections: keep,
                 })
             }
         };
         let wording = match g.action {
-            Action::Move { keep: true } => "Drag selection",
+            Action::Move { keep: true } => "Drag · connectivity OK",
             Action::Move { keep: false } => "Move selection",
             Action::Paste => "Paste",
         };
         let tip = preview.as_ref().map_or_else(
-            |e| format!("{wording} · {e}"),
+            |e| {
+                if matches!(g.action, Action::Move { keep: true }) {
+                    if matches!(e, eda_engine::EngineError::ConnectivityChanged) {
+                        "Blocked · connectivity would change · try another position".to_owned()
+                    } else {
+                        format!("Blocked · {e}")
+                    }
+                } else {
+                    format!("{wording} · {e}")
+                }
+            },
             |_| {
                 format!(
                     "{wording} · {} · Esc cancels",
@@ -368,10 +504,20 @@ impl DesktopApp {
                     .as_ref()
                     .map(|s| sheet_ids(&s.schematic))
                     .unwrap_or_default();
-                if self.execute_result(command)
-                    && paste
-                    && let Some(state) = &self.state
+                let prior = translation.and_then(|t| {
+                    self.state
+                        .as_ref()
+                        .map(|state| (t, state.schematic.clone()))
+                });
+                if !self.execute_result(command) {
+                    return true;
+                }
+                if let Some((t, prior)) = prior
+                    && let Some(rev) = self.revision
                 {
+                    self.block_editor.previous = Some((rev, t, prior));
+                }
+                if paste && let Some(state) = &self.state {
                     let mut ids: Vec<_> = sheet_ids(&state.schematic)
                         .difference(&old)
                         .copied()

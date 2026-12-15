@@ -107,7 +107,8 @@ impl DesktopApp {
             } else if let Some(h) = response.hover_pos().and_then(hit) {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
                 if response.clicked_by(primary) {
-                    self.selection.replace(Some(h.id));
+                    self.selection
+                        .pick(Some(h.id), ui.input(|i| i.modifiers.shift));
                     if response.double_clicked() {
                         self.reveal(PanelTab::Properties);
                     }

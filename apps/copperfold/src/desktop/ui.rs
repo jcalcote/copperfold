@@ -3340,7 +3340,11 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                 self.tool = Tool::Select;
                 return;
             }
-            if self.tool == Tool::Select && !self.dragging && !self.simulation.is_placing() {
+            if self.tool == Tool::Select
+                && !self.dragging
+                && !self.block_editor.busy()
+                && !self.simulation.is_placing()
+            {
                 if response.secondary_clicked()
                     && let Some(pos) = response.interact_pointer_pos()
                     && let Some(id) = schematic_component_at(&state, &view, pos, 8.)
@@ -3384,6 +3388,10 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
             painter.rect_filled(rect, 0., Color32::from_rgb(188, 196, 201));
             self.paint_sheet(&painter, &state, &view, &self.selection);
             if let Some(pointer) = response.hover_pos() {
+                if let Some(original) = &self.state {
+                    self.block_editor
+                        .paint_feedback(&painter, &view, original, &state, pointer);
+                }
                 connection_hint(&painter, rect, pointer, &self.status);
             }
             return;
@@ -5105,6 +5113,9 @@ impl DesktopApp {
                 return;
             }
             self.next_drag_mode = None;
+            if self.block_editor.busy() {
+                self.status = "Selection operation canceled".into();
+            }
             self.block_editor.cancel();
             self.board_edge = None;
             self.selection.origin = None;

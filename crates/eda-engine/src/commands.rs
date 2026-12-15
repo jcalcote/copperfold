@@ -656,6 +656,7 @@ impl EngineError {
 }
 
 struct HistoryItem {
+    drag: Option<(crate::schematic_selection::Translation, Vec<Id>)>,
     action: HistoryAction,
     state: ProjectState,
     changed_document_ids: Vec<Id>,
@@ -757,6 +758,7 @@ impl Engine {
         advance_document_revisions(&self.state, &mut next, &ids);
         self.redo.clear();
         self.undo.push(HistoryItem {
+            drag: None,
             action: HistoryAction {
                 transaction_id: Id::new_v4(),
                 label: "Discard document edits".into(),
@@ -893,7 +895,31 @@ impl Engine {
         }
         let mut next = self.state.clone();
         let label = command.history_label();
-        let (objects, mut documents, pending_eco_row_ids) = apply(&mut next, command)?;
+        let translation = match &command {
+            Command::RepositionSchematicSelection {
+                object_ids,
+                transform,
+                keep_connections: true,
+            } => crate::schematic_selection::Translation::new(object_ids, *transform),
+            _ => None,
+        };
+        // A generated bridge has no distinguishable provenance after a new
+        // edit. At the immediate inverse we can recover the exact old paths,
+        // including wire IDs, without guessing which vertices were authored.
+        let inverse = self.undo.last().and_then(|tip| {
+            let (prior, changed) = tip.drag.as_ref()?;
+            translation
+                .as_ref()?
+                .reverses(prior)
+                .then_some((&tip.state.schematic, changed))
+        });
+        let (objects, mut documents, pending_eco_row_ids) =
+            if let Some((original, changed)) = inverse {
+                next.schematic.clone_from(original);
+                (changed.clone(), vec![next.schematic.id], Vec::new())
+            } else {
+                apply(&mut next, command)?
+            };
         if documents.contains(&next.schematic.id) && next.schematic.package_crosses_channel() {
             return Err(EngineError::Hierarchy(
                 "Place all parts of a repeated package on its source sheet".into(),
@@ -938,6 +964,7 @@ impl Engine {
         let transaction_id = Id::new_v4();
         self.redo.clear();
         self.undo.push(HistoryItem {
+            drag: translation.map(|t| (t, objects.clone())),
             action: HistoryAction {
                 transaction_id,
                 origin,
@@ -3751,6 +3778,7 @@ impl Engine {
         advance_document_revisions(&self.state, &mut state, &ids);
         self.redo.clear();
         self.undo.push(HistoryItem {
+            drag: None,
             action: HistoryAction {
                 transaction_id: Id::new_v4(),
                 label,

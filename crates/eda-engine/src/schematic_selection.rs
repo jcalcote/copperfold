@@ -1,4 +1,5 @@
 //! Transform sheet objects as one edit. Clipboard geometry is captured at copy time.
+mod routing;
 use crate::EngineError;
 use crate::connectivity::{compile_islands, on_segment, valid_wire};
 use eda_model::{Component, Id, Junction, NetLabel, PinBinding, Point, ProjectState, Wire};
@@ -20,6 +21,32 @@ pub struct Transform {
     pub destination: Point,
     pub rotation: u16,
 }
+/// Identifies the inverse of one committed rigid drag, regardless of which
+/// selected object is used to pick it up again. Only valid at that history tip.
+#[derive(Clone, Debug)]
+pub struct Translation {
+    ids: Vec<Id>,
+    dx: i128,
+    dy: i128,
+}
+impl Translation {
+    pub fn new(ids: &[Id], t: Transform) -> Option<Self> {
+        if t.rotation != 0 || t.destination == t.anchor {
+            return None;
+        }
+        let mut ids = ids.to_vec();
+        ids.sort_unstable();
+        Some(Self {
+            ids,
+            dx: i128::from(t.destination.x) - i128::from(t.anchor.x),
+            dy: i128::from(t.destination.y) - i128::from(t.anchor.y),
+        })
+    }
+    pub fn reverses(&self, other: &Self) -> bool {
+        self.dx == -other.dx && self.dy == -other.dy && self.ids == other.ids
+    }
+}
+
 impl Transform {
     fn point(self, p: Point) -> Result<Point, EngineError> {
         let x = i128::from(p.x) - i128::from(self.anchor.x);
@@ -258,7 +285,38 @@ impl Block {
 // elsewhere on the sheet cannot conceal a severed physical connection.
 pub(crate) type IslandMembers = (Vec<Id>, Vec<(Id, Id)>);
 pub(crate) fn islands(s: &ProjectState, bridges: &HashSet<Id>) -> Vec<IslandMembers> {
-    let mut sig: Vec<_> = compile_islands(s, false)
+    let mut nets = compile_islands(s, false);
+    // A flag is a passive ERC annotation. Account for its attachment only
+    // after compiling, without making a junction where two wires cross.
+    for flag in s.schematic.labels.iter().filter(|l| l.is_power_flag()) {
+        let wires: HashSet<_> = s
+            .schematic
+            .wires
+            .iter()
+            .filter(|w| {
+                w.sheet_id == flag.sheet_id
+                    && w.vertices
+                        .windows(2)
+                        .any(|e| on_segment(flag.position, e[0], e[1]))
+            })
+            .map(|w| w.id)
+            .collect();
+        for net in &mut nets {
+            if net.drawing_ids.iter().any(|id| wires.contains(id))
+                || net.pins.iter().any(|p| {
+                    !p.hidden
+                        && p.position == flag.position
+                        && s.schematic
+                            .components
+                            .iter()
+                            .any(|c| c.id == p.component_id && c.sheet_id == flag.sheet_id)
+                })
+            {
+                net.drawing_ids.push(flag.id);
+            }
+        }
+    }
+    let mut sig: Vec<_> = nets
         .into_iter()
         .map(|net| {
             let mut objects = net.drawing_ids;
@@ -277,109 +335,95 @@ pub(crate) fn islands(s: &ProjectState, bridges: &HashSet<Id>) -> Vec<IslandMemb
     sig
 }
 
+fn anchors(state: &ProjectState, sch: &eda_model::Schematic, sheet: Id) -> Vec<(Point, Id)> {
+    let mut points = Vec::new();
+    for c in sch.components.iter().filter(|c| c.sheet_id == sheet) {
+        if let Some(sym) = state
+            .symbols
+            .symbols
+            .iter()
+            .find(|sym| sym.id == c.symbol_id)
+        {
+            for pin in sym.pins.iter().filter(|p| {
+                p.hidden_net.is_none()
+                    && !(p.hidden
+                        && p.electrical_type == eda_model::schematic::ElectricalType::NoConnect)
+            }) {
+                points.push((crate::connectivity::pin_position(c, pin.position), c.id));
+            }
+        }
+    }
+    for page in sch.sheets.iter().filter(|p| p.id == sheet) {
+        points.extend(page.ports.iter().map(|p| (p.position, p.id)));
+        for sym in &page.symbols {
+            points.extend(sym.entries.iter().map(|e| (e.position, sym.id)));
+        }
+    }
+    points.extend(
+        sch.labels
+            .iter()
+            .filter(|l| l.sheet_id == sheet && !l.is_power_flag())
+            .map(|l| (l.position, l.id)),
+    );
+    points.extend(
+        sch.junctions
+            .iter()
+            .filter(|j| j.sheet_id == sheet)
+            .map(|j| (j.position, j.id)),
+    );
+    points
+}
+
 struct Contact {
     site: Point,
-    // A lone stationary wire tip may stretch. A stationary junction, label,
-    // pin or interior vertex fixes the old contact on the sheet.
     free_tip: Option<(Id, bool)>,
 }
+
 fn contacts(s: &ProjectState, selected: &HashSet<Id>, sheet: Id) -> Vec<Contact> {
-    let mut sites = BTreeMap::<(i64, i64), u8>::new();
-    let side = |id: &Id| if selected.contains(id) { 1 } else { 2 };
-    let mut fixed_points = HashSet::new();
-    let mut mark = |p: Point, id: Id, wire: bool| {
-        if !wire && !selected.contains(&id) {
-            fixed_points.insert(p);
-        }
-        *sites.entry((p.x, p.y)).or_default() |= side(&id);
-    };
-    for c in s
-        .schematic
-        .components
-        .iter()
-        .filter(|c| c.sheet_id == sheet)
-    {
-        if let Some(sym) = s.symbols.symbols.iter().find(|v| v.id == c.symbol_id) {
-            for pin in &sym.pins {
-                let q = crate::geometry::rotate(pin.position, c.rotation, c.mirrored);
-                mark(
-                    Point::new(c.position.x + q.x, c.position.y + q.y),
-                    c.id,
-                    false,
-                );
-            }
-        }
-    }
-    for page in s.schematic.sheets.iter().filter(|p| p.id == sheet) {
-        for port in &page.ports {
-            mark(port.position, port.id, false);
-        }
-        for symbol in &page.symbols {
-            for entry in &symbol.entries {
-                mark(entry.position, symbol.id, false);
-            }
-        }
-    }
     let wires: Vec<_> = s
         .schematic
         .wires
         .iter()
         .filter(|w| w.sheet_id == sheet)
         .collect();
-    for w in &wires {
-        for &p in &w.vertices {
-            mark(p, w.id, true);
-        }
+    // At each actual electrical node, classify both sides independently.
+    // A segment crossing with no vertex or terminal is never a contact.
+    let mut sites = BTreeMap::<(i64, i64), [bool; 2]>::new();
+    for (p, id) in anchors(s, &s.schematic, sheet) {
+        sites.entry((p.x, p.y)).or_default()[usize::from(selected.contains(&id))] = true;
     }
-    for (id, p) in s
-        .schematic
-        .labels
-        .iter()
-        .filter(|x| x.sheet_id == sheet)
-        .map(|x| (x.id, x.position))
-        .chain(
-            s.schematic
-                .junctions
-                .iter()
-                .filter(|x| x.sheet_id == sheet)
-                .map(|x| (x.id, x.position)),
-        )
-    {
-        mark(p, id, false);
+    for w in &wires {
+        for p in &w.vertices {
+            sites.entry((p.x, p.y)).or_default();
+        }
     }
     sites
         .into_iter()
-        .filter_map(|((x, y), mut mask)| {
-            let p = Point::new(x, y);
-            let mut stationary = None;
-            let mut fixed_count = 0;
+        .filter_map(|((x, y), fixed)| {
+            let site = Point::new(x, y);
+            let mut count = [0, 0];
+            let mut tip = None;
             for w in &wires {
-                if w.vertices
-                    .windows(2)
-                    .any(|edge| on_segment(p, edge[0], edge[1]))
-                {
-                    mask |= side(&w.id);
-                    if !selected.contains(&w.id) {
-                        fixed_count += 1;
-                        stationary = Some(*w);
+                if w.vertices.windows(2).any(|e| on_segment(site, e[0], e[1])) {
+                    let side = usize::from(selected.contains(&w.id));
+                    count[side] += 1;
+                    let first = w.vertices.first() == Some(&site);
+                    if side == 0 && (first || w.vertices.last() == Some(&site)) {
+                        tip = Some((w.id, first));
                     }
                 }
             }
-            if mask != 3 {
+            if (0..2).any(|i| count[i] == 0 && !fixed[i]) {
                 return None;
             }
-            let free_tip = stationary
-                .filter(|_| fixed_count == 1 && !fixed_points.contains(&p))
-                .and_then(|w| {
-                    if w.vertices.first() == Some(&p) {
-                        Some((w.id, true))
-                    } else if w.vertices.last() == Some(&p) {
-                        Some((w.id, false))
-                    } else {
-                        None
-                    }
-                });
-            Some(Contact { site: p, free_tip })
+            // The selected drawing stays rigid, including a selected wire
+            // with both ends pinned. Only stretch unselected wire tips.
+            let free_tip = if count[0] == 1 && !fixed[0] {
+                tip
+            } else {
+                None
+            };
+            Some(Contact { site, free_tip })
         })
         .collect()
 }
@@ -389,6 +433,29 @@ pub fn reposition(
     ids: &[Id],
     t: Transform,
     keep: bool,
+) -> Result<Vec<Id>, EngineError> {
+    plan(s, ids, t, keep, None)
+}
+
+/// Draw a trial on a disposable projected sheet. A rejected trial may
+/// retain proposed geometry for highlighting, never for committing.
+pub fn preview(
+    s: &mut ProjectState,
+    ids: &[Id],
+    t: Transform,
+    keep: bool,
+    conflicts: &mut HashSet<Id>,
+) -> Result<(), EngineError> {
+    conflicts.clear();
+    plan(s, ids, t, keep, Some(conflicts)).map(|_| ())
+}
+
+fn plan(
+    s: &mut ProjectState,
+    ids: &[Id],
+    t: Transform,
+    keep: bool,
+    feedback: Option<&mut HashSet<Id>>,
 ) -> Result<Vec<Id>, EngineError> {
     let (mut block, sheet, _) = Block::capture_on_sheet(s, ids, true)?;
     let selected: HashSet<_> = ids.iter().copied().collect();
@@ -416,7 +483,7 @@ pub fn reposition(
     replace_objects!(wires);
     replace_objects!(labels);
     replace_objects!(junctions);
-    let mut bridges = HashSet::new();
+
     let mut changed = ids.to_vec();
     let page = target
         .sheets
@@ -440,39 +507,25 @@ pub fn reposition(
             changed.push(entry.id);
         }
     }
-    for contact in boundary {
-        let a = contact.site;
-        let b = t.point(a)?;
-        if a == b {
-            continue;
-        }
-        if let Some((id, at_start)) = contact.free_tip {
-            let wire = target
-                .wires
-                .iter_mut()
-                .find(|w| w.id == id)
-                .ok_or(EngineError::UnknownId)?;
-            let tip = if at_start { 0 } else { wire.vertices.len() - 1 };
-            wire.vertices = crate::commands::orthogonal_wire_vertex_path(&wire.vertices, tip, b)?;
-            if !changed.contains(&id) {
-                changed.push(id);
-            }
-            continue;
-        }
-        let mut vertices = vec![a, Point::new(a.x, b.y), b];
-        vertices.dedup();
-        let id = Id::new_v4();
-        target.wires.push(Wire {
-            id,
-            sheet_id: sheet,
-            vertices,
-        });
-        bridges.insert(id);
-    }
+    let bridges = routing::reflow(s, &mut target, sheet, &boundary, t, &mut changed)?;
     let old = std::mem::replace(&mut s.schematic, target);
-    if before.is_some_and(|v| v != islands(s, &bridges)) {
-        s.schematic = old;
-        return Err(EngineError::ConnectivityChanged);
+    if let Some(before) = before {
+        let after = islands(s, &bridges);
+        if before != after {
+            if let Some(conflicts) = feedback {
+                for (objects, pins) in after
+                    .iter()
+                    .filter(|net| before.binary_search(net).is_err())
+                {
+                    conflicts.extend(objects);
+                    conflicts.extend(pins.iter().map(|(part, _)| *part));
+                }
+                conflicts.extend(bridges);
+            } else {
+                s.schematic = old;
+            }
+            return Err(EngineError::ConnectivityChanged);
+        }
     }
     changed.extend(bridges);
     Ok(changed)

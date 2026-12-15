@@ -31,3 +31,4 @@ Each dated ADR records a decision, its reason, consequences, and the specificati
 | [0025](0025-rule-coverage.md) | Track public rule coverage separately from executable diagnostic evidence. |
 | [0026](0026-power-ports.md) | Store power ports as typed schematic identifiers and resolve ERC flags after connectivity. |
 | [0027](0027-schematic-captions.md) | Keep manual schematic text positions in owner coordinates. |
+| [0028](0028-connected-selection-drag.md) | Validate physical islands and recover exact geometry on a reverse schematic drag. |
