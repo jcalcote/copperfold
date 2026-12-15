@@ -270,3 +270,74 @@ fn caption_offsets_round_trip_independently_without_electrical_edits() {
         c.part_options
     );
 }
+
+#[test]
+fn caption_group_is_atomic_and_undo_restores_automatic_positions() {
+    use eda_engine::commands::CaptionField::*;
+    let mut state = fixture::power_io();
+    let a = state.schematic.components[0].id;
+    let b = state.schematic.components[1].id;
+    let label = &mut state.schematic.labels[0];
+    label.global = true;
+    label.power = Some(eda_model::schematic::PowerPort {
+        style: Ground,
+        rotation: 90,
+        caption_offset: None,
+    });
+    let rail = label.id;
+    let mut engine = Engine::new(state.clone());
+    let rev = engine.revision();
+    let group = |last| Command::SetSchematicTextPositions {
+        positions: vec![
+            (a, Designator, mm(11)),
+            (a, Value, mm(13)),
+            (b, Value, mm(17)),
+            (last, Power, mm(31)),
+        ],
+    };
+    assert!(engine.execute(rev, group(a)).is_err());
+    assert_eq!(engine.snapshot().schematic, state.schematic);
+    let change = engine.execute(rev, group(rail)).unwrap();
+    let moved = engine.snapshot();
+    let expected = &moved.schematic.components[0].part_options;
+    assert!(expected.designator_offset.is_some() && expected.value_offset.is_some());
+    assert!(
+        moved.schematic.components[1]
+            .part_options
+            .value_offset
+            .is_some()
+    );
+    assert!(
+        moved.schematic.labels[0]
+            .power
+            .unwrap()
+            .caption_offset
+            .is_some()
+    );
+    assert_eq!(
+        moved.schematic.labels[0].position,
+        state.schematic.labels[0].position
+    );
+    assert_eq!(moved.schematic.wires, state.schematic.wires);
+    assert_eq!(moved.schematic.bindings, state.schematic.bindings);
+    assert_eq!(moved.pcb, state.pcb);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("group.edaproj");
+    save_all(&path, moved).unwrap();
+    let reopened = load_project(&path).unwrap();
+    assert_eq!(reopened.schematic.components, moved.schematic.components);
+    assert_eq!(reopened.schematic.labels, moved.schematic.labels);
+    engine
+        .execute(
+            engine.revision(),
+            Command::Undo {
+                transaction_id: change.transaction_id.unwrap(),
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        engine.snapshot().schematic.components,
+        state.schematic.components
+    );
+    assert_eq!(engine.snapshot().schematic.labels, state.schematic.labels);
+}

@@ -85,7 +85,9 @@ impl Command {
             Self::ImportLibraryPart { .. } => "Import library part",
             Self::AddComponent { .. } => "Add component",
             Self::UpdateLibraryUnits { .. } => "Edit library parts",
-            Self::SetSchematicTextPosition { .. } => "Position schematic text",
+            Self::SetSchematicTextPositions { .. } | Self::SetSchematicTextPosition { .. } => {
+                "Position schematic text"
+            }
             Self::SetPartOptions { .. } => "Edit package annotation options",
             Self::PackComponents { .. } => "Pack schematic components",
             Self::StageBoardGateSwap { .. } => "Swap PCB gates",

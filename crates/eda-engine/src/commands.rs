@@ -14,7 +14,7 @@ pub enum SchematicWiring {
     AlternateBend,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CaptionField {
     Designator,
@@ -355,6 +355,9 @@ pub enum Command {
     UpdateLibraryUnits {
         family_id: Id,
         units: Vec<eda_model::Symbol>,
+    },
+    SetSchematicTextPositions {
+        positions: Vec<(Id, CaptionField, Coordinate)>,
     },
     SetSchematicTextPosition {
         object_id: Id,
@@ -2778,6 +2781,22 @@ pub(crate) fn apply(
             vec![state.symbols.id],
             vec![],
         )),
+        Command::SetSchematicTextPositions { positions } => {
+            let mut changed = Vec::new();
+            for (id, field, position) in positions {
+                if set_text_position(state, id, field, Some(position.to_native()?))? {
+                    changed.push(id);
+                }
+            }
+            changed.sort_unstable();
+            changed.dedup();
+            let docs = if changed.is_empty() {
+                vec![]
+            } else {
+                vec![state.schematic.id]
+            };
+            Ok((changed, docs, vec![]))
+        }
         Command::SetSchematicTextPosition {
             object_id,
             field,

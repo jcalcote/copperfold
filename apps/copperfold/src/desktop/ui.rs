@@ -918,6 +918,8 @@ impl DesktopApp {
         self.board_edge = None;
         self.label_draft = None;
         self.caption_drag = None;
+        self.selection.all_captions = false;
+        self.selection.captions.clear();
         self.label_drag = None;
         self.position_draft = None;
         self.placement_paused = false;
@@ -2426,11 +2428,14 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                     && let Some(sheet) = state.schematic.sheets.first()
                 {
                     ui.collapsing("Selection Filter", |ui| {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.checkbox(&mut self.sch_filter.components, "Components");
-                            ui.checkbox(&mut self.sch_filter.wires, "Wires");
-                            ui.checkbox(&mut self.sch_filter.junctions, "Junctions");
-                            ui.checkbox(&mut self.sch_filter.labels, "Net Labels");
+                        self.caption_filter(ui);
+                        ui.add_enabled_ui(!self.sch_filter.text.active(), |ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.checkbox(&mut self.sch_filter.components, "Components");
+                                ui.checkbox(&mut self.sch_filter.wires, "Wires");
+                                ui.checkbox(&mut self.sch_filter.junctions, "Junctions");
+                                ui.checkbox(&mut self.sch_filter.labels, "Net Labels");
+                            })
                         });
                     });
                     self.document_options(ui, sheet);
@@ -3343,6 +3348,7 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
             if self.tool == Tool::Select
                 && !self.dragging
                 && !self.block_editor.busy()
+                && self.caption_drag.is_none()
                 && !self.simulation.is_placing()
             {
                 if response.secondary_clicked()
@@ -3380,7 +3386,10 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                 });
             }
         }
-        if self.tab.is_schematic() && self.hierarchy_canvas(ui, &response, &view, &state) {
+        if self.tab.is_schematic()
+            && !(self.tool == Tool::Select && self.sch_filter.text.active())
+            && self.hierarchy_canvas(ui, &response, &view, &state)
+        {
             return;
         }
         if self.tab.is_schematic() && self.block_canvas(ui, &response, &view, &mut state) {
@@ -3693,22 +3702,18 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
             },
         );
         let pcb_options = self.pcb_options();
-        let mut label_rects = Vec::new();
-        let mut caption_rects = Vec::new();
+        let mut sheet_hits = captions::SheetHits::default();
         if self.tab.is_schematic() {
             if let Some(drag) = &self.caption_drag
                 && let Some(pos) = response.interact_pointer_pos()
             {
-                let _ = eda_engine::commands::set_text_position(
-                    &mut state,
-                    drag.id,
-                    drag.field,
-                    Some(drag.position(ui, &view, pos, self.grid)),
-                );
+                for (id, field, point) in drag.positions(ui, &view, pos, self.grid) {
+                    let _ =
+                        eda_engine::commands::set_text_position(&mut state, id, field, Some(point));
+                }
             }
-            let hits = self.paint_sheet(&painter, &state, &view, &self.selection);
-            label_rects = hits.labels;
-            caption_rects = hits.captions;
+            sheet_hits = self.paint_sheet(&painter, &state, &view, &self.selection);
+            self.paint_caption_selection(&painter, &sheet_hits.captions);
             if let Some((position, error)) = rejected_wire_drag {
                 let cursor = view.screen(position);
                 if let eda_engine::EngineError::SchematicPinConflict { position: pin, .. } = &error
@@ -4235,7 +4240,8 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                 self.reset_editor_interaction();
             } else if response.clicked()
                 && let Some(p) = response.interact_pointer_pos()
-                && let Some(id) = label_rects
+                && let Some(id) = sheet_hits
+                    .labels
                     .iter()
                     .find(|(_, r)| r.contains(p))
                     .map(|(id, _)| *id)
@@ -4363,10 +4369,17 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
         if paused || self.command_help {
             return;
         }
-        if self.caption_canvas(ui, &response, &view, &caption_rects)
-            || self.label_canvas(ui, &response, &painter, &state, &view, &label_rects)
-            || self.selection_gesture(ui, &response, &painter, &state, &view, &label_rects)
+        if self.caption_canvas(ui, &response, &view, &sheet_hits.captions)
+            || (!self.sch_filter.text.active() || self.tool != Tool::Select)
+                && self.label_canvas(ui, &response, &painter, &state, &view, &sheet_hits.labels)
+            || self.selection_gesture(ui, &response, &painter, &state, &view, &sheet_hits)
         {
+            return;
+        }
+        if self.tab.is_schematic() && self.tool == Tool::Select && self.sch_filter.text.active() {
+            if response.clicked() {
+                self.selection.replace(None);
+            }
             return;
         }
         let wire_enter = !self.command_help
@@ -4648,7 +4661,8 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                                 self.sch_filter
                                     .labels
                                     .then(|| {
-                                        label_rects
+                                        sheet_hits
+                                            .labels
                                             .iter()
                                             .find(|(_, r)| r.contains(pointer))
                                             .map(|(id, _)| *id)
@@ -5118,8 +5132,17 @@ impl DesktopApp {
             }
             self.block_editor.cancel();
             self.board_edge = None;
+            if self.caption_drag.take().is_none() {
+                if self.tab.is_schematic()
+                    && self.tool == Tool::Select
+                    && self.selection.origin.is_none()
+                {
+                    self.sch_filter.text = Default::default();
+                }
+                self.selection.all_captions = false;
+                self.selection.captions.clear();
+            }
             self.selection.origin = None;
-            self.caption_drag = None;
             self.label_drag = None;
             self.jump_marker = None;
             self.diagnostics.marker = None;

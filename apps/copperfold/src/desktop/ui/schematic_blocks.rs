@@ -277,6 +277,13 @@ impl DesktopApp {
         if self.documents.hierarchy.compiled.is_some() {
             return;
         }
+        if self.sch_filter.text.active() {
+            self.reset_editor_interaction();
+            self.tool = Tool::Select;
+            self.selection.replace(None);
+            self.selection.all_captions = true;
+            return;
+        }
         let Some(state) = &self.state else { return };
         let mut ids: Vec<_> = sheet_ids(&state.schematic).into_iter().collect();
         ids.sort_unstable();

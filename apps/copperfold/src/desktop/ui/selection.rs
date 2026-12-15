@@ -5,6 +5,8 @@ use std::collections::BTreeMap;
 #[derive(Default)]
 pub(super) struct Selection {
     pub ids: Vec<Id>,
+    pub captions: HashSet<captions::Key>,
+    pub all_captions: bool,
     pub origin: Option<Pos2>,
     geometry: Option<(GeometryKey, PickGeometry)>,
     draft: Option<PropertyDraft>,
@@ -83,11 +85,15 @@ impl Selection {
         }
     }
     pub fn replace(&mut self, id: Option<Id>) {
+        self.all_captions = false;
+        self.captions.clear();
         self.ids.clear();
         self.ids.extend(id);
         self.draft = None;
     }
     pub fn pick(&mut self, hit: Option<Id>, toggle: bool) {
+        self.all_captions = false;
+        self.captions.clear();
         if toggle {
             if let Some(id) = hit {
                 if self.ids.contains(&id) {
@@ -105,6 +111,7 @@ impl Selection {
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) struct SchematicFilter {
+    pub text: captions::Filter,
     pub components: bool,
     pub wires: bool,
     pub labels: bool,
@@ -113,6 +120,7 @@ pub(super) struct SchematicFilter {
 impl Default for SchematicFilter {
     fn default() -> Self {
         Self {
+            text: Default::default(),
             components: true,
             wires: true,
             labels: true,
@@ -229,6 +237,9 @@ impl DesktopApp {
         let mut geom = PickGeometry::default();
         if self.tab.is_schematic() {
             let f = self.sch_filter;
+            if f.text.active() {
+                return geom;
+            }
             for page in &state.schematic.sheets {
                 for port in &page.ports {
                     let bounds = hierarchy::port_rect(painter, view, state, port).union(
@@ -318,7 +329,7 @@ impl DesktopApp {
         painter: &egui::Painter,
         state: &ProjectState,
         view: &View,
-        labels: &[(Id, Rect)],
+        hits: &captions::SheetHits,
     ) -> bool {
         if self.tool != Tool::Select || self.pcb_ui.click_to_place || self.dragging {
             return false;
@@ -343,8 +354,10 @@ impl DesktopApp {
             .as_ref()
             .is_none_or(|(cached, _)| *cached != key)
         {
-            self.selection.geometry =
-                Some((key, self.selection_geometry(painter, state, view, labels)));
+            self.selection.geometry = Some((
+                key,
+                self.selection_geometry(painter, state, view, &hits.labels),
+            ));
         }
         let geom = &self
             .selection
@@ -385,11 +398,23 @@ impl DesktopApp {
             painter.rect_stroke(rect, 0., Stroke::new(1., color), egui::StrokeKind::Inside);
             if response.drag_stopped_by(egui::PointerButton::Primary) {
                 let ids = geom.matching(rect, crossing);
-                if ui.input(|i| i.modifiers.shift) {
+                let extend = ui.input(|i| i.modifiers.shift);
+                if self.tab.is_schematic()
+                    && ids.is_empty()
+                    && (!extend || self.selection.ids.is_empty())
+                {
+                    if !extend {
+                        self.selection.replace(None);
+                    }
+                    self.selection
+                        .add_captions(&hits.captions, rect, crossing, self.sch_filter);
+                } else if extend {
+                    self.selection.captions.clear();
                     self.selection.ids.extend(ids);
                     self.selection.ids.sort_unstable();
                     self.selection.ids.dedup();
                 } else {
+                    self.selection.captions.clear();
                     self.selection.ids = ids;
                 }
             }

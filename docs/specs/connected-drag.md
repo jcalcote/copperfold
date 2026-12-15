@@ -8,6 +8,16 @@ In an editable schematic, draw a rectangle around a section. A left-to-right rec
 
 A green check means the proposed physical connections match the original. Rings show junctions at new positions. Red highlights identify affected circuits on a rejected trial. An exclamation mark indicates the drop is blocked. Move the pointer to try another position. Release to commit a mouse drag, or click to place a menu pickup. Escape or right-click cancels. An invalid release leaves the project untouched. Undo reverses a committed drag. An immediate equal and opposite translation of the same objects recovers their original wire paths. The pointer can pick up another member of the set.
 
+## Move captions together
+
+With nothing selected, open **Properties → Selection Filter**. Choose **Text only** for component designators, values and power-symbol captions together, or restrict selection to one of those fields. Drag a box around the text even if the box contains circuit objects. Shift-click toggles individual fields, Shift-box adds and Ctrl+A selects the filtered captions on the active sheet. Orange outlines show the selection. Drag any outlined caption to translate the group. The grabbed center snaps and the other captions retain their spacing. Ctrl+Shift allows fine positioning. Escape cancels a drag. Escape while idle returns to **Objects**.
+
+In **Objects** mode a rectangle that selects no circuit objects can still pick up captions. Circuit objects take precedence in a mixed box. Ordinary net labels have electrical anchors and travel with connected wiring in Objects mode. Grab the glyph to move a power symbol with a circuit selection. Grab its caption to reposition the lettering independently.
+
+A group edit stores each field's manual position relative to its owner in one undo transaction. It leaves the owners, electrical positions and wires fixed. Caption selection is separate from the circuit selection used for deletion, copying and rotation.
+
+Reviewed 2026-12-15. Altium documents the [Properties selection filter](https://www.altium.com/documentation/altium-designer/selection-filter) and [manual schematic parameters](https://www.altium.com/documentation/altium-designer/preferences/schematic). The field-specific choices, empty-box fallback and Escape behavior are Copperfold decisions. The [multiple designator example](https://www.altium.com/documentation/knowledge-base/altium-designer/select-multiple-designators) concerns PCB editing and does not establish a schematic Ctrl-drag requirement.
+
 ## Routing and limitations
 
 * Keep selected wires rigid. Stretch lone external wire tips up to the next bend or attachment. A fixed branch or shared pin may need an additional wire. Sliding along a continuous wire can reuse it.
