@@ -21,3 +21,15 @@ Five cycles of 3D orbit and returning to layout on a 208-component board complet
 ## Reproduction
 
 Run the locked workspace build, tests, formatting and Clippy with warnings denied. Run `python3 scripts/verify_rule_coverage.py` and repeat `cargo test --locked -p eda-engine --test simulation -- --include-ignored` with COPPERFOLD_NGSPICE pointing at the package solver. See [CI](../../../.github/workflows/ci.yml) for platform packaging and the [benchmark procedure](../../benchmarks/reference-machine.md). The private inputs are excluded from the repository.
+
+## RC1 package results · 8c348c5
+
+Formatting, locked build, rule inventory, workspace tests and Clippy with warnings denied passed. The default run passed 275 tests and skipped 15. Twelve additional ngspice cases passed in the solver run. The public Datasheets.md STM32 search, PDF and preview test also passed. Both optional DigiKey tests were left out because they require account credentials.
+
+| Target | Evidence | Remaining check |
+| --- | --- | --- |
+| Linux x86-64 | Extracted archive, verified SHA-256, saved and reopened both examples with clean ERC, DRC and ECO. Started the packaged GUI in an isolated home with empty PATH and no solver override. F9 reproduced 0.846733 V at 1 kHz. | Tested on this host with X11 software Vulkan only. |
+| Windows x86-64 GNU | Cross-built the GUI executable. Verified ZIP and executable integrity, GUI subsystem and bundled files. Reused the unchanged Windows ngspice runtime and corresponding source from the SHA-256 verified 0.2.0 Windows package. | Native launch, simulation and save/reopen on Windows. Hosted builds use MSVC. |
+| Apple silicon | Cross-check stopped in ring at missing TargetConditionals.h. No macOS package was built. | Native SDK build, package smoke test and desktop launch. |
+
+No hosted workflow or publication was initiated. The native platform checks remain release gates.
