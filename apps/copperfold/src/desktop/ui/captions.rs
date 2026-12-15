@@ -378,7 +378,7 @@ mod tests {
                         Point::new(0, 0),
                         (0, false),
                         ("U1", "LM7805CT/NOPB", Some(&options)),
-                        Color32::BLACK,
+                        Some(Color32::BLACK),
                     );
                     let (_, caption) = net_labels::power_glyph(
                         ui.painter(),

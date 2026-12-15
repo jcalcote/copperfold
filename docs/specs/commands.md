@@ -111,3 +111,19 @@ For a split or merge, the ECO operation is `review_nets`. Its change contains th
 `RepositionSchematicSelection` accepts sheet object IDs, a transform and a keep-connections flag. The transform maps a native-coordinate anchor to a destination after 0, 90, 180 or 270 degrees of native rotation. `PasteSchematicSelection` uses the same transform and a captured block, target sheet and reset-designators flag. One accepted edit produces one owner transaction. Redo restores the assigned IDs. MCP exposes the operations through `eda.schematic_transform_component`, `eda.schematic_reposition_selection`, `eda.schematic_copy_selection` and `eda.schematic_paste_selection`. [Verification](../verification/schematic-editing/README.md)
 
 For `RepositionSchematicSelection` and MCP `eda.schematic_reposition_selection`, include sheet port and sheet symbol IDs explicitly. A symbol translates its owned entries. Rotation of a group containing sheet symbols is rejected. Objects must share one source sheet. During a connected drag, ports and entries participate in boundary detection and physical island validation. Clipboard capture remains restricted to ordinary circuit objects.
+
+### Schematic appearance
+
+MCP `eda.schematic_set_appearance` takes `expected_revision` and an array
+`edits` applied as one undoable transaction. Each edit has a `kind`.
+
+| Kind | Arguments |
+| --- | --- |
+| component | Placement `id`, `colors` with fill, lines and pins or null to inherit |
+| primitive | Wire or label `id`, `color` or null |
+| graphic | Symbol graphic `id`, boolean `filled`, `ink` with background, line and fill |
+| net | Physical `wire_id` scoped to the channel when repeated, `color` or null |
+| clear_nets | No other fields |
+
+Colors use [red, green, blue] byte arrays. [Net colors](schematic-colors.md)
+reach the PCB only after ECO execution.

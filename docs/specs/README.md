@@ -16,6 +16,7 @@ These specifications turn the Altium Designer clone goal into observable behavio
 | [Workflow matrix](workflow-matrix.md) | Draft evidence baseline | Supported first-slice workflow, evidence, and verification status. |
 | [Power ports and flags](power-ports.md) | Implemented subset | Schematic-only global supplies, grounds and ERC drive annotations. |
 | [Connected selection drag](connected-drag.md) | Implemented subset | Preserve physical connectivity when moving a schematic section. |
+| [Schematic colors](schematic-colors.md) | Implemented subset | Symbol fills, local overrides, recovery and net color transfer. |
 | [Schematic symbol rendering](schematic-symbol-rendering.md) | Public reference and proposed rendering contract | Pin marks, placement, transformations and visual verification. |
 | [Multi-part component placement](multi-part-components.md) | Implemented and exercised on the split 74HC02 | Independently placed gates and power units, package annotation, ECO and manufacturing identity. |
 | [Part provider interface](part-providers.md) | Target contract, 2026-12-10 | Manufacturer search, supplier offers, independent asset downloads, matching and acquisition. |

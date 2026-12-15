@@ -1,9 +1,11 @@
+use super::palette::{self, Palette, rgb};
 use eda_engine::alignment::symbol_body_corners;
 mod assembly;
 mod board_nets;
 mod board_reports;
 mod board_shape;
 mod captions;
+mod colors;
 mod component_editor;
 mod cross_select;
 mod diagnostics;
@@ -196,6 +198,7 @@ enum Tool {
     SelectPhysicalLayer,
     SelectComponentConnections,
     SelectConnection,
+    NetColor(Option<[u8; 3]>),
     BreakWire,
     Probe,
     EditOutline,
@@ -449,6 +452,7 @@ pub struct DesktopApp {
     sch_nets: schematic_nets::NetNavigator,
     board_net_search: String,
     net_name_query: Option<String>,
+    colors: colors::Colors,
     highlight_net: Option<Id>,
     component_editor: Option<component_editor::Editor>,
     library_browser: LibraryBrowser,
@@ -676,6 +680,7 @@ impl DesktopApp {
             sch_nets: Default::default(),
             board_net_search: String::new(),
             net_name_query: None,
+            colors: Default::default(),
             highlight_net: None,
             component_editor: None,
             mechanical: Default::default(),
@@ -746,6 +751,7 @@ impl DesktopApp {
                                 .iter()
                                 .map(|fp| (fp.id, FootprintBody::from_model(fp)))
                                 .collect();
+                            self.colors.refresh(&state);
                             self.ratsnest = ratsnest(&state);
                             self.variants.refresh(&state);
                             self.documents.full_schematic = state
@@ -948,6 +954,7 @@ impl DesktopApp {
     fn execute_result(&mut self, command: Command) -> bool {
         if self.documents.hierarchy.compiled.is_some()
             && !matches!(command, Command::ApplyEco { .. })
+            && !matches!(&command,Command::SetSchematicAppearance{edits} if edits.iter().all(|e|matches!(e,eda_engine::appearance::Edit::Net{..}|eda_engine::appearance::Edit::ClearNets)))
         {
             self.status =
                 "Compiled channel is read only · Select Editor to change all channels".into();
@@ -1498,7 +1505,8 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                     }
                 });
             }
-            ui.menu_button("Tools", |ui| { if active&&self.tab==Tab::Pcb{ui.menu_button("Polygon Pours",|ui|self.polygon_tools(ui));}
+            ui.menu_button("Tools", |ui| { if active && self.tab.is_schematic() && self.documents.hierarchy.compiled.is_none(){self.recover_menu(ui);}
+                if active&&self.tab==Tab::Pcb{ui.menu_button("Polygon Pours",|ui|self.polygon_tools(ui));}
                 if self.tab.is_schematic() && active {
                     ui.menu_button("Annotation", |ui| {
                         if ui.button("Annotate Schematics…").clicked() {
@@ -1530,6 +1538,7 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                 }
             });
             ui.menu_button("View", |ui| {
+                if active && (self.tab.is_schematic()||self.tab==Tab::Pcb){self.net_color_menu(ui);ui.separator();}
                 if active && self.tab==Tab::Pcb {for (label,on) in [("2D Layout Mode    2",false),("3D Layout Mode    3",true)]{if ui.selectable_label(self.mechanical.active==on,label).clicked(){self.mode(on);ui.close();}}}
                 if active && self.tab==Tab::Pcb{
                     if self.mechanical.active{ui.menu_button("3D View Control",|ui|self.mechanical.orientations(ui));}
@@ -2251,6 +2260,7 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                     .filter(|_| self.tool != Tool::Component)
                 {
                     self.placed_part_picker(ui, &state, component);
+                    self.component_colors(ui, component);
                     self.probe_component_pins(ui, &state, component);
                     let available = state
                         .symbols
@@ -2386,6 +2396,7 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                     .find(|wire| Some(wire.id) == self.selection.single())
                 {
                     ui.strong("Wire");
+                    self.primitive_color(ui, wire.id, wire.color, self.preferences.palette.wire);
                     ui.label(format!("{} vertices", wire.vertices.len()));
                     if ui.button("Edit Vertices…").clicked() {
                         self.wire_vertices = Some(wire.into());
@@ -2401,6 +2412,16 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                     .iter()
                     .find(|l| Some(l.id) == self.selection.single())
                 {
+                    self.primitive_color(
+                        ui,
+                        label.id,
+                        label.color,
+                        if label.power.is_some() {
+                            self.preferences.palette.power
+                        } else {
+                            self.preferences.palette.label
+                        },
+                    );
                     self.label_properties(ui, label);
                 } else if let Some(junction) = state
                     .schematic
@@ -3322,6 +3343,13 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
             camera: *camera,
         };
         if self.tab.is_schematic() {
+            if let Tool::NetColor(color) = self.tool {
+                if let Some(sheet) = channel {
+                    state.schematic = sheet;
+                }
+                self.paint_net_tool(ui, &response, &state, &view, color);
+                return;
+            }
             if self.documents.hierarchy.compiled.is_some() {
                 if let Some(view) = channel {
                     state.schematic = view;
@@ -3701,7 +3729,6 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                 Color32::from_rgb(188, 196, 201)
             },
         );
-        let pcb_options = self.pcb_options();
         let mut sheet_hits = captions::SheetHits::default();
         if self.tab.is_schematic() {
             if let Some(drag) = &self.caption_drag
@@ -3780,7 +3807,7 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                         &component.value,
                         Some(&component.part_options),
                     ),
-                    Color32::from_rgb(195, 40, 40),
+                    Some(Color32::from_rgb(195, 40, 40)),
                 );
                 painter.text(
                     view.screen(position) + Vec2::new(12.0, 12.0),
@@ -3810,8 +3837,8 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
             .iter()
             .filter(|t| displaced.contains(&t.id))
         {
-            if (track.layer == Layer::TopCopper && pcb_options.top)
-                || (track.layer == Layer::BottomCopper && pcb_options.bottom)
+            if (track.layer == Layer::TopCopper && self.pcb_options().top)
+                || (track.layer == Layer::BottomCopper && self.pcb_options().bottom)
             {
                 let width = (track.width as f32 / NATIVE_PER_MM * view.camera.scale).max(2.);
                 for pair in track.vertices.windows(2) {
@@ -3962,7 +3989,7 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                             &self.value,
                             None,
                         ),
-                        Color32::YELLOW,
+                        None,
                     );
                 }
             }
@@ -4020,7 +4047,7 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
             }
         }
         if self.tab == Tab::Pcb {
-            draw_pcb_components(&painter, &state, &view, &self.selection, pcb_options);
+            draw_pcb_components(&painter, &state, &view, &self.selection, self.pcb_options());
             if self.graphic_canvas(ui, &response, &painter, &view, &state) {
                 return;
             }
@@ -5160,6 +5187,12 @@ impl DesktopApp {
             return;
         }
         let editor_shortcuts = !ui.ctx().egui_wants_keyboard_input() && self.tab != Tab::OutputJob;
+        if editor_shortcuts
+            && (self.tab.is_schematic() || self.tab == Tab::Pcb)
+            && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F5))
+        {
+            self.toggle_net_colors();
+        }
         if editor_shortcuts && self.tab.is_schematic() && !egui::Popup::is_any_open(ui.ctx()) {
             if self.place_accelerator {
                 self.place_accelerator = false;
@@ -5393,6 +5426,7 @@ impl DesktopApp {
 
 impl eframe::App for DesktopApp {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        self.preferences.palette.install(ui.ctx());
         if self.mechanical.gpu.is_none() {
             self.mechanical.gpu = frame.wgpu_render_state().cloned();
         }
@@ -5483,6 +5517,7 @@ impl eframe::App for DesktopApp {
         self.constraint_manager(ui);
         self.floating_panel(ui.ctx());
         self.preferences_window(ui.ctx());
+        self.recovery_dialog(ui.ctx());
         self.offset_dialog(ui.ctx());
         self.review_part_change(ui.ctx());
         self.edit_library_units(ui.ctx());
@@ -6305,11 +6340,18 @@ fn draw_symbol(
     position: Point,
     rotation: (u16, bool),
     labels: (&str, &str, Option<&eda_model::schematic::PartOptions>),
-    color: Color32,
+    highlight: Option<Color32>,
 ) -> (Vec<Rect>, [Option<Rect>; 2]) {
     let mut numbers = Vec::new();
     let mut captions = [None; 2];
     let (designator, value, options) = labels;
+    let palette = Palette::get(painter);
+    let ink = palette::Ink {
+        palette,
+        local: options.and_then(|o| o.local_colors),
+        highlight,
+    };
+    let color = ink.pin();
     let corners = symbol_body_corners(symbol);
     if symbol.artwork.is_empty() && symbol.annotations.is_empty() {
         painter.add(egui::Shape::convex_polygon(
@@ -6317,8 +6359,8 @@ fn draw_symbol(
                 .into_iter()
                 .map(|point| view.screen(symbol_world(position, point, rotation)))
                 .collect(),
-            Color32::from_rgb(241, 245, 252),
-            Stroke::new(1.5, color),
+            ink.body(),
+            Stroke::new(1.5, ink.lines()),
         ));
         for pin in symbol.pins.iter().filter(|p| !p.hidden) {
             let hotspot = view.screen(symbol_world(position, pin.position, rotation));
@@ -6328,28 +6370,26 @@ fn draw_symbol(
             );
             let shoulder = view.screen(symbol_world(position, shoulder_local, rotation));
             painter.line_segment([hotspot, shoulder], Stroke::new(1.2, color));
-            painter.circle_filled(hotspot, 3.0, Color32::from_rgb(28, 110, 68));
-            if let Some(bounds) =
-                draw_pin_number(painter, view, shoulder, hotspot, &pin.number, color)
-            {
+            painter.circle_filled(hotspot, 3.0, color);
+            if let Some(bounds) = draw_pin_number(
+                painter,
+                view,
+                shoulder,
+                hotspot,
+                &pin.number,
+                ink.color(palette.number),
+            ) {
                 numbers.push(bounds);
             }
         }
     } else {
-        for graphic in &symbol.artwork {
-            let vertices = graphic
-                .vertices
-                .iter()
-                .map(|&p| view.screen(symbol_world(position, p, rotation)))
-                .collect();
-            let width = graphic.width as f32 / NATIVE_PER_MM * view.camera.scale;
-            let width = if graphic.filled {
-                width
-            } else {
-                width.max(0.8)
-            };
-            super::symbol_art::draw_stroke(painter, graphic, vertices, Stroke::new(width, color));
-        }
+        super::symbol_art::artwork(
+            painter,
+            symbol,
+            |p| view.screen(symbol_world(position, p, rotation)),
+            view.camera.scale / NATIVE_PER_MM,
+            &ink,
+        );
         for text in &symbol.annotations {
             super::symbol_art::draw_symbol_text(
                 painter,
@@ -6393,9 +6433,14 @@ fn draw_symbol(
                 } else {
                     lead_end
                 };
-                if let Some(bounds) =
-                    draw_pin_number(painter, view, lead_end, at, &pin.number, color)
-                {
+                if let Some(bounds) = draw_pin_number(
+                    painter,
+                    view,
+                    lead_end,
+                    at,
+                    &pin.number,
+                    ink.color(palette.number),
+                ) {
                     numbers.push(bounds);
                 }
                 if let Some(offset) = symbol.pin_name_offset
@@ -6414,7 +6459,7 @@ fn draw_symbol(
                         painter,
                         negated.unwrap_or(&pin.name),
                         1.27 * view.camera.scale,
-                        color,
+                        ink.color(palette.name),
                     );
                     let size = text.size;
                     let mut origin = shoulder
@@ -6431,13 +6476,13 @@ fn draw_symbol(
                     if negated.is_some() {
                         painter.line_segment(
                             [origin, origin + along * size.x],
-                            Stroke::new(1., color),
+                            Stroke::new(1., ink.color(palette.name)),
                         );
                     }
                     text.paint(painter, origin, angle);
                 }
             }
-            painter.circle_filled(at, 2.0, Color32::from_rgb(28, 110, 68));
+            painter.circle_filled(at, 2.0, color);
         }
     }
     let label_bounds =
@@ -6447,13 +6492,13 @@ fn draw_symbol(
         (
             designator,
             2.25,
-            color,
+            ink.color(palette.designator),
             options.and_then(|o| o.designator_offset),
         ),
         (
             value,
             2.,
-            Color32::from_rgb(44, 54, 68),
+            ink.color(palette.value),
             options.and_then(|o| o.value_offset),
         ),
     ]
@@ -6647,9 +6692,16 @@ fn draw_schematic(
     selected: &Selection,
     variant_id: Option<Id>,
     numeric_suffix: bool,
+    net_color: impl Fn(Id) -> Option<[u8; 3]>,
 ) -> captions::SheetHits {
     let mut captions = Vec::new();
+    let palette = Palette::get(painter);
+    let mut tinted = HashMap::new();
     for wire in &state.schematic.wires {
+        let tint = net_color(wire.id);
+        if let Some(c) = tint {
+            tinted.extend(wire.vertices.iter().map(|p| ((wire.sheet_id, *p), c)));
+        }
         let selected_wire = selected.contains(wire.id);
         for pair in wire.vertices.windows(2) {
             painter.line_segment(
@@ -6659,7 +6711,7 @@ fn draw_schematic(
                     if selected_wire {
                         Color32::from_rgb(203, 92, 0)
                     } else {
-                        Color32::from_rgb(28, 110, 68)
+                        rgb(tint.or(wire.color).unwrap_or(palette.wire))
                     },
                 ),
             );
@@ -6674,17 +6726,15 @@ fn draw_schematic(
         painter.circle_filled(
             view.screen(junction.position),
             4.0,
-            Color32::from_rgb(28, 110, 68),
+            rgb(net_color(junction.id).unwrap_or(palette.junction)),
         );
     }
     let mut placed_labels = Vec::new();
     let variant = variant_id.and_then(|id| state.manifest.variants.get(&id));
     for component in &state.schematic.components {
-        let color = if selected.contains(component.id) {
-            Color32::from_rgb(203, 92, 0)
-        } else {
-            Color32::from_rgb(44, 70, 119)
-        };
+        let color = selected
+            .contains(component.id)
+            .then_some(Color32::from_rgb(203, 92, 0));
         if let Some(symbol) = state
             .symbols
             .symbols
@@ -6743,13 +6793,23 @@ fn draw_schematic(
             }
         }
     }
-    for (_, point) in eda_engine::connectivity::schematic_junctions(state) {
-        painter.circle_filled(view.screen(point), 4., Color32::from_rgb(28, 110, 68));
+    for (sheet, point) in eda_engine::connectivity::schematic_junctions(state) {
+        let override_color = tinted.get(&(sheet, point)).copied();
+        painter.circle_filled(
+            view.screen(point),
+            4.,
+            rgb(override_color.unwrap_or(palette.junction)),
+        );
     }
-    let label_color = Color32::from_rgb(135, 46, 70);
+
     let mut hit_rects = Vec::with_capacity(state.schematic.labels.len());
     for label in &state.schematic.labels {
         let anchor = view.screen(label.position);
+        let label_color = rgb(label.color.unwrap_or(if label.power.is_some() {
+            palette.power
+        } else {
+            palette.label
+        }));
         if let Some(port) = label.power {
             let (rect, caption) = net_labels::power_glyph(
                 painter,
@@ -6790,7 +6850,8 @@ fn draw_schematic(
 }
 
 #[derive(Clone, Copy)]
-struct PcbViewOptions {
+struct PcbViewOptions<'a> {
+    colors: Option<&'a HashMap<Id, Color32>>,
     dim: u8,
     probes: Option<eda_engine::testpoints::Stage>,
     variant: Option<Id>,
@@ -6808,9 +6869,14 @@ struct PcbViewOptions {
     mode: LayerMode,
 }
 
-impl PcbViewOptions {
+impl PcbViewOptions<'_> {
+    fn override_color(self, net: Id) -> Option<Color32> {
+        self.colors?.get(&net).copied()
+    }
     fn net_color(self, layer: Layer, net: Option<Id>) -> Color32 {
-        let normal = pcb_copper_color(layer);
+        let normal = net
+            .and_then(|id| self.override_color(id))
+            .unwrap_or_else(|| pcb_copper_color(layer));
         if self.highlight.is_some() && self.highlight != net {
             normal.gamma_multiply(1. - f32::from(self.dim) / 100.)
         } else {
@@ -6842,10 +6908,15 @@ fn draw_pcb(
     options: PcbViewOptions,
 ) {
     if options.connections {
-        for (_, start, end) in ratsnest {
+        for (net, start, end) in ratsnest {
             painter.line_segment(
                 [view.screen(*start), view.screen(*end)],
-                Stroke::new(1.0, Color32::from_rgb(180, 180, 90)),
+                Stroke::new(
+                    1.0,
+                    options
+                        .override_color(*net)
+                        .unwrap_or(Color32::from_rgb(180, 180, 90)),
+                ),
             );
         }
     }
@@ -6911,10 +6982,13 @@ fn draw_pcb_components(
     if options.top || options.bottom {
         for via in &state.pcb.vias {
             let center = view.screen(via.position);
+            let via_color = options
+                .override_color(via.net_id)
+                .unwrap_or(Color32::from_rgb(235, 190, 90));
             let color = if options.highlight.is_some_and(|id| id != via.net_id) {
-                Color32::from_rgb(235, 190, 90).gamma_multiply(1. - f32::from(options.dim) / 100.)
+                via_color.gamma_multiply(1. - f32::from(options.dim) / 100.)
             } else {
-                Color32::from_rgb(235, 190, 90)
+                via_color
             };
             painter.circle_filled(
                 center,
@@ -8008,6 +8082,7 @@ mod workspace_tests {
         for style in [PowerStyle::Flag, PowerStyle::Ground, PowerStyle::Positive] {
             let id = Id::new_v4();
             state.schematic.labels = vec![eda_model::NetLabel {
+                color: Default::default(),
                 id,
                 sheet_id: state.schematic.sheets[0].id,
                 position,

@@ -37,9 +37,13 @@ pub fn blank() -> LibraryPart {
         pin_name_offset: None,
         annotations: vec![],
         artwork: vec![SymbolStroke {
+            ink: eda_model::schematic::SymbolInk {
+                background: true,
+                ..Default::default()
+            },
             id: Id::new_v4(),
             width: mm(0.25),
-            filled: false,
+            filled: true,
             vertices: vec![(-1, -1), (1, -1), (1, 1), (-1, 1), (-1, -1)]
                 .into_iter()
                 .map(|(x, y)| Point::new(x * 1_000_000, y * 1_000_000))
@@ -196,6 +200,9 @@ pub fn validate(part: &LibraryPart) -> Result<()> {
         );
     }
     ensure!(!sym.artwork.is_empty(), "Draw a symbol outline");
+    for g in sym.artwork.iter().filter(|g| g.filled) {
+        super::librepcb::validate_symbol_fill(&mut g.vertices.clone())?;
+    }
     for (width, vertices) in sym
         .artwork
         .iter()

@@ -224,20 +224,20 @@ fn point(record: &Record, x: u16, y: u16) -> Result<Point, FormatError> {
 fn known_fields(kind: u8, stream: &str, tag: u16) -> Option<&'static [u16]> {
     match (kind, stream, tag) {
         (1, "Main", 1) => Some(&[
-            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20,
+            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21,
         ]),
         (1, "Main", 7) => Some(&[1, 2, 3, 4, 5, 6, 7, 8]),
         (1, "Main", 8 | 9) => Some(&[1, 2, 3, 4, 5]),
         (1, "Main", 2) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]),
-        (1, "Main", 3) => Some(&[1, 2]),
+        (1, "Main", 3) => Some(&[1, 2, 3]),
         (1, "Main", 4) => Some(&[1, 2, 3]),
-        (1, "Main", 5) => Some(&[1, 2, 3, 4, 5, 6]),
+        (1, "Main", 5) => Some(&[1, 2, 3, 4, 5, 6, 7]),
         (1, "Main", 6) => Some(&[1, 2, 3]),
         (2, "Board/Data", 40) => Some(&[1, 2, 3, 4, 5, 6, 7]),
         (2, "Board/Data", 48) => Some(&[1, 2, 3, 4, 5]),
         (2, "Components/Data", 41) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]),
         (2, "Pads/Data", 42) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]),
-        (2, "Nets/Data", 43) => Some(&[1, 2]),
+        (2, "Nets/Data", 43) => Some(&[1, 2, 3]),
         (2, "Tracks/Data", 44) => Some(&[1, 2, 3, 4]),
         (2, "Vias/Data", 45) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]),
         (2, "Rules/Data", 47) => Some(&[1, 2, 3, 4, 5]),
@@ -245,7 +245,7 @@ fn known_fields(kind: u8, stream: &str, tag: u16) -> Option<&'static [u16]> {
         (3, "Symbols/Data", 20) => Some(&[
             1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18,
         ]),
-        (3, "Graphics/Data", 22) => Some(&[1, 2, 3, 4]),
+        (3, "Graphics/Data", 22) => Some(&[1, 2, 3, 4, 5]),
         (3, "Pins/Data", 21) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]),
         (4, "Graphics/Data", 32) => Some(&[1, 2, 3, 4]),
         (4, "Footprints/Data", 30) => Some(&[1, 2, 3, 4, 5, 6, 7]),
@@ -356,6 +356,30 @@ fn terminal_record(tag: u16, owner: Id, t: &SheetTerminal) -> Record {
     )
 }
 
+fn appearance<T: serde::Serialize>(
+    fields: &mut Vec<Field>,
+    tag: u16,
+    value: &T,
+) -> Result<(), FormatError> {
+    let mut field = text(
+        tag,
+        &serde_json::to_string(value).map_err(|e| FormatError::Invalid(e.to_string()))?,
+    );
+    field.required = false;
+    fields.push(field);
+    Ok(())
+}
+fn read_appearance<T: serde::de::DeserializeOwned + Default>(
+    row: &Record,
+    tag: u16,
+) -> Result<T, FormatError> {
+    optional(row, tag, 5)?
+        .map(serde_json::from_slice)
+        .transpose()
+        .map(|v| v.unwrap_or_default())
+        .map_err(|e| FormatError::Invalid(e.to_string()))
+}
+
 pub fn encode_schematic(model: &Schematic) -> Result<NativeDocument, FormatError> {
     let mut doc = NativeDocument::new(1, model.id)?;
     doc.revision = model.revision;
@@ -375,6 +399,9 @@ pub fn encode_schematic(model: &Schematic) -> Result<NativeDocument, FormatError
             let mut visible = boolean(5, sheet.visible_grid);
             visible.required = false;
             fields.push(visible);
+        }
+        if !sheet.net_colors.is_empty() {
+            appearance(&mut fields, 21, &sheet.net_colors)?;
         }
         let page = &sheet.page;
         if *page != PageStyle::default() {
@@ -475,11 +502,13 @@ pub fn encode_schematic(model: &Schematic) -> Result<NativeDocument, FormatError
         main.push(record(2, component.id, fields));
     }
     for wire in &model.wires {
-        main.push(record(
-            3,
-            wire.id,
-            vec![points(1, &wire.vertices)?, uuid(2, wire.sheet_id)],
-        ));
+        main.push(record(3, wire.id, {
+            let mut fields = vec![points(1, &wire.vertices)?, uuid(2, wire.sheet_id)];
+            if let Some(c) = wire.color {
+                appearance(&mut fields, 3, &c)?;
+            }
+            fields
+        }));
     }
     for junction in &model.junctions {
         main.push(record(
@@ -499,6 +528,9 @@ pub fn encode_schematic(model: &Schematic) -> Result<NativeDocument, FormatError
             number(3, label.position.y),
             uuid(4, label.sheet_id),
         ];
+        if let Some(c) = label.color {
+            appearance(&mut fields, 7, &c)?;
+        }
         if label.global {
             fields.push(boolean(5, true));
         }
@@ -579,6 +611,7 @@ pub fn decode_schematic(doc: &NativeDocument) -> Result<Schematic, FormatError> 
                     return Err(FormatError::Invalid("sheet page options".into()));
                 }
                 model.sheets.push(Sheet {
+                    net_colors: read_appearance(row, 21)?,
                     auto_net_names: read_optional_bool(row, 20)?.unwrap_or(false),
                     file: read_optional_uuid(row, 19)?.map(|id| (id, doc.revision)),
                     symbols: vec![],
@@ -610,6 +643,7 @@ pub fn decode_schematic(doc: &NativeDocument) -> Result<Schematic, FormatError> 
                 sheet_id: read_uuid(row, 8)?,
             }),
             3 => model.wires.push(Wire {
+                color: read_appearance(row, 3)?,
                 id: row.id,
                 vertices: read_points(row, 1)?,
                 sheet_id: read_uuid(row, 2)?,
@@ -620,6 +654,7 @@ pub fn decode_schematic(doc: &NativeDocument) -> Result<Schematic, FormatError> 
                 sheet_id: read_uuid(row, 3)?,
             }),
             5 => model.labels.push(NetLabel {
+                color: read_appearance(row, 7)?,
                 power: optional(row, 6, 5)?
                     .map(serde_json::from_slice)
                     .transpose()
@@ -777,10 +812,8 @@ pub fn encode_symbols(model: &SymbolLibrary) -> Result<NativeDocument, FormatErr
             fields.push(text(field, &annotations));
         }
         for graphic in &symbol.artwork {
-            stream_mut(&mut doc, "Graphics/Data").push(record(
-                22,
-                graphic.id,
-                vec![
+            stream_mut(&mut doc, "Graphics/Data").push(record(22, graphic.id, {
+                let mut fields = vec![
                     uuid(1, symbol.id),
                     small(
                         2,
@@ -794,8 +827,12 @@ pub fn encode_symbols(model: &SymbolLibrary) -> Result<NativeDocument, FormatErr
                     ),
                     points(3, &graphic.vertices)?,
                     number(4, graphic.width),
-                ],
-            ));
+                ];
+                if !graphic.ink.is_default() {
+                    appearance(&mut fields, 5, &graphic.ink)?;
+                }
+                fields
+            }));
         }
         if let Some(origin) = &symbol.import {
             if !origin.bodies.is_empty() {
@@ -974,6 +1011,7 @@ pub fn decode_symbols(doc: &NativeDocument) -> Result<SymbolLibrary, FormatError
         symbols[*index]
             .artwork
             .push(eda_model::schematic::SymbolStroke {
+                ink: read_appearance(row, 5)?,
                 id: row.id,
                 vertices: read_points(row, 3)?,
                 width: read_number(row, 4)?,
@@ -1408,11 +1446,13 @@ pub fn encode_pcb(model: &Pcb) -> Result<NativeDocument, FormatError> {
         stream_mut(&mut doc, "Pads/Data").push(record(42, pad.id, fields));
     }
     for net in &model.nets {
-        stream_mut(&mut doc, "Nets/Data").push(record(
-            43,
-            net.id,
-            vec![text(1, &net.name), uuids(2, &net.member_pad_ids)?],
-        ));
+        stream_mut(&mut doc, "Nets/Data").push(record(43, net.id, {
+            let mut fields = vec![text(1, &net.name), uuids(2, &net.member_pad_ids)?];
+            if let Some(c) = net.color {
+                appearance(&mut fields, 3, &c)?;
+            }
+            fields
+        }));
     }
     for track in &model.tracks {
         stream_mut(&mut doc, "Tracks/Data").push(record(
@@ -1584,6 +1624,7 @@ pub fn decode_pcb(doc: &NativeDocument) -> Result<Pcb, FormatError> {
             continue;
         }
         nets.push(Net {
+            color: read_appearance(row, 3)?,
             id: row.id,
             name: read_text(row, 1)?,
             member_pad_ids: read_uuids(row, 2)?,

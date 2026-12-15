@@ -76,6 +76,7 @@ fn populate(state: &mut ProjectState, count: usize) -> Vec<Record> {
             ..source.clone()
         });
         let mut net = Net {
+            color: Default::default(),
             id: Id::new_v4(),
             name: format!("N{i}"),
             member_pad_ids: Vec::new(),

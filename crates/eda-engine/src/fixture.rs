@@ -439,11 +439,13 @@ fn build_power_io(starter_library: bool) -> ProjectState {
                 );
                 let end = Point::new(start.x + mm("3"), start.y);
                 wires.push(Wire {
+                    color: Default::default(),
                     id: Id::new_v4(),
                     sheet_id,
                     vertices: vec![start, end],
                 });
                 labels.push(NetLabel {
+                    color: Default::default(),
                     power: None,
                     global: false,
                     id: Id::new_v4(),
@@ -495,6 +497,7 @@ fn build_power_io(starter_library: bool) -> ProjectState {
         id: Id::new_v4(),
         revision: 0,
         sheets: vec![Sheet {
+            net_colors: Default::default(),
             auto_net_names: false,
             file: None,
             symbols: vec![],
@@ -702,6 +705,7 @@ pub fn layout_power_io_schematic(state: &mut ProjectState) {
                 .all(|pair| pair[0].x == pair[1].x || pair[0].y == pair[1].y)
         );
         wires.push(Wire {
+            color: Default::default(),
             id: Id::new_v4(),
             sheet_id,
             vertices,
@@ -709,6 +713,7 @@ pub fn layout_power_io_schematic(state: &mut ProjectState) {
     };
     let mut label = |name: &str, position: Point| {
         labels.push(NetLabel {
+            color: Default::default(),
             power: None,
             global: false,
             id: Id::new_v4(),

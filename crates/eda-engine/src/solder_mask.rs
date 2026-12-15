@@ -123,6 +123,7 @@ pub fn process_artwork(
                     g.triangles
                         .iter()
                         .map(|t| eda_model::schematic::SymbolStroke {
+                            ink: Default::default(),
                             id: g.id,
                             vertices: t.to_vec(),
                             width: 0,

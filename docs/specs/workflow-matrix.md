@@ -803,3 +803,21 @@ Linux X11, software Vulkan, disposable Power IO project. Reviewed Altium's [sele
 | --- | --- | --- |
 | Move captions independently of circuitry | Four designators moved while symbols and wires stayed fixed. One undo restored all four. A second move persisted through save and desktop reopen. Engine test covers mixed designator, value and rotated power captions, invalid group rollback, persistence and undo. | Properties → Selection Filter → Designators, box across wired components, drag outlined caption and release, Ctrl+Z, repeat and Ctrl+S. Values → Ctrl+A outlined 17 captions. Directional filtering and spacing unit-tested. Shift-click, Escape and power caption group pickup unverified in desktop. No dedicated menu or context-menu entry for caption groups. |
 | Move electrical labels | Four GND labels moved together and the wires extended at right angles. | In Objects mode boxed the labels, dragged by one label and released. Used Ctrl+Z. Menu and context alternatives unverified for this selection. |
+
+### 2026-12-15 · Schematic appearance and net colors
+
+Linux X11, isolated software Vulkan desktop, disposable fixture copies.
+[Public Altium references and behavior](schematic-colors.md#public-references-reviewed-2026-12-15)
+reviewed 2026-12-15. No live Altium comparison. Other platforms and alternate
+menu, context and keyboard entries not explicitly exercised remain unverified.
+
+| Task | Design result | Interaction result |
+| --- | --- | --- |
+| Read and customize Power IO | Saw pale yellow bodies. Changed U1 fill to #99FFCC and saved. Automated round trips, transformed paste and undo preserve overrides and electrical state. | Double-clicked U1 and used Properties → Local Colors and hex entry. Opened Preferences → Schematic → Colors. Page reset, full palette editing, library graphic and individual wire and label pickers unverified in desktop. |
+| Recover prior imports | Private five-sheet fixture recovered 11 areas among 153 symbols. Schematic, PCB and ECO count unchanged. Second scan found no further candidates. Root fill pixel count matched on reopen. | Tools → Restore KiCad Symbol Fills, paste source path, Scan, review, Restore, Ctrl+Z, Ctrl+Y, Save All, close and reopen passed. File picker unverified. |
+| Highlight a net | Red followed +5V branches on Power IO. Engine tests isolate two channels sharing one child, persist scoped color and verify clear. | View → Set Net Colors → Red, click wire, Esc, F5 off and on passed. Pin and identifier hits, disabled-display prompt, custom colors, right-click finish and clearing via menu unverified visually. |
+| Transfer to PCB | One +5V color change for eight pads. Routed red pixels measured 6734, 0, 6734 across visibility toggles. Engine tests preserve net identity and board geometry. | Design → Update PCB Document, validate, execute, observe Done, close, PCB F5 twice and Save All passed. Unrouted lines and pours unverified visually. |
+
+Installed KiCad corpus comparison with the prior build found 356 imports,
+17 library-preview failures and one missing footprint in 374 cases, no
+regressions. This checks import acceptance, not visual fidelity of every symbol.

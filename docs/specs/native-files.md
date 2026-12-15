@@ -56,16 +56,16 @@ The authoritative meaning of each tag is in [domain.md](domain.md). Field IDs be
 
 | Tag | Stream | Required fields (`field_id: type`) |
 | --- | --- | --- |
-| 1 Sheet | Schematic `Main` | `1: name text`, `2: width i64`, `3: height i64`; optional `4: snap grid i64`, `5: visible grid bool` and page style fields 6–18 |
-| 2 Component | Schematic `Main` | `1: symbol UUID`, `2: x i64`, `3: y i64`, `4: rotation u16`, `5: designator text`, `6: value text`, `8: sheet UUID`; optional `7: footprint UUID` |
-| 3 Wire | Schematic `Main` | `1: vertices point list`, `2: sheet UUID` |
+| 1 Sheet | Schematic `Main` | `1: name text`, `2: width i64`, `3: height i64`; optional `4: snap grid i64`, `5: visible grid bool` and page style fields 6–18, optional `21: physical wire UUID to RGB map` on root |
+| 2 Component | Schematic `Main` | `1: symbol UUID`, `2: x i64`, `3: y i64`, `4: rotation u16`, `5: designator text`, `6: value text`, `8: sheet UUID`; optional `7: footprint UUID`, field 11 component options include optional `local_colors` |
+| 3 Wire | Schematic `Main` | `1: vertices point list`, `2: sheet UUID`, optional `3: RGB` |
 | 4 Junction | Schematic `Main` | `1: x i64`, `2: y i64`, `3: sheet UUID` |
-| 5 Net label | Schematic `Main` | `1: name text`, `2: x i64`, `3: y i64`, `4: sheet UUID` |
+| 5 Net label | Schematic `Main` | `1: name text`, `2: x i64`, `3: y i64`, `4: sheet UUID`, optional `7: RGB` including power ports |
 | 6 Pin binding | Schematic `Main` | `1: component UUID`, `2: symbol_pin UUID`, `3: footprint_pad UUID` |
 | 20 Symbol | Symbol library `Symbols/Data` | `1: name text`. Imported symbols also carry fields 2–6 together: provider text, device key text, source revision text, designator prefix text and default footprint UUID. Optional field 7 is an ordered UUID list of compatible alternative footprints, field 8 stores the STEP model and field 9 stores the pin-name inset in native units. Field 15 stores an ordered UTF-8 JSON array of body text annotations (string, local anchor, height, clockwise rotation and horizontal/vertical justification). Styled annotations use field 16 instead, adding UTF-8 byte spans for script position and overbars, plus annotation-wide bold and italic. If both fields are absent the annotation array is empty. |
 | 23 Catalog part | Symbol library `Symbols/Data` | Field 1 is a UTF-8 JSON record with UUID, symbol and footprint IDs, manufacturer and MPN, milliohms, tolerance in ppm, rated milliwatts, mounting style, package, supplier, selected order code, packing and source. Schematic component options (field 11) carry the optional `catalog_part` UUID. Older designs default to an empty catalog. |
 | 21 Pin | Symbol library `Pins/Data` | `1: symbol UUID`, `2: number text`, `3: name text`, `4: electrical_type enum`, `5: x i64`, `6: y i64`, `7: required bool`; optional `8: hidden bool` (default false), `9: inversion bubble JSON text` (local center and radius in native units) |
-| 22 Symbol graphic | Symbol library `Graphics/Data` | `1: symbol UUID`, `2: primitive enum (1 polyline, 2 convex filled polygon, 3 concave filled polygon)`, `3: local point list`, `4: stroke width in native units` |
+| 22 Symbol graphic | Symbol library `Graphics/Data` | `1: symbol UUID`, `2: primitive enum (1 polyline, 2 convex filled polygon, 3 concave filled polygon)`, `3: local point list`, `4: stroke width in native units`, optional `5: SymbolInk` |
 | 30 Footprint | Footprint library `Footprints/Data` | `1: name text` |
 | 31 Footprint pad | Footprint library `Pads/Data` | `1: footprint UUID`, `2: number text`, `3: x i64`, `4: y i64`, `5: width i64`, `6: height i64`, `7: drill i64`, `8: layer_mask u64`, `9: shape enum`; optional `10: mask expansion i64`, `11: corner radius i64`, `12: process apertures JSON text`, `13: footprint-only bool` (default false) |
 | 32 Footprint graphic | Footprint library `Graphics/Data` | `1: footprint UUID`, `2: stroke width i64`, `3: local point list` |
@@ -73,7 +73,7 @@ The authoritative meaning of each tag is in [domain.md](domain.md). Field IDs be
 | 48 Round non-plated mounting hole | PCB `Board/Data` | `1: x i64`, `2: y i64`, `3: positive drill diameter i64`, all in native units. Each required record has a persistent hole ID. Zero records represents a board without mounting holes. Optional booleans 4 and 5 open the top and bottom mask respectively. Absent fields mean closed. |
 | 41 PCB component | PCB `Components/Data` | `1: source_component UUID`, `2: footprint UUID`, `3: x i64`, `4: y i64`, `5: rotation u16`, `6: side enum`, `7: designator text`; optional `8: parent_path raw bytes` |
 | 42 PCB pad | PCB `Pads/Data` | `1: pcb_component UUID`, `2: footprint_pad UUID`, `3: number text`; optional `4: net UUID` for a connected pad |
-| 43 PCB net | PCB `Nets/Data` | `1: name text`, `2: member_pads UUID list` |
+| 43 PCB net | PCB `Nets/Data` | `1: name text`, `2: member_pads UUID list`, optional `3: RGB` |
 | 44 Track | PCB `Tracks/Data` | `1: net UUID`, `2: layer enum`, `3: width i64`, `4: vertices point list` |
 | 45 Via | PCB `Vias/Data` | `1: net UUID`, `2: x i64`, `3: y i64`, `4: diameter i64`, `5: drill i64`, `6: layer_mask u64` |
 | 46 PCB graphic | PCB `Graphics/Data` | `1: layer enum`, `2: primitive enum`, `3: geometry raw bytes` |
@@ -190,3 +190,11 @@ PCB Board/Data field 7 now stores BoardGraphic objects. The material is overlay,
 Schematic Main record 5 can carry field 6, a required UTF-8 JSON field when present, containing `style` and counterclockwise `rotation` in quarter-turn degrees. See [styles](mcp.md#power-ports-and-flags). A named port requires global field 5 true. A flag uses PWR_FLAG as display text with global false and never participates in name resolution. Records without field 6 retain their previous label behavior. Older readers reject the unknown required field. Use a backup before editing a project with this build.
 
 Schematic component options (tag 2 field 11) store optional `designator_offset` and `value_offset`. Power metadata (tag 5 field 6) stores optional `caption_offset`. Each point is a text center in native units relative to the owner in its untransformed axes. Absent keys select automatic placement. See [ADR 0027](../adr/0027-schematic-captions.md).
+
+### Appearance extensions
+
+The optional appearance fields above use UTF-8 JSON (wire type 5).
+RGB is an array of three sRGB bytes. SymbolInk carries a background flag
+and optional line and fill RGB. Component local colors carry fill, lines
+and pins. Missing extensions inherit defaults with no net override.
+Footprint graphics retain their own encoding. See [schematic colors](schematic-colors.md).

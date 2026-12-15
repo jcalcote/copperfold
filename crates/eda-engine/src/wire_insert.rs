@@ -226,7 +226,9 @@ pub(crate) fn cut(
         }
     } else if tail.len() > 1 {
         let id = Id::new_v4();
+        let color = wire.color;
         wires.push(Wire {
+            color,
             id,
             sheet_id: sheet,
             vertices: tail,

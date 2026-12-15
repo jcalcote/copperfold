@@ -44,6 +44,7 @@ fn contacts(kinds: &[ElectricalType]) -> ProjectState {
     }
     if kinds.len() > 1 {
         s.schematic.wires.push(Wire {
+            color: Default::default(),
             id: Id::new_v4(),
             sheet_id: c.sheet_id,
             vertices: s.schematic.components.iter().map(|c| c.position).collect(),
@@ -133,6 +134,7 @@ fn pin_wire_and_mode_recovery() {
     assert_eq!(checks::erc(&s)[0].rule_id, "ERC_REQUIRED_PIN_UNCONNECTED");
     let c = &s.schematic.components[0];
     s.schematic.wires.push(Wire {
+        color: Default::default(),
         id: Id::new_v4(),
         sheet_id: c.sheet_id,
         vertices: vec![c.position, Point::new(1_500_000, 1_000_000)],
@@ -237,6 +239,7 @@ fn put(s: &mut ProjectState, kind: Primitive, x: i64) -> Id {
     let id = Id::new_v4();
     let net_id = Id::new_v4();
     s.pcb.nets.push(eda_model::Net {
+        color: Default::default(),
         member_pad_ids: vec![],
         id: net_id,
         name: net_id.to_string(),
@@ -295,6 +298,7 @@ fn put(s: &mut ProjectState, kind: Primitive, x: i64) -> Id {
                 fp.details.copper.push(CopperRegion {
                     pad: None,
                     outline: SymbolStroke {
+                        ink: Default::default(),
                         id: Id::new_v4(),
                         vertices: triangle(Point::default()).to_vec(),
                         filled: true,
@@ -419,6 +423,7 @@ fn power_flags_drive_only_the_attached_net_without_joining_crossings() {
         p.position = pos;
     }
     s.schematic.wires.push(Wire {
+        color: Default::default(),
         id: Id::new_v4(),
         sheet_id,
         vertices: vertical.to_vec(),
@@ -432,6 +437,7 @@ fn power_flags_drive_only_the_attached_net_without_joining_crossings() {
     assert_eq!(sources(&s).len(), 2);
     let original = eda_engine::connectivity::compile(&s);
     let flag = |position| eda_model::NetLabel {
+        color: Default::default(),
         id: Id::new_v4(),
         sheet_id,
         position,
@@ -480,6 +486,7 @@ fn a_remote_power_flag_drives_only_exactly_matching_supply_pins() {
             c.sheet_id = child.id;
         }
         s.schematic.labels.push(eda_model::NetLabel {
+            color: Default::default(),
             id: Id::new_v4(),
             sheet_id: c.sheet_id,
             position: c.position,

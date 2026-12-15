@@ -160,6 +160,7 @@ fn drawing(
             "Unsupported wire geometry {vertices:?}"
         );
         s.wires.push(Wire {
+            color: Default::default(),
             id: Id::new_v4(),
             sheet_id: id,
             vertices,
@@ -175,6 +176,7 @@ fn drawing(
     for tag in ["label", "global_label"] {
         for label in doc.children(tag) {
             s.labels.push(NetLabel {
+                color: Default::default(),
                 id: Id::new_v4(),
                 sheet_id: id,
                 position: at(label)?,
@@ -263,6 +265,7 @@ impl Source {
                 .rem_euclid(360) as u16;
                 let flag = style == PowerStyle::Flag;
                 state.schematic.labels.push(NetLabel {
+                    color: Default::default(),
                     id: Id::new_v4(),
                     sheet_id: id,
                     position,

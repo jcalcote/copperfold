@@ -42,6 +42,9 @@ pub struct Schematic {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Sheet {
+    /// Physical wire IDs on the root sheet, including scoped channel IDs.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub net_colors: std::collections::BTreeMap<Id, Rgb>,
     /// Compile unnamed pin groups with a pin-derived net name.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub auto_net_names: bool,
@@ -333,6 +336,8 @@ pub struct Component {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PartOptions {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_colors: Option<LocalColors>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub designator_offset: Option<Point>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub value_offset: Option<Point>,
@@ -353,6 +358,8 @@ impl PartOptions {
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Wire {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<Rgb>,
     pub id: Id,
     pub sheet_id: Id,
     pub vertices: Vec<Point>,
@@ -367,6 +374,8 @@ pub struct Junction {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NetLabel {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<Rgb>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub power: Option<PowerPort>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -460,8 +469,33 @@ pub struct StepModel {
     pub placement: String,
 }
 
+pub type Rgb = [u8; 3];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LocalColors {
+    pub fill: Rgb,
+    pub lines: Rgb,
+    pub pins: Rgb,
+}
+
+/// Schematic graphic overrides. PCB artwork continues to use its layer color.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SymbolInk {
+    pub background: bool,
+    pub line: Option<Rgb>,
+    pub fill: Option<Rgb>,
+}
+impl SymbolInk {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SymbolStroke {
+    #[serde(default, skip_serializing_if = "SymbolInk::is_default")]
+    pub ink: SymbolInk,
     pub id: Id,
     pub vertices: Vec<Point>,
     pub width: i64,

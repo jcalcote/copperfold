@@ -36,6 +36,7 @@ pub use commands::{Command, CommandResult, Coordinate, Engine, EngineError, Rout
 pub mod variants;
 
 pub mod alignment;
+pub mod appearance;
 pub mod assembly_drawing;
 pub mod drill_drawing;
 pub mod filter;

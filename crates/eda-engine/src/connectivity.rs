@@ -513,6 +513,7 @@ mod pin_junction_tests {
     fn only_branching_hotspots_receive_dots() {
         let sheet = Id::new_v4();
         let wire = eda_model::Wire {
+            color: Default::default(),
             id: Id::new_v4(),
             sheet_id: sheet,
             vertices: vec![Point::new(0, 0), Point::new(10, 0)],

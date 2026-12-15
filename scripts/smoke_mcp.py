@@ -95,6 +95,17 @@ def main():
             return request("tools/call", {"name": name, "arguments": arguments})["structuredContent"]
 
         part_id = matched["result"]["object_ids"][0]
+        colors = {"fill": [255, 255, 175], "lines": [128, 0, 0], "pins": [0, 0, 0]}
+        changed = call("eda.schematic_set_appearance", {"expected_revision": revision,
+                       "edits": [{"kind": "component", "id": part_id, "colors": colors}]})
+        assert changed["error_code"] is None, changed
+        revision = changed["project_revision"]
+        block = call("eda.schematic_copy_selection", {"object_ids": [part_id]})["block"]
+        assert block["components"][0]["part_options"]["local_colors"] == colors
+        restored = call("eda.history_undo", {"expected_revision": revision,
+                        "transaction_id": changed["result"]["transaction_id"]})
+        assert restored["error_code"] is None, restored
+        revision = restored["project_revision"]
         block = call("eda.schematic_copy_selection", {"object_ids": [part_id]})["block"]
         part = block["components"][0]
         transform = {"anchor": part["position"], "destination": {"x": 2000000, "y": 2000000}, "rotation": 90}

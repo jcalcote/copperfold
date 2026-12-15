@@ -19,25 +19,35 @@ pub(super) fn draw_stroke(
     points: Vec<Pos2>,
     stroke: Stroke,
 ) {
+    draw_with_fill(painter, graphic, points, stroke, stroke.color);
+}
+
+fn draw_with_fill(
+    painter: &egui::Painter,
+    graphic: &SymbolStroke,
+    points: Vec<Pos2>,
+    stroke: Stroke,
+    fill: egui::Color32,
+) {
     if !graphic.filled {
         painter.add(egui::Shape::line(points, stroke));
-    } else if eda_model::schematic::has_reflex_vertex(&graphic.vertices) {
+    } else if eda_model::schematic::has_reflex_vertex(&graphic.vertices[..points.len()]) {
         let mut mesh = egui::Mesh::default();
         for &p in &points {
-            mesh.colored_vertex(p, stroke.color);
+            mesh.colored_vertex(p, fill);
         }
         painter.ctx().memory_mut(|memory| {
             type Cache = egui::cache::FrameCache<Vec<usize>, Triangulator>;
             let indices = memory
                 .caches
                 .cache::<Cache>()
-                .get(graphic.vertices.as_slice());
+                .get(&graphic.vertices[..points.len()]);
             mesh.indices.extend(indices.iter().map(|&i| i as u32));
         });
         painter.add(egui::Shape::mesh(mesh));
         painter.add(egui::Shape::closed_line(points, stroke));
     } else {
-        painter.add(egui::Shape::convex_polygon(points, stroke.color, stroke));
+        painter.add(egui::Shape::convex_polygon(points, fill, stroke));
     }
 }
 
@@ -136,4 +146,38 @@ pub(super) fn draw_symbol_text(
         painter.add(weight);
     }
     painter.add(shape);
+}
+
+/// Paint opaque symbol backgrounds before their internal strokes and pin leads.
+pub(super) fn artwork(
+    p: &egui::Painter,
+    s: &eda_model::Symbol,
+    screen: impl Fn(Point) -> Pos2,
+    scale: f32,
+    ink: &super::palette::Ink,
+) {
+    let (back, front) = (
+        s.artwork.iter().filter(|g| g.ink.background),
+        s.artwork.iter().filter(|g| !g.ink.background),
+    );
+    for g in back.chain(front) {
+        let pin = matches!(g.vertices.as_slice(),[start,_] if s.pins.iter().any(|x|!x.hidden && x.position==*start));
+        let (line, fill) = ink.graphic(g, pin);
+        let width = if g.filled && g.width == 0 {
+            0.
+        } else {
+            (g.width as f32 * scale).max(0.8)
+        };
+        let count = g.vertices.len()
+            - usize::from(
+                g.filled && !g.vertices.is_empty() && g.vertices.first() == g.vertices.last(),
+            );
+        draw_with_fill(
+            p,
+            g,
+            g.vertices[..count].iter().copied().map(&screen).collect(),
+            Stroke::new(width, line),
+            fill,
+        );
+    }
 }

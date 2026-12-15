@@ -6,6 +6,7 @@ use std::{io::Write, path::PathBuf};
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub(super) struct Preferences {
+    pub palette: Palette,
     pub reset_designators_on_paste: bool,
     pub numeric_unit_suffix: bool,
     pub always_drag: bool,
@@ -18,6 +19,7 @@ pub(super) struct Preferences {
 impl Default for Preferences {
     fn default() -> Self {
         Self {
+            palette: Palette::default(),
             reset_designators_on_paste: true,
             numeric_unit_suffix: false,
             always_drag: true,
@@ -174,6 +176,7 @@ enum PreferencePage {
     General,
     Wiring,
     Graphical,
+    Colors,
     Sheet,
     Providers,
 }
@@ -213,6 +216,7 @@ impl DesktopApp {
                     );
                     ui.selectable_value(&mut dialog.page, PreferencePage::Providers, "Parts Providers");
                     ui.strong("Schematic");
+                    ui.selectable_value(&mut dialog.page,PreferencePage::Colors,"Colors");
                     ui.selectable_value(&mut dialog.page, PreferencePage::Wiring, "General");
                     ui.selectable_value(
                         &mut dialog.page,
@@ -226,7 +230,7 @@ impl DesktopApp {
                     egui::ScrollArea::vertical()
                         .max_height((ctx.content_rect().height() * 0.60).min(530.))
                         .show(ui, |ui| {
-                            if dialog.page == PreferencePage::Providers {
+                            if dialog.page==PreferencePage::Colors{ui.heading("Schematic Colors");draft.palette.controls(ui);}else if dialog.page == PreferencePage::Providers {
                                 ui.heading("Mouser Electronics");
                                 let status = dialog.mouser_status.get_or_insert_with(|| match mouser_key::configured() {
                                     Ok(true) => "Search API key saved".into(),
@@ -297,7 +301,7 @@ impl DesktopApp {
             }
             ui.horizontal(|ui| {
                 if dialog.page != PreferencePage::Providers && ui.button("Restore page defaults").clicked() {
-                    if dialog.page == PreferencePage::Sheet {
+                    if dialog.page==PreferencePage::Colors{draft.palette=Default::default();}else if dialog.page == PreferencePage::Sheet {
                         draft.new_sheet = Default::default();
                     } else if dialog.page == PreferencePage::Graphical {
                         draft.reset_designators_on_paste = true;

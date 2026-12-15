@@ -240,6 +240,9 @@ pub(crate) fn update_definitions(
                 "Provide a numbered unit, display mode and at least one pin",
             ));
         }
+        for g in symbol.artwork.iter().filter(|g| g.filled) {
+            crate::library::check_fill(&g.vertices)?;
+        }
         symbol.name.clone_from(&root.name);
         let mut source = origin.clone();
         if symbol.id != family {

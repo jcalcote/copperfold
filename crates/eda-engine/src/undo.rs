@@ -85,6 +85,7 @@ impl Command {
             Self::ImportLibraryPart { .. } => "Import library part",
             Self::AddComponent { .. } => "Add component",
             Self::UpdateLibraryUnits { .. } => "Edit library parts",
+            Self::SetSchematicAppearance { .. } => "Change schematic colors",
             Self::SetSchematicTextPositions { .. } | Self::SetSchematicTextPosition { .. } => {
                 "Position schematic text"
             }

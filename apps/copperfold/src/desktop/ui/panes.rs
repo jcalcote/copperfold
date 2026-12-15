@@ -7,8 +7,9 @@ pub(super) struct Panes {
     pub(super) probe: Option<(Tab, Id, Point)>,
 }
 impl DesktopApp {
-    pub(super) fn pcb_options(&self) -> PcbViewOptions {
+    pub(super) fn pcb_options(&self) -> PcbViewOptions<'_> {
         PcbViewOptions {
+            colors: (!self.colors.hide_board).then_some(&self.colors.board),
             dim: self.views.dim,
             variant: self.variants.active,
             mask: self.mask_visible,
@@ -55,6 +56,7 @@ impl DesktopApp {
                     .then_some(sheet.snap_grid_native as f32 / NATIVE_PER_MM),
             );
         }
+        let channel = self.color_channel();
         let rects = draw_schematic(
             painter,
             state,
@@ -62,6 +64,14 @@ impl DesktopApp {
             selection,
             self.variants.active,
             self.preferences.numeric_unit_suffix,
+            |id| {
+                if self.colors.hide_sheet || self.colors.wires.is_empty() {
+                    None
+                } else {
+                    let physical = channel.map_or(id, |c| eda_engine::channels::scoped(c, id));
+                    self.colors.wires.get(&physical).copied()
+                }
+            },
         );
         for part in state
             .schematic

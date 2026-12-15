@@ -246,7 +246,7 @@ pub(super) fn draw(
         return;
     }
     let p = p.with_clip_rect(paper.intersect(p.clip_rect()));
-    p.rect_filled(paper, 0., Color32::from_rgb(250, 250, 248));
+    p.rect_filled(paper, 0., rgb(Palette::get(&p).paper));
     if let Some(grid) = grid {
         draw_grid(
             &p,

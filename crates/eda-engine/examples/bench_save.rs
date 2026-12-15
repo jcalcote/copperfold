@@ -11,6 +11,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut state = fixture::power_io();
     let net_id = Id::new_v4();
     state.pcb.nets.push(eda_model::Net {
+        color: Default::default(),
         id: net_id,
         name: "BENCH".into(),
         member_pad_ids: vec![],

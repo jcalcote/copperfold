@@ -90,6 +90,12 @@ fn describe(
                 _ => net.name.clone(),
             };
             label.push_str(&format!(" ({} pads)", net.member_pad_ids.len()));
+            if old.and_then(|n| n.color) != net.color {
+                label.push_str(&net.color.map_or_else(
+                    || " · clear color".into(),
+                    |[r, g, b]| format!(" · color #{r:02X}{g:02X}{b:02X}"),
+                ));
+            }
             if let Some(n) = old {
                 for r in &proposal.rows {
                     if let EcoOperation::AddComponent { component, pads } = &r.operation {

@@ -12,6 +12,7 @@ fn empty_project() -> (ProjectState, Id, Id) {
         id: Id::new_v4(),
         revision: 0,
         sheets: vec![Sheet {
+            net_colors: Default::default(),
             auto_net_names: false,
             file: None,
             symbols: vec![],
@@ -225,6 +226,7 @@ fn redo_restores_the_same_wire_and_a_new_edit_closes_the_redo_branch() {
 fn automatic_wire_dots_follow_tees_on_the_same_sheet() {
     let sheet = Id::new_v4();
     let wire = |sheet_id, a, b| eda_model::Wire {
+        color: Default::default(),
         id: Id::new_v4(),
         sheet_id,
         vertices: vec![a, b],

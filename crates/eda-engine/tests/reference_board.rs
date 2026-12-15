@@ -2728,11 +2728,13 @@ fn editing_net_labels_preserves_identity_and_checks_the_local_anchor() {
     let sheet_id = state.schematic.sheets[0].id;
     for y in [0, 1_000] {
         state.schematic.wires.push(eda_model::Wire {
+            color: Default::default(),
             id: Id::new_v4(),
             sheet_id,
             vertices: vec![Point::new(0, y), Point::new(1_000, y)],
         });
         state.schematic.labels.push(eda_model::NetLabel {
+            color: Default::default(),
             power: None,
             global: false,
             id: Id::new_v4(),

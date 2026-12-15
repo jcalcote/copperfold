@@ -555,6 +555,7 @@ pub fn propose(state: &ProjectState, revision: ProjectRevision) -> EcoProposal {
         };
         desired.push(net_changes::Desired {
             net: Net {
+                color: crate::appearance::net_color(state, &net),
                 id: Id::new_v4(),
                 name: if name.is_empty() {
                     "(unnamed)".into()

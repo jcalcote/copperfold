@@ -473,6 +473,7 @@ pub(crate) fn refactor(
             anchors.entry(sheet).or_insert(at);
             if island.pins.is_empty() && !island.wired {
                 s.schematic.wires.push(Wire {
+                    color: Default::default(),
                     id: Id::new_v4(),
                     sheet_id: sheet,
                     vertices: vec![at, add(at, Point::new(ENTRY_PITCH, 0))?],
@@ -485,6 +486,7 @@ pub(crate) fn refactor(
                 .any(|l| island.drawing_ids.contains(&l.id) && l.name.eq_ignore_ascii_case(name))
             {
                 s.schematic.labels.push(NetLabel {
+                    color: Default::default(),
                     power: None,
                     global: false,
                     id: Id::new_v4(),
@@ -538,11 +540,13 @@ pub(crate) fn refactor(
                 io: PortDirection::Unspecified,
             });
             s.schematic.wires.push(Wire {
+                color: Default::default(),
                 id: Id::new_v4(),
                 sheet_id: parent,
                 vertices: vec![entry, stub],
             });
             s.schematic.labels.push(NetLabel {
+                color: Default::default(),
                 power: None,
                 global: false,
                 id: Id::new_v4(),

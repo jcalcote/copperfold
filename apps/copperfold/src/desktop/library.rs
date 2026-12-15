@@ -366,7 +366,16 @@ pub(super) fn preview_models(
                 egui::Sense::click(),
             );
             let painter = col.painter_at(rect);
-            painter.rect_filled(rect, 3., Color32::from_rgb(28, 36, 43));
+            let palette = super::palette::Palette::get(&painter);
+            painter.rect_filled(
+                rect,
+                3.,
+                if schematic {
+                    super::palette::rgb(palette.paper)
+                } else {
+                    Color32::from_rgb(28, 36, 43)
+                },
+            );
             let points: Vec<Point> = if schematic {
                 symbol
                     .pins
@@ -430,11 +439,12 @@ pub(super) fn preview_models(
                 }
             };
             if schematic {
-                for g in &symbol.artwork {
-                    let pts = g.vertices.iter().map(|&p| screen(p)).collect();
-                    let line = Stroke::new((g.width as f32 * scale).max(1.), Color32::LIGHT_BLUE);
-                    super::symbol_art::draw_stroke(&painter, g, pts, line);
-                }
+                let ink = super::palette::Ink {
+                    palette,
+                    local: None,
+                    highlight: None,
+                };
+                super::symbol_art::artwork(&painter, symbol, screen, scale, &ink);
                 for text in &symbol.annotations {
                     super::symbol_art::draw_symbol_text(
                         &painter,
@@ -442,7 +452,7 @@ pub(super) fn preview_models(
                         screen(text.position),
                         text.height as f32 * scale,
                         (0, false),
-                        Color32::LIGHT_BLUE,
+                        ink.pin(),
                     );
                 }
                 for p in symbol.pins.iter().filter(|p| !p.hidden) {
@@ -450,10 +460,10 @@ pub(super) fn preview_models(
                         painter.circle_stroke(
                             screen(bubble.center),
                             bubble.radius as f32 * scale,
-                            Stroke::new(1., Color32::LIGHT_BLUE),
+                            Stroke::new(1., ink.pin()),
                         );
                     }
-                    painter.circle_filled(screen(p.position), 4., color(&p.number));
+                    painter.circle_filled(screen(p.position), 4., ink.pin());
                 }
                 if let Some(pin) = symbol
                     .pins

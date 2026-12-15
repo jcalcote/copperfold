@@ -280,6 +280,7 @@ pub fn resistor_symbol(footprint_id: Id) -> Symbol {
         inversion: None,
     };
     let stroke = |offset, vertices| SymbolStroke {
+        ink: Default::default(),
         id: id(offset),
         vertices,
         width: 60_000,

@@ -16,11 +16,13 @@ fn board() -> ProjectState {
     let net = Id::new_v4();
     pcb.nets = vec![
         Net {
+            color: Default::default(),
             member_pad_ids: vec![],
             id: net,
             name: "GND".into(),
         },
         Net {
+            color: Default::default(),
             member_pad_ids: vec![],
             id: Id::new_v4(),
             name: "VCC".into(),

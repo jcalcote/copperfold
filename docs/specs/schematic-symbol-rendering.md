@@ -1,5 +1,6 @@
 # Schematic symbol rendering
 
+See [Schematic colors](schematic-colors.md) for primitive styles, fill recovery and drawing order.
 ## Pin annotations
 
 Public Altium Designer documentation reviewed 2026-12-06. The Symbols section of Pin Properties defines four positions relative to the component outline. Each position takes one optional mark, and a pin can use several positions together. The schematic query reference enumerates the choices. Electrical type drives ERC independently. [Creating a Schematic Symbol, Pin Properties and Pin Symbol Line Width](https://www.altium.com/documentation/altium-designer/components-libraries/creating-schematic-symbol) · [Schematic query fields, PinIeeeSymbol entries](https://www.altium.com/documentation/altium-designer/schematic/query-functions/fields)

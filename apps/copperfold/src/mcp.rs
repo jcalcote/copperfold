@@ -24,8 +24,10 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
         let kind = match *name {
             "options" | "transform" | "block" | "page" | "origin" | "offset" | "setup" | "fit"
             | "expected_revision" | "position" | "proposal" => "object",
-            "polygons" | "units" | "object_ids" | "via_ids" | "track_ids" | "component_ids"
-            | "vertices" | "enabled_row_ids" | "gerber_layers" | "legs" => "array",
+            "edits" | "polygons" | "units" | "object_ids" | "via_ids" | "track_ids"
+            | "component_ids" | "vertices" | "enabled_row_ids" | "gerber_layers" | "legs" => {
+                "array"
+            }
             "snap_grid_native" | "edge_index" | "half_gap_native" | "width_native"
             | "height_native" | "vertex_index" | "segment_index" | "rotation" | "limit" => {
                 "integer"
@@ -299,6 +301,7 @@ fn definitions() -> Vec<Tool> {
         ("eda.schematic_add_component", "Add a component; provide expected_revision, sheet_id, symbol_id, position, rotation, designator, and value.", vec!["expected_revision", "sheet_id", "symbol_id", "position", "rotation", "designator", "value"]),
         ("eda.schematic_set_component", "Change a component designator, value, or footprint binding with expected_revision.", vec!["expected_revision", "component_id"]),
         ("eda.schematic_transform_component","Orient and reposition a placed component. Wiring selects plain move, connected drag or the alternate orthogonal bend.",vec!["expected_revision","component_id","position","rotation","mirrored","wiring","snap_grid_native"]),
+        ("eda.schematic_set_appearance","Set colors atomically. Each edit has kind component (id, colors {fill,lines,pins}), primitive (wire or label id, color), graphic (symbol stroke id, filled, ink {background,line,fill}), net (physical wire_id, color) or clear_nets. Colors are [r,g,b] bytes or null for inheritance.",vec!["expected_revision","edits"]),
         ("eda.schematic_reposition_selection","Move or rotate sheet objects together about an anchor in native coordinates.",vec!["expected_revision","object_ids","transform","keep_connections"]),
         ("eda.schematic_copy_selection","Capture components, wires, labels, junctions and component pin bindings for paste.",vec!["object_ids"]),
         ("eda.schematic_paste_selection","Place a captured schematic block with fresh identities on a sheet with compatible libraries.",vec!["expected_revision","sheet_id","block","transform","reset_designators"]),
@@ -533,6 +536,7 @@ impl EdaMcp {
                     "eda.pcb_set_track_widths" => "set_track_widths",
                     "eda.schematic_set_component" => "set_component",
                     "eda.schematic_transform_component" => "transform_schematic_component",
+                    "eda.schematic_set_appearance"=>"set_schematic_appearance",
                     "eda.schematic_reposition_selection" => "reposition_schematic_selection",
                     "eda.schematic_paste_selection" => "paste_schematic_selection",
                     "eda.schematic_move_component" => "move_schematic_component",

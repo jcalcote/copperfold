@@ -356,6 +356,9 @@ pub enum Command {
         family_id: Id,
         units: Vec<eda_model::Symbol>,
     },
+    SetSchematicAppearance {
+        edits: Vec<crate::appearance::Edit>,
+    },
     SetSchematicTextPositions {
         positions: Vec<(Id, CaptionField, Coordinate)>,
     },
@@ -2327,8 +2330,10 @@ pub(crate) fn apply(
             w.vertices.push(left);
             tail.insert(0, right);
             let sheet_id = w.sheet_id;
+            let color = w.color;
             let id = Id::new_v4();
             state.schematic.wires.push(Wire {
+                color,
                 id,
                 sheet_id,
                 vertices: tail,
@@ -2781,6 +2786,7 @@ pub(crate) fn apply(
             vec![state.symbols.id],
             vec![],
         )),
+        Command::SetSchematicAppearance { edits } => crate::appearance::apply(state, edits),
         Command::SetSchematicTextPositions { positions } => {
             let mut changed = Vec::new();
             for (id, field, position) in positions {
@@ -3263,6 +3269,7 @@ pub(crate) fn apply(
             }
             let id = Id::new_v4();
             state.schematic.wires.push(Wire {
+                color: Default::default(),
                 id,
                 sheet_id,
                 vertices: points,
@@ -3341,6 +3348,7 @@ pub(crate) fn apply(
             }
             let id = Id::new_v4();
             let label = NetLabel {
+                color: Default::default(),
                 id,
                 sheet_id,
                 position: position.to_native()?,
@@ -3420,6 +3428,7 @@ pub(crate) fn apply(
             }
             let id = Id::new_v4();
             state.schematic.labels.push(NetLabel {
+                color: Default::default(),
                 power: None,
                 global: false,
                 id,

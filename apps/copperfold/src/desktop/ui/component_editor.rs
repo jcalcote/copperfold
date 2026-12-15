@@ -227,7 +227,7 @@ impl Editor {
             rect,
             3.,
             if sch {
-                Color32::from_rgb(249, 248, 241)
+                rgb(Palette::get(&painter).paper)
             } else {
                 Color32::from_gray(16)
             },
@@ -253,7 +253,7 @@ impl Editor {
             );
         }
         let color = if sch {
-            Color32::from_rgb(34, 65, 109)
+            rgb(Palette::get(&painter).pin)
         } else {
             Color32::WHITE
         };
@@ -266,9 +266,17 @@ impl Editor {
         let part = &self.draft.part;
         let mut targets = vec![];
         if sch {
-            for stroke in &part.symbol.artwork {
-                line(&stroke.vertices, stroke.width);
-            }
+            super::super::symbol_art::artwork(
+                &painter,
+                &part.symbol,
+                pos,
+                scale / NATIVE_PER_MM,
+                &palette::Ink {
+                    palette: Palette::get(&painter),
+                    local: None,
+                    highlight: None,
+                },
+            );
             for (i, p) in part.symbol.pins.iter().enumerate() {
                 let here = pos(p.position);
                 targets.push(here);
@@ -413,6 +421,7 @@ impl Editor {
                     let width = mm(0.2);
                     if sch {
                         part.symbol.artwork.push(SymbolStroke {
+                            ink: Default::default(),
                             id,
                             vertices,
                             width,
@@ -536,9 +545,10 @@ impl Editor {
                 }
                 ui.collapsing(if sch { "Symbol artwork" } else { "Top overlay" }, |ui| {
                     if sch {
-                        part.symbol
-                            .artwork
-                            .retain_mut(|s| stroke(ui, s.id, &mut s.vertices, &mut s.width));
+                        part.symbol.artwork.retain_mut(|s| {
+                            colors::graphic(ui, s);
+                            stroke(ui, s.id, &mut s.vertices, &mut s.width)
+                        });
                     } else {
                         part.footprint
                             .legend

@@ -18,6 +18,7 @@ fn sheet() -> ProjectState {
 fn label(s: &mut ProjectState, position: Point) -> Id {
     let id = Id::new_v4();
     s.schematic.labels.push(NetLabel {
+        color: Default::default(),
         id,
         position,
         sheet_id: s.schematic.sheets[0].id,
@@ -30,6 +31,7 @@ fn label(s: &mut ProjectState, position: Point) -> Id {
 fn wire(s: &mut ProjectState, a: Point, b: Point) -> Id {
     let id = Id::new_v4();
     s.schematic.wires.push(Wire {
+        color: Default::default(),
         id,
         sheet_id: s.schematic.sheets[0].id,
         vertices: vec![a, b],

@@ -284,3 +284,8 @@ pub fn open_source(provider: &str, locator: &str) -> Result<Box<dyn LibrarySourc
 pub fn refresh_official_catalog() -> Result<usize> {
     Ok(registry::roots(true)?.len())
 }
+
+pub(crate) fn check_fill(vertices: &[eda_model::Point]) -> Result<(), crate::EngineError> {
+    librepcb::validate_symbol_fill(&mut vertices.to_vec())
+        .map_err(|_| crate::EngineError::InvalidGeometry)
+}

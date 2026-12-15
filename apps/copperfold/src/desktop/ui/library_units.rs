@@ -229,6 +229,7 @@ impl DesktopApp {
                     for (i, stroke) in current.artwork.iter_mut().enumerate() {
                         ui.push_id(stroke.id, |ui| {
                             ui.collapsing(format!("Stroke {}", i + 1), |ui| {
+                                colors::graphic(ui, stroke);
                                 for p in &mut stroke.vertices {
                                     point_edit(ui, "Vertex", p);
                                 }
@@ -248,6 +249,7 @@ impl DesktopApp {
                     }
                     if ui.button("Add line").clicked() {
                         current.artwork.push(SymbolStroke {
+                            ink: Default::default(),
                             id: Id::new_v4(),
                             vertices: vec![Point::default(), Point::new(1_000_000, 0)],
                             width: 59_055,

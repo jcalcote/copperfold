@@ -174,6 +174,7 @@ pub(super) fn reflow(
                 end: None,
             });
             target.wires.push(Wire {
+                color: Default::default(),
                 id,
                 sheet_id: sheet,
                 vertices: vec![],

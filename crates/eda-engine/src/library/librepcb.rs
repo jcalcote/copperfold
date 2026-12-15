@@ -507,6 +507,7 @@ fn symbol_artwork(symbol: &Node, device: Id) -> Result<Vec<eda_model::schematic:
             vertices.push(left);
         }
         strokes.push(SymbolStroke {
+            ink: Default::default(),
             id: artwork_id("circle", object_id(circle)?),
             width: mm(circle.value("width")?)?,
             vertices,
@@ -534,6 +535,7 @@ fn symbol_artwork(symbol: &Node, device: Id) -> Result<Vec<eda_model::schematic:
             validate_symbol_fill(&mut vertices)?;
         }
         strokes.push(SymbolStroke {
+            ink: Default::default(),
             id: artwork_id("outline", object_id(polygon)?),
             width: mm(polygon.value("width")?)?,
             vertices,
@@ -551,6 +553,7 @@ fn symbol_artwork(symbol: &Node, device: Id) -> Result<Vec<eda_model::schematic:
             _ => bail!("unsupported pin rotation"),
         };
         strokes.push(SymbolStroke {
+            ink: Default::default(),
             id: native_id("lead", device, object_id(pin)?),
             vertices: vec![root, Point::new(root.x + dx, root.y + dy)],
             width: mm("0.15")?,

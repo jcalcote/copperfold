@@ -291,6 +291,7 @@ pub(super) fn symbol(sym: &Node, owner: &str, number: u16, style: u16) -> Result
         for item in unit.items().iter().skip(2) {
             let kind = item.atom(0)?;
             let mut filled = false;
+            let mut background = false;
             let mut separate_outline = None;
             let (vertices, width) = match kind {
                 "pin" => {
@@ -375,6 +376,7 @@ pub(super) fn symbol(sym: &Node, owner: &str, number: u16, style: u16) -> Result
                         let d = mm("0.635")?;
                         let (x, y) = (dx.signum() * d, dy.signum() * d);
                         strokes.push(SymbolStroke {
+                            ink: Default::default(),
                             id: id(owner, "clock", num),
                             width: mm("0.15")?,
                             filled: false,
@@ -395,6 +397,7 @@ pub(super) fn symbol(sym: &Node, owner: &str, number: u16, style: u16) -> Result
                             vec![Point::new(tip.x + sx, tip.y + sy), outer]
                         };
                         strokes.push(SymbolStroke {
+                            ink: Default::default(),
                             id: id(owner, "active-low", num),
                             width: mm("0.15")?,
                             filled: false,
@@ -429,15 +432,22 @@ pub(super) fn symbol(sym: &Node, owner: &str, number: u16, style: u16) -> Result
                     };
                     if let Some(fill) = item.children("fill").next() {
                         match fill.value("type")? {
-                            "none" | "background" => (),
-                            "outline" if matches!(kind, "rectangle" | "circle" | "polyline") => {
-                                if kind == "polyline" {
-                                    separate_outline = split_retraced_edges(&mut pts);
-                                    librepcb::validate_symbol_fill(&mut pts)?;
-                                } else if kind == "circle" {
-                                    pts.pop();
+                            "none" => (),
+                            mode @ ("background" | "outline") => {
+                                let mut boundary = pts.clone();
+                                let retraced = split_retraced_edges(&mut boundary);
+                                match librepcb::validate_symbol_fill(&mut boundary) {
+                                    Ok(()) => {
+                                        background = mode == "background";
+                                        filled = true;
+                                        // A chord closes the fill of an arc, not its pen path.
+                                        separate_outline =
+                                            if kind == "arc" { Some(pts) } else { retraced };
+                                        pts = boundary;
+                                    }
+                                    Err(_) if mode == "background" => {} // retain the legacy path for degenerate areas
+                                    Err(e) => return Err(e),
                                 }
-                                filled = true;
                             }
                             other => bail!("unsupported {kind} fill {other}"),
                         }
@@ -445,6 +455,9 @@ pub(super) fn symbol(sym: &Node, owner: &str, number: u16, style: u16) -> Result
                     ensure!(pts.len() >= 2, "empty {kind}");
                     let width = mm(item.one("stroke")?.value("width")?)?;
                     // KiCad uses negative pen width for background fills with no outline.
+                    if width < 0 {
+                        separate_outline = None;
+                    }
                     if width < 0 && !filled {
                         continue;
                     }
@@ -453,6 +466,10 @@ pub(super) fn symbol(sym: &Node, owner: &str, number: u16, style: u16) -> Result
                 _ => bail!("unsupported symbol feature {kind}"),
             };
             strokes.push(SymbolStroke {
+                ink: eda_model::schematic::SymbolInk {
+                    background,
+                    ..Default::default()
+                },
                 id: id(owner, "graphic", &strokes.len().to_string()),
                 vertices,
                 width: if separate_outline.is_some() { 0 } else { width },
@@ -460,6 +477,7 @@ pub(super) fn symbol(sym: &Node, owner: &str, number: u16, style: u16) -> Result
             });
             if let Some(vertices) = separate_outline {
                 strokes.push(SymbolStroke {
+                    ink: Default::default(),
                     id: id(owner, "graphic", &strokes.len().to_string()),
                     vertices,
                     width,

@@ -128,6 +128,7 @@ pub(super) fn symbol(
         let f: Vec<_> = raw.split('~').collect();
         let mut stroke = |vertices, width, filled| {
             artwork.push(SymbolStroke {
+                ink: Default::default(),
                 id: id(key, "stroke", &format!("{i}/{}", artwork.len())),
                 vertices,
                 width,

@@ -137,6 +137,7 @@ fn polygon(node: &Node, owner: &str, kind: &str, index: usize) -> Result<SymbolS
         "invalid filled polygon"
     );
     Ok(SymbolStroke {
+        ink: Default::default(),
         id: id(owner, kind, &index.to_string()),
         vertices,
         width,
@@ -427,6 +428,7 @@ fn custom_paste(node: &Node, owner: &str, paths: &mut Vec<SymbolStroke>) -> Resu
             *p = Point::new(offset.x + delta.x, offset.y + delta.y);
         }
         paths.push(SymbolStroke {
+            ink: Default::default(),
             id: id(owner, "paste-path", &paths.len().to_string()),
             vertices,
             width,
@@ -602,6 +604,7 @@ pub(super) fn footprint(fp: &Node, owner: &str, notices: &mut Vec<String>) -> Re
                 let width = mm(node.one("stroke")?.value("width")?)?;
                 ensure!(width > 0, "invalid paste arc width");
                 paste_artwork.push(SymbolStroke {
+                    ink: Default::default(),
                     id: id(owner, "paste-path", &paste_artwork.len().to_string()),
                     vertices: footprint_arc(node)?,
                     width,
