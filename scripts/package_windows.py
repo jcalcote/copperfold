@@ -16,7 +16,7 @@ README = """Copperfold Windows x64 desktop preview
 Extract the entire ZIP into a writable folder. Double-click copperfold.exe for the
 Projects window. Open Catalog Power IO.cmd launches the
 new catalog board with its embedded LED, headers and resistor. Open Power IO.cmd
-launches the original routed example.
+launches the routed preview example.
 The example opens on its schematic sheet. Click power_io.edapcb to see the routed
 board. In the PCB editor, Ctrl+W starts interactive routing and Esc cancels it.
 To reopen the project, use the same launcher. Your edits are saved in Power IO.
@@ -51,7 +51,7 @@ def package(executable, destination, report=True):
     destination.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(destination, "w", zipfile.ZIP_DEFLATED) as archive:
         archive.write(executable, "copperfold.exe")
-        for fixture, folder in [("power_io_routed", "Power IO"), ("catalog_power_io", "Catalog Power IO")]:
+        for fixture, folder in [("power_io_preview", "Power IO"), ("catalog_power_io", "Catalog Power IO")]:
             for path in example_documents(fixture):
                 archive.write(path, f"{folder}/{path.name}")
         catalog_launch = LAUNCH.replace("Power IO", "Catalog Power IO").replace("power_io.edaproj", "design.edaproj")

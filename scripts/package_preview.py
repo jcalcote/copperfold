@@ -132,7 +132,7 @@ def main():
                                        CFBundleShortVersionString=version), f)
             shutil.copyfile(exe, install)
             install.chmod(0o755)
-            for fixture, folder in [("power_io_routed", "Power IO"), ("catalog_power_io", "Catalog Power IO")]:
+            for fixture, folder in [("power_io_preview", "Power IO"), ("catalog_power_io", "Catalog Power IO")]:
                 (stage / folder).mkdir()
                 for path in example_documents(fixture):
                     shutil.copyfile(path, stage / folder / path.name)

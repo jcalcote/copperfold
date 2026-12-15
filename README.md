@@ -32,11 +32,11 @@ Power IO has 17 components and seven nets on a 50 × 30 mm board. From a Linux o
 
 ```sh
 board_dir=$(mktemp -d)
-cp fixtures/power_io_routed/*.eda* "$board_dir/"
+cp fixtures/power_io_preview/*.eda* "$board_dir/"
 cargo run --locked -p copperfold -- "$board_dir/power_io.edaproj"
 ```
 
-On Windows, copy the `fixtures/power_io_routed` directory and open its `power_io.edaproj` from Copperfold.
+On Windows, copy the `fixtures/power_io_preview` directory and open its `power_io.edaproj` from Copperfold.
 
 1. Right-click the schematic tab and choose **Split Vertical**. In the schematic, choose **Tools → Cross Probe** and click pin 1 of **J3**. The PCB pane centers on its +5V pad. Press **Esc** to leave the tool.
 2. Open **fabrication.edaoutjob** from Projects. Choose **Generate content** under **Output Container** and inspect the generated files.
