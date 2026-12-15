@@ -297,7 +297,16 @@ fn reference_style(fp: &Node, c: &BoardComponent) -> Result<Option<DesignatorSty
     if c.bottom {
         offset.x = -offset.x;
     }
-    let absolute = angle(at.atom(3).unwrap_or("0"))?;
+    // KiCad's stored angle can differ from the angle it actually plots.
+    // "unlocked" opts out of Keep Upright, including the legacy inline form.
+    let raw = at.atom(3).unwrap_or("0");
+    let stored = angle(if raw == "unlocked" { "0" } else { raw })?;
+    let unlocked = matches!(n.value("unlocked"), Ok("yes" | "true" | "1"))
+        || raw == "unlocked"
+        || at.atom(4).ok() == Some("unlocked");
+    // Resolve in board coordinates before calculating the local baseline and
+    // anchor so a half-turn leaves the reference centered at the source point.
+    let absolute = if unlocked { stored } else { stored % 180 };
     let rotation = if c.bottom {
         (360 + c.rotation - absolute) % 360
     } else {
@@ -479,4 +488,47 @@ pub fn suggested_link(s: &ProjectState) -> Option<(String, Track)> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn reference_uses_plotted_angle_and_preserves_center_on_both_sides() {
+        let mut component = BoardComponent {
+            pending_gate_swap: None,
+            id: Id::new_v4(),
+            legend: None,
+            source_component_id: Id::new_v4(),
+            footprint_id: Id::new_v4(),
+            position: Point::default(),
+            rotation: 0,
+            bottom: false,
+            designator: "R50".into(),
+        };
+        for bottom in [false, true] {
+            component.bottom = bottom;
+            let layer = if bottom { "B.SilkS" } else { "F.SilkS" };
+            for rotation in [0, 90, 180, 270] {
+                component.rotation = rotation;
+                let style = |angle: &str, extra: &str| {
+                    let fp=Node::parse(&format!(r#"(footprint "test" (property "Reference" "R50" (at -2.5 0.1 {angle}) {extra} (layer "{layer}") (effects (font (size 1 1) (thickness 0.15)))))"#)).unwrap();
+                    reference_style(&fp, &component).unwrap().unwrap()
+                };
+                for (stored, visible) in [("180", "0"), ("270", "90"), ("-90", "90")] {
+                    let upright = style(visible, "(unlocked yes)");
+                    assert_eq!(style(stored, ""), upright);
+                    assert_eq!(style(stored, "(unlocked no)"), upright);
+                    let literal = style(stored, "(unlocked yes)");
+                    assert_eq!(literal, style(&format!("{stored} unlocked"), ""));
+                    assert_eq!((literal.rotation + 180) % 360, upright.rotation);
+                    assert_eq!(
+                        literal.offset.x + upright.offset.x,
+                        2 * mm(if bottom { 2.5 } else { -2.5 }).unwrap()
+                    );
+                    assert_eq!(literal.offset.y + upright.offset.y, -2 * mm(0.1).unwrap());
+                }
+            }
+        }
+    }
 }

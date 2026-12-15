@@ -695,3 +695,12 @@ Checked [Altium 3D navigation and projection](https://www.altium.com/documentati
 | --- | --- |
 | Design result | On a disposable Power IO board, captured the same shallow front view in [perspective](../verification/pcb-views/perspective.png) and [orthographic](../verification/pcb-views/orthographic.png). Only perspective narrowed the distant edge. Tests cover equal isometric axis lengths, projection preservation, convergence, principal-angle snapping and keypad versus number row. No design edits. |
 | Interaction | Opened PCB and pressed 3. With Num Lock enabled, Num 7 aligned front, Ctrl+Num 3 showed a side elevation, Num 0 restored isometric and number-row 0 restored top. Opened View → 3D View Control and chose Isometric. Used the toolbar selector and a front preset, then 2 and 3. Perspective stayed selected. Other key and menu combinations, Num Lock off, Windows, macOS and an Altium session remain unverified. |
+
+### Import footprint reference orientation · 2026-12-14 · Linux
+
+[Source rules and Altium references](kicad-project-import.md#footprint-reference-orientation--2026-12-14).
+
+| Check | Evidence |
+| --- | --- |
+| Design result | Compared an independent KiCad CLI 10.0.6 front silk SVG of the KiCad 9 HVACcine board with the first glyph stroke direction of each visible reference after native reopen. All 204 matched. Applied 37 horizontal and nine vertical corrections to a separate mechanical review copy. No other design data changed. Output generation passed. Checked the top silk Gerber for positive X strokes in all six R49–R54 labels. Tests cover both sides, four component rotations, center preservation and explicit opt-out. |
+| Interaction | Opened the corrected review copy on isolated X11, double-clicked PCB1, pressed 3 then 0 and zoomed with Page Up. The six references above D9–D11 were upright together. Used the shared import engine directly. Import Wizard entry and other platforms were not exercised for this fix. |
