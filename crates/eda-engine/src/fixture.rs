@@ -516,7 +516,7 @@ fn build_power_io(starter_library: bool) -> ProjectState {
         id: Id::new_v4(),
         revision: 0,
         board: Board {
-            legend_fills: vec![],
+            graphics: vec![],
             via_tenting: [false; 2],
             legend: vec![],
             pours: Default::default(),

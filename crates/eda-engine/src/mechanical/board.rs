@@ -133,8 +133,10 @@ pub(super) fn build(s: &ProjectState, t: f64) -> Result<(Vec<Surface>, Vec<Area>
                     }))
                 }
             };
-        for fill in &s.pcb.board.legend_fills {
-            if fill.bottom == (bit == 2) {
+        for fill in &s.pcb.board.graphics {
+            if fill.material == eda_model::pcb::GraphicMaterial::Overlay
+                && fill.bottom == (bit == 2)
+            {
                 for triangle in &fill.triangles {
                     stroke(&mut silk, triangle, true, 0);
                 }

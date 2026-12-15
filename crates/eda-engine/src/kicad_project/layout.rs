@@ -98,7 +98,7 @@ pub fn convert_project(path: &Path) -> Result<(ProjectState, Conversion)> {
     let board = &mut state.pcb;
     board.board.outline = outline;
     board.board.legend = artwork(&doc, origin, &mut report.notices)?;
-    silk_polygons(
+    graphic_polygons(
         &mut board.board,
         &doc,
         "gr_poly",
@@ -129,8 +129,9 @@ pub fn convert_project(path: &Path) -> Result<(ProjectState, Conversion)> {
                     fp.children("pad").next().is_none(),
                     "Unlinked electrical footprint {name}"
                 );
+                let start = board.board.graphics.len();
                 let count = if fp.children("fp_poly").next().is_some() {
-                    silk_polygons(
+                    graphic_polygons(
                         &mut board.board,
                         fp,
                         "fp_poly",
@@ -140,7 +141,20 @@ pub fn convert_project(path: &Path) -> Result<(ProjectState, Conversion)> {
                 } else {
                     0
                 };
-                report.notices.insert(format!("Review unlinked graphic footprint {} ({count} silk polygons retained, other primitives omitted)",fp.atom(1)?));
+                // Independent islands in a padless logo move as one per face.
+                let mut grouped: Vec<eda_model::pcb::BoardGraphic> = vec![];
+                for g in board.board.graphics.drain(start..) {
+                    if let Some(existing) = grouped
+                        .iter_mut()
+                        .find(|q| q.bottom == g.bottom && q.material == g.material)
+                    {
+                        existing.triangles.extend(g.triangles);
+                    } else {
+                        grouped.push(g);
+                    }
+                }
+                board.board.graphics.extend(grouped);
+                report.notices.insert(format!("Review unlinked graphic footprint {} ({count} graphic polygons retained, other primitives omitted)",fp.atom(1)?));
             }
             continue;
         }
@@ -365,21 +379,21 @@ fn triangulate(points: &[Point]) -> Result<Vec<[Point; 3]>> {
             }
             xy.extend(contour.into_iter().flatten());
         }
-        let indices = earcutr::earcut(&xy, &holes, 2).context("triangulating silk polygon")?;
+        let indices = earcutr::earcut(&xy, &holes, 2).context("triangulating graphic polygon")?;
         ensure!(
             earcutr::deviation(&xy, &holes, 2, &indices) < 1e-8,
-            "incomplete silk polygon"
+            "incomplete graphic polygon"
         );
         let point = |i: usize| Point::new(xy[2 * i].round() as i64, xy[2 * i + 1].round() as i64);
         for t in indices.as_chunks::<3>().0 {
             triangles.push([point(t[0]), point(t[1]), point(t[2])]);
         }
     }
-    ensure!(!triangles.is_empty(), "empty silk polygon");
+    ensure!(!triangles.is_empty(), "empty graphic polygon");
     Ok(triangles)
 }
 
-fn silk_polygons(
+fn graphic_polygons(
     board: &mut eda_model::pcb::Board,
     parent: &Node,
     tag: &str,
@@ -388,18 +402,27 @@ fn silk_polygons(
 ) -> Result<usize> {
     let mut count = 0;
     for poly in parent.children(tag) {
-        let bottom = match poly.value("layer")? {
-            "F.SilkS" => false,
-            "B.SilkS" => true,
+        use eda_model::pcb::GraphicMaterial::*;
+        let (bottom, material) = match poly.value("layer")? {
+            "F.SilkS" => (false, Overlay),
+            "B.SilkS" => (true, Overlay),
+            "F.Cu" => (false, Copper),
+            "B.Cu" => (true, Copper),
+            "F.Mask" => (false, SolderMask),
+            "B.Mask" => (true, SolderMask),
             _ => continue,
         };
+        ensure!(
+            material != Copper || poly.children("net").all(|n| n.atom(1).ok() == Some("0")),
+            "Review net-assigned graphic copper"
+        );
         let mut vertices = vec![];
         for p in poly.one("pts")?.items().iter().skip(1) {
-            ensure!(p.atom(0)? == "xy", "unsupported silk polygon vertex");
+            ensure!(p.atom(0)? == "xy", "unsupported graphic polygon vertex");
             let d = rotate(xy(p)?, rotation, false);
             vertices.push(Point::new(offset.x + d.x, offset.y + d.y));
         }
-        ensure!(vertices.len() >= 3, "invalid silk polygon");
+        ensure!(vertices.len() >= 3, "invalid graphic polygon");
         let width = mm(poly.one("stroke")?.value("width")?.parse()?)?;
         let filled = match poly.value("fill")? {
             "yes" | "solid" => true,
@@ -408,10 +431,15 @@ fn silk_polygons(
         };
         ensure!(
             width >= 0 && (filled || width > 0),
-            "invalid silk polygon stroke"
+            "invalid graphic polygon stroke"
+        );
+        ensure!(
+            material == Overlay || width == 0,
+            "Review stroked copper or mask graphic polygon"
         );
         if filled {
-            board.legend_fills.push(eda_model::pcb::LegendFill {
+            board.graphics.push(eda_model::pcb::BoardGraphic {
+                material,
                 id: Id::new_v4(),
                 bottom,
                 triangles: triangulate(&vertices)?,

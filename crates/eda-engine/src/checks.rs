@@ -640,25 +640,144 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
         .iter()
         .map(|p| (p.id, p.component_id))
         .collect();
+    let graphic_ids: HashSet<_> = state.pcb.board.graphics.iter().map(|g| g.id).collect();
+    let holes = crate::geometry::nonplated_holes(state);
+    let mut reported = HashSet::new();
+    // Group by owner first so a detailed graphic never compares its own
+    // triangles with one another. Use the X extent to reject distant marks.
+    let mut regions_by_owner = HashMap::new();
+    for r in art
+        .regions
+        .iter()
+        .filter(|r| !r.legend && !r.points.is_empty())
+    {
+        let left = r.points.iter().map(|p| p.x).min().unwrap() - r.width / 2;
+        let right = r.points.iter().map(|p| p.x).max().unwrap() + r.width / 2;
+        regions_by_owner
+            .entry((r.id, r.bit))
+            .or_insert_with(Vec::new)
+            .push((left, right, r));
+    }
+    for group in regions_by_owner.values_mut() {
+        group.sort_by_key(|v| v.0);
+    }
     for region in art.regions.iter().filter(|r| !r.legend) {
         let poly: Vec<P> = region.points.iter().copied().map(Into::into).collect();
+        let graphic = graphic_ids.contains(&region.id);
+        let edges = || {
+            poly.iter()
+                .zip(poly.iter().cycle().skip(1))
+                .map(|(&a, &b)| Shape::Capsule(a, b, region.width as f64 / 2.))
+        };
+        let distance = |shape: Shape| {
+            if crate::geometry::inside_polygon(shape.center().into(), &poly) {
+                0.
+            } else {
+                edges()
+                    .map(|edge| separation(edge, shape))
+                    .fold(f64::INFINITY, f64::min)
+            }
+        };
+        if graphic {
+            let at = region.points[0];
+            if edges().any(|edge| {
+                let (inside, d) = board_distance(edge, &outline);
+                !inside || d < rules.board_edge_clearance as f64
+            }) && reported.insert((region.id, state.pcb.board.id))
+            {
+                findings.push(located(
+                    finding(
+                        "DRC_BOARD_EDGE",
+                        document_id,
+                        vec![region.id],
+                        "Copper graphic crosses the board edge or its clearance".into(),
+                    ),
+                    at,
+                ));
+            }
+            for h in &holes {
+                if distance(Shape::Circle(h.position.into(), h.diameter as f64 / 2.))
+                    < rules.drill_copper_clearance as f64
+                    && reported.insert((region.id, h.id))
+                {
+                    findings.push(located(
+                        finding(
+                            "DRC_DRILL_COPPER",
+                            document_id,
+                            vec![region.id, h.id],
+                            "Copper graphic too close to mounting hole".into(),
+                        ),
+                        at,
+                    ));
+                }
+            }
+            let left = region.points.iter().map(|p| p.x).min().unwrap() - rules.copper_clearance;
+            let right = region.points.iter().map(|p| p.x).max().unwrap() + rules.copper_clearance;
+            for r in regions_by_owner
+                .iter()
+                .filter(|&(&(id, bit), _)| {
+                    bit == region.bit
+                        && id != region.id
+                        && (!graphic_ids.contains(&id) || id < region.id)
+                })
+                .flat_map(|(_, v)| {
+                    v.iter()
+                        .take_while(|r| r.0 <= right)
+                        .filter(|r| r.1 >= left)
+                        .map(|r| r.2)
+                })
+            {
+                if reported.contains(&(region.id, r.id)) {
+                    continue;
+                }
+                let other: Vec<P> = r.points.iter().copied().map(Into::into).collect();
+                if crate::geometry::inside_polygon(at.into(), &other)
+                    || other
+                        .iter()
+                        .zip(other.iter().cycle().skip(1))
+                        .any(|(&a, &b)| {
+                            distance(Shape::Capsule(a, b, r.width as f64 / 2.))
+                                < rules.copper_clearance.max(1) as f64
+                        })
+                {
+                    reported.insert((region.id, r.id));
+                    findings.push(located(
+                        finding(
+                            "DRC_CLEARANCE",
+                            document_id,
+                            vec![region.id, r.id],
+                            "Copper graphic violates region clearance".into(),
+                        ),
+                        at,
+                    ));
+                }
+            }
+        }
         for other in shapes.iter().filter(|c| {
             c.layers & region.bit != 0
                 && c.object_id != region.id
                 && (region.net.is_none() || c.net_id != region.net)
         }) {
-            let gap = if crate::geometry::inside_polygon(other.shape.center().into(), &poly) {
-                0.
-            } else {
-                poly.iter()
-                    .zip(poly.iter().cycle().skip(1))
-                    .map(|(&a, &b)| {
-                        separation(Shape::Capsule(a, b, region.width as f64 / 2.), other.shape)
-                    })
-                    .fold(f64::INFINITY, f64::min)
-            };
+            if graphic
+                && let Some((center, radius)) = other.drill
+                && distance(Shape::Circle(center, radius)) < rules.drill_copper_clearance as f64
+                && reported.insert((other.object_id, region.id))
+            {
+                findings.push(located(
+                    finding(
+                        "DRC_DRILL_COPPER",
+                        document_id,
+                        vec![region.id, other.object_id],
+                        "Drill too close to copper graphic".into(),
+                    ),
+                    other.shape.center(),
+                ));
+            }
+            let gap = distance(other.shape);
             let required = rules.copper_clearance.max(other.clearance);
-            if gap.round() < required as f64 {
+            if (gap.round() < required as f64 || gap <= 0.)
+                && (!graphic || reported.insert((region.id, other.object_id)))
+            {
                 findings.push(located(
                     measured_finding(
                         "DRC_CLEARANCE",
@@ -666,7 +785,7 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
                         vec![region.id, other.object_id],
                         gap,
                         required,
-                        "footprint copper region clearance",
+                        "copper region clearance",
                     ),
                     other.shape.center(),
                 ));

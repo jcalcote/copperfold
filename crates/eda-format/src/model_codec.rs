@@ -1305,11 +1305,11 @@ pub fn encode_pcb(model: &Pcb) -> Result<NativeDocument, FormatError> {
             ));
         }
         encode_faces(&mut fields, model.board.via_tenting);
-        if !model.board.legend_fills.is_empty() {
+        if !model.board.graphics.is_empty() {
             fields.push(field(
                 7,
                 5,
-                serde_json::to_vec(&model.board.legend_fills)
+                serde_json::to_vec(&model.board.graphics)
                     .map_err(|e| FormatError::Invalid(e.to_string()))?,
             ));
         }
@@ -1478,7 +1478,7 @@ pub fn decode_pcb(doc: &NativeDocument) -> Result<Pcb, FormatError> {
     }
     let board = Board {
         via_tenting: decode_faces(board_rows[0])?,
-        legend_fills: optional(board_rows[0], 7, 5)?
+        graphics: optional(board_rows[0], 7, 5)?
             .map(serde_json::from_slice)
             .transpose()
             .map_err(|e| FormatError::Invalid(e.to_string()))?

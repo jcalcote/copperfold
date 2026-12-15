@@ -713,3 +713,12 @@ Checked [Altium 3D navigation and projection](https://www.altium.com/documentati
 | --- | --- |
 | Design result | Restored nine source polygons alone to an HVACcine review copy and checked full state equality after native reload. Gerbonara comparison retained prior top regions and added 2,915 positive regions. Bounds agree with source within 0.0005 mm and summed areas were 25.6724 vs 25.6626 mm² after micron plotting. Synthetic dual-instance test covers rotated back artwork with a cutout, front board polygon, component count and persistence. |
 | Interaction | On isolated Linux X11, double-clicked PCB1 in Projects, saw the syringe in 2D, pressed 3 then 0 and zoomed with Page Up. Top view showed the syringe, barrel openings and spray beside the title. Direct Place → Graphics, context menu, P then H, placement preview, cancel and Union editing remain open. Alternate view entries unverified. |
+
+### Editable PCB graphics · Linux · 2026-12-14
+
+[Reference documents and interaction differences](board-graphics.md) and [ADR 0024](../adr/0024-board-graphics.md).
+
+| Check | Evidence |
+| --- | --- |
+| Design result | On a disposable routed Power IO project placed a C from a synthetic SVG, dragged and rotated it onto copper, added a separate overlay C and copied the copper to top mask. Saved, reopened and inspected in 3D. Gerbonara independently read six identical top copper and top mask regions, zero bottom mask regions. DRC was clean. Regression tests cover four formats, transparency, bottom copper/mask plot isolation, collision, edge clearance, persistence and undo. A fresh HVACcine translation grouped the syringe into one graphic with all 3042 prior triangles unchanged. |
+| Interaction | On isolated Linux X11 exercised Place → Graphics, right-click → Place → Graphics and P then H. Verified first corner prompt, rubber band, opposite corner dialog, typed SVG path, Enter, preview, OK, drag, Enter and double-click editing, rotation, layer selection, aligned copy, Delete, Ctrl+Z, Ctrl+S, reopening, 3 then 0, and Escape cancellation. Fixed missing pad display during placement. Final build rechecked active copper default and cancellation. Native Browse, width control and Edit Graphic list unverified interactively. Windows, macOS and live Altium comparison unverified. |

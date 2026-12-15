@@ -107,6 +107,7 @@ fn settings(ui: &mut egui::Ui, z: &mut Polygon, s: &ProjectState) {
 }
 impl DesktopApp {
     pub(super) fn polygon_place(&mut self, ui: &mut egui::Ui) {
+        self.graphic_menu(ui);
         for (label, kind) in [
             ("Polygon Pour", 0),
             ("Polygon Pour Cutout", 1),
@@ -328,10 +329,7 @@ impl DesktopApp {
         s: &ProjectState,
     ) -> bool {
         if !self.polygon_active() {
-            if self.tool == Tool::Select
-                && !self.polygons.open
-                && !s.pcb.board.pours.polygons.is_empty()
-            {
+            if self.tool == Tool::Select && !self.polygons.open {
                 if r.secondary_clicked() {
                     self.polygons.context = r.hover_pos().and_then(|at| {
                         let point = v.native(at, 0.001);
@@ -356,15 +354,16 @@ impl DesktopApp {
                             .map(|z| z.id)
                     });
                 }
-                if let Some(z) = s
-                    .pcb
-                    .board
-                    .pours
-                    .polygons
-                    .iter()
-                    .find(|z| Some(z.id) == self.polygons.context)
-                {
-                    r.context_menu(|ui| {
+                r.context_menu(|ui| {
+                    ui.menu_button("Place", |ui| self.graphic_menu(ui));
+                    if let Some(z) = s
+                        .pcb
+                        .board
+                        .pours
+                        .polygons
+                        .iter()
+                        .find(|z| Some(z.id) == self.polygons.context)
+                    {
                         ui.menu_button("Polygon Actions", |ui| {
                             for label in [
                                 "Properties…",
@@ -392,8 +391,8 @@ impl DesktopApp {
                                 }
                             }
                         });
-                    });
-                }
+                    }
+                });
             }
             return false;
         }

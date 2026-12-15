@@ -114,6 +114,24 @@ pub fn process_artwork(
     variant: Option<&eda_model::project::AssemblyVariant>,
 ) -> Vec<eda_model::schematic::SymbolStroke> {
     let mut result = Vec::new();
+    if !paste {
+        for g in &state.pcb.board.graphics {
+            if g.material == eda_model::pcb::GraphicMaterial::SolderMask
+                && layer == if g.bottom { 2 } else { 1 }
+            {
+                result.extend(
+                    g.triangles
+                        .iter()
+                        .map(|t| eda_model::schematic::SymbolStroke {
+                            id: g.id,
+                            vertices: t.to_vec(),
+                            width: 0,
+                            filled: true,
+                        }),
+                );
+            }
+        }
+    }
     let defs: HashMap<_, _> = state
         .footprints
         .footprints

@@ -222,7 +222,9 @@ fn two_instances_use_their_saved_annotations_and_board_land_patterns() {
           (footprint "Test:Badge"(property "Reference" "LOGO")(uuid {hole})(layer B.Cu)(at 45 45 90)
             (fp_poly(pts(xy 0 0)(xy 4 0)(xy 4 4)(xy 0 4)(xy 0 0)
               (xy 1 1)(xy 1 3)(xy 3 3)(xy 3 1)(xy 1 1)(xy 0 0))
-              (layer B.SilkS)(stroke(width 0))(fill yes)))
+              (layer B.SilkS)(stroke(width 0))(fill yes))
+            (fp_poly(pts(xy 0 0)(xy 1 0)(xy 0 1))(layer B.Cu)(stroke(width 0))(fill yes))
+            (fp_poly(pts(xy 0 0)(xy 1 0)(xy 0 1))(layer B.Mask)(stroke(width 0))(fill yes)))
           (gr_poly(pts(xy 41 41)(xy 42 41)(xy 41 42))(layer F.SilkS)(stroke(width 0))(fill yes))
           (gr_line(start 41 42)(end 42 42)(layer B.SilkS)(stroke(width 0.15)))
           (segment(start 50 {y})(end 60 {y})(layer {layer})(width 0.2)(net 1))
@@ -241,8 +243,15 @@ fn two_instances_use_their_saved_annotations_and_board_land_patterns() {
         assert_eq!(s.pcb.vias[0].tented, [true, true]);
         assert_eq!(s.pcb.board.legend.len(), 1);
         assert_eq!(s.pcb.components.len(), 2);
-        let fills = &s.pcb.board.legend_fills;
-        assert_eq!(fills.len(), 2);
+        let fills = &s.pcb.board.graphics;
+        assert_eq!(fills.len(), 4);
+        assert_eq!(fills[2].material, eda_model::pcb::GraphicMaterial::Copper);
+        assert_eq!(
+            fills[3].material,
+            eda_model::pcb::GraphicMaterial::SolderMask
+        );
+        assert!(fills[2].bottom && fills[3].bottom);
+        assert_eq!(fills[2].triangles, fills[3].triangles);
         assert!(!fills[0].bottom);
         assert_eq!(fills[0].triangles.len(), 1);
         let badge = &fills[1];

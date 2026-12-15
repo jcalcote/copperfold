@@ -145,6 +145,10 @@ pub enum Command {
         drill: String,
         unit: Unit,
     },
+    SetBoardGraphic {
+        previous: Option<eda_model::pcb::BoardGraphic>,
+        graphic: Option<eda_model::pcb::BoardGraphic>,
+    },
     SetMountingHole {
         #[serde(default)]
         mask_open: Option<[bool; 2]>,
@@ -1920,6 +1924,42 @@ pub(crate) fn apply(
             via.diameter = diameter;
             via.drill = drill;
             Ok((vec![via_id], vec![state.pcb.id], vec![]))
+        }
+        Command::SetBoardGraphic { previous, graphic } => {
+            let graphics = &mut state.pcb.board.graphics;
+            let id = previous
+                .as_ref()
+                .or(graphic.as_ref())
+                .ok_or(EngineError::InvalidGeometry)?
+                .id;
+            let index = graphics.iter().position(|g| g.id == id);
+            if index.map(|i| &graphics[i]) != previous.as_ref() {
+                return Err(EngineError::UnknownId);
+            }
+            if let Some(g) = graphic {
+                if g.id != id
+                    || g.triangles.is_empty()
+                    || g.triangles.len() > 32768
+                    || g.triangles.iter().any(|t| {
+                        let [a, b, c] = *t;
+                        t.iter().any(|p| {
+                            p.x.unsigned_abs() > 40_000_000_000
+                                || p.y.unsigned_abs() > 40_000_000_000
+                        }) || i128::from(b.x - a.x) * i128::from(c.y - a.y)
+                            == i128::from(b.y - a.y) * i128::from(c.x - a.x)
+                    })
+                {
+                    return Err(EngineError::InvalidGeometry);
+                }
+                if let Some(i) = index {
+                    graphics[i] = g;
+                } else {
+                    graphics.push(g);
+                }
+            } else if let Some(i) = index {
+                graphics.remove(i);
+            }
+            Ok((vec![id], vec![state.pcb.id], vec![]))
         }
         Command::SetMountingHole {
             mask_open,

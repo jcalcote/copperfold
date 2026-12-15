@@ -551,8 +551,10 @@ pub fn generate(
                 }
             }
             if silk {
-                for fill in &state.pcb.board.legend_fills {
-                    if fill.bottom == (bit == 2) {
+                for fill in &state.pcb.board.graphics {
+                    if fill.material == eda_model::pcb::GraphicMaterial::Overlay
+                        && fill.bottom == (bit == 2)
+                    {
                         items.extend(fill.triangles.iter().map(|&[a, b, c]| {
                             Item::Region(vec![a.into(), b.into(), c.into(), a.into()])
                         }));

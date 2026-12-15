@@ -79,3 +79,7 @@ The [Altium KiCad importer](https://www.altium.com/documentation/altium-designer
 Apply board origin and footprint quarter-turn placement once. Use the saved polygon side and coordinates. Preserve positive stroke widths as closed lines. Resolve retraced bridges by even-odd fill and triangulate the remaining ink, keeping cutouts transparent even over other ink. Move Board translates the result. Both PCB views and perimeter-clipped silk plots use the same geometry. Review notices give polygon counts. Other standalone footprint primitives remain omitted. Only straight polygon edges are supported.
 
 Direct image placement remains open. The reference interaction is Place → Graphics from the menu or context menu (P, H), two corners, then file selection and Import Image with inversion, quality and optional Union. Fit proportionally and support dragging and resizing the union.
+
+### Editable graphic materials · 2026-12-14
+
+[PCB graphics](board-graphics.md) supersedes the earlier placement backlog. Import filled, straight-edged gr_poly and padless unlinked fp_poly on F/B.SilkS, F/B.Cu and F/B.Mask. Group filled islands of each unlinked footprint by face and material for editing. Earlier imported objects stay independent until reimport. Positive-width silk strokes remain separate. Stroked mask and copper polygons or assigned copper nets require review and halt conversion.

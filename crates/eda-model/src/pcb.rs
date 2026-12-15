@@ -2,6 +2,15 @@ use crate::project::Constraint;
 use crate::{Id, Point};
 use serde::{Deserialize, Serialize};
 
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GraphicMaterial {
+    #[default]
+    Overlay,
+    Copper,
+    SolderMask,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Layer {
@@ -13,17 +22,19 @@ pub enum Layer {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct LegendFill {
+pub struct BoardGraphic {
+    #[serde(default)]
+    pub material: GraphicMaterial,
     pub id: Id,
     pub bottom: bool,
-    /// Positive ink only. Cutouts are spaces between triangles.
+    /// Positive geometry. Mask graphics open the solder mask. Cutouts are spaces between triangles.
     pub triangles: Vec<[Point; 3]>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Board {
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub legend_fills: Vec<LegendFill>,
+    #[serde(default, alias = "legend_fills", skip_serializing_if = "Vec::is_empty")]
+    pub graphics: Vec<BoardGraphic>,
     #[serde(default)]
     pub legend: Vec<crate::schematic::LegendLine>,
     pub id: Id,

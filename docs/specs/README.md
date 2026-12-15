@@ -7,6 +7,7 @@ These specifications turn the Altium Designer clone goal into observable behavio
 | [Reference sources and comparison boundary](reference-provenance.md) | Project research boundary | Public-document provenance and gate before any live Altium product/output use. |
 | [Desktop design environment](design-environment.md) | Chapter reviewed 2026-12-02 | Cross-editor gestures, document and panel lifecycle, selection, acceptance checks and later topic inventory. |
 | [Desktop workflow and interaction](ui.md) | Draft evidence baseline | Altium-documented first-board journey and first-slice desktop obligations. |
+| [PCB graphics](board-graphics.md) | Implemented subset | Place, edit and plot artwork on both faces. |
 | [Project version control](version-control.md) | Implemented subset | Local Git, visual revision review, recovery, branches and manufacturing releases. |
 | [Custom components](component-authoring.md) | Implemented subset | Author symbol, footprint, 3D bodies and simulation model, check assignments and reuse. |
 | [Mechanical integration](mechanical.md) | Implemented subset | Attach STEP bodies, inspect PCB geometry, screen clearance and export assemblies. |

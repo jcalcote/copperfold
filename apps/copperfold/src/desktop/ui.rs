@@ -8,6 +8,7 @@ mod cross_select;
 mod diagnostics;
 mod eco_dialog;
 mod eco_nets;
+mod graphics;
 mod hierarchy;
 mod history;
 mod holes;
@@ -323,6 +324,7 @@ pub struct DesktopApp {
     designator_editor: Option<designators::Editor>,
     plotted_legend: bool,
     assembly_overlay: bool,
+    graphics: graphics::Graphics,
     holes: holes::HoleEditor,
     measurement: measure::Measurement,
     via_draft: Option<placement::ViaDraft>,
@@ -547,6 +549,7 @@ impl DesktopApp {
             designator_editor: None,
             plotted_legend: false,
             assembly_overlay: false,
+            graphics: Default::default(),
             holes: Default::default(),
             measurement: Default::default(),
             via_draft: None,
@@ -897,6 +900,7 @@ impl DesktopApp {
     }
 
     fn reset_editor_interaction(&mut self) {
+        self.graphics = Default::default();
         self.simulation.cancel_probe();
         self.polygons = Default::default();
         self.place_accelerator = false;
@@ -3715,7 +3719,8 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                 self.grid,
                 self.dragging,
             );
-            if self.polygon_canvas(ui, &response, &painter, &view, &state) {
+            if !self.graphics.busy() && self.polygon_canvas(ui, &response, &painter, &view, &state)
+            {
                 return;
             }
         }
@@ -3935,6 +3940,9 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
         }
         if self.tab == Tab::Pcb {
             draw_pcb_components(&painter, &state, &view, &self.selection, pcb_options);
+            if self.graphic_canvas(ui, &response, &painter, &view, &state) {
+                return;
+            }
             if let Some(target) = copper_target {
                 let center = view.screen(target.position);
                 let color = if self.path.is_empty() || Some(target.net) == self.net {
@@ -4958,6 +4966,9 @@ impl DesktopApp {
         if self.mechanical_keys(ui) {
             return;
         }
+        if self.graphic_keys(ui) {
+            return;
+        }
         if self.drc_dialog || self.net_status_open {
             return;
         }
@@ -5387,6 +5398,7 @@ impl eframe::App for DesktopApp {
         self.close_dialog(ui.ctx());
         self.save_layout_dialog(ui.ctx());
         self.drill_group_dialog(ui.ctx());
+        self.graphic_dialog(ui.ctx());
         self.hole_dialog(ui.ctx());
         self.board_report_dialog(ui.ctx());
         self.net_status_dialog(ui.ctx());
@@ -6976,25 +6988,8 @@ fn draw_pcb_overlay(
     } else {
         HashMap::new()
     };
-    for fill in &state.pcb.board.legend_fills {
-        let side = if fill.bottom {
-            Layer::BottomCopper
-        } else {
-            Layer::TopCopper
-        };
-        if options.mode == LayerMode::Hide && side != options.active {
-            continue;
-        }
-        let color = options.color(side, Color32::from_rgb(230, 170, 80));
-        let mut mesh = egui::Mesh::default();
-        for tri in &fill.triangles {
-            let i = mesh.vertices.len() as u32;
-            for &p in tri {
-                mesh.colored_vertex(view.screen(p), color);
-            }
-            mesh.add_triangle(i, i + 1, i + 2);
-        }
-        painter.add(mesh);
+    for g in &state.pcb.board.graphics {
+        graphics::draw(painter, g, view, options);
     }
     for line in &state.pcb.board.legend {
         let side = if line.bottom {

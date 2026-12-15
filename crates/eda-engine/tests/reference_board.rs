@@ -2869,3 +2869,94 @@ fn deleting_a_sheet_selection_is_atomic_and_undo_restores_bindings() {
     assert_eq!(s.wires, original.schematic.wires);
     assert_eq!(s.bindings, original.schematic.bindings);
 }
+
+#[test]
+fn board_graphics_persist_plot_on_the_selected_layer_and_check_clearance() {
+    use eda_model::pcb::{BoardGraphic, GraphicMaterial::*};
+    let folder = copy_golden_project("power_io_routed");
+    let project = folder.join("power_io.edaproj");
+    let mut engine = Engine::new(load_project(&project).unwrap());
+    let a = Point::new(3_000_000, 9_000_000);
+    let make = |material, bottom| BoardGraphic {
+        id: Id::new_v4(),
+        material,
+        bottom,
+        triangles: vec![[
+            a,
+            Point::new(a.x + 200_000, a.y),
+            Point::new(a.x, a.y + 200_000),
+        ]],
+    };
+    let mut insert = |g: BoardGraphic| {
+        engine
+            .execute(
+                engine.revision(),
+                Command::SetBoardGraphic {
+                    previous: None,
+                    graphic: Some(g),
+                },
+            )
+            .unwrap()
+    };
+    insert(make(Overlay, false));
+    insert(make(SolderMask, true));
+    let copper = make(Copper, true);
+    let edit = insert(copper.clone());
+    assert!(checks::drc(engine.snapshot()).is_empty());
+    let out = folder.join("new-output");
+    export::generate(engine.snapshot(), engine.revision(), &out).unwrap();
+    let regions = |layer: &str| {
+        std::fs::read_to_string(out.join(format!("{layer}.gbr")))
+            .unwrap()
+            .matches("G36*")
+            .count()
+    };
+    assert_eq!(regions("bottom_copper"), 1);
+    assert_eq!(regions("bottom_mask"), 1);
+    assert_eq!(regions("top_mask"), 0);
+    assert_eq!(regions("top_copper"), 0);
+    assert!(regions("top_silkscreen") > 0);
+    save_all(&project, engine.snapshot()).unwrap();
+    let mut state = load_project(&project).unwrap();
+    assert_eq!(
+        state.pcb.board.graphics,
+        engine.snapshot().pcb.board.graphics
+    );
+    engine
+        .execute(
+            engine.revision(),
+            Command::Undo {
+                transaction_id: edit.transaction_id.unwrap(),
+            },
+        )
+        .unwrap();
+    assert_eq!(engine.snapshot().pcb.board.graphics.len(), 2);
+    state.pcb.board.graphics.push(make(Copper, true));
+    assert!(
+        checks::drc(&state)
+            .iter()
+            .any(|f| f.rule_id == "DRC_CLEARANCE" && f.object_ids.contains(&copper.id))
+    );
+    state.pcb.board.graphics.pop();
+    let track = &state.pcb.tracks[0];
+    let p = track.vertices[0];
+    let g = &mut state.pcb.board.graphics[2];
+    g.bottom = track.layer == Layer::BottomCopper;
+    g.triangles[0] = [
+        p,
+        Point::new(p.x + 100000, p.y),
+        Point::new(p.x, p.y + 100000),
+    ];
+    assert!(
+        checks::drc(&state)
+            .iter()
+            .any(|f| f.rule_id == "DRC_CLEARANCE" && f.object_ids.contains(&track.id))
+    );
+    state.pcb.board.graphics[2].triangles[0][0] = Point::new(-1000, 0);
+    assert!(
+        checks::drc(&state)
+            .iter()
+            .any(|f| f.rule_id == "DRC_BOARD_EDGE" && f.object_ids.contains(&copper.id))
+    );
+    std::fs::remove_dir_all(folder).unwrap();
+}
