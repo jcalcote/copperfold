@@ -12,8 +12,37 @@ pub(super) struct Hit {
 pub(super) struct Drag {
     pub id: Id,
     pub field: CaptionField,
-    pub grab: Vec2,
+    grab: Vec2,
     revision: Option<ProjectRevision>,
+}
+
+impl Drag {
+    pub(super) fn position(&self, ui: &egui::Ui, view: &View, pointer: Pos2, grid: f32) -> Point {
+        let step = ui.input(|input| caption_step(&input.events, input.modifiers, grid));
+        view.native_at_step(pointer + self.grab, step)
+    }
+}
+
+fn caption_step(events: &[egui::Event], current: egui::Modifiers, grid: f32) -> i64 {
+    // The modifier keys can come up in the same frame as the mouse button.
+    let keys = events
+        .iter()
+        .rev()
+        .find_map(|event| match event {
+            egui::Event::PointerButton {
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers,
+                ..
+            } => Some(*modifiers),
+            _ => None,
+        })
+        .unwrap_or(current);
+    if keys.ctrl && keys.shift {
+        1
+    } else {
+        grid_native_step(grid)
+    }
 }
 
 impl DesktopApp {
@@ -100,7 +129,7 @@ impl DesktopApp {
                 self.execute(Command::SetSchematicTextPosition {
                     object_id: drag.id,
                     field: drag.field,
-                    position: Some(coordinate(view.native(pos + drag.grab, self.grid))),
+                    position: Some(coordinate(drag.position(ui, view, pos, self.grid))),
                 });
             }
             self.caption_drag = None;
@@ -108,5 +137,33 @@ impl DesktopApp {
             self.caption_drag = None;
         }
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::Modifiers;
+
+    #[test]
+    fn free_caption_drag_tracks_both_modifiers_until_mouse_release() {
+        let grid = 0.5;
+        let step = grid_native_step(grid);
+        let held = Modifiers::CTRL | Modifiers::SHIFT;
+        let free = Modifiers::NONE;
+        for keys in [free, Modifiers::CTRL, Modifiers::SHIFT, held, free] {
+            assert_eq!(
+                caption_step(&[], keys, grid),
+                if keys == held { 1 } else { step }
+            );
+        }
+        let release = |modifiers| egui::Event::PointerButton {
+            pos: Pos2::ZERO,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers,
+        };
+        assert_eq!(caption_step(&[release(held)], free, grid), 1);
+        assert_eq!(caption_step(&[release(free)], held, grid), step);
     }
 }

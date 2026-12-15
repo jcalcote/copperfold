@@ -760,3 +760,11 @@ Linux X11 with software Vulkan, disposable Power IO preview copy. Public [parame
 | --- | --- | --- |
 | Position component text | U1 reference and value moved independently and retained their new locations after Ctrl+S, close and reopen. Engine test covers rotated, mirrored placement, unchanged wires and PCB, reset and undo. | Dragged directly from each text and released on canvas. Double-clicked the moved U1, chose Auto-position designator in Properties and verified only U1 returned. Ctrl+Z restored the moved reference. Direct gesture only. Escape and outside release unverified. |
 | Position rail captions | GND extended down and -5V up. Both names reopened beside their stationary glyphs. Rendering test covers all seven styles and rotated offsets. MCP smoke checks anchor preservation and reset. | Place → Power Port, click, Esc, then drag each name and release. Independent caption motion is a Copperfold extension. Context placement, flag text drag and caption reset through Properties unverified. |
+
+### 2026-12-15 · Temporary caption grid override
+
+[Altium schematic shortcuts, Grids](https://www.altium.com/documentation/altium-designer/shortcut-keys/schematic-editors) reviewed 2026-12-15. Linux X11, software Vulkan, disposable Power IO preview copy.
+
+| Task | Design result | Interaction result |
+| --- | --- | --- |
+| Fine-position schematic text | U1 designator and GND caption saved off-grid. U1 value snapped back to the 0.5 mm grid. All three reopened in place. | Held Ctrl+Shift before dragging GND and pressed it during U1 reference drag. At a fixed pointer the value preview moved off-grid, then returned to its original snapped position on key release. Mouse release committed each preview. Direct gesture, no menu entry. Flag caption and other platforms unverified. |

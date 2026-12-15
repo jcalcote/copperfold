@@ -3691,7 +3691,7 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                     &mut state,
                     drag.id,
                     drag.field,
-                    Some(view.native(pos + drag.grab, self.grid)),
+                    Some(drag.position(ui, &view, pos, self.grid)),
                 );
             }
             let hits = self.paint_sheet(&painter, &state, &view, &self.selection);
@@ -5617,8 +5617,10 @@ impl View {
             + (point - self.rect.center()) * Vec2::new(1., self.camera.vertical) / self.camera.scale
     }
     fn native(&self, point: Pos2, grid: f32) -> Point {
+        self.native_at_step(point, grid_native_step(grid))
+    }
+    fn native_at_step(&self, point: Pos2, step: i64) -> Point {
         let native = self.world_mm(point);
-        let step = grid_native_step(grid);
         let snap = |millimeters: f32| {
             (f64::from(millimeters) * f64::from(NATIVE_PER_MM) / step as f64).round() as i64 * step
         };
