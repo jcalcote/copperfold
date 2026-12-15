@@ -86,33 +86,44 @@ impl DesktopApp {
             }
             v.pending = None;
         }
-        let Some(scene) = &v.scene else {
+        if v.scene.is_none() {
             ui.label(&v.message);
             if ui.button("2D Layout Mode").clicked() {
                 v.active = false
             }
             return;
-        };
+        }
         let mut action = None;
         ui.horizontal_wrapped(|ui| {
             if ui.button("2D   2").clicked() {
                 v.active = false
             }
             if ui.button("Fit").clicked() {
-                v.camera.pan = Vec2::ZERO;
-                v.camera.zoom = 1.
+                v.fit();
             }
-            for (name, tilt) in [
-                ("Top", 0.),
-                ("Bottom", std::f64::consts::PI),
-                ("Front", std::f64::consts::FRAC_PI_2),
+            for (label, o) in [
+                ("Top", Top),
+                ("Bottom", Bottom),
+                ("Front", Front),
+                ("Isometric", Isometric),
             ] {
-                if ui.button(name).clicked() {
-                    v.camera.tilt = tilt;
-                    v.camera.yaw = 0.
+                if ui.button(label).clicked() {
+                    v.orient(o)
                 }
             }
-            ui.toggle_value(&mut v.camera.perspective, "Perspective");
+            ui.menu_button("Views", |ui| v.orientations(ui));
+            egui::ComboBox::from_id_salt("3d_projection")
+                .selected_text(if v.camera.perspective {
+                    "Perspective"
+                } else {
+                    "Orthographic"
+                })
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut v.camera.perspective, false, "Orthographic");
+                    ui.selectable_value(&mut v.camera.perspective, true, "Perspective");
+                })
+                .response
+                .on_hover_text("Projection · independent of view orientation");
             if ui
                 .toggle_value(&mut v.measure, "Measure   Ctrl+M")
                 .changed()
@@ -135,9 +146,10 @@ impl DesktopApp {
                 }
             });
             if ui.button("Export STEP…").clicked() {
-                v.message = export(s, scene)
+                v.message = export(s, v.scene.as_ref().unwrap())
             }
         });
+        let scene = v.scene.as_ref().unwrap();
         ui.horizontal_wrapped(|ui| {
             let before = v.variant;
             egui::ComboBox::from_id_salt("3d_variant")
@@ -385,6 +397,12 @@ impl DesktopApp {
             }
             return true;
         }
+        if self.mechanical.active && self.mechanical.view_key(ui) {
+            return true;
+        }
+        if !self.mechanical.active && self.tool == Tool::Route {
+            return false;
+        }
         for (key, on) in [(egui::Key::Num3, true), (egui::Key::Num2, false)] {
             if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, key)) {
                 self.mode(on);
@@ -613,6 +631,200 @@ impl BodyEditor {
                 5.,
                 Stroke::new(2., Color32::LIGHT_GREEN),
             );
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Orientation {
+    Top,
+    Bottom,
+    Front,
+    Back,
+    Left,
+    Right,
+    Isometric,
+    Flipped,
+    Quarter,
+    Orthogonal,
+}
+use Orientation::{Back, Bottom, Flipped, Front, Isometric, Left, Orthogonal, Quarter, Right, Top};
+use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI};
+
+impl Orientation {
+    const PRESETS: [(Self, &'static str, &'static str); 10] = [
+        (Top, "Top", "0 / Num 1"),
+        (Bottom, "Bottom", "Ctrl+Num 1"),
+        (Left, "Left", "Num 3"),
+        (Right, "Right", "Ctrl+Num 3"),
+        (Front, "Front", "Num 7"),
+        (Back, "Back", "Ctrl+Num 7"),
+        (Isometric, "Isometric", "Num 0"),
+        (Flipped, "Isometric Flipped", "Ctrl+Num 0"),
+        (Quarter, "Top Rotated 90°", "9 / Num 9"),
+        (Orthogonal, "Orthogonal Rotation", "8"),
+    ];
+    fn shortcut(key: egui::Key, pad: bool, ctrl: bool) -> Option<Self> {
+        use egui::Key::{Num0, Num1, Num3, Num7, Num8, Num9};
+        Some(match (pad, key, ctrl) {
+            (false, Num0, false) | (true, Num1, false) => Top,
+            (true, Num1, true) => Bottom,
+            (true, Num3, false) => Left,
+            (true, Num3, true) => Right,
+            (true, Num7, false) => Front,
+            (true, Num7, true) => Back,
+            (true, Num0, false) => Isometric,
+            (true, Num0, true) => Flipped,
+            (_, Num9, false) => Quarter,
+            (false, Num8, false) => Orthogonal,
+            _ => return None,
+        })
+    }
+    fn angles(self, c: &Camera) -> (f64, f64) {
+        let iso = (1. / 3f64.sqrt()).acos();
+        match self {
+            Top => (0., 0.),
+            Bottom => (0., PI),
+            Front => (0., FRAC_PI_2),
+            Back => (PI, FRAC_PI_2),
+            Left => (FRAC_PI_2, FRAC_PI_2),
+            Right => (-FRAC_PI_2, FRAC_PI_2),
+            Isometric => (FRAC_PI_4, iso),
+            Flipped => (FRAC_PI_4, PI - iso),
+            Quarter => (FRAC_PI_2, 0.),
+            Orthogonal => {
+                let snap = |a: f64| (a / FRAC_PI_2).round() * FRAC_PI_2;
+                let (s, k) = c.tilt.sin_cos();
+                let yaw = snap(c.yaw);
+                let tilt = if k.abs() >= s.abs() * (c.yaw - yaw).cos() {
+                    if k < 0. { PI } else { 0. }
+                } else {
+                    FRAC_PI_2.copysign(s)
+                };
+                (yaw, tilt)
+            }
+        }
+    }
+}
+impl View3d {
+    fn orient(&mut self, o: Orientation) {
+        (self.camera.yaw, self.camera.tilt) = o.angles(&self.camera);
+        self.fit();
+    }
+    fn fit(&mut self) {
+        self.camera.pan = Vec2::ZERO;
+        self.camera.zoom = 1.;
+        if let (Some(scene), Some(frame)) = (&self.scene, &self.frame) {
+            frame.fit(&mut self.camera, scene.bounds);
+        }
+    }
+    pub(super) fn orientations(&mut self, ui: &mut egui::Ui) {
+        for (o, label, key) in Orientation::PRESETS {
+            if ui
+                .add(egui::Button::new(label).shortcut_text(key))
+                .clicked()
+            {
+                self.orient(o);
+                ui.close();
+            }
+        }
+    }
+    fn view_key(&mut self, ui: &egui::Ui) -> bool {
+        let event = ui.input(|i| {
+            i.events.iter().find_map(|e| {
+                if let egui::Event::Key {
+                    key,
+                    physical_key,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } = e
+                    && !modifiers.shift
+                    && !modifiers.alt
+                    && !modifiers.mac_cmd
+                    && matches!(
+                        key,
+                        egui::Key::Num0
+                            | egui::Key::Num1
+                            | egui::Key::Num2
+                            | egui::Key::Num3
+                            | egui::Key::Num4
+                            | egui::Key::Num6
+                            | egui::Key::Num7
+                            | egui::Key::Num8
+                            | egui::Key::Num9
+                    )
+                {
+                    Some((*key, physical_key.is_none(), *modifiers))
+                } else {
+                    None
+                }
+            })
+        });
+        let Some((key, pad, mods)) = event else {
+            return false;
+        };
+        if let Some(o) = Orientation::shortcut(key, pad, mods.ctrl) {
+            self.orient(o)
+        } else if pad && !mods.ctrl {
+            let step = PI / 6.;
+            match key {
+                egui::Key::Num4 => self.camera.yaw -= step,
+                egui::Key::Num6 => self.camera.yaw += step,
+                egui::Key::Num8 => self.camera.tilt -= step,
+                egui::Key::Num2 => self.camera.tilt += step,
+                _ => return false,
+            }
+            self.camera.tilt = (self.camera.tilt + PI).rem_euclid(2. * PI) - PI;
+        } else {
+            return false;
+        }
+        ui.input_mut(|i| i.consume_key(mods, key));
+        true
+    }
+}
+
+#[cfg(test)]
+mod orientation_tests {
+    use super::*;
+    #[test]
+    fn number_row_and_keypad_have_distinct_commands() {
+        use egui::Key::{Num0, Num1, Num2, Num3, Num7, Num8, Num9};
+        for (key, pad, expected) in [
+            (Num0, false, Top),
+            (Num0, true, Isometric),
+            (Num9, true, Quarter),
+            (Num9, false, Quarter),
+            (Num8, false, Orthogonal),
+        ] {
+            assert_eq!(Orientation::shortcut(key, pad, false), Some(expected));
+        }
+        for (key, normal, reverse) in [
+            (Num1, Top, Bottom),
+            (Num3, Left, Right),
+            (Num7, Front, Back),
+            (Num0, Isometric, Flipped),
+        ] {
+            assert_eq!(Orientation::shortcut(key, true, false), Some(normal));
+            assert_eq!(Orientation::shortcut(key, true, true), Some(reverse));
+        }
+        assert_eq!(Orientation::shortcut(Num2, false, false), None);
+        assert_eq!(Orientation::shortcut(Num3, false, false), None);
+    }
+
+    #[test]
+    fn orientation_preserves_projection_and_clears_residual_angles() {
+        let mut v = View3d::default();
+        for projection in [true, false] {
+            v.camera.perspective = projection;
+            for (o, _, _) in Orientation::PRESETS {
+                v.camera.yaw = 0.018;
+                v.camera.tilt = 1.48;
+                v.orient(o);
+                assert_eq!(v.camera.perspective, projection);
+                if matches!(o, Front | Orthogonal) {
+                    assert_eq!((v.camera.yaw, v.camera.tilt), (0., FRAC_PI_2));
+                }
+            }
         }
     }
 }

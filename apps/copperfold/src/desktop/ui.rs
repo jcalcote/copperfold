@@ -1515,6 +1515,7 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
             ui.menu_button("View", |ui| {
                 if active && self.tab==Tab::Pcb {for (label,on) in [("2D Layout Mode    2",false),("3D Layout Mode    3",true)]{if ui.selectable_label(self.mechanical.active==on,label).clicked(){self.mode(on);ui.close();}}}
                 if active && self.tab==Tab::Pcb{
+                    if self.mechanical.active{ui.menu_button("3D View Control",|ui|self.mechanical.orientations(ui));}
                     ui.menu_button("Connections",|ui|{
                         if ui.button("Show All").clicked(){self.view_connections=true;self.hidden_connections.clear();ui.close();}
                         if ui.button("Hide All").clicked(){

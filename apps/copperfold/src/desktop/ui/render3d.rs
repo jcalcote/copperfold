@@ -15,8 +15,8 @@ pub(super) struct Camera {
 impl Default for Camera {
     fn default() -> Self {
         Self {
-            yaw: -0.24,
-            tilt: 0.63,
+            yaw: std::f64::consts::FRAC_PI_4,
+            tilt: (1. / 3f64.sqrt()).acos(),
             pan: Vec2::ZERO,
             zoom: 1.,
             perspective: false,
@@ -115,6 +115,16 @@ enum Backend {
     },
 }
 impl Frame {
+    pub fn fit(&self, c: &mut Camera, b: Bounds) {
+        let t = Transform::new(*c, b, self.size);
+        let span = sub(b[1], b[0]);
+        for (axis, size) in [(t.right, self.size[0]), (t.up, self.size[1])] {
+            let projected = dot(axis.map(f64::abs), span) * t.scale;
+            if projected > 0. {
+                c.zoom = c.zoom.min(0.86 * size as f64 / projected)
+            }
+        }
+    }
     pub fn renderer_name(&self) -> String {
         match &self.backend {
             Backend::Gpu(g) => g.adapter_name(),
@@ -433,5 +443,39 @@ mod tests {
                 assert!(sub(q, p).iter().all(|d| d.abs() < 1e-8));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod projection_tests {
+    use super::*;
+    #[test]
+    fn shallow_view_converges_only_in_perspective() {
+        for perspective in [true, false] {
+            let camera = Camera {
+                perspective,
+                yaw: 0.,
+                tilt: 1.42,
+                ..Default::default()
+            };
+            let t = Transform::new(camera, [[0., 0., -1.6], [270., 135., 0.]], [1000, 600]);
+            let width = |y| t.project([270., y, 0.])[0] - t.project([0., y, 0.])[0];
+            if perspective {
+                assert!(width(0.) > width(135.))
+            } else {
+                assert_eq!(width(0.), width(135.))
+            }
+        }
+    }
+    #[test]
+    fn default_isometric_axes_have_equal_screen_lengths() {
+        let t = Transform::new(Camera::default(), [[0.; 3], [1.; 3]], [1000, 600]);
+        let len = |v| {
+            let [x, y, _] = sub(t.project(v), t.project([0.; 3]));
+            x.hypot(y)
+        };
+        let x = len([1., 0., 0.]);
+        assert!((x - len([0., 1., 0.])).abs() < 1e-8);
+        assert!((x - len([0., 0., 1.])).abs() < 1e-8);
     }
 }

@@ -27,3 +27,7 @@ unsafe_code = "forbid"
 
 [workspace.lints.clippy]
 all = "deny"
+
+[patch.crates-io]
+# Preserve keypad origin for PCB view shortcuts. See vendor/egui-winit/COPPERFOLD.md.
+egui-winit = { path = "vendor/egui-winit" }

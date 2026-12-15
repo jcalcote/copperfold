@@ -4,7 +4,23 @@ Development build for 0.3.0 · 2026-12-14
 
 ## Inspect a PCB
 
-In the PCB document use **View → 3D Layout Mode** or **3**. **2** returns to 2D. Hold Shift and drag with the right mouse button to orbit around the cursor’s starting point on the top board plane. If that point lies outside the board bounds or the view is edge-on, the center is used. Left drag always rotates about the center. Right drag pans. Roll the wheel to pan vertically or hold Shift to pan horizontally. Ctrl+wheel and Page Up/Down zoom around the cursor. Use **Fit**, **Top**, **Bottom** or **Front** to recover the view. **Perspective** switches away from the default orthographic projection.
+In the PCB document use **View → 3D Layout Mode** or **3**. **2** returns to 2D. Hold Shift and drag with the right mouse button to orbit around the cursor’s starting point on the top board plane. If that point lies outside the board bounds or the view is edge-on, the center is used. Left drag always rotates about the center. Right drag pans. Roll the wheel to pan vertically or hold Shift to pan horizontally. Ctrl+wheel and Page Up/Down zoom around the cursor. Use **Fit** to recenter. The toolbar projection selector displays **Orthographic** or **Perspective**. At the same shallow angle [orthographic](../verification/pcb-views/orthographic.png) keeps parallel edges parallel, while [perspective](../verification/pcb-views/perspective.png) makes distant objects appear smaller. Altium documents the choices without specifying a factory projection on its controls page. Copperfold starts with orthographic projection at an isometric angle. Projection and orientation are independent. Projection survives orientation changes and switching between 2D and 3D in the current session.
+
+### Standard angles
+
+Open **View → 3D View Control** or **Views** in the 3D toolbar. A preset resets pan and fits the board. With Perspective enabled the isometric preset supplies the same camera angles while retaining perspective foreshortening. Use Orthographic for equal axis lengths. Turn Num Lock on for keypad shortcuts.
+
+| Number row | Numeric keypad | Orientation |
+|---|---|---|
+| 0 | Num 1 | Top |
+| | Ctrl+Num 1 | Bottom |
+| | Num 3 / Ctrl+Num 3 | Left / right |
+| | Num 7 / Ctrl+Num 7 | Front / back |
+| | Num 0 / Ctrl+Num 0 | Isometric / flipped |
+| 9 | Num 9 | Top rotated 90° |
+| 8 | | Orthogonal rotation, snapping to the closest principal face and quarter-turn roll |
+
+Num 4/6 rotate horizontally and Num 8/2 vertically by 30°. Number-row 2 returns to layout. The exact snapping rule, initial angle and fit behavior are Copperfold choices. Keypad pan commands and configurable rotation steps remain open.
 
 **Layers** controls substrate, copper, solder mask, silk and bodies. Its footer identifies the active renderer and graphics adapter. A software Vulkan adapter still uses the CPU. **Shift+Z** toggles bodies. The board uses the current outline including concavities, circular bores, vias, mounting holes and plated slots. Layer surfaces use small visual separations. Pours and artwork are derived from the current PCB. A copper void leaves substrate in place. General internal milled contours, plating thickness, inner layers, exact material colors and stackup editing remain open.
 

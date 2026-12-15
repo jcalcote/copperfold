@@ -686,3 +686,12 @@ Reference checked 2026-12-14 against [Altium 3D view controls](https://www.altiu
 | --- | --- |
 | Design result | The wgpu viewport displayed the full assembly with 69 missing and one potential conflict before and after orbit. Selected K2 on the rotated view. The highlight followed K2 in perspective and Ctrl+M resolved two visible surface points and XYZ differences. Camera tests cover the board-plane anchor, projection inversion and center fallback. No project writes. |
 | Interaction | Entered by opening PCB1 and pressing 3. Shift+right drag rotated the board through intermediate views. Layers identified the adapter as software Vulkan. The cursor pivot uses the top board plane within the rectangular board bounds. Directional sphere, axis locks, physical GPU performance, other platforms and alternate entries on this revision remain unverified. |
+
+### Standard 3D angles and projection · 2026-12-14 · Linux X11
+
+Checked [Altium 3D navigation and projection](https://www.altium.com/documentation/altium-designer/pcb/3d-view) on 2026-12-14. See [shortcut table and differences](mechanical.md#standard-angles).
+
+| Check | Evidence |
+| --- | --- |
+| Design result | On a disposable Power IO board, captured the same shallow front view in [perspective](../verification/pcb-views/perspective.png) and [orthographic](../verification/pcb-views/orthographic.png). Only perspective narrowed the distant edge. Tests cover equal isometric axis lengths, projection preservation, convergence, principal-angle snapping and keypad versus number row. No design edits. |
+| Interaction | Opened PCB and pressed 3. With Num Lock enabled, Num 7 aligned front, Ctrl+Num 3 showed a side elevation, Num 0 restored isometric and number-row 0 restored top. Opened View → 3D View Control and chose Isometric. Used the toolbar selector and a front preset, then 2 and 3. Perspective stayed selected. Other key and menu combinations, Num Lock off, Windows, macOS and an Altium session remain unverified. |
