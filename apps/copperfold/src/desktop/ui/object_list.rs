@@ -263,7 +263,7 @@ fn schematic_rows(s: &ProjectState) -> Vec<Row> {
         rows.push(
             Row::new(
                 l.id,
-                "Net label",
+                l.kind(),
                 l.name.clone(),
                 l.position,
                 0,
@@ -335,7 +335,9 @@ impl Row {
             (Tab::Pcb, "Track") => pcb.tracks,
             (Tab::Schematic | Tab::Child(_), "Component") => sch.components,
             (Tab::Schematic | Tab::Child(_), "Wire") => sch.wires,
-            (Tab::Schematic | Tab::Child(_), "Net label") => sch.labels,
+            (Tab::Schematic | Tab::Child(_), "Net Label" | "Power Port" | "Power Flag") => {
+                sch.labels
+            }
             (Tab::Schematic | Tab::Child(_), "Junction") => sch.junctions,
             _ => true,
         }

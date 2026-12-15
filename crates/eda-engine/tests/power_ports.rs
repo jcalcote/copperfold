@@ -1,0 +1,203 @@
+use eda_engine::{Command, Coordinate, Engine, connectivity, eco, fixture, kicad_project};
+use eda_format::project_io::{load_project, save_all};
+use eda_model::{Id, Unit, schematic::PowerStyle::*};
+
+fn mm(x: i32) -> Coordinate {
+    Coordinate {
+        x: x.to_string(),
+        y: "20".into(),
+        unit: Unit::Millimeter,
+    }
+}
+
+#[test]
+fn global_ports_keep_exact_names_and_no_physical_entities() {
+    let mut e = Engine::new(fixture::empty_project("Power"));
+    let parent = e.snapshot().schematic.sheets[0].id;
+    let child = e
+        .execute(
+            e.revision(),
+            Command::AddChildSheet {
+                parent,
+                name: "Supply".into(),
+                position: mm(120),
+            },
+        )
+        .unwrap()
+        .changed_object_ids[0];
+    for sheet_id in [parent, child] {
+        for (i, (name, style)) in [
+            ("GND", Ground),
+            ("AGND", AnalogGround),
+            ("CHASSIS", Chassis),
+            ("EARTH", Earth),
+            ("+3V3", Positive),
+            ("+5V", Positive),
+            ("HVAC_5V", Positive),
+            ("COIL_5V", Positive),
+            ("coil_5v", Positive),
+            ("-5V", Negative),
+            ("PWR_FLAG", Flag),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            e.execute(
+                e.revision(),
+                Command::PlacePowerPort {
+                    sheet_id,
+                    style,
+                    rotation: 90,
+                    position: mm(5 + i as i32 * 8),
+                    name: Some(name.into()),
+                },
+            )
+            .unwrap();
+        }
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("Power.edaproj");
+    save_all(&path, e.snapshot()).unwrap();
+    let s = load_project(&path).unwrap();
+    assert_eq!(s.schematic.labels.len(), 22);
+    for port in &s.schematic.labels {
+        assert!(e.snapshot().schematic.labels.contains(port));
+    }
+    let nets = connectivity::compile(&s);
+    assert_eq!(nets.len(), 10);
+    assert!(
+        nets.iter()
+            .all(|n| n.names.len() == 1 && n.drawing_ids.len() == 2 && n.pins.is_empty())
+    );
+    assert!(
+        s.schematic.components.is_empty()
+            && s.pcb.components.is_empty()
+            && s.schematic.bindings.is_empty()
+    );
+    assert!(eco::propose(&s, e.revision()).rows.is_empty());
+    let id = s
+        .schematic
+        .labels
+        .iter()
+        .find(|l| l.sheet_id == child && l.name == "GND")
+        .unwrap()
+        .id;
+    e.execute(
+        e.revision(),
+        Command::SetPowerPort {
+            label_id: id,
+            position: None,
+            style: Some(AnalogGround),
+            rotation: Some(180),
+            name: Some("AGND".into()),
+        },
+    )
+    .unwrap();
+    let nets = connectivity::compile(e.snapshot());
+    assert_eq!(
+        nets.iter()
+            .find(|n| n.names == ["AGND"])
+            .unwrap()
+            .drawing_ids
+            .len(),
+        3
+    );
+    assert_eq!(
+        nets.iter()
+            .find(|n| n.names == ["GND"])
+            .unwrap()
+            .drawing_ids
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn kicad_stock_names_are_graphics_and_values_are_net_names() {
+    let tmp = tempfile::tempdir().unwrap();
+    let project = tmp.path().join("Power.kicad_pro");
+    let root = Id::new_v4();
+    std::fs::write(&project, "{}").unwrap();
+    let mut sheet = format!("(kicad_sch (uuid {root}) (paper A4)");
+    for (i, (stock, value)) in [
+        ("+5V", "CUSTOM_5V"),
+        ("GND", "RETURN"),
+        ("PWR_FLAG", "PWR_FLAG"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        sheet.push_str(&format!(r##"(symbol (lib_id "power:{stock}")(at {} 10 90)(uuid {})(property Value "{value}")(property Footprint "")(instances (project Power (path "/{root}"(reference "#PWR{i}")(unit 1)))))"##,10+i*10,Id::new_v4()));
+    }
+    sheet.push(')');
+    std::fs::write(project.with_extension("kicad_sch"), sheet).unwrap();
+    let (s, _) = kicad_project::convert_schematic(&project).unwrap();
+    assert!(s.schematic.components.is_empty());
+    assert_eq!(s.schematic.labels.len(), 3);
+    for (i, l) in s.schematic.labels.iter().enumerate() {
+        assert_eq!(l.power.unwrap().style, [Positive, Ground, Flag][i]);
+        assert_eq!(l.power.unwrap().rotation, 90);
+        assert_eq!(l.name, ["CUSTOM_5V", "RETURN", "PWR_FLAG"][i]);
+        assert_eq!(l.global, i != 2);
+    }
+}
+
+#[test]
+fn converting_an_existing_global_preserves_real_parts_and_routing() {
+    let mut s = load_project(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/power_io_preview/power_io.edaproj"),
+    )
+    .unwrap();
+    let label = s
+        .schematic
+        .labels
+        .iter_mut()
+        .find(|l| l.name == "GND")
+        .unwrap();
+    label.global = true;
+    let label_id = label.id;
+    let before = label.clone();
+    let mut engine = Engine::new(s.clone());
+    let result = engine
+        .execute(
+            engine.revision(),
+            Command::SetPowerPort {
+                label_id,
+                style: Some(Ground),
+                name: None,
+                rotation: None,
+                position: None,
+            },
+        )
+        .unwrap();
+    let after = engine.snapshot();
+    let port = after
+        .schematic
+        .labels
+        .iter()
+        .find(|l| l.id == label_id)
+        .unwrap();
+    assert_eq!(
+        (port.name.clone(), port.position),
+        (before.name, before.position)
+    );
+    assert_eq!(port.power.unwrap().style, Ground);
+    assert_eq!(s.schematic.components, after.schematic.components);
+    assert_eq!(s.footprints, after.footprints);
+    assert_eq!(s.pcb, after.pcb);
+    assert_eq!(
+        eda_engine::assembly::bom_csv(&s),
+        eda_engine::assembly::bom_csv(after)
+    );
+    assert!(eco::propose(after, engine.revision()).rows.is_empty());
+    engine
+        .execute(
+            engine.revision(),
+            Command::Undo {
+                transaction_id: result.transaction_id.unwrap(),
+            },
+        )
+        .unwrap();
+    assert_eq!(s.schematic.labels, engine.snapshot().schematic.labels);
+}

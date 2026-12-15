@@ -105,6 +105,8 @@ impl Command {
             Self::MoveSchematicWireSegment { .. } => "Move schematic wire segment",
             Self::DeleteSchematicWire { .. } => "Delete schematic wire",
             Self::PlaceJunction { .. } => "Place junction",
+            Self::PlacePowerPort { .. } => "Place power port",
+            Self::SetPowerPort { .. } => "Edit power port",
             Self::PlaceNetLabel { .. } => "Place net label",
             Self::SetNetLabel { .. } => "Set net label",
             Self::DeleteNetLabel { .. } => "Delete net label",

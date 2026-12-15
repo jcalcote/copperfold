@@ -1,0 +1,19 @@
+# Schematic power ports and ERC flags
+
+Implemented 2026-12-15. Altium's public [schematic connectivity guide](https://www.altium.com/documentation/altium-designer/schematic/creating-circuit-connectivity) describes named power ports, the Place and context menus, style, orientation and repeated placement. Copperfold currently follows the global model with exact spelling. Strict hierarchical scoping and Altium's scope exceptions for explicit sheet ports remain open. The ERC flag is a KiCad interoperability choice.
+
+## Place and edit
+
+Choose **Place → Power Port** from the main or schematic context menu. Choose a ground, positive or negative rail, or **PWR_FLAG**. The hot end of the stem is the electrical anchor. Click a pin or wire, or place first and route with **Ctrl+W** to the anchor. **Space** rotates, **Shift+Space** reverses rotation, **Tab** pauses for Properties, and **Esc** finishes repeated placement. Double-click an existing symbol to change its style, rotation, name or coordinates. Enter commits a name. Use Save All to persist changes.
+
+Ground, analog ground, chassis and earth initially use GND, AGND, CHASSIS and EARTH. Positive presets include +3V3, +5V, HVAC_5V and COIL_5V. The negative preset is -5V. Names are editable independently of appearance. Use the identical name for the same supply on multiple sheets. Ground variants stay separate unless explicitly connected or given the same name. Names cannot be empty or contain leading or trailing whitespace or control characters.
+
+For a legacy global net label, choose **Convert to Power Port** in Properties and select a style. This keeps the ID, name and anchor. Review ERC and the ECO after changes. Existing text provides no reliable indication of which labels used to be power symbols. No automatic migration or recovery of discarded flags occurs. Physical test points remain components.
+
+## Electrical behavior
+
+These are schematic objects with no package, pin binding, footprint or assembly item. A power port can change real pin connectivity and thus existing PCB nets through the normal ECO. A port with no physical pins creates no PCB item. Style and rotation alone have no electrical effect.
+
+Enable **Project Options → Error Reporting → Nets without a driving source** to see the optional undriven-net warning. A flag marks only its compiled net as externally driven. Place one on a wire or visible pin. It supplies no voltage or current for simulation, creates no connection and suppresses no other check. A detached flag or one touching two distinct nets at a crossing gets a floating-anchor finding. Add a junction only when a connection is intended.
+
+See the [MCP tools](mcp.md#power-ports-and-flags), [native representation](native-files.md), [import rules](kicad-project-import.md) and [decision](../adr/0026-power-ports.md).

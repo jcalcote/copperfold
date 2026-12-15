@@ -172,7 +172,52 @@ pub fn erc(state: &ProjectState) -> Vec<Finding> {
         .flat_map(|net| &net.pins)
         .map(|pin| (sheets[&pin.component_id], pin.position))
         .collect();
+    let wire_nets: HashMap<_, _> = nets
+        .iter()
+        .enumerate()
+        .flat_map(|(i, n)| n.drawing_ids.iter().map(move |id| (*id, i)))
+        .collect();
+    let mut driven = HashSet::new();
     for label in &state.schematic.labels {
+        if label.is_power_flag() {
+            // Match after compilation so an annotation cannot solder a crossing.
+            let mut attached: HashSet<_> = nets
+                .iter()
+                .enumerate()
+                .filter(|(_, net)| {
+                    net.pins.iter().any(|p| {
+                        !p.hidden
+                            && sheets[&p.component_id] == label.sheet_id
+                            && p.position == label.position
+                    })
+                })
+                .map(|(i, _)| i)
+                .collect();
+            for wire in &state.schematic.wires {
+                if wire.sheet_id == label.sheet_id
+                    && wire.vertices.windows(2).any(|pair| {
+                        crate::connectivity::on_segment(label.position, pair[0], pair[1])
+                    })
+                    && let Some(&i) = wire_nets.get(&wire.id)
+                {
+                    attached.insert(i);
+                }
+            }
+            if attached.len() == 1 {
+                driven.extend(attached);
+            } else {
+                findings.push(located(
+                    finding(
+                        "ERC_FLOATING_NET_LABEL",
+                        document_id,
+                        vec![label.id],
+                        "Power flag needs an unambiguous wire or pin connection".into(),
+                    ),
+                    label.position,
+                ));
+            }
+            continue;
+        }
         let attached = pins.contains(&(label.sheet_id, label.position))
             || state.schematic.wires.iter().any(|wire| {
                 wire.sheet_id == label.sheet_id
@@ -185,7 +230,11 @@ pub fn erc(state: &ProjectState) -> Vec<Finding> {
                 "ERC_FLOATING_NET_LABEL",
                 document_id,
                 vec![label.id],
-                format!("Net label {} has no wire or pin at its anchor", label.name),
+                format!(
+                    "{} {} has no wire or pin at its anchor",
+                    label.kind(),
+                    label.name
+                ),
             );
             item.position = Some(label.position);
             findings.push(item);
@@ -221,7 +270,7 @@ pub fn erc(state: &ProjectState) -> Vec<Finding> {
         })
         .map(|t| t.id)
         .collect();
-    for net in nets {
+    for (net_index, net) in nets.into_iter().enumerate() {
         let has_terminal = net.drawing_ids.iter().any(|id| terminals.contains(id));
         if net.pins.is_empty() && !has_terminal {
             for wire in net.drawing_ids.iter().filter_map(|id| wires.get(id)) {
@@ -279,6 +328,7 @@ pub fn erc(state: &ProjectState) -> Vec<Finding> {
             }
         }
         if !has_terminal
+            && !driven.contains(&net_index)
             && contacts.len() > 1
             && contacts.iter().all(|p| {
                 matches!(

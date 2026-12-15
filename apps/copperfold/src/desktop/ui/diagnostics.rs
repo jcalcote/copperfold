@@ -52,7 +52,7 @@ pub(super) fn object_name(state: &ProjectState, id: Id) -> String {
         return part.designator.clone();
     }
     if let Some(label) = state.schematic.labels.iter().find(|l| l.id == id) {
-        return format!("Net label {}", label.name);
+        return format!("{} {}", label.kind(), label.name);
     }
     if let Some(track) = state.pcb.tracks.iter().find(|t| t.id == id) {
         let net = state

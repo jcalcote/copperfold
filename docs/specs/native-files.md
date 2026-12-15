@@ -184,3 +184,7 @@ Footprint record field 7 includes an optional JSON `step` member with name, sour
 PCB Board/Data record 40 field 7 (wire 5, 2026-12-14) stores nonempty board legend fills as a JSON array of LegendFill objects. Each contains an id, bottom flag and positive triangles of three board points each. An absent field means no fills. Previously skipped source artwork requires reimport or targeted restoration.
 
 PCB Board/Data field 7 now stores BoardGraphic objects. The material is overlay, copper or solder_mask. Earlier records without material decode as overlay. The earlier legend_fills JSON key remains readable. Save the positive triangles and side, with no external image path. See [ADR 0024](../adr/0024-board-graphics.md).
+
+## Power port fields · 2026-12-15
+
+Schematic Main record 5 can carry field 6, a required UTF-8 JSON field when present, containing `style` and counterclockwise `rotation` in quarter-turn degrees. See [styles](mcp.md#power-ports-and-flags). A named port requires global field 5 true. A flag uses PWR_FLAG as display text with global false and never participates in name resolution. Records without field 6 retain their previous label behavior. Older readers reject the unknown required field. Use a backup before editing a project with this build.

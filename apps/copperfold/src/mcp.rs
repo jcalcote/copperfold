@@ -190,6 +190,18 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
         properties.insert("cut_wire".into(),json!({"type":"string","description":"Optional wire UUID to cut at the two aligned component pins in the placement transaction"}));
         properties.insert("footprint_id".into(),json!({"type":"string","description":"Optional imported footprint variant UUID; defaults to the source model"}));
     }
+    if matches!(
+        tool,
+        "eda.schematic_place_power_port" | "eda.schematic_set_power_port"
+    ) {
+        properties.insert("style".into(),json!({"enum":["ground","analog_ground","chassis","earth","positive","negative","flag"]}));
+        properties.insert("rotation".into(), json!({"enum":[0,90,180,270]}));
+        properties.insert("name".into(),json!({"type":"string","description":"Exact global name. Omit for stock default or flag."}));
+        properties.insert(
+            "position".into(),
+            json!({"type":"object","description":"Anchor with x, y decimal strings and unit"}),
+        );
+    }
     if tool == "eda.schematic_set_net_label" {
         properties.insert("name".into(), json!({"type":"string"}));
         properties.insert("position".into(), json!({"type":"object"}));
@@ -292,6 +304,8 @@ fn definitions() -> Vec<Tool> {
         ("eda.schematic_move_wire_segment", "Move a selected orthogonal wire segment perpendicular to itself, keeping its endpoints anchored.", vec!["expected_revision", "wire_id", "segment_index", "target"]),
         ("eda.schematic_delete_wire", "Delete a schematic wire as one undoable edit.", vec!["expected_revision", "wire_id"]),
         ("eda.schematic_place_junction", "Place an explicit schematic junction at a crossing with expected_revision.", vec!["expected_revision", "sheet_id", "position"]),
+        ("eda.schematic_place_power_port","Place a global schematic power port or local ERC flag. No physical component.",vec!["expected_revision","sheet_id","position","style"]),
+        ("eda.schematic_set_power_port","Move or rotate a power port or flag, edit rail name or style, or supply style to convert a global label. Delete via schematic_delete_net_label.",vec!["expected_revision","label_id"]),
         ("eda.schematic_set_net_label","Edit the name or anchor of an existing schematic net label.",vec!["expected_revision","label_id"]),
         ("eda.schematic_delete_net_label","Remove a schematic net label.",vec!["expected_revision","label_id"]),
         ("eda.schematic_place_net_label", "Place a net label with explicit-unit position and expected_revision.", vec!["expected_revision", "sheet_id", "position", "name"]),
@@ -522,6 +536,8 @@ impl EdaMcp {
                     "eda.schematic_move_wire_segment" => "move_schematic_wire_segment",
                     "eda.schematic_delete_wire" => "delete_schematic_wire",
                     "eda.schematic_place_junction" => "place_junction",
+                    "eda.schematic_place_power_port" => "place_power_port",
+                    "eda.schematic_set_power_port" => "set_power_port",
                     "eda.schematic_set_net_label" => "set_net_label",
                     "eda.schematic_delete_net_label" => "delete_net_label",
                     "eda.schematic_place_net_label" => "place_net_label",

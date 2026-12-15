@@ -89,3 +89,9 @@ Hierarchical editing exposes `eda.schematic_add_child_sheet`, `eda.schematic_tra
 ## Read project revisions
 
 `eda.project_git_status` lists branch, staged and saved file status and recent project commits. `eda.project_git_compare` takes a full hexadecimal `commit` from history and compares that design to the attached editor. Equivalent CLI actions are `git-status` and `git-compare <commit>`. These tools use the shared session and expose read-only Git operations. See [project version control](version-control.md).
+
+## Power ports and flags
+
+- `eda.schematic_place_power_port(expected_revision, sheet_id, position, style, name?, rotation?)` places a schematic-only object. Use an anchor such as `{"x":"25","y":"10","unit":"millimeter"}`. Stock styles are `ground`, `analog_ground`, `chassis`, `earth`, `positive`, `negative` and `flag`. Omit name for a default. Rotation defaults to 0 and accepts 0, 90, 180 or 270.
+- `eda.schematic_set_power_port(expected_revision, label_id, position?, style?, name?, rotation?)` edits an existing port or converts a global label when supplied a non-flag style. Flags can move or rotate. To change between a flag and a named supply, delete and place separately.
+- Use the returned changed object ID with `eda.schematic_delete_net_label` to remove it. Find objects as `power_port` or `power_flag` with `eda.object_find`. The schematic document's `labels` list includes their `power` metadata. [Editor and ERC behavior](power-ports.md).

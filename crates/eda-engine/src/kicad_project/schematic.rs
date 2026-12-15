@@ -21,6 +21,19 @@ pub struct Conversion {
     pub notices: BTreeSet<String>,
 }
 
+fn power_style(stock: &str, value: &str) -> eda_model::schematic::PowerStyle {
+    use eda_model::schematic::PowerStyle::*;
+    let upper = stock.to_ascii_uppercase();
+    match upper.as_str() {
+        "PWR_FLAG" => Flag,
+        s if s.contains("CHASSIS") => Chassis,
+        s if s.contains("EARTH") || s == "PE" => Earth,
+        "GNDA" | "AGND" | "GNDS" | "GNDREF" => AnalogGround,
+        s if s.contains("GND") || s == "VSS" => Ground,
+        s if s.starts_with('-') || s == "VEE" || value.starts_with('-') => Negative,
+        _ => Positive,
+    }
+}
 fn xy(node: &Node) -> Result<Point> {
     let mm = |i| parse_length(node.atom(i)?, Unit::Millimeter).map_err(|e| anyhow::anyhow!("{e}"));
     Ok(Point::new(mm(1)?, mm(2)?))
@@ -166,6 +179,7 @@ fn drawing(
                 sheet_id: id,
                 position: at(label)?,
                 name: label.atom(1)?.into(),
+                power: None,
                 global: tag == "global_label",
             });
         }
@@ -225,17 +239,40 @@ impl Source {
                 .get(&path)
                 .context("missing symbol instance")?;
             let position = at(node)?;
-            if part.lib_id.starts_with("power:") {
-                if part.lib_id == "power:PWR_FLAG" {
-                    notices.insert("Power flags omitted from ERC".into());
-                    continue;
+            if let Some(stock) = part.lib_id.strip_prefix("power:") {
+                use eda_model::schematic::{PowerPort, PowerStyle};
+                let style = power_style(stock, &part.value);
+                let angle = node
+                    .one("at")?
+                    .atom(3)
+                    .unwrap_or("0")
+                    .parse::<i32>()?
+                    .rem_euclid(360);
+                ensure!(angle % 90 == 0, "Unsupported power port angle");
+                let mirror = node
+                    .children("mirror")
+                    .next()
+                    .map(|m| m.atom(1))
+                    .transpose()?;
+                let rotation = match mirror {
+                    None => angle,
+                    Some("x") => 180 - angle,
+                    Some("y") => -angle,
+                    _ => bail!("Unknown power port mirror"),
                 }
+                .rem_euclid(360) as u16;
+                let flag = style == PowerStyle::Flag;
                 state.schematic.labels.push(NetLabel {
                     id: Id::new_v4(),
                     sheet_id: id,
                     position,
-                    name: part.value.clone(),
-                    global: true,
+                    name: if flag {
+                        style.default_name().into()
+                    } else {
+                        part.value.clone()
+                    },
+                    global: !flag,
+                    power: Some(PowerPort { style, rotation }),
                 });
                 continue;
             }

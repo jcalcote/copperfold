@@ -371,7 +371,7 @@ pub fn matching(s: &ProjectState, doc: Id, expression: &str) -> Result<Vec<Id>, 
             add(
                 l.id,
                 Row {
-                    kind: "Net Label",
+                    kind: l.kind(),
                     name: Some(&l.name),
                     ..Default::default()
                 },

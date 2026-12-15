@@ -742,3 +742,12 @@ Linux X11 with software Vulkan on disposable copies. See the [verification recor
 | 3D | Power IO reported all 17 missing bodies. A separate copy with one linked body reported 16. | Opened PCB, pressed 3, orbited by left drag, selected Perspective and Isometric, zoomed and returned with 2. Repeated transitions on a 208-component design. |
 | Connected placement | TP3 retained its tracks, reverted on undo and persisted after saving and reopening. | Dragged pad, used Ctrl+Z, requested window close, cancelled, undid, moved again and chose Save at close. |
 | Fabrication | Ten identical files including manifest via desktop, CLI and MCP in the same revision. | Opened fabrication.edaoutjob from Projects, scrolled to Output Container and clicked Generate content. |
+
+### 2026-12-15 · Schematic power ports
+
+[Altium schematic connectivity](https://www.altium.com/documentation/altium-designer/schematic/creating-circuit-connectivity) checked 2026-12-15. See [power ports](power-ports.md) for differences. Linux X11, software Vulkan. No licensed Altium session.
+
+| Task | Design result | Interaction result |
+| --- | --- | --- |
+| Place and edit power ports | Reopened a disposable sheet with the renamed rail, GND, AGND, chassis, earth and a rotated flag. Wire vertices matched the rail and flag anchors. Tests cover exact names across two sheets and a real pin pair on each net. | Place → Power Port presets, Ctrl+W snapping, Space on a flag, Esc, double-click, Properties name edit, Enter and Ctrl+S exercised. Context menu, Tab and reverse rotation remain unverified. |
+| Import, convert and verify | Fresh disposable import preserved physical memberships and an empty ECO. Converting existing global labels on a separate copy preserved PCB bytes and reopened with an empty ECO. Regression tests check BOM equality, undo, flags at crossings and detached anchors. | Inspected the imported child sheet in the desktop. MCP placement, rotation, rename, conversion, save and reopen exercised. Desktop conversion menu and other operating systems remain unverified. |

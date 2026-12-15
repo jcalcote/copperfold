@@ -167,6 +167,27 @@ def main():
         assert pinned["error_code"] is None, pinned
         protected = variant_call("eda.variant_delete", pinned["project_revision"], variant_id=variant)
         assert protected["error_code"] == "InvalidVariant", protected
+        anchor = {"x": "40", "y": "40", "unit": "millimeter"}
+        placed = variant_call("eda.schematic_place_power_port", pinned["project_revision"],
+                              sheet_id=part["sheet_id"], position=anchor, style="positive", name="+5V")
+        assert placed["error_code"] is None, placed
+        port_id = placed["result"]["changed_object_ids"][0]
+        edited = variant_call("eda.schematic_set_power_port", placed["project_revision"],
+                              label_id=port_id, name="SENSOR_5V", rotation=90)
+        assert edited["error_code"] is None, edited
+        flag = variant_call("eda.schematic_place_power_port", edited["project_revision"],
+                            sheet_id=part["sheet_id"], position=anchor, style="flag")
+        assert flag["error_code"] is None, flag
+        flag_id = flag["result"]["changed_object_ids"][0]
+        moved = variant_call("eda.schematic_set_power_port", flag["project_revision"],
+                             label_id=flag_id, rotation=180)
+        assert moved["error_code"] is None, moved
+        items = call("eda.document_get", {"document_id": schematic_id})["result"]
+        labels = {l["id"]: l for l in items["labels"]}
+        assert labels[port_id]["name"] == "SENSOR_5V" and labels[port_id]["global"]
+        assert labels[port_id]["power"] == {"style": "positive", "rotation": 90}
+        assert labels[flag_id]["power"] == {"style": "flag", "rotation": 180}
+        assert not labels[flag_id].get("global") and items["components"] == schematic["result"]["components"]
         saved = request("tools/call", {"name": "eda.project_save_all", "arguments": {}})["structuredContent"]
         assert saved["error_code"] is None, saved
         process.stdin.close()

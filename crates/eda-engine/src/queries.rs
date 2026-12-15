@@ -77,7 +77,18 @@ pub fn objects(state: &ProjectState, document_id: Id) -> Option<Vec<ObjectView>>
             result.push(view(item.id, document_id, "junction", item));
         }
         for item in &doc.labels {
-            result.push(view(item.id, document_id, "net_label", item));
+            result.push(view(
+                item.id,
+                document_id,
+                if item.is_power_flag() {
+                    "power_flag"
+                } else if item.power.is_some() {
+                    "power_port"
+                } else {
+                    "net_label"
+                },
+                item,
+            ));
         }
         for item in &doc.bindings {
             result.push(view(item.id, document_id, "pin_binding", item));

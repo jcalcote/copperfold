@@ -164,7 +164,9 @@ pub fn display_channel(state: &ProjectState, instance: Id) -> Option<Schematic> 
         }
     }
     for label in &mut view.labels {
-        if let Some(name) = names.get(&id(label.id)) {
+        if label.power.is_none()
+            && let Some(name) = names.get(&id(label.id))
+        {
             label.name.clone_from(name);
         }
     }

@@ -1,5 +1,8 @@
 use super::*;
-use eda_model::NetLabel;
+use eda_model::{
+    NetLabel,
+    schematic::{PowerPort, PowerStyle},
+};
 
 pub(super) struct LabelDraft {
     source: NetLabel,
@@ -21,6 +24,9 @@ impl From<&NetLabel> for LabelDraft {
 
 impl DesktopApp {
     pub(super) fn start_label(&mut self) {
+        if self.power_port.take().is_some() {
+            self.label = "NET".into();
+        }
         self.reset_editor_interaction();
         self.tool = Tool::Label;
         self.status = "Net Label · Tab to set name · click to place · Esc to finish".into();
@@ -81,7 +87,11 @@ impl DesktopApp {
     }
 
     pub(super) fn label_properties(&mut self, ui: &mut egui::Ui, label: &NetLabel) {
-        ui.strong(if label.global {
+        ui.strong(if label.is_power_flag() {
+            "Power Flag"
+        } else if label.power.is_some() {
+            "Power Port"
+        } else if label.global {
             "Global Net Label"
         } else {
             "Net Label"
@@ -92,6 +102,35 @@ impl DesktopApp {
             .is_none_or(|d| d.source.id != label.id)
         {
             self.label_draft = Some(label.into());
+        }
+        if label.global && label.power.is_none() {
+            ui.menu_button("Convert to Power Port", |ui| {
+                for &(style, title) in STYLES {
+                    if style != PowerStyle::Flag && ui.button(title).clicked() {
+                        self.execute(Command::SetPowerPort {
+                            label_id: label.id,
+                            style: Some(style),
+                            rotation: None,
+                            position: None,
+                            name: None,
+                        });
+                        ui.close();
+                    }
+                }
+            });
+        }
+        if let Some(mut port) = label.power {
+            appearance(ui, &mut port);
+            if Some(port) != label.power {
+                self.execute(Command::SetPowerPort {
+                    label_id: label.id,
+                    style: Some(port.style),
+                    rotation: Some(port.rotation),
+                    position: None,
+                    name: None,
+                });
+                return;
+            }
         }
         let draft = self.label_draft.as_mut().expect("selected label");
         if draft.source != *label {
@@ -108,9 +147,14 @@ impl DesktopApp {
                 return;
             }
         }
-        ui.label("Net Name");
+        if label.is_power_flag() {
+            ui.label("ERC only · no net name");
+        } else {
+            ui.label("Net Name");
+        }
         let field = ui
-            .add(
+            .add_enabled(
+                !label.is_power_flag(),
                 egui::TextEdit::singleline(&mut draft.name)
                     .id(egui::Id::unique(("net-label-name", label.id))),
             )
@@ -146,7 +190,15 @@ impl DesktopApp {
         } else if field.lost_focus() {
             self.finish_label_name();
         }
-        if ui.button("Delete Net Label").clicked()
+        if ui
+            .button(if label.is_power_flag() {
+                "Delete Power Flag"
+            } else if label.power.is_some() {
+                "Delete Power Port"
+            } else {
+                "Delete Net Label"
+            })
+            .clicked()
             && self.execute_result(Command::DeleteNetLabel { label_id: label.id })
         {
             self.selection.replace(None);
@@ -199,7 +251,13 @@ impl DesktopApp {
         } else {
             return false;
         };
-        let attached = schematic_hotspot_at(state, view, anchor, self.grid);
+        let attached = schematic_hotspot_except(
+            state,
+            view,
+            anchor,
+            self.grid,
+            self.label_drag.as_ref().map(|(l, _)| l.id),
+        );
         let point = attached.unwrap_or_else(|| view.native(anchor, self.grid));
         let at = view.screen(point);
         let color = if attached.is_some() {
@@ -208,13 +266,21 @@ impl DesktopApp {
             Color32::from_rgb(156, 56, 37)
         };
         painter.circle_stroke(at, 5., Stroke::new(1.5, color));
-        painter.text(
-            at - Vec2::new(0., 4.),
-            egui::Align2::LEFT_BOTTOM,
-            name,
-            egui::FontId::proportional(14.),
-            color,
-        );
+        if let Some(port) = self
+            .label_drag
+            .as_ref()
+            .map_or(self.power_port, |(l, _)| l.power)
+        {
+            power_glyph(painter, at, view.camera.scale, port, name, color);
+        } else {
+            painter.text(
+                at - Vec2::new(0., 4.),
+                egui::Align2::LEFT_BOTTOM,
+                name,
+                egui::FontId::proportional(14.),
+                color,
+            );
+        }
         if let Some((label, _)) = &self.label_drag {
             if response.drag_stopped_by(egui::PointerButton::Primary) {
                 if label.position != point && response.rect.contains(pointer) {
@@ -231,6 +297,141 @@ impl DesktopApp {
         }
         false
     }
+}
+
+const STYLES: &[(PowerStyle, &str)] = &[
+    (PowerStyle::Ground, "Power Ground"),
+    (PowerStyle::AnalogGround, "Signal Ground"),
+    (PowerStyle::Chassis, "Chassis"),
+    (PowerStyle::Earth, "Earth"),
+    (PowerStyle::Positive, "Positive Rail"),
+    (PowerStyle::Negative, "Negative Rail"),
+    (PowerStyle::Flag, "ERC Power Flag"),
+];
+
+impl DesktopApp {
+    pub(super) fn power_menu(&mut self, ui: &mut egui::Ui) {
+        ui.menu_button("Power Port", |ui| {
+            for &(style, title) in STYLES {
+                let names: &[&str] = match style {
+                    PowerStyle::Positive => &["+3V3", "+5V", "HVAC_5V", "COIL_5V"],
+                    _ => &[style.default_name()],
+                };
+                for &name in names {
+                    if ui.button(format!("{name}   {title}")).clicked() {
+                        self.start_label();
+                        self.power_port = Some(PowerPort { style, rotation: 0 });
+                        self.label = name.into();
+                        self.status = format!("{title} · Space rotates · Tab edits · Esc finishes");
+                        ui.close();
+                    }
+                }
+            }
+        });
+    }
+}
+
+pub(super) fn appearance(ui: &mut egui::Ui, port: &mut PowerPort) {
+    if port.style != PowerStyle::Flag {
+        egui::ComboBox::from_label("Style")
+            .selected_text(STYLES.iter().find(|(s, _)| *s == port.style).unwrap().1)
+            .show_ui(ui, |ui| {
+                for &(style, name) in STYLES {
+                    if style != PowerStyle::Flag {
+                        ui.selectable_value(&mut port.style, style, name);
+                    }
+                }
+            });
+    }
+    ui.horizontal(|ui| {
+        ui.label("Rotation");
+        for r in [0, 90, 180, 270] {
+            ui.selectable_value(&mut port.rotation, r, format!("{r}°"));
+        }
+    });
+}
+
+pub(super) fn power_glyph(
+    painter: &egui::Painter,
+    anchor: Pos2,
+    scale: f32,
+    port: PowerPort,
+    name: &str,
+    color: Color32,
+) -> Rect {
+    use PowerStyle::*;
+    let unit = scale.clamp(2., 32.);
+    let down = match port.rotation {
+        90 => Vec2::X,
+        180 => -Vec2::Y,
+        270 => -Vec2::X,
+        _ => Vec2::Y,
+    };
+    let right = Vec2::new(down.y, -down.x);
+    let dir = if matches!(port.style, Positive | Flag) {
+        -down
+    } else {
+        down
+    };
+    let at = |x: f32, y: f32| anchor + (right * x + dir * y) * unit;
+    let stroke = Stroke::new((unit * 0.22).clamp(1., 3.), color);
+    let mut bounds = Rect::from_center_size(anchor, Vec2::splat(5.));
+    let mut line = |a, b, c, d| {
+        let points = [at(a, b), at(c, d)];
+        bounds = bounds.union(Rect::from_two_pos(points[0], points[1]));
+        painter.line_segment(points, stroke);
+    };
+    line(0., 0., 0., 1.6);
+    match port.style {
+        Ground | Earth => {
+            for (i, w) in [1.35, 0.85, 0.35].into_iter().enumerate() {
+                let y = 1.6 + i as f32 * 0.55;
+                line(-w, y, w, y);
+            }
+            if port.style == Earth {
+                painter.circle_stroke(at(0., 2.), 1.55 * unit, stroke);
+            }
+        }
+        AnalogGround => {
+            line(-1.25, 1.6, 1.25, 1.6);
+            line(-1.25, 1.6, 0., 3.);
+            line(1.25, 1.6, 0., 3.);
+        }
+        Chassis => {
+            line(-1.1, 1.6, 1.1, 1.6);
+            for x in [-1.1, 0., 1.1] {
+                line(x, 1.6, x - 0.65, 2.6);
+            }
+        }
+        Positive | Negative => {
+            line(-1., 1.6, 0., 2.6);
+            line(0., 2.6, 1., 1.6);
+            line(0., 1.6, 0., 2.6);
+        }
+        Flag => {
+            line(0., 1.6, -1.3, 2.25);
+            line(-1.3, 2.25, 0., 2.9);
+            line(0., 2.9, 1.3, 2.25);
+            line(1.3, 2.25, 0., 1.6);
+        }
+    }
+    let align = if dir.y > 0. {
+        egui::Align2::CENTER_TOP
+    } else if dir.y < 0. {
+        egui::Align2::CENTER_BOTTOM
+    } else if dir.x > 0. {
+        egui::Align2::LEFT_CENTER
+    } else {
+        egui::Align2::RIGHT_CENTER
+    };
+    let text = painter.text(
+        at(0., if port.style == Earth { 3.9 } else { 3.5 }),
+        align,
+        name,
+        egui::FontId::proportional((scale * 1.8).clamp(5., 16.)),
+        color,
+    );
+    bounds.union(text).expand(2.)
 }
 
 #[cfg(test)]

@@ -507,7 +507,7 @@ pub fn propose(state: &ProjectState, revision: ProjectRevision) -> EcoProposal {
         .collect();
     let mut desired = Vec::new();
     for net in compile(state) {
-        if net.names.is_empty() && !net.wired {
+        if net.pins.is_empty() || (net.names.is_empty() && !net.wired) {
             continue;
         }
         let mut member_ids = Vec::new();
@@ -570,14 +570,16 @@ pub fn propose(state: &ProjectState, revision: ProjectRevision) -> EcoProposal {
     if state.schematic.sheets.iter().any(|s| s.file.is_some()) {
         let mut seen = HashSet::new();
         let mut ambiguous = HashSet::new();
+        let exact = crate::connectivity::power_names(state);
+        let key = |name: &str| crate::connectivity::name_key(name, &exact);
         for net in &desired {
-            let name = net.net.name.to_lowercase();
+            let name = key(&net.net.name);
             if !seen.insert(name.clone()) {
                 ambiguous.insert(name);
             }
         }
         for net in &mut desired {
-            if net.problem.is_none() && ambiguous.contains(&net.net.name.to_lowercase()) {
+            if net.problem.is_none() && ambiguous.contains(&key(&net.net.name)) {
                 net.problem = Some(format!(
                     "Separate schematic nets use the name {}. Check the sheet interface or give the local nets distinct PCB names.",
                     net.net.name

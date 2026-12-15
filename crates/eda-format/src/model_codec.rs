@@ -231,7 +231,7 @@ fn known_fields(kind: u8, stream: &str, tag: u16) -> Option<&'static [u16]> {
         (1, "Main", 2) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]),
         (1, "Main", 3) => Some(&[1, 2]),
         (1, "Main", 4) => Some(&[1, 2, 3]),
-        (1, "Main", 5) => Some(&[1, 2, 3, 4, 5]),
+        (1, "Main", 5) => Some(&[1, 2, 3, 4, 5, 6]),
         (1, "Main", 6) => Some(&[1, 2, 3]),
         (2, "Board/Data", 40) => Some(&[1, 2, 3, 4, 5, 6, 7]),
         (2, "Board/Data", 48) => Some(&[1, 2, 3, 4, 5]),
@@ -502,6 +502,12 @@ pub fn encode_schematic(model: &Schematic) -> Result<NativeDocument, FormatError
         if label.global {
             fields.push(boolean(5, true));
         }
+        if let Some(power) = label.power {
+            fields.push(text(
+                6,
+                &serde_json::to_string(&power).map_err(|e| FormatError::Invalid(e.to_string()))?,
+            ));
+        }
         main.push(record(5, label.id, fields));
     }
     for binding in &model.bindings {
@@ -614,6 +620,10 @@ pub fn decode_schematic(doc: &NativeDocument) -> Result<Schematic, FormatError> 
                 sheet_id: read_uuid(row, 3)?,
             }),
             5 => model.labels.push(NetLabel {
+                power: optional(row, 6, 5)?
+                    .map(serde_json::from_slice)
+                    .transpose()
+                    .map_err(|e| FormatError::Invalid(e.to_string()))?,
                 global: read_optional_bool(row, 5)?.unwrap_or(false),
                 id: row.id,
                 name: read_text(row, 1)?,

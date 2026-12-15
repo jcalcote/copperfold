@@ -171,6 +171,7 @@ impl DesktopApp {
                 Tool::Component => {
                     "Place Component · Space rotates · X/Y mirror · Tab edits properties".into()
                 }
+                Tool::Label if self.power_port.is_some() => format!("{} · Space rotates · Tab edits · click to place",self.label),
                 Tool::Label => "Net Label · click a wire to attach".into(),
                 Tool::Junction => "Manual Junction · click to place".into(),
                 _ => return,

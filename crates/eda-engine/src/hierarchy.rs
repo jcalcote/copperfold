@@ -485,6 +485,7 @@ pub(crate) fn refactor(
                 .any(|l| island.drawing_ids.contains(&l.id) && l.name.eq_ignore_ascii_case(name))
             {
                 s.schematic.labels.push(NetLabel {
+                    power: None,
                     global: false,
                     id: Id::new_v4(),
                     sheet_id: sheet,
@@ -542,6 +543,7 @@ pub(crate) fn refactor(
                 vertices: vec![entry, stub],
             });
             s.schematic.labels.push(NetLabel {
+                power: None,
                 global: false,
                 id: Id::new_v4(),
                 sheet_id: parent,

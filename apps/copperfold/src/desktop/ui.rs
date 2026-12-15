@@ -372,6 +372,7 @@ pub struct DesktopApp {
     preview_pin: Option<String>,
     designator: String,
     value: String,
+    power_port: Option<eda_model::schematic::PowerPort>,
     label: String,
     label_draft: Option<net_labels::LabelDraft>,
     label_drag: Option<(eda_model::NetLabel, Vec2)>,
@@ -597,6 +598,7 @@ impl DesktopApp {
             preview_pin: None,
             designator: "U1".into(),
             value: String::new(),
+            power_port: None,
             label: "NET".into(),
             label_draft: None,
             label_drag: None,
@@ -1352,6 +1354,7 @@ impl DesktopApp {
                         ui.close();
                     }
                     self.terminal_menu(ui);
+                    self.power_menu(ui);
                     if ui.button("Net Label").clicked() {
                         self.start_label();
                         ui.close();
@@ -2084,7 +2087,21 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
             return;
         };
         if self.tab.is_schematic() && self.tool == Tool::Label {
-            ui.strong("Net Label");
+            ui.strong(if self.power_port.is_some() {
+                "Power Port"
+            } else {
+                "Net Label"
+            });
+            if let Some(port) = &mut self.power_port {
+                net_labels::appearance(ui, port);
+                if port.style == eda_model::schematic::PowerStyle::Flag {
+                    ui.label("ERC power flag · drives only the attached net");
+                    if self.placement_paused && ui.button("Resume Placement").clicked() {
+                        self.resume_interaction();
+                    }
+                    return;
+                }
+            }
             ui.label("Net Name");
             let mut edit = egui::TextEdit::singleline(&mut self.label).show(ui);
             if std::mem::take(&mut self.focus_label_name) {
@@ -3322,6 +3339,7 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                             self.bar_tool(Tool::Wire);
                             ui.close();
                         }
+                        self.power_menu(ui);
                         if ui.button("Net Label").clicked() {
                             self.bar_tool(Tool::Label);
                             ui.close();
@@ -3438,6 +3456,21 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
             if let Some(orientation) = orientation {
                 (self.preview_rotation, self.preview_mirrored) = orientation;
             }
+        }
+        if self.tool == Tool::Label
+            && let Some(port) = &mut self.power_port
+            && !self.placement_paused
+            && response.hovered()
+            && !ui.ctx().text_edit_focused()
+            && ui.input(|i| i.key_pressed(egui::Key::Space))
+        {
+            port.rotation = (port.rotation
+                + if ui.input(|i| i.modifiers.shift) {
+                    270
+                } else {
+                    90
+                })
+                % 360;
         }
         if (self.tab.is_schematic()
             && matches!(self.tool, Tool::Component | Tool::Label | Tool::Wire)
@@ -4480,11 +4513,21 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                             && !self.label.trim().is_empty()
                             && let Some(sheet) = state.schematic.sheets.first()
                         {
-                            self.execute(Command::PlaceNetLabel {
-                                sheet_id: sheet.id,
-                                position: coordinate(point),
-                                name: self.label.clone(),
-                            });
+                            if let Some(port) = self.power_port {
+                                self.execute(Command::PlacePowerPort {
+                                    sheet_id: sheet.id,
+                                    position: coordinate(point),
+                                    style: port.style,
+                                    rotation: port.rotation,
+                                    name: Some(self.label.clone()),
+                                });
+                            } else {
+                                self.execute(Command::PlaceNetLabel {
+                                    sheet_id: sheet.id,
+                                    position: coordinate(point),
+                                    name: self.label.clone(),
+                                });
+                            }
                         }
                     }
                     (Tab::Schematic | Tab::Child(_), Tool::Wire) => {
@@ -6033,7 +6076,27 @@ fn schematic_hotspot_at(
     pointer: Pos2,
     grid: f32,
 ) -> Option<Point> {
+    schematic_hotspot_except(state, view, pointer, grid, None)
+}
+fn schematic_hotspot_except(
+    state: &ProjectState,
+    view: &View,
+    pointer: Pos2,
+    grid: f32,
+    exclude: Option<Id>,
+) -> Option<Point> {
     let mut nearest: Option<(f32, Point)> = None;
+    for label in state
+        .schematic
+        .labels
+        .iter()
+        .filter(|l| l.power.is_some() && Some(l.id) != exclude)
+    {
+        let gap = view.screen(label.position).distance_sq(pointer);
+        if gap <= 144. && nearest.is_none_or(|(best, _)| gap < best) {
+            nearest = Some((gap, label.position));
+        }
+    }
     for component in &state.schematic.components {
         let Some(symbol) = state
             .symbols
@@ -6552,6 +6615,19 @@ fn draw_schematic(
     let mut hit_rects = Vec::with_capacity(state.schematic.labels.len());
     for label in &state.schematic.labels {
         let anchor = view.screen(label.position);
+        if let Some(port) = label.power {
+            let rect = net_labels::power_glyph(
+                painter,
+                anchor,
+                view.camera.scale,
+                port,
+                &label.name,
+                label_color,
+            );
+            placed_labels.push(rect);
+            hit_rects.push((label.id, rect));
+            continue;
+        }
         let galley = painter.layout_no_wrap(label.name.clone(), font.clone(), label_color);
         let size = galley.size();
         let left = Rect::from_min_size(Pos2::new(anchor.x, anchor.y - size.y), size);
@@ -7195,8 +7271,9 @@ mod workspace_tests {
     use super::{
         Camera, ComponentDraft, CornerStyle, Tab, View, bounds, corner_path, grid_display_stride,
         grid_native_step, label_ink_penalty, next_designator, object_position, ratsnest,
-        schematic_component_at, schematic_hotspot_at, symbol_body_corners, symbol_world,
-        sync_component_draft, visible_canvas, wire_segment_at, wire_vertex_at,
+        schematic_component_at, schematic_hotspot_at, schematic_hotspot_except,
+        symbol_body_corners, symbol_world, sync_component_draft, visible_canvas, wire_segment_at,
+        wire_vertex_at,
     };
     use eda_model::Point;
     use eframe::egui::{Pos2, Rect, Vec2};
@@ -7771,6 +7848,42 @@ mod workspace_tests {
             if tab.is_schematic() {
                 app.change_history(false);
             }
+        }
+    }
+
+    #[test]
+    fn wire_tool_snaps_to_off_grid_power_ports_and_flags() {
+        use eda_model::Id;
+        use eda_model::schematic::{PowerPort, PowerStyle};
+        let mut state = eda_engine::fixture::empty_project("Hotspot");
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(1000., 800.));
+        let view = View {
+            rect,
+            camera: Camera::fit(rect, bounds(&state, Tab::Schematic)),
+        };
+        let position = Point::new(8_223_211, 3_256_032);
+        for style in [PowerStyle::Flag, PowerStyle::Ground, PowerStyle::Positive] {
+            let id = Id::new_v4();
+            state.schematic.labels = vec![eda_model::NetLabel {
+                id,
+                sheet_id: state.schematic.sheets[0].id,
+                position,
+                name: style.default_name().into(),
+                power: Some(PowerPort {
+                    style,
+                    rotation: 90,
+                }),
+                global: style != PowerStyle::Flag,
+            }];
+            let pointer = view.screen(position) + Vec2::new(3., -2.);
+            assert_eq!(
+                schematic_hotspot_at(&state, &view, pointer, 0.5),
+                Some(position)
+            );
+            assert_eq!(
+                schematic_hotspot_except(&state, &view, pointer, 0.5, Some(id)),
+                None
+            );
         }
     }
 

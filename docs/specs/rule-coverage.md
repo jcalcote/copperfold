@@ -200,6 +200,7 @@ Run `cargo test --workspace --locked` and `python3 scripts/verify_rule_coverage.
 | `ERC_DUPLICATE_DESIGNATOR` | `rule_coverage::annotation_mapping_package_and_interface_defects_are_located` |
 | `ERC_DUPLICATE_TERMINAL` | `rule_coverage::annotation_mapping_package_and_interface_defects_are_located` |
 | `ERC_FLOATING_INPUT` | `rule_coverage::pin_wire_and_mode_recovery` |
+| `ERC_FLOATING_NET_LABEL` | `rule_coverage::power_flags_drive_only_the_attached_net_without_joining_crossings` |
 | `ERC_FLOATING_NET_LABEL` | `reference_board::editing_net_labels_preserves_identity_and_checks_the_local_anchor` |
 | `ERC_FLOATING_WIRE` | `reference_board::editing_net_labels_preserves_identity_and_checks_the_local_anchor` |
 | `ERC_FLOATING_WIRE` | `rule_coverage::pin_wire_and_mode_recovery` |
@@ -218,6 +219,7 @@ Run `cargo test --workspace --locked` and `python3 scripts/verify_rule_coverage.
 | `ERC_SINGLE_PIN_NET` | `library_import::shared_switch_contacts_remain_distinct_and_follow_their_terminal_net` |
 | `ERC_SINGLE_PIN_NET` | `rule_coverage::pin_wire_and_mode_recovery` |
 | `ERC_UNANNOTATED` | `rule_coverage::annotation_mapping_package_and_interface_defects_are_located` |
+| `ERC_UNDRIVEN_NET` | `rule_coverage::power_flags_drive_only_the_attached_net_without_joining_crossings` |
 | `ERC_UNDRIVEN_NET` | `rule_coverage::every_pair_is_checked_in_both_orders` |
 | `ERC_UNDRIVEN_NET` | `rule_coverage::pin_wire_and_mode_recovery` |
 | `ERC_UNMAPPED_PIN` | `rule_coverage::annotation_mapping_package_and_interface_defects_are_located` |

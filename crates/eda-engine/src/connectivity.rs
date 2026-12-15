@@ -129,6 +129,25 @@ pub fn compile(state: &ProjectState) -> Vec<CompiledNet> {
     compile_islands(&crate::channels::expanded(state), true)
 }
 
+pub(crate) fn power_names(state: &ProjectState) -> std::collections::HashSet<String> {
+    state
+        .schematic
+        .labels
+        .iter()
+        .filter(|l| l.power.is_some() && !l.is_power_flag())
+        .map(|l| l.name.to_lowercase())
+        .collect()
+}
+
+pub(crate) fn name_key(name: &str, exact: &std::collections::HashSet<String>) -> String {
+    let folded = name.to_lowercase();
+    if exact.contains(&folded) {
+        name.to_owned()
+    } else {
+        folded
+    }
+}
+
 /// Physical islands keep disconnected runs separate even if their labels match.
 pub(crate) fn compile_islands(state: &ProjectState, join_labels: bool) -> Vec<CompiledNet> {
     let mut positions = HashMap::<(Id, Point), usize>::new();
@@ -195,7 +214,12 @@ pub(crate) fn compile_islands(state: &ProjectState, join_labels: bool) -> Vec<Co
     }
     let mut labels = Vec::new();
     let mut globals = std::collections::HashSet::new();
+    // ERC flags must never create a junction, even on a wire crossing.
+    let exact = power_names(state);
     for label in &state.schematic.labels {
+        if label.is_power_flag() {
+            continue;
+        }
         if label.global {
             globals.insert(label.id);
         }
@@ -273,14 +297,17 @@ pub(crate) fn compile_islands(state: &ProjectState, join_labels: bool) -> Vec<Co
         for (a, b) in shared {
             groups.join(a, b);
         }
+        // Keep the existing folded comparison for ordinary labels, but never
+        // let a local alias or implicit pin bridge differently cased rails.
+        let key = |name: &str| name_key(name, &exact);
         let mut supplies = HashMap::new();
         for &(node, name) in &hidden_names {
-            if let Some(previous) = supplies.insert(name.to_lowercase(), node) {
+            if let Some(previous) = supplies.insert(key(name), node) {
                 groups.join(node, previous);
             }
         }
         for (node, _, name, _) in &labels {
-            if let Some(&supply) = supplies.get(&name.to_lowercase()) {
+            if let Some(&supply) = supplies.get(&key(name)) {
                 groups.join(*node, supply);
             }
         }
@@ -290,11 +317,11 @@ pub(crate) fn compile_islands(state: &ProjectState, join_labels: bool) -> Vec<Co
         let mut name_anchor = HashMap::<(Id, String), usize>::new();
         for (node, sheet, name, id) in &labels {
             if globals.contains(id)
-                && let Some(previous) = supplies.insert(name.to_lowercase(), *node)
+                && let Some(previous) = supplies.insert(key(name), *node)
             {
                 groups.join(previous, *node);
             }
-            if let Some(first) = name_anchor.insert((*sheet, name.to_lowercase()), *node) {
+            if let Some(first) = name_anchor.insert((*sheet, key(name)), *node) {
                 groups.join(first, *node);
             }
         }
@@ -425,8 +452,9 @@ pub(crate) fn compile_islands(state: &ProjectState, join_labels: bool) -> Vec<Co
         net.drawing_ids.sort_unstable();
         net.names
             .sort_by_cached_key(|name| (name.to_lowercase(), name.clone()));
-        net.names
-            .dedup_by(|a, b| a.to_lowercase() == b.to_lowercase());
+        net.names.dedup_by(|a, b| {
+            a == b || (!exact.contains(&a.to_lowercase()) && a.to_lowercase() == b.to_lowercase())
+        });
         net.pins
             .sort_by_key(|pin| (pin.component_id, pin.symbol_pin_id));
     }

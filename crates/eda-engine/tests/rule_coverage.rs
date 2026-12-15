@@ -402,3 +402,119 @@ fn slot_end_controls_annular_ring() {
             .any(|f| f.rule_id == "DRC_ANNULAR_RING")
     );
 }
+
+#[test]
+fn power_flags_drive_only_the_attached_net_without_joining_crossings() {
+    use eda_model::schematic::{PowerPort, PowerStyle};
+    let mut s = contacts(&[PowerInput, Passive, Passive, Input]);
+    mode(&mut s, "ERC_UNDRIVEN_NET", ReportMode::Warning);
+    let first = &mut s.schematic.wires[0];
+    first.vertices.truncate(2);
+    let sheet_id = first.sheet_id;
+    let vertical = [
+        Point::new(1_250_000, 500_000),
+        Point::new(1_250_000, 1_500_000),
+    ];
+    for (p, pos) in s.schematic.components[2..].iter_mut().zip(vertical) {
+        p.position = pos;
+    }
+    s.schematic.wires.push(Wire {
+        id: Id::new_v4(),
+        sheet_id,
+        vertices: vertical.to_vec(),
+    });
+    let sources = |s: &ProjectState| {
+        checks::erc(s)
+            .into_iter()
+            .filter(|i| i.rule_id == "ERC_UNDRIVEN_NET")
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(sources(&s).len(), 2);
+    let original = eda_engine::connectivity::compile(&s);
+    let flag = |position| eda_model::NetLabel {
+        id: Id::new_v4(),
+        sheet_id,
+        position,
+        name: "PWR_FLAG".into(),
+        global: false,
+        power: Some(PowerPort {
+            style: PowerStyle::Flag,
+            rotation: 0,
+        }),
+    };
+    s.schematic
+        .labels
+        .push(flag(Point::new(1_250_000, 1_000_000)));
+    assert_eq!(sources(&s).len(), 2);
+    assert!(
+        checks::erc(&s)
+            .iter()
+            .any(|f| f.rule_id == "ERC_FLOATING_NET_LABEL")
+    );
+    s.schematic.labels[0].position = Point::new(1_100_000, 1_000_000);
+    let remaining = sources(&s);
+    assert_eq!(remaining.len(), 1);
+    assert!(
+        remaining[0]
+            .object_ids
+            .contains(&s.schematic.components[2].id)
+    );
+    s.schematic.labels.push(flag(vertical[0]));
+    assert!(sources(&s).is_empty());
+    assert_eq!(original, eda_engine::connectivity::compile(&s));
+}
+
+#[test]
+fn a_remote_power_flag_drives_only_exactly_matching_supply_pins() {
+    use eda_model::schematic::{PowerPort, PowerStyle};
+    let mut s = contacts(&[PowerInput, PowerInput, PowerInput, PowerInput]);
+    mode(&mut s, "ERC_UNDRIVEN_NET", ReportMode::Warning);
+    s.schematic.wires.clear();
+    let mut child = s.schematic.sheets[0].clone();
+    child.id = Id::new_v4();
+    child.name = "Child".into();
+    s.schematic.sheets.push(child.clone());
+    for (index, c) in s.schematic.components.iter_mut().enumerate() {
+        if index >= 2 {
+            c.sheet_id = child.id;
+        }
+        s.schematic.labels.push(eda_model::NetLabel {
+            id: Id::new_v4(),
+            sheet_id: c.sheet_id,
+            position: c.position,
+            power: Some(PowerPort {
+                style: PowerStyle::Positive,
+                rotation: 0,
+            }),
+            global: true,
+            name: if index % 2 == 0 {
+                "SENSE_5V"
+            } else {
+                "sense_5v"
+            }
+            .into(),
+        });
+    }
+    let nets = eda_engine::connectivity::compile(&s);
+    assert_eq!(nets.len(), 2);
+    assert!(nets.iter().all(|n| n.pins.len() == 2 && n.names.len() == 1));
+    let mut flag = s.schematic.labels[2].clone();
+    flag.id = Id::new_v4();
+    flag.global = false;
+    flag.name = "PWR_FLAG".into();
+    flag.power.as_mut().unwrap().style = PowerStyle::Flag;
+    s.schematic.labels.push(flag);
+    let warnings: Vec<_> = checks::erc(&s)
+        .into_iter()
+        .filter(|f| f.rule_id == "ERC_UNDRIVEN_NET")
+        .collect();
+    assert_eq!(warnings.len(), 1);
+    assert_eq!(warnings[0].object_ids.len(), 2);
+    for i in [1, 3] {
+        assert!(
+            warnings[0]
+                .object_ids
+                .contains(&s.schematic.components[i].id)
+        );
+    }
+}

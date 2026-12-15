@@ -362,6 +362,8 @@ pub struct Junction {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NetLabel {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub power: Option<PowerPort>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub global: bool,
     pub id: Id,
@@ -927,4 +929,62 @@ pub struct FootprintLibrary {
     pub id: Id,
     pub revision: u64,
     pub footprints: Vec<Footprint>,
+}
+
+/// Schematic identifier glyph. Rotation is counterclockwise from the stock orientation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PowerPort {
+    pub style: PowerStyle,
+    #[serde(default)]
+    pub rotation: u16,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PowerStyle {
+    Ground,
+    AnalogGround,
+    Chassis,
+    Earth,
+    Positive,
+    Negative,
+    Flag,
+}
+
+impl PowerStyle {
+    pub fn default_name(self) -> &'static str {
+        match self {
+            Self::Ground => "GND",
+            Self::AnalogGround => "AGND",
+            Self::Chassis => "CHASSIS",
+            Self::Earth => "EARTH",
+            Self::Positive => "+5V",
+            Self::Negative => "-5V",
+            Self::Flag => "PWR_FLAG",
+        }
+    }
+}
+impl NetLabel {
+    pub fn kind(&self) -> &'static str {
+        if self.is_power_flag() {
+            "Power Flag"
+        } else if self.power.is_some() {
+            "Power Port"
+        } else {
+            "Net Label"
+        }
+    }
+    pub fn is_power_flag(&self) -> bool {
+        self.power.is_some_and(|p| p.style == PowerStyle::Flag)
+    }
+    pub fn valid_power(&self) -> bool {
+        self.power.is_none_or(|p| {
+            matches!(p.rotation, 0 | 90 | 180 | 270)
+                && self.global != self.is_power_flag()
+                && !self.name.trim().is_empty()
+                && self.name.trim() == self.name
+                && !self.name.chars().any(char::is_control)
+                && (!self.is_power_flag() || self.name == PowerStyle::Flag.default_name())
+        })
+    }
 }

@@ -395,6 +395,21 @@ pub enum Command {
         sheet_id: Id,
         position: Coordinate,
     },
+    PlacePowerPort {
+        sheet_id: Id,
+        position: Coordinate,
+        style: eda_model::schematic::PowerStyle,
+        name: Option<String>,
+        #[serde(default)]
+        rotation: u16,
+    },
+    SetPowerPort {
+        label_id: Id,
+        position: Option<Coordinate>,
+        style: Option<eda_model::schematic::PowerStyle>,
+        name: Option<String>,
+        rotation: Option<u16>,
+    },
     PlaceNetLabel {
         sheet_id: Id,
         position: Coordinate,
@@ -3181,6 +3196,76 @@ pub(crate) fn apply(
             });
             Ok((vec![id], vec![state.schematic.id], vec![]))
         }
+        Command::PlacePowerPort {
+            sheet_id,
+            position,
+            style,
+            name,
+            rotation,
+        } => {
+            if !state.schematic.sheets.iter().any(|s| s.id == sheet_id) {
+                return Err(EngineError::UnknownId);
+            }
+            let id = Id::new_v4();
+            let label = NetLabel {
+                id,
+                sheet_id,
+                position: position.to_native()?,
+                name: name.unwrap_or_else(|| style.default_name().into()),
+                global: style != eda_model::schematic::PowerStyle::Flag,
+                power: Some(eda_model::schematic::PowerPort { style, rotation }),
+            };
+            if !label.valid_power() {
+                return Err(EngineError::InvalidGeometry);
+            }
+            state.schematic.labels.push(label);
+            Ok((vec![id], vec![state.schematic.id], vec![]))
+        }
+        Command::SetPowerPort {
+            label_id,
+            position,
+            style,
+            name,
+            rotation,
+        } => {
+            let label = state
+                .schematic
+                .labels
+                .iter_mut()
+                .find(|l| l.id == label_id)
+                .ok_or(EngineError::UnknownId)?;
+            let mut next = label.clone();
+            if next.power.is_none()
+                && label.global
+                && let Some(style) = style
+            {
+                next.power = Some(eda_model::schematic::PowerPort { style, rotation: 0 });
+            }
+            let port = next.power.as_mut().ok_or(EngineError::InvalidGeometry)?;
+            if let Some(style) = style {
+                if (style == eda_model::schematic::PowerStyle::Flag) != label.is_power_flag() {
+                    return Err(EngineError::InvalidGeometry);
+                }
+                port.style = style;
+            }
+            if let Some(r) = rotation {
+                port.rotation = r;
+            }
+            if let Some(n) = name {
+                next.name = n;
+            }
+            if let Some(p) = position {
+                next.position = p.to_native()?;
+            }
+            if !next.valid_power() {
+                return Err(EngineError::InvalidGeometry);
+            }
+            if next == *label {
+                return Ok((vec![label_id], vec![], vec![]));
+            }
+            *label = next;
+            Ok((vec![label_id], vec![state.schematic.id], vec![]))
+        }
         Command::PlaceNetLabel {
             sheet_id,
             position,
@@ -3194,6 +3279,7 @@ pub(crate) fn apply(
             }
             let id = Id::new_v4();
             state.schematic.labels.push(NetLabel {
+                power: None,
                 global: false,
                 id,
                 sheet_id,
@@ -3224,8 +3310,15 @@ pub(crate) fn apply(
             if label.position == position && label.name == name {
                 return Ok((vec![label_id], vec![], vec![]));
             }
-            label.position = position;
-            label.name = name;
+            let next = NetLabel {
+                position,
+                name,
+                ..label.clone()
+            };
+            if !next.valid_power() {
+                return Err(EngineError::InvalidGeometry);
+            }
+            *label = next;
             Ok((vec![label_id], vec![state.schematic.id], vec![]))
         }
         Command::DeleteNetLabel { label_id } => {

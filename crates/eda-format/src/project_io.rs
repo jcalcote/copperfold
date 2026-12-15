@@ -424,6 +424,9 @@ pub fn validate_project(state: &ProjectState) -> Result<(), FormatError> {
         }
     }
     for item in &state.schematic.labels {
+        if !item.valid_power() {
+            return Err(FormatError::Invalid("invalid power port".into()));
+        }
         unique(item.id)?;
         if !sheet_ids.contains(&item.sheet_id) {
             return Err(FormatError::Invalid("label sheet reference".into()));

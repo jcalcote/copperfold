@@ -119,6 +119,11 @@ impl Block {
                 crate::commands::translated_pin(c.position, pin.position, c.rotation, c.mirrored)?;
             }
         }
+        for label in &mut self.labels {
+            if let Some(power) = &mut label.power {
+                power.rotation = (power.rotation + t.rotation) % 360;
+            }
+        }
         for p in self
             .wires
             .iter_mut()

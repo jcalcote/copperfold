@@ -444,6 +444,7 @@ fn build_power_io(starter_library: bool) -> ProjectState {
                     vertices: vec![start, end],
                 });
                 labels.push(NetLabel {
+                    power: None,
                     global: false,
                     id: Id::new_v4(),
                     sheet_id,
@@ -708,6 +709,7 @@ pub fn layout_power_io_schematic(state: &mut ProjectState) {
     };
     let mut label = |name: &str, position: Point| {
         labels.push(NetLabel {
+            power: None,
             global: false,
             id: Id::new_v4(),
             sheet_id,
