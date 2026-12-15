@@ -31,6 +31,7 @@ fn empty_project() -> (ProjectState, Id, Id) {
         bindings: vec![],
     };
     let board = Board {
+        legend_fills: vec![],
         via_tenting: [false; 2],
         legend: vec![],
         pours: Default::default(),

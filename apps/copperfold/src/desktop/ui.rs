@@ -6976,6 +6976,26 @@ fn draw_pcb_overlay(
     } else {
         HashMap::new()
     };
+    for fill in &state.pcb.board.legend_fills {
+        let side = if fill.bottom {
+            Layer::BottomCopper
+        } else {
+            Layer::TopCopper
+        };
+        if options.mode == LayerMode::Hide && side != options.active {
+            continue;
+        }
+        let color = options.color(side, Color32::from_rgb(230, 170, 80));
+        let mut mesh = egui::Mesh::default();
+        for tri in &fill.triangles {
+            let i = mesh.vertices.len() as u32;
+            for &p in tri {
+                mesh.colored_vertex(view.screen(p), color);
+            }
+            mesh.add_triangle(i, i + 1, i + 2);
+        }
+        painter.add(mesh);
+    }
     for line in &state.pcb.board.legend {
         let side = if line.bottom {
             Layer::BottomCopper

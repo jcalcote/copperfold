@@ -13,7 +13,17 @@ pub enum Layer {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LegendFill {
+    pub id: Id,
+    pub bottom: bool,
+    /// Positive ink only. Cutouts are spaces between triangles.
+    pub triangles: Vec<[Point; 3]>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Board {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub legend_fills: Vec<LegendFill>,
     #[serde(default)]
     pub legend: Vec<crate::schematic::LegendLine>,
     pub id: Id,

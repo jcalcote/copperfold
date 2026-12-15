@@ -180,3 +180,5 @@ A custom component uses the existing symbol and footprint documents. Symbols/Dat
 ### Mechanical placement · 2026-12-14
 
 Footprint record field 7 includes an optional JSON `step` member with name, source text and placement. This overrides any default symbol-package STEP association. Placement accepts the retained KiCad transform or JSON with XYZ arrays for offset in mm, rotation in degrees and scale. Apply scale, X/Y/Z rotation, translation, bottom-side X and Z reflection, PCB rotation and board location. The manifest section `extension.mechanical` stores integer micrometre settings `ThicknessUm`, `HeightUm` and `ClearanceUm` (defaults 1600, 0 and 0). Absent fields preserve older projects. Older writers can drop new optional data. Keep a backup. See [mechanical integration](mechanical.md).
+
+PCB Board/Data record 40 field 7 (wire 5, 2026-12-14) stores nonempty board legend fills as a JSON array of LegendFill objects. Each contains an id, bottom flag and positive triangles of three board points each. An absent field means no fills. Previously skipped source artwork requires reimport or targeted restoration.

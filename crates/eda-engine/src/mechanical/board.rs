@@ -133,6 +133,13 @@ pub(super) fn build(s: &ProjectState, t: f64) -> Result<(Vec<Surface>, Vec<Area>
                     }))
                 }
             };
+        for fill in &s.pcb.board.legend_fills {
+            if fill.bottom == (bit == 2) {
+                for triangle in &fill.triangles {
+                    stroke(&mut silk, triangle, true, 0);
+                }
+            }
+        }
         for r in art.regions.iter().filter(|r| r.bit == bit) {
             stroke(
                 if r.legend { &mut silk } else { &mut metal },

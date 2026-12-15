@@ -704,3 +704,12 @@ Checked [Altium 3D navigation and projection](https://www.altium.com/documentati
 | --- | --- |
 | Design result | Compared an independent KiCad CLI 10.0.6 front silk SVG of the KiCad 9 HVACcine board with the first glyph stroke direction of each visible reference after native reopen. All 204 matched. Applied 37 horizontal and nine vertical corrections to a separate mechanical review copy. No other design data changed. Output generation passed. Checked the top silk Gerber for positive X strokes in all six R49–R54 labels. Tests cover both sides, four component rotations, center preservation and explicit opt-out. |
 | Interaction | Opened the corrected review copy on isolated X11, double-clicked PCB1, pressed 3 then 0 and zoomed with Page Up. The six references above D9–D11 were upright together. Used the shared import engine directly. Import Wizard entry and other platforms were not exercised for this fix. |
+
+### Imported board graphics · Linux · 2026-12-14
+
+[Public Altium references and supported geometry](kicad-project-import.md#board-artwork--2026-12-14).
+
+| Check | Evidence |
+| --- | --- |
+| Design result | Restored nine source polygons alone to an HVACcine review copy and checked full state equality after native reload. Gerbonara comparison retained prior top regions and added 2,915 positive regions. Bounds agree with source within 0.0005 mm and summed areas were 25.6724 vs 25.6626 mm² after micron plotting. Synthetic dual-instance test covers rotated back artwork with a cutout, front board polygon, component count and persistence. |
+| Interaction | On isolated Linux X11, double-clicked PCB1 in Projects, saw the syringe in 2D, pressed 3 then 0 and zoomed with Page Up. Top view showed the syringe, barrel openings and spray beside the title. Direct Place → Graphics, context menu, P then H, placement preview, cancel and Union editing remain open. Alternate view entries unverified. |

@@ -97,6 +97,14 @@ pub fn convert_project(path: &Path) -> Result<(ProjectState, Conversion)> {
     );
     let board = &mut state.pcb;
     board.board.outline = outline;
+    board.board.legend = artwork(&doc, origin, &mut report.notices)?;
+    silk_polygons(
+        &mut board.board,
+        &doc,
+        "gr_poly",
+        Point::new(-origin.x, -origin.y),
+        0,
+    )?;
     let mut nets = BTreeMap::new();
     let mut placed = BTreeSet::new();
     let mut mapped = BTreeSet::new();
@@ -121,9 +129,18 @@ pub fn convert_project(path: &Path) -> Result<(ProjectState, Conversion)> {
                     fp.children("pad").next().is_none(),
                     "Unlinked electrical footprint {name}"
                 );
-                report
-                    .notices
-                    .insert(format!("Review unlinked graphic footprint {}", fp.atom(1)?));
+                let count = if fp.children("fp_poly").next().is_some() {
+                    silk_polygons(
+                        &mut board.board,
+                        fp,
+                        "fp_poly",
+                        position,
+                        angle(at.atom(3).unwrap_or("0"))?,
+                    )?
+                } else {
+                    0
+                };
+                report.notices.insert(format!("Review unlinked graphic footprint {} ({count} silk polygons retained, other primitives omitted)",fp.atom(1)?));
             }
             continue;
         }
@@ -225,7 +242,7 @@ pub fn convert_project(path: &Path) -> Result<(ProjectState, Conversion)> {
             testpoints: [false; 4],
         });
     }
-    board.board.legend = artwork(&doc, origin, &mut report.notices)?;
+
     if report.microvias > 0 {
         report.notices.insert(format!("{} microvias retain their hole and land sizes. Native vias have no laser drilling metadata. Review fabrication before export.",report.microvias));
     }
@@ -330,6 +347,92 @@ fn reference_style(fp: &Node, c: &BoardComponent) -> Result<Option<DesignatorSty
         visible: true,
     }))
 }
+// KiCad bitmap-derived polygons join holes to the exterior by walking
+// the same edge twice. Resolve these bridges before plotting positive ink.
+fn triangulate(points: &[Point]) -> Result<Vec<[Point; 3]>> {
+    use i_overlay::{
+        core::{fill_rule::FillRule, overlay_rule::OverlayRule},
+        float::single::SingleFloatOverlay,
+    };
+    let ring: Vec<_> = points.iter().map(|p| [p.x as f64, p.y as f64]).collect();
+    let mut triangles = vec![];
+    for shape in ring.overlay(&ring, OverlayRule::Union, FillRule::EvenOdd) {
+        let mut xy = vec![];
+        let mut holes = vec![];
+        for contour in shape {
+            if !xy.is_empty() {
+                holes.push(xy.len() / 2);
+            }
+            xy.extend(contour.into_iter().flatten());
+        }
+        let indices = earcutr::earcut(&xy, &holes, 2).context("triangulating silk polygon")?;
+        ensure!(
+            earcutr::deviation(&xy, &holes, 2, &indices) < 1e-8,
+            "incomplete silk polygon"
+        );
+        let point = |i: usize| Point::new(xy[2 * i].round() as i64, xy[2 * i + 1].round() as i64);
+        for t in indices.as_chunks::<3>().0 {
+            triangles.push([point(t[0]), point(t[1]), point(t[2])]);
+        }
+    }
+    ensure!(!triangles.is_empty(), "empty silk polygon");
+    Ok(triangles)
+}
+
+fn silk_polygons(
+    board: &mut eda_model::pcb::Board,
+    parent: &Node,
+    tag: &str,
+    offset: Point,
+    rotation: u16,
+) -> Result<usize> {
+    let mut count = 0;
+    for poly in parent.children(tag) {
+        let bottom = match poly.value("layer")? {
+            "F.SilkS" => false,
+            "B.SilkS" => true,
+            _ => continue,
+        };
+        let mut vertices = vec![];
+        for p in poly.one("pts")?.items().iter().skip(1) {
+            ensure!(p.atom(0)? == "xy", "unsupported silk polygon vertex");
+            let d = rotate(xy(p)?, rotation, false);
+            vertices.push(Point::new(offset.x + d.x, offset.y + d.y));
+        }
+        ensure!(vertices.len() >= 3, "invalid silk polygon");
+        let width = mm(poly.one("stroke")?.value("width")?.parse()?)?;
+        let filled = match poly.value("fill")? {
+            "yes" | "solid" => true,
+            "no" | "none" => false,
+            v => bail!("unsupported silk fill {v}"),
+        };
+        ensure!(
+            width >= 0 && (filled || width > 0),
+            "invalid silk polygon stroke"
+        );
+        if filled {
+            board.legend_fills.push(eda_model::pcb::LegendFill {
+                id: Id::new_v4(),
+                bottom,
+                triangles: triangulate(&vertices)?,
+            });
+        }
+        if width > 0 {
+            if vertices.last() != vertices.first() {
+                vertices.push(vertices[0]);
+            }
+            board.legend.push(LegendLine {
+                id: Id::new_v4(),
+                bottom,
+                width,
+                vertices,
+            });
+        }
+        count += 1;
+    }
+    Ok(count)
+}
+
 fn artwork(doc: &Node, origin: Point, notes: &mut BTreeSet<String>) -> Result<Vec<LegendLine>> {
     let mut out = vec![];
     for n in doc.items() {
@@ -350,6 +453,7 @@ fn artwork(doc: &Node, origin: Point, notes: &mut BTreeSet<String>) -> Result<Ve
             })
         };
         match n.atom(0)? {
+            "gr_poly" => continue,
             "gr_line" => line(
                 xy(n.one("start")?)?,
                 xy(n.one("end")?)?,

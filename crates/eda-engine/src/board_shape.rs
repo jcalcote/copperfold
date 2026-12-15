@@ -127,6 +127,11 @@ pub(crate) fn translate_board(
         Ok(())
     };
     let mut changed = vec![pcb.board.id];
+    for fill in &mut pcb.board.legend_fills {
+        for p in fill.triangles.iter_mut().flatten() {
+            translate(p)?;
+        }
+    }
     for line in &mut pcb.board.legend {
         for p in &mut line.vertices {
             translate(p)?;

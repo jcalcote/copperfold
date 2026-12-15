@@ -219,6 +219,11 @@ fn two_instances_use_their_saved_annotations_and_board_land_patterns() {
             r#"(kicad_pcb(layers (0 F.Cu signal)(31 B.Cu signal))(setup(tenting front back))
           (net 1 VCC) {fp} {other}
           (gr_rect(start 40 40)(end 70 60)(layer Edge.Cuts))
+          (footprint "Test:Badge"(property "Reference" "LOGO")(uuid {hole})(layer B.Cu)(at 45 45 90)
+            (fp_poly(pts(xy 0 0)(xy 4 0)(xy 4 4)(xy 0 4)(xy 0 0)
+              (xy 1 1)(xy 1 3)(xy 3 3)(xy 3 1)(xy 1 1)(xy 0 0))
+              (layer B.SilkS)(stroke(width 0))(fill yes)))
+          (gr_poly(pts(xy 41 41)(xy 42 41)(xy 41 42))(layer F.SilkS)(stroke(width 0))(fill yes))
           (gr_line(start 41 42)(end 42 42)(layer B.SilkS)(stroke(width 0.15)))
           (segment(start 50 {y})(end 60 {y})(layer {layer})(width 0.2)(net 1))
           (via micro(at 55 {y})(size 0.4)(drill 0.1)(layers F.Cu B.Cu)(net 1)))"#
@@ -235,6 +240,27 @@ fn two_instances_use_their_saved_annotations_and_board_land_patterns() {
         assert_eq!(s.pcb.tracks[0].net_id, s.pcb.nets[0].id);
         assert_eq!(s.pcb.vias[0].tented, [true, true]);
         assert_eq!(s.pcb.board.legend.len(), 1);
+        assert_eq!(s.pcb.components.len(), 2);
+        let fills = &s.pcb.board.legend_fills;
+        assert_eq!(fills.len(), 2);
+        assert!(!fills[0].bottom);
+        assert_eq!(fills[0].triangles.len(), 1);
+        let badge = &fills[1];
+        assert!(badge.bottom);
+        let mm = |v| parse_length(v, Unit::Millimeter).unwrap();
+        let pts = badge.triangles.iter().flatten();
+        assert_eq!(pts.clone().map(|p| p.x).min(), Some(mm("5")));
+        assert_eq!(pts.map(|p| p.y).min(), Some(mm("15")));
+        // 4 x 4 square with a 2 x 2 cutout, in native units.
+        let twice_area: i64 = badge
+            .triangles
+            .iter()
+            .map(|[a, b, c]| ((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)).abs())
+            .sum();
+        assert_eq!(
+            twice_area,
+            2 * (mm("4").pow(2) - (mm("3") - mm("1")).pow(2))
+        );
         assert!(
             !eda_engine::checks::drc(&s)
                 .iter()
