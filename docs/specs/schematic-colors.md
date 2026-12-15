@@ -50,3 +50,27 @@ Altium documents [symbol construction](https://www.altium.com/documentation/alti
 and [net color commands, F5 and ECO transfer](https://www.altium.com/documentation/altium-designer/sch-pcb/using-net-highlight-color).
 The yellow comes from a [published example](https://files.doc.altium.com/sites/default/files/wiki_attachments/324497/Schematic_Symbol_Examples_AD20.webp).
 The grouped palette and source recovery tool are Copperfold choices.
+
+## Planned symbol fill normalization
+
+Approved direction, implementation pending. Copperfold combines artwork from
+independent providers. Altium documents [multiple library sources](https://www.altium.com/documentation/altium-designer/schematic/components-file-based-database-libraries),
+[bulk editing](https://www.altium.com/documentation/altium-designer/editing-multiple-design-objects)
+and Local Colors (links reviewed 2026-12-15). We found no documented automatic
+body recognition workflow. The following optional extension preserves manual editing.
+
+1. **Edit one imported symbol.** Expose the existing outline, body fill and solid
+   ink choices on project library graphics regardless of origin. Preview all
+   affected placements. Keep source files and per-placement colors intact.
+2. **Find likely bodies.** Start with unambiguous enclosing outlines on a mixed
+   supplier fixture. Respect explicit hollow and styled artwork. Skip ambiguous
+   shapes, pin bubbles and internal details. Report skipped cases and reasons.
+3. **Review a project.** Show before and after by symbol, affected placement
+   counts and selectable proposals. Cancel without mutation or apply the
+   selection as one undoable change. Reject stale previews.
+4. **Protect decisions across refresh.** Retain local choices on unchanged
+   primitives. Flag changed geometry for review. Never silently restore a fill
+   that a designer intentionally removed.
+5. **Verify across libraries.** Exercise native, LibrePCB, EasyEDA and KiCad
+   symbols, including multi-unit parts. Compare rendered samples and count
+   false positives and missed bodies separately from import success.

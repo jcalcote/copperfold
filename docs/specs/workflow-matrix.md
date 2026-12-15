@@ -821,3 +821,15 @@ menu, context and keyboard entries not explicitly exercised remain unverified.
 Installed KiCad corpus comparison with the prior build found 356 imports,
 17 library-preview failures and one missing footprint in 374 cases, no
 regressions. This checks import acceptance, not visual fidelity of every symbol.
+
+### 2026-12-15 · Planned mixed-library symbol normalization
+
+[Scope, milestones and public references](schematic-colors.md#planned-symbol-fill-normalization).
+Copperfold extension. Both checks pending.
+
+- **Design result** — On a disposable mixed-library fixture verify only approved
+  graphics change, cancel and undo preserve the original, save/reopen and
+  refresh retain decisions, and connectivity, BOM, ECO and PCB remain unchanged.
+- **Interaction** — Exercise manual editing and batch preview, inspect affected
+  placements, exclude a proposal, cancel, retry, apply, undo and redo. Check
+  ambiguous cases and stale previews. Record platform and observed entry points.
