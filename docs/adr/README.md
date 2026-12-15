@@ -28,3 +28,4 @@ Each dated ADR records a decision, its reason, consequences, and the specificati
 | [0022](0022-authored-components.md) | Validate linked custom component models in one project transaction. |
 | [0023](0023-mechanical-assembly.md) | Share mechanical geometry, retain STEP source and export placed assemblies. |
 | [0024](0024-board-graphics.md) | Keep artwork as board geometry with explicit copper, overlay or solder mask semantics. |
+| [0025](0025-rule-coverage.md) | Track public rule coverage separately from executable diagnostic evidence. |

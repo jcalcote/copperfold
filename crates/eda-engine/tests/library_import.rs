@@ -1307,7 +1307,13 @@ fn shared_switch_contacts_remain_distinct_and_follow_their_terminal_net() {
             )
             .unwrap();
     }
-    assert!(eda_engine::checks::erc(engine.snapshot()).is_empty());
+    let findings = eda_engine::checks::erc(engine.snapshot());
+    assert_eq!(findings.len(), 2);
+    assert!(
+        findings.iter().all(
+            |f| f.rule_id == "ERC_SINGLE_PIN_NET" && f.severity == eda_model::Severity::Warning
+        )
+    );
     let apply_eco = |engine: &mut Engine| {
         let proposal = eco::propose(engine.snapshot(), engine.revision());
         assert!(!proposal.rows.is_empty() && proposal.rows.iter().all(|r| r.valid));

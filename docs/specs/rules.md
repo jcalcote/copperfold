@@ -1,15 +1,15 @@
 # First-slice electrical and board rules
 
-**Status:** Proposed contract  
+**Status:** Implemented subset. See the [rule inventory and evidence](rule-coverage.md) for current coverage.
 **Scope:** The Altium Designer clone's first power and I/O board; a deliberately small subset of Altium checks.
 
 Altium presents schematic validation in Messages and PCB checks through online/batch DRC. Its Constraint Manager exposes supported design requirements in tables. Our checks use the same authoritative project state from desktop, CLI, and MCP. [Altium schematic validation](https://www.altium.com/documentation/altium-designer/schematic/design-validation) · [Altium DRC](https://www.altium.com/documentation/altium-designer/tutorial/verifying-board-design) · [Altium Constraint Manager](https://www.altium.com/documentation/altium-designer/sch-pcb/constraint-manager)
 
 ## Finding shape and execution
 
-Each finding has `rule_id`, severity (`error` or `warning`), document ID, one or more object IDs, optional board/sheet coordinate, measured and required values with units where applicable, and a plain-language explanation. Findings are sorted by rule ID, document ID, then object ID for deterministic CLI/MCP output. A check result names the exact source document revisions. Running ERC/DRC does not mutate design state. Clearing a displayed marker does not clear the underlying violation; a fresh check recomputes it.
+Each finding has `rule_id`, severity (`fatal`, `error` or `warning`), document ID, one or more object IDs, optional board/sheet coordinate, measured and required values with units where applicable, and a plain-language explanation. Findings are sorted by rule ID, document ID, then object ID for deterministic CLI/MCP output. A check result names the exact source document revisions. Running ERC/DRC does not mutate design state. Clearing a displayed marker does not clear the underlying violation; a fresh check recomputes it.
 
-Each rule can be enabled/disabled and have its severity set in the supported constraint/project settings. A disabled rule emits no finding. A malformed rule setting is a command error, not a DRC finding. Incomplete electrical or board design remains editable; findings do not reject ordinary mutations. [Command boundary](commands.md)
+Project Options → Error Reporting sets ERC severity or No Report. Batch DRC supports filtering and reports omitted checks, including optional numeric rules without limits. DRC has no per-rule severity editor. A disabled rule emits no finding. A malformed rule setting is a command error, not a DRC finding. Incomplete electrical or board design remains editable; findings do not reject ordinary mutations. [Command boundary](commands.md)
 
 ## Electrical rule checks (ERC)
 
@@ -65,7 +65,7 @@ DRC_HOLE_CLEARANCE checks the finished circular bores of through-hole pads, vias
 
 ### Plated annular ring
 
-A positive project-level `DRC_ANNULAR_RING` constraint participates in ECO and applies to concentric through-hole pads and vias on the board. The engine measures half the smaller land span minus the drill radius. Equality passes. Each failing plated object contributes one located finding. Nonplated holes have no annular ring.
+A positive project-level `DRC_ANNULAR_RING` constraint participates in ECO and applies to concentric through-hole pads and vias on the board. For a round concentric hole the engine measures half the smaller land span minus the drill radius. For a plated slot it also accounts for the position of the slot ends. Equality passes. Each failing plated object contributes one located finding. Nonplated holes have no annular ring.
 
 ### Plotted legend checks, 2026-12-03
 
@@ -90,3 +90,18 @@ Reference checked 2026-12-03. [Testpoint Rule Types](https://www.altium.com/docu
 Check for a driving output sharing a net with a power output as well as multiple outputs of the same kind. A wired electrical NoConnect pin and a wired explicitly excluded pin use the same configurable ERC rule. Distinct nets in direct copper contact violate clearance even at zero configured separation. [Altium PCB connectivity](https://www.altium.com/documentation/altium-designer/pcb/understanding-connectivity) and [polygon connection rules](https://www.altium.com/documentation/altium-designer/pcb/signal-layer-polygons) checked 2026-12-14. These checks do not establish correct part selection, package pin functions or fabrication capability.
 
 The public [Altium connection matrix and validation workflow](https://www.altium.com/documentation/altium-designer/schematic/design-validation), reviewed 2026-12-14, informs the supported ERC pair checks. A complete configurable pin-type matrix remains open.
+
+## Coverage audit · 2026-12-14
+
+Use the [public reference inventory](rule-coverage.md) and [ADR 0025](../adr/0025-rule-coverage.md) when changing validation. The following defaults extend the first-slice table.
+
+| ID | Condition | Default |
+| --- | --- | --- |
+| `ERC_FLOATING_WIRE` | Wire network without a pin or terminal | Warning |
+| `ERC_SINGLE_PIN_NET` | Wired or named net with only one physical pin | Warning |
+| `ERC_FLOATING_INPUT` | Disconnected optional input or power input | Warning |
+| `ERC_UNDRIVEN_NET` | No explicit driving pin, including potentially valid external sources | No Report |
+| `ERC_UNANNOTATED` | Component needs annotation | Error |
+| `ERC_DUPLICATE_TERMINAL` | Duplicate port or sheet entry within its scope | Error |
+
+A shared net exemption requires an actual net identity. Two unassigned pads still require separation. Include footprint copper regions, drills and slots in the applicable board checks. Compare filled and stroked overlay and mask graphics on the same face by owner before clipping. See the inventory for exclusions and the pin conflict policy.

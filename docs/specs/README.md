@@ -25,7 +25,8 @@ These specifications turn the Altium Designer clone goal into observable behavio
 | [Project session](session.md) | Proposed contract | Single owner, local attachment, visible/background lifecycle, and recovery entry. |
 | [Built-in MCP](mcp.md) | Proposed contract | Tool discovery and mapping to shared commands. |
 | [Native files](native-files.md) | Proposed contract | Manifest, CFB records, versioning, save, and recovery. |
-| [Rules](rules.md) | Proposed contract | First-slice ERC/DRC checks and fixture thresholds. |
+| [Rules](rules.md) | Implemented subset | ERC/DRC checks and fixture thresholds. |
+| [Rule coverage](rule-coverage.md) | Audited subset | Public reference inventory, gaps, scenario tests and CI change detection. |
 | [Outputs](outputs.md) | Proposed contract | Output job, Gerber, drill, reports, and revision manifest. |
 | [Assembly variants and placement outputs](assembly-variants.md) | Implemented subset | Population management, comparison, manufacturing drawings and variant-aware purchasing and placement. |
 | [Reference board](reference-board.md) | Proposed fixture | Datasheet-backed power and I/O netlist, package mappings, board constraints, and acceptance journeys. |

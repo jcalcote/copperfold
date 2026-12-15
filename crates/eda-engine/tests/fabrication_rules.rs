@@ -432,3 +432,105 @@ fn connected_no_connect_and_mixed_drivers_are_reported() {
             .any(|f| f.rule_id == "ERC_OUTPUT_CONFLICT")
     );
 }
+
+#[test]
+fn filled_artwork_checks_separation_containment_faces_and_repair() {
+    use eda_model::{
+        Point, Unit,
+        pcb::{BoardGraphic, GraphicMaterial::*},
+    };
+    let mut s = eda_engine::fixture::empty_project("Surface");
+    let gap = eda_model::units::parse_length("0.1", Unit::Millimeter).unwrap();
+    let square = |material, x, y, size| {
+        let [a, b, c, d] = [
+            Point::new(x, y),
+            Point::new(x + size, y),
+            Point::new(x + size, y + size),
+            Point::new(x, y + size),
+        ];
+        BoardGraphic {
+            id: Id::new_v4(),
+            material,
+            bottom: false,
+            triangles: vec![[a, b, c], [c, d, a]],
+        }
+    };
+    let a = square(SolderMask, 10 * gap, 10 * gap, 5 * gap);
+    let b = square(SolderMask, 16 * gap, 10 * gap, 5 * gap);
+    let ids = [a.id, b.id];
+    s.pcb.board.graphics = vec![a, b];
+    assert!(check_rule(&mut s, "DRC_MASK_SLIVER", "0.1").is_empty());
+    let f = check_rule(&mut s, "DRC_MASK_SLIVER", "0.101");
+    assert_eq!(f.len(), 1);
+    assert_eq!(f[0].measured, Some(gap));
+    assert!(f[0].position.is_some() && ids.iter().all(|id| f[0].object_ids.contains(id)));
+    s.pcb.board.graphics[1].bottom = true;
+    assert!(checks::drc(&s).is_empty());
+    s.pcb
+        .board
+        .graphics
+        .push(square(Overlay, 11 * gap, 11 * gap, gap));
+    let f = check_rule(&mut s, "DRC_SILK_MASK", "0.1");
+    assert_eq!(f.len(), 1);
+    assert_eq!(f[0].measured, Some(0));
+    s.pcb.board.graphics[0].material = Overlay;
+    assert!(checks::drc(&s).is_empty());
+    assert_eq!(check_rule(&mut s, "DRC_SILK_CLEARANCE", "0.1").len(), 1);
+    s.pcb.board.graphics.pop();
+    assert!(checks::drc(&s).is_empty());
+}
+
+#[test]
+fn clear_center_of_a_mask_frame_remains_clear() {
+    use eda_model::{
+        Point,
+        pcb::{BoardGraphic, GraphicMaterial::*},
+    };
+    let mut s = eda_engine::fixture::empty_project("Frame");
+    let p = |x: i64, y: i64| Point::new(x * 100_000, y * 100_000);
+    let mut frame = BoardGraphic {
+        id: Id::new_v4(),
+        material: SolderMask,
+        bottom: false,
+        triangles: vec![],
+    };
+    for (x, y, w, h) in [(1, 1, 10, 1), (1, 10, 10, 1), (1, 2, 1, 8), (10, 2, 1, 8)] {
+        frame.triangles.extend([
+            [p(x, y), p(x + w, y), p(x + w, y + h)],
+            [p(x, y), p(x + w, y + h), p(x, y + h)],
+        ]);
+    }
+    s.pcb.board.graphics.push(frame);
+    s.pcb.board.legend.push(eda_model::schematic::LegendLine {
+        id: Id::new_v4(),
+        bottom: false,
+        width: 10_000,
+        vertices: vec![p(4, 5), p(8, 5)],
+    });
+    assert!(check_rule(&mut s, "DRC_SILK_MASK", "0.1").is_empty());
+    s.pcb.board.legend[0].vertices[0] = p(1, 5);
+    assert_eq!(checks::drc(&s).len(), 1);
+}
+
+#[test]
+fn hole_spacing_threshold_and_repair() {
+    use eda_model::{Point, Unit, pcb::MountingHole};
+    let mut s = eda_engine::fixture::empty_project("Hole pair");
+    let gap = eda_model::units::parse_length("0.25", Unit::Millimeter).unwrap();
+    let hole = |x| MountingHole {
+        id: Id::new_v4(),
+        position: Point::new(x, 10 * gap),
+        diameter: 2 * gap,
+        mask_open: [false; 2],
+    };
+    s.pcb.board.mounting_holes = vec![hole(10 * gap), hole(13 * gap)];
+    assert!(check_rule(&mut s, "DRC_HOLE_CLEARANCE", "0.25").is_empty());
+    s.pcb.board.mounting_holes[1].position.x -= 1;
+    let issues = check_rule(&mut s, "DRC_HOLE_CLEARANCE", "0.25");
+    assert_eq!(issues.len(), 1);
+    assert_eq!(issues[0].measured, Some(gap - 1));
+    assert_eq!(issues[0].required, Some(gap));
+    assert!(issues[0].position.is_some());
+    s.pcb.board.mounting_holes[1].position.x += 1;
+    assert!(check_rule(&mut s, "DRC_HOLE_CLEARANCE", "0.25").is_empty());
+}

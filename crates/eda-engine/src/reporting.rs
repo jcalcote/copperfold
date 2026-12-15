@@ -2,6 +2,12 @@ use eda_model::{Manifest, Severity};
 use serde::{Deserialize, Serialize};
 
 pub const ERC_RULES: &[(&str, &str)] = &[
+    ("ERC_FLOATING_WIRE", "Wires without a pin or terminal"),
+    ("ERC_SINGLE_PIN_NET", "Wired nets with only one pin"),
+    ("ERC_FLOATING_INPUT", "Floating input pins"),
+    ("ERC_UNDRIVEN_NET", "Nets without a driving source"),
+    ("ERC_UNANNOTATED", "Components requiring annotation"),
+    ("ERC_DUPLICATE_TERMINAL", "Duplicate ports or sheet entries"),
     ("ERC_NO_CONNECT_WIRED", "Connected no-connect pins"),
     ("ERC_UNUSED_SUBPART", "Unused sub-part in component"),
     ("ERC_SHEET_INTERFACE", "Unmatched sheet entries and ports"),
@@ -40,17 +46,20 @@ impl ReportMode {
         }
     }
 }
+fn default_mode(rule: &str) -> ReportMode {
+    match rule {
+        "ERC_UNUSED_SUBPART" | "ERC_UNDRIVEN_NET" => ReportMode::NoReport,
+        "ERC_FLOATING_INPUT" | "ERC_SINGLE_PIN_NET" | "ERC_FLOATING_WIRE" => ReportMode::Warning,
+        _ => ReportMode::Error,
+    }
+}
 pub fn mode(manifest: &Manifest, rule: &str) -> ReportMode {
     manifest
         .extensions
         .get("extension.erc")
         .and_then(|s| s.get(rule))
         .and_then(|s| serde_json::from_str(s).ok())
-        .unwrap_or(if rule == "ERC_UNUSED_SUBPART" {
-            ReportMode::NoReport
-        } else {
-            ReportMode::Error
-        })
+        .unwrap_or_else(|| default_mode(rule))
 }
 pub(crate) fn set(
     manifest: &mut Manifest,
@@ -65,14 +74,7 @@ pub(crate) fn set(
         .entry("extension.erc".into())
         .or_default();
     match mode {
-        value
-            if value
-                == if rule == "ERC_UNUSED_SUBPART" {
-                    ReportMode::NoReport
-                } else {
-                    ReportMode::Error
-                } =>
-        {
+        value if value == default_mode(rule) => {
             section.remove(rule);
         }
         other => {
@@ -86,4 +88,42 @@ pub(crate) fn set(
         manifest.extensions.remove("extension.erc");
     }
     Ok(())
+}
+
+pub const DRC_RULES: &[&str] = &[
+    "DRC_CLEARANCE",
+    "DRC_POLYGON_CLEARANCE",
+    "DRC_FOOTPRINT_KEEPOUT",
+    "DRC_TRACK_WIDTH",
+    "DRC_TRACK_WIDTH_MAX",
+    "DRC_DRILL_COPPER",
+    "DRC_BOARD_EDGE",
+    "DRC_OUTSIDE_BOARD",
+    "DRC_UNROUTED",
+    "DRC_ANNULAR_RING",
+    "DRC_MIN_HOLE_SIZE",
+    "DRC_MAX_HOLE_SIZE",
+    "DRC_HOLE_CLEARANCE",
+    "DRC_SILK_MASK",
+    "DRC_SILK_CLEARANCE",
+    "DRC_SILK_TEXT_WIDTH",
+    "DRC_MASK_SLIVER",
+    "DRC_TESTPOINT_ACCESS",
+    "DRC_TESTPOINT_USAGE",
+];
+
+/// Optional numeric checks need an applied PCB constraint, even when selected in the dialog.
+pub fn has_limit(s: &eda_model::RuleSettings, rule: &str) -> bool {
+    match rule {
+        "DRC_ANNULAR_RING" => s.annular_ring.is_some(),
+        "DRC_TRACK_WIDTH_MAX" => s.maximum_track_width.is_some(),
+        "DRC_HOLE_CLEARANCE" => s.hole_clearance.is_some(),
+        "DRC_MIN_HOLE_SIZE" => s.minimum_hole.is_some(),
+        "DRC_MAX_HOLE_SIZE" => s.maximum_hole.is_some(),
+        "DRC_SILK_MASK" => s.silk_mask_clearance.is_some(),
+        "DRC_SILK_CLEARANCE" => s.silk_clearance.is_some(),
+        "DRC_SILK_TEXT_WIDTH" => s.silk_text_width.is_some(),
+        "DRC_MASK_SLIVER" => s.mask_sliver.is_some(),
+        _ => true,
+    }
 }

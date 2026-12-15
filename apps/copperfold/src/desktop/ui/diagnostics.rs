@@ -27,25 +27,7 @@ impl Check {
     }
 }
 
-const BATCH_RULES: &[&str] = &[
-    "DRC_CLEARANCE",
-    "DRC_TRACK_WIDTH",
-    "DRC_TRACK_WIDTH_MAX",
-    "DRC_DRILL_COPPER",
-    "DRC_BOARD_EDGE",
-    "DRC_OUTSIDE_BOARD",
-    "DRC_UNROUTED",
-    "DRC_ANNULAR_RING",
-    "DRC_MIN_HOLE_SIZE",
-    "DRC_MAX_HOLE_SIZE",
-    "DRC_HOLE_CLEARANCE",
-    "DRC_SILK_MASK",
-    "DRC_SILK_CLEARANCE",
-    "DRC_SILK_TEXT_WIDTH",
-    "DRC_MASK_SLIVER",
-    "DRC_TESTPOINT_ACCESS",
-    "DRC_TESTPOINT_USAGE",
-];
+use eda_engine::reporting::DRC_RULES as BATCH_RULES;
 
 struct Report {
     omitted: usize,
@@ -99,7 +81,29 @@ pub(super) fn object_name(state: &ProjectState, id: Id) -> String {
             .map_or("?", |n| &n.name);
         return format!("Via · {net}");
     }
-    "Mounting hole".into()
+    if state.pcb.board.mounting_holes.iter().any(|h| h.id == id) {
+        return "Mounting hole".into();
+    }
+    if let Some(g) = state.pcb.board.graphics.iter().find(|g| g.id == id) {
+        return format!(
+            "{} {:?} graphic",
+            if g.bottom { "Bottom" } else { "Top" },
+            g.material
+        );
+    }
+    if let Some(c) = state.pcb.components.iter().find(|c| c.id == id) {
+        return c.designator.clone();
+    }
+    if let Some(z) = state.pcb.board.pours.polygons.iter().find(|z| z.id == id) {
+        return format!("Polygon {}", z.name);
+    }
+    if let Some(n) = state.pcb.nets.iter().find(|n| n.id == id) {
+        return format!("Net {}", n.name);
+    }
+    if state.schematic.wires.iter().any(|w| w.id == id) {
+        return "Wire".into();
+    }
+    format!("Object {id}")
 }
 
 impl DesktopApp {
@@ -111,17 +115,28 @@ impl DesktopApp {
         let modal = egui::Modal::new(egui::Id::unique("design_rule_checker")).show(ctx, |ui| {
             ui.heading("Design Rule Checker");
             ui.label("Rules to check in this batch");
+            let settings = self.state.as_ref().map(eda_engine::checks::constraints);
+            ui.small("Set optional limits in Project Rules and apply the PCB update.");
             egui::ScrollArea::vertical()
                 .max_height(310.)
                 .show(ui, |ui| {
                     for &rule in BATCH_RULES {
                         let mut enabled = !self.diagnostics.omitted_batch_rules.contains(rule);
+                        let unset = settings.as_ref().is_some_and(|settings| {
+                            !eda_engine::reporting::has_limit(settings, rule)
+                        });
+                        let title = rule
+                            .trim_start_matches("DRC_")
+                            .replace('_', " ")
+                            .to_lowercase();
                         if ui
                             .checkbox(
                                 &mut enabled,
-                                rule.trim_start_matches("DRC_")
-                                    .replace('_', " ")
-                                    .to_lowercase(),
+                                if unset {
+                                    format!("{title}  (no limit set)")
+                                } else {
+                                    title
+                                },
                             )
                             .changed()
                         {
@@ -181,17 +196,28 @@ impl DesktopApp {
                 if check == Check::Drc {
                     findings.retain(|f| !self.diagnostics.omitted_batch_rules.contains(&f.rule_id));
                 }
-                self.show_messages |= check == Check::Drc
-                    || findings.iter().any(|f| {
-                        matches!(
-                            f.severity,
-                            eda_model::rules::Severity::Error | eda_model::rules::Severity::Fatal
-                        )
-                    });
+                self.show_messages |= check == Check::Drc || !findings.is_empty();
                 let omitted = if check == Check::Drc {
-                    self.diagnostics.omitted_batch_rules.len()
+                    let limits = self.state.as_ref().map(eda_engine::checks::constraints);
+                    BATCH_RULES
+                        .iter()
+                        .filter(|&&r| {
+                            self.diagnostics.omitted_batch_rules.contains(r)
+                                || limits
+                                    .as_ref()
+                                    .is_some_and(|l| !eda_engine::reporting::has_limit(l, r))
+                        })
+                        .count()
                 } else {
-                    0
+                    self.state.as_ref().map_or(0, |s| {
+                        eda_engine::reporting::ERC_RULES
+                            .iter()
+                            .filter(|(r, _)| {
+                                eda_engine::reporting::mode(&s.manifest, r)
+                                    == eda_engine::reporting::ReportMode::NoReport
+                            })
+                            .count()
+                    })
                 };
                 self.status = format!(
                     "{} · {} findings at revision {}",
@@ -283,7 +309,7 @@ impl DesktopApp {
         };
         if report.omitted > 0 {
             ui.label(format!(
-                "Selected batch rules only · {} omitted",
+                "{} rules disabled or missing a limit",
                 report.omitted
             ));
         }
@@ -437,6 +463,7 @@ impl DesktopApp {
         use eda_engine::reporting::{self, ReportMode};
         let mut change = None;
         egui::Window::new("Options for PCB Project")
+            .vscroll(true)
             .open(&mut self.show_project_options)
             .show(ctx, |ui| {
                 ui.heading("Error Reporting");
@@ -617,7 +644,7 @@ impl DesktopApp {
         };
         if report.omitted > 0 {
             ui.label(format!(
-                "Selected batch rules only · {} omitted",
+                "{} rules disabled or missing a limit",
                 report.omitted
             ));
         }

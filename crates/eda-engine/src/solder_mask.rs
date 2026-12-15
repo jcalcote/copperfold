@@ -167,6 +167,8 @@ pub fn process_artwork(
                 &fp.mask_artwork
             } {
                 let mut path = path.clone();
+                // A library primitive can have many placed instances.
+                path.id = component.id;
                 for p in &mut path.vertices {
                     let delta = crate::geometry::rotate(*p, component.rotation, component.bottom);
                     *p = eda_model::Point::new(

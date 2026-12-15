@@ -25,7 +25,18 @@ pub fn erc(state: &ProjectState) -> Vec<Finding> {
     let mut designators: HashMap<String, Id> = HashMap::new();
     let mut seen_packages = HashSet::new();
     for component in &state.schematic.components {
-        let key = component.designator.to_lowercase();
+        let key = component.designator.trim().to_lowercase();
+        if key.is_empty() || key.ends_with('?') {
+            findings.push(located(
+                finding(
+                    "ERC_UNANNOTATED",
+                    document_id,
+                    vec![component.id],
+                    "Component needs a designator".into(),
+                ),
+                component.position,
+            ));
+        }
         if seen_packages.insert(component.physical_id())
             && !key.is_empty()
             && let Some(previous) = designators.insert(key, component.id)
@@ -198,7 +209,99 @@ pub fn erc(state: &ProjectState) -> Vec<Finding> {
                 .map(move |number| (c.id, number.as_str()))
         })
         .collect();
+    let wires: HashMap<_, _> = state.schematic.wires.iter().map(|w| (w.id, w)).collect();
+    let terminals: HashSet<_> = state
+        .schematic
+        .sheets
+        .iter()
+        .flat_map(|s| {
+            s.ports
+                .iter()
+                .chain(s.symbols.iter().flat_map(|sym| &sym.entries))
+        })
+        .map(|t| t.id)
+        .collect();
     for net in nets {
+        let has_terminal = net.drawing_ids.iter().any(|id| terminals.contains(id));
+        if net.pins.is_empty() && !has_terminal {
+            for wire in net.drawing_ids.iter().filter_map(|id| wires.get(id)) {
+                if let Some(&at) = wire.vertices.first() {
+                    findings.push(located(
+                        finding(
+                            "ERC_FLOATING_WIRE",
+                            document_id,
+                            vec![wire.id],
+                            "Wire network has no pin or sheet terminal".into(),
+                        ),
+                        at,
+                    ));
+                }
+            }
+        }
+        // Distinguish multiple drawings of a shared package pin from distinct contacts.
+        let mut unique = HashSet::new();
+        let contacts: Vec<_> = net
+            .pins
+            .iter()
+            .filter(|p| unique.insert((physical[&p.component_id], &p.number)))
+            .collect();
+        if !has_terminal
+            && let [p] = contacts.as_slice()
+            && !p.hidden
+            && p.electrical_type != ElectricalType::NoConnect
+            && !intentional.contains(&(p.component_id, p.number.as_str()))
+        {
+            if net.wired || !net.names.is_empty() {
+                findings.push(located(
+                    finding(
+                        "ERC_SINGLE_PIN_NET",
+                        document_id,
+                        vec![p.component_id, p.symbol_pin_id],
+                        format!("Pin {} is the only contact on this net", p.number),
+                    ),
+                    p.position,
+                ));
+            } else if !p.required
+                && matches!(
+                    p.electrical_type,
+                    ElectricalType::Input | ElectricalType::PowerInput
+                )
+            {
+                findings.push(located(
+                    finding(
+                        "ERC_FLOATING_INPUT",
+                        document_id,
+                        vec![p.component_id, p.symbol_pin_id],
+                        format!("Input {} is floating", p.number),
+                    ),
+                    p.position,
+                ));
+            }
+        }
+        if !has_terminal
+            && contacts.len() > 1
+            && contacts.iter().all(|p| {
+                matches!(
+                    p.electrical_type,
+                    ElectricalType::Input
+                        | ElectricalType::PowerInput
+                        | ElectricalType::Passive
+                        | ElectricalType::Free
+                        | ElectricalType::Unspecified
+                )
+            })
+        {
+            findings.push(located(
+                finding(
+                    "ERC_UNDRIVEN_NET",
+                    document_id,
+                    contacts.iter().map(|p| p.component_id).collect(),
+                    "No explicit source on net. Check external or passive drive".into(),
+                ),
+                contacts[0].position,
+            ));
+        }
+
         if net.names.len() > 1 {
             let mut members: Vec<_> = net
                 .drawing_ids
@@ -325,6 +428,7 @@ pub fn erc(state: &ProjectState) -> Vec<Finding> {
             .iter()
             .map(|c| (c.id, c.sheet_id))
             .chain(state.schematic.labels.iter().map(|l| (l.id, l.sheet_id)))
+            .chain(state.schematic.wires.iter().map(|w| (w.id, w.sheet_id)))
             .collect();
         for f in &mut findings {
             if let Some(id) = f
@@ -333,6 +437,24 @@ pub fn erc(state: &ProjectState) -> Vec<Finding> {
                 .find_map(|id| objects.get(id).and_then(|sheet| docs.get(sheet)))
             {
                 f.document_id = *id;
+            }
+        }
+    }
+    for sheet in &state.schematic.sheets {
+        for group in std::iter::once(&sheet.ports).chain(sheet.symbols.iter().map(|s| &s.entries)) {
+            let mut names = HashMap::new();
+            for t in group {
+                if let Some(prev) = names.insert(t.name.to_lowercase(), t.id) {
+                    findings.push(located(
+                        finding(
+                            "ERC_DUPLICATE_TERMINAL",
+                            state.schematic.file_id(sheet),
+                            vec![prev, t.id],
+                            format!("Duplicate sheet terminal {}", t.name),
+                        ),
+                        t.position,
+                    ));
+                }
             }
         }
     }
@@ -493,119 +615,7 @@ pub fn route_preview_warning(
     None
 }
 
-fn legend_findings(
-    state: &ProjectState,
-    rules: &RuleSettings,
-    shapes: &[crate::geometry::Copper],
-) -> Vec<Finding> {
-    if rules.silk_clearance.is_none()
-        && rules.silk_mask_clearance.is_none()
-        && rules.silk_text_width.is_none()
-    {
-        return Vec::new();
-    }
-    let mut result = Vec::new();
-    for bottom in [false, true] {
-        let strokes = crate::legend::strokes(state, bottom);
-        let layer = if bottom { 2 } else { 1 };
-        let expansion = if bottom {
-            rules.bottom_mask_expansion
-        } else {
-            rules.top_mask_expansion
-        };
-        let apertures = if rules.silk_mask_clearance.is_some() {
-            crate::solder_mask::openings(state, shapes, layer, expansion.unwrap_or_default())
-        } else {
-            Vec::new()
-        };
-        // Keep the closest witness for each pair of editable objects on this side.
-        let mut closest = std::collections::BTreeMap::new();
-        let mut record = |rule, ids: Vec<Id>, distance: f64, limit: i64, pos, message| {
-            let key = (rule, ids);
-            if distance < limit as f64
-                && closest
-                    .get(&key)
-                    .is_none_or(|&(old, _, _, _)| distance < old)
-            {
-                closest.insert(key, (distance, limit, pos, message));
-            }
-        };
-        for (i, stroke) in strokes.iter().enumerate() {
-            let a = Shape::Capsule(stroke.from, stroke.to, stroke.width / 2.);
-            if stroke.text
-                && let Some(min) = rules.silk_text_width
-            {
-                record(
-                    "DRC_SILK_TEXT_WIDTH",
-                    vec![stroke.owner],
-                    stroke.width.round(),
-                    min,
-                    a.center(),
-                    "designator stroke is narrower than the minimum silk text width",
-                );
-            }
-            if let Some(min) = rules.silk_mask_clearance {
-                for opening in &apertures {
-                    let gap = separation(a, opening.shape);
-                    if gap < min as f64 {
-                        record(
-                            "DRC_SILK_MASK",
-                            vec![stroke.owner, opening.object_id],
-                            gap,
-                            min,
-                            gap_position(a, opening.shape),
-                            "legend is too close to a solder mask opening",
-                        );
-                    }
-                }
-            }
-            if let Some(min) = rules.silk_clearance {
-                for other in &strokes[i + 1..] {
-                    if stroke.owner == other.owner {
-                        continue;
-                    }
-                    let reach = (stroke.width + other.width) / 2. + min as f64;
-                    if stroke.from.x.min(stroke.to.x) > other.from.x.max(other.to.x) + reach
-                        || other.from.x.min(other.to.x) > stroke.from.x.max(stroke.to.x) + reach
-                        || stroke.from.y.min(stroke.to.y) > other.from.y.max(other.to.y) + reach
-                        || other.from.y.min(other.to.y) > stroke.from.y.max(stroke.to.y) + reach
-                    {
-                        continue;
-                    }
-                    let b = Shape::Capsule(other.from, other.to, other.width / 2.);
-                    let gap = separation(a, b);
-                    if gap < min as f64 {
-                        let mut ids = vec![stroke.owner, other.owner];
-                        ids.sort_unstable();
-                        record(
-                            "DRC_SILK_CLEARANCE",
-                            ids,
-                            gap,
-                            min,
-                            gap_position(a, b),
-                            "component legends are too close",
-                        );
-                    }
-                }
-            }
-        }
-        for ((rule, ids), (distance, min, pos, message)) in closest {
-            let side = if bottom { "bottom" } else { "top" };
-            result.push(located(
-                measured_finding(
-                    rule,
-                    state.pcb.id,
-                    ids,
-                    distance,
-                    min,
-                    &format!("{side} {message}"),
-                ),
-                pos,
-            ));
-        }
-    }
-    result
-}
+mod surface;
 
 pub fn drc(state: &ProjectState) -> Vec<Finding> {
     let document_id = state.pcb.id;
@@ -621,7 +631,7 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
         .collect();
     let track_ids: HashSet<_> = state.pcb.tracks.iter().map(|track| track.id).collect();
     let via_ids: HashSet<_> = state.pcb.vias.iter().map(|via| via.id).collect();
-    let mut findings = legend_findings(state, &rules, &shapes);
+    let mut findings = surface::findings(state, &rules, &shapes);
     let art = crate::artwork::placed(state);
     for (id, at) in crate::pours::clearance_errors(state, &shapes, &rules) {
         findings.push(located(
@@ -640,7 +650,7 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
         .iter()
         .map(|p| (p.id, p.component_id))
         .collect();
-    let graphic_ids: HashSet<_> = state.pcb.board.graphics.iter().map(|g| g.id).collect();
+
     let holes = crate::geometry::nonplated_holes(state);
     let mut reported = HashSet::new();
     // Group by owner first so a detailed graphic never compares its own
@@ -661,16 +671,25 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
     for group in regions_by_owner.values_mut() {
         group.sort_by_key(|v| v.0);
     }
-    for region in art.regions.iter().filter(|r| !r.legend) {
+    for region in art
+        .regions
+        .iter()
+        .filter(|r| !r.legend && !r.points.is_empty())
+    {
         let poly: Vec<P> = region.points.iter().copied().map(Into::into).collect();
-        let graphic = graphic_ids.contains(&region.id);
+
         let edges = || {
             poly.iter()
                 .zip(poly.iter().cycle().skip(1))
+                .take(if region.filled {
+                    poly.len()
+                } else {
+                    poly.len() - 1
+                })
                 .map(|(&a, &b)| Shape::Capsule(a, b, region.width as f64 / 2.))
         };
         let distance = |shape: Shape| {
-            if crate::geometry::inside_polygon(shape.center().into(), &poly) {
+            if region.filled && crate::geometry::inside_polygon(shape.center().into(), &poly) {
                 0.
             } else {
                 edges()
@@ -678,7 +697,7 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
                     .fold(f64::INFINITY, f64::min)
             }
         };
-        if graphic {
+        {
             let at = region.points[0];
             if edges().any(|edge| {
                 let (inside, d) = board_distance(edge, &outline);
@@ -711,15 +730,15 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
                     ));
                 }
             }
-            let left = region.points.iter().map(|p| p.x).min().unwrap() - rules.copper_clearance;
-            let right = region.points.iter().map(|p| p.x).max().unwrap() + rules.copper_clearance;
+            let left = region.points.iter().map(|p| p.x).min().unwrap()
+                - rules.copper_clearance
+                - region.width / 2;
+            let right = region.points.iter().map(|p| p.x).max().unwrap()
+                + rules.copper_clearance
+                + region.width / 2;
             for r in regions_by_owner
                 .iter()
-                .filter(|&(&(id, bit), _)| {
-                    bit == region.bit
-                        && id != region.id
-                        && (!graphic_ids.contains(&id) || id < region.id)
-                })
+                .filter(|&(&(id, bit), _)| bit == region.bit && id < region.id)
                 .flat_map(|(_, v)| {
                     v.iter()
                         .take_while(|r| r.0 <= right)
@@ -727,14 +746,21 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
                         .map(|r| r.2)
                 })
             {
-                if reported.contains(&(region.id, r.id)) {
+                if (region.net.is_some() && region.net == r.net)
+                    || reported.contains(&(region.id, r.id))
+                {
                     continue;
                 }
                 let other: Vec<P> = r.points.iter().copied().map(Into::into).collect();
-                if crate::geometry::inside_polygon(at.into(), &other)
+                if (r.filled && crate::geometry::inside_polygon(at.into(), &other))
                     || other
                         .iter()
                         .zip(other.iter().cycle().skip(1))
+                        .take(if r.filled {
+                            other.len()
+                        } else {
+                            other.len() - 1
+                        })
                         .any(|(&a, &b)| {
                             distance(Shape::Capsule(a, b, r.width as f64 / 2.))
                                 < rules.copper_clearance.max(1) as f64
@@ -758,9 +784,9 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
                 && c.object_id != region.id
                 && (region.net.is_none() || c.net_id != region.net)
         }) {
-            if graphic
-                && let Some((center, radius)) = other.drill
-                && distance(Shape::Circle(center, radius)) < rules.drill_copper_clearance as f64
+            if let Some((center, radius)) = other.drill
+                && distance(art.bore(other.object_id, center, radius))
+                    < rules.drill_copper_clearance as f64
                 && reported.insert((other.object_id, region.id))
             {
                 findings.push(located(
@@ -776,7 +802,7 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
             let gap = distance(other.shape);
             let required = rules.copper_clearance.max(other.clearance);
             if (gap.round() < required as f64 || gap <= 0.)
-                && (!graphic || reported.insert((region.id, other.object_id)))
+                && reported.insert((region.id, other.object_id))
             {
                 findings.push(located(
                     measured_finding(
@@ -907,10 +933,15 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
     for shape in &shapes {
         let (inside, gap) = board_distance(shape.shape, &outline);
         if let (Some(required), Some((center, radius))) = (rules.annular_ring, shape.drill) {
+            // A plated slot can consume the annulus at either end.
+            let (dx, dy) = match art.bore(shape.object_id, center, radius) {
+                Shape::Capsule(a, b, _) => ((a.x - b.x).abs() / 2., (a.y - b.y).abs() / 2.),
+                _ => (0., 0.),
+            };
             let land_radius = match shape.shape {
-                Shape::Circle(_, r) => r,
+                Shape::Circle(_, r) => r - dx.hypot(dy),
                 Shape::Rect(lo, hi) | Shape::RoundedRect(lo, hi, _) => {
-                    (hi.x - lo.x).min(hi.y - lo.y) / 2.
+                    ((hi.x - lo.x) / 2. - dx).min((hi.y - lo.y) / 2. - dy)
                 }
                 Shape::Capsule(_, _, r) => r,
             };
@@ -963,41 +994,6 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
                 ),
                 edge_position(),
             ));
-        }
-    }
-    if let Some(required) = rules.mask_sliver {
-        for (layer, expansion, side) in [
-            (
-                1,
-                rules.top_mask_expansion,
-                "top solder mask openings are too close",
-            ),
-            (
-                2,
-                rules.bottom_mask_expansion,
-                "bottom solder mask openings are too close",
-            ),
-        ] {
-            let apertures =
-                crate::solder_mask::openings(state, &shapes, layer, expansion.unwrap_or_default());
-            for (i, a) in apertures.iter().enumerate() {
-                for b in &apertures[i + 1..] {
-                    let gap = separation(a.shape, b.shape);
-                    if gap < required as f64 {
-                        findings.push(located(
-                            measured_finding(
-                                "DRC_MASK_SLIVER",
-                                document_id,
-                                vec![a.object_id, b.object_id],
-                                gap,
-                                required,
-                                side,
-                            ),
-                            gap_position(a.shape, b.shape),
-                        ));
-                    }
-                }
-            }
         }
     }
     if rules.minimum_hole.is_some() || rules.maximum_hole.is_some() {
@@ -1115,7 +1111,10 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
     }
     for (i, a) in shapes.iter().enumerate() {
         for b in shapes.iter().skip(i + 1) {
-            if a.layers & b.layers == 0 || a.net_id == b.net_id {
+            if a.layers & b.layers == 0
+                || a.object_id == b.object_id
+                || (a.net_id.is_some() && a.net_id == b.net_id)
+            {
                 continue;
             }
             let gap = separation(a.shape, b.shape);
@@ -1153,7 +1152,11 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
         }
         if let Some((center, radius)) = a.drill {
             for (j, other) in shapes.iter().enumerate() {
-                if i == j || a.layers & other.layers == 0 || a.net_id == other.net_id {
+                if i == j
+                    || a.object_id == other.object_id
+                    || a.layers & other.layers == 0
+                    || (a.net_id.is_some() && a.net_id == other.net_id)
+                {
                     continue;
                 }
                 let bore = art.bore(a.object_id, center, radius);

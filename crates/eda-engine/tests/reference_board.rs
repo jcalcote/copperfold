@@ -2770,7 +2770,8 @@ fn editing_net_labels_preserves_identity_and_checks_the_local_anchor() {
         )
         .unwrap();
     let findings = checks::erc(engine.snapshot());
-    assert_eq!(findings.len(), 1);
+    assert_eq!(findings.len(), 3);
+    assert!(findings[1..].iter().all(|f|f.rule_id=="ERC_FLOATING_WIRE" && f.severity==eda_model::Severity::Warning));
     assert_eq!(findings[0].rule_id, "ERC_FLOATING_NET_LABEL");
     assert_eq!(findings[0].position, Some(floating.to_native().unwrap()));
     assert_eq!(findings[0].object_ids, vec![original.id]);
@@ -2782,7 +2783,7 @@ fn editing_net_labels_preserves_identity_and_checks_the_local_anchor() {
             },
         )
         .unwrap();
-    assert!(checks::erc(engine.snapshot()).is_empty());
+    assert_eq!(checks::erc(engine.snapshot()), findings[1..]);
     engine
         .execute(
             engine.revision(),
