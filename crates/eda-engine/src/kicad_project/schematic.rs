@@ -272,7 +272,11 @@ impl Source {
                         part.value.clone()
                     },
                     global: !flag,
-                    power: Some(PowerPort { style, rotation }),
+                    power: Some(PowerPort {
+                        caption_offset: None,
+                        style,
+                        rotation,
+                    }),
                 });
                 continue;
             }

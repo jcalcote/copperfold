@@ -103,6 +103,12 @@ impl DesktopApp {
         {
             self.label_draft = Some(label.into());
         }
+        self.auto_text_button(
+            ui,
+            label.id,
+            captions::CaptionField::Power,
+            label.power.and_then(|p| p.caption_offset),
+        );
         if label.global && label.power.is_none() {
             ui.menu_button("Convert to Power Port", |ui| {
                 for &(style, title) in STYLES {
@@ -320,7 +326,11 @@ impl DesktopApp {
                 for &name in names {
                     if ui.button(format!("{name}   {title}")).clicked() {
                         self.start_label();
-                        self.power_port = Some(PowerPort { style, rotation: 0 });
+                        self.power_port = Some(PowerPort {
+                            caption_offset: None,
+                            style,
+                            rotation: 0,
+                        });
                         self.label = name.into();
                         self.status = format!("{title} · Space rotates · Tab edits · Esc finishes");
                         ui.close();
@@ -358,7 +368,7 @@ pub(super) fn power_glyph(
     port: PowerPort,
     name: &str,
     color: Color32,
-) -> Rect {
+) -> (Rect, Rect) {
     use PowerStyle::*;
     let unit = scale.clamp(2., 32.);
     let down = match port.rotation {
@@ -368,7 +378,7 @@ pub(super) fn power_glyph(
         _ => Vec2::Y,
     };
     let right = Vec2::new(down.y, -down.x);
-    let dir = if matches!(port.style, Positive | Flag) {
+    let dir = if matches!(port.style, Positive | Negative | Flag) {
         -down
     } else {
         down
@@ -424,19 +434,75 @@ pub(super) fn power_glyph(
     } else {
         egui::Align2::RIGHT_CENTER
     };
+    let (center, align) = if let Some(offset) = port.caption_offset {
+        (
+            anchor + (right * offset.x as f32 + down * offset.y as f32) * (scale / NATIVE_PER_MM),
+            egui::Align2::CENTER_CENTER,
+        )
+    } else {
+        (at(0., if port.style == Earth { 3.9 } else { 3.5 }), align)
+    };
     let text = painter.text(
-        at(0., if port.style == Earth { 3.9 } else { 3.5 }),
+        center,
         align,
         name,
         egui::FontId::proportional((scale * 1.8).clamp(5., 16.)),
         color,
     );
-    bounds.union(text).expand(2.)
+    (bounds.expand(2.), text)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stock_rail_directions_and_caption_offsets_respect_rotation() {
+        use PowerStyle::*;
+        egui::Context::default()
+            .run_ui(Default::default(), |ui| {
+                let anchor = Pos2::new(200., 200.);
+                for style in [
+                    Ground,
+                    AnalogGround,
+                    Chassis,
+                    Earth,
+                    Positive,
+                    Negative,
+                    Flag,
+                ] {
+                    let mut port = PowerPort {
+                        style,
+                        rotation: 0,
+                        caption_offset: None,
+                    };
+                    let draw = |port| {
+                        power_glyph(
+                            ui.painter(),
+                            anchor,
+                            10.,
+                            port,
+                            style.default_name(),
+                            Color32::BLACK,
+                        )
+                    };
+                    let (glyph, text) = draw(port);
+                    if matches!(style, Positive | Negative | Flag) {
+                        assert!(text.bottom() < glyph.top() && glyph.center().y < anchor.y);
+                    } else {
+                        assert!(text.top() > glyph.bottom() && glyph.center().y > anchor.y);
+                    }
+                    port.rotation = 90;
+                    let rotated = draw(port).0;
+                    port.caption_offset = Some(Point::new(NATIVE_PER_MM as i64 * 5, 0));
+                    let (unchanged, manual) = draw(port);
+                    assert_eq!(unchanged, rotated);
+                    assert!(manual.center().distance(anchor - Vec2::Y * 50.) < 1.);
+                }
+            })
+            .textures_delta
+            .clear();
+    }
 
     #[test]
     fn enter_commits_the_selected_label_and_close_reviews_an_unfinished_rename() {

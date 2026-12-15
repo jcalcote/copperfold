@@ -438,6 +438,7 @@ fn power_flags_drive_only_the_attached_net_without_joining_crossings() {
         name: "PWR_FLAG".into(),
         global: false,
         power: Some(PowerPort {
+            caption_offset: None,
             style: PowerStyle::Flag,
             rotation: 0,
         }),
@@ -483,6 +484,7 @@ fn a_remote_power_flag_drives_only_exactly_matching_supply_pins() {
             sheet_id: c.sheet_id,
             position: c.position,
             power: Some(PowerPort {
+                caption_offset: None,
                 style: PowerStyle::Positive,
                 rotation: 0,
             }),

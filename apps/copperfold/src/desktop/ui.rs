@@ -3,6 +3,7 @@ mod assembly;
 mod board_nets;
 mod board_reports;
 mod board_shape;
+mod captions;
 mod component_editor;
 mod cross_select;
 mod diagnostics;
@@ -375,6 +376,7 @@ pub struct DesktopApp {
     power_port: Option<eda_model::schematic::PowerPort>,
     label: String,
     label_draft: Option<net_labels::LabelDraft>,
+    caption_drag: Option<captions::Drag>,
     label_drag: Option<(eda_model::NetLabel, Vec2)>,
     net: Option<Id>,
     layer: Layer,
@@ -601,6 +603,7 @@ impl DesktopApp {
             power_port: None,
             label: "NET".into(),
             label_draft: None,
+            caption_drag: None,
             label_drag: None,
             net: None,
             layer: Layer::TopCopper,
@@ -914,6 +917,7 @@ impl DesktopApp {
         self.original_outline.clear();
         self.board_edge = None;
         self.label_draft = None;
+        self.caption_drag = None;
         self.label_drag = None;
         self.position_draft = None;
         self.placement_paused = false;
@@ -2251,6 +2255,18 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                         .map_or(0, |o| o.spice_models.len());
                     self.simulation
                         .component_models(ui, &component.designator, available);
+                    self.auto_text_button(
+                        ui,
+                        component.id,
+                        captions::CaptionField::Designator,
+                        component.part_options.designator_offset,
+                    );
+                    self.auto_text_button(
+                        ui,
+                        component.id,
+                        captions::CaptionField::Value,
+                        component.part_options.value_offset,
+                    );
                     if self.component_draft.as_ref().map(|draft| draft.id) != Some(component.id) {
                         self.component_draft = Some(ComponentDraft {
                             id: component.id,
@@ -3666,8 +3682,21 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
         );
         let pcb_options = self.pcb_options();
         let mut label_rects = Vec::new();
+        let mut caption_rects = Vec::new();
         if self.tab.is_schematic() {
-            label_rects = self.paint_sheet(&painter, &state, &view, &self.selection);
+            if let Some(drag) = &self.caption_drag
+                && let Some(pos) = response.interact_pointer_pos()
+            {
+                let _ = eda_engine::commands::set_text_position(
+                    &mut state,
+                    drag.id,
+                    drag.field,
+                    Some(view.native(pos + drag.grab, self.grid)),
+                );
+            }
+            let hits = self.paint_sheet(&painter, &state, &view, &self.selection);
+            label_rects = hits.labels;
+            caption_rects = hits.captions;
             if let Some((position, error)) = rejected_wire_drag {
                 let cursor = view.screen(position);
                 if let eda_engine::EngineError::SchematicPinConflict { position: pin, .. } = &error
@@ -3732,6 +3761,7 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                             self.preferences.numeric_unit_suffix,
                         ),
                         &component.value,
+                        Some(&component.part_options),
                     ),
                     Color32::from_rgb(195, 40, 40),
                 );
@@ -3913,6 +3943,7 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                                 self.preferences.numeric_unit_suffix,
                             ),
                             &self.value,
+                            None,
                         ),
                         Color32::YELLOW,
                     );
@@ -4320,7 +4351,8 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
         if paused || self.command_help {
             return;
         }
-        if self.label_canvas(ui, &response, &painter, &state, &view, &label_rects)
+        if self.caption_canvas(ui, &response, &view, &caption_rects)
+            || self.label_canvas(ui, &response, &painter, &state, &view, &label_rects)
             || self.selection_gesture(ui, &response, &painter, &state, &view, &label_rects)
         {
             return;
@@ -5072,6 +5104,7 @@ impl DesktopApp {
             self.block_editor.cancel();
             self.board_edge = None;
             self.selection.origin = None;
+            self.caption_drag = None;
             self.label_drag = None;
             self.jump_marker = None;
             self.diagnostics.marker = None;
@@ -6198,11 +6231,12 @@ fn draw_symbol(
     symbol: &eda_model::Symbol,
     position: Point,
     rotation: (u16, bool),
-    labels: (&str, &str),
+    labels: (&str, &str, Option<&eda_model::schematic::PartOptions>),
     color: Color32,
-) -> Vec<Rect> {
+) -> (Vec<Rect>, [Option<Rect>; 2]) {
     let mut numbers = Vec::new();
-    let (designator, value) = labels;
+    let mut captions = [None; 2];
+    let (designator, value, options) = labels;
     let corners = symbol_body_corners(symbol);
     if symbol.artwork.is_empty() && symbol.annotations.is_empty() {
         painter.add(egui::Shape::convex_polygon(
@@ -6368,9 +6402,19 @@ fn draw_symbol(
                 .map(|r| r.right() + (0.22 * view.camera.scale).clamp(1., 4.) + 3.)
                 .fold(origin.x, f32::max);
         }
+        if let Some(offset) = options.and_then(|o| {
+            if top {
+                o.designator_offset
+            } else {
+                o.value_offset
+            }
+        }) {
+            origin = view.screen(symbol_world(position, offset, rotation)) - galley.size() * 0.5;
+        }
+        captions[usize::from(!top)] = Some(Rect::from_min_size(origin, galley.size()));
         painter.galley(origin, galley, color);
     }
-    numbers
+    (numbers, captions)
 }
 
 // Split the simple board outline at its vertex heights. Within each band the
@@ -6530,7 +6574,8 @@ fn draw_schematic(
     selected: &Selection,
     variant_id: Option<Id>,
     numeric_suffix: bool,
-) -> Vec<(Id, Rect)> {
+) -> captions::SheetHits {
+    let mut captions = Vec::new();
     for wire in &state.schematic.wires {
         let selected_wire = selected.contains(wire.id);
         for pair in wire.vertices.windows(2) {
@@ -6573,7 +6618,7 @@ fn draw_schematic(
             .iter()
             .find(|symbol| symbol.id == component.symbol_id)
         {
-            placed_labels.extend(draw_symbol(
+            let (numbers, fields) = draw_symbol(
                 painter,
                 view,
                 symbol,
@@ -6587,9 +6632,27 @@ fn draw_schematic(
                         &component.value,
                     )
                     .1,
+                    Some(&component.part_options),
                 ),
                 color,
-            ));
+            );
+            placed_labels.extend(numbers);
+            for (field, bounds) in [
+                captions::CaptionField::Designator,
+                captions::CaptionField::Value,
+            ]
+            .into_iter()
+            .zip(fields)
+            {
+                if let Some(rect) = bounds {
+                    captions.push(captions::Hit {
+                        id: component.id,
+                        field,
+                        rect,
+                    });
+                    placed_labels.push(rect);
+                }
+            }
             if variant.is_some() {
                 let points = symbol_body_corners(symbol).map(|at| {
                     view.screen(symbol_world(
@@ -6616,7 +6679,7 @@ fn draw_schematic(
     for label in &state.schematic.labels {
         let anchor = view.screen(label.position);
         if let Some(port) = label.power {
-            let rect = net_labels::power_glyph(
+            let (rect, caption) = net_labels::power_glyph(
                 painter,
                 anchor,
                 view.camera.scale,
@@ -6624,7 +6687,12 @@ fn draw_schematic(
                 &label.name,
                 label_color,
             );
-            placed_labels.push(rect);
+            placed_labels.extend([rect, caption]);
+            captions.push(captions::Hit {
+                id: label.id,
+                field: captions::CaptionField::Power,
+                rect: caption,
+            });
             hit_rects.push((label.id, rect));
             continue;
         }
@@ -6643,7 +6711,10 @@ fn draw_schematic(
         placed_labels.push(rect);
         hit_rects.push((label.id, rect));
     }
-    hit_rects
+    captions::SheetHits {
+        labels: hit_rects,
+        captions,
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -7870,6 +7941,7 @@ mod workspace_tests {
                 position,
                 name: style.default_name().into(),
                 power: Some(PowerPort {
+                    caption_offset: None,
                     style,
                     rotation: 90,
                 }),

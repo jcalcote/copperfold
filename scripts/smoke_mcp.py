@@ -188,6 +188,18 @@ def main():
         assert labels[port_id]["power"] == {"style": "positive", "rotation": 90}
         assert labels[flag_id]["power"] == {"style": "flag", "rotation": 180}
         assert not labels[flag_id].get("global") and items["components"] == schematic["result"]["components"]
+        caption = variant_call("eda.schematic_set_text_position", moved["project_revision"],
+                               object_id=port_id, field="power", position=dict(anchor, x="52"))
+        assert caption["error_code"] is None, caption
+        edited_items = call("eda.document_get", {"document_id": schematic_id})["result"]
+        rail = next(l for l in edited_items["labels"] if l["id"] == port_id)
+        assert rail["position"] == labels[port_id]["position"]
+        offset = rail["power"]["caption_offset"]
+        assert offset["x"] == 0 and offset["y"] > 0
+        reset = variant_call("eda.schematic_set_text_position", caption["project_revision"],
+                             object_id=port_id, field="power", position=None)
+        assert reset["error_code"] is None, reset
+        assert call("eda.document_get", {"document_id": schematic_id})["result"]["labels"] == items["labels"]
         saved = request("tools/call", {"name": "eda.project_save_all", "arguments": {}})["structuredContent"]
         assert saved["error_code"] is None, saved
         process.stdin.close()

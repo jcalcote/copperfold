@@ -751,3 +751,12 @@ Linux X11 with software Vulkan on disposable copies. See the [verification recor
 | --- | --- | --- |
 | Place and edit power ports | Reopened a disposable sheet with the renamed rail, GND, AGND, chassis, earth and a rotated flag. Wire vertices matched the rail and flag anchors. Tests cover exact names across two sheets and a real pin pair on each net. | Place → Power Port presets, Ctrl+W snapping, Space on a flag, Esc, double-click, Properties name edit, Enter and Ctrl+S exercised. Context menu, Tab and reverse rotation remain unverified. |
 | Import, convert and verify | Fresh disposable import preserved physical memberships and an empty ECO. Converting existing global labels on a separate copy preserved PCB bytes and reopened with an empty ECO. Regression tests check BOM equality, undo, flags at crossings and detached anchors. | Inspected the imported child sheet in the desktop. MCP placement, rotation, rename, conversion, save and reopen exercised. Desktop conversion menu and other operating systems remain unverified. |
+
+### 2026-12-15 · Movable schematic text
+
+Linux X11 with software Vulkan, disposable Power IO preview copy. Public [parameters](https://www.altium.com/documentation/altium-designer/schematic/parameters) and [connectivity](https://www.altium.com/documentation/altium-designer/schematic/creating-circuit-connectivity) reviewed 2026-12-15. No licensed comparison.
+
+| Task | Design result | Interaction result |
+| --- | --- | --- |
+| Position component text | U1 reference and value moved independently and retained their new locations after Ctrl+S, close and reopen. Engine test covers rotated, mirrored placement, unchanged wires and PCB, reset and undo. | Dragged directly from each text and released on canvas. Double-clicked the moved U1, chose Auto-position designator in Properties and verified only U1 returned. Ctrl+Z restored the moved reference. Direct gesture only. Escape and outside release unverified. |
+| Position rail captions | GND extended down and -5V up. Both names reopened beside their stationary glyphs. Rendering test covers all seven styles and rotated offsets. MCP smoke checks anchor preservation and reset. | Place → Power Port, click, Esc, then drag each name and release. Independent caption motion is a Copperfold extension. Context placement, flag text drag and caption reset through Properties unverified. |

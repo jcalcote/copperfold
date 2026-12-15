@@ -34,7 +34,7 @@ impl DesktopApp {
         state: &ProjectState,
         view: &View,
         selection: &Selection,
-    ) -> Vec<(Id, Rect)> {
+    ) -> captions::SheetHits {
         if let Some(sheet) = state.schematic.sheets.first() {
             sheet_page::draw(
                 painter,

@@ -14,6 +14,65 @@ pub enum SchematicWiring {
     AlternateBend,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CaptionField {
+    Designator,
+    Value,
+    Power,
+}
+
+/// Store the text center in its owner's axes so moves and orientation changes
+/// carry the caption without moving electrical hotspots.
+pub fn set_text_position(
+    state: &mut ProjectState,
+    id: Id,
+    field: CaptionField,
+    position: Option<Point>,
+) -> Result<bool, EngineError> {
+    use crate::geometry::rotate;
+    let (origin, inverse, mirrored, slot) = match field {
+        CaptionField::Power => {
+            let l = state
+                .schematic
+                .labels
+                .iter_mut()
+                .find(|l| l.id == id)
+                .ok_or(EngineError::UnknownId)?;
+            let port = l.power.as_mut().ok_or(EngineError::InvalidGeometry)?;
+            (l.position, port.rotation, false, &mut port.caption_offset)
+        }
+        CaptionField::Designator | CaptionField::Value => {
+            let c = state
+                .schematic
+                .components
+                .iter_mut()
+                .find(|c| c.id == id)
+                .ok_or(EngineError::UnknownId)?;
+            let slot = if field == CaptionField::Designator {
+                &mut c.part_options.designator_offset
+            } else {
+                &mut c.part_options.value_offset
+            };
+            (c.position, (360 - c.rotation % 360) % 360, c.mirrored, slot)
+        }
+    };
+    let offset = if let Some(p) = position {
+        let delta = |a: i64, b: i64| {
+            a.checked_sub(b)
+                .filter(|v| *v != i64::MIN)
+                .ok_or(EngineError::InvalidGeometry)
+        };
+        let point = Point::new(delta(p.x, origin.x)?, delta(p.y, origin.y)?);
+        Some(rotate(rotate(point, inverse, false), 0, mirrored))
+    } else {
+        None
+    };
+    let changed = *slot != offset;
+    *slot = offset;
+    Ok(changed)
+}
+
 fn nested_option_id<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<Option<Id>>, D::Error> {
@@ -296,6 +355,11 @@ pub enum Command {
     UpdateLibraryUnits {
         family_id: Id,
         units: Vec<eda_model::Symbol>,
+    },
+    SetSchematicTextPosition {
+        object_id: Id,
+        field: CaptionField,
+        position: Option<Coordinate>,
     },
     SetPartOptions {
         component_id: Id,
@@ -2663,6 +2727,8 @@ pub(crate) fn apply(
                 })
                 .map(|c| c.part_options.clone())
                 .unwrap_or_default();
+            part_options.designator_offset = None;
+            part_options.value_offset = None;
             part_options.lock_part = locked_by_default;
             part_options.catalog_part = catalog_part;
             state.schematic.components.push(Component {
@@ -2685,6 +2751,27 @@ pub(crate) fn apply(
             vec![state.symbols.id],
             vec![],
         )),
+        Command::SetSchematicTextPosition {
+            object_id,
+            field,
+            position,
+        } => {
+            let changed = set_text_position(
+                state,
+                object_id,
+                field,
+                position.map(|p| p.to_native()).transpose()?,
+            )?;
+            Ok((
+                vec![object_id],
+                if changed {
+                    vec![state.schematic.id]
+                } else {
+                    vec![]
+                },
+                vec![],
+            ))
+        }
         Command::SetPartOptions {
             component_id,
             options,
@@ -3213,7 +3300,11 @@ pub(crate) fn apply(
                 position: position.to_native()?,
                 name: name.unwrap_or_else(|| style.default_name().into()),
                 global: style != eda_model::schematic::PowerStyle::Flag,
-                power: Some(eda_model::schematic::PowerPort { style, rotation }),
+                power: Some(eda_model::schematic::PowerPort {
+                    caption_offset: None,
+                    style,
+                    rotation,
+                }),
             };
             if !label.valid_power() {
                 return Err(EngineError::InvalidGeometry);
@@ -3239,7 +3330,11 @@ pub(crate) fn apply(
                 && label.global
                 && let Some(style) = style
             {
-                next.power = Some(eda_model::schematic::PowerPort { style, rotation: 0 });
+                next.power = Some(eda_model::schematic::PowerPort {
+                    caption_offset: None,
+                    style,
+                    rotation: 0,
+                });
             }
             let port = next.power.as_mut().ok_or(EngineError::InvalidGeometry)?;
             if let Some(style) = style {

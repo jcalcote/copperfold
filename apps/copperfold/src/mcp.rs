@@ -202,6 +202,13 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
             json!({"type":"object","description":"Anchor with x, y decimal strings and unit"}),
         );
     }
+    if tool == "eda.schematic_set_text_position" {
+        properties.insert(
+            "field".into(),
+            json!({"enum":["designator","value","power"]}),
+        );
+        properties.insert("position".into(),json!({"type":["object","null"],"description":"Sheet center of text with x, y decimal strings and unit. Null restores automatic placement."}));
+    }
     if tool == "eda.schematic_set_net_label" {
         properties.insert("name".into(), json!({"type":"string"}));
         properties.insert("position".into(), json!({"type":"object"}));
@@ -305,6 +312,7 @@ fn definitions() -> Vec<Tool> {
         ("eda.schematic_delete_wire", "Delete a schematic wire as one undoable edit.", vec!["expected_revision", "wire_id"]),
         ("eda.schematic_place_junction", "Place an explicit schematic junction at a crossing with expected_revision.", vec!["expected_revision", "sheet_id", "position"]),
         ("eda.schematic_place_power_port","Place a global schematic power port or local ERC flag. No physical component.",vec!["expected_revision","sheet_id","position","style"]),
+        ("eda.schematic_set_text_position","Position a component designator, value or power caption independently of its anchor.",vec!["expected_revision","object_id","field","position"]),
         ("eda.schematic_set_power_port","Move or rotate a power port or flag, edit rail name or style, or supply style to convert a global label. Delete via schematic_delete_net_label.",vec!["expected_revision","label_id"]),
         ("eda.schematic_set_net_label","Edit the name or anchor of an existing schematic net label.",vec!["expected_revision","label_id"]),
         ("eda.schematic_delete_net_label","Remove a schematic net label.",vec!["expected_revision","label_id"]),
@@ -537,6 +545,7 @@ impl EdaMcp {
                     "eda.schematic_delete_wire" => "delete_schematic_wire",
                     "eda.schematic_place_junction" => "place_junction",
                     "eda.schematic_place_power_port" => "place_power_port",
+                    "eda.schematic_set_text_position" => "set_schematic_text_position",
                     "eda.schematic_set_power_port" => "set_power_port",
                     "eda.schematic_set_net_label" => "set_net_label",
                     "eda.schematic_delete_net_label" => "delete_net_label",

@@ -332,6 +332,11 @@ pub struct Component {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PartOptions {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub designator_offset: Option<Point>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value_offset: Option<Point>,
+
     /// Intentional open pins on an imported single-unit part.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub no_connect: Vec<String>,
@@ -934,6 +939,9 @@ pub struct FootprintLibrary {
 /// Schematic identifier glyph. Rotation is counterclockwise from the stock orientation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PowerPort {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caption_offset: Option<Point>,
+
     pub style: PowerStyle,
     #[serde(default)]
     pub rotation: u16,

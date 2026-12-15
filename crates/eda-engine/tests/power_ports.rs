@@ -201,3 +201,72 @@ fn converting_an_existing_global_preserves_real_parts_and_routing() {
         .unwrap();
     assert_eq!(s.schematic.labels, engine.snapshot().schematic.labels);
 }
+
+#[test]
+fn caption_offsets_round_trip_independently_without_electrical_edits() {
+    use eda_engine::commands::CaptionField::*;
+    use eda_model::Point;
+    let mut state = fixture::power_io();
+    let part = &mut state.schematic.components[0];
+    part.rotation = 90;
+    part.mirrored = true;
+    let id = part.id;
+    let origin = part.position;
+    let mut engine = Engine::new(state.clone());
+    let edit = |field, position| Command::SetSchematicTextPosition {
+        object_id: id,
+        field,
+        position,
+    };
+    for (field, x) in [(Designator, 20), (Value, 30)] {
+        engine
+            .execute(engine.revision(), edit(field, Some(mm(x))))
+            .unwrap();
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("power_io.edaproj");
+    save_all(&path, engine.snapshot()).unwrap();
+    let saved = load_project(&path).unwrap();
+    let c = saved
+        .schematic
+        .components
+        .iter()
+        .find(|p| p.id == id)
+        .unwrap();
+    assert_eq!(c.position, origin);
+    for (offset, x) in [
+        (c.part_options.designator_offset, 20),
+        (c.part_options.value_offset, 30),
+    ] {
+        let delta = eda_engine::geometry::rotate(offset.unwrap(), c.rotation, c.mirrored);
+        assert_eq!(
+            Point::new(origin.x + delta.x, origin.y + delta.y),
+            mm(x).to_native().unwrap()
+        );
+    }
+    assert_eq!(engine.snapshot().schematic.wires, state.schematic.wires);
+    assert_eq!(engine.snapshot().pcb, state.pcb);
+    assert!(
+        engine
+            .execute(engine.revision(), edit(Power, Some(mm(22))))
+            .is_err()
+    );
+    let reset = engine
+        .execute(engine.revision(), edit(Designator, None))
+        .unwrap();
+    let opts = &engine.snapshot().schematic.components[0].part_options;
+    assert!(opts.designator_offset.is_none());
+    assert_eq!(opts.value_offset, c.part_options.value_offset);
+    engine
+        .execute(
+            engine.revision(),
+            Command::Undo {
+                transaction_id: reset.transaction_id.unwrap(),
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        engine.snapshot().schematic.components[0].part_options,
+        c.part_options
+    );
+}

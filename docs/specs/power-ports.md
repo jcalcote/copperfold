@@ -17,3 +17,7 @@ These are schematic objects with no package, pin binding, footprint or assembly 
 Enable **Project Options → Error Reporting → Nets without a driving source** to see the optional undriven-net warning. A flag marks only its compiled net as externally driven. Place one on a wire or visible pin. It supplies no voltage or current for simulation, creates no connection and suppresses no other check. A detached flag or one touching two distinct nets at a crossing gets a floating-anchor finding. Add a junction only when a connection is intended.
 
 See the [MCP tools](mcp.md#power-ports-and-flags), [native representation](native-files.md), [import rules](kicad-project-import.md) and [decision](../adr/0026-power-ports.md).
+
+## Caption and direction
+
+At zero rotation, all ground styles extend downward from the connection and both positive and negative rails extend upward. This convention applies to existing symbols too. Explicit rotations remain relative to this orientation. Drag a port or flag by its glyph to move its anchor. Drag its text to move only the caption. Double-click the text and choose **Auto-position caption** in Properties to restore the default. Independent caption placement is a Copperfold extension to the documented power-port workflow.
