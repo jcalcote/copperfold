@@ -731,3 +731,14 @@ Public references reviewed 2026-12-14 include [schematic validation](https://www
 | --- | --- | --- |
 | Validate schematic | An isolated wire produced one ERC_FLOATING_WIRE warning. Engine tests cover 144 ordered pin combinations, report modes and repairs. | Project → Validate Project opened Messages for the warning and indicated two omitted rules. |
 | Check PCB and recover | At 0.05 mm, a planted overlay/mask collision plus 12 existing collisions produced 13 findings. Hiding the original designators isolated one finding at 0 mm. Moving the opening and rerunning gave zero findings at revision 1, with eight checks omitted. | Tools → Design Rule Check showed polygon clearance, footprint keepout and unset limits. Run Design Rule Check displayed results. Double-click located the collision. Dragged the opening away and used Run DRC in Messages. |
+
+### 0.3.0 candidate rehearsal · 2026-12-14
+
+Linux X11 with software Vulkan on disposable copies. See the [verification record](../verification/0.3.0/README.md), [simulation](simulation.md), [mechanical interaction references](mechanical.md) and [desktop specification](ui.md). No new Altium comparison. Other platforms, shortcuts and alternate entries remain unverified unless explicitly listed.
+
+| Task | Design outcome | Interaction exercised |
+| --- | --- | --- |
+| Simulation | Power IO sample 30 returned 0.846733 V at 1 kHz. | F9 on schematic opened Results. Clicked the plot to inspect the sample. |
+| 3D | Power IO reported all 17 missing bodies. A separate copy with one linked body reported 16. | Opened PCB, pressed 3, orbited by left drag, selected Perspective and Isometric, zoomed and returned with 2. Repeated transitions on a 208-component design. |
+| Connected placement | TP3 retained its tracks, reverted on undo and persisted after saving and reopening. | Dragged pad, used Ctrl+Z, requested window close, cancelled, undid, moved again and chose Save at close. |
+| Fabrication | Ten identical files including manifest via desktop, CLI and MCP in the same revision. | Opened fabrication.edaoutjob from Projects, scrolled to Output Container and clicked Generate content. |

@@ -2961,3 +2961,52 @@ fn board_graphics_persist_plot_on_the_selected_layer_and_check_clearance() {
     );
     std::fs::remove_dir_all(folder).unwrap();
 }
+
+#[test]
+fn released_projects_retain_edits_and_routing_after_two_saves() {
+    // power_io_routed is the frozen Power IO example distributed with v0.2.0.
+    for fixture in ["compat/0.1.0", "power_io_routed"] {
+        let folder = copy_golden_project(fixture);
+        let manifest = folder.join("power_io.edaproj");
+        let mut engine = Engine::new(load_project(&manifest).unwrap());
+        let before = engine.snapshot().clone();
+        let part = before
+            .schematic
+            .components
+            .iter()
+            .find(|c| c.designator == "R1")
+            .unwrap();
+        engine
+            .execute(
+                engine.revision(),
+                Command::SetComponent {
+                    component_id: part.id,
+                    designator: None,
+                    value: Some("22k".into()),
+                    footprint_id: None,
+                },
+            )
+            .unwrap();
+        for _ in 0..2 {
+            save_all(&manifest, engine.snapshot()).unwrap();
+            let state = load_project(&manifest).unwrap();
+            assert_eq!(
+                state
+                    .schematic
+                    .components
+                    .iter()
+                    .find(|c| c.id == part.id)
+                    .unwrap()
+                    .value,
+                "22k"
+            );
+            assert_eq!(state.schematic.bindings, before.schematic.bindings);
+            assert_eq!(state.schematic.wires, before.schematic.wires);
+            assert_eq!(state.pcb.tracks, before.pcb.tracks);
+            assert_eq!(state.pcb.nets, before.pcb.nets);
+            assert_eq!(state.pcb.vias, before.pcb.vias);
+            engine = Engine::new(state);
+        }
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+}

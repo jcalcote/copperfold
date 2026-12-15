@@ -4,7 +4,7 @@
 
 Copperfold is a free, open-source desktop application for schematic capture and PCB layout, written in Rust. It follows Altium Designer's editing conventions so that familiar actions carry over, from wiring a schematic to reviewing an engineering change order (ECO) before it touches the board.
 
-**The 0.2.0 developer preview adds KiCad project import, repeated schematic channels, editable copper pours and interactive circuit simulation.** Open an existing two-layer design or start from a blank schematic. Projects store acquired symbols and footprints locally for offline editing. Native Altium document import and export remain future work. [Workflow coverage](docs/specs/workflow-matrix.md) · [Release notes](docs/releases/0.2.0.md)
+**The 0.3.0 release candidate adds custom components, 3D board inspection, project history with Git and expanded circuit simulation.** Start from a blank schematic or import a supported two-layer KiCad design. Native Altium document import and export remain future work. [Candidate notes](docs/releases/0.3.0.md) · [Workflow coverage](docs/specs/workflow-matrix.md) · [ERC and DRC coverage](docs/specs/rule-coverage.md)
 
 ![Power IO schematic and routed PCB open side by side in Copperfold](docs/verification/paired-editors/restored-layout.png)
 
@@ -13,6 +13,8 @@ Copperfold is a free, open-source desktop application for schematic capture and 
 [Join the Copperfold Discord](https://discord.gg/G2psDGFWH2) for release announcements in **#announcements** and discussion in **#general**. Please report reproducible bugs in [GitHub Issues](https://github.com/jcalcote/copperfold/issues) so we can track fixes.
 
 ## Run Copperfold
+
+This README describes the 0.3.0 candidate. Check the version on the release page for features available in published builds.
 
 Download the archive for your platform from the [latest release](https://github.com/jcalcote/copperfold/releases/latest), extract it into a writable directory and open Copperfold. The archive includes Power IO and Catalog Power IO.
 
@@ -48,13 +50,13 @@ Choose **File → Import Wizard**, select a `.kicad_pro` with its matching schem
 
 ## Simulate a circuit
 
-In the 0.2.0 archive, open **Power IO/power_io.edaproj** and press **F9** on the schematic. The bundled solver runs an AC sweep offline. Select **+5V [V]** and move the cursor to 1 kHz to see the bypass network’s response.
+In the extracted archive, open **Power IO/power_io.edaproj** and press **F9** on the schematic. The bundled solver runs an AC sweep offline. Select **+5V [V]** and move the cursor to 1 kHz to see the bypass network’s response.
 
-![Copperfold Simulation Dashboard showing the Power IO voltage response at 1 kHz](docs/verification/0.2.0/power-io-ac.png)
+![Copperfold Simulation Dashboard showing the Power IO voltage response at 1 kHz](docs/verification/0.3.0/power-io-ac.png)
 
 For source builds, install the ngspice executable on PATH. Open a schematic and choose **Simulate → Simulation Dashboard**. Select parts and sources, then use **Simulate → Place Probe** on a wire or pin. Press **F9** for an operating point, transient response or AC sweep. Only selected models participate. [Try a Power IO simulation](docs/specs/simulation.md)
 
-On the development branch, use **Open setup…** and **F9** with routed Power IO to try a [three-terminal divider](fixtures/simulation/power-io-divider.edasim), [supply sweep](fixtures/simulation/power-io-sweep.edasim) or [digital buffer](fixtures/simulation/power-io-logic.edasim). Compare traces with **Add waveform…**. The [simulation guide](docs/specs/simulation.md#acquire-and-verify-spice-models) covers SPICE files, model pin assignments and operating-point checks.
+Use **Open setup…** and **F9** with routed Power IO to try a [three-terminal divider](fixtures/simulation/power-io-divider.edasim), [supply sweep](fixtures/simulation/power-io-sweep.edasim) or [digital buffer](fixtures/simulation/power-io-logic.edasim). Compare traces with **Add waveform…**. The [simulation guide](docs/specs/simulation.md#acquire-and-verify-spice-models) covers SPICE files, model pin assignments and operating-point checks.
 
 ## Find a part
 
@@ -69,9 +71,13 @@ Model availability and supported geometry vary by part. After acquisition, the p
 
 ## Create your own components
 
-On the development branch, choose **File → New → Component**. Draw a symbol and footprint, add 3D bodies and an optional SPICE model, then review **Pin Mapping**. Choose **Save to Project** and **Save All**. Double-click the part in Components to place it. [Custom component guide and limitations](docs/specs/component-authoring.md)
+Choose **File → New → Component**. Draw a symbol and footprint, add 3D bodies and an optional SPICE model, then review **Pin Mapping**. Choose **Save to Project** and **Save All**. Double-click the part in Components to place it. [Custom component guide and limitations](docs/specs/component-authoring.md)
 
-With the board open in a development build, press **3** to inspect it in 3D and **2** to return to layout. Use **Checks** to find missing bodies, select a component and choose **3D Body** to attach a STEP file. [Mechanical inspection and STEP export](docs/specs/mechanical.md)
+With the PCB active, press **3** to inspect it in 3D and **2** to return to layout. Use **Checks** to find missing bodies, select a component and choose **3D Body** to attach a STEP file. [Mechanical inspection and STEP export](docs/specs/mechanical.md)
+
+![Power IO in perspective with the missing body count visible](docs/verification/0.3.0/power-io-3d.png)
+
+Power IO demonstrates the bare board. Its 17 components have no linked 3D bodies. Use **Views** to change orientation and the projection menu to switch between orthographic and perspective. Hold **Shift** and drag with the right mouse button to orbit.
 
 ## Edit and check a design
 
@@ -79,11 +85,13 @@ With the board open in a development build, press **3** to inspect it in 3D and 
 - **PCB.** Review the ECO, place footprints, route manually across two copper layers, slide traces and inspect clearance feedback. During placement, wiring, footprint movement or routing, press **Tab** over the canvas to pause for Properties. Resume to continue the pending edit. **Shift+F1** shows shortcuts for the current stage. [Desktop interaction checks](docs/verification/logic-light/interactions.md)
 - **Verification and outputs.** Run schematic validation and board design-rule checks, locate findings, and generate Gerber, NC drill, BOM, pick-and-place and assembly outputs through an Output Job. Assembly variants can change fitted parts and their reported values. [Output formats](docs/specs/outputs.md) · [Assembly variants](docs/specs/assembly-variants.md)
 
+**Check coverage.** Review omitted rules and unset limits before relying on a clean result. See [rule coverage and known gaps](docs/specs/rule-coverage.md).
+
 **Silkscreen at the board edge.** The PCB editor shows the entire footprint, including any intentional overhang such as a module antenna. When exporting top and bottom Gerbers, Copperfold clips silkscreen to the board outline. Marks entirely outside the board disappear from the plot. The footprint and component placement stay unchanged. Check your fabricator’s required edge clearance separately. [Silkscreen export details](docs/specs/outputs.md#silkscreen-at-the-board-edge)
 
 ## Track revisions with Git
 
-On the development branch, install Git and configure your author name and email. Select **Use Git version control** when creating a project, or open **Project → History & Version Control → Commit** on an existing project. Choose **Add Project to Version Control** if needed. Save All, review the listed files, enter a message and commit locally. **Show History** compares saved revisions with the editor. A remote is optional. [Branches, recovery and tagged manufacturing releases](docs/specs/version-control.md)
+Install Git and configure your author name and email. Select **Use Git version control** when creating a project, or open **Project → History & Version Control → Commit** on an existing project. Choose **Add Project to Version Control** if needed. Save All, review the listed files, enter a message and commit locally. **Show History** compares saved revisions with the editor. A remote is optional. [Branches, recovery and tagged manufacturing releases](docs/specs/version-control.md)
 
 ## Use the CLI or connect an agent
 

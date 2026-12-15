@@ -33,8 +33,26 @@ fn save(part: LibraryPart, previous: Option<String>) -> Command {
 #[test]
 fn create_place_transfer_roundtrip_and_reuse() {
     let mut e = Engine::new(fixture::empty_project("Custom"));
-    let part = custom_part();
+    let mut part = custom_part();
     e.execute(e.revision(), save(part.clone(), None)).unwrap();
+    // Edit the library before placement. The generated STEP solid makes the
+    // complete linked model round trip independent of any third-party assets.
+    let mut solid = fixture::empty_project("Body");
+    solid.pcb.board.outline = [(0., 0.), (2., 0.), (2., 1.), (0., 1.)]
+        .map(|(x, y)| eda_model::Point::new(mm(x), mm(y)))
+        .to_vec();
+    let scene = eda_engine::mechanical::Scene::build(&solid, None).unwrap();
+    part.footprint.details.step = Some(eda_model::schematic::StepModel {
+        name: "test.step".into(),
+        contents: scene.step(&solid).unwrap().0,
+        placement: "(offset (xyz 0 0 1.6))(scale (xyz 1 1 1))(rotate (xyz 0 0 0))".into(),
+    });
+    let revision = std::mem::replace(
+        &mut part.symbol.import.as_mut().unwrap().revision,
+        Id::new_v4().to_string(),
+    );
+    e.execute(e.revision(), save(part.clone(), Some(revision)))
+        .unwrap();
     assert_eq!(e.dirty_documents().len(), 2);
     e.execute(
         e.revision(),
