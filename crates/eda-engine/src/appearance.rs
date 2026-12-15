@@ -6,6 +6,7 @@ use crate::{
     commands::ApplyEffects,
     connectivity::{self, CompiledNet},
 };
+use eda_model::schematic::{Symbol, SymbolStroke};
 use eda_model::{
     Id, ProjectState,
     schematic::{LocalColors, Rgb, SymbolInk},
@@ -108,13 +109,17 @@ pub(crate) fn apply(s: &mut ProjectState, edits: Vec<Edit>) -> Result<ApplyEffec
                     .ok_or(EngineError::UnknownId)?;
                 if filled {
                     crate::library::check_fill(&g.vertices)?;
-                } else if ink.background || ink.fill.is_some() || g.width == 0 && g.filled {
+                } else if ink.background || ink.fill.is_some() {
                     return Err(EngineError::InvalidGeometry);
                 }
                 if !filled && g.filled && g.vertices.first() != g.vertices.last() {
                     g.vertices.push(g.vertices[0]);
                 }
-                g.ink = ink;
+                g.ink = SymbolInk {
+                    local: true,
+                    source_hollow: g.ink.source_hollow,
+                    ..ink
+                };
                 g.filled = filled;
                 (id, lib)
             }
@@ -195,16 +200,11 @@ pub fn recover(s: &ProjectState, source: &str) -> anyhow::Result<Vec<Edit>> {
             if old.filled || !old.ink.is_default() {
                 continue;
             }
-            let path = |g: &eda_model::schematic::SymbolStroke| {
-                let v = &g.vertices;
-                v.len() - usize::from(!v.is_empty() && v.first() == v.last())
-            };
-            if let Some(g) = fresh.artwork.iter().find(|g| {
-                g.id == old.id
-                    && g.width == old.width
-                    && g.ink.background
-                    && g.vertices[..path(g)] == old.vertices[..path(old)]
-            }) {
+            if let Some(g) = fresh
+                .artwork
+                .iter()
+                .find(|g| g.id == old.id && same_contour(old, g) && g.ink.background)
+            {
                 edits.push(Edit::Graphic {
                     id: old.id,
                     ink: g.ink,
@@ -232,4 +232,112 @@ pub fn wire_for_hit(
         .drawing_ids
         .into_iter()
         .find(|id| wires.contains(id))
+}
+
+/// Classify without changing the symbol. Only a single enclosing rectangle
+/// with visible pin anchors beyond its edges is safe to propose.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BodyCandidate {
+    pub index: usize,
+    pub review_only: bool,
+}
+
+pub fn body_candidate(symbol: &Symbol) -> Result<BodyCandidate, &'static str> {
+    if symbol.artwork.is_empty() {
+        return Err("No library outline");
+    }
+    if symbol.artwork.iter().any(|g| g.filled && g.ink.background) {
+        return Err("Body already filled");
+    }
+    let mut found = None;
+    for (index, g) in symbol.artwork.iter().enumerate() {
+        let [a, b, c, d, end] = g.vertices.as_slice() else {
+            continue;
+        };
+        if a != end
+            || a.x == c.x
+            || a.y == c.y
+            || !((a.x == b.x && b.y == c.y && c.x == d.x && d.y == a.y)
+                || (a.y == b.y && b.x == c.x && c.y == d.y && d.x == a.x))
+        {
+            continue;
+        }
+        if found.replace(index).is_some() {
+            return Err("Multiple rectangular outlines");
+        }
+    }
+    let index = found.ok_or("No single closed rectangle")?;
+    let g = &symbol.artwork[index];
+    if g.ink.local {
+        return Err("Project styling preserved");
+    }
+    if g.filled || g.ink.line.is_some() || g.ink.fill.is_some() {
+        return Err("Already styled");
+    }
+    let (a, c) = (g.vertices[0], g.vertices[2]);
+    let xs = a.x.min(c.x)..=a.x.max(c.x);
+    let ys = a.y.min(c.y)..=a.y.max(c.y);
+    let inside = |p: &eda_model::Point| xs.contains(&p.x) && ys.contains(&p.y);
+    let mut anchors = HashSet::new();
+    for pin in symbol.pins.iter().filter(|p| !p.hidden) {
+        let p = pin.position;
+        if xs.contains(&p.x) == ys.contains(&p.y) {
+            return Err("Pin arrangement unclear");
+        }
+        anchors.insert((p.x, p.y));
+    }
+    if anchors.len() < 2 {
+        return Err("Too few visible pins");
+    }
+    for other in &symbol.artwork {
+        if other.vertices.iter().all(inside) {
+            continue;
+        }
+        let [u, v] = other.vertices.as_slice() else {
+            return Err("Artwork outside outline");
+        };
+        if !((anchors.contains(&(u.x, u.y)) && inside(v))
+            || (anchors.contains(&(v.x, v.y)) && inside(u)))
+            || (u.x != v.x && u.y != v.y)
+        {
+            return Err("Artwork outside outline");
+        }
+    }
+    Ok(BodyCandidate {
+        index,
+        review_only: g.ink.source_hollow,
+    })
+}
+
+fn same_contour(a: &SymbolStroke, b: &SymbolStroke) -> bool {
+    let path = |g: &SymbolStroke| {
+        g.vertices.len()
+            - usize::from(!g.vertices.is_empty() && g.vertices.first() == g.vertices.last())
+    };
+    a.width == b.width && a.vertices[..path(a)] == b.vertices[..path(b)]
+}
+
+/// Carry project choices across a matching reimport, without accepting a
+/// changed pin map, footprint, geometry or unrelated provider metadata.
+pub(crate) fn retain_styles(current: &Symbol, incoming: &mut Symbol) -> Result<(), EngineError> {
+    let mut by_id: HashMap<_, _> = incoming.artwork.iter_mut().map(|g| (g.id, g)).collect();
+    for old in &current.artwork {
+        let new = by_id.remove(&old.id);
+        if old.ink.local {
+            let closed = |g: &SymbolStroke| g.filled || g.vertices.first() == g.vertices.last();
+            let new = new
+                .filter(|g| closed(old) == closed(g) && same_contour(old, g))
+                .ok_or_else(|| {
+                    EngineError::LibraryImport(format!(
+                        "{}: styled outline changed. Review the source geometry before updating.",
+                        current.name
+                    ))
+                })?;
+            new.clone_from(old);
+        } else if let Some(new) = new {
+            // Legacy native files predate source-hollow metadata.
+            new.ink.source_hollow = old.ink.source_hollow;
+        }
+    }
+    Ok(())
 }

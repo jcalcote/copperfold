@@ -51,26 +51,67 @@ and [net color commands, F5 and ECO transfer](https://www.altium.com/documentati
 The yellow comes from a [published example](https://files.doc.altium.com/sites/default/files/wiki_attachments/324497/Schematic_Symbol_Examples_AD20.webp).
 The grouped palette and source recovery tool are Copperfold choices.
 
-## Planned symbol fill normalization
+## Symbol fill normalization
 
-Approved direction, implementation pending. Copperfold combines artwork from
-independent providers. Altium documents [multiple library sources](https://www.altium.com/documentation/altium-designer/schematic/components-file-based-database-libraries),
+Copperfold extension. Altium documents [multiple library sources](https://www.altium.com/documentation/altium-designer/schematic/components-file-based-database-libraries),
 [bulk editing](https://www.altium.com/documentation/altium-designer/editing-multiple-design-objects)
-and Local Colors (links reviewed 2026-12-15). We found no documented automatic
-body recognition workflow. The following optional extension preserves manual editing.
+and Local Colors (reviewed 2026-12-15). We found no documented automatic
+body recognition workflow. This optional command operates on the project
+library offline. It requires no original source files.
 
-1. **Edit one imported symbol.** Expose the existing outline, body fill and solid
-   ink choices on project library graphics regardless of origin. Preview all
-   affected placements. Keep source files and per-placement colors intact.
-2. **Find likely bodies.** Start with unambiguous enclosing outlines on a mixed
-   supplier fixture. Respect explicit hollow and styled artwork. Skip ambiguous
-   shapes, pin bubbles and internal details. Report skipped cases and reasons.
-3. **Review a project.** Show before and after by symbol, affected placement
-   counts and selectable proposals. Cancel without mutation or apply the
-   selection as one undoable change. Reject stale previews.
-4. **Protect decisions across refresh.** Retain local choices on unchanged
-   primitives. Flag changed geometry for review. Never silently restore a fill
-   that a designer intentionally removed.
-5. **Verify across libraries.** Exercise native, LibrePCB, EasyEDA and KiCad
-   symbols, including multi-unit parts. Compare rendered samples and count
-   false positives and missed bodies separately from import success.
+### Edit one definition
+
+In Components, right-click a symbol and choose **Edit Symbol Appearance…**.
+Choose a unit for a multi-part symbol. Click a line in Preview or use the
+Graphic list. Choose **Outline only**, **Body fill** (behind internal
+artwork) or **Solid ink**. A fill needs at least three points and a valid
+boundary. Set optional colors or inherit the palette. **Reset symbol**
+discards edits to that row. Apply updates all placements of that definition.
+The placement list marks Local Colors overrides. The preview shows the
+library appearance. Per-placement colors still take precedence on the sheet.
+
+### Review the project
+
+1. In a schematic editor choose **Tools → Normalize Symbol Fills…**. Return
+   from a compiled channel to the editor first.
+2. Review Original and Preview for each proposed definition. The list shows
+   placement counts. Search by name or designator. The check box controls
+   inclusion independently of which row is displayed.
+3. **Check suggested** includes inferred bodies. **Check hollow** explicitly
+   opts in to eligible outlines marked hollow in the source. Both buttons
+   operate on search matches. **Uncheck all** clears the entire selection.
+   Hidden checked rows count toward Apply and trigger a warning.
+4. **Apply** commits all included changes together. **Cancel** or Esc drops
+   the review. If the project changes, cancel and reopen to regenerate
+   proposals. Ctrl+Z and Ctrl+Y undo and redo the applied batch. Save All
+   persists it.
+
+Recognition requires one closed, axis-aligned rectangle, two distinct
+visible pin anchors outside and aligned with its sides, and no exterior
+artwork except straight pin leads. Existing bodies, local styles, ambiguous
+contours and nonrectangular artwork require manual review. No shape is
+invented where there are no library primitives. A preview cannot prove
+the original intent of legacy artwork. Source-matched recovery remains
+available separately for KiCad.
+
+### Reimport and regression tests
+
+A local style survives reimport by graphic ID, width and matching contour,
+allowing equivalent duplicate closing points. A digest-only change can be
+accepted for a styled symbol if the remaining definition still matches.
+Changed geometry or incompatible definitions stop import. Refreshing a
+catalog alone does not rewrite the project. See [ADR 0030](../adr/0030-symbol-style-review.md).
+
+For local corpus testing use a temporary directory outside the repository.
+The preview file contains library artwork. Keep it local.
+
+```sh
+work=$(mktemp -d)
+python3 scripts/check_kicad_corpus.py --report "$work/report" --previews "$work/drawings"
+CF_SYMBOL_PREVIEWS="$work/drawings" cargo test -p copperfold preview_corpus -- --ignored --nocapture
+CF_LIBREPCB=/path/to/local/collection cargo test -p copperfold preview_librepcb -- --ignored --nocapture
+```
+
+The first rendering test removes known backgrounds in memory and compares
+the proposed primitive with the source. Both rendering tests tessellate the
+previews and check mesh indices and finite positions. [Results](workflow-matrix.md#2026-12-15--mixed-library-symbol-normalization)

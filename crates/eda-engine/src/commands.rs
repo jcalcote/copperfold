@@ -2632,6 +2632,19 @@ pub(crate) fn apply(
                         objects.push(existing.id);
                         documents.push(state.symbols.id);
                     }
+                    crate::appearance::retain_styles(existing, &mut symbol)?;
+                    // A new digest alone is safe. All other differences still
+                    // fail the full comparison below and roll back this command.
+                    if existing.artwork.iter().any(|g| g.ink.local)
+                        && let (Some(old), Some(new)) = (&mut existing.import, &symbol.import)
+                        && old.revision != new.revision
+                    {
+                        old.revision.clone_from(&new.revision);
+                        objects.push(existing.id);
+                        if !documents.contains(&state.symbols.id) {
+                            documents.push(state.symbols.id);
+                        }
+                    }
                     if existing != &symbol {
                         return Err(EngineError::LibraryImport(
                             "existing device differs; explicit update required".into(),

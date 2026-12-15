@@ -241,6 +241,11 @@ mod tests {
     fn place_transfer_and_reopen_with_source_geometry() {
         let part = convert("C123", &device()).unwrap();
         assert_eq!(part, convert("C123", &device()).unwrap());
+        assert!(
+            crate::appearance::body_candidate(&part.symbol)
+                .unwrap()
+                .review_only
+        );
         let p = &part.footprint.pads[0];
         assert_eq!(
             (p.position, p.width, p.height),

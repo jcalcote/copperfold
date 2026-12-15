@@ -324,3 +324,186 @@ fn pasted_drawing_preserves_component_and_wire_ink() {
         Some([23, 44, 200])
     );
 }
+
+fn sample_part(provider: &str, folder: &str, key: &str) -> eda_engine::library::LibraryPart {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/libraries")
+        .join(folder);
+    eda_engine::library::open_source(provider, path.to_str().unwrap())
+        .unwrap()
+        .resolve(key)
+        .unwrap()
+}
+fn set_body(g: &eda_model::schematic::SymbolStroke, filled: bool) -> Edit {
+    Edit::Graphic {
+        id: g.id,
+        filled,
+        ink: eda_model::schematic::SymbolInk {
+            background: filled,
+            ..Default::default()
+        },
+    }
+}
+
+#[test]
+fn only_one_enclosing_unstyled_body_is_suggested() {
+    use appearance::body_candidate;
+    let mut native = eda_engine::library::authoring::blank().symbol;
+    assert!(body_candidate(&native).is_err());
+    native.artwork[0].filled = false;
+    native.artwork[0].ink = Default::default();
+    assert!(!body_candidate(&native).unwrap().review_only);
+    let mut detail = native.artwork[0].clone();
+    detail.id = eda_model::Id::new_v4();
+    detail.vertices.truncate(2);
+    native.artwork.insert(0, detail);
+    assert_eq!(body_candidate(&native).unwrap().index, 1);
+    native.artwork.push(native.artwork[1].clone());
+    assert!(body_candidate(&native).is_err());
+    native.artwork.pop();
+    native.artwork[1].vertices.pop();
+    assert!(body_candidate(&native).is_err());
+    let part = sample_part("kicad", "copperfold-kicad-sample", "CF-D2");
+    assert!(body_candidate(&part.symbol).unwrap().review_only);
+    let transistor = sample_part("librepcb", "", "a30db46d-fbc1-410c-950a-d1354cef9aa1");
+    assert!(body_candidate(&transistor.symbol).is_err());
+}
+
+#[test]
+fn project_choices_survive_reopen_reimport_and_conflicting_updates() {
+    let mut part = sample_part("kicad", "copperfold-kicad-sample", "CF-D2");
+    let import = |part: &eda_engine::library::LibraryPart| Command::ImportLibraryPart {
+        part: Box::new(part.clone()),
+    };
+    let mut e = Engine::new(fixture::empty_project("styles"));
+    e.execute(e.revision(), import(&part)).unwrap();
+    let g = &part.symbol.artwork[0];
+    apply(&mut e, vec![set_body(g, true)]);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("styles.edaproj");
+    save_all(&path, e.snapshot()).unwrap();
+    let mut e = Engine::new(load_project(&path).unwrap());
+    let original = part.clone();
+    part.symbol.import.as_mut().unwrap().revision = "updated".into();
+    e.execute(e.revision(), import(&part)).unwrap();
+    let stored = e.snapshot().symbols.symbols.last().unwrap();
+    let body = &stored.artwork[0];
+    assert!(body.filled && body.ink.local && body.ink.background);
+    assert_eq!(stored.import.as_ref().unwrap().revision, "updated");
+    apply(&mut e, vec![set_body(&original.symbol.artwork[0], false)]);
+    e.execute(e.revision(), import(&part)).unwrap();
+    let state = e.snapshot().clone();
+    let sym = state.symbols.symbols.last().unwrap();
+    assert!(!sym.artwork[0].filled && sym.artwork[0].ink.local);
+    assert!(appearance::body_candidate(sym).is_err());
+    part.symbol.artwork[0].vertices[1].x += 100;
+    let error = e.execute(e.revision(), import(&part)).unwrap_err();
+    assert!(
+        error.to_string().contains("styled outline changed"),
+        "{error}"
+    );
+    assert_eq!(e.snapshot(), &state);
+    let mut different = original;
+    different.symbol.pins[0].name = "modified".into();
+    assert!(e.execute(e.revision(), import(&different)).is_err());
+    assert_eq!(e.snapshot(), &state);
+}
+
+#[test]
+fn mixed_batch_is_atomic_and_does_not_touch_placed_circuits() {
+    use eda_engine::{assembly::bom_csv, connectivity::compile};
+    let mut state = load_project(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/power_io_routed/power_io.edaproj"),
+    )
+    .unwrap();
+    let mut edits = Vec::new();
+    for symbol in state.symbols.symbols.iter_mut().take(2) {
+        let mut g = eda_engine::library::authoring::blank()
+            .symbol
+            .artwork
+            .remove(0);
+        g.filled = false;
+        g.ink = Default::default();
+        edits.push(set_body(&g, true));
+        symbol.artwork.push(g);
+    }
+    assert_eq!(edits.len(), 2);
+    let mut engine = Engine::new(state.clone());
+    let rev = engine.revision();
+    let mut bad = edits.clone();
+    bad.push(Edit::Graphic {
+        id: eda_model::Id::new_v4(),
+        ink: Default::default(),
+        filled: true,
+    });
+    assert!(
+        engine
+            .execute(rev, Command::SetSchematicAppearance { edits: bad })
+            .is_err()
+    );
+    assert_eq!(engine.snapshot(), &state);
+    apply(&mut engine, edits.clone());
+    assert!(
+        engine
+            .execute(rev, Command::SetSchematicAppearance { edits })
+            .is_err()
+    );
+    let updated = engine.snapshot();
+    assert_eq!(updated.schematic, state.schematic);
+    assert_eq!(updated.pcb, state.pcb);
+    assert_eq!(bom_csv(updated), bom_csv(&state));
+    assert_eq!(
+        eda_engine::checks::erc(updated),
+        eda_engine::checks::erc(&state)
+    );
+    assert_eq!(compile(updated), compile(&state));
+    assert_eq!(
+        eco::propose(updated, rev).rows,
+        eco::propose(&state, rev).rows
+    );
+    let tx = engine.undo_tip().unwrap();
+    engine
+        .execute(engine.revision(), Command::Undo { transaction_id: tx })
+        .unwrap();
+    assert_eq!(engine.snapshot().symbols.symbols, state.symbols.symbols);
+}
+
+#[test]
+fn edit_one_gate_without_styling_the_rest_of_its_package() {
+    let part = sample_part("kicad", "kicad-74hc02", "74HC02");
+    let mut e = Engine::new(fixture::empty_project("gate"));
+    e.execute(
+        e.revision(),
+        Command::ImportLibraryPart {
+            part: Box::new(part.clone()),
+        },
+    )
+    .unwrap();
+    let target = &part.other_units[0];
+    let g = &target.artwork[0];
+    let mut ink = g.ink;
+    ink.line = Some([40, 60, 80]);
+    apply(
+        &mut e,
+        vec![Edit::Graphic {
+            id: g.id,
+            filled: g.filled,
+            ink,
+        }],
+    );
+    for s in std::iter::once(&part.symbol).chain(&part.other_units) {
+        let stored = e
+            .snapshot()
+            .symbols
+            .symbols
+            .iter()
+            .find(|sym| s.id == sym.id)
+            .unwrap();
+        if s.id == target.id {
+            assert_eq!(stored.artwork[0].ink.line, ink.line);
+        } else {
+            assert_eq!(stored, s);
+        }
+    }
+}

@@ -20,6 +20,8 @@ The [part provider interface](part-providers.md) specifies how discovery, indivi
 
 A provider registers a key, label, locator description and constructor, then implements `LibrarySource::search` and `resolve`. Keys and revision strings are opaque outside the adapter. Resolve produces a native symbol with stable IDs, artwork, pins, default footprint identity and designator prefix, plus the default footprint and a list of compatible alternatives with numbered pads. A schematic terminal can bind one or more distinct numbered lands. Each physical land has a stable ID and an explicit occurrence binding to its source pin. Shared validation checks the mapping before committing either document. Undo restores both definitions in one transaction. Definitions shared across devices are reused when their identities and contents agree. Placement uses the definitions saved in the project. [Interface](../../crates/eda-engine/src/library/mod.rs) · [Tests](../../crates/eda-engine/tests/library_import.rs)
 
+Project library graphics can be styled after import. See [symbol fill normalization](schematic-colors.md#symbol-fill-normalization) for review and reimport rules.
+
 ## LibrePCB profile
 
 - Reads format 2 device, component, symbol and package records by UUID. A collection can supply dependencies from sibling libraries. Missing or ambiguous records produce diagnostics. Search matches device names, listed manufacturer part numbers or exact UUIDs. CLI search accepts an optional zero-based offset after the query.

@@ -535,7 +535,12 @@ fn symbol_artwork(symbol: &Node, device: Id) -> Result<Vec<eda_model::schematic:
             validate_symbol_fill(&mut vertices)?;
         }
         strokes.push(SymbolStroke {
-            ink: Default::default(),
+            ink: eda_model::schematic::SymbolInk {
+                source_hollow: !filled
+                    && vertices.len() >= 4
+                    && vertices.first() == vertices.last(),
+                ..Default::default()
+            },
             id: artwork_id("outline", object_id(polygon)?),
             width: mm(polygon.value("width")?)?,
             vertices,

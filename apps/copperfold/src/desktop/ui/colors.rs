@@ -99,9 +99,7 @@ pub(super) fn graphic(ui: &mut egui::Ui, g: &mut SymbolStroke) {
             2
         };
         ui.horizontal_wrapped(|ui| {
-            ui.add_enabled_ui(g.width > 0, |ui| {
-                ui.selectable_value(&mut mode, 0, "Outline only");
-            });
+            ui.selectable_value(&mut mode, 0, "Outline only");
             ui.add_enabled_ui(g.vertices.len() >= 3, |ui| {
                 ui.selectable_value(&mut mode, 1, "Body fill");
                 ui.selectable_value(&mut mode, 2, "Solid ink");

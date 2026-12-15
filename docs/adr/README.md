@@ -33,3 +33,4 @@ Each dated ADR records a decision, its reason, consequences, and the specificati
 | [0027](0027-schematic-captions.md) | Keep manual schematic text positions in owner coordinates. |
 | [0028](0028-connected-selection-drag.md) | Validate physical islands and recover exact geometry on a reverse schematic drag. |
 | [0029](0029-schematic-colors.md) | Separate display defaults, drawing overrides and physical net colors. |
+| [0030](0030-symbol-style-review.md) | Review fills across providers and retain project styling on matching reimport. |

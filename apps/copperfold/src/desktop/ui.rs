@@ -36,6 +36,7 @@ mod similar;
 mod simulation;
 mod source_control;
 mod sourcing;
+mod symbol_styles;
 mod variants;
 mod vertices;
 mod zoom;
@@ -452,6 +453,7 @@ pub struct DesktopApp {
     sch_nets: schematic_nets::NetNavigator,
     board_net_search: String,
     net_name_query: Option<String>,
+    styles: Option<symbol_styles::Styles>,
     colors: colors::Colors,
     highlight_net: Option<Id>,
     component_editor: Option<component_editor::Editor>,
@@ -680,6 +682,7 @@ impl DesktopApp {
             sch_nets: Default::default(),
             board_net_search: String::new(),
             net_name_query: None,
+            styles: None,
             colors: Default::default(),
             highlight_net: None,
             component_editor: None,
@@ -1505,7 +1508,7 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                     }
                 });
             }
-            ui.menu_button("Tools", |ui| { if active && self.tab.is_schematic() && self.documents.hierarchy.compiled.is_none(){self.recover_menu(ui);}
+            ui.menu_button("Tools", |ui| { if active && self.tab.is_schematic() && self.documents.hierarchy.compiled.is_none(){if ui.button("Normalize Symbol Fills…").clicked(){self.edit_styles(None);ui.close();} self.recover_menu(ui);}
                 if active&&self.tab==Tab::Pcb{ui.menu_button("Polygon Pours",|ui|self.polygon_tools(ui));}
                 if self.tab.is_schematic() && active {
                     ui.menu_button("Annotation", |ui| {
@@ -1954,6 +1957,12 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                         self.tab.is_schematic() && self.documents.tabs.contains(&self.tab);
                     let mut place = false;
                     response.context_menu(|ui| {
+                        if self.documents.hierarchy.compiled.is_none()
+                            && ui.button("Edit Symbol Appearance…").clicked()
+                        {
+                            self.edit_styles(Some(symbol.id));
+                            ui.close();
+                        }
                         if eda_engine::library::authoring::custom(symbol)
                             && ui.button("Edit Component…").clicked()
                         {
@@ -4935,6 +4944,7 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
         self.board_edge = None;
         self.pcb_ui.clear_gesture();
         self.page_draft = None;
+        self.styles = None;
         self.component_editor = None;
         self.git = Default::default();
         self.client = client;
@@ -5446,6 +5456,7 @@ impl eframe::App for DesktopApp {
             }
         }
         if self.component_editor.is_none()
+            && self.styles.is_none()
             && !self.closing()
             && self.preferences_dialog.draft.is_none()
         {
@@ -5517,6 +5528,7 @@ impl eframe::App for DesktopApp {
         self.constraint_manager(ui);
         self.floating_panel(ui.ctx());
         self.preferences_window(ui.ctx());
+        self.styles_dialog(ui.ctx());
         self.recovery_dialog(ui.ctx());
         self.offset_dialog(ui.ctx());
         self.review_part_change(ui.ctx());

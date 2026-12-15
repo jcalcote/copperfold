@@ -482,6 +482,12 @@ pub struct LocalColors {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SymbolInk {
+    /// A project decision, including an explicit return to outline only.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub local: bool,
+    /// A known hollow source contour needs explicit review before filling.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub source_hollow: bool,
     pub background: bool,
     pub line: Option<Rgb>,
     pub fill: Option<Rgb>,

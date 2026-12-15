@@ -126,9 +126,14 @@ pub(super) fn symbol(
     for (i, record) in records(doc)?.enumerate() {
         let raw = record?;
         let f: Vec<_> = raw.split('~').collect();
-        let mut stroke = |vertices, width, filled| {
+        let mut stroke = |vertices: Vec<Point>, width, filled: bool| {
             artwork.push(SymbolStroke {
-                ink: Default::default(),
+                ink: eda_model::schematic::SymbolInk {
+                    source_hollow: !filled
+                        && vertices.len() >= 4
+                        && vertices.first() == vertices.last(),
+                    ..Default::default()
+                },
                 id: id(key, "stroke", &format!("{i}/{}", artwork.len())),
                 vertices,
                 width,

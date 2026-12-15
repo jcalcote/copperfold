@@ -168,10 +168,18 @@ pub(super) fn artwork(
         } else {
             (g.width as f32 * scale).max(0.8)
         };
+        // Some library rectangles collapse to one point. Do not feed
+        // zero-length edges to the line tessellator (undefined normals).
+        if !g.filled {
+            let mut path: Vec<_> = g.vertices.iter().map(|p| screen(*p)).collect();
+            path.dedup();
+            if path.len() >= 2 {
+                p.add(egui::Shape::line(path, Stroke::new(width, line)));
+            }
+            continue;
+        }
         let count = g.vertices.len()
-            - usize::from(
-                g.filled && !g.vertices.is_empty() && g.vertices.first() == g.vertices.last(),
-            );
+            - usize::from(!g.vertices.is_empty() && g.vertices.first() == g.vertices.last());
         draw_with_fill(
             p,
             g,

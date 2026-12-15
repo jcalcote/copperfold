@@ -822,14 +822,29 @@ Installed KiCad corpus comparison with the prior build found 356 imports,
 17 library-preview failures and one missing footprint in 374 cases, no
 regressions. This checks import acceptance, not visual fidelity of every symbol.
 
-### 2026-12-15 · Planned mixed-library symbol normalization
+### 2026-12-15 · Mixed-library symbol normalization
 
-[Scope, milestones and public references](schematic-colors.md#planned-symbol-fill-normalization).
-Copperfold extension. Both checks pending.
+[Scope and public references](schematic-colors.md#symbol-fill-normalization).
+Copperfold extension. Linux X11 with software Vulkan on disposable routed
+Power IO copies. Added the CF-D2 fixture, two renamed variants with omitted
+fill attributes, the 74HC02 library fixture and LibrePCB BC817. No licensed
+Altium comparison. Other platforms and unlisted alternate entries unverified.
 
-- **Design result** — On a disposable mixed-library fixture verify only approved
-  graphics change, cancel and undo preserve the original, save/reopen and
-  refresh retain decisions, and connectivity, BOM, ECO and PCB remain unchanged.
-- **Interaction** — Exercise manual editing and batch preview, inspect affected
-  placements, exclude a proposal, cancel, retry, apply, undo and redo. Check
-  ambiguous cases and stale previews. Record platform and observed entry points.
+| Task | Design result | Interaction result |
+| --- | --- | --- |
+| Edit a library graphic | CF-D2 appeared filled after Save All and reopening. Multi-unit engine test changed one gate independently. EasyEDA fixture identified a hollow body. | Components search, right-click CF-D2, Edit Symbol Appearance, Body fill and Apply passed. Inspected skipped BC817 in review. Individual line click and alternate unit selection unverified in desktop. |
+| Review mixed definitions | Two unknown rectangles suggested. Known hollow initially excluded. Saved batch changed only the symbol library and its history. Engine tests preserved schematic, ERC, BOM, PCB, connectivity and ECO. | Tools → Normalize Symbol Fills, inspect previews, exclude one, Cancel, retry, Apply, Ctrl+Z, Ctrl+Y and Save All passed. Checked source hollows separately, filtered by name, observed hidden selection warning and used Uncheck all. |
+| Concurrent change and refresh | Stale edit rejected. Engine tests verified rollback, matching reimport after reopening, updated digest, explicit unfill and changed geometry and pin rejection. | A CLI import in the same desktop session disabled Apply with a reopen instruction. Esc and reopen passed. Source conflict message tested in engine only. |
+
+The installed KiCad comparison found 356 imports, 17 preview failures and one
+missing footprint in 374 samples, no import regressions. Rendered 477 drawings
+including units and styles. Of 453 drawings with known backgrounds removed in
+memory, 403 produced a correct suggestion, 50 were missed and none proposed an
+incorrect primitive. Counts measure drawings with a match, not every filled
+region. A collapsed rectangle initially generated invalid mesh coordinates.
+The renderer now skips zero-length outline edges.
+
+The local LibrePCB collection rendered 1,625 device previews, including 1,479
+opt-in hollow candidates. Another 212 devices could not resolve into a complete
+part. Devices may share artwork. These automated checks verify renderable
+geometry and classification, not human review of every drawing.

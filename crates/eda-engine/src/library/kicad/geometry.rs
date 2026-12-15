@@ -291,6 +291,7 @@ pub(super) fn symbol(sym: &Node, owner: &str, number: u16, style: u16) -> Result
         for item in unit.items().iter().skip(2) {
             let kind = item.atom(0)?;
             let mut filled = false;
+            let mut hollow = false;
             let mut background = false;
             let mut separate_outline = None;
             let (vertices, width) = match kind {
@@ -432,7 +433,7 @@ pub(super) fn symbol(sym: &Node, owner: &str, number: u16, style: u16) -> Result
                     };
                     if let Some(fill) = item.children("fill").next() {
                         match fill.value("type")? {
-                            "none" => (),
+                            "none" => hollow = true,
                             mode @ ("background" | "outline") => {
                                 let mut boundary = pts.clone();
                                 let retraced = split_retraced_edges(&mut boundary);
@@ -468,6 +469,9 @@ pub(super) fn symbol(sym: &Node, owner: &str, number: u16, style: u16) -> Result
             strokes.push(SymbolStroke {
                 ink: eda_model::schematic::SymbolInk {
                     background,
+                    source_hollow: hollow
+                        && vertices.len() >= 4
+                        && vertices.first() == vertices.last(),
                     ..Default::default()
                 },
                 id: id(owner, "graphic", &strokes.len().to_string()),

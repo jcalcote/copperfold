@@ -195,6 +195,6 @@ Schematic component options (tag 2 field 11) store optional `designator_offset` 
 
 The optional appearance fields above use UTF-8 JSON (wire type 5).
 RGB is an array of three sRGB bytes. SymbolInk carries a background flag
-and optional line and fill RGB. Component local colors carry fill, lines
+and optional line and fill RGB. Optional booleans `local` and `source_hollow` default to false. They track explicit project styling and known unfilled source contours. Component local colors carry fill, lines
 and pins. Missing extensions inherit defaults with no net override.
 Footprint graphics retain their own encoding. See [schematic colors](schematic-colors.md).
