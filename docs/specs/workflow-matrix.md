@@ -677,3 +677,12 @@ Final Linux verification on 2026-12-14 with the authoring build repeated the 833
 | Inspect a populated PCB | The 270 × 135 mm test assembly showed 139 fitted models and 69 missing from 208 placements. Variant exclusion tested in engine. | Opened PCB from Projects, pressed 3, then 2, used View → 3D Layout Mode. Verified Shift+right drag, right pan, Page Up, Perspective and Shift+Z on Power IO. Ctrl+M showed the picks and XYZ deltas on HVACcine. Reports entry, right-click and Escape exercised. Other alternate keys and context menus unverified. |
 | Screen clearance | Saved 1.73 mm thickness on Power IO, observed it after reopening and in CLI. Tests cover height, stacked bodies and DNP. HVACcine flagged C9 and R79. Independent Open Cascade distance was 3.386 mm, confirming a bounding-box false positive. | Changed Thickness in Checks, applied rules, saved, reopened Checks and read the value. Other limit fields and navigating the missing list remain unverified. |
 | Exchange | CLI generated a STEP assembly from the saved review copy. Open Cascade 8.0.1 read a single root and validated all 140 solids, including the board. Sampled void at centers and 1.59 mm radius and substrate at 1.61 mm for all four mounting holes. All 139 supplied models used source B-reps. The second export was byte-identical. | CLI path exercised. Desktop save dialogs, FreeCAD application, Windows and macOS remain unverified. No USB connector model or enclosure fit certification. |
+
+### PCB orbit responsiveness · 2026-12-14 · Linux
+
+Reference checked 2026-12-14 against [Altium 3D view controls](https://www.altium.com/documentation/altium-designer/pcb/3d-view). Tested on a disposable HVACcine copy in isolated X11 with the llvmpipe Vulkan software adapter.
+
+| Check | Evidence |
+| --- | --- |
+| Design result | The wgpu viewport displayed the full assembly with 69 missing and one potential conflict before and after orbit. Selected K2 on the rotated view. The highlight followed K2 in perspective and Ctrl+M resolved two visible surface points and XYZ differences. Camera tests cover the board-plane anchor, projection inversion and center fallback. No project writes. |
+| Interaction | Entered by opening PCB1 and pressing 3. Shift+right drag rotated the board through intermediate views. Layers identified the adapter as software Vulkan. The cursor pivot uses the top board plane within the rectangular board bounds. Directional sphere, axis locks, physical GPU performance, other platforms and alternate entries on this revision remain unverified. |

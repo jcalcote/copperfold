@@ -5266,7 +5266,10 @@ impl DesktopApp {
 }
 
 impl eframe::App for DesktopApp {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        if self.mechanical.gpu.is_none() {
+            self.mechanical.gpu = frame.wgpu_render_state().cloned();
+        }
         if self.refreshed.elapsed() > Duration::from_millis(500) {
             self.refresh();
         }

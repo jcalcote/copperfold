@@ -9,6 +9,7 @@ use std::sync::mpsc::Receiver;
 
 #[derive(Default)]
 pub(super) struct View3d {
+    pub gpu: Option<eframe::egui_wgpu::RenderState>,
     pub active: bool,
     revision: Option<ProjectRevision>,
     scene: Option<Scene>,
@@ -127,6 +128,10 @@ impl DesktopApp {
                     "Components",
                 ]) {
                     ui.checkbox(flag, label);
+                }
+                if let Some(frame) = &v.frame {
+                    ui.separator();
+                    ui.small(frame.renderer_name());
                 }
             });
             if ui.button("Export STEP…").clicked() {
@@ -261,6 +266,7 @@ impl DesktopApp {
             scene.bounds,
             &scene.surfaces,
             ui.available_size().max(Vec2::splat(1.)),
+            v.gpu.as_ref(),
         );
         if v.measure {
             r.clone().on_hover_cursor(egui::CursorIcon::Crosshair);
@@ -273,7 +279,7 @@ impl DesktopApp {
         if r.clicked()
             && let Some(p) = r.interact_pointer_pos()
         {
-            let hit = f.pick(r.rect, p);
+            let hit = f.pick(r.rect, p, &scene.surfaces);
             if v.measure {
                 if let Some((pt, _)) = hit {
                     if v.points.len() == 2 {
@@ -584,6 +590,7 @@ impl BodyEditor {
             bounds,
             &[surf],
             Vec2::new(ui.available_width(), 245.),
+            None,
         );
         let f = self.frame.as_ref().unwrap();
         let paint = ui.painter().with_clip_rect(r.rect);
@@ -595,7 +602,7 @@ impl BodyEditor {
         }
         if r.clicked()
             && let Some(pos) = r.interact_pointer_pos()
-            && let Some((world, _)) = f.pick(r.rect, pos)
+            && let Some((world, _)) = f.pick(r.rect, pos, &[])
         {
             let dist = |v: V| distance(p.apply(v), world);
             self.anchor = points().min_by(|a, b| dist(*a).total_cmp(&dist(*b)))

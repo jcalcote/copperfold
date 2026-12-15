@@ -1,4 +1,5 @@
-//! Orthographic and perspective software depth buffer for the PCB and model editor.
+//! Shared camera for the GPU board viewport and standalone software previews.
+mod gpu;
 use super::*;
 use eda_engine::mechanical::{Bounds, Layer, Surface, V};
 #[derive(Clone, Copy, PartialEq)]
@@ -74,6 +75,20 @@ impl Transform {
             z * f,
         ]
     }
+    // Intersect the cursor ray with the top board plane. Near edge-on,
+    // or when the cursor is off the board, orbit about the scene center.
+    fn board_pivot(&self, at: Vec2, b: Bounds) -> V {
+        let [x, y] = [at.x as f64, at.y as f64];
+        let zero = self.world([x, y, 0.]);
+        let slope = self.front[2] + self.lens * self.center[2];
+        if slope.abs() > 1e-6 {
+            let q = self.world([x, y, -zero[2] / slope]);
+            if (0..2).all(|i| (b[0][i]..=b[1][i]).contains(&q[i])) {
+                return q;
+            }
+        }
+        self.center
+    }
     fn world(&self, [x, y, z]: V) -> V {
         let f = 1. + self.lens * z;
         std::array::from_fn(|i| {
@@ -89,11 +104,23 @@ pub(super) struct Frame {
     size: [usize; 2],
     camera: Camera,
     t: Transform,
-    z: Vec<f64>,
-    owners: Vec<Option<Id>>,
-    image: egui::TextureHandle,
+    backend: Backend,
+}
+enum Backend {
+    Gpu(Box<gpu::Renderer>),
+    Software {
+        z: Vec<f64>,
+        owners: Vec<Option<Id>>,
+        image: egui::TextureHandle,
+    },
 }
 impl Frame {
+    pub fn renderer_name(&self) -> String {
+        match &self.backend {
+            Backend::Gpu(g) => g.adapter_name(),
+            Backend::Software { .. } => "Software rasterizer".into(),
+        }
+    }
     fn draw(ui: &egui::Ui, size: [usize; 2], c: Camera, b: Bounds, surfaces: &[Surface]) -> Self {
         let [w, h] = size;
         let t = Transform::new(c, b, size);
@@ -168,12 +195,41 @@ impl Frame {
             size,
             camera: c,
             t,
-            z,
-            owners,
-            image: ui
-                .ctx()
-                .load_texture("Mechanical", image, egui::TextureOptions::LINEAR),
+            backend: Backend::Software {
+                z,
+                owners,
+                image: ui
+                    .ctx()
+                    .load_texture("Mechanical", image, egui::TextureOptions::LINEAR),
+            },
         }
+    }
+    // Resolve a single sample on demand. Orbit never waits for a GPU readback.
+    fn hit(&self, x: f64, y: f64, surfaces: &[Surface]) -> (f64, Option<Id>) {
+        let mut best = (f64::NEG_INFINITY, None);
+        for surf in surfaces
+            .iter()
+            .filter(|s| self.camera.show[s.layer as usize])
+        {
+            for tri in &surf.triangles {
+                let [a, b, c] = tri.map(|p| self.t.project(p));
+                let [bx, by, bz] = sub(b, a);
+                let [cx, cy, cz] = sub(c, a);
+                let det = bx * cy - by * cx;
+                if det.abs() < 1e-9 {
+                    continue;
+                }
+                let u = ((x - a[0]) * cy - (y - a[1]) * cx) / det;
+                let v = ((y - a[1]) * bx - (x - a[0]) * by) / det;
+                if u >= 0. && v >= 0. && u + v <= 1. {
+                    let z = a[2] + u * bz + v * cz;
+                    if z > best.0 {
+                        best = (z, surf.owner)
+                    }
+                }
+            }
+        }
+        best
     }
     pub fn project(&self, r: Rect, v: V) -> Pos2 {
         let [x, y, _] = self.t.project(v);
@@ -183,7 +239,7 @@ impl Frame {
                 y as f32 * r.height() / self.size[1] as f32,
             )
     }
-    pub fn pick(&self, r: Rect, p: Pos2) -> Option<(V, Option<Id>)> {
+    pub fn pick(&self, r: Rect, p: Pos2, surfaces: &[Surface]) -> Option<(V, Option<Id>)> {
         let [w, h] = self.size;
         let x = ((p.x - r.left()) / r.width() * w as f32) as usize;
         let y = ((p.y - r.top()) / r.height() * h as f32) as usize;
@@ -191,13 +247,12 @@ impl Frame {
             return None;
         }
         let idx = y * w + x;
-        let z = self.z[idx];
-        z.is_finite().then(|| {
-            (
-                self.t.world([x as f64 + 0.5, y as f64 + 0.5, z]),
-                self.owners[idx],
-            )
-        })
+        let (z, owner) = match &self.backend {
+            Backend::Software { z, owners, .. } => (z[idx], owners[idx]),
+            Backend::Gpu(_) => self.hit(x as f64 + 0.5, y as f64 + 0.5, surfaces),
+        };
+        z.is_finite()
+            .then(|| (self.t.world([x as f64 + 0.5, y as f64 + 0.5, z]), owner))
     }
 }
 pub(super) fn canvas(
@@ -207,20 +262,47 @@ pub(super) fn canvas(
     bounds: Bounds,
     surfaces: &[Surface],
     size: Vec2,
+    gpu: Option<&eframe::egui_wgpu::RenderState>,
 ) -> egui::Response {
     let (rect, r) = ui.allocate_exact_size(size, Sense::click_and_drag());
     let ratio = (1200. / size.x.max(size.y)).min(1.);
     let size = [size.x, size.y].map(|n| ((n * ratio) as usize).max(1));
     let secondary = r.dragged_by(egui::PointerButton::Secondary);
+    if !secondary {
+        ui.data_mut(|d| d.remove::<V>(r.id.with("orbit_origin")));
+    }
     let mut zoom = 0.;
     if r.dragged() {
         let delta = r.drag_delta();
         if r.dragged_by(egui::PointerButton::Primary)
             || (secondary && ui.input(|i| i.modifiers.shift))
         {
-            c.yaw += f64::from(delta.x) * 0.01;
-            c.tilt = (c.tilt + f64::from(delta.y) * 0.01)
+            let before = Transform::new(*c, bounds, size);
+            let anchor_id = r.id.with("orbit_origin");
+            let pivot = if secondary {
+                let origin = ui
+                    .input(|i| i.pointer.press_origin())
+                    .unwrap_or(rect.center());
+                let at = (origin - rect.min) * ratio;
+                ui.data_mut(|data| {
+                    if r.drag_started() || data.get_temp::<V>(anchor_id).is_none() {
+                        data.insert_temp(anchor_id, before.board_pivot(at, bounds));
+                    }
+                    data.get_temp::<V>(anchor_id).unwrap()
+                })
+            } else {
+                before.center
+            };
+            // Half a turn per viewport height, independent of render resolution.
+            let speed = std::f64::consts::PI / f64::from(rect.height().clamp(360., 1000.));
+            c.yaw += f64::from(delta.x) * speed;
+            c.tilt = (c.tilt + f64::from(delta.y) * speed)
                 .clamp(-std::f64::consts::PI, std::f64::consts::PI);
+            let shift = sub(
+                before.project(pivot),
+                Transform::new(*c, bounds, size).project(pivot),
+            );
+            c.pan += Vec2::new(shift[0] as f32, shift[1] as f32);
         } else if secondary && ui.input(|i| i.modifiers.ctrl) {
             zoom -= delta.y / 20.0;
         } else {
@@ -270,10 +352,34 @@ pub(super) fn canvas(
         .as_ref()
         .is_none_or(|f| f.camera != *c || f.size != size)
     {
-        *frame = Some(Frame::draw(ui, size, *c, bounds, surfaces))
+        let t = Transform::new(*c, bounds, size);
+        let reuse = frame.take().and_then(|f| match f.backend {
+            Backend::Gpu(g) if f.size == size => Some(g),
+            _ => None,
+        });
+        *frame = Some(
+            if let Some(renderer) = reuse.or_else(|| {
+                gpu.and_then(|g| gpu::Renderer::new(g, size, surfaces, t.center))
+                    .map(Box::new)
+            }) {
+                renderer.draw(size, *c, t);
+                Frame {
+                    size,
+                    camera: *c,
+                    t,
+                    backend: Backend::Gpu(renderer),
+                }
+            } else {
+                Frame::draw(ui, size, *c, bounds, surfaces)
+            },
+        );
     }
+    let id = match &frame.as_ref().unwrap().backend {
+        Backend::Gpu(g) => g.id,
+        Backend::Software { image, .. } => image.id(),
+    };
     ui.painter().image(
-        frame.as_ref().unwrap().image.id(),
+        id,
         rect,
         Rect::from_min_max(Pos2::ZERO, Pos2::new(1., 1.)),
         Color32::WHITE,
@@ -284,6 +390,34 @@ pub(super) fn canvas(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn orbit_anchor_tracks_board_and_falls_back_at_edge() {
+        let bounds = [[0., 0., -1.6], [50., 30., 0.]];
+        for perspective in [false, true] {
+            let t = Transform::new(
+                Camera {
+                    perspective,
+                    ..Default::default()
+                },
+                bounds,
+                [780, 591],
+            );
+            let p = [14., 23., 0.];
+            let [x, y, _] = t.project(p);
+            let q = t.board_pivot(Vec2::new(x as f32, y as f32), bounds);
+            assert!(sub(p, q).iter().all(|v| v.abs() < 1e-5));
+            assert_eq!(t.board_pivot(Vec2::splat(-500.), bounds), t.center);
+        }
+        let t = Transform::new(
+            Camera {
+                tilt: std::f64::consts::FRAC_PI_2,
+                ..Default::default()
+            },
+            bounds,
+            [780, 591],
+        );
+        assert_eq!(t.board_pivot(Vec2::ZERO, bounds), t.center);
+    }
     #[test]
     fn surface_measurements_invert_both_projections() {
         for perspective in [false, true] {
