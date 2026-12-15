@@ -6207,6 +6207,41 @@ fn pin_number_layout(shoulder: Pos2, hotspot: Pos2, size: Vec2, margin: f32) -> 
     (origin, angle, bounds)
 }
 
+/// Measure at a fixed em so pixel rounding never affects sheet layout.
+/// Rasterize near the display size to preserve fine strokes at page fit.
+struct SheetText {
+    size: Vec2,
+    shape: egui::epaint::TextShape,
+}
+
+fn sheet_text(painter: &egui::Painter, text: &str, height: f32, color: Color32) -> SheetText {
+    const EM: f32 = 32.;
+    let layout = |em| painter.layout_no_wrap(text.into(), egui::FontId::proportional(em), color);
+    let size = layout(EM).size() * (height / EM);
+    let raster = height.round().clamp(4., 96.);
+    let mut shape = egui::epaint::TextShape::new(Pos2::ZERO, layout(raster), color);
+    // Keep long strings within their sheet width even when glyph advances
+    // round up at small sizes. Short labels need only pixel-level accuracy.
+    let width = shape.galley.size().x;
+    let factor = if width > raster * 2.0 {
+        size.x / width
+    } else {
+        height / raster
+    };
+    if (factor - 1.).abs() * width.max(raster) > 0.5 {
+        shape.transform(egui::emath::TSTransform::from_scaling(factor));
+    }
+    SheetText { size, shape }
+}
+
+impl SheetText {
+    fn paint(mut self, painter: &egui::Painter, origin: Pos2, angle: f32) {
+        let delta = (self.size - self.shape.galley.size()) * 0.5;
+        self.shape.pos = origin + egui::emath::Rot2::from_angle(angle) * delta;
+        painter.add(self.shape.with_angle(angle));
+    }
+}
+
 fn draw_pin_number(
     painter: &egui::Painter,
     view: &View,
@@ -6215,15 +6250,13 @@ fn draw_pin_number(
     number: &str,
     color: Color32,
 ) -> Option<Rect> {
-    let font_size = (1.8 * view.camera.scale).min(13.);
-    if font_size < 4.5 || shoulder.distance_sq(hotspot) < 1. {
+    if shoulder == hotspot || number.is_empty() {
         return None;
     }
-    let galley =
-        painter.layout_no_wrap(number.into(), egui::FontId::proportional(font_size), color);
-    let margin = (0.22 * view.camera.scale).clamp(1., 4.);
-    let (origin, angle, bounds) = pin_number_layout(shoulder, hotspot, galley.size(), margin);
-    painter.add(egui::epaint::TextShape::new(origin, galley, color).with_angle(angle));
+    let scale = view.camera.scale;
+    let text = sheet_text(painter, number, 1.8 * scale, color);
+    let (origin, angle, bounds) = pin_number_layout(shoulder, hotspot, text.size, 0.22 * scale);
+    text.paint(painter, origin, angle);
     Some(bounds)
 }
 
@@ -6330,7 +6363,6 @@ fn draw_symbol(
                 if let Some(offset) = symbol.pin_name_offset
                     && !pin.name.is_empty()
                     && pin.name != "~"
-                    && 1.27 * view.camera.scale >= 4.5
                 {
                     let inward = (shoulder - at).normalized();
                     let vertical = inward.y.abs() > inward.x.abs();
@@ -6340,16 +6372,18 @@ fn draw_symbol(
                         .strip_prefix("~{")
                         .and_then(|s| s.strip_suffix('}'))
                         .filter(|s| !s.contains(['{', '}']));
-                    let galley = painter.layout_no_wrap(
-                        negated.unwrap_or(&pin.name).into(),
-                        egui::FontId::proportional((1.27 * view.camera.scale).min(13.)),
+                    let text = sheet_text(
+                        painter,
+                        negated.unwrap_or(&pin.name),
+                        1.27 * view.camera.scale,
                         color,
                     );
+                    let size = text.size;
                     let mut origin = shoulder
                         + inward * (offset as f32 / NATIVE_PER_MM * view.camera.scale)
-                        - if vertical { Vec2::X } else { Vec2::Y } * (galley.size().y * 0.5);
+                        - if vertical { Vec2::X } else { Vec2::Y } * (size.y * 0.5);
                     if inward.dot(along) < 0. {
-                        origin -= along * galley.size().x;
+                        origin -= along * size.x;
                     }
                     let angle = if vertical {
                         -std::f32::consts::FRAC_PI_2
@@ -6358,12 +6392,11 @@ fn draw_symbol(
                     };
                     if negated.is_some() {
                         painter.line_segment(
-                            [origin, origin + along * galley.size().x],
+                            [origin, origin + along * size.x],
                             Stroke::new(1., color),
                         );
                     }
-                    painter
-                        .add(egui::epaint::TextShape::new(origin, galley, color).with_angle(angle));
+                    text.paint(painter, origin, angle);
                 }
             }
             painter.circle_filled(at, 2.0, Color32::from_rgb(28, 110, 68));
@@ -6371,50 +6404,51 @@ fn draw_symbol(
     }
     let label_bounds =
         Rect::from_points(&corners.map(|p| view.screen(symbol_world(position, p, rotation))));
-    // Keep the component reference and value clear of the numbers on vertical leads.
-    for (text, font_size, color, top) in [
+    let scale = view.camera.scale;
+    for (idx, (text, height, ink, offset)) in [
         (
             designator,
-            (view.camera.scale * 2.).clamp(5., 13.),
+            2.25,
             color,
-            true,
+            options.and_then(|o| o.designator_offset),
         ),
         (
             value,
-            (view.camera.scale * 1.7).clamp(6., 11.),
-            Color32::from_rgb(68, 74, 83),
-            false,
+            2.,
+            Color32::from_rgb(44, 54, 68),
+            options.and_then(|o| o.value_offset),
         ),
-    ] {
+    ]
+    .into_iter()
+    .enumerate()
+    {
         if text.is_empty() {
             continue;
         }
-        let galley =
-            painter.layout_no_wrap(text.into(), egui::FontId::proportional(font_size), color);
-        let mut origin = if top {
-            label_bounds.left_top() - Vec2::new(0., 4. + galley.size().y)
+        let shape = sheet_text(painter, text, height * scale, ink);
+        let size = shape.size;
+        let rect = if let Some(offset) = offset {
+            Rect::from_center_size(view.screen(symbol_world(position, offset, rotation)), size)
         } else {
-            label_bounds.left_bottom() + Vec2::new(0., 4.)
-        };
-        let bounds = Rect::from_min_size(origin, galley.size());
-        if numbers.iter().any(|r| r.intersects(bounds)) {
-            origin.x = numbers
-                .iter()
-                .filter(|r| r.bottom() >= bounds.top() && r.top() <= bounds.bottom())
-                .map(|r| r.right() + (0.22 * view.camera.scale).clamp(1., 4.) + 3.)
-                .fold(origin.x, f32::max);
-        }
-        if let Some(offset) = options.and_then(|o| {
-            if top {
-                o.designator_offset
+            // Keep automatic captions clear of vertical pin numbers.
+            let gap = 0.5 * scale;
+            let mut origin = if idx == 0 {
+                label_bounds.left_top() - Vec2::new(0., gap + size.y)
             } else {
-                o.value_offset
+                label_bounds.left_bottom() + Vec2::new(0., gap)
+            };
+            let bounds = Rect::from_min_size(origin, size);
+            if numbers.iter().any(|r| r.intersects(bounds)) {
+                origin.x = numbers
+                    .iter()
+                    .filter(|r| r.bottom() >= bounds.top() && r.top() <= bounds.bottom())
+                    .map(|r| r.right() + scale)
+                    .fold(origin.x, f32::max);
             }
-        }) {
-            origin = view.screen(symbol_world(position, offset, rotation)) - galley.size() * 0.5;
-        }
-        captions[usize::from(!top)] = Some(Rect::from_min_size(origin, galley.size()));
-        painter.galley(origin, galley, color);
+            Rect::from_min_size(origin, size)
+        };
+        captions[idx] = Some(rect);
+        shape.paint(painter, rect.min, 0.);
     }
     (numbers, captions)
 }
@@ -6518,15 +6552,14 @@ fn label_ink_penalty(
         .filter(|other| rect.intersects(**other))
         .count()
         * 3;
-    if !view.rect.contains_rect(rect) {
-        penalty += 4;
-    }
-    let inner = rect.shrink(1.0);
+    // Panning or zooming past the canvas edge must not flip a label.
+    let scale = view.camera.scale;
+    let inner = rect.shrink(0.12 * scale);
     for wire in &state.schematic.wires {
         for pair in wire.vertices.windows(2) {
             let a = view.screen(pair[0]);
             let b = view.screen(pair[1]);
-            if (a.x - b.x).abs() < 0.5 {
+            if (a.x - b.x).abs() < 0.01 * scale {
                 if a.x > inner.left()
                     && a.x < inner.right()
                     && a.y.max(b.y) > inner.top()
@@ -6534,7 +6567,7 @@ fn label_ink_penalty(
                 {
                     penalty += 2;
                 }
-            } else if (a.y - b.y).abs() < 0.5
+            } else if (a.y - b.y).abs() < 0.01 * scale
                 && a.y > inner.top()
                 && a.y < inner.bottom()
                 && a.x.max(b.x) > inner.left()
@@ -6561,7 +6594,7 @@ fn label_ink_penalty(
                     ))
                 })
                 .collect();
-            if inner.intersects(Rect::from_points(&corners).expand(2.0)) {
+            if inner.intersects(Rect::from_points(&corners).expand(0.25 * scale)) {
                 penalty += 5;
             }
         }
@@ -6676,7 +6709,6 @@ fn draw_schematic(
         painter.circle_filled(view.screen(point), 4., Color32::from_rgb(28, 110, 68));
     }
     let label_color = Color32::from_rgb(135, 46, 70);
-    let font = egui::FontId::proportional((view.camera.scale * 2.0).clamp(5.0, 13.0));
     let mut hit_rects = Vec::with_capacity(state.schematic.labels.len());
     for label in &state.schematic.labels {
         let anchor = view.screen(label.position);
@@ -6698,8 +6730,8 @@ fn draw_schematic(
             hit_rects.push((label.id, rect));
             continue;
         }
-        let galley = painter.layout_no_wrap(label.name.clone(), font.clone(), label_color);
-        let size = galley.size();
+        let text = sheet_text(painter, &label.name, 2. * view.camera.scale, label_color);
+        let size = text.size;
         let left = Rect::from_min_size(Pos2::new(anchor.x, anchor.y - size.y), size);
         let right = Rect::from_min_size(Pos2::new(anchor.x - size.x, anchor.y - size.y), size);
         let rect = if label_ink_penalty(right, state, view, &placed_labels)
@@ -6709,7 +6741,7 @@ fn draw_schematic(
         } else {
             left
         };
-        painter.galley(rect.min, galley, label_color);
+        text.paint(painter, rect.min, 0.);
         placed_labels.push(rect);
         hit_rects.push((label.id, rect));
     }

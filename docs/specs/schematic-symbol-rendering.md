@@ -66,3 +66,11 @@ In Select mode, grab the designator or value anywhere on its visible text. The p
 The same gesture moves a [power caption](power-ports.md). Ordinary net labels retain their electrical drag behavior.
 
 Hold **Ctrl+Shift** before or during a caption drag to temporarily bypass the snap grid. Release the mouse first for free placement, or release either key first to resume snapping. The preview follows the current modifier state. The mouse release determines the final position. This follows the Grids table in [Altium's schematic shortcut reference](https://www.altium.com/documentation/altium-designer/shortcut-keys/schematic-editors), reviewed 2026-12-15. The override applies to designators, values and power or flag captions. It leaves the sheet grid and electrical dragging unchanged.
+
+## Zoom and legibility
+
+Reviewed [Altium placed component properties](https://www.altium.com/documentation/altium-designer/schematic/placed-components) and [parameter positioning](https://www.altium.com/documentation/altium-designer/schematic/parameters) on 2026-12-15. Altium documents font sizes for designators and comments and supports manual placement. These pages do not specify the zoom algorithm. Copperfold uses the following rendering policy.
+
+Keep schematic captions, pin text, power symbols and net-label layout in sheet units. Nominal font sizes in mm are 2.25 for designators, 2 for values and net labels, 1.8 for power captions and pin numbers, and 1.27 for pin names. Measure at a common reference size for hit testing and layout. Rasterize near the actual display size so page-fit letters retain fine strokes. Long strings compensate for rounding of character widths. Pixel rounding can still affect individual strokes. Automatic net labels consider adjacent geometry independently of viewport edges.
+
+Manual text centers in existing documents stay unchanged. Previous placements made with screen-size caps may need adjustment once. Page-fit readability depends on display resolution and sheet size. Configurable font sizes remain open.

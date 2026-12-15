@@ -279,13 +279,9 @@ impl DesktopApp {
         {
             power_glyph(painter, at, view.camera.scale, port, name, color);
         } else {
-            painter.text(
-                at - Vec2::new(0., 4.),
-                egui::Align2::LEFT_BOTTOM,
-                name,
-                egui::FontId::proportional(14.),
-                color,
-            );
+            let text = sheet_text(painter, name, view.camera.scale * 2., color);
+            let origin = at - Vec2::Y * text.size.y;
+            text.paint(painter, origin, 0.);
         }
         if let Some((label, _)) = &self.label_drag {
             if response.drag_stopped_by(egui::PointerButton::Primary) {
@@ -370,7 +366,7 @@ pub(super) fn power_glyph(
     color: Color32,
 ) -> (Rect, Rect) {
     use PowerStyle::*;
-    let unit = scale.clamp(2., 32.);
+    let unit = scale;
     let down = match port.rotation {
         90 => Vec2::X,
         180 => -Vec2::Y,
@@ -442,14 +438,10 @@ pub(super) fn power_glyph(
     } else {
         (at(0., if port.style == Earth { 3.9 } else { 3.5 }), align)
     };
-    let text = painter.text(
-        center,
-        align,
-        name,
-        egui::FontId::proportional((scale * 1.8).clamp(5., 16.)),
-        color,
-    );
-    (bounds.expand(2.), text)
+    let text = sheet_text(painter, name, scale * 1.8, color);
+    let rect = align.anchor_size(center, text.size);
+    text.paint(painter, rect.min, 0.);
+    (bounds.expand(2.), rect)
 }
 
 #[cfg(test)]

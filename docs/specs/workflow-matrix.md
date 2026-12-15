@@ -768,3 +768,11 @@ Linux X11 with software Vulkan, disposable Power IO preview copy. Public [parame
 | Task | Design result | Interaction result |
 | --- | --- | --- |
 | Fine-position schematic text | U1 designator and GND caption saved off-grid. U1 value snapped back to the 0.5 mm grid. All three reopened in place. | Held Ctrl+Shift before dragging GND and pressed it during U1 reference drag. At a fixed pointer the value preview moved off-grid, then returned to its original snapped position on key release. Mouse release committed each preview. Direct gesture, no menu entry. Flag caption and other platforms unverified. |
+
+### 2026-12-15 · Schematic zoom and caption clearance
+
+Public [placed components](https://www.altium.com/documentation/altium-designer/schematic/placed-components) and [parameters](https://www.altium.com/documentation/altium-designer/schematic/parameters) reviewed 2026-12-15. [Rendering policy](schematic-symbol-rendering.md#zoom-and-legibility) is an engineering choice. Linux X11, software Vulkan, 1440×960, disposable Power IO preview copies.
+
+| Task | Design result | Interaction result |
+| --- | --- | --- |
+| Keep text clear at different zoom levels | Before correction, U1's value crossed the body after two zoom-out steps. Repeating placement with the new renderer kept the gap through page fit and reopen. Regression test compares automatic designator, manual long value and ground caption bounds across six scales. | Page Up four times, Ctrl+Shift drag value beside U1, Ctrl+S, Page Down four times, reopen and zoom in. Main captions readable at page fit on this display. Small pin numbers require closer inspection. Wheel zoom and other display densities unverified for this check. |

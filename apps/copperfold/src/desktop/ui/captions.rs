@@ -144,6 +144,79 @@ impl DesktopApp {
 mod tests {
     use super::*;
     use egui::Modifiers;
+    #[test]
+    fn caption_bounds_stay_in_sheet_units_from_overview_to_detail() {
+        use eda_model::schematic::{PowerPort, PowerStyle};
+        let state = eda_engine::fixture::power_io();
+        let c = state
+            .schematic
+            .components
+            .iter()
+            .find(|c| c.designator == "U1")
+            .unwrap();
+        let symbol = state
+            .symbols
+            .symbols
+            .iter()
+            .find(|s| s.id == c.symbol_id)
+            .unwrap();
+        let options = eda_model::schematic::PartOptions {
+            value_offset: Some(Point::new(8_000_000, 0)),
+            ..Default::default()
+        };
+        let port = PowerPort {
+            style: PowerStyle::Ground,
+            rotation: 0,
+            caption_offset: Some(Point::new(0, 3_000_000)),
+        };
+        egui::Context::default()
+            .run_ui(Default::default(), |ui| {
+                let measure = |scale| {
+                    let view = View {
+                        rect: Rect::from_center_size(Pos2::ZERO, Vec2::splat(800.)),
+                        camera: Camera {
+                            center: Vec2::ZERO,
+                            vertical: 1.,
+                            scale,
+                        },
+                    };
+                    let (_, fields) = draw_symbol(
+                        ui.painter(),
+                        &view,
+                        symbol,
+                        Point::new(0, 0),
+                        (0, false),
+                        ("U1", "LM7805CT/NOPB", Some(&options)),
+                        Color32::BLACK,
+                    );
+                    let (_, caption) = net_labels::power_glyph(
+                        ui.painter(),
+                        Pos2::ZERO,
+                        scale,
+                        port,
+                        "AGND",
+                        Color32::BLACK,
+                    );
+                    [fields[0].unwrap(), fields[1].unwrap(), caption]
+                        .map(|r| [r.min.to_vec2() / scale, r.max.to_vec2() / scale])
+                };
+                let reference = measure(20.);
+                for scale in [0.8, 3.9, 8.5, 42., 150.] {
+                    for (a, b) in measure(scale)
+                        .into_iter()
+                        .flatten()
+                        .zip(reference.into_iter().flatten())
+                    {
+                        assert!((a - b).length() < 0.001, "{a:?} vs {b:?} at {scale}");
+                    }
+                    let text =
+                        sheet_text(ui.painter(), "LM7805CT/NOPB", scale * 2., Color32::BLACK);
+                    assert!((text.shape.galley.size().x - text.size.x).abs() <= 0.51);
+                }
+            })
+            .textures_delta
+            .clear();
+    }
 
     #[test]
     fn free_caption_drag_tracks_both_modifiers_until_mouse_release() {
