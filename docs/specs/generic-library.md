@@ -89,3 +89,7 @@ The review checkbox keeps the Place button in position by replacing the placehol
 ### Magnetic symbols · 2026-12-16
 
 Generic inductors and iron-core inductors have four equal semicircular turns. Transformers and common-mode chokes mirror that winding on either side of the core. Each turn is an independent stroke sampled at 32 equal angular intervals so adjacent arcs meet without a miter spike. Lead endpoints, contact order and core lines are unchanged. This geometry is a Copperfold drawing choice within the [Altium symbol authoring reference](https://www.altium.com/documentation/altium-designer/components-libraries/creating-schematic-symbol) reviewed 2026-12-16.
+
+### Battery artwork · 2026-12-16
+
+The generic battery has four separate alternating long and short plates. Only the two external leads run horizontally along the centerline. The plus sign remains above the left lead. The single-cell symbol is independent.

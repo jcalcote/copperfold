@@ -742,3 +742,18 @@ fn magnetic_windings_are_joined_semicircles_between_the_leads() {
         }
     }
 }
+
+#[test]
+fn battery_centerline_contains_only_the_two_outer_leads() {
+    let f = generic::family("battery").unwrap();
+    let symbol = f.part(&f.draft().package).unwrap().symbol;
+    let mut leads: Vec<_> = symbol
+        .artwork
+        .iter()
+        .flat_map(|stroke| stroke.vertices.windows(2))
+        .filter(|pair| pair[0].y == 0 && pair[1].y == 0)
+        .map(|pair| (pair[0].x.min(pair[1].x), pair[0].x.max(pair[1].x)))
+        .collect();
+    leads.sort_unstable();
+    assert_eq!(leads, [(-2_000_000, -600_000), (600_000, 2_000_000)]);
+}

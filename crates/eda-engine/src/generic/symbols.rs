@@ -647,7 +647,6 @@ impl Drawing<'_> {
                     self.line(&[(x, -7), (x, 7)]);
                     self.line(&[(x + 4, -4), (x + 4, 4)])
                 }
-                self.line(&[(-2, 0), (2, 0)]);
                 self.plus(-10, -6);
             }
             "voltage" | "current" | "ac" | "motor" => {
