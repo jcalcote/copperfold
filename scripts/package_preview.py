@@ -7,6 +7,7 @@ from pathlib import Path
 import plistlib
 import shutil
 import subprocess
+import sys
 import tarfile
 import tempfile
 import tomllib
@@ -96,6 +97,13 @@ def main():
             shutil.copyfile(ROOT / license_name, stage / license_name)
         shutil.copyfile(ROOT / "fixtures/libraries/LibrePCB_Base.lplib/LICENSE.txt", stage / "LibrePCB-CC0.txt")
         shutil.copyfile(ROOT / f"docs/releases/{version}.md", stage / "Release notes.md")
+        subprocess.run([sys.executable, ROOT / "scripts/generic_catalog.py",
+                        stage / "Generic Components.html"], check=True)
+        rc = stage / "Generic RC"
+        rc.mkdir()
+        for name_rc in ("rc.edaproj", "rc.edasim", "Sheet1.edasch", "PCB1.edapcb",
+                        "symbols.edaschlib", "footprints.edapcblib", "fabrication.edaoutjob"):
+            shutil.copyfile(ROOT / "fixtures/generic_rc" / name_rc, rc / name_rc)
         notices = stage / "Third-party notices.txt"
         write_notices(notices, target)
         write_toolchain_notices(notices, target, args.mingw_licenses)

@@ -1,0 +1,37 @@
+[constraint.a2abbe28-a603-4c62-b428-63731a9f31d6]
+rule_id = "DRC_HOLE_CLEARANCE"
+scope_id = "a39ff6e2-cd24-4156-b076-fc2b41df6b3d"
+scope_kind = "project"
+unit = "mm"
+value = "0.25"
+
+[document.2b8ef482-ff10-4a49-9c66-4f4d5f0100bf]
+format_version = 1
+kind = "footprint_library"
+path = "footprints.edapcblib"
+
+[document.6f186e81-8477-4517-98b0-b66284f7485e]
+format_version = 1
+kind = "schematic"
+path = "Sheet1.edasch"
+
+[document.7f9771a5-58df-4cba-bcef-9dbc4cad9eb8]
+format_version = 1
+kind = "output_job"
+path = "fabrication.edaoutjob"
+
+[document.b6941f05-f153-48a4-b260-7bda8c3b86fa]
+format_version = 1
+kind = "pcb"
+path = "PCB1.edapcb"
+
+[document.deddad19-9341-40e2-94ab-2a11fbfc59d6]
+format_version = 1
+kind = "symbol_library"
+path = "symbols.edaschlib"
+
+[project]
+document_revision = 0
+format_version = 1
+id = "a39ff6e2-cd24-4156-b076-fc2b41df6b3d"
+name = "Generic RC"

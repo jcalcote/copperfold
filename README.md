@@ -4,7 +4,7 @@
 
 Copperfold is a free, open-source desktop application for schematic capture and PCB layout, written in Rust. It follows Altium Designer's editing conventions so that familiar actions carry over, from wiring a schematic to reviewing an engineering change order (ECO) before it touches the board.
 
-**The 0.3.0 release candidate adds custom components, 3D board inspection, project history with Git and expanded circuit simulation.** Start from a blank schematic or import a supported two-layer KiCad design. Native Altium document import and export remain future work. [Candidate notes](docs/releases/0.3.0.md) · [Workflow coverage](docs/specs/workflow-matrix.md) · [ERC and DRC coverage](docs/specs/rule-coverage.md)
+**Copperfold 0.4.0 adds 97 offline component families, 61 land patterns and more precise schematic editing.** Start from a blank schematic or import a supported two-layer KiCad design. Native Altium document import and export remain future work. [Candidate notes](docs/releases/0.4.0.md) · [Workflow coverage](docs/specs/workflow-matrix.md) · [ERC and DRC coverage](docs/specs/rule-coverage.md)
 
 ![Power IO schematic and routed PCB open side by side in Copperfold](docs/verification/paired-editors/restored-layout.png)
 
@@ -14,7 +14,7 @@ Copperfold is a free, open-source desktop application for schematic capture and 
 
 ## Run Copperfold
 
-This README describes the 0.3.0 candidate. Check the version on the release page for features available in published builds.
+This README describes the 0.4.0 candidate. Check the version on the release page for features available in published builds.
 
 Download the archive for your platform from the [latest release](https://github.com/jcalcote/copperfold/releases/latest), extract it into a writable directory and open Copperfold. The archive includes Power IO and Catalog Power IO.
 
@@ -50,6 +50,11 @@ Choose **File → Import Wizard**, select a `.kicad_pro` with its matching schem
 
 ## Simulate a circuit
 
+For a small first circuit, open **Generic RC/rc.edaproj** from the package or copy [the fixture](fixtures/generic_rc). Press **F9** on Sheet1 and select **OUT [V]**. Sample 30 shows the low-pass filter response at 1 kHz. Open PCB1 to see the same three components routed.
+
+![Generic RC schematic alongside the measured 0.84673 V output at 1 kHz](docs/verification/0.4.0/rc-ac.png)
+
+
 In the extracted archive, open **Power IO/power_io.edaproj** and press **F9** on the schematic. The bundled solver runs an AC sweep offline. Select **+5V [V]** and move the cursor to 1 kHz to see the bypass network’s response.
 
 ![Copperfold Simulation Dashboard showing the Power IO voltage response at 1 kHz](docs/verification/0.3.0/power-io-ac.png)
@@ -60,9 +65,14 @@ Use **Open setup…** and **F9** with routed Power IO to try a [three-terminal d
 
 ## Find a part
 
+Browse the [visual catalog](docs/verification/0.4.0/generic-atlas.pdf) or open **Generic Components.html** in the extracted package to search offline. Thirty families offer alternate ANSI and IEC drawings. The rest use shared artwork. The [footprint table](docs/verification/0.4.0/footprints.md) lists nominal dimensions. Check the actual device drawing and pin order before fabrication.
+
+![NAND gate configuration with symbol and SOT23-5 footprint](docs/verification/0.4.0/nand.png)
+
+
 | Starting point | What to do |
 | --- | --- |
-| Offline generic part (development build) | In **Components → Generic Components**, type `20k tht`, `4k7 0603`, `100nF` or `555` and click a tile. Review the package and pin map, choose **Place** and click the sheet. Red placeholders need review in **Properties → Configure Generic**. [Generic library and limits](docs/specs/generic-library.md) |
+| Offline generic part | In **Components → Generic Components**, type `20k tht`, `4k7 0603`, `100nF` or `555` and click a tile. Review the package and pin map, choose **Place** and click the sheet. Red placeholders need review in **Properties → Configure Generic**. [Generic library and limits](docs/specs/generic-library.md) |
 | Manufacturer part number | In **Components**, type `STM32F103C8T6` and press **Enter**. Manufacturer Part Search opens the public Datasheets.md catalog without an API key. Select the STMicroelectronics row, inspect the symbol and footprint, then place it or save individual assets, including the original PDF. |
 | Resistor value | Search for `20k` and filter by mount, package, tolerance and rated power. Copperfold checks individual catalog records and shows which candidates have enough data to establish a match. |
 | Library or downloaded file | In **Components → Import Library Part…**, choose the LibrePCB catalog, **EasyEDA / LCSC** for online lookup, or **Import from File** for a modern KiCad symbol-and-footprint ZIP or folder, including SnapMagic downloads. Review the pin-to-pad mapping before importing. |

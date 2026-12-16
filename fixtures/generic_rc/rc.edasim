@@ -1,0 +1,47 @@
+{
+  "buses": [],
+  "sweep": null,
+  "limits": [],
+  "dc_checks": [],
+  "parts": [
+    {
+      "reference": "C1",
+      "positive": "1",
+      "negative": "2",
+      "model": "Capacitor"
+    },
+    {
+      "reference": "R1",
+      "positive": "1",
+      "negative": "2",
+      "model": "Resistor"
+    }
+  ],
+  "ground": "GND",
+  "sources": [
+    {
+      "current": false,
+      "positive": "VCC",
+      "negative": "GND",
+      "dc": 5.0,
+      "ac": 1.0,
+      "pulse": false,
+      "sine": false,
+      "pattern": "",
+      "high": 3.3,
+      "period": 0.01
+    }
+  ],
+  "probes": [
+    "OUT"
+  ],
+  "differential": [],
+  "voltage_anchors": {},
+  "currents": [],
+  "analysis": "Ac",
+  "stop": 0.005,
+  "step": 0.00001,
+  "start_hz": 1.0,
+  "end_hz": 1000000.0,
+  "per_decade": 10
+}

@@ -2968,7 +2968,8 @@ fn board_graphics_persist_plot_on_the_selected_layer_and_check_clearance() {
 #[test]
 fn released_projects_retain_edits_and_routing_after_two_saves() {
     // power_io_routed is the frozen Power IO example distributed with v0.2.0.
-    for fixture in ["compat/0.1.0", "power_io_routed"] {
+    // power_io_preview matches the native documents in the v0.3.0 Linux package.
+    for fixture in ["compat/0.1.0", "power_io_routed", "power_io_preview"] {
         let folder = copy_golden_project(fixture);
         let manifest = folder.join("power_io.edaproj");
         let mut engine = Engine::new(load_project(&manifest).unwrap());

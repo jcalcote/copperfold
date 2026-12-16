@@ -32,7 +32,16 @@ def verify(archive):
         volts = next(t for t in data["traces"] if t["label"] == "+5V [V]")
         assert abs(volts["values"][30] - 0.84673) < 0.00001
         print("Bundled ngspice passed the Power IO AC sweep.")
-        for design in ("Power IO/power_io.edaproj", "Catalog Power IO/design.edaproj"):
+        atlas = (folder / "Generic Components.html").read_text(encoding="utf8")
+        assert '<article id="nand">' in atlas and '<article id="SOT23-5">' in atlas
+        rc = "Generic RC/rc.edaproj"
+        data = json.loads(subprocess.check_output(
+            [exe, "cli", rc, "simulate"], cwd=folder, env=env, timeout=45))
+        volts = next(t for t in data["traces"] if t["label"] == "OUT [V]")
+        i = min(range(len(data["axis"])), key=lambda j: abs(data["axis"][j] - 1000))
+        assert abs(data["axis"][i] - 1000) < 0.01
+        assert abs(volts["values"][i] - 0.84673) < 0.00001
+        for design in ("Power IO/power_io.edaproj", "Catalog Power IO/design.edaproj", rc):
             for action in ("erc", "drc", "save", "eco"):
                 raw = subprocess.check_output([exe, "cli", design, action], cwd=folder, timeout=45)
                 reply = json.loads(raw)
@@ -41,7 +50,13 @@ def verify(archive):
                     assert reply["result"] == [], (design, action, reply)
                 if action == "eco":
                     assert reply["result"]["rows"] == [], (design, reply)
-    print("Both packaged designs passed ERC, DRC, save and reopen with an empty ECO.")
+        cam = folder / "rc-outputs"
+        result = json.loads(subprocess.check_output(
+            [exe, "cli", rc, "export", cam], cwd=folder, timeout=45))
+        assert result["error_code"] is None, result
+        for filename in ("top_copper.gbr", "plated.drl", "output_manifest.json"):
+            assert (cam / filename).stat().st_size > 0
+    print("All three packaged designs passed ERC, DRC, save and reopen with an empty ECO.")
 
 
 if __name__ == "__main__":
