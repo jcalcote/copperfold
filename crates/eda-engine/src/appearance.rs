@@ -214,6 +214,9 @@ pub fn recover(s: &ProjectState, source: &str) -> anyhow::Result<Vec<Edit>> {
     let provider = crate::library::open_source("kicad", source)?;
     let mut edits = Vec::new();
     for symbol in &s.symbols.symbols {
+        if resistor(symbol) {
+            continue;
+        }
         let Some(origin) = symbol.import.as_ref().filter(|o| o.provider == "kicad") else {
             continue;
         };
@@ -404,7 +407,27 @@ pub struct BodyCandidate {
     pub review_only: bool,
 }
 
+/// Source prefixes may be library defaults (R, R?) or annotated references.
+/// Do not infer a resistor from a two-pin rectangular shape alone.
+pub fn resistor_reference(reference: &str) -> bool {
+    reference
+        .trim()
+        .trim_end_matches(|c: char| c.is_ascii_digit() || c == '?')
+        .eq_ignore_ascii_case("R")
+}
+
+pub fn resistor(symbol: &Symbol) -> bool {
+    symbol.id == crate::sourcing::FIXED_SYMBOL_ID
+        || symbol
+            .import
+            .as_ref()
+            .is_some_and(|o| resistor_reference(&o.prefix))
+}
+
 pub fn body_candidate(symbol: &Symbol) -> Result<BodyCandidate, &'static str> {
+    if resistor(symbol) {
+        return Err("Resistor · excluded from fill suggestions");
+    }
     if symbol.artwork.is_empty() {
         return Err("No library outline");
     }

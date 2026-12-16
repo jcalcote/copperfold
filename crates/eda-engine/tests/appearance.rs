@@ -610,3 +610,38 @@ fn joined_shapes_require_closed_unambiguous_geometry_and_pin_contact() {
     assert!(candidate.frame && candidate.review_only);
     assert_eq!(appearance::body_frame(&notched).unwrap().corners.len(), 5);
 }
+
+#[test]
+fn normalization_skips_iec_resistors_but_allows_manual_edits() {
+    use eda_engine::{appearance::body_candidate, sourcing};
+    let mut generated = sourcing::resistor_symbol(eda_model::Id::new_v4());
+    generated.import = None;
+    assert!(body_candidate(&generated).is_err());
+    let mut sample = sample_part("kicad", "copperfold-kicad-sample", "CF-D2");
+    assert!(body_candidate(&sample.symbol).unwrap().review_only);
+    for prefix in ["R", "r?", "R14"] {
+        sample.symbol.import.as_mut().unwrap().prefix = prefix.into();
+        assert!(body_candidate(&sample.symbol).is_err());
+    }
+    let mut split = split_outline().symbol;
+    split.import.as_mut().unwrap().prefix = "R".into();
+    assert!(body_candidate(&split).is_err());
+    split.import.as_mut().unwrap().prefix = "RL".into();
+    assert!(body_candidate(&split).is_ok());
+
+    let mut e = Engine::new(fixture::empty_project("manual"));
+    let g = &sample.symbol.artwork[0];
+    e.execute(
+        e.revision(),
+        Command::ImportLibraryPart {
+            part: Box::new(sample.clone()),
+        },
+    )
+    .unwrap();
+    for filled in [true, false] {
+        apply(&mut e, vec![set_body(g, filled)]);
+        let stored = e.snapshot().symbols.symbols.last().unwrap();
+        assert_eq!(stored.artwork[0].filled, filled);
+        assert!(body_candidate(stored).is_err());
+    }
+}

@@ -6371,7 +6371,13 @@ fn draw_symbol(
                 .into_iter()
                 .map(|point| view.screen(symbol_world(position, point, rotation)))
                 .collect(),
-            ink.body(),
+            if eda_engine::appearance::resistor(symbol)
+                || eda_engine::appearance::resistor_reference(designator)
+            {
+                Color32::TRANSPARENT
+            } else {
+                ink.body()
+            },
             Stroke::new(1.5, ink.lines()),
         ));
         for pin in symbol.pins.iter().filter(|p| !p.hidden) {

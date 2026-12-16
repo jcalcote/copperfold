@@ -868,3 +868,16 @@ Copperfold extension. Linux X11, software Vulkan, disposable private snapshot.
 
 Repeated both rendering suites with the same 477 KiCad drawings and 1,625
 resolved LibrePCB devices. No new mismatches or invalid meshes.
+
+### 2026-12-15 · Preserve IEC resistor outlines
+
+[Normalization rule and reference](schematic-colors.md#symbol-fill-normalization).
+Linux X11 on a disposable Power IO project with an R-prefixed variant of the
+two-pin KiCad sample.
+
+- Design result — engine tests exclude generated, imported and separate-side
+  resistor outlines, allow explicit edits and retain eligibility of an
+  unrelated two-pin rectangle.
+- Interaction — Tools → Normalize Symbol Fills, search and select the sample.
+  Both previews remained hollow, the exclusion reason appeared and Apply
+  was disabled. Cancelled with Esc. Source recovery entry unverified in desktop.

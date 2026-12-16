@@ -86,6 +86,15 @@ library appearance. Per-placement colors still take precedence on the sheet.
    proposals. Ctrl+Z and Ctrl+Y undo and redo the applied batch. Save All
    persists it.
 
+Resistors are excluded from suggestions, Check hollow and source fill recovery.
+Use the fixed resistor identity or an R prefix (including R?, R followed by
+digits and lowercase equivalents). The fallback drawing also checks the
+placed designator. Unusual library prefixes can escape detection. Existing
+fills are retained and explicit manual styling remains available. This is
+a Copperfold normalization rule for IEC artwork. The [Altium tutorial
+illustration](https://files.doc.altium.com/sites/default/files/wiki_attachments/323237/Tutorial_SCH_Wired.webp)
+reviewed 2026-12-15 shows zigzag resistors.
+
 Automatic suggestions require one closed, axis-aligned rectangle with at
 least two visible pin anchors outside and aligned with its sides. The
 outline may be a single path or separate strokes. For separate strokes,
