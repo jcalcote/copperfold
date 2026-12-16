@@ -848,3 +848,23 @@ The local LibrePCB collection rendered 1,625 device previews, including 1,479
 opt-in hollow candidates. Another 212 devices could not resolve into a complete
 part. Devices may share artwork. These automated checks verify renderable
 geometry and classification, not human review of every drawing.
+
+### 2026-12-15 · Enclosed symbol bodies drawn with separate strokes
+
+[Public references and recognition rules](schematic-colors.md#symbol-fill-normalization).
+Copperfold extension. Linux X11, software Vulkan, disposable private snapshot.
+
+- **Design result** — 17 rectangular library definitions recognized, 15 placed
+  and two unused. Reopening verified the change was limited to perimeter ink.
+  Identical schematic, PCB, BOM, ERC and ECO row count. Tests cover reordered
+  and reversed sides, interior details, reimport, explicit removal, undo,
+  one-unit gaps, inconsistent widths, disconnected leads, ambiguous edges
+  and an opt-in concave outline.
+- **Interaction** — Tools → Normalize Symbol Fills displayed the joined
+  rectangle and preserved internal marks in the preview. Apply, Ctrl+Z,
+  Ctrl+Y, Save All and inspection of the filled sheet passed. Repeated
+  review reported no remaining suggestions. The Components context path
+  and manual nonrectangular selection were not exercised for joined bodies.
+
+Repeated both rendering suites with the same 477 KiCad drawings and 1,625
+resolved LibrePCB devices. No new mismatches or invalid meshes.

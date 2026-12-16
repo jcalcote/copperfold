@@ -507,3 +507,106 @@ fn edit_one_gate_without_styling_the_rest_of_its_package() {
         }
     }
 }
+
+fn split_outline() -> eda_engine::library::LibraryPart {
+    use eda_model::{Id, Point, schematic::SymbolStroke};
+    let mut part = eda_engine::library::authoring::blank();
+    let m = 1_000_000;
+    let stroke = |ax: i64, ay: i64, bx: i64, by: i64| SymbolStroke {
+        id: Id::new_v4(),
+        vertices: vec![Point::new(ax * m, ay * m), Point::new(bx * m, by * m)],
+        width: 50000,
+        filled: false,
+        ink: Default::default(),
+    };
+    // Unordered, mixed directions, interior stroke touching two edges.
+    part.symbol.artwork = vec![
+        stroke(-2, 0, -1, 0),
+        stroke(1, 1, 1, -1),
+        stroke(-1, 0, 1, 0),
+        stroke(-1, -1, 1, -1),
+        stroke(-1, -1, -1, 1),
+        stroke(1, 1, -1, 1),
+        stroke(1, 0, 2, 0),
+    ];
+    part
+}
+
+#[test]
+fn separate_sides_keep_identity_and_internal_art_on_fill_and_reimport() {
+    let part = split_outline();
+    let symbol = &part.symbol;
+    let candidate = appearance::body_candidate(symbol).unwrap();
+    assert!(candidate.frame && !candidate.review_only);
+    let frame = appearance::body_frame(symbol).unwrap();
+    assert_eq!(frame.sides, [1, 3, 4, 5]);
+    let import = Command::ImportLibraryPart {
+        part: Box::new(part.clone()),
+    };
+    let mut engine = Engine::new(fixture::empty_project("frame"));
+    engine.execute(engine.revision(), import.clone()).unwrap();
+    let change = |filled| Edit::Frame {
+        symbol_id: symbol.id,
+        filled,
+        ink: eda_model::schematic::SymbolInk {
+            background: filled,
+            ..Default::default()
+        },
+    };
+    apply(&mut engine, vec![change(true)]);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("frame.edaproj");
+    save_all(&path, engine.snapshot()).unwrap();
+    let mut loaded = Engine::new(load_project(&path).unwrap());
+    loaded.execute(loaded.revision(), import).unwrap();
+    let stored = loaded.snapshot().symbols.symbols.last().unwrap();
+    let mut expected = symbol.clone();
+    for i in frame.sides.iter().copied() {
+        let ink = &mut expected.artwork[i].ink;
+        ink.frame_fill = true;
+        ink.background = true;
+        ink.local = true;
+    }
+    assert_eq!(stored, &expected);
+    assert!(
+        appearance::body_frame(stored)
+            .unwrap()
+            .joined(stored)
+            .artwork[candidate.index]
+            .filled
+    );
+    assert!(appearance::body_candidate(stored).is_err());
+    apply(&mut loaded, vec![change(false)]);
+    let cleared = loaded.snapshot().symbols.symbols.last().unwrap();
+    assert!(!frame.graphic(cleared).filled);
+    assert!(appearance::body_candidate(cleared).is_err());
+    let transaction_id = loaded.undo_tip().unwrap();
+    loaded
+        .execute(loaded.revision(), Command::Undo { transaction_id })
+        .unwrap();
+    assert_eq!(loaded.snapshot().symbols.symbols.last().unwrap(), &expected);
+}
+#[test]
+fn joined_shapes_require_closed_unambiguous_geometry_and_pin_contact() {
+    use eda_model::Point;
+    let symbol = split_outline().symbol;
+    let mut open = symbol.clone();
+    open.artwork[1].vertices[0].y += 1;
+    assert!(appearance::body_candidate(&open).is_err());
+    let mut mixed = symbol.clone();
+    mixed.artwork[4].width += 1;
+    assert!(appearance::body_candidate(&mixed).is_err());
+    let mut dangling = symbol.clone();
+    dangling.artwork[0].vertices[1].x -= 1;
+    assert!(appearance::body_candidate(&dangling).is_err());
+    let mut ambiguous = symbol.clone();
+    ambiguous.artwork.push(symbol.artwork[1].clone());
+    assert!(appearance::body_candidate(&ambiguous).is_err());
+    let mut notched = symbol;
+    notched.artwork[3]
+        .vertices
+        .insert(1, Point::new(0, -500_000));
+    let candidate = appearance::body_candidate(&notched).unwrap();
+    assert!(candidate.frame && candidate.review_only);
+    assert_eq!(appearance::body_frame(&notched).unwrap().corners.len(), 5);
+}

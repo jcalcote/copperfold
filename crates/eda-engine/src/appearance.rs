@@ -25,6 +25,11 @@ pub enum Edit {
         id: Id,
         color: Option<Rgb>,
     },
+    Frame {
+        symbol_id: Id,
+        ink: SymbolInk,
+        filled: bool,
+    },
     Graphic {
         id: Id,
         ink: SymbolInk,
@@ -99,6 +104,33 @@ pub(crate) fn apply(s: &mut ProjectState, edits: Vec<Edit>) -> Result<ApplyEffec
                 }
                 (id, root)
             }
+            Edit::Frame {
+                symbol_id,
+                ink,
+                filled,
+            } => {
+                let symbol = s
+                    .symbols
+                    .symbols
+                    .iter_mut()
+                    .find(|sym| sym.id == symbol_id)
+                    .ok_or(EngineError::UnknownId)?;
+                let frame = body_frame(symbol).ok_or(EngineError::InvalidGeometry)?;
+                if !filled && (ink.background || ink.fill.is_some()) {
+                    return Err(EngineError::InvalidGeometry);
+                }
+                for i in frame.sides {
+                    let g = &mut symbol.artwork[i];
+                    g.ink = SymbolInk {
+                        local: true,
+                        frame_fill: filled,
+                        source_hollow: g.ink.source_hollow,
+                        ..ink
+                    };
+                    objects.push(g.id);
+                }
+                (symbol_id, lib)
+            }
             Edit::Graphic { id, ink, filled } => {
                 let g = s
                     .symbols
@@ -107,6 +139,9 @@ pub(crate) fn apply(s: &mut ProjectState, edits: Vec<Edit>) -> Result<ApplyEffec
                     .flat_map(|s| &mut s.artwork)
                     .find(|g| g.id == id)
                     .ok_or(EngineError::UnknownId)?;
+                if ink.frame_fill || g.ink.frame_fill {
+                    return Err(EngineError::InvalidGeometry);
+                }
                 if filled {
                     crate::library::check_fill(&g.vertices)?;
                 } else if ink.background || ink.fill.is_some() {
@@ -234,11 +269,138 @@ pub fn wire_for_hit(
         .find(|id| wires.contains(id))
 }
 
+/// Trace a perimeter from exact stroke endpoints. Bounds only eliminate
+/// interior details. Never synthesize a missing side or bridge a gap.
+#[derive(Debug, Clone)]
+pub struct Frame {
+    pub sides: Vec<usize>,
+    pub corners: Vec<eda_model::Point>,
+}
+
+pub fn body_frame(symbol: &Symbol) -> Option<Frame> {
+    use crate::geometry::{P, inside_polygon, segments_intersect};
+    use eda_model::Point;
+    let anchors: HashSet<_> = symbol
+        .pins
+        .iter()
+        .filter(|p| !p.hidden)
+        .map(|p| p.position)
+        .collect();
+    if anchors.len() < 2 {
+        return None;
+    }
+    let mut contacts = HashMap::new();
+    let mut joins = HashMap::<Point, Vec<usize>>::new();
+    let mut detail = Vec::new();
+    for (i, g) in symbol.artwork.iter().enumerate() {
+        let a = *g.vertices.first()?;
+        let b = *g.vertices.last()?;
+        if g.vertices.len() == 2 && !g.filled && (anchors.contains(&a) || anchors.contains(&b)) {
+            let (pin, end) = if anchors.contains(&a) { (a, b) } else { (b, a) };
+            if pin == end
+                || (pin.x != end.x && pin.y != end.y)
+                || contacts.insert(pin, end).is_some()
+            {
+                return None;
+            }
+            continue;
+        }
+        detail.extend_from_slice(&g.vertices);
+        if !g.filled && a != b {
+            joins.entry(a).or_default().push(i);
+            joins.entry(b).or_default().push(i);
+        }
+    }
+    if contacts.len() != anchors.len() || joins.is_empty() {
+        return None;
+    }
+    let extreme = *detail.iter().min_by_key(|p| (p.x, p.y))?;
+    // A unique outer loop includes the leftmost, then uppermost point.
+    let mut i = *joins.get(&extreme)?.first()?;
+    let mut at = extreme;
+    let mut sides = Vec::new();
+    let mut corners = Vec::new();
+    let first = &symbol.artwork[i];
+    loop {
+        let g = &symbol.artwork[i];
+        if g.width != first.width || g.ink != first.ink {
+            return None;
+        }
+        let n = g.vertices.len() - 1;
+        if corners.len() + n > 2048 {
+            return None;
+        }
+        sides.push(i);
+        if g.vertices[0] == at {
+            corners.extend_from_slice(&g.vertices[..n]);
+            at = g.vertices[n];
+        } else {
+            corners.extend(g.vertices[1..].iter().rev().copied());
+            at = g.vertices[0];
+        }
+        let [left, right] = joins.get(&at)?.as_slice() else {
+            return None;
+        };
+        if at == extreme {
+            break;
+        }
+        i = if *left == i { *right } else { *left };
+    }
+    crate::library::check_fill(&corners).ok()?;
+    let polygon: Vec<P> = corners.iter().copied().map(Into::into).collect();
+    let boundary = |p: Point| {
+        polygon
+            .iter()
+            .zip(polygon.iter().cycle().skip(1))
+            .any(|(&a, &b)| segments_intersect(a, b, p.into(), p.into()))
+    };
+    if contacts
+        .iter()
+        .any(|(pin, end)| inside_polygon((*pin).into(), &polygon) || !boundary(*end))
+        || detail
+            .iter()
+            .any(|p| !inside_polygon((*p).into(), &polygon))
+    {
+        return None;
+    }
+    sides.sort_unstable();
+    Some(Frame { sides, corners })
+}
+
+impl Frame {
+    pub fn rectangle(&self) -> bool {
+        self.corners.len() == 4
+            && self
+                .corners
+                .iter()
+                .zip(self.corners.iter().cycle().skip(1))
+                .all(|(a, b)| a.x == b.x || a.y == b.y)
+    }
+    pub fn graphic(&self, symbol: &Symbol) -> SymbolStroke {
+        let mut g = symbol.artwork[self.sides[0]].clone();
+        g.vertices = self.corners.clone();
+        g.vertices.push(self.corners[0]);
+        g.filled = g.ink.frame_fill;
+        g.ink.frame_fill = false;
+        g
+    }
+    /// Present a single contour for styling without replacing source objects.
+    pub fn joined(&self, symbol: &Symbol) -> Symbol {
+        let mut copy = symbol.clone();
+        for &index in self.sides[1..].iter().rev() {
+            copy.artwork.remove(index);
+        }
+        copy.artwork[self.sides[0]] = self.graphic(symbol);
+        copy
+    }
+}
+
 /// Classify without changing the symbol. Only a single enclosing rectangle
 /// with visible pin anchors beyond its edges is safe to propose.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BodyCandidate {
     pub index: usize,
+    pub frame: bool,
     pub review_only: bool,
 }
 
@@ -265,6 +427,24 @@ pub fn body_candidate(symbol: &Symbol) -> Result<BodyCandidate, &'static str> {
         if found.replace(index).is_some() {
             return Err("Multiple rectangular outlines");
         }
+    }
+    if let Some(frame) = body_frame(symbol) {
+        if found.is_some() {
+            return Err("Multiple rectangular outlines");
+        }
+        let index = frame.sides[0];
+        let g = &symbol.artwork[index];
+        if g.ink.frame_fill {
+            return Err("Body already filled");
+        }
+        if !g.ink.is_default() {
+            return Err("Project styling preserved");
+        }
+        return Ok(BodyCandidate {
+            index,
+            frame: true,
+            review_only: !frame.rectangle(),
+        });
     }
     let index = found.ok_or("No single closed rectangle")?;
     let g = &symbol.artwork[index];
@@ -305,6 +485,7 @@ pub fn body_candidate(symbol: &Symbol) -> Result<BodyCandidate, &'static str> {
     }
     Ok(BodyCandidate {
         index,
+        frame: false,
         review_only: g.ink.source_hollow,
     })
 }

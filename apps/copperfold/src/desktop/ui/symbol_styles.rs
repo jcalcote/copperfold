@@ -4,6 +4,7 @@ use eda_engine::appearance::{Edit, body_candidate};
 use eda_model::schematic::{Symbol, SymbolStroke};
 
 struct Row {
+    frame_id: Option<Id>,
     before: Symbol,
     after: Symbol,
     title: String,
@@ -68,12 +69,21 @@ impl DesktopApp {
             if family.is_some_and(|id| symbol.unit.map_or(symbol.id, |u| u.family) != id) {
                 continue;
             }
-            let mut after = symbol.clone();
             let candidate = body_candidate(symbol);
-            let index = candidate.map_or(0, |c| c.index);
+            let frame = eda_engine::appearance::body_frame(symbol);
+            let frame_id = frame.as_ref().map(|f| symbol.artwork[f.sides[0]].id);
+            let before = frame
+                .as_ref()
+                .map_or_else(|| symbol.clone(), |f| f.joined(symbol));
+            let mut after = before.clone();
+            let index = frame
+                .as_ref()
+                .map_or_else(|| candidate.map_or(0, |c| c.index), |f| f.sides[0]);
             let suggested = family.is_none() && candidate.is_ok_and(|c| !c.review_only);
             let reason = match candidate {
+                Ok(c) if c.frame && c.review_only => "Joined outline · review manually",
                 Ok(c) if c.review_only => "Source specifies no fill · review manually",
+                Ok(c) if c.frame => "Enclosing rectangle · joined sides",
                 Ok(_) => "Enclosing rectangle",
                 Err(reason) => reason,
             };
@@ -88,7 +98,8 @@ impl DesktopApp {
                 |u| format!("{} · {}", symbol.name, u.label()),
             );
             rows.push(Row {
-                before: symbol.clone(),
+                frame_id,
+                before,
                 after,
                 title,
                 placements: placed.remove(&symbol.id).unwrap_or_default(),
@@ -133,7 +144,7 @@ impl DesktopApp {
                 let suggested = draft.rows.iter().filter(|r| r.suggested).count();
                 let manual = draft.rows.iter().filter(|r| r.review).count();
                 let skipped = draft.rows.len() - suggested - manual;
-                ui.label(format!("{suggested} suggested   ·   {manual} hollow in source (opt in)   ·   {skipped} skipped"));
+                ui.label(format!("{suggested} suggested   ·   {manual} hollow outlines (opt in)   ·   {skipped} skipped"));
             }
             let height = (ctx.content_rect().height() - 180.).clamp(220., 455.);
             egui::ScrollArea::vertical()
@@ -194,11 +205,22 @@ impl DesktopApp {
                 .rows
                 .iter()
                 .filter(|r| r.include)
-                .flat_map(Row::changes)
-                .map(|g| Edit::Graphic {
-                    id: g.id,
-                    ink: g.ink,
-                    filled: g.filled,
+                .flat_map(|row| {
+                    row.changes().map(|g| {
+                        if Some(g.id) == row.frame_id {
+                            Edit::Frame {
+                                symbol_id: row.before.id,
+                                ink: g.ink,
+                                filled: g.filled,
+                            }
+                        } else {
+                            Edit::Graphic {
+                                id: g.id,
+                                ink: g.ink,
+                                filled: g.filled,
+                            }
+                        }
+                    })
                 })
                 .collect();
             if self.execute_result(Command::SetSchematicAppearance { edits }) {
@@ -235,7 +257,7 @@ impl Styles {
                         }
                     }
                 }
-                if ui.button("Check hollow").on_hover_text("Include source-hollow rectangular bodies matching this search. Review before applying.").clicked(){
+                if ui.button("Check hollow").on_hover_text("Include hollow source bodies and joined outlines matching this search. Review before applying.").clicked(){
                     for r in &mut self.rows{
                         if r.review && r.matches(&search){r.include=r.changed();}
                     }
@@ -487,6 +509,11 @@ mod tests {
                     } else {
                         wrong += 1;
                     }
+                    if body.frame {
+                        legacy = eda_engine::appearance::body_frame(&legacy)
+                            .unwrap()
+                            .joined(&legacy);
+                    }
                     let g = &mut legacy.artwork[body.index];
                     g.filled = true;
                     g.ink.background = true;
@@ -551,8 +578,14 @@ mod tests {
                 let original = part.symbol;
                 let mut styled = original.clone();
                 if let Ok(c) = body_candidate(&original) {
-                    assert!(c.review_only, "a hollow source must require opt-in");
-                    review += 1;
+                    if c.frame {
+                        styled = eda_engine::appearance::body_frame(&original)
+                            .unwrap()
+                            .joined(&original);
+                    } else {
+                        assert!(c.review_only, "a hollow source must require opt-in");
+                    }
+                    review += usize::from(c.review_only);
                     let g = &mut styled.artwork[c.index];
                     g.ink.background = true;
                     g.filled = true;

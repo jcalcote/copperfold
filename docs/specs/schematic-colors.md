@@ -78,7 +78,7 @@ library appearance. Per-placement colors still take precedence on the sheet.
    placement counts. Search by name or designator. The check box controls
    inclusion independently of which row is displayed.
 3. **Check suggested** includes inferred bodies. **Check hollow** explicitly
-   opts in to eligible outlines marked hollow in the source. Both buttons
+   opts in to eligible source hollows and nonrectangular joined bodies. Both buttons
    operate on search matches. **Uncheck all** clears the entire selection.
    Hidden checked rows count toward Apply and trigger a warning.
 4. **Apply** commits all included changes together. **Cancel** or Esc drops
@@ -86,11 +86,21 @@ library appearance. Per-placement colors still take precedence on the sheet.
    proposals. Ctrl+Z and Ctrl+Y undo and redo the applied batch. Save All
    persists it.
 
-Recognition requires one closed, axis-aligned rectangle, two distinct
-visible pin anchors outside and aligned with its sides, and no exterior
-artwork except straight pin leads. Existing bodies, local styles, ambiguous
-contours and nonrectangular artwork require manual review. No shape is
-invented where there are no library primitives. A preview cannot prove
+Automatic suggestions require one closed, axis-aligned rectangle with at
+least two visible pin anchors outside and aligned with its sides. The
+outline may be a single path or separate strokes. For separate strokes,
+trace a loop from the uppermost of the leftmost artwork points. It must
+be a stroke endpoint. Follow exact endpoint pairs in either direction.
+Require uniform style, a valid boundary of at most 2,048 vertices, all
+visible pin leads ending on the boundary and other artwork vertices inside
+or on it. Open gaps, ambiguous joins and crossing loops do not qualify.
+
+The editor presents joined sides as a single graphic. Nonrectangular joined
+outlines are offered unchecked for review. Retain each source stroke and
+paint the shared interior first. Removing the fill restores separate visible
+outlines and records that choice. Existing styles, complex contours and
+multiple competing rectangles require manual review. No shape is invented
+where there are no library primitives. A preview cannot prove
 the original intent of legacy artwork. Source-matched recovery remains
 available separately for KiCad.
 

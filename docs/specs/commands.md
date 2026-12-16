@@ -122,6 +122,7 @@ MCP `eda.schematic_set_appearance` takes `expected_revision` and an array
 | component | Placement `id`, `colors` with fill, lines and pins or null to inherit |
 | primitive | Wire or label `id`, `color` or null |
 | graphic | Symbol graphic `id`, boolean `filled`, `ink` with background, line and fill |
+| frame | Symbol `symbol_id`, boolean `filled` and `ink` for one verified multi-stroke outline. Use this edit for a joined body, preserving its source sides. |
 | net | Physical `wire_id` scoped to the channel when repeated, `color` or null |
 | clear_nets | No other fields |
 

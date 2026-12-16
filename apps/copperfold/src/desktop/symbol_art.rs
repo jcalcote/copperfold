@@ -156,6 +156,20 @@ pub(super) fn artwork(
     scale: f32,
     ink: &super::palette::Ink,
 ) {
+    if s.artwork.iter().any(|g| g.ink.frame_fill)
+        && let Some(frame) = eda_engine::appearance::body_frame(s)
+        && s.artwork[frame.sides[0]].ink.frame_fill
+    {
+        let g = frame.graphic(s);
+        let (_, fill) = ink.graphic(&g, false);
+        draw_with_fill(
+            p,
+            &g,
+            frame.corners.into_iter().map(&screen).collect(),
+            Stroke::NONE,
+            fill,
+        );
+    }
     let (back, front) = (
         s.artwork.iter().filter(|g| g.ink.background),
         s.artwork.iter().filter(|g| !g.ink.background),

@@ -482,6 +482,9 @@ pub struct LocalColors {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SymbolInk {
+    /// Separate outline strokes share a single interior.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub frame_fill: bool,
     /// A project decision, including an explicit return to outline only.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub local: bool,

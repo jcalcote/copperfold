@@ -19,3 +19,10 @@ conflict if a styled contour changes. This favors some manual work over
 silently changing artwork or losing a local decision.
 
 [Workflow, evidence and public references](../specs/schematic-colors.md#symbol-fill-normalization)
+
+### 2026-12-15 · Joined outlines
+
+Store the shared fill decision on the perimeter strokes. Joining them in the
+editor and renderer preserves the individual source identities required for
+reimport. Require actual connected edges. Inferring a closed shape solely
+from the artwork bounds could fill intentional gaps or internal details.

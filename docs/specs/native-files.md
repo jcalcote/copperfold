@@ -198,3 +198,9 @@ RGB is an array of three sRGB bytes. SymbolInk carries a background flag
 and optional line and fill RGB. Optional booleans `local` and `source_hollow` default to false. They track explicit project styling and known unfilled source contours. Component local colors carry fill, lines
 and pins. Missing extensions inherit defaults with no net override.
 Footprint graphics retain their own encoding. See [schematic colors](schematic-colors.md).
+
+The optional SymbolInk flag `frame_fill` defaults to false. Matching outline
+strokes with this flag carry one shared interior. Each stroke keeps its own
+UUID, open polyline type, width, vertex order and position in the library.
+Display derives the boundary from the stored geometry. A broken loop has no
+shared fill. No extra library object or electrical primitive is generated.
