@@ -126,7 +126,10 @@ impl Drawing<'_> {
         })
     }
     fn body(&mut self, pts: &[XY]) {
-        self.line(pts);
+        self.filled_path(pts.iter().copied().map(point).collect());
+    }
+    fn filled_path(&mut self, vertices: Vec<Point>) {
+        self.stroke(vertices);
         let l = self.lines.last_mut().unwrap();
         l.filled = true;
         l.ink.background = true;
@@ -168,23 +171,76 @@ impl Drawing<'_> {
         self.line(&[(x - 2, y), (x + 2, y)]);
         self.line(&[(x, y - 2), (x, y + 2)]);
     }
-    // Four semicircles across the same 20 drawing units as the original winding.
+    fn semicircle(center: i64, radius: i64) -> impl Iterator<Item = XY> {
+        const STEPS: i32 = 32;
+        (0..=STEPS).map(move |i| {
+            let angle = std::f64::consts::PI * f64::from(i) / f64::from(STEPS);
+            let along = center - (radius as f64 * angle.cos()).round() as i64;
+            let rise = (radius as f64 * angle.sin()).round() as i64;
+            (along, rise)
+        })
+    }
+    fn wave(&mut self, radius: i64) {
+        let upper = Self::semicircle(-radius, radius).map(|(x, y)| Point::new(x, -y));
+        let lower = Self::semicircle(radius, radius)
+            .skip(1)
+            .map(|(x, y)| Point::new(x, y));
+        self.stroke(upper.chain(lower).collect());
+    }
     // Keep each turn separate so the cusp does not acquire a long miter join.
     fn winding(&mut self, orient: impl Fn(i64, i64) -> Point) {
         const R: i64 = 250_000;
-        const STEPS: i32 = 32;
         for center in [-3 * R, -R, R, 3 * R] {
             self.stroke(
-                (0..=STEPS)
-                    .map(|i| {
-                        let angle = std::f64::consts::PI * f64::from(i) / f64::from(STEPS);
-                        let along = center - (R as f64 * angle.cos()).round() as i64;
-                        let rise = (R as f64 * angle.sin()).round() as i64;
-                        orient(along, rise)
-                    })
+                Self::semicircle(center, R)
+                    .map(|(x, y)| orient(x, y))
                     .collect(),
             );
         }
+    }
+    // The straight edges run from x = -15 to 0 on a 30-unit high body.
+    // Two mirrored circular arcs leave those edges horizontally. For AND,
+    // the tip is one radius away, so both halves share a center.
+    fn gate_body(&mut self, tip: i64, exclusive: bool) {
+        let reach = tip as f64;
+        let radius = (reach * reach + 15. * 15.) / 30.;
+        let sweep = reach.atan2(radius - 15.);
+        let mut outline = vec![point((-15, -15))];
+        for i in 0..=32 {
+            let angle = sweep * f64::from(i) / 32.;
+            outline.push(Point::new(
+                (radius * angle.sin() * 100_000.).round() as i64,
+                ((radius * (1. - angle.cos()) - 15.) * 100_000.).round() as i64,
+            ));
+        }
+        for i in (0..outline.len() - 1).rev() {
+            let p = outline[i];
+            outline.push(Point::new(p.x, -p.y));
+        }
+        if tip == 15 {
+            outline.push(outline[0]);
+        } else {
+            outline.extend(Self::gate_back(0).skip(1));
+        }
+        self.filled_path(outline);
+        if exclusive {
+            self.stroke(Self::gate_back(-3).collect());
+        }
+    }
+
+    fn gate_back(offset: i64) -> impl Iterator<Item = Point> {
+        // Circle through (-15, ±15) and the input contacts (-12, ±10).
+        // Half-unit steps put a vertex exactly at each contact.
+        let cx = -103. / 3.;
+        let r2 = (cx + 15.) * (cx + 15.) + 225.;
+        (-30..=30).rev().map(move |i| {
+            let y = f64::from(i) / 2.;
+            let x = cx + (r2 - y * y).sqrt();
+            Point::new(
+                (x * 100_000.).round() as i64 + offset * 100_000,
+                i64::from(i) * 50_000,
+            )
+        })
     }
     fn device(&mut self, f: &Family, n: usize, names: &[String]) -> bool {
         let g = f.glyph;
@@ -241,18 +297,7 @@ impl Drawing<'_> {
                     self.line(&[(-10, -6), (10, -6)])
                 }
             }
-            "fuse" if !self.iec => {
-                self.line(&[
-                    (-10, 0),
-                    (-8, -3),
-                    (-5, -4),
-                    (-2, -3),
-                    (2, 3),
-                    (5, 4),
-                    (8, 3),
-                    (10, 0),
-                ]);
-            }
+            "fuse" if !self.iec => self.wave(500_000),
             "fuse" | "bead" | "jumper" => {
                 self.line(&[(-10, 0), (10, 0)]);
                 self.line(&[(-8, -3), (8, -3), (8, 3), (-8, 3), (-8, -3)]);
@@ -384,6 +429,16 @@ impl Drawing<'_> {
             | "schmitt" => {
                 let inverted = matches!(g, "not" | "schmitt" | "nand" | "nor" | "xnor");
                 let single = matches!(g, "not" | "buffer" | "tri" | "schmitt");
+                let and_gate = matches!(g, "and" | "nand");
+                let end = if self.iec {
+                    14
+                } else if single {
+                    12
+                } else if and_gate {
+                    15
+                } else {
+                    22
+                };
                 if self.iec {
                     self.body(&[(-14, -15), (14, -15), (14, 15), (-14, 15), (-14, -15)]);
                     self.label(
@@ -409,45 +464,25 @@ impl Drawing<'_> {
                         self.line(&[(-10, 3), (-6, 3), (-6, -3), (-2, -3)]);
                         self.line(&[(-8, 3), (-8, -3), (-6, -3)])
                     }
-                } else if matches!(g, "and" | "nand") {
-                    self.body(&[
-                        (-12, -15),
-                        (0, -15),
-                        (7, -13),
-                        (12, -7),
-                        (14, 0),
-                        (12, 7),
-                        (7, 13),
-                        (0, 15),
-                        (-12, 15),
-                        (-12, -15),
-                    ]);
                 } else {
-                    self.body(&[
-                        (-12, -15),
-                        (0, -14),
-                        (8, -10),
-                        (14, 0),
-                        (8, 10),
-                        (0, 14),
-                        (-12, 15),
-                        (-8, 7),
-                        (-7, 0),
-                        (-8, -7),
-                        (-12, -15),
-                    ]);
-                    if matches!(g, "xor" | "xnor") {
-                        self.line(&[(-15, -15), (-11, -7), (-10, 0), (-11, 7), (-15, 15)])
-                    }
+                    self.gate_body(end, matches!(g, "xor" | "xnor"));
                 }
-                let end = if single && !self.iec { 12 } else { 14 };
                 let shoulder = if self.iec {
                     -14
-                } else if matches!(g, "and" | "nand") {
+                } else if single {
                     -12
+                } else if matches!(g, "xor" | "xnor") {
+                    -18
                 } else {
-                    -10
+                    -15
                 };
+                // End the numbered lead at the outer edge of the graphic.
+                // Continue through the concavity to the actual body contact.
+                if !self.iec && !single && !and_gate {
+                    for y in [-10, 10] {
+                        self.line(&[(shoulder, y), (-12, y)]);
+                    }
+                }
                 let v = if single && !self.iec { 7 } else { 15 };
                 self.ends = vec![
                     ((-30, -10), (shoulder, -10)),
@@ -661,7 +696,7 @@ impl Drawing<'_> {
                         self.line(&[(2, -3), (6, 0), (2, 3)])
                     }
                     "motor" => self.line(&[(-5, 5), (-5, -5), (0, 1), (5, -5), (5, 5)]),
-                    _ => self.line(&[(-7, 0), (-4, -3), (4, 3), (7, 0)]),
+                    _ => self.wave(350_000),
                 }
             }
             "speaker" => {

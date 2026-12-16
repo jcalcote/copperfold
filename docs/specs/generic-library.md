@@ -93,3 +93,7 @@ Generic inductors and iron-core inductors have four equal semicircular turns. Tr
 ### Battery artwork · 2026-12-16
 
 The generic battery has four separate alternating long and short plates. Only the two external leads run horizontally along the centerline. The plus sign remains above the left lead. The single-cell symbol is independent.
+
+### Logic and wave artwork · 2026-12-16
+
+The ANSI two-input gate bases measure 30 units high and 15 units wide before the front curves begin. AND and NAND have a semicircular front. OR, NOR, XOR and XNOR have two circular arcs meeting at a point, a concave input arc and, for exclusive gates, a second input arc. Numbered leads end at the outer edge of the graphic and continue to the curved body as artwork. The two ANSI fuse types and the AC source use two opposite semicircles meeting at the center. IEC rectangular alternatives retain their original geometry. These proportions follow project review within the [Altium symbol drawing model](https://www.altium.com/documentation/altium-designer/components-libraries/creating-schematic-symbol), reviewed 2026-12-16.

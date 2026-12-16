@@ -757,3 +757,72 @@ fn battery_centerline_contains_only_the_two_outer_leads() {
     leads.sort_unstable();
     assert_eq!(leads, [(-2_000_000, -600_000), (600_000, 2_000_000)]);
 }
+
+#[test]
+fn generic_wave_symbols_have_two_joined_semicircles() {
+    for (key, radius) in [("fuse", 500_000), ("poly", 500_000), ("ac", 350_000)] {
+        let f = generic::family(key).unwrap();
+        let symbol = f.part(&f.draft().package).unwrap().symbol;
+        let ansi = generic::display_symbol(&symbol, false);
+        let wave = &ansi
+            .artwork
+            .iter()
+            .find(|s| {
+                s.vertices.first() == Some(&Point::new(-2 * radius, 0)) && s.vertices.len() > 2
+            })
+            .unwrap()
+            .vertices;
+        assert_eq!(wave.last(), Some(&Point::new(2 * radius, 0)));
+        assert_eq!(wave.iter().filter(|p| p.x == 0).count(), 1);
+        for p in wave {
+            let sign = p.x.signum();
+            if sign == 0 {
+                assert_eq!(p.y, 0);
+                continue;
+            }
+            assert!(p.y * sign >= 0);
+            let r = ((p.x - sign * radius) as f64).hypot(p.y as f64);
+            assert!((r - radius as f64).abs() < 1.);
+        }
+    }
+}
+
+#[test]
+fn ansi_logic_gates_have_round_fronts_and_connected_inputs() {
+    for key in ["and", "nand", "or", "nor", "xor", "xnor"] {
+        let f = generic::family(key).unwrap();
+        let s = f.part(&f.draft().package).unwrap().symbol;
+        let body = &s.artwork.iter().find(|line| line.filled).unwrap().vertices;
+        assert_eq!(body.first(), body.last());
+        let and = matches!(key, "and" | "nand");
+        let exclusive = matches!(key, "xor" | "xnor");
+        for y in [-1_500_000, 1_500_000] {
+            assert!(body.contains(&Point::new(-1_500_000, y)));
+            assert!(body.contains(&Point::new(0, y)));
+        }
+        let nose: Vec<_> = body.iter().filter(|p| p.x >= 0).collect();
+        assert!(nose.len() >= 49);
+        let radius = if and {
+            1_500_000.
+        } else {
+            (2_200_000_f64.powi(2) + 1_500_000_f64.powi(2)) / 3_000_000.
+        };
+        for p in nose {
+            let measured = (p.x as f64).hypot(p.y.abs() as f64 + radius - 1_500_000.);
+            assert!((measured - radius).abs() < 1.);
+        }
+        for y in [-1_000_000, 1_000_000] {
+            let edge = Point::new(if exclusive { -1_800_000 } else { -1_500_000 }, y);
+            assert!(
+                s.artwork
+                    .iter()
+                    .any(|l| l.vertices == [Point::new(-3_000_000, y), edge])
+            );
+            if !and {
+                let contact = Point::new(-1_200_000, y);
+                assert!(body.contains(&contact));
+                assert!(s.artwork.iter().any(|l| l.vertices == [edge, contact]));
+            }
+        }
+    }
+}
