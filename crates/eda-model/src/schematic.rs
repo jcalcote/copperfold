@@ -361,6 +361,8 @@ pub struct Component {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PartOptions {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generic: Option<GenericRatings>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub local_colors: Option<LocalColors>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub designator_offset: Option<Point>,
@@ -375,6 +377,31 @@ pub struct PartOptions {
     pub lock_part: bool,
     pub lock_designator: bool,
     pub matching_id: String,
+}
+/// Per-instance requirements. Zero numeric fields mean unspecified.
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GenericRatings {
+    pub reviewed: bool,
+    pub tolerance_ppm: u32,
+    pub power_mw: u32,
+    pub voltage_mv: u32,
+    pub current_ma: u32,
+    pub tempco_ppm: u32,
+    pub construction: String,
+    pub manufacturer: String,
+    pub mpn: String,
+    pub supplier: String,
+    pub order_code: String,
+}
+impl GenericRatings {
+    pub fn invalidate(&mut self) {
+        self.reviewed = false;
+        self.manufacturer.clear();
+        self.mpn.clear();
+        self.supplier.clear();
+        self.order_code.clear();
+    }
 }
 impl PartOptions {
     pub fn is_default(&self) -> bool {

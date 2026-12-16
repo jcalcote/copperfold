@@ -61,6 +61,8 @@ enum Source {
 
 #[derive(Default)]
 pub(super) struct Browser {
+    resolving: Option<(eda_engine::generic::Spec, Option<Id>)>,
+    matched: bool,
     open: bool,
     query: Query,
     distributor: Source,
@@ -81,6 +83,12 @@ pub(super) struct Browser {
     pending: Option<Receiver<Result<Page, String>>>,
 }
 impl Browser {
+    pub(super) fn resolve(&mut self, spec: eda_engine::generic::Spec, id: Option<Id>) {
+        self.start(&spec.value);
+        self.distributor = Source::Local;
+        self.public.submit_on_open = false;
+        self.resolving = Some((spec, id));
+    }
     pub(super) fn start(&mut self, text: &str) {
         *self = Self {
             open: true,
@@ -225,6 +233,24 @@ impl Browser {
                 };
             search_digikey_link(ui, number);
         });
+        if let Some((spec, _)) = &mut self.resolving {
+            let mut candidate = spec.clone();
+            match candidate.match_resistor(r, &p.supplier, &p.offers[self.offer].sku) {
+                Ok(()) => {
+                    ui.label(
+                        "Check lead spacing, voltage and other ratings against the datasheet.",
+                    );
+                    if ui.button("Use this order code and review…").clicked() {
+                        *spec = candidate;
+                        self.matched = true;
+                    }
+                }
+                Err(err) => {
+                    ui.label(err.to_string());
+                }
+            }
+            return None;
+        }
         let prev = (self.symbol, self.footprint);
         let reference_symbol = catalog::resistor_symbol(reference.id);
         let mut symbols: Vec<_> = state.symbols.symbols.iter().collect();
@@ -352,7 +378,13 @@ impl Browser {
                 );
                 ui.horizontal_wrapped(|ui| {
                     ui.label("Source");
-                    ui.selectable_value(&mut self.distributor, Source::Datasheets, "Datasheets.md");
+                    if self.resolving.is_none() {
+                        ui.selectable_value(
+                            &mut self.distributor,
+                            Source::Datasheets,
+                            "Datasheets.md",
+                        );
+                    }
                     ui.selectable_value(
                         &mut self.distributor,
                         Source::Local,
@@ -516,6 +548,14 @@ impl DesktopApp {
             state,
             self.tab.is_schematic() && self.documents.tabs.contains(&self.tab),
         );
+        if (!self.sourcing.open || self.sourcing.matched)
+            && let Some((spec, id)) = self.sourcing.resolving.take()
+        {
+            self.sourcing.open = false;
+            self.offline.edit(spec, id);
+            self.offline.reselected_order = self.sourcing.matched;
+            return;
+        }
         if let Some((part, unit, place, value)) = self.sourcing.public.acquired.take() {
             let fp = part.footprint.id;
             if self.acquire_model(part, fp, unit) {

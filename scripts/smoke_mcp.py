@@ -211,6 +211,22 @@ def main():
                              object_id=port_id, field="power", position=None)
         assert reset["error_code"] is None, reset
         assert call("eda.document_get", {"document_id": schematic_id})["result"]["labels"] == items["labels"]
+        rows = call("eda.generic_search", {"query": "20k 0603"})["parts"]
+        spec = next(row["spec"] for row in rows if row["spec"]["family"] == "r")
+        assert spec["value"] == "20k" and spec["package"] == "0603"
+        resistor = variant_call("eda.schematic_put_generic", reset["project_revision"], spec=spec,
+                                target=dict(action="place", sheet_id=part["sheet_id"],
+                                            position=dict(anchor, x="68"), designator="R72"))
+        assert resistor["error_code"] is None, resistor
+        component = resistor["result"]["changed_object_ids"][0]
+        spec["package"] = "0805"
+        spec["ratings"].update(reviewed=True, power_mw=125)
+        reviewed = variant_call("eda.schematic_put_generic", resistor["project_revision"],
+                                spec=spec, target=dict(action="edit", component_id=component))
+        assert reviewed["error_code"] is None, reviewed
+        drawing = call("eda.document_get", {"document_id": schematic_id})["result"]
+        placed_r = next(c for c in drawing["components"] if c["id"] == component)
+        assert placed_r["part_options"]["generic"] == spec["ratings"]
         saved = request("tools/call", {"name": "eda.project_save_all", "arguments": {}})["structuredContent"]
         assert saved["error_code"] is None, saved
         process.stdin.close()

@@ -25,6 +25,25 @@ pub fn erc(state: &ProjectState) -> Vec<Finding> {
     let mut designators: HashMap<String, Id> = HashMap::new();
     let mut seen_packages = HashSet::new();
     for component in &state.schematic.components {
+        if component
+            .part_options
+            .generic
+            .as_ref()
+            .is_some_and(|r| !r.reviewed)
+        {
+            findings.push(located(
+                finding(
+                    "ERC_GENERIC_COMPONENT",
+                    document_id,
+                    vec![component.id],
+                    format!(
+                        "{} needs generic value, package and pin review",
+                        component.designator
+                    ),
+                ),
+                component.position,
+            ));
+        }
         let key = component.designator.trim().to_lowercase();
         if key.is_empty() || key.ends_with('?') {
             findings.push(located(

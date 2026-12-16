@@ -25,6 +25,7 @@ mod mouser_key;
 mod multipart;
 mod net_labels;
 mod object_list;
+mod offline;
 mod placement;
 mod polygons;
 mod render3d;
@@ -463,6 +464,7 @@ pub struct DesktopApp {
     highlight_net: Option<Id>,
     component_editor: Option<component_editor::Editor>,
     library_browser: LibraryBrowser,
+    offline: offline::Browser,
     component_search: String,
     hidden_connections: HashSet<Id>,
     history_actions: [Option<eda_engine::undo::HistoryAction>; 2],
@@ -697,6 +699,7 @@ impl DesktopApp {
             component_editor: None,
             mechanical: Default::default(),
             library_browser: LibraryBrowser::default(),
+            offline: Default::default(),
             component_search: String::new(),
             hidden_connections: HashSet::new(),
             history_actions: [None, None],
@@ -1908,7 +1911,7 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
         }
         let field = ui.add(
             egui::TextEdit::singleline(&mut self.component_search)
-                .hint_text("Search local components"),
+                .hint_text("Search parts, 20k, 100nF…"),
         );
         ui.separator();
         if ui.button("Manufacturer Part Search…").clicked()
@@ -1937,6 +1940,9 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
         if ui.button("Import Library Part…").clicked() {
             self.library_browser.open = true;
         }
+        self.offline.tiles(ui, &self.component_search);
+        ui.separator();
+        ui.strong("Project Components");
         let mut symbols = state.symbols.symbols.clone();
         symbols.sort_by(|left, right| left.name.cmp(&right.name));
         let search = self.component_search.to_lowercase();
@@ -2010,6 +2016,19 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                     {
                         self.placement_catalog = None;
                         self.placement_package = None;
+                        self.offline.pending = None;
+                        if let Some(f) = eda_engine::generic::family_of(symbol) {
+                            let mut spec = f.draft();
+                            if let Some(pkg) = f.packages.split_whitespace().find(|p| {
+                                eda_engine::generic::pattern(p).is_ok_and(|fp| {
+                                    fp.id == symbol.import.as_ref().unwrap().footprint_id
+                                })
+                            }) {
+                                spec.package = pkg.into();
+                            }
+                            self.offline.edit(spec, None);
+                            continue;
+                        }
                         self.symbol = Some(symbol.id);
                         self.placement_footprint = if symbol.import.is_none() {
                             let mut bindings = state
@@ -2290,6 +2309,18 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                     .find(|component| Some(component.id) == self.selection.single())
                     .filter(|_| self.tool != Tool::Component)
                 {
+                    if let Some(spec) = eda_engine::generic::Spec::from_component(&state, component)
+                    {
+                        ui.strong(if spec.ratings.reviewed {
+                            "Generic · Reviewed"
+                        } else {
+                            "Generic · Review required"
+                        });
+                        ui.label(format!("{} · {}", spec.value, spec.package));
+                        if ui.button("Configure Generic…").clicked() {
+                            self.offline.edit(spec, Some(component.id));
+                        }
+                    }
                     self.placed_part_picker(ui, &state, component);
                     self.component_colors(ui, component);
                     self.probe_component_pins(ui, &state, component);
@@ -3215,19 +3246,41 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                     return;
                 }
             };
-            if !self.execute_result(Command::AddComponent {
-                catalog_part: self.placement_catalog,
-                package_id: self.placement_package,
-                mirrored: self.preview_mirrored,
-                cut_wire: cut.map(|c| c.wire_id),
-                footprint_id: self.placement_footprint,
-                sheet_id: sheet.id,
-                symbol_id,
-                position: coordinate(cut.map_or(point, |c| c.origin)),
-                rotation: self.preview_rotation,
-                designator: self.designator.clone(),
-                value: self.value.clone(),
-            }) {
+            let cmd = if let Some((draft, s)) = &self.offline.pending
+                && s.id == symbol_id
+            {
+                let mut spec = draft.clone();
+                if spec.value != self.value {
+                    spec.value = self.value.clone();
+                    spec.ratings.invalidate();
+                }
+                Command::PutGeneric {
+                    spec: Box::new(spec),
+                    target: eda_engine::generic::Target::Place {
+                        sheet_id: sheet.id,
+                        position: coordinate(cut.map_or(point, |c| c.origin)),
+                        cut_wire: cut.map(|c| c.wire_id),
+                        mirrored: self.preview_mirrored,
+                        rotation: self.preview_rotation,
+                        designator: self.designator.clone(),
+                    },
+                }
+            } else {
+                Command::AddComponent {
+                    catalog_part: self.placement_catalog,
+                    package_id: self.placement_package,
+                    mirrored: self.preview_mirrored,
+                    cut_wire: cut.map(|c| c.wire_id),
+                    footprint_id: self.placement_footprint,
+                    sheet_id: sheet.id,
+                    symbol_id,
+                    position: coordinate(cut.map_or(point, |c| c.origin)),
+                    rotation: self.preview_rotation,
+                    designator: self.designator.clone(),
+                    value: self.value.clone(),
+                }
+            };
+            if !self.execute_result(cmd) {
                 return;
             }
             if symbol.unit.is_some() {
@@ -3298,6 +3351,13 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
             self.rotate_selection(turn);
         }
         let mut state = self.state.clone().expect("open editor");
+        if let Some((_, symbol)) = &self.offline.pending
+            && self.tool == Tool::Component
+            && Some(symbol.id) == self.symbol
+            && !state.symbols.symbols.iter().any(|s| s.id == symbol.id)
+        {
+            state.symbols.symbols.push(symbol.clone());
+        }
         let mut step_layer = false;
         let camera_slot = match self.tab {
             Tab::Schematic | Tab::Child(_) => &mut self.schematic_camera,
@@ -5086,6 +5146,7 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
         self.wire_vertex_drag = None;
         self.wire_segment_drag = None;
         self.route_drag = None;
+        self.offline = Default::default();
         self.symbol = None;
         self.placement_package = None;
         self.placement_footprint = None;
@@ -5684,6 +5745,7 @@ impl eframe::App for DesktopApp {
         self.review_gate_swap(ui.ctx());
         self.back_annotation_dialog(ui.ctx());
         self.supplier_dialog(ui.ctx());
+        self.generic_dialog(ui.ctx());
         if self.library_browser.open
             && let Some((part, chosen, symbol_id)) = self.library_browser.show(ui.ctx())
             && self.acquire_model(part, chosen, symbol_id)
@@ -6540,6 +6602,12 @@ fn draw_symbol(
     let mut captions = [None; 2];
     let (designator, value, options) = labels;
     let palette = Palette::get(painter);
+    let highlight = highlight.or_else(|| {
+        options
+            .and_then(|o| o.generic.as_ref())
+            .filter(|g| !g.reviewed)
+            .map(|_| Color32::from_rgb(210, 43, 43))
+    });
     let ink = palette::Ink {
         palette,
         local: options.and_then(|o| o.local_colors),
@@ -6550,6 +6618,7 @@ fn draw_symbol(
     let generated = symbol.artwork.is_empty() && symbol.annotations.is_empty();
     if let [a, b] = symbol.pins.as_slice()
         && (symbol.id == eda_engine::sourcing::FIXED_SYMBOL_ID
+            || eda_engine::generic::family_of(symbol).is_some_and(|f| f.key == "r")
             || generated
                 && (eda_engine::appearance::resistor(symbol)
                     || eda_engine::appearance::resistor_reference(designator)))

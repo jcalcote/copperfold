@@ -1,0 +1,62 @@
+# Offline generic components
+
+0.4.0 design, 2026-12-16
+
+A blank project must support offline capture through manufacturing without a supplier login. Families describe electrical behavior, numbered pins, symbol art, compatible land patterns, example values and simulation capabilities. A family is a functional topology or construction with different selection criteria, not one row per preferred value or package.
+
+## User contract
+
+1. Open Components on a schematic. Browse Generic Components by family or search by name, common alias, package and passive value. A tile opens the configuration. The user can change the value, package and applicable ratings and inspect the symbol, numbered pads and dimensions before placement. Keep the local library and manufacturer search accessible.
+2. Place, rotate, repeat or cancel with the existing component tool. A project owns its used definitions. Two variants share geometry and store independent parameters. A placeholder is red and reported during validation. Explicitly reviewing the parameters and pin map releases the placeholder even without a manufacturer. A review is a designer decision and cannot certify manufacturing compatibility.
+3. Reopen the configuration from Properties. A compatible change retains instance and pin identities. Do not silently replace a footprint on copper. Review the resulting ECO. A part can also be copied into the component editor for independent work.
+4. Attach manufacturer and ordering identity only on explicit selection. Match fixed resistors with the existing supplier adapters. Other families can record a manually verified manufacturer reference. Changing the electrical definition invalidates a previous selection. BOM lines distinguish differing ratings and order identities.
+5. Simulate supported primitives using the design value. Keep approximations visible and require review of model mappings. Show missing model coverage explicitly.
+
+## Verification
+
+Generate and validate each family/package combination. Exercise a timer, regulator, relay driver, amplifier and digital logic circuit on disposable copies, including compiler, ERC, ECO, save/reopen, BOM and output checks. Distinguish valid land pattern data from tested assembly. Exercise schematic placement, reconfiguration, cancel, undo and search in the desktop. Record the tested extent and open differences in the workflow matrix.
+
+## Reference boundary
+
+Public sources reviewed 2026-12-16. [Altium generic templates](https://www.altium.com/documentation/altium-designer/components-libraries/generic-components) describe a Workspace template plus a symbol and a list of icon keys. These keys are not an inventory of supplied parts. [Components panel](https://www.altium.com/documentation/altium-designer/schematic/searching-placing-components) describes generic tiles, red outlines, ERC and replacement. Copperfold intentionally ships local definitions and accepts reviewed manufacturer-independent parts. Exact local ratings, review gesture and placement defaults are engineering choices.
+
+[IEC 60063](https://webstore.iec.ch/en/publication/22011) provides the preferred-number context. [IEEE 315](https://standards.ieee.org/ieee/315/515/) and [IEC 60617](https://webstore.iec.ch/en/iec_catalog/product/preview/?id=L3B1Yi9wZGYvcHJldmlldy9pbmZvX2llYzYwNjE3e2VkMS4wfWIucGRm) are convention references. Use original linework. No standard database or vendor library is redistributed. [IPC-7351 overview](https://www.ipc.org/TOC/IPC-7351.pdf) and [Vishay land examples](https://www.vishay.com/docs/52032/chpht.pdf) illustrate package-dependent mounting assumptions. These are nominal Copperfold patterns without IPC certification. Verify dimensions, lead order, drill and body clearances against the selected device before manufacture.
+
+Pin and package references include TI [555](https://www.ti.com/lit/ds/symlink/ne555.pdf), [LM358](https://www.ti.com/lit/ds/symlink/lm358.pdf), [LM340](https://www.ti.com/lit/ds/symlink/lm340.pdf), [HC00](https://www.ti.com/lit/ds/symlink/sn74hc00.pdf) and [LVC1G02](https://www.ti.com/lit/ds/symlink/sn74lvc1g02.pdf). [ngspice manual](https://ngspice.sourceforge.io/docs/ngspice-39-manual.pdf) is the device and netlist reference. No external model files are bundled.
+
+## Implemented inventory
+
+The [registry](../../crates/eda-engine/src/generic/catalog.rs) defines 97 families, 61 shared patterns and 213 supported combinations. The count includes different lead orders, breakout interfaces and single-package representations of multi-gate ICs. It excludes value permutations. These are original templates. They do not establish the contents of an Altium installation.
+
+| Group | Families | Examples |
+| --- | ---: | --- |
+| Passives | 20 | Fixed and variable resistors, capacitors, magnetics, oscillators |
+| Diodes and protection | 17 | Signal and power diodes, LEDs, fuses |
+| Transistors and isolation | 15 | BJT, MOSFET, JFET, optocouplers |
+| Analog and power | 13 | 555, amplifiers, regulators, source terminals |
+| Logic | 12 | Single gates, quad NAND, dual flip-flop |
+| Switches and relays | 8 | Push button, changeover, relay modules |
+| Connectors and audio | 12 | Headers, terminal blocks, breakouts, transducers |
+
+Open **Components → Generic Components**. Click a family tile. Examples include `20k tht`, `4k7 0603`, `100nF`, `555` and `bjt`. A package code takes precedence over a bare number. Use `1206Ω` for that resistance. Enter in the shared search field still opens Manufacturer Part Search. Generic browsing is local.
+
+Use **Place**, move to the sheet, rotate with Space, click to place, repeat and finish with Esc. Select the placed instance and choose **Properties → Configure Generic**. Numbered pad mappings remain fixed. Changing a header contact count requires a new component. A custom copy starts an independent single-unit definition in the component editor. Its pad and symbol IDs are new. Placed instances keep their original definitions.
+
+Use **Match resistor** for fixed resistors. Select an offer and **Use this order code and review**. Resistance, surface package code or axial mounting, maximum tolerance and minimum power are checked against the request. Verify actual pitch, voltage, temperature coefficient and other requirements manually. Only the ordering identity is copied. Numeric fields retain design requirements. After requirements change, use Match resistor again or re-enter the ordering details. MCP edits that explicitly reselect the same order must set `target.reselected_order` to true. Other families accept manual ordering details. Zero numeric ratings are unspecified. BOM columns use ppm, mW, mV, mA and ppm/K. Different value spellings can produce separate lines.
+
+Simulation uses reviewed assignments. R, C and L use the passive parser. Illustrative models include the timer, simple transistor and logic families, relay, op amp and fixed regulator. Changing display text does not refit a model. For example, the regulator models a 5 V output with 2 V dropout. The illustrative amplifier has a fixed swing relative to its negative rail. Source terminals require a separate dashboard stimulus. Other families may require an external model. No model or design review establishes supplier qualification.
+
+## Shared operations
+
+`eda.generic_search` accepts a string `query`. An empty query lists all families. Each row includes its default or inferred `spec`, package choices, prefix and ordered pins. A star denotes contact numbers determined by the selected row size.
+
+`eda.schematic_put_generic` takes `expected_revision`, a complete `spec` and a `target`. The shared engine uses one transaction for library materialization, optional wire insertion and placement. A failed command preserves the previous revision. To edit, supply `{"action":"edit","component_id":"…"}` as the target. The following example omits the session revision.
+
+```json
+{
+  "spec":{"family":"r","value":"20k","package":"0603","ratings":{"tolerance_ppm":10000,"power_mw":100}},
+  "target":{"action":"place","sheet_id":"…","designator":"R1","position":{"x":"50","y":"40","unit":"millimeter"}}
+}
+```
+
+See [ADR 0032](../adr/0032-generic-components.md) and [acceptance evidence](workflow-matrix.md#offline-generic-components--2026-12-16).

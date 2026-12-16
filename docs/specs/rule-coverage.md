@@ -93,7 +93,7 @@ Reviewed 2026-12-14 using only Altium’s public [PCB rule index](https://www.al
 | SCH13 | Repeated pin identifier | Partial | Conflicting bindings checked. Shared terminals require review |
 | SCH14 | Reference uniqueness | Covered | ERC_DUPLICATE_DESIGNATOR across physical parts |
 | SCH15 | Extra alternate-view pin | Deferred | No display mode comparison |
-| SCH16 | Generic managed component | Deferred | No managed library classification |
+| SCH16 | Generic managed component | Partial | ERC_GENERIC_COMPONENT flags local placeholders until explicit review. Managed Workspace classification remains open |
 | SCH17 | Hidden connection mismatch | Gap | No cross-unit comparison |
 | SCH18 | Inconsistent visibility | Gap | No cross-unit comparison |
 | SCH19 | Part model unavailable | Partial | ERC_MISSING_FOOTPRINT. Mechanical and simulation review separate |
@@ -218,6 +218,7 @@ Run `cargo test --workspace --locked` and `python3 scripts/verify_rule_coverage.
 | `ERC_SHEET_INTERFACE` | `hierarchical_sheet::split_routed_power_io_repair_interface_and_reopen` |
 | `ERC_SINGLE_PIN_NET` | `library_import::shared_switch_contacts_remain_distinct_and_follow_their_terminal_net` |
 | `ERC_SINGLE_PIN_NET` | `rule_coverage::pin_wire_and_mode_recovery` |
+| `ERC_GENERIC_COMPONENT` | `generic::reviewed_order_identity_and_shared_definitions` |
 | `ERC_UNANNOTATED` | `rule_coverage::annotation_mapping_package_and_interface_defects_are_located` |
 | `ERC_UNDRIVEN_NET` | `rule_coverage::power_flags_drive_only_the_attached_net_without_joining_crossings` |
 | `ERC_UNDRIVEN_NET` | `rule_coverage::every_pair_is_checked_in_both_orders` |

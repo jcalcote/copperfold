@@ -175,6 +175,7 @@ pub fn pick_place(state: &ProjectState) -> String {
 }
 
 pub struct BomLine<'a> {
+    pub generic: Option<&'a eda_model::schematic::GenericRatings>,
     pub catalog: Option<&'a eda_model::schematic::CatalogPart>,
     pub library_reference: &'a str,
     pub value: &'a str,
@@ -239,6 +240,7 @@ pub fn bom_for<'a>(
                 comment,
                 part.footprint_id,
                 part.part_options.catalog_part,
+                part.part_options.generic.as_ref(),
                 fitted,
             ))
             .or_insert_with(Vec::new)
@@ -246,20 +248,23 @@ pub fn bom_for<'a>(
     }
     let mut lines: Vec<_> = groups
         .into_iter()
-        .map(|((symbol, value, fp, catalog, fitted), mut designators)| {
-            designators.sort_unstable();
-            BomLine {
-                catalog: catalog
-                    .and_then(|id| state.symbols.catalog_parts.iter().find(|p| p.id == id)),
-                symbol_id: symbol,
-                footprint_id: fp,
-                fitted,
-                library_reference: symbols.get(&symbol).copied().unwrap_or(""),
-                value,
-                footprint: fp.and_then(|id| footprints.get(&id).copied()).unwrap_or(""),
-                designators,
-            }
-        })
+        .map(
+            |((symbol, value, fp, catalog, generic, fitted), mut designators)| {
+                designators.sort_unstable();
+                BomLine {
+                    generic,
+                    catalog: catalog
+                        .and_then(|id| state.symbols.catalog_parts.iter().find(|p| p.id == id)),
+                    symbol_id: symbol,
+                    footprint_id: fp,
+                    fitted,
+                    library_reference: symbols.get(&symbol).copied().unwrap_or(""),
+                    value,
+                    footprint: fp.and_then(|id| footprints.get(&id).copied()).unwrap_or(""),
+                    designators,
+                }
+            },
+        )
         .collect();
     lines.sort_by(|a, b| a.designators.cmp(&b.designators));
     lines
@@ -271,7 +276,42 @@ pub(crate) const SOURCING_COLUMNS: [&str; 4] = [
     "Supplier",
     "Supplier Order Code",
 ];
-pub(crate) fn sourcing_cells(part: Option<&eda_model::schematic::CatalogPart>) -> [&str; 4] {
+pub(crate) const GENERIC_COLUMNS: [&str; 7] = [
+    "Review",
+    "Tolerance (ppm)",
+    "Power (mW)",
+    "Voltage (mV)",
+    "Current (mA)",
+    "Tempco (ppm/K)",
+    "Construction",
+];
+pub(crate) fn generic_cells(r: Option<&eda_model::schematic::GenericRatings>) -> [String; 7] {
+    let Some(r) = r else {
+        return Default::default();
+    };
+    let number = |n: u32| if n == 0 { String::new() } else { n.to_string() };
+    [
+        if r.reviewed {
+            "Reviewed"
+        } else {
+            "Placeholder"
+        }
+        .into(),
+        number(r.tolerance_ppm),
+        number(r.power_mw),
+        number(r.voltage_mv),
+        number(r.current_ma),
+        number(r.tempco_ppm),
+        r.construction.clone(),
+    ]
+}
+pub(crate) fn sourcing_cells<'a>(
+    part: Option<&'a eda_model::schematic::CatalogPart>,
+    generic: Option<&'a eda_model::schematic::GenericRatings>,
+) -> [&'a str; 4] {
+    if let Some(g) = generic {
+        return [&g.manufacturer, &g.mpn, &g.supplier, &g.order_code];
+    }
     part.map_or([""; 4], |p| {
         [
             &p.resistor.manufacturer,
@@ -297,7 +337,15 @@ pub fn bom_csv(state: &ProjectState) -> String {
         header.push("Fitted");
     }
     let lines = bill_of_materials(state);
-    let sourced = lines.iter().any(|l| l.catalog.is_some());
+    let sourced = lines.iter().any(|l| {
+        l.catalog.is_some()
+            || l.generic
+                .is_some_and(|r| !r.mpn.is_empty() || !r.order_code.is_empty())
+    });
+    let generic = lines.iter().any(|l| l.generic.is_some());
+    if generic {
+        header.extend(GENERIC_COLUMNS);
+    }
     if sourced {
         header.extend(SOURCING_COLUMNS);
     }
@@ -315,8 +363,12 @@ pub fn bom_csv(state: &ProjectState) -> String {
         if annotated {
             row.push(if line.fitted { "Fitted" } else { "Not Fitted" });
         }
+        let fields = generic_cells(line.generic);
+        if generic {
+            row.extend(fields.iter().map(String::as_str));
+        }
         if sourced {
-            row.extend(sourcing_cells(line.catalog));
+            row.extend(sourcing_cells(line.catalog, line.generic));
         }
         csv_row(&mut out, &row);
     }

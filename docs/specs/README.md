@@ -10,6 +10,7 @@ These specifications turn the Altium Designer clone goal into observable behavio
 | [Schematic wiring](schematic-wiring.md) | Implemented subset | Wire modes, segment selection, anchored edits, cleanup and recovery. |
 | [PCB graphics](board-graphics.md) | Implemented subset | Place, edit and plot artwork on both faces. |
 | [Project version control](version-control.md) | Implemented subset | Local Git, visual revision review, recovery, branches and manufacturing releases. |
+| [Generic components](generic-library.md) | 0.4.0 | Parametric offline parts, packages and sourcing. |
 | [Custom components](component-authoring.md) | Implemented subset | Author symbol, footprint, 3D bodies and simulation model, check assignments and reuse. |
 | [Mechanical integration](mechanical.md) | Implemented subset | Attach STEP bodies, inspect PCB geometry, screen clearance and export assemblies. |
 | [Solid polygon pours](polygon-pours.md) | Two-layer desktop slice | Placement, connection styles, order, editing, derived connectivity and output. |

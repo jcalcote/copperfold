@@ -335,6 +335,10 @@ pub enum Command {
         part: Box<crate::library::LibraryPart>,
         previous: Option<String>,
     },
+    PutGeneric {
+        spec: Box<crate::generic::Spec>,
+        target: crate::generic::Target,
+    },
     ImportLibraryPart {
         part: Box<crate::library::LibraryPart>,
     },
@@ -2558,6 +2562,9 @@ pub(crate) fn apply(
                 |c| {
                     if c.value != value {
                         c.part_options.catalog_part = None;
+                        if let Some(r) = &mut c.part_options.generic {
+                            r.invalidate();
+                        }
                     }
                     c.value.clone_from(&value)
                 },
@@ -2608,6 +2615,7 @@ pub(crate) fn apply(
                 .map_err(|e| EngineError::LibraryImport(e.to_string()))?;
             apply(state, Command::ImportLibraryPart { part })
         }
+        Command::PutGeneric { spec, target } => crate::generic::put(state, *spec, target),
         Command::ImportLibraryPart { part } => {
             part.validate()
                 .map_err(|e| EngineError::LibraryImport(e.to_string()))?;
@@ -2729,6 +2737,7 @@ pub(crate) fn apply(
                 .find(|s| s.id == symbol_id)
                 .ok_or(EngineError::MissingLibraryObject)?;
             let id = Id::new_v4();
+            let is_generic = crate::generic::family_of(symbol).is_some();
             let mut changed = vec![id];
             if let Some(fp) = footprint_id
                 && symbol.import.as_ref().is_some_and(|o| {
@@ -2822,6 +2831,9 @@ pub(crate) fn apply(
             part_options.value_offset = None;
             part_options.lock_part = locked_by_default;
             part_options.catalog_part = catalog_part;
+            if is_generic && catalog_part.is_none() {
+                part_options.generic = Some(Default::default());
+            }
             state.schematic.components.push(Component {
                 part_options,
                 package_id,
@@ -3098,7 +3110,7 @@ pub(crate) fn apply(
                 .filter(|c| c.physical_id() == package)
             {
                 if let Some(Some(fp)) = footprint_id
-                    && component.package_id.is_some()
+                    && (component.package_id.is_some() || component.part_options.generic.is_some())
                     && state
                         .symbols
                         .symbols
@@ -3122,6 +3134,9 @@ pub(crate) fn apply(
                     || footprint_id.is_some_and(|fp| fp != component.footprint_id)
                 {
                     component.part_options.catalog_part = None;
+                    if let Some(r) = &mut component.part_options.generic {
+                        r.invalidate();
+                    }
                 }
                 if let Some(value) = value.clone() {
                     component.value = value;

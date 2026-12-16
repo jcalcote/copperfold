@@ -52,6 +52,7 @@ pub mod wire_insert;
 pub mod sourcing;
 
 mod artwork;
+pub mod generic;
 pub mod pours;
 pub mod simulation;
 pub mod vcs;

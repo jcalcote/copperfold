@@ -1,0 +1,540 @@
+use eda_engine::{
+    Command, Coordinate, Engine, assembly, checks, eco, export, fixture,
+    generic::{self, Spec, Target},
+    simulation::{self as sim, Analysis, Binding, Model, Setup, Source, spice},
+};
+use eda_format::project_io::{load_project, save_all};
+use eda_model::{Id, Point, Unit};
+fn at(x: i64, y: i64) -> Coordinate {
+    Coordinate {
+        x: x.to_string(),
+        y: y.to_string(),
+        unit: Unit::Native,
+    }
+}
+fn add(e: &mut Engine, s: Spec, name: &str) -> Id {
+    let sheet_id = e.snapshot().schematic.sheets[0].id;
+    let i = e.snapshot().schematic.components.len() as i64;
+    let target = Target::Place {
+        sheet_id,
+        designator: name.into(),
+        position: at(
+            15_000_000 + (i % 4) * 25_000_000,
+            15_000_000 + (i / 4) * 25_000_000,
+        ),
+        rotation: 0,
+        mirrored: false,
+        cut_wire: None,
+    };
+    e.execute(
+        e.revision(),
+        Command::PutGeneric {
+            spec: Box::new(s),
+            target,
+        },
+    )
+    .unwrap();
+    e.snapshot().schematic.components.last().unwrap().id
+}
+fn edit(e: &mut Engine, s: Spec, component_id: Id) {
+    e.execute(
+        e.revision(),
+        Command::PutGeneric {
+            spec: Box::new(s),
+            target: Target::Edit {
+                component_id,
+                reselected_order: false,
+            },
+        },
+    )
+    .unwrap();
+}
+#[test]
+fn reviewed_order_identity_and_shared_definitions() {
+    let mut e = Engine::new(fixture::empty_project("ratings"));
+    let mut s = generic::search("20k 0805").remove(0);
+    assert_eq!(s.value, "20k");
+    assert_eq!(s.package, "0805");
+    let id = add(&mut e, s.clone(), "R1");
+    assert!(
+        checks::erc(e.snapshot())
+            .iter()
+            .any(|f| f.rule_id == "ERC_GENERIC_COMPONENT")
+    );
+    let sym = e.snapshot().schematic.components[0].symbol_id;
+    let example = &eda_engine::sourcing::examples().0[0];
+    s.package = "0603".into();
+    s.ratings.power_mw = 10000;
+    assert!(s.match_resistor(&example.resistor, "Test", "A").is_err());
+    s.ratings.power_mw = 10;
+
+    s.match_resistor(&example.resistor, "Test", "A").unwrap();
+    s.ratings.reviewed = true;
+    edit(&mut e, s.clone(), id);
+    add(&mut e, s.clone(), "R2");
+    assert_eq!(assembly::bill_of_materials(e.snapshot()).len(), 1);
+    let mut stale = s.clone();
+    stale.value = "33k".into();
+    let rev = e.revision();
+    assert!(
+        e.execute(
+            rev,
+            Command::PutGeneric {
+                spec: Box::new(stale),
+                target: Target::Edit {
+                    component_id: id,
+                    reselected_order: false
+                }
+            }
+        )
+        .is_err()
+    );
+    assert_eq!(rev, e.revision());
+    s.ratings.power_mw = 20;
+    s.match_resistor(&example.resistor, "Test", "A").unwrap();
+    s.ratings.reviewed = true;
+    e.execute(
+        rev,
+        Command::PutGeneric {
+            spec: Box::new(s.clone()),
+            target: Target::Edit {
+                component_id: id,
+                reselected_order: true,
+            },
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        e.snapshot().schematic.components[0].part_options.generic,
+        Some(s.ratings.clone())
+    );
+    add(&mut e, s, "R3");
+    assert_eq!(assembly::bill_of_materials(e.snapshot()).len(), 2);
+    assert!(assembly::bom_csv(e.snapshot()).contains(&example.resistor.mpn));
+    assert!(
+        e.snapshot()
+            .schematic
+            .components
+            .iter()
+            .all(|c| c.symbol_id == sym)
+    );
+    assert!(
+        !checks::erc(e.snapshot())
+            .iter()
+            .any(|f| f.rule_id == "ERC_GENERIC_COMPONENT")
+    );
+    e.execute(
+        e.revision(),
+        Command::SetComponent {
+            component_id: id,
+            value: Some("1k".into()),
+            designator: None,
+            footprint_id: None,
+        },
+    )
+    .unwrap();
+    let r = e.snapshot().schematic.components[0]
+        .part_options
+        .generic
+        .as_ref()
+        .unwrap();
+    assert!(!r.reviewed && r.mpn.is_empty());
+}
+type Device = (&'static str, &'static str, &'static str, &'static str);
+const CIRCUITS: &[(&str, &[Device])] = &[
+    (
+        "timer",
+        &[
+            ("555", "U1", "", "GND TIME OUT VCC CTRL TIME DIS VCC"),
+            ("r", "R1", "1k", "VCC DIS"),
+            ("r", "R2", "10k", "DIS TIME"),
+            ("c", "C1", "100nF", "TIME GND"),
+            ("c", "C2", "10nF", "CTRL GND"),
+            ("r", "R3", "10k", "OUT GND"),
+        ],
+    ),
+    (
+        "regulator",
+        &[
+            ("reg", "U1", "", "VCC GND OUT"),
+            ("c", "C1", "330nF", "VCC GND"),
+            ("c", "C2", "100nF", "OUT GND"),
+            ("r", "R1", "1k", "OUT GND"),
+        ],
+    ),
+    (
+        "driver",
+        &[
+            ("npn", "Q1", "", "BASE GND COIL"),
+            ("r", "R1", "470", "VCC BASE"),
+            ("relay", "K1", "", "VCC COIL VCC OUT"),
+            ("r", "R2", "1k", "OUT GND"),
+        ],
+    ),
+    (
+        "amplifier",
+        &[
+            ("opamp", "U1", "", "- FB IN GND - OUT VCC -"),
+            ("r", "R1", "10k", "OUT FB"),
+            ("r", "R2", "10k", "FB GND"),
+            ("r", "R3", "40k", "VCC IN"),
+            ("r", "R4", "10k", "IN GND"),
+        ],
+    ),
+    (
+        "logic",
+        &[
+            ("nand", "U1", "", "VCC GND GND OUT VCC"),
+            ("r", "R1", "10k", "OUT GND"),
+        ],
+    ),
+];
+fn circuit(name: &str, devices: &[Device]) -> Engine {
+    let mut e = Engine::new(fixture::empty_project(name));
+    let sheet_id = e.snapshot().schematic.sheets[0].id;
+    for &(key, reference, value, nets) in devices.iter().chain(
+        [(
+            "dc",
+            "V1",
+            if name == "regulator" { "9V" } else { "5V" },
+            "VCC GND",
+        )]
+        .iter(),
+    ) {
+        let mut spec = generic::family(key).unwrap().draft();
+        if !value.is_empty() {
+            spec.value = value.into()
+        }
+        spec.ratings.reviewed = true;
+        let pins = generic::family(key)
+            .unwrap()
+            .part(&spec.package)
+            .unwrap()
+            .symbol
+            .pins;
+        add(&mut e, spec, reference);
+        let Point { x, y } = e.snapshot().schematic.components.last().unwrap().position;
+        assert_eq!(pins.len(), nets.split_whitespace().count());
+        for (pin, net) in pins.iter().zip(nets.split_whitespace()) {
+            if net == "-" {
+                continue;
+            }
+            e.execute(
+                e.revision(),
+                Command::PlaceNetLabel {
+                    sheet_id,
+                    position: at(x + pin.position.x, y + pin.position.y),
+                    name: net.into(),
+                },
+            )
+            .unwrap();
+        }
+    }
+    e
+}
+fn deck(name: &str, e: &Engine) -> sim::Deck {
+    let (catalog, targets) = sim::schematic_targets(e.snapshot());
+    let mut setup = Setup {
+        sources: vec![Source {
+            positive: "VCC".into(),
+            dc: if name == "regulator" { 9. } else { 5. },
+            ..Default::default()
+        }],
+        probes: vec!["OUT".into()],
+        ..Default::default()
+    };
+    for (reference, p) in &catalog {
+        if reference == "V1" {
+            continue;
+        }
+        if let Some(models) = targets.models.get(reference) {
+            let mut m = spice::Assignment::suggest(models[0].clone(), p).unwrap();
+            m.reviewed = true;
+            setup.parts.push(Binding {
+                reference: reference.clone(),
+                positive: String::new(),
+                negative: String::new(),
+                model: Model::Spice(Box::new(m)),
+            });
+        } else {
+            setup.parts.push(Binding::suggest(reference, p).unwrap())
+        }
+    }
+    if name == "timer" {
+        setup.analysis = Analysis::Transient;
+        setup.step = 1e-6;
+        setup.stop = 0.01;
+        setup.sources[0].pulse = true;
+        setup.sources[0].period = 0.1;
+        setup.sources[0].dc = 0.;
+        setup.sources[0].high = 5.;
+    }
+    sim::prepare(&catalog, &setup).unwrap_or_else(|err| panic!("{name} {err}"))
+}
+#[test]
+fn five_capture_to_board_workflows() {
+    for &(name, devices) in CIRCUITS {
+        let mut e = circuit(name, devices);
+        let findings = checks::erc(e.snapshot());
+        assert!(findings.is_empty(), "{name} {findings:?}");
+        eprintln!(
+            "{name} ERC {:?}",
+            findings.iter().map(|f| &f.rule_id).collect::<Vec<_>>()
+        );
+        let proposal = eco::propose(e.snapshot(), e.revision());
+        let enabled_row_ids = proposal.rows.iter().map(|r| r.id).collect();
+        let result = e
+            .execute(
+                e.revision(),
+                Command::ApplyEco {
+                    proposal,
+                    enabled_row_ids,
+                },
+            )
+            .unwrap();
+        assert!(result.pending_eco_row_ids.is_empty());
+        assert_eq!(e.snapshot().pcb.components.len(), devices.len() + 1);
+        let ids: Vec<_> = e.snapshot().pcb.components.iter().map(|c| c.id).collect();
+        for (i, component_id) in ids.into_iter().enumerate() {
+            let i = i as i64;
+            e.execute(
+                e.revision(),
+                Command::MovePcbComponent {
+                    component_id,
+                    position: at(
+                        3_000_000 + (i % 3) * 6_500_000,
+                        2_200_000 + (i / 3) * 3_800_000,
+                    ),
+                    rotation: 0,
+                    bottom: false,
+                },
+            )
+            .unwrap();
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("circuit.edaproj");
+        save_all(&project, e.snapshot()).unwrap();
+        let loaded = Engine::new(load_project(&project).unwrap());
+        assert_eq!(
+            loaded.snapshot().schematic.components,
+            e.snapshot().schematic.components
+        );
+        assert!(
+            eco::propose(loaded.snapshot(), loaded.revision())
+                .rows
+                .is_empty()
+        );
+        assert!(assembly::bom_csv(loaded.snapshot()).contains("Reviewed"));
+        let files = export::generate(
+            loaded.snapshot(),
+            loaded.revision(),
+            &dir.path().join("outputs"),
+        )
+        .unwrap();
+        assert!(!files.files.is_empty());
+        for file in files.files {
+            let bytes = std::fs::read(dir.path().join("outputs").join(file.path)).unwrap();
+            assert_eq!(bytes.len(), file.size);
+            assert!(!bytes.is_empty());
+        }
+        let drc = checks::drc(loaded.snapshot());
+        assert!(
+            drc.iter().all(|f| f.rule_id == "DRC_UNROUTED"),
+            "{name} {drc:?}"
+        );
+        eprintln!(
+            "{name} DRC {:?}",
+            drc.iter()
+                .map(|f| &f.rule_id)
+                .collect::<std::collections::BTreeSet<_>>()
+        );
+        deck(name, &loaded);
+    }
+}
+#[test]
+#[ignore = "requires ngspice"]
+fn five_operating_results() {
+    for &(name, devices) in CIRCUITS {
+        let plot = deck(name, &circuit(name, devices)).run().unwrap();
+        let out = &plot
+            .traces
+            .iter()
+            .find(|t| t.label == "OUT [V]")
+            .unwrap()
+            .values;
+        let low = out.iter().copied().fold(f64::INFINITY, f64::min);
+        let high = out.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        eprintln!("{name} {low}..{high}");
+        match name {
+            "timer" => assert!(
+                low < 0.1
+                    && high > 4.5
+                    && out.windows(2).filter(|w| w[0] < 2.5 && w[1] >= 2.5).count() >= 3
+            ),
+            "amplifier" => assert!((high - 2.).abs() < 0.01),
+            _ => assert!((high - 5.).abs() < 0.05),
+        }
+    }
+}
+
+#[test]
+fn routed_rc_board_exports_after_reopening() {
+    let mut e = circuit(
+        "rc",
+        &[
+            ("r", "R1", "1k", "VCC OUT"),
+            ("c", "C1", "100nF", "OUT GND"),
+        ],
+    );
+    assert!(checks::erc(e.snapshot()).is_empty());
+    let proposal = eco::propose(e.snapshot(), e.revision());
+    let enabled_row_ids = proposal.rows.iter().map(|r| r.id).collect();
+    e.execute(
+        e.revision(),
+        Command::ApplyEco {
+            proposal,
+            enabled_row_ids,
+        },
+    )
+    .unwrap();
+    let half = generic::pattern("0603").unwrap().pads[1].position.x;
+    for (name, x, y) in [
+        ("R1", 6_000_000 + half, 8_000_000),
+        ("C1", 10_000_000 - half, 8_000_000),
+        ("V1", 8_000_000, 4_000_000),
+    ] {
+        let component_id = e
+            .snapshot()
+            .pcb
+            .components
+            .iter()
+            .find(|c| c.designator == name)
+            .unwrap()
+            .id;
+        e.execute(
+            e.revision(),
+            Command::MovePcbComponent {
+                component_id,
+                position: at(x, y),
+                rotation: 0,
+                bottom: false,
+            },
+        )
+        .unwrap();
+    }
+    for (name, vertices) in [
+        (
+            "VCC",
+            vec![
+                at(7_500_000, 4_000_000),
+                at(6_000_000, 5_500_000),
+                at(6_000_000, 8_000_000),
+            ],
+        ),
+        (
+            "OUT",
+            vec![
+                at(6_000_000 + 2 * half, 8_000_000),
+                at(10_000_000 - 2 * half, 8_000_000),
+            ],
+        ),
+        (
+            "GND",
+            vec![
+                at(8_500_000, 4_000_000),
+                at(10_000_000, 5_500_000),
+                at(10_000_000, 8_000_000),
+            ],
+        ),
+    ] {
+        let net_id = e
+            .snapshot()
+            .pcb
+            .nets
+            .iter()
+            .find(|n| n.name == name)
+            .unwrap()
+            .id;
+        e.execute(
+            e.revision(),
+            Command::CommitRoute {
+                net_id,
+                vertices,
+                layer: eda_model::Layer::TopCopper,
+                width: "0.25".into(),
+                width_unit: Unit::Millimeter,
+                walkaround: false,
+                push_obstacles: false,
+            },
+        )
+        .unwrap();
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("rc.edaproj");
+    save_all(&path, e.snapshot()).unwrap();
+    let reopened = Engine::new(load_project(&path).unwrap());
+    let findings = checks::drc(reopened.snapshot());
+    assert!(findings.is_empty(), "{findings:?}");
+    let output = export::generate(
+        reopened.snapshot(),
+        reopened.revision(),
+        &dir.path().join("out"),
+    )
+    .unwrap();
+    assert_eq!(output.validation_status, "passed");
+    assert!(output.files.iter().any(|f| f.path.ends_with(".gbr")));
+    assert!(output.files.iter().any(|f| f.path.ends_with(".drl")));
+}
+
+#[test]
+fn topology_and_undo_are_atomic() {
+    let mut engine = Engine::new(fixture::empty_project("undo"));
+    let sheet_id = engine.snapshot().schematic.sheets[0].id;
+    let before = engine.snapshot().clone();
+    let mut spec = generic::family("header").unwrap().draft();
+    let result = engine
+        .execute(
+            engine.revision(),
+            Command::PutGeneric {
+                spec: Box::new(spec.clone()),
+                target: Target::Place {
+                    sheet_id,
+                    designator: "J1".into(),
+                    rotation: 90,
+                    position: at(10_000_000, 10_000_000),
+                    mirrored: false,
+                    cut_wire: None,
+                },
+            },
+        )
+        .unwrap();
+    spec.package = "Row3".into();
+    let rev = engine.revision();
+    assert!(
+        engine
+            .execute(
+                rev,
+                Command::PutGeneric {
+                    spec: Box::new(spec),
+                    target: Target::Edit {
+                        reselected_order: false,
+                        component_id: result.changed_object_ids[0]
+                    }
+                }
+            )
+            .is_err()
+    );
+    assert_eq!(engine.revision(), rev);
+    engine
+        .execute(
+            rev,
+            Command::Undo {
+                transaction_id: result.transaction_id.unwrap(),
+            },
+        )
+        .unwrap();
+    let after = engine.snapshot();
+    assert_eq!(after.schematic.components, before.schematic.components);
+    assert_eq!(after.symbols.symbols, before.symbols.symbols);
+    assert_eq!(after.footprints.footprints, before.footprints.footprints);
+}

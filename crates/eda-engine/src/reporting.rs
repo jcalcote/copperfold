@@ -6,6 +6,7 @@ pub const ERC_RULES: &[(&str, &str)] = &[
     ("ERC_SINGLE_PIN_NET", "Wired nets with only one pin"),
     ("ERC_FLOATING_INPUT", "Floating input pins"),
     ("ERC_UNDRIVEN_NET", "Nets without a driving source"),
+    ("ERC_GENERIC_COMPONENT", "Unreviewed generic components"),
     ("ERC_UNANNOTATED", "Components requiring annotation"),
     ("ERC_DUPLICATE_TERMINAL", "Duplicate ports or sheet entries"),
     ("ERC_NO_CONNECT_WIRED", "Connected no-connect pins"),

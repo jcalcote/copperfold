@@ -63,7 +63,7 @@ impl Editor {
         lib::duplicate(&mut part);
         Ok(Self::from_part(part, None))
     }
-    fn from_part(part: LibraryPart, previous: Option<String>) -> Self {
+    pub(super) fn from_part(part: LibraryPart, previous: Option<String>) -> Self {
         let mut source = String::new();
         let mut mapping = String::new();
         if let Some(m) = part.simulation_models().first() {

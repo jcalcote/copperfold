@@ -62,6 +62,7 @@ Use **Open setup…** and **F9** with routed Power IO to try a [three-terminal d
 
 | Starting point | What to do |
 | --- | --- |
+| Offline generic part (development build) | In **Components → Generic Components**, type `20k tht`, `4k7 0603`, `100nF` or `555` and click a tile. Review the package and pin map, choose **Place** and click the sheet. Red placeholders need review in **Properties → Configure Generic**. [Generic library and limits](docs/specs/generic-library.md) |
 | Manufacturer part number | In **Components**, type `STM32F103C8T6` and press **Enter**. Manufacturer Part Search opens the public Datasheets.md catalog without an API key. Select the STMicroelectronics row, inspect the symbol and footprint, then place it or save individual assets, including the original PDF. |
 | Resistor value | Search for `20k` and filter by mount, package, tolerance and rated power. Copperfold checks individual catalog records and shows which candidates have enough data to establish a match. |
 | Library or downloaded file | In **Components → Import Library Part…**, choose the LibrePCB catalog, **EasyEDA / LCSC** for online lookup, or **Import from File** for a modern KiCad symbol-and-footprint ZIP or folder, including SnapMagic downloads. Review the pin-to-pad mapping before importing. |

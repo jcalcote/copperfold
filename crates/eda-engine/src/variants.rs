@@ -104,11 +104,21 @@ pub fn consolidated_bom(s: &ProjectState) -> String {
     ];
     header.extend(variants.iter().map(|(_, v)| v.name.as_str()));
     let mut out = String::new();
-    let sourced = s
+    let sourced = s.schematic.components.iter().any(|c| {
+        c.part_options.catalog_part.is_some()
+            || c.part_options
+                .generic
+                .as_ref()
+                .is_some_and(|r| !r.mpn.is_empty() || !r.order_code.is_empty())
+    });
+    let generic = s
         .schematic
         .components
         .iter()
-        .any(|c| c.part_options.catalog_part.is_some());
+        .any(|c| c.part_options.generic.is_some());
+    if generic {
+        header.extend(crate::assembly::GENERIC_COLUMNS);
+    }
     if sourced {
         header.extend(crate::assembly::SOURCING_COLUMNS);
     }
@@ -125,7 +135,8 @@ pub fn consolidated_bom(s: &ProjectState) -> String {
                 line.footprint,
                 line.symbol_id,
                 line.footprint_id,
-                crate::assembly::sourcing_cells(line.catalog),
+                line.generic,
+                crate::assembly::sourcing_cells(line.catalog, line.generic),
             );
             let (counts, designators) = groups.entry(key).or_insert_with(|| {
                 (
@@ -137,11 +148,15 @@ pub fn consolidated_bom(s: &ProjectState) -> String {
             designators.extend(line.designators);
         }
     }
-    for ((symbol, value, fp, _, _, sourcing), (counts, designators)) in groups {
+    for ((symbol, value, fp, _, _, rating, sourcing), (counts, designators)) in groups {
         let counts: Vec<_> = counts.iter().map(usize::to_string).collect();
         let designators = designators.into_iter().collect::<Vec<_>>().join(", ");
         let mut cells = vec![symbol, value, fp, &designators];
         cells.extend(counts.iter().map(String::as_str));
+        let fields = crate::assembly::generic_cells(rating);
+        if generic {
+            cells.extend(fields.iter().map(String::as_str));
+        }
         if sourced {
             cells.extend(sourcing);
         }

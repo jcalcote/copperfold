@@ -101,6 +101,7 @@ Use the [public reference inventory](rule-coverage.md) and [ADR 0025](../adr/002
 | `ERC_SINGLE_PIN_NET` | Wired or named net with only one physical pin | Warning |
 | `ERC_FLOATING_INPUT` | Disconnected optional input or power input | Warning |
 | `ERC_UNDRIVEN_NET` | No explicit driving pin, including potentially valid external sources | No Report |
+| `ERC_GENERIC_COMPONENT` | Generic component awaiting designer review | Error |
 | `ERC_UNANNOTATED` | Component needs annotation | Error |
 | `ERC_DUPLICATE_TERMINAL` | Duplicate port or sheet entry within its scope | Error |
 

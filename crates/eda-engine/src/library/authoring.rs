@@ -8,7 +8,7 @@ use eda_model::{
 };
 use std::{collections::HashSet, fmt::Write};
 
-const PROVIDER: &str = "copperfold.custom";
+pub(crate) const PROVIDER: &str = "copperfold.custom";
 pub fn mm(v: f64) -> i64 {
     (v * 50_000_000. / 127.).round() as i64
 }

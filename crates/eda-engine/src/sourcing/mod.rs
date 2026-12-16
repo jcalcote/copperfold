@@ -323,6 +323,7 @@ pub fn resistor_symbol(footprint_id: Id) -> Symbol {
 }
 pub fn compatible(symbol: &Symbol, fp: &Footprint, mount: ResistorMount) -> bool {
     symbol.unit.is_none()
+        && crate::generic::family_of(symbol).is_none_or(|f| f.key == "r")
         && symbol.pins.len() == 2
         && fp.pads.len() == 2
         && symbol.pins[0].number != symbol.pins[1].number
