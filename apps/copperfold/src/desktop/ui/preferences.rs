@@ -10,6 +10,7 @@ pub(super) struct Preferences {
     pub reset_designators_on_paste: bool,
     pub numeric_unit_suffix: bool,
     pub always_drag: bool,
+    pub iec_resistors: bool,
     pub optimize_wires: bool,
     pub components_cut_wires: bool,
     pub directional_selection: bool,
@@ -23,6 +24,7 @@ impl Default for Preferences {
             reset_designators_on_paste: true,
             numeric_unit_suffix: false,
             always_drag: true,
+            iec_resistors: false,
             optimize_wires: true,
             components_cut_wires: true,
             directional_selection: true,
@@ -263,6 +265,12 @@ impl DesktopApp {
                                 }
                             } else if dialog.page == PreferencePage::Graphical {
                                 ui.heading("Graphical Editing");
+                                ui.label("Generated fixed resistors");
+                                ui.horizontal(|ui|{
+                                    ui.radio_value(&mut draft.iec_resistors,false,"ANSI zigzag");
+                                    ui.radio_value(&mut draft.iec_resistors,true,"IEC rectangle");
+                                });
+                                ui.weak("Imported artwork keeps its library style.");
                                 ui.checkbox(&mut draft.always_drag, "Always Drag");
                                 ui.checkbox(
                                     &mut draft.reset_designators_on_paste,
@@ -305,7 +313,7 @@ impl DesktopApp {
                         draft.new_sheet = Default::default();
                     } else if dialog.page == PreferencePage::Graphical {
                         draft.reset_designators_on_paste = true;
-                        draft.always_drag = true;
+                        draft.always_drag = true;draft.iec_resistors=false;
                     } else if dialog.page == PreferencePage::Wiring {
                         draft.components_cut_wires = true;
                         draft.optimize_wires = true;

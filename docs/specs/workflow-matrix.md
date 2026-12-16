@@ -885,3 +885,7 @@ two-pin KiCad sample.
 ### Straight wire cleanup · Linux · 2026-12-15
 
 [Reference and scope](connected-drag.md#straight-runs). Design check — connected_drag covers three records, reversed order, repeated translations, undo/redo, overlap, opt-out and deletion of a T branch. Interaction check — isolated X11 Power IO copy, Ctrl+W, two separate straight placements joined end-to-end, Esc, select first half, both outer handles highlighted with no middle handle, Ctrl+S succeeded. Alternate menu entry unverified.
+
+### Generated resistors · Linux · 2026-12-15
+
+[Altium schematic editing](https://www.altium.com/documentation/altium-designer/schematic/placement-editing-techniques) provides the reference for symbol transforms. No universal resistor glyph requirement established. Copperfold display choice under Preferences → Schematic → Graphical Editing defaults generated two-pin R symbols and the fixed resistor template to ANSI zigzag. IEC draws a transparent rectangle. Preserve authored library art. Design check — both axes and IEC closure tested, no project edit. Interaction check — reopened isolated Power IO copy, Page Up on R1 showed zigzag between numbered pins, previous joined wire remained selectable. Preference switch not exercised interactively.

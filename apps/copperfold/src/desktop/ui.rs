@@ -5441,6 +5441,12 @@ impl DesktopApp {
 impl eframe::App for DesktopApp {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         self.preferences.palette.install(ui.ctx());
+        ui.ctx().data_mut(|d| {
+            d.insert_temp(
+                egui::Id::unique("IEC resistors"),
+                self.preferences.iec_resistors,
+            )
+        });
         if self.mechanical.gpu.is_none() {
             self.mechanical.gpu = frame.wgpu_render_state().cloned();
         }
@@ -6349,6 +6355,22 @@ fn draw_pin_number(
     Some(bounds)
 }
 
+fn resistor_body(a: Pos2, b: Pos2, iec: bool) -> Vec<Pos2> {
+    let axis = b - a;
+    let offset = axis.rot90() * 0.16;
+    if iec {
+        return vec![a - offset, b - offset, b + offset, a + offset, a - offset];
+    }
+    let mut path = vec![a];
+    for i in 0..6 {
+        path.push(
+            a + axis * ((2 * i + 1) as f32 / 12.) + if i % 2 == 0 { offset } else { -offset },
+        );
+    }
+    path.push(b);
+    path
+}
+
 fn draw_symbol(
     painter: &egui::Painter,
     view: &View,
@@ -6369,7 +6391,43 @@ fn draw_symbol(
     };
     let color = ink.pin();
     let corners = symbol_body_corners(symbol);
-    if symbol.artwork.is_empty() && symbol.annotations.is_empty() {
+    let generated = symbol.artwork.is_empty() && symbol.annotations.is_empty();
+    if let [a, b] = symbol.pins.as_slice()
+        && (symbol.id == eda_engine::sourcing::FIXED_SYMBOL_ID
+            || generated
+                && (eda_engine::appearance::resistor(symbol)
+                    || eda_engine::appearance::resistor_reference(designator)))
+        && !a.hidden
+        && !b.hidden
+        && a.position != b.position
+    {
+        let iec = painter
+            .ctx()
+            .data(|d| d.get_temp(egui::Id::unique("IEC resistors")))
+            .unwrap_or(false);
+        let [start, end] =
+            [a, b].map(|pin| view.screen(symbol_world(position, pin.position, rotation)));
+        let left = start.lerp(end, 0.25);
+        let right = start.lerp(end, 0.75);
+        painter.line(
+            resistor_body(left, right, iec),
+            Stroke::new((view.camera.scale * 0.16).max(1.), ink.lines()),
+        );
+        for (pin, at, shoulder) in [(a, start, left), (b, end, right)] {
+            painter.line_segment([at, shoulder], Stroke::new(1.2, color));
+            painter.circle_filled(at, 3., color);
+            if let Some(bounds) = draw_pin_number(
+                painter,
+                view,
+                shoulder,
+                at,
+                &pin.number,
+                ink.color(palette.number),
+            ) {
+                numbers.push(bounds);
+            }
+        }
+    } else if generated {
         painter.add(egui::Shape::convex_polygon(
             corners
                 .into_iter()
@@ -7836,6 +7894,26 @@ mod workspace_tests {
         );
     }
 
+    #[test]
+    fn generated_resistor_stays_centered_in_both_axes() {
+        use eframe::egui;
+        for end in [egui::pos2(12., 0.), egui::pos2(0., -12.)] {
+            let start = egui::Pos2::ZERO;
+            let z = super::resistor_body(start, end, false);
+            assert_eq!((z[0], z[7]), (start, end));
+            for pair in z[1..7].windows(2) {
+                assert!(
+                    (pair[0] - start).dot((end - start).rot90())
+                        * (pair[1] - start).dot((end - start).rot90())
+                        < 0.
+                );
+            }
+            let r = super::resistor_body(start, end, true);
+            assert_eq!(r[0], r[4]);
+            assert_eq!(r[0].lerp(r[3], 0.5), start);
+            assert_eq!(r[1].lerp(r[2], 0.5), end);
+        }
+    }
     #[test]
     fn selected_wire_segment_hit_is_distinct_from_its_vertices() {
         let state = eda_engine::fixture::power_io();
