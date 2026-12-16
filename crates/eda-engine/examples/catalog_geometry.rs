@@ -19,7 +19,7 @@ fn main() -> anyhow::Result<()> {
         families.push(json!({"key":f.key,"name":f.name,"group":f.group,"value":f.default,"packages":f.packages,"ansi":a,"iec":b,"model":!s.import.unwrap().spice_models.is_empty()}));
         for pkg in f.packages.split_whitespace() {
             let fp = pattern(pkg)?;
-            patterns.insert(pkg,json!({"pads":fp.pads.iter().map(|p|json!([p.number,p.position.x,p.position.y,p.width,p.height,p.drill,format!("{:?}",p.shape)])).collect::<Vec<_>>(),
+            patterns.insert(pkg,json!({"array":eda_engine::generic::array_preset(pkg).ok(),"pads":fp.pads.iter().map(|p|json!([p.number,p.position.x,p.position.y,p.width,p.height,p.drill,format!("{:?}",p.shape)])).collect::<Vec<_>>(),
  "legend":fp.legend.iter().map(|l|json!([l.width,l.vertices.iter().map(|p|[p.x,p.y]).collect::<Vec<_>>()])).collect::<Vec<_>>() }));
         }
     }

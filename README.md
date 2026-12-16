@@ -4,7 +4,7 @@
 
 Copperfold is a free, open-source desktop application for schematic capture and PCB layout, written in Rust. It follows Altium Designer's editing conventions so that familiar actions carry over, from wiring a schematic to reviewing an engineering change order (ECO) before it touches the board.
 
-**Copperfold 0.4.0 adds 97 offline component families, 61 land patterns and more precise schematic editing.** Start from a blank schematic or import a supported two-layer KiCad design. Native Altium document import and export remain future work. [Candidate notes](docs/releases/0.4.0.md) · [Workflow coverage](docs/specs/workflow-matrix.md) · [ERC and DRC coverage](docs/specs/rule-coverage.md)
+**Copperfold 0.4.0 adds 97 offline component families, 61 footprint presets, a pad array wizard and more precise schematic editing.** Start from a blank schematic or import a supported two-layer KiCad design. Native Altium document import and export remain future work. [Candidate notes](docs/releases/0.4.0.md) · [Workflow coverage](docs/specs/workflow-matrix.md) · [ERC and DRC coverage](docs/specs/rule-coverage.md)
 
 ![Power IO schematic and routed PCB open side by side in Copperfold](docs/verification/paired-editors/restored-layout.png)
 
@@ -66,6 +66,10 @@ Use **Open setup…** and **F9** with routed Power IO to try a [three-terminal d
 ## Find a part
 
 Browse the [visual catalog](docs/verification/0.4.0/generic-atlas.pdf) or open **Generic Components.html** in the extracted package to search offline. Thirty families offer alternate ANSI and IEC drawings. The rest use shared artwork. The [footprint table](docs/verification/0.4.0/footprints.md) lists nominal dimensions. Check the actual device drawing and pin order before fabrication.
+
+Try **Footprint Wizard** in the HTML catalog or select **Customize** on a footprint card. In Copperfold, open **Components → Generic Components → Pin header → Footprint Wizard**. Set five columns, two rows and **By column** numbering to make a ten-pin header. [Array settings and limits](docs/specs/generic-library.md#footprint-wizard)
+
+![Generic header with a numbered 2 × 5 pad preview](docs/verification/0.4.0/array.png)
 
 ![NAND gate configuration with symbol and SOT23-5 footprint](docs/verification/0.4.0/nand.png)
 

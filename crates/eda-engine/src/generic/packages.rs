@@ -3,6 +3,17 @@
 use super::*;
 use crate::library::authoring::{mm, pad};
 use eda_model::{Footprint, PadShape, schematic::LegendLine};
+// Earlier development builds stored screen Y instead of board Y for multi-row packages.
+// A new identity ensures a corrected pattern only reaches old boards through an ECO.
+fn dual_row(name: &str) -> bool {
+    ["DIP", "SOIC", "Grid", "SOT"]
+        .iter()
+        .any(|prefix| name.starts_with(prefix))
+}
+pub(super) fn pattern_id(name: &str) -> Id {
+    id("fp", name, usize::from(dual_row(name)))
+}
+
 pub fn pattern(name: &str) -> Result<Footprint> {
     let mut centers = Vec::new();
     let row = |n: usize, pitch: f64| (0..n).map(move |i| (i as f64 - (n - 1) as f64 / 2.) * pitch);
@@ -101,7 +112,12 @@ pub fn pattern(name: &str) -> Result<Footprint> {
     }
     let mut fp = crate::fixture::two_pad(name, "1", ("1", "1"), "0", PadShape::Rectangle);
     fp.name = format!("CF_{name}");
-    fp.id = id("fp", name, 0);
+    fp.id = pattern_id(name);
+    let geometry_key = if dual_row(name) {
+        format!("{name}:top")
+    } else {
+        name.to_string()
+    };
     let mut proto = fp.pads[0].clone();
     proto.width = mm(w);
     proto.height = mm(h);
@@ -113,8 +129,8 @@ pub fn pattern(name: &str) -> Result<Footprint> {
         .enumerate()
         .map(|(i, &(x, y))| {
             max = f64::max(max, y.abs() + h / 2.);
-            let mut p = pad(&proto, &(i + 1).to_string(), Point::new(mm(x), mm(y)));
-            p.id = id("pad", name, i);
+            let mut p = pad(&proto, &(i + 1).to_string(), Point::new(mm(x), mm(-y)));
+            p.id = id("pad", &geometry_key, i);
             p.shape = if name == "TestPad" {
                 PadShape::Circle
             } else if d == 0. {
@@ -131,13 +147,18 @@ pub fn pattern(name: &str) -> Result<Footprint> {
         .collect();
     // Put the first-terminal mark outside copper and the mask aperture.
     let x = centers[0].0;
+    let mark_y = mm(if dual_row(name) {
+        max + 0.42
+    } else {
+        -max - 0.42
+    });
     fp.legend = vec![LegendLine {
         bottom: false,
-        id: id("mark", name, 0),
+        id: id("mark", &geometry_key, 0),
         width: mm(0.15),
         vertices: vec![
-            Point::new(mm(x - 0.28), mm(-max - 0.42)),
-            Point::new(mm(x + 0.28), mm(-max - 0.42)),
+            Point::new(mm(x - 0.28), mark_y),
+            Point::new(mm(x + 0.28), mark_y),
         ],
     }];
     Ok(fp)

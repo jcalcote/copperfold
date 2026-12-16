@@ -204,3 +204,7 @@ strokes with this flag carry one shared interior. Each stroke keeps its own
 UUID, open polyline type, width, vertex order and position in the library.
 Display derives the boundary from the stored geometry. A broken loop has no
 shared fill. No extra library object or electrical primitive is generated.
+
+### Generic footprint settings · 2026-12-16
+
+Footprint details (field 7) optionally carry `pad_arrays` as an ordered list of [generation parameters](generic-library.md#geometry-and-limits). Empty lists are omitted and missing lists default to empty. The stored primitive geometry is authoritative for fabrication and reopening. External tools that discard the optional settings lose regeneration capability. See [ADR 0034](../adr/0034-generic-pad-arrays.md).

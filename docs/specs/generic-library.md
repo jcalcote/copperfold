@@ -105,3 +105,31 @@ Only the resettable fuse adds a diagonal PTC mark with short horizontal ends cro
 ### Relay coils · 2026-12-16
 
 SPST, SPDT and DPDT generic relays use the [magnetic symbol](#magnetic-symbols--2026-12-16) winding method at half the radius for the smaller coil terminal spacing. The four semicircles face the mechanical linkage. IEC coil rectangles and all pin assignments remain unchanged.
+
+## Footprint Wizard
+
+Implemented 2026-12-16. [Design rationale and Altium references](../adr/0034-generic-pad-arrays.md). All 61 stock patterns can seed the wizard. The 213 catalog combinations count presets only.
+
+1. Open **Components → Generic Components → Pin header → Footprint Wizard**. Set Columns to 5, Rows to 2, both pitches to 2.54 mm and numbering to **By column**. Inspect pins 1, 3, 5, 7, 9 along the top. Selecting a pad highlights its pin. The pitch shortcuts change both spacings without resizing the land or drill.
+2. Choose **+ Array** to add a bank. Adjust the center, first designator and increment. One column and one row give a single pad. A non-plated hole bank adds mechanical holes without adding pins. SOT-23 variants use two banks. **Remove** drops the current bank. **Use standard package** drops the draft arrays. Cancel or Esc leaves the project unchanged.
+3. Check dimensions against the exact part and review the mapping. Choose **Place**, click the sheet and press Esc. After saving, return through **Properties → Configure Generic**. Recheck ratings and ordering identity after edits. **Apply** retains the symbol for compatible pin inventories. Review changes through **Design → Update PCB** before modifying the board. A change in electrical inventory requires replacement.
+4. **Make custom copy** gives an independent, freely editable component. It retains the materialized geometry and leaves array editing behind.
+
+### Geometry and limits
+
+- 1–16 arrays, at most 256 positions including holes, with at least one electrical pad. Fixed families require the exact numbered pad set. Headers, socket strips and terminals derive their pins from array order. The first designator is a positive integer optionally preceded by up to eight ASCII letters. Numbering increments within each array. Leading zeros are normalized.
+- Local X points right and Y up. By row starts at upper left and runs right. By column starts at upper left and runs down. Snake modes reverse every alternate pass. Counterclockwise requires two columns or two rows. It starts down the left column or along the bottom row. Mirror X reverses local X before counterclockwise rotation in 90° increments, then the center offset is applied.
+- Dimensions are in mm with 0.001 mm input resolution. Pad width and height range from 0.05 to 50 mm. Drill diameter ranges from 0.1 to 50 mm. Plated slots use drill as their minor diameter. Non-plated holes are round. Zero slot length means no slot. Zero corner radius selects the default rounded-rectangle radius. Rectangular first pad overrides that pad's shape.
+- Envelope checks reject touching or overlapping bounding rectangles, even where rounded corners could fit. The wizard enforces at least 0.125 mm nominal drill margin per side and ±500 mm bounds. Board DRC and device-specific verification still apply. No connector housing, mating direction, courtyard, STEP body or IPC compliance is inferred from the lands.
+
+### API and interactive atlas
+
+Search with `eda.generic_search`. Each row includes `array_preset`. Copy that list into `spec.arrays` or provide a list of partial objects using the [PadArray fields](../../crates/eda-model/src/schematic.rs). Retain a valid catalog package as fallback. Omitted fields use the single 2.54 mm pitch plated header pad defaults. Use `eda.generic_preview` with this example, then `eda.schematic_put_generic` with the same spec, target and current revision.
+
+```json
+{"spec":{"family":"header","value":"Header","package":"Row2","arrays":[{"columns":5,"rows":2,"numbering":"columns","pitch_x_um":2540,"pitch_y_um":2540}]}}
+```
+
+Round locks height to width. Oval uses semicircular ends and becomes circular at equal dimensions. Rectangular first pad overrides the shape on the first pad of each bank.
+
+The HTML atlas is a standalone simulator. Select **Footprint Wizard** or **Customize** on a pattern. Expand **Array settings for MCP** to copy the array list. The page has no live project connection. Its geometric preview cannot check the symbol mapping or board rules. Run `python scripts/verify_array_wizard.py` with Chrome or Chromium to compare its placement calculations with the engine.

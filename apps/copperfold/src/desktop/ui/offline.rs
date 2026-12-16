@@ -35,6 +35,8 @@ pub(super) struct Browser {
     pub(super) pending: Option<(Spec, eda_model::Symbol)>,
     pub(super) reselected_order: bool,
     draft: Option<Spec>,
+    array_index: usize,
+    show_ratings: bool,
     editing: Option<Id>,
     pin: Option<String>,
     group: &'static str,
@@ -44,6 +46,8 @@ impl Browser {
     pub(super) fn edit(&mut self, spec: Spec, id: Option<Id>) {
         self.reselected_order = false;
         self.draft = Some(spec);
+        self.array_index = 0;
+        self.show_ratings = false;
         self.editing = id;
         self.pin = None;
         self.error.clear();
@@ -129,8 +133,8 @@ impl DesktopApp {
                 ui.horizontal(|ui| {
                     ui.label("Value");
                     ui.add(egui::TextEdit::singleline(&mut spec.value).desired_width(128.));
-                    ui.label("Package");
-                    ui.add_enabled_ui(family.pins != "*" || editing.is_none(), |ui| {
+                    if spec.arrays.is_empty() {
+                        ui.label("Package");
                         egui::ComboBox::from_id_salt("package")
                             .selected_text(&spec.package)
                             .show_ui(ui, |ui| {
@@ -138,8 +142,20 @@ impl DesktopApp {
                                     ui.selectable_value(&mut spec.package, p.into(), p);
                                 }
                             });
-                    });
+                        if ui.button("Footprint Wizard…").clicked() {
+                            match generic::array_preset(&spec.package) {
+                                Ok(arrays) => spec.arrays = arrays,
+                                Err(e) => self.offline.error = e.to_string(),
+                            }
+                            self.offline.array_index = 0;
+                        }
+                    } else if ui.button("Use standard package").clicked() {
+                        spec.arrays.clear();
+                    }
                 });
+                if !spec.arrays.is_empty() {
+                    super::pad_arrays::editor(ui, &mut spec.arrays, &mut self.offline.array_index);
+                }
                 if matches!(family.key, "r" | "c" | "l") {
                     ui.horizontal_wrapped(|ui| {
                         ui.weak("Common");
@@ -163,14 +179,42 @@ impl DesktopApp {
                         }
                     });
                 }
-                if spec.package != before.package {
+                if spec.package != before.package
+                    || spec.arrays != before.arrays
+                    || spec.value != before.value
+                {
                     self.offline.pin = None;
+                    self.offline.reselected_order = false;
+                    self.offline.error.clear();
+                    spec.ratings.invalidate();
                 }
-                let Ok(part) = family.part(&spec.package) else {
-                    ui.label("Invalid template");
-                    return;
+                let part = match spec.part() {
+                    Ok(part) => part,
+                    Err(e) => {
+                        ui.colored_label(Color32::LIGHT_RED, e.to_string());
+                        cancel = ui.button("Cancel").clicked();
+                        return;
+                    }
                 };
-                let fp = generic::pattern(&spec.package).unwrap();
+                let fp = spec.footprint().unwrap();
+                if editing
+                    .and_then(|id| state.schematic.components.iter().find(|c| c.id == id))
+                    .is_some_and(|c| c.footprint_id != Some(fp.id))
+                {
+                    ui.colored_label(
+                        Color32::YELLOW,
+                        "Footprint will change. Verify pin order and review the PCB update in ECO.",
+                    );
+                }
+                let topology_changed = editing
+                    .and_then(|id| state.schematic.components.iter().find(|c| c.id == id))
+                    .is_some_and(|c| c.symbol_id != part.symbol.id);
+                if topology_changed {
+                    ui.colored_label(
+                        Color32::LIGHT_RED,
+                        "Changing pin count or designators requires replacing the component.",
+                    );
+                }
                 let display = generic::display_symbol(
                     &part.symbol,
                     spec.mode.iec(self.preferences.iec_symbols),
@@ -179,7 +223,7 @@ impl DesktopApp {
                 let pad = &fp.pads[0];
                 let mm = authoring::length;
                 ui.small(format!(
-                    "{} pads · {:.2} × {:.2} mm · {} · nominal geometry",
+                    "{} pads · first pad {:.3} × {:.3} mm · {} · nominal geometry",
                     fp.pads.len(),
                     mm(pad.width),
                     mm(pad.height),
@@ -201,50 +245,61 @@ impl DesktopApp {
                         span(|p| p.position.y)
                     ));
                 }
-                ui.small(
-                    part.symbol
-                        .pins
-                        .iter()
-                        .map(|p| format!("{} {}", p.number, p.name))
-                        .collect::<Vec<_>>()
-                        .join("    "),
-                );
-                ui.small(if !part.symbol.import.unwrap().spice_models.is_empty() {
-                    "Illustrative SPICE model · review assumptions and mapping"
-                } else if matches!(family.glyph, "r" | "cap" | "polar" | "core" | "coil") {
-                    "Simulation · passive value"
-                } else {
-                    "No bundled simulation model"
-                });
-                ui.separator();
-                let r = &mut spec.ratings;
-                egui::Grid::new("requirements")
-                    .min_col_width(101.)
-                    .show(ui, |ui| {
-                        ui.label("Tolerance ±%");
-                        let mut tolerance = f64::from(r.tolerance_ppm) / 10000.;
-                        if ui
-                            .add(
-                                egui::DragValue::new(&mut tolerance)
-                                    .range(0.0..=100.0)
-                                    .speed(0.1)
-                                    .max_decimals(4),
-                            )
-                            .on_hover_text("0 leaves tolerance unspecified")
-                            .changed()
-                        {
-                            r.tolerance_ppm = (tolerance * 10000.).round() as u32;
-                        }
-                        rating(ui, "Power mW", &mut r.power_mw);
-                        ui.end_row();
-                        rating(ui, "Voltage mV", &mut r.voltage_mv);
-                        rating(ui, "Current mA", &mut r.current_ma);
-                        ui.end_row();
-                        rating(ui, "Tempco ppm/K", &mut r.tempco_ppm);
-                        ui.label("Construction");
-                        ui.add(egui::TextEdit::singleline(&mut r.construction).desired_width(100.));
-                        ui.end_row();
+                if spec.arrays.is_empty() {
+                    ui.small(
+                        part.symbol
+                            .pins
+                            .iter()
+                            .map(|p| format!("{} {}", p.number, p.name))
+                            .collect::<Vec<_>>()
+                            .join("    "),
+                    );
+                    ui.small(if !part.symbol.import.unwrap().spice_models.is_empty() {
+                        "Illustrative SPICE model · review assumptions and mapping"
+                    } else if matches!(family.glyph, "r" | "cap" | "polar" | "core" | "coil") {
+                        "Simulation · passive value"
+                    } else {
+                        "No bundled simulation model"
                     });
+                    ui.separator();
+                } else {
+                    ui.checkbox(
+                        &mut self.offline.show_ratings,
+                        "Show ratings and ordering details",
+                    );
+                }
+                if spec.arrays.is_empty() || self.offline.show_ratings {
+                    let r = &mut spec.ratings;
+                    egui::Grid::new("requirements")
+                        .min_col_width(101.)
+                        .show(ui, |ui| {
+                            ui.label("Tolerance ±%");
+                            let mut tolerance = f64::from(r.tolerance_ppm) / 10000.;
+                            if ui
+                                .add(
+                                    egui::DragValue::new(&mut tolerance)
+                                        .range(0.0..=100.0)
+                                        .speed(0.1)
+                                        .max_decimals(4),
+                                )
+                                .on_hover_text("0 leaves tolerance unspecified")
+                                .changed()
+                            {
+                                r.tolerance_ppm = (tolerance * 10000.).round() as u32;
+                            }
+                            rating(ui, "Power mW", &mut r.power_mw);
+                            ui.end_row();
+                            rating(ui, "Voltage mV", &mut r.voltage_mv);
+                            rating(ui, "Current mA", &mut r.current_ma);
+                            ui.end_row();
+                            rating(ui, "Tempco ppm/K", &mut r.tempco_ppm);
+                            ui.label("Construction");
+                            ui.add(
+                                egui::TextEdit::singleline(&mut r.construction).desired_width(100.),
+                            );
+                            ui.end_row();
+                        });
+                }
                 if before != spec
                     && (!before.ratings.mpn.is_empty() || !before.ratings.order_code.is_empty())
                 {
@@ -255,38 +310,41 @@ impl DesktopApp {
                     spec.ratings.invalidate();
                     self.offline.error.clear();
                 }
-                let r = &mut spec.ratings;
-                ui.horizontal(|ui| {
-                    ui.strong("Ordering · optional");
-                    if family.key == "r" {
-                        resolve = ui.button("Match resistor…").clicked();
-                    }
-                });
-                egui::Grid::new("order identity")
-                    .min_col_width(81.)
-                    .show(ui, |ui| {
-                        for (i, (label, field)) in [
-                            ("Manufacturer", &mut r.manufacturer),
-                            ("MPN", &mut r.mpn),
-                            ("Supplier", &mut r.supplier),
-                            ("Order code", &mut r.order_code),
-                        ]
-                        .into_iter()
-                        .enumerate()
-                        {
-                            ui.label(label);
-                            if ui
-                                .add_sized([145., 20.], egui::TextEdit::singleline(field))
-                                .changed()
-                            {
-                                self.offline.reselected_order = true;
-                                r.reviewed = false;
-                            }
-                            if i % 2 == 1 {
-                                ui.end_row();
-                            }
+                if spec.arrays.is_empty() || self.offline.show_ratings {
+                    let r = &mut spec.ratings;
+                    ui.horizontal(|ui| {
+                        ui.strong("Ordering · optional");
+                        if family.key == "r" && spec.arrays.is_empty() {
+                            resolve = ui.button("Match resistor…").clicked();
                         }
                     });
+                    egui::Grid::new("order identity")
+                        .min_col_width(81.)
+                        .show(ui, |ui| {
+                            for (i, (label, field)) in [
+                                ("Manufacturer", &mut r.manufacturer),
+                                ("MPN", &mut r.mpn),
+                                ("Supplier", &mut r.supplier),
+                                ("Order code", &mut r.order_code),
+                            ]
+                            .into_iter()
+                            .enumerate()
+                            {
+                                ui.label(label);
+                                if ui
+                                    .add_sized([145., 20.], egui::TextEdit::singleline(field))
+                                    .changed()
+                                {
+                                    self.offline.reselected_order = true;
+                                    r.reviewed = false;
+                                }
+                                if i % 2 == 1 {
+                                    ui.end_row();
+                                }
+                            }
+                        });
+                }
+                let r = &mut spec.ratings;
                 ui.separator();
                 ui.checkbox(
                     &mut r.reviewed,
@@ -307,7 +365,7 @@ impl DesktopApp {
                 ui.horizontal(|ui| {
                     place = ui
                         .add_enabled(
-                            validation.is_ok(),
+                            validation.is_ok() && !topology_changed,
                             egui::Button::new(if editing.is_some() { "Apply" } else { "Place" }),
                         )
                         .clicked();
@@ -323,7 +381,7 @@ impl DesktopApp {
             return;
         }
         if custom {
-            match family.custom_copy(&spec.package, spec.mode.iec(self.preferences.iec_symbols)) {
+            match spec.custom_copy(spec.mode.iec(self.preferences.iec_symbols)) {
                 Ok(part) => {
                     self.component_editor = Some(component_editor::Editor::from_part(part, None))
                 }
@@ -347,7 +405,7 @@ impl DesktopApp {
                 }
                 self.offline.error = self.status.clone();
             } else {
-                let symbol = family.part(&spec.package).unwrap().symbol;
+                let symbol = spec.part().unwrap().symbol;
                 let mut temp = state.clone();
                 temp.symbols.symbols.push(symbol.clone());
                 self.designator = next_designator(
@@ -361,7 +419,7 @@ impl DesktopApp {
                 self.value = spec.value.clone();
                 self.placement_catalog = None;
                 self.placement_package = None;
-                self.placement_footprint = Some(generic::pattern(&spec.package).unwrap().id);
+                self.placement_footprint = Some(spec.footprint().unwrap().id);
                 self.preview_rotation = 0;
                 self.preview_mirrored = false;
                 self.symbol = Some(symbol.id);

@@ -839,8 +839,79 @@ pub struct CopperRegion {
     pub outline: SymbolStroke,
 }
 
+/// One rectangular array. All lengths and offsets are integer micrometers.
+/// Dimensions and pitch refer to the unrotated top view.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PadArray {
+    pub columns: u16,
+    pub rows: u16,
+    pub pitch_x_um: u32,
+    pub pitch_y_um: u32,
+    pub x_um: i32,
+    pub y_um: i32,
+    pub rotation: u16,
+    pub mirror: bool,
+    pub mount: ArrayMount,
+    pub shape: PadShape,
+    pub width_um: u32,
+    pub height_um: u32,
+    pub radius_um: u32,
+    pub drill_um: u32,
+    pub slot_um: u32,
+    pub horizontal_slot: bool,
+    pub square_first: bool,
+    pub first: String,
+    pub step: u16,
+    pub numbering: ArrayOrder,
+}
+impl Default for PadArray {
+    fn default() -> Self {
+        Self {
+            columns: 1,
+            rows: 1,
+            pitch_x_um: 2540,
+            pitch_y_um: 2540,
+            x_um: 0,
+            y_um: 0,
+            rotation: 0,
+            mirror: false,
+            mount: ArrayMount::ThroughHole,
+            shape: PadShape::Circle,
+            width_um: 1750,
+            height_um: 1750,
+            radius_um: 0,
+            drill_um: 1000,
+            slot_um: 0,
+            horizontal_slot: false,
+            square_first: true,
+            first: "1".into(),
+            step: 1,
+            numbering: ArrayOrder::Rows,
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ArrayMount {
+    ThroughHole,
+    Smd,
+    NonPlated,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ArrayOrder {
+    Rows,
+    Columns,
+    SnakeRows,
+    SnakeColumns,
+    Counterclockwise,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FootprintDetails {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pad_arrays: Vec<PadArray>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub step: Option<StepModel>,
     pub slots: Vec<PlatedSlot>,
@@ -850,7 +921,8 @@ pub struct FootprintDetails {
 
 impl FootprintDetails {
     pub fn is_empty(&self) -> bool {
-        self.step.is_none()
+        self.pad_arrays.is_empty()
+            && self.step.is_none()
             && self.slots.is_empty()
             && self.copper.is_empty()
             && self.top_legend.is_empty()

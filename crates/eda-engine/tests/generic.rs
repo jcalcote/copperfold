@@ -691,7 +691,7 @@ fn nominal_pad_clearances_and_clock_pin_order() {
     }
     let clock = generic::pattern("DIP14Osc").unwrap();
     let p = &clock.pads;
-    assert_eq!(p[1].position.y - p[0].position.y, mm(15.24));
+    assert_eq!(p[0].position.y - p[1].position.y, mm(15.24));
     assert_eq!(p[2].position.x - p[1].position.x, mm(7.62));
 }
 
@@ -897,4 +897,220 @@ fn relay_windings_span_the_coil_terminals_in_ansi_only() {
         assert_eq!(start.y, ansi.pins[0].position.y);
         assert_eq!(start.y + 1_000_000, ansi.pins[1].position.y);
     }
+}
+
+#[test]
+fn array_connector_survives_eco_edit_and_reopen() {
+    use generic::{ArrayOrder, PadArray};
+    let mut e = Engine::new(fixture::empty_project("array"));
+    let mut s = generic::family("header").unwrap().draft();
+    s.arrays = vec![PadArray {
+        columns: 4,
+        rows: 2,
+        numbering: ArrayOrder::Columns,
+        ..Default::default()
+    }];
+    s.ratings.reviewed = true;
+    let id = add(&mut e, s.clone(), "J1");
+    add(&mut e, s.clone(), "J2");
+    let original = e.snapshot().schematic.components[0].clone();
+    let apply = |e: &mut Engine| {
+        let proposal = eco::propose(e.snapshot(), e.revision());
+        let enabled_row_ids = proposal.rows.iter().map(|r| r.id).collect();
+        e.execute(
+            e.revision(),
+            Command::ApplyEco {
+                proposal,
+                enabled_row_ids,
+            },
+        )
+        .unwrap();
+    };
+    apply(&mut e);
+    assert_eq!(e.snapshot().pcb.components.len(), 2);
+    assert!(eco::propose(e.snapshot(), e.revision()).rows.is_empty());
+    let old = e.snapshot().pcb.clone();
+    s.arrays[0].pitch_x_um = 2000;
+    edit(&mut e, s.clone(), id);
+    assert_eq!(old, e.snapshot().pcb);
+    assert_eq!(
+        original.symbol_id,
+        e.snapshot().schematic.components[0].symbol_id
+    );
+    assert_eq!(
+        original.footprint_id,
+        e.snapshot().schematic.components[1].footprint_id
+    );
+    assert_ne!(
+        original.footprint_id,
+        e.snapshot().schematic.components[0].footprint_id
+    );
+    assert!(!eco::propose(e.snapshot(), e.revision()).rows.is_empty());
+    apply(&mut e);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("array.edaproj");
+    save_all(&path, e.snapshot()).unwrap();
+    let reopened = Engine::new(load_project(&path).unwrap());
+    let state = reopened.snapshot();
+    assert!(eco::propose(state, reopened.revision()).rows.is_empty());
+    let c = state
+        .schematic
+        .components
+        .iter()
+        .find(|c| c.id == id)
+        .unwrap();
+    assert_eq!(Spec::from_component(state, c).unwrap().arrays, s.arrays);
+    let fp = s.footprint().unwrap();
+    assert!(state.footprints.footprints.contains(&fp));
+    assert_eq!(fp.pads[0].position.x, fp.pads[1].position.x);
+    assert!(fp.pads[0].position.y > fp.pads[1].position.y);
+    assert!(fp.pads[0].position.x < fp.pads[2].position.x);
+}
+
+#[test]
+fn composed_pad_arrays_and_invalid_inputs() {
+    use generic::{ArrayMount, PadArray, array_pattern};
+    let left = PadArray {
+        rows: 3,
+        first: "A1".into(),
+        step: 2,
+        x_um: -3000,
+        slot_um: 1200,
+        ..Default::default()
+    };
+    let right = PadArray {
+        first: "A2".into(),
+        x_um: 3000,
+        rotation: 180,
+        ..left.clone()
+    };
+    let npth = PadArray {
+        mount: ArrayMount::NonPlated,
+        ..Default::default()
+    };
+    let mut s = generic::family("socket").unwrap().draft();
+    s.arrays = vec![left.clone(), right, npth];
+    let part = s.part().unwrap();
+    assert_eq!(part.footprint.holes.len(), 1);
+    assert_eq!(part.footprint.details.slots.len(), 6);
+    assert_eq!(part.symbol.pins[2].number, "A5");
+    assert_eq!(part.footprint.pads[5].number, "A6");
+    assert_eq!(
+        part.footprint.pads[0].position.y,
+        part.footprint.pads[5].position.y
+    );
+    assert!(
+        s.custom_copy(false)
+            .unwrap()
+            .footprint
+            .valid_process_geometry()
+    );
+    let mut bad = left.clone();
+    bad.x_um = 3000;
+    assert!(array_pattern(&[left, bad]).is_err());
+    for array in [
+        PadArray {
+            columns: 2,
+            pitch_x_um: 1500,
+            ..Default::default()
+        },
+        PadArray {
+            rows: 0,
+            ..Default::default()
+        },
+        PadArray {
+            rows: 257,
+            ..Default::default()
+        },
+        PadArray {
+            drill_um: 1740,
+            ..Default::default()
+        },
+        PadArray {
+            mount: ArrayMount::NonPlated,
+            ..Default::default()
+        },
+        PadArray {
+            columns: 2,
+            first: "4294967295".into(),
+            ..Default::default()
+        },
+    ] {
+        assert!(array_pattern(&[array]).is_err());
+    }
+    s.family = "r".into();
+    assert!(s.part().is_err());
+}
+
+#[test]
+fn top_view_stock_patterns_and_arrays_agree_on_pin_order() {
+    for name in [
+        "DIP4", "DIP8", "DIP14Osc", "SOIC8", "SOIC14", "Grid6", "SOT23", "SOT23-5",
+    ] {
+        let fp = generic::pattern(name).unwrap();
+        let p = &fp.pads;
+        assert!(
+            p[0].position.y > p[1].position.y && p[0].position.x < p.last().unwrap().position.x,
+            "{name}"
+        );
+        let generated = generic::array_pattern(&generic::array_preset(name).unwrap()).unwrap();
+        assert!(
+            p.iter()
+                .map(|p| p.position)
+                .eq(generated.pads.iter().map(|p| p.position)),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn array_slot_and_mounting_hole_reach_separate_drill_outputs() {
+    use generic::{ArrayMount, PadArray};
+    let mut e = Engine::new(fixture::empty_project("array-cam"));
+    let mut s = generic::family("header").unwrap().draft();
+    s.arrays = vec![
+        PadArray {
+            slot_um: 1300,
+            rotation: 90,
+            ..Default::default()
+        },
+        PadArray {
+            mount: ArrayMount::NonPlated,
+            x_um: 4000,
+            drill_um: 2000,
+            ..Default::default()
+        },
+    ];
+    s.ratings.reviewed = true;
+    add(&mut e, s, "J1");
+    let proposal = eco::propose(e.snapshot(), e.revision());
+    let enabled_row_ids = proposal.rows.iter().map(|r| r.id).collect();
+    e.execute(
+        e.revision(),
+        Command::ApplyEco {
+            proposal,
+            enabled_row_ids,
+        },
+    )
+    .unwrap();
+    e.execute(
+        e.revision(),
+        Command::MovePcbComponent {
+            component_id: e.snapshot().pcb.components[0].id,
+            position: at(6_000_000, 6_000_000),
+            rotation: 0,
+            bottom: false,
+        },
+    )
+    .unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("test.edaproj");
+    save_all(&file, e.snapshot()).unwrap();
+    let state = load_project(&file).unwrap();
+    assert_eq!(state.pcb.pads.len(), 1);
+    let out = tmp.path().join("cam");
+    export::generate(&state, e.revision(), &out).unwrap();
+    let read = |file: &str| std::fs::read_to_string(out.join(file)).unwrap();
+    assert_eq!(read("plated.drl").matches("G85").count(), 1);
+    assert!(read("nonplated.drl").contains("C2.000"));
 }

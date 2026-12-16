@@ -26,6 +26,7 @@ mod multipart;
 mod net_labels;
 mod object_list;
 mod offline;
+mod pad_arrays;
 mod placement;
 mod polygons;
 mod render3d;
@@ -2018,14 +2019,12 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                         self.placement_package = None;
                         self.offline.pending = None;
                         if let Some(f) = eda_engine::generic::family_of(symbol) {
-                            let mut spec = f.draft();
-                            if let Some(pkg) = f.packages.split_whitespace().find(|p| {
-                                eda_engine::generic::pattern(p).is_ok_and(|fp| {
-                                    fp.id == symbol.import.as_ref().unwrap().footprint_id
-                                })
-                            }) {
-                                spec.package = pkg.into();
-                            }
+                            let spec = eda_engine::generic::Spec::for_footprint(
+                                &state,
+                                f,
+                                symbol.import.as_ref().unwrap().footprint_id,
+                            )
+                            .unwrap_or_else(|| f.draft());
                             self.offline.edit(spec, None);
                             continue;
                         }
@@ -2321,7 +2320,15 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                         } else {
                             "Generic · Review required"
                         });
-                        ui.label(format!("{} · {}", spec.value, spec.package));
+                        ui.label(format!(
+                            "{} · {}",
+                            spec.value,
+                            if spec.arrays.is_empty() {
+                                &spec.package
+                            } else {
+                                "Pad array"
+                            }
+                        ));
                         if offline::mode(ui, &mut spec, self.preferences.iec_symbols) {
                             self.execute(Command::SetSymbolMode {
                                 component_id: component.id,

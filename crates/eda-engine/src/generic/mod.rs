@@ -1,5 +1,8 @@
 //! Offline family templates. Only the generated definitions and instance
 //! requirements are persisted. Search and preview never touch project state.
+mod arrays;
+pub use arrays::{MAX_ARRAYS, MAX_PADS, array_pattern, array_preset};
+pub use eda_model::schematic::{ArrayMount, ArrayOrder, PadArray};
 mod catalog;
 mod packages;
 mod symbols;
@@ -26,6 +29,8 @@ pub struct Spec {
     pub mode: SymbolMode,
     pub family: String,
     pub package: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub arrays: Vec<PadArray>,
     pub value: String,
     #[serde(default)]
     pub ratings: GenericRatings,
@@ -65,17 +70,26 @@ impl Family {
         Spec {
             family: self.key.into(),
             mode: SymbolMode::Inherit,
+            arrays: vec![],
             package: self.packages.split_whitespace().next().unwrap().into(),
             value: self.default.into(),
             ratings: Default::default(),
         }
     }
     pub fn custom_copy(&self, package: &str, iec: bool) -> Result<LibraryPart> {
-        let mut part = self.part(package)?;
+        self.custom_part(self.part(package)?, pattern(package)?, iec)
+    }
+    fn custom_part(
+        &self,
+        mut part: LibraryPart,
+        fp: eda_model::Footprint,
+        iec: bool,
+    ) -> Result<LibraryPart> {
         if let std::borrow::Cow::Owned(s) = display_symbol(&part.symbol, iec) {
             part.symbol = s;
         }
-        part.footprint = pattern(package)?;
+        part.footprint = fp;
+        part.footprint.details.pad_arrays.clear();
         part.alternates.clear();
         let origin = part.symbol.import.as_mut().unwrap();
         origin.provider = crate::library::authoring::PROVIDER.into();
@@ -89,21 +103,45 @@ impl Family {
             self.packages.split_whitespace().any(|p| p == package),
             "Choose a compatible package"
         );
-        let mut part = crate::library::authoring::blank();
-        let dynamic = self.pins == "*";
         let mut fps = self
             .packages
             .split_whitespace()
-            .filter(|p| !dynamic || *p == package)
+            .filter(|p| self.pins != "*" || *p == package)
             .map(pattern);
-        part.footprint = fps.next().unwrap()?;
-        part.alternates = fps.collect::<Result<_>>()?;
+        self.build(fps.next().unwrap()?, fps.collect::<Result<_>>()?)
+    }
+    fn build(
+        &self,
+        fp: eda_model::Footprint,
+        alternates: Vec<eda_model::Footprint>,
+    ) -> Result<LibraryPart> {
+        let mut part = crate::library::authoring::blank();
+        let dynamic = self.pins == "*";
+        part.footprint = fp;
+        part.alternates = alternates;
         let n = part.footprint.pads.len();
-        let key = if dynamic {
+        let mut key = if dynamic {
             format!("{}:{n}", self.key)
         } else {
             self.key.to_string()
         };
+        let custom_numbers = dynamic
+            && part
+                .footprint
+                .pads
+                .iter()
+                .enumerate()
+                .any(|(i, p)| p.number != (i + 1).to_string());
+        if custom_numbers {
+            let labels = part
+                .footprint
+                .pads
+                .iter()
+                .map(|p| p.number.as_str())
+                .collect::<Vec<_>>()
+                .join(",");
+            key.push_str(&format!(":{:x}", Sha256::digest(labels)));
+        }
         let s = &mut part.symbol;
         s.id = id("symbol", &key, 0);
         s.name = if dynamic {
@@ -120,6 +158,12 @@ impl Family {
         o.alternate_footprint_ids = part.alternates.iter().map(|p| p.id).collect();
         o.spice_models = model(self)?.into_iter().collect();
         symbols::draw(s, self, &key, n);
+        if custom_numbers {
+            for (pin, pad) in s.pins.iter_mut().zip(&part.footprint.pads) {
+                pin.number.clone_from(&pad.number);
+                pin.name.clone_from(&pad.number);
+            }
+        }
         part.validate()?;
         Ok(part)
     }
@@ -131,17 +175,64 @@ impl Spec {
         let footprint = c
             .footprint_id
             .unwrap_or(symbol.import.as_ref()?.footprint_id);
-        let package = f
-            .packages
-            .split_whitespace()
-            .find(|p| id("fp", p, 0) == footprint)?;
-        Some(Self {
-            family: f.key.into(),
-            mode: c.part_options.symbol_mode,
-            package: package.into(),
-            value: c.value.clone(),
-            ratings: c.part_options.generic.clone()?,
-        })
+        let mut spec = Self::for_footprint(state, f, footprint)?;
+        spec.value = c.value.clone();
+        spec.mode = c.part_options.symbol_mode;
+        spec.ratings = c.part_options.generic.clone()?;
+        // Old development patterns are retained on disk. Editing to the
+        // corrected top view requires a fresh review and supplier selection.
+        if spec.arrays.is_empty() && packages::pattern_id(&spec.package) != footprint {
+            spec.ratings.invalidate();
+        }
+        Some(spec)
+    }
+    pub fn for_footprint(state: &ProjectState, f: &Family, footprint: Id) -> Option<Self> {
+        let mut spec = f.draft();
+        let fp = state
+            .footprints
+            .footprints
+            .iter()
+            .find(|fp| fp.id == footprint)?;
+        if fp.details.pad_arrays.is_empty() {
+            spec.package = f
+                .packages
+                .split_whitespace()
+                .find(|p| packages::pattern_id(p) == footprint || id("fp", p, 0) == footprint)?
+                .into();
+        } else {
+            spec.arrays = fp.details.pad_arrays.clone();
+        }
+        Some(spec)
+    }
+    pub fn part(&self) -> Result<LibraryPart> {
+        let f = family(&self.family).context("Unknown family")?;
+        if self.arrays.is_empty() {
+            return f.part(&self.package);
+        }
+        let fp = array_pattern(&self.arrays)?;
+        if f.pins != "*" {
+            let count = f.pins.split_whitespace().count();
+            ensure!(
+                fp.pads.len() == count
+                    && (1..=count).all(|i| fp.pads.iter().any(|p| p.number == i.to_string())),
+                "This family needs pads numbered 1 through {count}"
+            );
+        }
+        f.build(fp, vec![])
+    }
+    pub fn footprint(&self) -> Result<eda_model::Footprint> {
+        if self.arrays.is_empty() {
+            pattern(&self.package)
+        } else {
+            array_pattern(&self.arrays)
+        }
+    }
+    pub fn custom_copy(&self, iec: bool) -> Result<LibraryPart> {
+        family(&self.family).context("Unknown family")?.custom_part(
+            self.part()?,
+            self.footprint()?,
+            iec,
+        )
     }
     pub fn validate(&self) -> Result<&'static Family> {
         let f = family(&self.family).context("Unknown family")?;
@@ -149,6 +240,9 @@ impl Spec {
             f.packages.split_whitespace().any(|p| p == self.package),
             "Incompatible package"
         );
+        if !self.arrays.is_empty() {
+            self.part()?;
+        }
         let r = &self.ratings;
         ensure!(
             !self.value.trim().is_empty()
@@ -297,10 +391,56 @@ pub(crate) fn put(
             "No alternate display mode for this symbol".into(),
         ));
     }
-    let part = family.part(&spec.package).map_err(err)?;
+    let part = spec.part().map_err(err)?;
     let symbol_id = part.symbol.id;
-    let fp = id("fp", &spec.package, 0);
+    let selected = spec.footprint().map_err(err)?;
+    let fp = selected.id;
     let mut extra = ApplyEffects::default();
+    if let Some(symbol) = state.symbols.symbols.iter_mut().find(|s| s.id == symbol_id) {
+        // Bind another immutable variant without replacing project artwork or
+        // changing other instances of the same numbered symbol.
+        if !symbol
+            .pins
+            .iter()
+            .map(|p| &p.number)
+            .eq(part.symbol.pins.iter().map(|p| &p.number))
+        {
+            return Err(EngineError::LibraryImport(
+                "Project pin mapping differs".into(),
+            ));
+        }
+        let origin = symbol
+            .import
+            .as_mut()
+            .ok_or(EngineError::MissingLibraryObject)?;
+        if origin.footprint_id != fp && !origin.alternate_footprint_ids.contains(&fp) {
+            if let Some(old) = state.footprints.footprints.iter().find(|p| p.id == fp) {
+                if old.pads != selected.pads
+                    || old.details.pad_arrays != selected.details.pad_arrays
+                {
+                    return Err(EngineError::LibraryImport(
+                        "Project footprint differs".into(),
+                    ));
+                }
+            } else {
+                extra.0.push(fp);
+                extra.0.extend(selected.pads.iter().map(|p| p.id));
+                extra.0.extend(selected.legend.iter().map(|l| l.id));
+                extra.1.push(state.footprints.id);
+                state.footprints.footprints.push(selected);
+            }
+            origin.alternate_footprint_ids.push(fp);
+            extra.0.push(symbol_id);
+            extra.1.push(state.symbols.id);
+        }
+    } else if matches!(target, Target::Place { .. }) {
+        extra = apply(
+            state,
+            Command::ImportLibraryPart {
+                part: Box::new(part),
+            },
+        )?;
+    }
     let (component_id, command) = match target {
         Target::Place {
             sheet_id,
@@ -309,32 +449,22 @@ pub(crate) fn put(
             rotation,
             mirrored,
             cut_wire,
-        } => {
-            if !state.symbols.symbols.iter().any(|s| s.id == symbol_id) {
-                extra = apply(
-                    state,
-                    Command::ImportLibraryPart {
-                        part: Box::new(part),
-                    },
-                )?;
-            }
-            (
-                None,
-                Command::AddComponent {
-                    sheet_id,
-                    symbol_id,
-                    footprint_id: Some(fp),
-                    catalog_part: None,
-                    package_id: None,
-                    position,
-                    rotation,
-                    mirrored,
-                    cut_wire,
-                    designator,
-                    value: spec.value,
-                },
-            )
-        }
+        } => (
+            None,
+            Command::AddComponent {
+                sheet_id,
+                symbol_id,
+                footprint_id: Some(fp),
+                catalog_part: None,
+                package_id: None,
+                position,
+                rotation,
+                mirrored,
+                cut_wire,
+                designator,
+                value: spec.value,
+            },
+        ),
         Target::Edit {
             component_id,
             reselected_order,
@@ -488,6 +618,10 @@ impl Spec {
         sku: &str,
     ) -> Result<()> {
         use eda_model::schematic::ResistorMount;
+        ensure!(
+            self.arrays.is_empty(),
+            "Verify custom land patterns manually"
+        );
         ensure!(
             self.family == "r"
                 && crate::sourcing::resistance(&self.value) == Some(r.resistance_milliohms),

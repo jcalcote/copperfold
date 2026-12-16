@@ -99,3 +99,7 @@ Hierarchical editing exposes `eda.schematic_add_child_sheet`, `eda.schematic_tra
 ### Schematic text placement
 
 `eda.schematic_set_text_position` takes `expected_revision`, `object_id`, `field` and `position`. Use a component ID for `designator` or `value`, and a power-port or flag label ID for `power`. Position is the absolute text center on the sheet, e.g. `{"x":"12.5","y":"20","unit":"millimeter"}`. Pass JSON null to restore automatic placement. The command leaves electrical anchors unchanged.
+
+### Generic footprint arrays · 2026-12-16
+
+[Generic component operations](generic-library.md#api-and-interactive-atlas) expose array presets, a read-only `eda.generic_preview` and transactional placement and edit through `eda.schematic_put_generic`. Array inputs use integer micrometers. Returned geometry uses native coordinates. An inherited symbol mode previews as ANSI without desktop preferences.

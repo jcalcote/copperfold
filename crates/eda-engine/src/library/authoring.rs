@@ -130,7 +130,18 @@ pub fn duplicate(part: &mut LibraryPart) {
         stroke.id = Id::new_v4();
     }
     for pad in &mut part.footprint.pads {
+        let old = pad.id;
         pad.id = Id::new_v4();
+        for slot in &mut part.footprint.details.slots {
+            if slot.pad == old {
+                slot.pad = pad.id;
+            }
+        }
+        for region in &mut part.footprint.details.copper {
+            if region.pad == Some(old) {
+                region.pad = Some(pad.id);
+            }
+        }
     }
     for line in &mut part.footprint.legend {
         line.id = Id::new_v4();

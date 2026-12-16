@@ -1,5 +1,7 @@
 # Generic footprint review, 2026-12-16
 
+Pairwise distances cannot detect reflection. The Rust test `top_view_stock_patterns_and_arrays_agree_on_pin_order` checks orientation separately.
+
 Millimeters, top view. Span measures outermost pad **centers** along X and Y.
 The comparison column gives the largest absolute difference among all corresponding
 pad-pair distances, followed by the absolute drill difference against the named

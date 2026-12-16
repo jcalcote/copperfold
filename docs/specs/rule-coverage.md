@@ -253,7 +253,7 @@ Linux CI compares the reference row sets, registry, engine literals, live scenar
 | `Polygon` | `id name zone layer outline priority shelved clearance gap width spokes pads vias neck remove_dead min_area` |
 | `Schematic` | `id revision sheets components wires junctions labels bindings` |
 | `Footprint` | `details paste_artwork mask_artwork keepouts holes process_windows legend id name pads` |
-| `FootprintDetails` | `step slots copper top_legend` |
+| `FootprintDetails` | `pad_arrays step slots copper top_legend` |
 | `FootprintPad` | `clearance paste_expansion zone_connect thermal_angle footprint_only corner_radius process mask_expansion id number position width height drill layer_mask shape` |
 | `PadShape` | `Rectangle RoundedRectangle Obround Circle` |
 | `Aperture` | `Land Closed Window` |
@@ -266,3 +266,5 @@ Linux CI compares the reference row sets, registry, engine literals, live scenar
 | `Item` | `Region Clear Flash RoundedFlash Draw` |
 | `Artwork` | `slots regions` |
 | `Region` | `id net bit legend points width filled` |
+
+2026-12-16 · Generic pad arrays are construction metadata. ERC, DRC, ECO and CAM use the materialized pins, electrical lands, slots and non-plated holes. Array generation rejects touching or overlapping bounding boxes and inadequate drill margins before placement. Board rules still apply independently. See `generic::composed_pad_arrays_and_invalid_inputs` and `generic::array_slot_and_mounting_hole_reach_separate_drill_outputs`.

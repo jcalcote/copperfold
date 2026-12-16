@@ -50,6 +50,7 @@ def footprint(p):
     shapes, bounds = "", []
     for n, x, y, w, h, drill, shape in p["pads"]:
         x, y, w, h, drill = [v*k for v in (x,y,w,h,drill)]
+        y = -y
         bounds.extend([(x-w/2,y-h/2),(x+w/2,y+h/2)])
         r = min(w,h)*dict(Rectangle=0, RoundedRectangle=.25, Circle=.5, Obround=.5)[shape]
         shapes += (f'<rect x="{x-w/2}" y="{y-h/2}" width="{w}" height="{h}" rx="{r}" '
@@ -58,6 +59,7 @@ def footprint(p):
             shapes += f'<circle cx="{x}" cy="{y}" r="{drill/2}" fill="#23364b" stroke="none"/>'
         shapes += text(x,y,n,min(w,h)*.39,"white" if drill else "#211c1b")
     for width, pts in p["legend"]:
+        pts = [(x,-y) for x,y in pts]
         bounds.extend((x*k,y*k) for x,y in pts)
         shapes += path(pts,width,k)
     return svg(bounds, shapes, "#fff")
@@ -82,7 +84,10 @@ def render(data):
         rows.append(f'<article id="{pkg}"><small>Land pattern / top view</small><h2>{pkg}</h2>'
                     f'<section class="pcb">{footprint(p)}</section><p>{len(p["pads"])} pads · '
                     f'{w*mm:.2f} × {h*mm:.2f} mm · {drill}</p><footer>{kinds}</footer></article>')
-    return HTML.replace("<!--rows-->", "\n".join(rows))
+    presets = {k: v["array"] for k, v in data["patterns"].items() if v["array"]}
+    wizard = (ROOT / "scripts/array_wizard.html").read_text(encoding="utf8")
+    return (HTML.replace("<!--rows-->", "\n".join(rows))
+            .replace("<!--wizard-->", wizard.replace("/*PRESETS*/", json.dumps(presets))))
 
 
 HTML = """<!doctype html><html lang="en"><meta charset="utf-8">
@@ -106,12 +111,13 @@ article{height:68mm;padding:6px;border:1px solid #ddd}svg{height:34mm}h2{font-si
 Compare both drawings or inspect the shared symbol. Select a package below a symbol to see its pads.
 Diagrams fit each panel independently. Verify nominal dimensions and pin order before manufacture.</header>
 <nav><input id="filter" placeholder="Filter by family or package"> <button onclick="show('')">All</button>
-<button onclick="show('modes')">Compare styles</button> <button onclick="show('pcb')">Footprints</button> <span id="total"></span></nav>
+<button onclick="show('modes')">Compare styles</button> <button onclick="show('pcb')">Footprints</button> <button id="launch">Footprint Wizard</button> <span id="total"></span></nav>
+<!--wizard-->
 <main><!--rows--></main>
 <script>
-const input=document.querySelector('input'),items=[...document.querySelectorAll('article')];
+const input=document.querySelector('#filter'),items=[...document.querySelectorAll('article')];
 function show(kind,query=''){
-input.value=query;let n=0;
+document.querySelector('#wizard').hidden=true;input.value=query;let n=0;
 for(const item of items){
 item.hidden=kind==='pcb'?!item.querySelector('.pcb'):kind==='modes'?item.querySelectorAll('figure').length!==2:!item.textContent.toLowerCase().includes(query.toLowerCase());
 if(!item.hidden)n++}

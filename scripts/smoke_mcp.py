@@ -235,6 +235,20 @@ def main():
         drawing = call("eda.document_get", {"document_id": schematic_id})["result"]
         options = next(c for c in drawing["components"] if c["id"] == component)["part_options"]
         assert options["symbol_mode"] == "ansi" and options["generic"] == spec["ratings"]
+        row = next(r for r in call("eda.generic_search", {"query": "header"})["parts"]
+                   if r["spec"]["family"] == "header")
+        connector = row["spec"]
+        connector["arrays"] = [dict(row["array_preset"][0], rows=2, columns=5, numbering="columns")]
+        preview = call("eda.generic_preview", {"spec": connector})
+        assert len(preview["footprint"]["pads"]) == len(preview["symbol"]["pins"]) == 10
+        placed = variant_call("eda.schematic_put_generic", mode_edit["project_revision"], spec=connector,
+                              target=dict(action="place", sheet_id=part["sheet_id"],
+                                          position=dict(anchor, x="90"), designator="J72"))
+        assert placed["error_code"] is None, placed
+        connector["arrays"][0]["pitch_x_um"] = 2000
+        updated = variant_call("eda.schematic_put_generic", placed["project_revision"], spec=connector,
+                               target=dict(action="edit", component_id=placed["result"]["changed_object_ids"][0]))
+        assert updated["error_code"] is None, updated
         saved = request("tools/call", {"name": "eda.project_save_all", "arguments": {}})["structuredContent"]
         assert saved["error_code"] is None, saved
         process.stdin.close()

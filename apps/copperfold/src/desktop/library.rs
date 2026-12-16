@@ -410,6 +410,13 @@ pub(super) fn preview_models(
                             .iter()
                             .flat_map(|g| g.vertices.iter().copied()),
                     )
+                    .chain(fp.holes.iter().flat_map(|h| {
+                        let r = h.diameter / 2;
+                        [
+                            Point::new(h.position.x - r, h.position.y - r),
+                            Point::new(h.position.x + r, h.position.y + r),
+                        ]
+                    }))
                     .chain(fp.legend.iter().flat_map(|g| g.vertices.iter().copied()))
                     .collect()
             };
@@ -487,6 +494,14 @@ pub(super) fn preview_models(
                         Stroke::new((line.width as f32 * scale).max(1.), Color32::LIGHT_GRAY),
                     ));
                 }
+                for h in &fp.holes {
+                    painter.circle(
+                        screen(h.position),
+                        h.diameter as f32 * scale / 2.,
+                        Color32::BLACK,
+                        Stroke::new(1., Color32::LIGHT_GRAY),
+                    );
+                }
                 for p in &fp.pads {
                     let size = egui::vec2(p.width as f32, p.height as f32) * scale;
                     let r = match p.shape {
@@ -508,6 +523,19 @@ pub(super) fn preview_models(
                             screen(p.position),
                             p.drill as f32 * scale / 2.,
                             Color32::from_gray(28),
+                        );
+                    }
+                    if !fp.details.pad_arrays.is_empty() && size.min_elem() >= 9. {
+                        painter.text(
+                            screen(p.position),
+                            egui::Align2::CENTER_CENTER,
+                            &p.number,
+                            egui::FontId::monospace((size.min_elem() * 0.58).min(12.)),
+                            if p.drill > 0 {
+                                Color32::WHITE
+                            } else {
+                                Color32::BLACK
+                            },
                         );
                     }
                 }
@@ -545,7 +573,9 @@ pub(super) fn preview_models(
     });
     ui.horizontal_wrapped(|ui| {
         let mut pins: Vec<_> = symbol.pins.iter().collect();
-        pins.sort_by(|a, b| a.number.cmp(&b.number));
+        if fp.details.pad_arrays.is_empty() {
+            pins.sort_by(|a, b| a.number.cmp(&b.number));
+        }
         for pin in pins {
             if ui
                 .selectable_label(

@@ -1,0 +1,213 @@
+<style>
+#launch,#wizard .active{background:#f6ae77;color:#112942;font-weight:650}
+#wizard{margin:18px 4vw;background:white;border-radius:12px;padding:22px;scroll-margin:90px}
+#wizard .tools{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:12px}
+#wizard select,#wizard input{font:inherit;min-width:0;width:100%;border:1px solid #bac8d3;border-radius:5px;padding:6px;background:white;color:#14283e}
+#wizard input[type=checkbox]{width:auto}
+#wizard button{background:#e7edf1;color:#1b3d59}
+#wizard button:hover{box-shadow:inset 0 0 0 2px #bb6027}
+#wizard .columns{display:grid;grid-template-columns:minmax(320px,390px) minmax(0,1fr);gap:22px}
+#wizard .fields{display:grid;grid-template-columns:1fr 1fr;gap:8px 12px;font-size:13px}
+#wizard label{min-width:0}
+#wizard .surface{background:#14283e;border-radius:8px;padding:16px;color:white}
+#wizard svg{height:365px}
+#wizard #summary{font-variant-numeric:tabular-nums;font-size:15px;margin:12px 0}
+#wizard textarea{width:100%;height:140px}
+#wizard summary{cursor:pointer}
+#wizard #error{background:#fff0dc;border-radius:6px;padding:10px;color:#8f3014}
+#wizard #error:empty{display:none}
+@media(max-width:850px){#wizard .columns{grid-template-columns:1fr}#wizard svg{height:230px}}
+.customize{float:right;background:#f6ddc9;font-size:13px;color:#612f13}
+@media print{#wizard,.customize{display:none}}
+</style>
+<div id="wizard" hidden>
+<div class="tools"><h2 style="margin:0 auto 0 0">Footprint Wizard</h2>
+<button id="closeWizard">Back to catalog</button></div>
+<div class="tools" id="templates"></div>
+<div class="columns">
+<div>
+<div class="tools"><label style="flex:1">Start from a catalog pattern<select id="stock"></select></label></div>
+<div id="tabs" class="tools"></div>
+<div id="fields" class="fields"></div>
+</div>
+<div>
+<div class="surface">
+<strong>TOP VIEW · mm</strong>
+<svg id="board" role="img" aria-label="Live pad and drill layout"></svg>
+<div id="shapeHint" role="status"></div>
+<div id="error" role="alert"></div>
+<div id="summary" aria-live="polite"></div>
+<p>+X right · +Y up · rotations counterclockwise · center offsets relative to the footprint origin</p>
+</div>
+<p>Offline simulation. Changes stay on this page. Check the symbol pin map, mechanical fit and clearances in Copperfold before manufacturing.</p>
+<details style="margin-top:12px"><summary>Array settings for MCP · spec.arrays</summary>
+<p>Lengths in micrometers. Select the text to copy it into a generic specification.</p>
+<textarea id="recipe" readonly aria-label="Pad array JSON"></textarea></details>
+</div></div></div>
+<script>
+(()=>{
+const stock=/*PRESETS*/;
+const $=id=>document.getElementById(id);
+const examples={
+ 'Single pad':[{...stock.TestPad[0]}],
+ '2 × 5 header':[{...stock.Row5[0],rows:2,numbering:'columns'}],
+ 'Terminal block':[stock.Terminal4[0]],
+ 'DIP-14':[stock.DIP14[0]],
+ 'SOIC-8':[stock.SOIC8[0]],
+ 'Two banks':[{...stock.Row4[0],y_um:3000,step:2},{...stock.Row4[0],y_um:-3000,first:'2',step:2,square_first:false}]
+};
+let arrays=[],index=0;
+function button(parent,name,fn,active=false){
+ const b=document.createElement('button');b.textContent=name;b.onclick=fn;
+ if(active)b.className='active';
+ $(parent).append(b);
+}
+function load(rows){arrays=structuredClone(rows);index=0;controls()}
+function openWizard(){
+ $('wizard').hidden=false;
+ if(!arrays.length)load(examples['2 × 5 header']);
+ $('wizard').scrollIntoView();
+}
+$('launch').onclick=openWizard;
+window.addEventListener("DOMContentLoaded",()=>{for (const name of Object.keys(stock)){
+ const card=$(name);
+ const b=document.createElement('button');b.textContent='Customize';b.className='customize';
+ b.onclick=()=>{load(stock[name]);openWizard()};
+ card.prepend(b);
+}});
+window.addEventListener('load',()=>{if(location.hash==='#wizard')openWizard()});
+$('closeWizard').onclick=()=>{$('wizard').hidden=true;window.scrollTo(0,0)};
+for(const [name,rows] of Object.entries(examples))button('templates',name,()=>load(rows));
+$('stock').add(new Option('Select a preset…',''));
+for(const name of Object.keys(stock))$('stock').add(new Option(name,name));
+$('stock').onchange=()=>{if($('stock').value)load(stock[$('stock').value]);$('stock').value=''};
+function controls(){
+ const a=arrays[index];
+ $('tabs').replaceChildren();
+ arrays.forEach((_,i)=>button('tabs','Array '+(i+1),()=>{index=i;controls()},index===i));
+ if(arrays.length<16)button('tabs','+ Array',()=>{
+   const first=1+arrays.reduce((n,b)=>n+(b.mount==='non_plated'?0:b.rows*b.columns),0);
+   index=arrays.length;
+   arrays.push({...a,first:String(first),square_first:false,y_um:a.y_um-Math.max(a.height_um,a.pitch_y_um)*a.rows});
+   controls();
+ });
+ if(arrays.length>1)button('tabs','Remove',()=>{arrays.splice(index,1);index=Math.min(index,arrays.length-1);controls()});
+ $('fields').replaceChildren();
+ function field(k,title,opts){
+   const label=document.createElement('label');
+   const el=document.createElement(opts?'select':'input');
+   const bool=typeof a[k]==='boolean', scale=k.endsWith('_um')?1000:1;
+   el.id='array-'+k;
+   if(opts){
+     for(const [v,name] of Object.entries(opts))el.add(new Option(name,v));
+     el.value=a[k];
+   }else if(bool){el.type='checkbox';el.checked=a[k]}
+   else if(k==='first'){el.value=a[k];el.maxLength=18}
+   else{el.type='number';el.step=1/scale;el.value=a[k]/scale}
+   if(bool)label.append(el,' '+title);else label.append(title,el);
+   $('fields').append(label);
+   el.oninput=()=>{
+     a[k]=bool?el.checked:typeof a[k]==='number'?Number(el.value)*scale:el.value;
+     if(scale===1000)a[k]=Math.round(a[k]);
+     if(k==='mount'){a.drill_um=a[k]==='smd'?0:1000;a.slot_um=0}
+     if(a.shape==='circle')a.height_um=a.width_um;
+     if(k==='shape'||k==='mount')controls();else draw();
+   };
+ }
+ field('columns','Columns');field('rows','Rows');
+ field('pitch_x_um','Pitch X');field('pitch_y_um','Pitch Y');
+ field('mount','Mount',{through_hole:'Plated',smd:'SMD',non_plated:'Non-plated hole'});
+ if(a.mount!=='non_plated'){
+   field('shape','Pad shape',{circle:'Round',rectangle:'Rectangle',rounded_rectangle:'Rounded',obround:'Oval'});
+   field('width_um','Width');
+   if(a.shape!=='circle')field('height_um','Height');
+   if(a.shape==='rounded_rectangle')field('radius_um','Radius (0 auto)');
+ }
+ if(a.mount!=='smd')field('drill_um','Drill');
+ if(a.mount==='through_hole'){field('slot_um','Slot length (0 off)');field('horizontal_slot','Slot along X')}
+ if(a.mount!=='non_plated'){
+   field('numbering','Numbering',{rows:'By row',columns:'By column',snake_rows:'Snake rows',snake_columns:'Snake columns',counterclockwise:'Counterclockwise'});
+   field('first','First designator');field('step','Increment');field('square_first','Rectangular first pad');
+ }
+ field('x_um','Center X');field('y_um','Center Y');
+ field('rotation','Rotation',{0:'0°',90:'90°',180:'180°',270:'270°'});field('mirror','Mirror X');
+ draw();
+}
+function layout(list){
+ const result=[],seen=new Set();
+ function check(ok,msg){if(!ok)throw Error(msg)}
+ for(const a of list){
+   const {columns:c,rows:r,rotation:t,numbering:order}=a;
+   const hole=a.mount==='non_plated',smd=a.mount==='smd',turn=t===90||t===270;
+   check(Number.isInteger(c)&&Number.isInteger(r)&&c>0&&r>0&&result.length+c*r<=256,'Use 1–256 positions in total.');
+   check(order!=='counterclockwise'||r===2||c===2,'Counterclockwise needs two rows or two columns.');
+   check(a.pitch_x_um>=0&&a.pitch_y_um>=0&&Math.max(a.pitch_x_um,a.pitch_y_um,Math.abs(a.x_um),Math.abs(a.y_um))<=500000,'Check pitch and offset (maximum 500 mm).');
+   const d=smd?0:a.drill_um,slot=smd?0:(a.slot_um||d);
+   check(smd||(d>=100&&d<=50000&&slot>=d&&(!hole||slot===d)),'Check drill and slot dimensions.');
+   let w=hole?d:a.width_um,h=hole?d:a.height_um;
+   let [dw,dh]=a.horizontal_slot?[slot,d]:[d,slot];
+   check(Math.min(w,h)>=50&&Math.max(w,h)<=50000,'Pad size must be 0.05–50 mm.');
+   check(hole||a.shape!=='circle'||w===h,'Round pads must have equal sides.');
+   check(hole||a.shape!=='rounded_rectangle'||(a.radius_um>=0&&2*a.radius_um<=Math.min(w,h)),'Check the corner radius.');
+   check(hole||smd||(w-dw>=250&&h-dh>=250),'Allow 0.125 mm copper around the drill or slot.');
+   if(turn){[w,h]=[h,w];[dw,dh]=[dh,dw]}
+   const first=/^([A-Za-z]{0,8})([0-9]+)$/.exec(a.first);
+   check(hole||(first&&+first[2]>0&&Number.isInteger(a.step)&&a.step>=1&&a.step<=65535),'Use a starting number such as 1 or A1 and a positive integer step.');
+   for(let i=0;i<c*r;i++){
+     let col=i%c,row=Math.floor(i/c);
+     if(order==='columns'||order==='snake_columns'||(order==='counterclockwise'&&c===2)){
+       col=Math.floor(i/r);row=i%r;if(order!=='columns'&&col%2)row=r-1-row;
+     }else if(order==='counterclockwise'){if(row)col=c-1-col;row=1-row}
+     else if(order==='snake_rows'&&row%2)col=c-1-col;
+     let x=(col-(c-1)/2)*a.pitch_x_um*(a.mirror?-1:1),y=((r-1)/2-row)*a.pitch_y_um;
+     for(let angle=0;angle<t;angle+=90)[x,y]=[-y,x];
+     x+=a.x_um;y+=a.y_um;
+     check(Math.abs(x)+w/2<=500000&&Math.abs(y)+h/2<=500000,'Array extends beyond ±500 mm.');
+     check(result.every(p=>Math.abs(p.x-x)*2>w+p.w||Math.abs(p.y-y)*2>h+p.h),'Pad or hole envelopes touch or overlap. Check pitch and offsets.');
+     const num=hole?'':+first[2]+i*a.step;
+     check(hole||num<=4294967295,'Pad number overflow.');
+     const name=hole?'':first[1]+num;
+     if(!hole){check(!seen.has(name),'Duplicate pad '+name);seen.add(name)}
+     const rad=(a.square_first&&!i)||a.shape==='rectangle'?0:a.shape==='rounded_rectangle'?(a.radius_um||Math.min(w,h)/4):Math.min(w,h)/2;
+     result.push({x,y,w,h,d,dw,dh,name,rad});
+   }
+ }
+ check(seen.size,'Include at least one electrical pad.');
+ return result;
+}
+function draw(){
+ const board=$('board');
+ const a=arrays[index];
+ const hints=[];
+ if(a.mount!=='non_plated'){
+   if(a.square_first&&a.columns*a.rows===1)hints.push('Uncheck “Rectangular first pad” to use the selected shape on this single pad.');
+   if(a.shape==='obround'&&a.width_um===a.height_um)hints.push('Equal width and height give a circle. Change one dimension to elongate the oval.');
+ }
+ $('shapeHint').textContent=hints.join(' ');
+ board.replaceChildren();$('error').textContent='';$('summary').textContent='';$('recipe').value='';
+ try{
+  const pads=layout(arrays);
+  const minX=Math.min(...pads.map(p=>p.x-p.w/2)),maxX=Math.max(...pads.map(p=>p.x+p.w/2));
+  const minY=Math.min(...pads.map(p=>p.y-p.h/2)),maxY=Math.max(...pads.map(p=>p.y+p.h/2));
+  const margin=Math.max(700,Math.max(maxX-minX,maxY-minY)*0.08);
+  board.setAttribute('viewBox',[minX-margin,-maxY-margin,maxX-minX+2*margin,maxY-minY+2*margin].join(' '));
+  function shape(type,props,text){
+    const el=document.createElementNS('http://www.w3.org/2000/svg',type);
+    for(const [key,v] of Object.entries(props))el.setAttribute(key,v);
+    if(text)el.textContent=text;
+    board.append(el);return el;
+  }
+  for(const {x,y,w,h,d,dw,dh,name,rad} of pads){
+    if(name)shape('rect',{x:x-w/2,y:-y-h/2,width:w,height:h,rx:rad,fill:'#e8a06b'});
+    if(d)shape('rect',{x:x-dw/2,y:-y-dh/2,width:dw,height:dh,rx:d/2,fill:'#0a1521',stroke:name?'none':'white','stroke-width':35});
+    if(name)shape('text',{x,y:-y,'font-size':Math.min(w,h)*Math.min(.40,1.1/name.length),fill:d?'white':'#172c43','text-anchor':'middle','dominant-baseline':'central'},name);
+  }
+  const first=pads.find(p=>p.name);
+  shape('line',{x1:first.x-280,x2:first.x+280,y1:-maxY-420,y2:-maxY-420,stroke:'white','stroke-width':150});
+  const span=k=>((Math.max(...pads.map(p=>p[k]))-Math.min(...pads.map(p=>p[k])))/1000).toFixed(3);
+  $('summary').textContent=pads.filter(p=>p.name).length+' pads · '+pads.filter(p=>!p.name).length+' mounting holes · center span '+span('x')+' × '+span('y')+' mm';
+  $('recipe').value=JSON.stringify(arrays,null,2);
+ }catch(e){$('error').textContent=e.message}
+}
+})();
+</script>
