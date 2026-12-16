@@ -26,8 +26,14 @@ pub fn guide_name(g: PackageGuide) -> &'static str {
 /// selected package count where possible, including for the SIP guide.
 pub fn guides(f: &Family, package: &str) -> Vec<PadArray> {
     let dynamic = f.pins == "*";
+    let preset = array_preset(package).ok();
     let count = if dynamic {
-        pattern(package).map_or(2, |p| p.pads.len())
+        preset.as_ref().map_or(2, |banks| {
+            banks
+                .iter()
+                .map(|a| usize::from(a.columns) * usize::from(a.rows))
+                .sum()
+        })
     } else {
         f.pins.split_whitespace().count()
     };
@@ -41,6 +47,17 @@ pub fn guides(f: &Family, package: &str) -> Vec<PadArray> {
         })
         .map(|g| {
             let mut a = guide_template(g, count as u16);
+            // Retain the selected lead spacing and drill when adding a body
+            // to one of the named passive presets.
+            if ((g == Axial && package.starts_with("Axial"))
+                || (g == Radial && package.starts_with("Radial")))
+                && let Some([stock]) = preset.as_deref()
+            {
+                a.pitch_x_um = stock.pitch_x_um;
+                a.width_um = stock.width_um;
+                a.height_um = stock.height_um;
+                a.drill_um = stock.drill_um;
+            }
             if g == Radial
                 && matches!(
                     f.key,
@@ -53,7 +70,7 @@ pub fn guides(f: &Family, package: &str) -> Vec<PadArray> {
         })
         .collect()
 }
-fn guide_template(g: PackageGuide, n: u16) -> PadArray {
+pub(super) fn guide_template(g: PackageGuide, n: u16) -> PadArray {
     let mut a = PadArray {
         columns: n,
         guide: Some(g),

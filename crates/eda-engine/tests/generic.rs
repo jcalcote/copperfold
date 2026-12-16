@@ -1416,3 +1416,87 @@ fn guided_presets_match_inventory_and_reopen() {
     s.arrays[0].rows = 8;
     assert!(s.part().is_err());
 }
+
+#[test]
+fn stock_presets_preserve_pre_consolidation_geometry_and_identities() {
+    use sha2::{Digest, Sha256};
+    // Snapshot from 2184e79. Detect changes in pad and artwork IDs as well as geometry.
+    for row in include_str!("../../../docs/verification/0.4.0/stock-patterns.sha256").lines() {
+        let (expected, name) = row.split_once("  ").unwrap();
+        let stock = generic::pattern(name).unwrap();
+        let banks = generic::array_preset(name).unwrap();
+        let bytes = serde_json::to_vec(&(&stock, &banks)).unwrap();
+        assert_eq!(format!("{:x}", Sha256::digest(bytes)), expected, "{name}");
+        let mut custom = generic::array_pattern(&banks).unwrap();
+        assert_ne!(stock.id, custom.id);
+        assert_eq!(stock.pads.len(), custom.pads.len());
+        for (p, q) in stock.pads.iter().zip(&mut custom.pads) {
+            q.id = p.id;
+            assert_eq!(p, q, "{name} pad {}", p.number);
+        }
+    }
+}
+
+#[test]
+fn stock_and_custom_headers_reopen_with_distinct_bindings() {
+    let mut e = Engine::new(fixture::empty_project("stock"));
+    let mut stock = generic::family("header").unwrap().draft();
+    stock.package = "Row6".into();
+    stock.ratings.reviewed = true;
+    let mut custom = stock.clone();
+    custom.arrays = generic::array_preset(&stock.package).unwrap();
+    custom.arrays[0].pitch_x_um = 2000;
+    let first = add(&mut e, stock.clone(), "J1");
+    let second = add(&mut e, custom.clone(), "J2");
+    let proposal = eco::propose(e.snapshot(), e.revision());
+    let enabled_row_ids = proposal.rows.iter().map(|r| r.id).collect();
+    e.execute(
+        e.revision(),
+        Command::ApplyEco {
+            proposal,
+            enabled_row_ids,
+        },
+    )
+    .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("stock.edaproj");
+    save_all(&path, e.snapshot()).unwrap();
+    let reopened = Engine::new(load_project(&path).unwrap());
+    let state = reopened.snapshot();
+    assert!(eco::propose(state, reopened.revision()).rows.is_empty());
+    for (id, s) in [(first, stock), (second, custom)] {
+        let component = state
+            .schematic
+            .components
+            .iter()
+            .find(|c| c.id == id)
+            .unwrap();
+        let spec = Spec::from_component(state, component).unwrap();
+        assert_eq!(spec.arrays, s.arrays);
+        assert_eq!(spec.footprint().unwrap(), s.footprint().unwrap());
+        assert!(spec.ratings.reviewed);
+    }
+}
+
+#[test]
+fn passive_guides_retain_selected_land_dimensions() {
+    for (family, package, guide) in [
+        ("r", "Axial7.62", generic::PackageGuide::Axial),
+        ("r", "Axial20.32", generic::PackageGuide::Axial),
+        ("electro", "Radial2.5", generic::PackageGuide::Radial),
+        ("film", "Radial15", generic::PackageGuide::Radial),
+    ] {
+        let a = generic::guides(generic::family(family).unwrap(), package)
+            .into_iter()
+            .find(|a| a.guide == Some(guide))
+            .unwrap();
+        let stock = generic::pattern(package).unwrap();
+        let guided = generic::array_pattern(&[a]).unwrap();
+        for (p, q) in stock.pads.iter().zip(&guided.pads) {
+            assert_eq!(
+                (p.position, p.width, p.height, p.drill),
+                (q.position, q.width, q.height, q.drill)
+            );
+        }
+    }
+}

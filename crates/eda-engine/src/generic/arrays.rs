@@ -1,6 +1,6 @@
 //! Materialize generic footprints. Array transforms never move a schematic pin.
 use super::*;
-use crate::library::authoring::{mm, pad};
+use crate::library::authoring::{length, mm};
 use eda_model::{
     Footprint, PadShape,
     schematic::{FootprintHole, LegendLine, PlatedSlot},
@@ -9,56 +9,6 @@ use std::collections::HashSet;
 
 pub const MAX_ARRAYS: usize = 16;
 pub const MAX_PADS: usize = 1024;
-
-pub fn array_preset(package: &str) -> Result<Vec<PadArray>> {
-    let fp = pattern(package)?;
-    let p = &fp.pads[0];
-    let um = |v| (crate::library::authoring::length(v) * 1000.).round() as u32;
-    let mut a = PadArray {
-        columns: fp.pads.len() as u16,
-        width_um: um(p.width),
-        height_um: um(p.height),
-        drill_um: um(p.drill),
-        shape: fp.pads.last().unwrap().shape,
-        mount: if p.drill == 0 {
-            ArrayMount::Smd
-        } else {
-            ArrayMount::ThroughHole
-        },
-        square_first: p.shape == PadShape::Rectangle,
-        ..Default::default()
-    };
-    if matches!(package, "SOT23" | "SOT23-5") {
-        // The opposite bank has one fewer contact and runs bottom to top.
-        let rows = a.columns.div_ceil(2);
-        a.columns = 1;
-        a.rows = rows;
-        a.pitch_y_um = um(p.position.y - fp.pads[1].position.y);
-        a.x_um = -(um(-p.position.x) as i32);
-        let b = PadArray {
-            rows: rows - 1,
-            pitch_y_um: 1900,
-            first: (rows + 1).to_string(),
-            x_um: -a.x_um,
-            rotation: 180,
-            ..a.clone()
-        };
-        return Ok(vec![a, b]);
-    }
-    if let Some(q) = fp.pads.get(1) {
-        if p.position.x == q.position.x {
-            ensure!(fp.pads.len().is_multiple_of(2), "Unequal bank lengths");
-            a.rows = a.columns / 2;
-            a.columns = 2;
-            a.pitch_y_um = um(p.position.y - q.position.y);
-            a.pitch_x_um = um(fp.pads.last().unwrap().position.x - p.position.x);
-            a.numbering = ArrayOrder::Counterclockwise;
-        } else {
-            a.pitch_x_um = um(q.position.x - p.position.x);
-        }
-    }
-    Ok(vec![a])
-}
 
 fn um(n: i64) -> i64 {
     mm(n as f64 / 1000.)
@@ -134,6 +84,10 @@ fn position(a: &PadArray, col: i64, row: i64) -> (Point, bool) {
 }
 
 pub fn array_pattern(arrays: &[PadArray]) -> Result<Footprint> {
+    materialize(arrays, None)
+}
+
+pub(super) fn materialize(arrays: &[PadArray], stock: Option<&str>) -> Result<Footprint> {
     ensure!(
         (1..=MAX_ARRAYS).contains(&arrays.len()),
         "Use 1 to {MAX_ARRAYS} arrays"
@@ -152,19 +106,28 @@ pub fn array_pattern(arrays: &[PadArray]) -> Result<Footprint> {
         );
     }
     super::guides::validate(arrays)?;
-    let key = format!("array-v1-{:x}", Sha256::digest(serde_json::to_vec(arrays)?));
-    let mut fp = pattern("TestPad")?;
-    let proto = fp.pads.remove(0);
-    fp.id = id("fp", &key, 0);
-    fp.details.pad_arrays = arrays.to_vec();
+    let mut fp = crate::fixture::two_pad("", "1", ("1", "1"), "0", PadShape::Rectangle);
+    let proto = fp.pads.pop().unwrap();
+    fp.pads.clear();
+    let key = if let Some(name) = stock {
+        fp.name = format!("CF_{name}");
+        fp.id = packages::pattern_id(name);
+        if packages::dual_row(name) {
+            format!("{name}:top")
+        } else {
+            name.to_owned()
+        }
+    } else {
+        let key = format!("array-v1-{:x}", Sha256::digest(serde_json::to_vec(arrays)?));
+
+        fp.id = id("fp", &key, 0);
+        fp.details.pad_arrays = arrays.to_vec();
+        key
+    };
     let mut numbers = HashSet::new();
     let mut bounds: Vec<(Point, i64, i64)> = Vec::new();
     for a in arrays {
         let n = usize::from(a.columns) * usize::from(a.rows);
-        ensure!(
-            n > 0 && n <= MAX_PADS - bounds.len(),
-            "Use 1 to {MAX_PADS} positions in total"
-        );
         ensure!(
             a.numbering != ArrayOrder::Counterclockwise || a.columns == 2 || a.rows == 2,
             "Counterclockwise needs two rows or two columns"
@@ -334,7 +297,9 @@ pub fn array_pattern(arrays: &[PadArray]) -> Result<Footprint> {
             };
             populated += 1;
             ensure!(numbers.insert(number.clone()), "Duplicate pad {number}");
-            let mut p = pad(&proto, &number, pos);
+            let mut p = proto.clone();
+            p.position = pos;
+            p.number = number;
             p.id = id("pad", &key, fp.pads.len());
             p.width = w;
             p.height = h;
@@ -364,11 +329,26 @@ pub fn array_pattern(arrays: &[PadArray]) -> Result<Footprint> {
         .context("A component needs at least one electrical pad")?;
     let x = first.position.x;
     let y = bounds.iter().map(|(p, _, h)| p.y + h / 2).max().unwrap() + mm(0.42);
+    // Stock marks were rounded once, after adding offsets in millimeters.
+    // Retain that convention, including the mark below single-row presets.
+    let vertices = if let Some(name) = stock {
+        let exact = |v| (length(v) * 2000.).round() / 2000.;
+        let cx = exact(x);
+        let edge = exact(first.position.y).abs() + exact(first.height) / 2. + 0.42;
+        let y = mm(if packages::dual_row(name) {
+            edge
+        } else {
+            -edge
+        });
+        vec![Point::new(mm(cx - 0.28), y), Point::new(mm(cx + 0.28), y)]
+    } else {
+        vec![Point::new(x - mm(0.28), y), Point::new(x + mm(0.28), y)]
+    };
     fp.legend = vec![LegendLine {
         id: id("mark", &key, 0),
         bottom: false,
         width: mm(0.15),
-        vertices: vec![Point::new(x - mm(0.28), y), Point::new(x + mm(0.28), y)],
+        vertices,
     }];
     ensure!(
         arrays[1..].iter().all(|a| a.body.is_none()),
@@ -377,6 +357,8 @@ pub fn array_pattern(arrays: &[PadArray]) -> Result<Footprint> {
     if let Some(body) = &arrays[0].body {
         super::artwork::generate(&mut fp, body, &bounds, &key)?;
     }
-    fp.name = format!("CF_Array_{}P_{}", fp.pads.len(), &key[9..21]);
+    if stock.is_none() {
+        fp.name = format!("CF_Array_{}P_{}", fp.pads.len(), &key[9..21]);
+    }
     Ok(fp)
 }
