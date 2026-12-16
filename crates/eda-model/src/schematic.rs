@@ -839,7 +839,7 @@ pub struct CopperRegion {
     pub outline: SymbolStroke,
 }
 
-/// One rectangular array. All lengths and offsets are integer micrometers.
+/// One grid or circular array. All lengths and offsets are integer micrometers.
 /// Dimensions and pitch refer to the unrotated top view.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -864,6 +864,27 @@ pub struct PadArray {
     pub first: String,
     pub step: u16,
     pub numbering: ArrayOrder,
+    #[serde(skip_serializing_if = "is_default")]
+    pub ring_um: u32,
+    #[serde(skip_serializing_if = "is_default")]
+    pub start_mdeg: i32,
+    #[serde(skip_serializing_if = "is_default")]
+    pub spacing_mdeg: i32,
+    #[serde(skip_serializing_if = "is_default")]
+    pub rotate_items: bool,
+    #[serde(skip_serializing_if = "is_default")]
+    pub stagger_x_um: i32,
+    #[serde(skip_serializing_if = "is_default")]
+    pub stagger_y_um: i32,
+    #[serde(skip_serializing_if = "is_default")]
+    pub omit: String,
+    #[serde(skip_serializing_if = "is_default")]
+    pub names: String,
+    #[serde(skip_serializing_if = "is_default")]
+    pub bga: bool,
+}
+fn is_default<T: Default + PartialEq>(v: &T) -> bool {
+    *v == T::default()
 }
 impl Default for PadArray {
     fn default() -> Self {
@@ -888,6 +909,15 @@ impl Default for PadArray {
             first: "1".into(),
             step: 1,
             numbering: ArrayOrder::Rows,
+            ring_um: Default::default(),
+            start_mdeg: Default::default(),
+            spacing_mdeg: Default::default(),
+            rotate_items: Default::default(),
+            stagger_x_um: Default::default(),
+            stagger_y_um: Default::default(),
+            omit: Default::default(),
+            names: Default::default(),
+            bga: Default::default(),
         }
     }
 }

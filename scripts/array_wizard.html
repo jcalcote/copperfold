@@ -54,7 +54,9 @@ const examples={
  'Terminal block':[stock.Terminal4[0]],
  'DIP-14':[stock.DIP14[0]],
  'SOIC-8':[stock.SOIC8[0]],
- 'Two banks':[{...stock.Row4[0],y_um:3000,step:2},{...stock.Row4[0],y_um:-3000,first:'2',step:2,square_first:false}]
+ 'Two banks':[{...stock.Row4[0],y_um:3000,step:2},{...stock.Row4[0],y_um:-3000,first:'2',step:2,square_first:false}],
+ 'Circular':[{...stock.Row4[0],columns:8,ring_um:5000}],
+ 'Staggered':[{...stock.Row4[0],rows:3,stagger_x_um:1270,omit:"1,6",bga:true}]
 };
 let arrays=[],index=0;
 function button(parent,name,fn,active=false){
@@ -83,12 +85,13 @@ for(const name of Object.keys(stock))$('stock').add(new Option(name,name));
 $('stock').onchange=()=>{if($('stock').value)load(stock[$('stock').value]);$('stock').value=''};
 function controls(){
  const a=arrays[index];
+ for(const [k,v] of Object.entries({ring_um:0,start_mdeg:0,spacing_mdeg:0,rotate_items:false,stagger_x_um:0,stagger_y_um:0,bga:false,names:'',omit:''}))a[k]??=v;
  $('tabs').replaceChildren();
  arrays.forEach((_,i)=>button('tabs','Array '+(i+1),()=>{index=i;controls()},index===i));
  if(arrays.length<16)button('tabs','+ Array',()=>{
    const first=1+arrays.reduce((n,b)=>n+(b.mount==='non_plated'?0:b.rows*b.columns),0);
    index=arrays.length;
-   arrays.push({...a,first:String(first),square_first:false,y_um:a.y_um-Math.max(a.height_um,a.pitch_y_um)*a.rows});
+   arrays.push({...a,names:'',bga:false,first:String(first),square_first:false,y_um:a.y_um-Math.max(a.height_um,a.pitch_y_um)*a.rows});
    controls();
  });
  if(arrays.length>1)button('tabs','Remove',()=>{arrays.splice(index,1);index=Math.min(index,arrays.length-1);controls()});
@@ -96,26 +99,37 @@ function controls(){
  function field(k,title,opts){
    const label=document.createElement('label');
    const el=document.createElement(opts?'select':'input');
-   const bool=typeof a[k]==='boolean', scale=k.endsWith('_um')?1000:1;
+   const bool=typeof a[k]==='boolean', scale=(k.endsWith('_um')||k.endsWith('_mdeg'))?1000:1;
    el.id='array-'+k;
    if(opts){
      for(const [v,name] of Object.entries(opts))el.add(new Option(name,v));
      el.value=a[k];
    }else if(bool){el.type='checkbox';el.checked=a[k]}
-   else if(k==='first'){el.value=a[k];el.maxLength=18}
+   else if(typeof a[k]==='string'){el.value=a[k];el.maxLength=k==='first'?18:k==='omit'?8192:20480}
    else{el.type='number';el.step=1/scale;el.value=a[k]/scale}
    if(bool)label.append(el,' '+title);else label.append(title,el);
    $('fields').append(label);
    el.oninput=()=>{
      a[k]=bool?el.checked:typeof a[k]==='number'?Number(el.value)*scale:el.value;
      if(scale===1000)a[k]=Math.round(a[k]);
-     if(k==='mount'){a.drill_um=a[k]==='smd'?0:1000;a.slot_um=0}
+     if(k==='mount'){if(a.mount==='non_plated'){a.names='';a.bga=false}a.drill_um=a[k]==='smd'?0:1000;a.slot_um=0}
      if(a.shape==='circle')a.height_um=a.width_um;
-     if(k==='shape'||k==='mount')controls();else draw();
+     if(k==='bga')a.names='';
+     if(k==='shape'||k==='mount'||k==='bga')controls();else draw();
    };
  }
- field('columns','Columns');field('rows','Rows');
- field('pitch_x_um','Pitch X');field('pitch_y_um','Pitch Y');
+ const ring=a.ring_um>0;
+ button('tabs','Grid',()=>{a.ring_um=0;controls()},!ring);
+ button('tabs','Circular',()=>{if(!ring)Object.assign(a,{ring_um:5000,columns:a.rows*a.columns,rows:1,numbering:'rows',bga:false,stagger_x_um:0,stagger_y_um:0});controls()},ring);
+ if(ring){
+   field('columns','Count'); field('ring_um','Radius');
+   field('start_mdeg','Start °');field('spacing_mdeg','Step ° (0 auto, − CW)');field('rotate_items','Rotate items');
+ }else{
+   field('columns','Columns');field('rows','Rows');
+   field('pitch_x_um','Pitch X');field('pitch_y_um','Pitch Y');
+   field('stagger_x_um','Alternate rows ΔX');field('stagger_y_um','Alternate columns ΔY');
+ }
+ field('omit','Omit sites (1, 6, …)');
  field('mount','Mount',{through_hole:'Plated',smd:'SMD',non_plated:'Non-plated hole'});
  if(a.mount!=='non_plated'){
    field('shape','Pad shape',{circle:'Round',rectangle:'Rectangle',rounded_rectangle:'Rounded',obround:'Oval'});
@@ -126,7 +140,9 @@ function controls(){
  if(a.mount!=='smd')field('drill_um','Drill');
  if(a.mount==='through_hole'){field('slot_um','Slot length (0 off)');field('horizontal_slot','Slot along X')}
  if(a.mount!=='non_plated'){
-   field('numbering','Numbering',{rows:'By row',columns:'By column',snake_rows:'Snake rows',snake_columns:'Snake columns',counterclockwise:'Counterclockwise'});
+   if(!ring&&a.mount!=='non_plated')field('bga','BGA names');
+   if(!a.bga)field('names','Pad names (A, K, …)');
+   if(!ring)field('numbering','Numbering',{rows:'By row',columns:'By column',snake_rows:'Snake rows',snake_columns:'Snake columns',counterclockwise:'Counterclockwise'});
    field('first','First designator');field('step','Increment');field('square_first','Rectangular first pad');
  }
  field('x_um','Center X');field('y_um','Center Y');
@@ -135,11 +151,16 @@ function controls(){
 }
 function layout(list){
  const result=[],seen=new Set();
+ let total=0;
+ function label(n){
+   const letters='ABCDEFGHJKLMNPRTUVWY';
+   return (n>=20?label(Math.floor(n/20)-1):'')+letters[n%20];
+ }
  function check(ok,msg){if(!ok)throw Error(msg)}
  for(const a of list){
    const {columns:c,rows:r,rotation:t,numbering:order}=a;
    const hole=a.mount==='non_plated',smd=a.mount==='smd',turn=t===90||t===270;
-   check(Number.isInteger(c)&&Number.isInteger(r)&&c>0&&r>0&&result.length+c*r<=256,'Use 1–256 positions in total.');
+   check(Number.isInteger(c)&&Number.isInteger(r)&&c>0&&r>0&&(total+=c*r)<=1024,'Use 1–1024 positions in total.');
    check(order!=='counterclockwise'||r===2||c===2,'Counterclockwise needs two rows or two columns.');
    check(a.pitch_x_um>=0&&a.pitch_y_um>=0&&Math.max(a.pitch_x_um,a.pitch_y_um,Math.abs(a.x_um),Math.abs(a.y_um))<=500000,'Check pitch and offset (maximum 500 mm).');
    const d=smd?0:a.drill_um,slot=smd?0:(a.slot_um||d);
@@ -151,24 +172,43 @@ function layout(list){
    check(hole||a.shape!=='rounded_rectangle'||(a.radius_um>=0&&2*a.radius_um<=Math.min(w,h)),'Check the corner radius.');
    check(hole||smd||(w-dw>=250&&h-dh>=250),'Allow 0.125 mm copper around the drill or slot.');
    if(turn){[w,h]=[h,w];[dw,dh]=[dh,dw]}
+   const words=s=>(s||'').split(/[,\s]+/).filter(Boolean);
+   const skips=words(a.omit).map(Number),omit=new Set(skips),names=words(a.names);
+   check(omit.size===skips.length&&omit.size<c*r&&skips.every(i=>Number.isInteger(i)&&i>0&&i<=c*r),'Check omitted sites (count from 1 by row).');
+   check(!names.length||(!hole&&!a.bga&&names.length===c*r-omit.size&&names.every(n=>/^[a-zA-Z0-9_]{1,18}$/.test(n))),'Provide one name per populated pad.');
+   const step=a.spacing_mdeg||360000/c;
+   check(!a.ring_um||(a.ring_um>0&&a.ring_um<=500000&&Math.abs(step)<=360000&&Math.abs(a.start_mdeg||0)<=360000),'Check radius and angles.');
+   check(!a.ring_um||!a.rotate_items||step%90000===0||((hole||a.shape==='circle')&&slot===d),'Rotate items requires round pads without slots or 90° steps.');
+   check(Math.max(Math.abs(a.stagger_x_um||0),Math.abs(a.stagger_y_um||0))<=500000,'Stagger exceeds 500 mm.');
    const first=/^([A-Za-z]{0,8})([0-9]+)$/.exec(a.first);
-   check(hole||(first&&+first[2]>0&&Number.isInteger(a.step)&&a.step>=1&&a.step<=65535),'Use a starting number such as 1 or A1 and a positive integer step.');
+   check(hole||names.length||a.bga||(first&&+first[2]>0&&Number.isInteger(a.step)&&a.step>=1&&a.step<=65535),'Use a starting number such as 1 or A1 and a positive integer step.');
+   let filled=0;
+   const dims=[w,h,dw,dh];
    for(let i=0;i<c*r;i++){
+     [w,h,dw,dh]=dims;
      let col=i%c,row=Math.floor(i/c);
      if(order==='columns'||order==='snake_columns'||(order==='counterclockwise'&&c===2)){
        col=Math.floor(i/r);row=i%r;if(order!=='columns'&&col%2)row=r-1-row;
      }else if(order==='counterclockwise'){if(row)col=c-1-col;row=1-row}
      else if(order==='snake_rows'&&row%2)col=c-1-col;
-     let x=(col-(c-1)/2)*a.pitch_x_um*(a.mirror?-1:1),y=((r-1)/2-row)*a.pitch_y_um;
+     if(omit.has(row*c+col+1))continue;
+     let x=(col-(c-1)/2)*a.pitch_x_um+(row%2)*(a.stagger_x_um||0),y=((r-1)/2-row)*a.pitch_y_um+(col%2)*(a.stagger_y_um||0);
+     if(a.ring_um){
+       const rad=((a.start_mdeg||0)+i*step)*Math.PI/180000;
+       x=a.ring_um*Math.cos(rad);y=a.ring_um*Math.sin(rad);
+       if(a.rotate_items&&Math.round(i*step/90000)%2){[w,h]=[h,w];[dw,dh]=[dh,dw]}
+     }
+     if(a.mirror)x=-x;
      for(let angle=0;angle<t;angle+=90)[x,y]=[-y,x];
      x+=a.x_um;y+=a.y_um;
      check(Math.abs(x)+w/2<=500000&&Math.abs(y)+h/2<=500000,'Array extends beyond ±500 mm.');
      check(result.every(p=>Math.abs(p.x-x)*2>w+p.w||Math.abs(p.y-y)*2>h+p.h),'Pad or hole envelopes touch or overlap. Check pitch and offsets.');
-     const num=hole?'':+first[2]+i*a.step;
+     const num=hole||a.bga||names.length?0:+first[2]+filled*a.step;
      check(hole||num<=4294967295,'Pad number overflow.');
-     const name=hole?'':first[1]+num;
+     const name=hole?'':a.bga?label(row)+(col+1):names[filled]||first[1]+num;
      if(!hole){check(!seen.has(name),'Duplicate pad '+name);seen.add(name)}
-     const rad=(a.square_first&&!i)||a.shape==='rectangle'?0:a.shape==='rounded_rectangle'?(a.radius_um||Math.min(w,h)/4):Math.min(w,h)/2;
+     const rad=(a.square_first&&!filled)||a.shape==='rectangle'?0:a.shape==='rounded_rectangle'?(a.radius_um||Math.min(w,h)/4):Math.min(w,h)/2;
+     filled++;
      result.push({x,y,w,h,d,dw,dh,name,rad});
    }
  }

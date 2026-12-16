@@ -238,6 +238,8 @@ def main():
         row = next(r for r in call("eda.generic_search", {"query": "header"})["parts"]
                    if r["spec"]["family"] == "header")
         connector = row["spec"]
+        ring = dict(connector, arrays=[dict(columns=8, ring_um=5000, omit="3")])
+        assert len(call("eda.generic_preview", {"spec": ring})["footprint"]["pads"]) == 7
         connector["arrays"] = [dict(row["array_preset"][0], rows=2, columns=5, numbering="columns")]
         preview = call("eda.generic_preview", {"spec": connector})
         assert len(preview["footprint"]["pads"]) == len(preview["symbol"]["pins"]) == 10

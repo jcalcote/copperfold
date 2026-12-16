@@ -1019,7 +1019,7 @@ fn composed_pad_arrays_and_invalid_inputs() {
             ..Default::default()
         },
         PadArray {
-            rows: 257,
+            rows: 1025,
             ..Default::default()
         },
         PadArray {
@@ -1113,4 +1113,90 @@ fn array_slot_and_mounting_hole_reach_separate_drill_outputs() {
     let read = |file: &str| std::fs::read_to_string(out.join(file)).unwrap();
     assert_eq!(read("plated.drl").matches("G85").count(), 1);
     assert!(read("nonplated.drl").contains("C2.000"));
+}
+
+#[test]
+fn advanced_array_sites_and_orientation() {
+    use eda_engine::library::authoring::mm;
+    use generic::{PadArray, array_pattern};
+    let mut a = PadArray {
+        columns: 8,
+        ring_um: 5000,
+        start_mdeg: 90000,
+        spacing_mdeg: -45000,
+        rotate_items: true,
+        ..Default::default()
+    };
+    let ring = array_pattern(&[a.clone()]).unwrap();
+    assert_eq!(ring.pads.len(), 8);
+    for (i, x, y) in [(0, 0., 5.), (2, 5., 0.), (4, 0., -5.), (6, -5., 0.)] {
+        assert_eq!(ring.pads[i].position, Point::new(mm(x), mm(y)));
+    }
+    a.width_um = 2000;
+    a.shape = eda_model::PadShape::Rectangle;
+    assert!(array_pattern(&[a.clone()]).is_err());
+    a.columns = 4;
+    a.spacing_mdeg = 0;
+    assert_eq!(array_pattern(&[a]).unwrap().pads[1].height, mm(2.));
+    let mut grid = PadArray {
+        columns: 3,
+        rows: 3,
+        bga: true,
+        stagger_x_um: 500,
+        stagger_y_um: -500,
+        omit: "1,5".into(),
+        ..Default::default()
+    };
+    let fp = array_pattern(&[grid.clone()]).unwrap();
+    assert_eq!(
+        fp.pads
+            .iter()
+            .map(|p| p.number.as_str())
+            .collect::<Vec<_>>(),
+        ["A2", "A3", "B1", "B3", "C1", "C2", "C3"]
+    );
+    assert_eq!(fp.pads[0].position, Point::new(0, mm(2.04)));
+    assert_eq!(fp.pads[2].position, Point::new(mm(-2.04), 0));
+    grid.bga = false;
+    grid.names = "P K A G V1 V2 V3".into();
+    assert_eq!(array_pattern(&[grid.clone()]).unwrap().pads[6].number, "V3");
+    for names in ["P K", "P K A G V1 V1 V3"] {
+        grid.names = names.into();
+        assert!(array_pattern(&[grid.clone()]).is_err());
+    }
+}
+
+#[test]
+fn large_grid_roundtrip() {
+    let mut s = generic::family("header").unwrap().draft();
+    s.arrays = vec![generic::PadArray {
+        columns: 32,
+        rows: 32,
+        bga: true,
+        ..Default::default()
+    }];
+    s.ratings.reviewed = true;
+    let mut e = Engine::new(fixture::empty_project("large"));
+    let start = std::time::Instant::now();
+    let part = s.part().unwrap();
+    assert_eq!(part.footprint.pads.len(), 1024);
+    assert_eq!(part.footprint.pads[640].number, "AA1");
+    eprintln!("Preview {:?}", start.elapsed());
+    let id = add(&mut e, s.clone(), "J1");
+    s.arrays[0].pitch_x_um = 2200;
+    let start = std::time::Instant::now();
+    edit(&mut e, s.clone(), id);
+    eprintln!("Edit {:?}", start.elapsed());
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("grid.edaproj");
+    let start = std::time::Instant::now();
+    save_all(&path, e.snapshot()).unwrap();
+    let state = load_project(&path).unwrap();
+    eprintln!("Save and load {:?}", start.elapsed());
+    assert_eq!(
+        Spec::from_component(&state, &state.schematic.components[0])
+            .unwrap()
+            .arrays,
+        s.arrays
+    );
 }

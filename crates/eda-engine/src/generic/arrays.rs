@@ -8,7 +8,7 @@ use eda_model::{
 use std::collections::HashSet;
 
 pub const MAX_ARRAYS: usize = 16;
-pub const MAX_PADS: usize = 256;
+pub const MAX_PADS: usize = 1024;
 
 pub fn array_preset(package: &str) -> Result<Vec<PadArray>> {
     let fp = pattern(package)?;
@@ -63,30 +63,73 @@ pub fn array_preset(package: &str) -> Result<Vec<PadArray>> {
 fn um(n: i64) -> i64 {
     mm(n as f64 / 1000.)
 }
-fn position(a: &PadArray, index: i64) -> Point {
+// JEDEC-style row labels omit letters easily confused with digits.
+fn row_name(mut n: usize) -> String {
+    const LETTERS: &[u8] = b"ABCDEFGHJKLMNPRTUVWY";
+    let mut name = String::new();
+    loop {
+        name.insert(0, LETTERS[n % LETTERS.len()] as char);
+        if n < LETTERS.len() {
+            return name;
+        }
+        n = n / LETTERS.len() - 1;
+    }
+}
+fn words(s: &str) -> impl Iterator<Item = &str> {
+    s.split(|c: char| c == ',' || c.is_whitespace())
+        .filter(|x| !x.is_empty())
+}
+fn grid(a: &PadArray, index: i64) -> (i64, i64) {
     let (cols, rows) = (i64::from(a.columns), i64::from(a.rows));
     let (x, y) = (index % cols, index / cols);
     let (c, r) = (index / rows, index % rows);
-    let (col, row) = match a.numbering {
+    match a.numbering {
         ArrayOrder::Rows => (x, y),
         ArrayOrder::Columns => (c, r),
         ArrayOrder::SnakeRows => (if y % 2 == 1 { cols - 1 - x } else { x }, y),
         ArrayOrder::SnakeColumns => (c, if c % 2 == 1 { rows - 1 - r } else { r }),
         ArrayOrder::Counterclockwise if cols == 2 => (c, if c == 1 { rows - 1 - r } else { r }),
         ArrayOrder::Counterclockwise => (if y == 0 { x } else { cols - 1 - x }, 1 - y),
+    }
+}
+fn position(a: &PadArray, col: i64, row: i64) -> (Point, bool) {
+    let (cols, rows) = (i64::from(a.columns), i64::from(a.rows));
+    let (mut x, y, swap) = if a.ring_um > 0 {
+        let step = if a.spacing_mdeg == 0 {
+            360.0 / cols as f64
+        } else {
+            a.spacing_mdeg as f64 / 1000.
+        };
+        let angle = step * col as f64;
+        let (sin, cos) = (a.start_mdeg as f64 / 1000. + angle).to_radians().sin_cos();
+        let radius = f64::from(a.ring_um);
+        (
+            radius * cos,
+            radius * sin,
+            a.rotate_items && (angle / 90.).round() as i32 % 2 != 0,
+        )
+    } else {
+        let x = (2 * col + 1 - cols) * i64::from(a.pitch_x_um)
+            + 2 * (row % 2) * i64::from(a.stagger_x_um);
+        let y = (rows - 1 - 2 * row) * i64::from(a.pitch_y_um)
+            + 2 * (col % 2) * i64::from(a.stagger_y_um);
+        (x as f64 / 2., y as f64 / 2., false)
     };
-    // Compute half-pitches before rounding to the native coordinate grid.
-    let x = (2 * col + 1 - cols) * i64::from(a.pitch_x_um) * if a.mirror { -1 } else { 1 };
-    let y = (rows - 1 - 2 * row) * i64::from(a.pitch_y_um);
+    if a.mirror {
+        x = -x;
+    }
     let (x, y) = match a.rotation {
         90 => (-y, x),
         180 => (-x, -y),
         270 => (y, -x),
         _ => (x, y),
     };
-    Point::new(
-        mm((2 * i64::from(a.x_um) + x) as f64 / 2000.),
-        mm((2 * i64::from(a.y_um) + y) as f64 / 2000.),
+    (
+        Point::new(
+            mm((f64::from(a.x_um) + x) / 1000.),
+            mm((f64::from(a.y_um) + y) / 1000.),
+        ),
+        swap,
     )
 }
 
@@ -95,6 +138,19 @@ pub fn array_pattern(arrays: &[PadArray]) -> Result<Footprint> {
         (1..=MAX_ARRAYS).contains(&arrays.len()),
         "Use 1 to {MAX_ARRAYS} arrays"
     );
+    let mut remaining = MAX_PADS;
+    for a in arrays {
+        let count = usize::from(a.columns) * usize::from(a.rows);
+        ensure!(
+            count > 0 && count <= remaining,
+            "Use 1 to {MAX_PADS} positions in total"
+        );
+        remaining -= count;
+        ensure!(
+            a.omit.len() <= 8192 && a.names.len() <= 20480 && a.first.len() <= 18,
+            "Pad list too long"
+        );
+    }
     let key = format!("array-v1-{:x}", Sha256::digest(serde_json::to_vec(arrays)?));
     let mut fp = pattern("TestPad")?;
     let proto = fp.pads.remove(0);
@@ -175,17 +231,75 @@ pub fn array_pattern(arrays: &[PadArray]) -> Result<Footprint> {
             std::mem::swap(&mut dw, &mut dh);
         }
         let (w, h) = (um(w.into()), um(h.into()));
+        ensure!(
+            a.ring_um <= 500000
+                && a.start_mdeg.unsigned_abs() <= 360000
+                && a.spacing_mdeg.unsigned_abs() <= 360000
+                && a.stagger_x_um.unsigned_abs() <= 500000
+                && a.stagger_y_um.unsigned_abs() <= 500000,
+            "Check radius, angle or stagger"
+        );
+        if a.ring_um > 0 {
+            ensure!(
+                a.rows == 1
+                    && a.numbering == ArrayOrder::Rows
+                    && !a.bga
+                    && a.stagger_x_um == 0
+                    && a.stagger_y_um == 0,
+                "Circular placement uses one row in sequence"
+            );
+            let quarter = if a.spacing_mdeg == 0 {
+                4 % n == 0
+            } else {
+                a.spacing_mdeg % 90000 == 0
+            };
+            ensure!(
+                !a.rotate_items
+                    || quarter
+                    || ((hole || a.shape == PadShape::Circle) && drill == slot),
+                "Rotate items requires round pads without slots or 90° steps"
+            );
+        }
+        let mut omitted = HashSet::new();
+        for word in words(&a.omit) {
+            let site = word
+                .parse::<usize>()
+                .context("Omit by site number, e.g. 1,6")?;
+            ensure!(
+                (1..=n).contains(&site) && omitted.insert(site),
+                "Invalid or repeated omitted site {site}"
+            );
+        }
+        ensure!(omitted.len() < n, "Keep at least one site per array");
+        let names: Vec<_> = words(&a.names).collect();
+        ensure!(
+            names.is_empty()
+                || (!hole
+                    && !a.bga
+                    && names.len() == n - omitted.len()
+                    && names.iter().all(|n| n.len() <= 18
+                        && n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))),
+            "Provide one alphanumeric name per populated pad, or clear the list"
+        );
         let prefix = a.first.trim_end_matches(|c: char| c.is_ascii_digit());
         let start = a.first[prefix.len()..].parse::<u32>().unwrap_or(0);
         ensure!(
-            hole || (prefix.len() <= 8
-                && prefix.bytes().all(|b| b.is_ascii_alphabetic())
-                && start > 0
-                && a.step > 0),
+            hole || a.bga
+                || !names.is_empty()
+                || (prefix.len() <= 8
+                    && prefix.bytes().all(|b| b.is_ascii_alphabetic())
+                    && start > 0
+                    && a.step > 0),
             "Use a positive starting number (1 or A1) and increment"
         );
+        let mut populated = 0;
         for i in 0..n {
-            let pos = position(a, i as i64);
+            let (col, row) = grid(a, i as i64);
+            if omitted.contains(&(1 + row as usize * usize::from(a.columns) + col as usize)) {
+                continue;
+            }
+            let (pos, swap) = position(a, col, row);
+            let (w, h, dw, dh) = if swap { (h, w, dh, dw) } else { (w, h, dw, dh) };
             ensure!(
                 pos.x.abs() + w / 2 <= mm(500.) && pos.y.abs() + h / 2 <= mm(500.),
                 "Array extends beyond ±500 mm"
@@ -205,12 +319,19 @@ pub fn array_pattern(arrays: &[PadArray]) -> Result<Footprint> {
                 });
                 continue;
             }
-            let number = format!(
-                "{prefix}{}",
-                start
-                    .checked_add(i as u32 * u32::from(a.step))
-                    .context("Pad number overflow")?
-            );
+            let number = if a.bga {
+                format!("{}{}", row_name(row as usize), col + 1)
+            } else if !names.is_empty() {
+                names[populated].to_string()
+            } else {
+                format!(
+                    "{prefix}{}",
+                    start
+                        .checked_add(i as u32 * u32::from(a.step))
+                        .context("Pad number overflow")?
+                )
+            };
+            populated += 1;
             ensure!(numbers.insert(number.clone()), "Duplicate pad {number}");
             let mut p = pad(&proto, &number, pos);
             p.id = id("pad", &key, fp.pads.len());
@@ -218,7 +339,7 @@ pub fn array_pattern(arrays: &[PadArray]) -> Result<Footprint> {
             p.height = h;
             p.drill = um(drill.into());
             p.layer_mask = if drill == 0 { 1 } else { 3 };
-            p.shape = if a.square_first && i == 0 {
+            p.shape = if a.square_first && populated == 1 {
                 PadShape::Rectangle
             } else {
                 a.shape

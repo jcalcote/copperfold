@@ -71,6 +71,8 @@ pub(super) fn editor(ui: &mut Ui, arrays: &mut Vec<PadArray>, active: &mut usize
                 .sum::<u32>()
                 + 1;
             a.first = next.to_string();
+            a.names.clear();
+            a.bga = false;
             a.y_um = a.y_um.saturating_sub(
                 (a.pitch_y_um.max(a.height_um).saturating_mul(a.rows.into())).min(500000) as i32,
             );
@@ -86,14 +88,38 @@ pub(super) fn editor(ui: &mut Ui, arrays: &mut Vec<PadArray>, active: &mut usize
     let a = &mut arrays[*active];
     ui.push_id(*active, |ui| {
         ui.horizontal_wrapped(|ui| {
-            ui.label("Columns");
-            ui.add(DragValue::new(&mut a.columns).range(1..=256));
+            if ui.selectable_label(a.ring_um == 0, "Grid").clicked() {
+                a.ring_um = 0;
+            }
+            if ui.selectable_label(a.ring_um != 0, "Circular").clicked() && a.ring_um == 0 {
+                a.ring_um = 5000;
+                a.columns = a.columns.saturating_mul(a.rows);
+                a.rows = 1;
+                a.numbering = Rows;
+                a.bga = false;
+                a.stagger_x_um = 0;
+                a.stagger_y_um = 0;
+            }
+            ui.label(if a.ring_um > 0 { "Count" } else { "Columns" });
+            ui.add(DragValue::new(&mut a.columns).range(1..=1024));
+            if a.ring_um > 0 {
+                mm(ui, "Radius", &mut a.ring_um);
+                a.ring_um = a.ring_um.max(1);
+                return;
+            }
             ui.label("Rows");
-            ui.add(DragValue::new(&mut a.rows).range(1..=256));
+            ui.add(DragValue::new(&mut a.rows).range(1..=1024));
             mm(ui, "Pitch X", &mut a.pitch_x_um);
             mm(ui, "Y", &mut a.pitch_y_um);
         });
         ui.horizontal_wrapped(|ui| {
+            if a.ring_um > 0 {
+                offset(ui, "Start °", &mut a.start_mdeg);
+                offset(ui, "Step °", &mut a.spacing_mdeg);
+                ui.checkbox(&mut a.rotate_items, "Rotate items");
+                ui.weak("0 auto · − clockwise");
+                return;
+            }
             ui.label("Pitch");
             for n in [1270, 2000, 2540, 3500, 3810, 5000, 5080, 7500, 7620] {
                 if ui
@@ -119,6 +145,10 @@ pub(super) fn editor(ui: &mut Ui, arrays: &mut Vec<PadArray>, active: &mut usize
                 ],
             );
             if old != a.mount {
+                if a.mount == NonPlated {
+                    a.names.clear();
+                    a.bga = false;
+                }
                 a.drill_um = if a.mount == Smd { 0 } else { 1000 };
                 a.slot_um = 0;
             }
@@ -156,28 +186,63 @@ pub(super) fn editor(ui: &mut Ui, arrays: &mut Vec<PadArray>, active: &mut usize
                 }
             });
         }
+        ui.collapsing("Stagger, omitted sites and pad names", |ui| {
+            if a.ring_um == 0 {
+                ui.horizontal_wrapped(|ui| {
+                    offset(ui, "Alternate rows ΔX", &mut a.stagger_x_um);
+                    offset(ui, "Columns ΔY", &mut a.stagger_y_um);
+                    if a.mount != NonPlated && ui.checkbox(&mut a.bga, "BGA names").changed() {
+                        a.names.clear();
+                    }
+                });
+            }
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Omit sites");
+                ui.add(
+                    egui::TextEdit::singleline(&mut a.omit)
+                        .desired_width(95.)
+                        .hint_text("1, 6, …")
+                        .char_limit(8192),
+                );
+                ui.weak("1-based, left to right by row");
+            });
+            if a.mount != NonPlated && !a.bga {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Pad names");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut a.names)
+                            .hint_text("A, K, … or blank for automatic")
+                            .char_limit(20480),
+                    );
+                });
+            }
+        });
         if a.mount != NonPlated {
             ui.horizontal_wrapped(|ui| {
-                ui.label("First");
-                ui.add(
-                    egui::TextEdit::singleline(&mut a.first)
-                        .desired_width(43.)
-                        .char_limit(18),
-                );
-                ui.label("Step");
-                ui.add(DragValue::new(&mut a.step).range(1..=65535));
-                choices(
-                    ui,
-                    "order",
-                    &mut a.numbering,
-                    &[
-                        (Rows, "By row"),
-                        (Columns, "By column"),
-                        (SnakeRows, "Snake rows"),
-                        (SnakeColumns, "Snake columns"),
-                        (Counterclockwise, "Counterclockwise"),
-                    ],
-                );
+                if !a.bga && a.names.trim().is_empty() {
+                    ui.label("First");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut a.first)
+                            .desired_width(43.)
+                            .char_limit(18),
+                    );
+                    ui.label("Step");
+                    ui.add(DragValue::new(&mut a.step).range(1..=65535));
+                }
+                if a.ring_um == 0 {
+                    choices(
+                        ui,
+                        "order",
+                        &mut a.numbering,
+                        &[
+                            (Rows, "By row"),
+                            (Columns, "By column"),
+                            (SnakeRows, "Snake rows"),
+                            (SnakeColumns, "Snake columns"),
+                            (Counterclockwise, "Counterclockwise"),
+                        ],
+                    );
+                }
                 ui.checkbox(&mut a.square_first, "Rectangular first pad");
             });
         }

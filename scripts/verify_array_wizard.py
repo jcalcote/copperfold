@@ -57,6 +57,12 @@ def main():
     check(JSON.parse(document.getElementById('recipe').value)[0].pitch_x_um===2000,'pitch');
     document.querySelectorAll('#templates button')[5].click();
     check(document.querySelectorAll('#board text').length===8,'banks');
+    document.querySelectorAll('#templates button')[6].click();
+    input('spacing_mdeg',-45);
+    check(Math.abs(layout(arrays)[2].y+5000)<0.001,'clockwise');
+    document.querySelectorAll('#templates button')[7].click();
+    const stagger=layout(arrays);
+    check(stagger.length===10&&stagger[0].name==='A2'&&stagger[3].name==='B1'&&stagger[3].x===-2540,'stagger');
     document.documentElement.dataset.verified='yes';
     """.replace("EXPECTED", json.dumps(expected))
     html = render(data).replace("})();", "window.addEventListener('load',()=>{" + test + "});})();")

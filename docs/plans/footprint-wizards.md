@@ -16,10 +16,10 @@ Public documentation reviewed 2026-12-16. [Creating a PCB footprint](https://www
 
 ### M1 · Pad placement and numbering
 
-- [ ] Add circular placement with center, radius, start angle, angular step, direction and pad orientation. Verify an eight-pad ring closes without duplicating the start.
-- [ ] Add staggered rows and columns, omitted sites and BGA coordinate numbering. Verify an asymmetric grid with a missing corner and an interior gap. Keep physical coordinates stable across gaps.
-- [ ] Add explicit designator sequences. Diagnose duplicates and incompatible symbol mappings before placement. Retain existing numbering modes.
-- [ ] Raise the capacity after measuring preview, editing and save/reopen on a grid exceeding 256 positions. Document tested limits and reject oversized inputs before allocation.
+- [x] Add circular placement with center, radius, start angle, angular step, direction and pad orientation. Verify an eight-pad ring closes without duplicating the start.
+- [x] Add staggered rows and columns, omitted sites and BGA coordinate numbering. Verify an asymmetric grid with a missing corner and an interior gap. Keep physical coordinates stable across gaps.
+- [x] Add explicit designator sequences. Diagnose duplicates and incompatible symbol mappings before placement. Retain existing numbering modes.
+- [x] Raise the capacity after measuring preview, editing and save/reopen on a grid exceeding 256 positions. Document tested limits and reject oversized inputs before allocation.
 
 ### M2 · Footprint artwork
 
