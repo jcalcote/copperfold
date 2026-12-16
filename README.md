@@ -67,7 +67,7 @@ Use **Open setup…** and **F9** with routed Power IO to try a [three-terminal d
 
 Browse the [visual catalog](docs/verification/0.4.0/generic-atlas.pdf) or open **Generic Components.html** in the extracted package to search offline. Thirty families offer alternate ANSI and IEC drawings. The rest use shared artwork. The [footprint table](docs/verification/0.4.0/footprints.md) lists nominal dimensions. Check the actual device drawing and pin order before fabrication.
 
-Try **Footprint Wizard** in the HTML catalog or select **Customize** on a footprint card. In Copperfold, open **Components → Generic Components → Pin header → Footprint Wizard**. Choose **Pattern → Pin header**, five columns and two rows. Check the housing and drill against the part drawing. **Edit as arrays** exposes individual banks, circular placement, missing sites and custom numbering. [Array settings and limits](docs/specs/generic-library.md#footprint-wizard)
+In the HTML catalog, select **Footprints**, choose a size on a family card and click **Customize**. In Copperfold, open **Components → Generic Components → Pin header → Footprint Wizard**. Choose **Pattern → Pin header**, five columns and two rows. Check the housing and drill against the part drawing. **Edit as arrays** exposes individual banks, circular placement, missing sites and custom numbering. [Array settings and limits](docs/specs/generic-library.md#footprint-wizard)
 
 ![Generic header with a numbered 2 × 5 pad preview](docs/verification/0.4.0/guided-header.png)
 

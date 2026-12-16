@@ -1,5 +1,6 @@
 """Emit a standalone, printable visual review of the engine's generic templates."""
 import json
+import re
 import subprocess
 import sys
 from html import escape
@@ -65,25 +66,68 @@ def footprint(p):
     return svg(bounds, shapes, "#fff")
 
 
+def pattern_family(pkg):
+    # Keep distinctive package outlines (e.g. DIP14Osc) separate from regular rows.
+    for expression, family in (
+        (r"Row(?:5x)?[0-9]+", "Pin headers and sockets"),
+        (r"Terminal[0-9]+", "Terminal blocks"),
+        (r"Axial[0-9.]+", "Axial leads"),
+        (r"Radial[0-9.]+", "Radial leads"),
+        (r"DIP[0-9]+", "DIP"),
+        (r"SOIC[0-9]+", "SOIC"),
+        (r"Grid[0-9]+", "Dual-row grids"),
+        (r"SOT23(?:-5)?", "SOT-23"),
+        (r"[0-9]{4}", "Chip passives"),
+    ):
+        if re.fullmatch(expression, pkg):
+            return family
+    return pkg
+
+
+def pattern_card(title, names, data):
+    choices = []
+    diagrams = []
+    for pkg in names:
+        p = data["patterns"][pkg]
+        _,_,_,w,h,d,_ = p["pads"][0]
+        mm = 127/50000000
+        kinds = ", ".join(f["key"] for f in data["families"] if pkg in f["packages"].split())
+        drill = f"Ø {d*mm:.2f} mm" if d else "SMD"
+        a = p["array"][0]
+        pitch = a["pitch_y_um"] if a["rows"] > 1 else a["pitch_x_um"]
+        count = len(p["pads"])
+        choices.append(f'<option value="{pkg}">{pkg} · {count} pads · {pitch/1000:g} mm pitch</option>')
+        diagrams.append(f'<div class="diagram" id="{pkg}"><small>Land pattern / top view</small>'
+                        f'<h2>{pkg}</h2><section class="pcb">{footprint(p)}</section>'
+                        f'<p>{count} {"pad" if count==1 else "pads"} · {w*mm:.2f} × {h*mm:.2f} mm · {drill}</p>'
+                        f'<footer>{kinds}</footer></div>')
+    selector = (f'<select aria-label="{escape(title)} preset">{"".join(choices)}</select>'
+                if len(names) > 1 else '')
+    return (f'<article class="pattern"><div class="pattern-tools">'
+            f'<button class="customize">Customize</button><small>Footprint / top view</small>'
+            f'<h2>{escape(title)}</h2>{selector}</div>{"".join(diagrams)}</article>')
+
+
 def render(data):
     rows = []
     for f in data["families"]:
         a,b = f["ansi"],f["iec"]
         links = " ".join(f'<a href="#{p}">{p}</a>' for p in f["packages"].split())
+        if len(f["packages"].split()) > 4:
+            links = f'<details><summary>{len(f["packages"].split())} package presets</summary>{links}</details>'
         pins = " · ".join(escape(n+" "+name) for n,name,*_ in a["pins"])
         figures = (f'<figure><b>ANSI</b>{symbol(a)}</figure><figure><b>IEC</b>{symbol(b)}</figure>'
                    if a!=b else f'<figure><b>Shared</b>{symbol(a)}</figure>')
         rows.append(f'<article id="{f["key"]}"><small>{f["group"]} / {f["key"]}</small>'
                     f'<h2>{escape(f["name"])}</h2><section>{figures}</section>'
                     f'<p>{pins}</p><footer>{links}</footer></article>')
-    for pkg,p in data["patterns"].items():
-        _,_,_,w,h,d,_ = p["pads"][0]
-        mm = 127/50000000
-        kinds = ", ".join(f["key"] for f in data["families"] if pkg in f["packages"].split())
-        drill = f"Ø {d*mm:.2f} mm" if d else "SMD"
-        rows.append(f'<article id="{pkg}"><small>Land pattern / top view</small><h2>{pkg}</h2>'
-                    f'<section class="pcb">{footprint(p)}</section><p>{len(p["pads"])} pads · '
-                    f'{w*mm:.2f} × {h*mm:.2f} mm · {drill}</p><footer>{kinds}</footer></article>')
+    groups = {}
+    for pkg in data["patterns"]:
+        groups.setdefault(pattern_family(pkg), []).append(pkg)
+    for title, names in groups.items():
+        names.sort(key=lambda k: (data["patterns"][k]["array"][0]["pitch_x_um"],
+                                  len(data["patterns"][k]["pads"]), k))
+        rows.append(pattern_card(title, names, data))
     presets = {k: v["array"] for k, v in data["patterns"].items() if v["array"]}
     wizard = (ROOT / "scripts/array_wizard.html").read_text(encoding="utf8")
     guides = {g["label"]: g["array"] for g in data["guides"]}
@@ -105,6 +149,13 @@ article:target{outline:3px solid #bf632c}small,b{font:600 12px system-ui;color:#
 h2{font-size:21px;margin:4px 0 12px}section{display:flex;gap:6px}figure{margin:0;flex:1;background:#faf9f6;text-align:center;padding:4px}
 svg{display:block;width:100%;height:170px;font-family:Arial,sans-serif}.pcb{background:#14283e;padding:9px}
 p,footer{font-size:13px;margin:9px 0 0}a{color:#245e83;display:inline-block;padding:3px}
+.pattern-tools select{width:100%;padding:6px;font:inherit;border:1px solid #bac8d3;border-radius:5px;margin-bottom:10px}
+footer summary{cursor:pointer;color:#245e83}
+@media screen{.diagram{scroll-margin-top:210px}.diagram:not(.active),.diagram>small,.diagram>h2{display:none}
+.pattern:has(:target){outline:3px solid #bf632c}}
+@media print{.pattern-tools,footer summary{display:none}.pattern:not([hidden]){display:contents}
+.diagram{height:68mm;padding:6px;border:1px solid #ddd;break-inside:avoid}
+footer details::details-content{content-visibility:visible}}
 @page{size:A4;margin:10mm}
 @media print{body{background:white;print-color-adjust:exact}header,nav{display:none}main{grid-template-columns:1fr 1fr;margin:0;gap:0}
 article{height:68mm;padding:6px;border:1px solid #ddd}svg{height:34mm}h2{font-size:14px;margin:2px}small,b,p,footer{font-size:10px}a{padding:0}p,footer{margin-top:3px}}
@@ -118,15 +169,50 @@ Diagrams fit each panel independently. Verify nominal dimensions and pin order b
 <main><!--rows--></main>
 <script>
 const input=document.querySelector('#filter'),items=[...document.querySelectorAll('article')];
+function choose(card,name){
+    for(const diagram of card.querySelectorAll('.diagram'))diagram.classList.toggle('active',diagram.id===name);
+    const select=card.querySelector('select');
+    if(select)select.value=name;
+}
+function reveal(){
+    const diagram=document.getElementById(location.hash.slice(1));
+    if(!diagram?.classList.contains('diagram'))return;
+    const card=diagram.closest('article');
+    choose(card,diagram.id);
+    if(card.hidden){
+        card.hidden=false;
+        document.querySelector("#total").textContent=items.filter(i=>!i.hidden).length+" entries";
+    }
+    card.scrollIntoView();
+}
+for(const card of document.querySelectorAll('.pattern')){
+    const select=card.querySelector('select');
+    if(select)select.onchange=()=>{
+        choose(card,select.value);
+        history.replaceState(null,'','#'+select.value);
+    };
+    choose(card,card.querySelector('.diagram').id);
+}
+window.addEventListener('hashchange',reveal);
 function show(kind,query=''){
 document.querySelector('#wizard').hidden=true;input.value=query;let n=0;
 for(const item of items){
 item.hidden=kind==='pcb'?!item.querySelector('.pcb'):kind==='modes'?item.querySelectorAll('figure').length!==2:!item.textContent.toLowerCase().includes(query.toLowerCase());
-if(!item.hidden)n++}
+if(!item.hidden){
+    n++;
+    if(query && item.classList.contains('pattern')){
+        const exact=[...item.querySelectorAll('.diagram')].find(d=>d.id.toLowerCase()===query.trim().toLowerCase());
+        if(exact)choose(item,exact.id);
+    }
+}}
 document.querySelector('#total').textContent=n+' entries';window.scrollTo(0,0)}
 input.oninput=()=>show('',input.value);
-document.querySelectorAll('a').forEach(a=>a.onclick=()=>{document.getElementById(a.hash.slice(1)).hidden=false});
-show('');
+document.querySelectorAll('a').forEach(a=>a.onclick=e=>{
+    e.preventDefault();
+    history.pushState(null,'',a.hash);
+    reveal();
+});
+show('');reveal();
 </script></html>"""
 
 if __name__ == "__main__":

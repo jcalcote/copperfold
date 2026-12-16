@@ -25,6 +25,23 @@ def main():
     document.getElementById('launch').click();
     const select = document.getElementById('stock');
     const check = (condition, label) => {if (!condition) throw Error(label)};
+    document.querySelector('button[onclick*="pcb"]').click();
+    const visible=()=>[...document.querySelectorAll('article.pattern:not([hidden])')];
+    check(visible().length===21,'footprint group count');
+    const row=document.getElementById('Row2').closest('article');
+    check(row===document.getElementById('Row20').closest('article'),'shared header card');
+    const sizes=row.querySelector('select');
+    sizes.value='Row12';sizes.onchange();
+    check(row.querySelector('.diagram.active').id==='Row12','size selector');
+    row.querySelector('.customize').click();
+    check(document.querySelectorAll('#board text').length===12,'customize selected size');
+    document.getElementById('closeWizard').click();
+    document.querySelector('a[href="#Row4"]').click();
+    check(row.querySelector('.diagram.active').id==='Row4','package link');
+    const filter=document.getElementById('filter');
+    filter.value='row16';filter.oninput();
+    check(visible().length===1&&row.querySelector('.diagram.active').id==='Row16','search by preset');
+    document.getElementById('launch').click();
     for (const [key, values] of Object.entries(EXPECTED)) {
         select.value = key;
         select.onchange();

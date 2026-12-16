@@ -75,15 +75,19 @@ function openWizard(){
  if(!arrays.length)load(examples['2 × 5 header']);
  $('wizard').scrollIntoView();
 }
-$('launch').onclick=openWizard;
-window.addEventListener("DOMContentLoaded",()=>{for (const name of Object.keys(stock)){
- const card=$(name);
- const b=document.createElement('button');b.textContent='Customize';b.className='customize';
- b.onclick=()=>{load(stock[name]);openWizard()};
- card.prepend(b);
-}});
+$('launch').onclick=()=>{returnCard=null;openWizard()};
+let returnCard;
+window.addEventListener('DOMContentLoaded',()=>{
+ for(const card of document.querySelectorAll('.pattern')){
+   card.querySelector('.customize').onclick=()=>{
+     returnCard=card;
+     load(stock[card.querySelector('.diagram.active').id]);
+     openWizard();
+   };
+ }
+});
 window.addEventListener('load',()=>{if(location.hash==='#wizard')openWizard()});
-$('closeWizard').onclick=()=>{$('wizard').hidden=true;window.scrollTo(0,0)};
+$('closeWizard').onclick=()=>{$('wizard').hidden=true;if(returnCard)returnCard.scrollIntoView();else window.scrollTo(0,0)};
 for(const [name,rows] of Object.entries(examples))button('templates',name,()=>load(rows));
 $('stock').add(new Option('Select a preset…',''));
 for(const name of Object.keys(stock))$('stock').add(new Option(name,name));

@@ -133,7 +133,7 @@ Search with `eda.generic_search`. Each row includes `array_preset`. Copy that li
 
 Round locks height to width. Oval uses semicircular ends and becomes circular at equal dimensions. Rectangular first pad overrides the shape on the first pad of each bank.
 
-The HTML atlas is a standalone simulator. Select **Footprint Wizard** or **Customize** on a pattern. Expand **Array settings for MCP** to copy the array list. The page has no live project connection. Its geometric preview cannot check the symbol mapping or board rules. Run `python scripts/verify_array_wizard.py` with Chrome or Chromium to compare its placement calculations with the engine.
+The HTML atlas is a standalone simulator. Browse 21 footprint cards. Related sizes share a selector. Select **Footprint Wizard** or **Customize** on a pattern. Searching an exact preset or following a symbol link selects that size. The print view retains all 61 diagrams when unfiltered. Expand **Array settings for MCP** to copy the array list. The page has no live project connection. Its geometric preview cannot check the symbol mapping or board rules. Run `python scripts/verify_array_wizard.py` with Chrome or Chromium to compare its placement calculations with the engine.
 
 ### Extended array placement · 2026-12-16
 
