@@ -23,6 +23,8 @@ The server advertises a stable `eda.*` tool namespace. Each tool description sta
 
 Tool arguments map directly to the named command arguments. Every mutation requires `expected_revision`; no tool implicitly uses the latest state. IDs are UUID text, geometry uses explicit unit fields, and errors retain stable machine codes. A tool response includes the request ID and revision envelope. Large object lists use cursor pagination; a cursor is bound to its source revision and returns `StaleCursor` after a commit.
 
+`eda.schematic_move_wire_segment` takes `expected_revision`, `wire_id`, a zero-based `segment_index` and a required `target` coordinate. For example, `"target": {"x":"167.46","y":"125.54","unit":"millimeter"}`. Both axes are decimal strings. The unit is `millimeter`, `mil` or `native`. A horizontal span follows Y and a vertical span follows X. The connectivity guard still applies. The stdio regression in `scripts/smoke_mcp.py` checks both `tools/list` and `tools/call` on a Power IO copy.
+
 ## Project attachment
 
 The MCP server accepts a project path and mode (`attach`, `open_visible`, or `open_background`) from launch configuration or `eda.project_open`. `attach` fails if no owner exists. Opening modes attach to an existing owner if present; they never create a second writable copy. If a visible open finds a background-only owner, it returns `BackgroundOwnerActive` until that owner saves and closes; no silent promotion is attempted. An agent can query the effective mode and owner session ID. The owner and IPC authentication rules are in [session.md](session.md).

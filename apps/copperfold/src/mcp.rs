@@ -1,6 +1,6 @@
 use anyhow::Result;
 use eda_engine::{Command, eco::EcoProposal};
-use eda_model::{Id, ProjectRevision};
+use eda_model::{Id, ProjectRevision, Unit};
 use eda_session::host::Host;
 use eda_session::ipc::{Client, Operation, Response};
 use eda_session::owner::{OwnerError, SessionMode};
@@ -16,6 +16,19 @@ use std::path::Path;
 #[derive(Clone)]
 struct EdaMcp {
     client: Client,
+}
+
+fn coordinate_schema(description: &str) -> Value {
+    json!({
+        "type": "object",
+        "description": description,
+        "required": ["x", "y", "unit"],
+        "properties": {
+            "x": {"type": "string"},
+            "y": {"type": "string"},
+            "unit": {"type": "string", "enum": [Unit::Millimeter, Unit::Mil, Unit::Native]}
+        }
+    })
 }
 
 fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
@@ -38,6 +51,12 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
             _ => "string",
         };
         properties.insert((*name).into(), json!({"type": kind}));
+    }
+    if tool == "eda.schematic_move_wire_segment" {
+        properties.insert(
+            "target".into(),
+            coordinate_schema("Target point on the sheet, with x and y as decimal strings"),
+        );
     }
     if tool == "eda.schematic_delete_wire_segments" {
         let point = json!({"type":"object","required":["x","y"],"properties":{"x":{"type":"integer"},"y":{"type":"integer"}}});
@@ -162,7 +181,10 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
         properties.insert("walkaround".into(),json!({"type":"boolean","default":false,"description":"Plan 45-degree detours around obstacles. Combine with push_obstacles for HugNPush."}));
     }
     if tool == "eda.pcb_slide_track_segment" {
-        properties.insert("hug_at".into(),json!({"type":"object","description":"HugNPush pickup on the selected segment","required":["x","y","unit"],"properties":{"x":{"type":"string"},"y":{"type":"string"},"unit":{"enum":["millimeter","mil","native"]}}}));
+        properties.insert(
+            "hug_at".into(),
+            coordinate_schema("HugNPush pickup on the selected segment"),
+        );
         properties.insert("zero_miter".into(), json!({"type":"boolean","default":false,"description":"Allow a shrinking segment to disappear where its adjoining legs meet"}));
     }
     if tool == "eda.object_find" {

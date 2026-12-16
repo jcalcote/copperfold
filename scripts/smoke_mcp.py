@@ -82,6 +82,19 @@ def main():
             for field in schema.get("required", []):
                 assert field in schema["properties"], (tool["name"], field)
 
+        move_span = "eda.schematic_move_wire_segment"
+        schemas = {tool["name"]: tool["inputSchema"] for tool in tools}
+        assert "target" in schemas[move_span]["required"]
+        target = schemas[move_span]["properties"]["target"]
+        assert target["type"] == "object", target
+        assert set(target["required"]) == {"x", "y", "unit"}
+        fields = target["properties"]
+        assert all(fields[k]["type"] == "string" for k in ("x", "y", "unit"))
+        assert set(fields["unit"]["enum"]) == {"millimeter", "mil", "native"}
+        # Other commands use the same field name for unrelated inputs.
+        assert schemas["eda.schematic_refactor_to_sheet"]["properties"]["target"]["type"] == "string"
+        assert schemas["eda.schematic_put_generic"]["properties"]["target"]["type"] == "object"
+
         project_result = request("tools/call", {"name": "eda.project_get", "arguments": {}})["structuredContent"]
         revision = project_result["project_revision"]
         gloss = request("tools/call", {"name": "eda.pcb_gloss_tracks", "arguments": {"expected_revision": revision}})["structuredContent"]
@@ -93,6 +106,16 @@ def main():
         assert matched["project_revision"] == revision and len(matched["result"]["object_ids"]) == 3, matched
         def call(name, arguments):
             return request("tools/call", {"name": name, "arguments": arguments})["structuredContent"]
+
+        # Slide to the current start point so the remaining checks see the original fixture.
+        wires = call("eda.document_get", {"document_id": schematic_id})["result"]["wires"]
+        wire = next(w for w in wires if len(w["vertices"]) == 2)
+        span = dict(expected_revision=revision, wire_id=wire["id"], segment_index=0)
+        assert call(move_span, dict(span, target="1"))["error_code"] == "InvalidArguments"
+        point = wire["vertices"][0]
+        coordinate = dict(x=str(point["x"]), y=str(point["y"]), unit="native")
+        result = call(move_span, dict(span, target=coordinate))
+        assert result["error_code"] is None and result["project_revision"] == revision, result
 
         part_id = matched["result"]["object_ids"][0]
         colors = {"fill": [255, 255, 175], "lines": [128, 0, 0], "pins": [0, 0, 0]}
