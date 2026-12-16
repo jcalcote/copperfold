@@ -47,9 +47,50 @@ fn choices<T: Copy + PartialEq>(ui: &mut Ui, key: &str, value: &mut T, options: 
             }
         });
 }
-pub(super) fn editor(ui: &mut Ui, arrays: &mut Vec<PadArray>, active: &mut usize) {
+pub(super) fn editor(
+    ui: &mut Ui,
+    arrays: &mut Vec<PadArray>,
+    active: &mut usize,
+    family: &generic::Family,
+    package: &str,
+) {
     use ArrayMount::*;
     use ArrayOrder::*;
+    let selected = arrays[0].guide;
+    ui.horizontal_wrapped(|ui| {
+        ui.strong("Pattern");
+        egui::ComboBox::from_id_salt("guided footprint")
+            .selected_text(selected.map_or("Manual arrays", generic::guide_name))
+            .show_ui(ui, |ui| {
+                if ui
+                    .selectable_label(selected.is_none(), "Manual arrays")
+                    .clicked()
+                {
+                    arrays[0].guide = None;
+                }
+                for template in generic::guides(family, package) {
+                    if ui
+                        .selectable_label(
+                            selected == template.guide,
+                            generic::guide_name(template.guide.unwrap()),
+                        )
+                        .clicked()
+                        && selected != template.guide
+                    {
+                        *arrays = vec![template];
+                        *active = 0;
+                    }
+                }
+            });
+        if selected.is_some() && ui.button("Edit as arrays").clicked() {
+            arrays[0].guide = None;
+        }
+        ui.weak("New pattern resets dimensions");
+    });
+    if let Some(g) = arrays[0].guide {
+        guided(ui, g, &mut arrays[0], family.pins == "*");
+        return;
+    }
     *active = (*active).min(arrays.len() - 1);
     ui.horizontal_wrapped(|ui| {
         ui.strong("Pad arrays · mm");
@@ -263,14 +304,16 @@ pub(super) fn editor(ui: &mut Ui, arrays: &mut Vec<PadArray>, active: &mut usize
         });
     });
 
-    artwork(ui, &mut arrays[0].body);
+    artwork(ui, &mut arrays[0].body, false);
 }
 
-fn artwork(ui: &mut Ui, body: &mut Option<generic::PackageBody>) {
+fn artwork(ui: &mut Ui, body: &mut Option<generic::PackageBody>, guided: bool) {
     use generic::PackageMark;
     let mut enabled = body.is_some();
     ui.horizontal_wrapped(|ui| {
-        if ui.checkbox(&mut enabled, "Package body").changed() {
+        if guided {
+            ui.strong("Package body");
+        } else if ui.checkbox(&mut enabled, "Package body").changed() {
             *body = enabled.then(generic::PackageBody::default);
         }
         if enabled {
@@ -312,4 +355,52 @@ fn artwork(ui: &mut Ui, body: &mut Option<generic::PackageBody>) {
         mm(ui, "Courtyard", &mut b.courtyard_um);
         mm(ui, "Silk gap", &mut b.clearance_um);
     });
+}
+
+fn guided(ui: &mut Ui, g: generic::PackageGuide, a: &mut PadArray, dynamic: bool) {
+    use generic::PackageGuide::*;
+    let before = a.clone();
+    ui.horizontal_wrapped(|ui| {
+        ui.strong("Contacts · mm");
+        match g {
+            Header | Socket => {
+                ui.label("Columns");
+                ui.add(DragValue::new(&mut a.columns).range(1..=1024));
+                ui.label("Rows");
+                ui.add(DragValue::new(&mut a.rows).range(1..=1024));
+                mm(ui, "Pitch X", &mut a.pitch_x_um);
+                if a.rows > 1 {
+                    mm(ui, "Y", &mut a.pitch_y_um);
+                }
+            }
+            Terminal | Sip => {
+                if dynamic {
+                    ui.label("Pins");
+                    ui.add(DragValue::new(&mut a.columns).range(1..=1024));
+                } else {
+                    ui.label(format!("{} pins", a.columns));
+                }
+                mm(ui, "Pitch", &mut a.pitch_x_um);
+            }
+            Axial | Radial => mm(ui, "Lead spacing", &mut a.pitch_x_um),
+            Dip | Soic | Sop | Tssop => {
+                ui.label(format!("{} pins · CCW", a.rows * 2));
+                mm(ui, "Row span", &mut a.pitch_x_um);
+                mm(ui, "Pitch", &mut a.pitch_y_um);
+            }
+        }
+    });
+    ui.horizontal_wrapped(|ui| {
+        if a.mount == ArrayMount::Smd {
+            mm(ui, "Land length", &mut a.width_um);
+            mm(ui, "Width", &mut a.height_um);
+        } else {
+            mm(ui, "Pad diameter", &mut a.width_um);
+            a.height_um = a.width_um;
+            mm(ui, "Drill", &mut a.drill_um);
+        }
+        ui.weak("Check against the part drawing");
+    });
+    generic::follow_pitch(&before, a);
+    artwork(ui, &mut a.body, true);
 }

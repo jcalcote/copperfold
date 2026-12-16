@@ -23,6 +23,14 @@ fn main() -> anyhow::Result<()> {
  "legend":fp.legend.iter().map(|l|json!([l.width,l.vertices.iter().map(|p|[p.x,p.y]).collect::<Vec<_>>()])).collect::<Vec<_>>() }));
         }
     }
-    println!("{}", json!({"families":families,"patterns":patterns}));
+    let mut guides = Vec::new();
+    for a in eda_engine::generic::guide_examples() {
+        let fp = eda_engine::generic::array_pattern(std::slice::from_ref(&a))?;
+        guides.push(json!({"label":eda_engine::generic::guide_name(a.guide.unwrap()),"array":a,"pads":fp.pads.iter().map(|p|json!([p.number,p.position.x,p.position.y,p.width,p.height,p.drill])).collect::<Vec<_>>(),"assembly":fp.details.assembly,"courtyard":fp.details.courtyard,"silk":fp.legend.iter().map(|l|&l.vertices).collect::<Vec<_>>()}));
+    }
+    println!(
+        "{}",
+        json!({"families":families,"patterns":patterns,"guides":guides})
+    );
     Ok(())
 }

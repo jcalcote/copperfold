@@ -72,8 +72,31 @@ def main():
     check(!document.getElementById("recipe").value,"invalid silk");
     setBody("clearance_um",0.2);
     check(JSON.parse(document.getElementById("recipe").value)[0].body.x_um===1000,"recovery");
+    const guided=document.getElementById('guides');
+    for(const model of GUIDE_DATA){
+        guided.value=model.label;guided.onchange();
+        const pads=layout(arrays),art=artwork(pads,arrays[0].body);
+        check(document.getElementById('recipe').value&&pads.length===model.pads.length,model.label);
+        const close=(a,b)=>check(Math.abs(a-b*0.00254)<0.025,model.label+' '+a+' vs '+b*0.00254);
+        pads.forEach(({name,x,y,w,h,d},i)=>{
+            check(name===model.pads[i][0],model.label);
+            [x,y,w,h,d].forEach((v,j)=>close(v,model.pads[i][j+1]));
+        });
+        const paths=[art.assembly,art.courtyard,...art.silk];
+        check(paths.length===model.silk.length+2,model.label);
+        [model.assembly,model.courtyard,...model.silk].forEach((path,i)=>{
+            check(paths[i].length===path.length,model.label);
+            path.forEach(({x,y},j)=>{close(paths[i][j][0],x);close(paths[i][j][1],y)});
+        });
+        document.querySelector('#tabs button').click();
+        check(!arrays[0].guide&&layout(arrays).length===pads.length,'manual');
+    }
+    guided.value="Pin header";guided.onchange();input("columns",6);
+    check(arrays[0].body.width_um===15240,"nominal width");
+    setBody("width_um",16);input("columns",7);
+    check(arrays[0].body.width_um===16000,"measured width");
     document.documentElement.dataset.verified='yes';
-    """.replace("EXPECTED", json.dumps(expected))
+    """.replace("EXPECTED", json.dumps(expected)).replace("GUIDE_DATA", json.dumps(data["guides"]))
     html = render(data).replace("})();", "window.addEventListener('load',()=>{" + test + "});})();")
     with tempfile.TemporaryDirectory() as tmp:
         page = Path(tmp) / "test.html"
@@ -82,7 +105,7 @@ def main():
                               "--enable-logging=stderr", f"--user-data-dir={tmp}/profile", page.as_uri()],
                              capture_output=True, text=True, timeout=45, check=True)
         assert 'data-verified="yes"' in run.stdout, run.stderr[-1600:]
-    print(f"Wizard matched {len(expected)} native presets, overlap recovery and two banks.")
+    print(f"Wizard matched {len(expected)} native presets, 10 guided packages with artwork, extended arrays and recovery.")
 
 
 if __name__ == "__main__":

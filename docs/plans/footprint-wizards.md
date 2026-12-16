@@ -1,10 +1,10 @@
 # Parametric footprint wizards · 0.4.0 and 0.5.0
 
-Proposed release split, 2026-12-16. Check off a row only after recording evidence in the [workflow matrix](../specs/workflow-matrix.md). If a row misses the 0.4.0 cutoff, move it to the front of 0.5.0 with its remaining checks. Release notes describe verified behavior only.
+M1, M2 and M3a implemented and locally verified on Linux, 2026-12-16. Continue with M3b in 0.5.0. Check off a row only after recording evidence in the [workflow matrix](../specs/workflow-matrix.md). If a row misses the 0.4.0 cutoff, move it to the front of 0.5.0 with its remaining checks. Release notes describe verified behavior only.
 
 ## Starting point
 
-Commit `54613d9` implements the [generic array editor](../specs/generic-library.md#footprint-wizard) and offline HTML simulator. All 61 stock patterns seed editable rectangular banks. A single pad is a 1 × 1 bank. Current limits are 16 banks and 256 positions including holes. Existing presets and composed banks can approximate many packages. A guided package wizard also needs family-specific inputs, artwork and validation.
+Commit `54613d9` implements the [generic array editor](../specs/generic-library.md#footprint-wizard) and offline HTML simulator. All 61 stock patterns seed editable rectangular banks. A single pad is a 1 × 1 bank. At that baseline limits were 16 banks and 256 positions including holes. Existing presets and composed banks can approximate many packages. A guided package wizard also needs family-specific inputs, artwork and validation.
 
 Keep [ADR 0034](../adr/0034-generic-pad-arrays.md) as the baseline. Generate ordinary native primitives through the shared Rust engine, retain editable settings, preserve saved geometry on reopen and require ECO review for board changes. Keep the generic component entry point and independent custom copies.
 
@@ -29,12 +29,12 @@ Public documentation reviewed 2026-12-16. [Creating a PCB footprint](https://www
 
 ### M3a · First guided package families
 
-- [ ] Headers, sockets and terminal blocks. Exercise a 2 × 5 header and a 5.08 mm terminal block with a specified housing.
-- [ ] Axial and radial passives. Exercise lead spacing, drill, body size and polarity where applicable.
-- [ ] DIP and SIP. Check DIP-14 numbering from the top and the SIP pin-one end.
-- [ ] Small-outline packages. Start with SOIC, SOP and TSSOP. Verify row span, pitch and land dimensions independently.
+- [x] Headers, sockets and terminal blocks. Exercise a 2 × 5 header and a 5.08 mm terminal block with a specified housing.
+- [x] Axial and radial passives. Exercise lead spacing, drill, body size and polarity where applicable.
+- [x] DIP and SIP. Check DIP-14 numbering from the top and the SIP pin-one end.
+- [x] Small-outline packages. Start with SOIC, SOP and TSSOP. Verify row span, pitch and land dimensions independently.
 
-Each family should collect only relevant dimensions, preview the complete footprint and allow correction before placement. Preserve **Components → Generic Components → Footprint Wizard** and **Properties → Configure Generic**. Include these families in the offline atlas. Stop the proposed 0.4.0 scope here.
+Each family should collect only relevant dimensions, preview the complete footprint and allow correction before placement. Preserve **Components → Generic Components → Footprint Wizard** and **Properties → Configure Generic**. Include these families in the offline atlas. See the [guided patterns](../specs/generic-library.md#guided-patterns) for behavior and limitations.
 
 ## 0.5.0 continuation
 

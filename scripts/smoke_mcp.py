@@ -238,6 +238,9 @@ def main():
         row = next(r for r in call("eda.generic_search", {"query": "header"})["parts"]
                    if r["spec"]["family"] == "header")
         connector = row["spec"]
+        guide = next(a for a in row["guided_presets"] if a["guide"] == "terminal")
+        guided = call("eda.generic_preview", {"spec": dict(connector, arrays=[guide])})
+        assert guided["footprint"]["details"]["pad_arrays"][0]["pitch_x_um"] == 5080
         housing = dict(connector, arrays=[dict(columns=2, body={"x_um": 1000})])
         details = call("eda.generic_preview", {"spec": housing})["footprint"]["details"]
         assert len(details["assembly"]) == len(details["courtyard"]) == 5

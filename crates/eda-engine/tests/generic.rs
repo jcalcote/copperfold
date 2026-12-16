@@ -1314,3 +1314,105 @@ fn array_offset_body_clips_silk_clear_of_terminals() {
     a.body.as_mut().unwrap().clearance_um = 5000;
     assert!(generic::array_pattern(&[a]).is_err());
 }
+
+#[test]
+fn guided_contacts_and_explicit_housings() {
+    use eda_engine::library::authoring::mm;
+    use generic::{PackageGuide::*, PackageMark, follow_pitch};
+    let mut header = generic::guides(generic::family("header").unwrap(), "Row2").remove(0);
+    let initial = header.clone();
+    header.columns = 5;
+    header.rows = 2;
+    follow_pitch(&initial, &mut header);
+    let body = header.body.as_ref().unwrap();
+    assert_eq!((body.width_um, body.height_um), (12700, 5080));
+    let fp = generic::array_pattern(&[header.clone()]).unwrap();
+    for (i, p) in fp.pads.iter().enumerate() {
+        assert_eq!(p.number, (i + 1).to_string());
+        assert_eq!(
+            p.position,
+            Point::new(
+                mm((i / 2) as f64 * 2.54 - 5.08),
+                mm(if i % 2 == 0 { 1.27 } else { -1.27 })
+            )
+        );
+    }
+    header.body.as_mut().unwrap().width_um = 13200;
+    let before = header.clone();
+    header.columns = 6;
+    follow_pitch(&before, &mut header);
+    assert_eq!(header.body.unwrap().width_um, 13200);
+    let mut examples = generic::guide_examples();
+    assert_eq!(examples.len(), 10);
+    let terminal = examples
+        .iter_mut()
+        .find(|v| v.guide == Some(Terminal))
+        .unwrap();
+    terminal.body.as_mut().unwrap().height_um = 8200;
+    let fp = generic::array_pattern(std::slice::from_ref(terminal)).unwrap();
+    assert_eq!(fp.pads[3].position.x, mm(7.62));
+    assert!((fp.details.assembly[0].y + mm(4.1)).abs() <= 1);
+    for a in examples {
+        let fp = generic::array_pattern(std::slice::from_ref(&a)).unwrap();
+        let p = &fp.pads[0];
+        match a.guide.unwrap() {
+            Dip => {
+                assert_eq!(p.position, Point::new(mm(-3.81), mm(7.62)));
+                assert_eq!(fp.pads[6].position, Point::new(mm(-3.81), mm(-7.62)));
+                assert_eq!(fp.pads[7].position, Point::new(mm(3.81), mm(-7.62)));
+                assert_eq!(fp.pads[13].position, Point::new(mm(3.81), mm(7.62)));
+            }
+            Sip | Socket => assert_eq!(
+                p.position,
+                Point::new(mm(-1.27 * (fp.pads.len() - 1) as f64), 0)
+            ),
+            Axial => assert_eq!((p.position.x, p.drill), (mm(-5.08), mm(0.9))),
+            Radial => assert_eq!(
+                (p.position.x, a.body.unwrap().mark),
+                (mm(-2.5), PackageMark::Positive)
+            ),
+            g @ (Soic | Sop | Tssop) => {
+                let (span, pitch, length, width) = match g {
+                    Soic => (5.4, 1.27, 1.6, 0.65),
+                    Sop => (6., 1.27, 1.8, 0.65),
+                    _ => (5.8, 0.65, 1.5, 0.35),
+                };
+                assert_eq!(p.position.x, mm(-span / 2.));
+                assert!((p.position.y - fp.pads[1].position.y - mm(pitch)).abs() <= 1);
+                assert_eq!((p.width, p.height, p.drill), (mm(length), mm(width), 0));
+            }
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn guided_presets_match_inventory_and_reopen() {
+    for f in generic::ALL {
+        let mut s = f.draft();
+        for a in generic::guides(f, &s.package) {
+            s.arrays = vec![a];
+            s.part()
+                .unwrap_or_else(|err| panic!("{} {:?}: {err}", f.name, s.arrays[0].guide));
+        }
+    }
+    let mut e = Engine::new(fixture::empty_project("guided"));
+    let mut s = generic::family("quadamp").unwrap().draft();
+    s.arrays = vec![
+        generic::guides(generic::family("quadamp").unwrap(), &s.package)
+            .into_iter()
+            .find(|a| a.guide == Some(generic::PackageGuide::Tssop))
+            .unwrap(),
+    ];
+    s.ratings.reviewed = true;
+    add(&mut e, s.clone(), "U1");
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("guided.edaproj");
+    save_all(&file, e.snapshot()).unwrap();
+    let state = load_project(&file).unwrap();
+    let saved = Spec::from_component(&state, &state.schematic.components[0]).unwrap();
+    assert_eq!(saved.arrays, s.arrays);
+    assert_eq!(saved.footprint().unwrap(), s.footprint().unwrap());
+    s.arrays[0].rows = 8;
+    assert!(s.part().is_err());
+}

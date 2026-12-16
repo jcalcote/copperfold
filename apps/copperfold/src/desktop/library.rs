@@ -584,30 +584,40 @@ pub(super) fn preview_models(
             }
         }
     });
-    ui.horizontal_wrapped(|ui| {
-        let mut pins: Vec<_> = symbol.pins.iter().collect();
-        if fp.details.pad_arrays.is_empty() {
-            pins.sort_by(|a, b| a.number.cmp(&b.number));
-        }
-        for pin in pins {
-            if ui
-                .selectable_label(
-                    selected_pin.is_some_and(|p| p.id == pin.id),
-                    format!(
-                        "{} = {}",
-                        pin.name,
-                        pin.pad_numbers()
-                            .map(String::as_str)
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    ),
-                )
-                .clicked()
-            {
-                *selected = Some(pin.number.clone());
+    let mut mapping = |ui: &mut egui::Ui| {
+        ui.horizontal_wrapped(|ui| {
+            let mut pins: Vec<_> = symbol.pins.iter().collect();
+            if fp.details.pad_arrays.is_empty() {
+                pins.sort_by(|a, b| a.number.cmp(&b.number));
             }
-        }
-    });
+            for pin in pins {
+                if ui
+                    .selectable_label(
+                        selected_pin.is_some_and(|p| p.id == pin.id),
+                        format!(
+                            "{} = {}",
+                            pin.name,
+                            pin.pad_numbers()
+                                .map(String::as_str)
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        ),
+                    )
+                    .clicked()
+                {
+                    *selected = Some(pin.number.clone());
+                }
+            }
+        });
+    };
+    if symbol.pins.len() > 32 {
+        egui::ScrollArea::vertical()
+            .id_salt("pin mapping")
+            .max_height(82.)
+            .show(ui, mapping);
+    } else {
+        mapping(ui);
+    }
     if let Some(p) = fp
         .pads
         .iter()

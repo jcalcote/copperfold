@@ -86,6 +86,8 @@ def render(data):
                     f'{w*mm:.2f} × {h*mm:.2f} mm · {drill}</p><footer>{kinds}</footer></article>')
     presets = {k: v["array"] for k, v in data["patterns"].items() if v["array"]}
     wizard = (ROOT / "scripts/array_wizard.html").read_text(encoding="utf8")
+    guides = {g["label"]: g["array"] for g in data["guides"]}
+    wizard = wizard.replace("/*GUIDES*/", json.dumps(guides))
     return (HTML.replace("<!--rows-->", "\n".join(rows))
             .replace("<!--wizard-->", wizard.replace("/*PRESETS*/", json.dumps(presets))))
 

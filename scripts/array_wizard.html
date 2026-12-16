@@ -23,6 +23,7 @@
 <div id="wizard" hidden>
 <div class="tools"><h2 style="margin:0 auto 0 0">Footprint Wizard</h2>
 <button id="closeWizard">Back to catalog</button></div>
+<div class="tools"><label>Guided package <select id="guides"></select></label><span>Choosing a new pattern replaces the draft.</span></div>
 <div class="tools" id="templates"></div>
 <div class="columns">
 <div>
@@ -59,6 +60,10 @@ const examples={
  'Staggered':[{...stock.Row4[0],rows:3,stagger_x_um:1270,omit:"1,6",bga:true}]
 };
 let arrays=[],index=0;
+const guides=/*GUIDES*/;
+$('guides').add(new Option('Choose a pattern…',''));
+for(const key of Object.keys(guides))$('guides').add(new Option(key,key));
+$('guides').onchange=()=>{if($('guides').value)load([guides[$('guides').value]])};
 function button(parent,name,fn,active=false){
  const b=document.createElement('button');b.textContent=name;b.onclick=fn;
  if(active)b.className='active';
@@ -83,10 +88,17 @@ for(const [name,rows] of Object.entries(examples))button('templates',name,()=>lo
 $('stock').add(new Option('Select a preset…',''));
 for(const name of Object.keys(stock))$('stock').add(new Option(name,name));
 $('stock').onchange=()=>{if($('stock').value)load(stock[$('stock').value]);$('stock').value=''};
+function nominal(a){
+ const w=a.columns*a.pitch_x_um,span=(a.rows-1)*a.pitch_y_um;
+ const dims={header:[w,a.rows*a.pitch_y_um],socket:[w,span+3000],terminal:[w,0],sip:[w,0],dip:[0,span+2540],soic:[0,span+1200],sop:[0,span+1400],tssop:[0,span+1100]};
+ return (dims[a.guide]||[0,0]).map(x=>Math.min(500000,x));
+}
 function controls(){
  const a=arrays[index];
  for(const [k,v] of Object.entries({ring_um:0,start_mdeg:0,spacing_mdeg:0,rotate_items:false,stagger_x_um:0,stagger_y_um:0,bga:false,names:'',omit:''}))a[k]??=v;
+ $('guides').value=Object.keys(guides).find(k=>guides[k].guide===a.guide)||'';
  $('tabs').replaceChildren();
+ if(!a.guide){
  arrays.forEach((_,i)=>button('tabs','Array '+(i+1),()=>{index=i;controls()},index===i));
  if(arrays.length<16)button('tabs','+ Array',()=>{
    const first=1+arrays.reduce((n,b)=>n+(b.mount==='non_plated'?0:b.rows*b.columns),0);
@@ -95,6 +107,7 @@ function controls(){
    controls();
  });
  if(arrays.length>1)button('tabs','Remove',()=>{const body=arrays[0].body;arrays.splice(index,1);arrays[0].body=body;index=Math.min(index,arrays.length-1);controls()});
+ }
  $('fields').replaceChildren();
  function field(k,title,opts,a=arrays[index]){
    const label=document.createElement('label');
@@ -110,8 +123,21 @@ function controls(){
    if(bool)label.append(el,' '+title);else label.append(title,el);
    $('fields').append(label);
    el.oninput=()=>{
+     const previous=nominal(a);
      a[k]=bool?el.checked:typeof a[k]==='number'?Number(el.value)*scale:el.value;
      if(scale===1000)a[k]=Math.round(a[k]);
+     if(k==='ring_um'&&a[k]<=0){
+       a[k]=1;
+       el.value=0.001;
+     }
+     if(a.guide&&!a.body.round){
+       const sizes=nominal(a);
+       ['width_um','height_um'].forEach((n,i)=>{
+         if(a.body[n]===previous[i]){
+           a.body[n]=sizes[i];$('body-'+n).value=sizes[i]/1000;
+         }
+       });
+     }
      if(a===arrays[0].body){
        if(a.round)a.height_um=a.width_um;
        if(k==='round')controls();else draw();
@@ -123,6 +149,22 @@ function controls(){
      if(k==='shape'||k==='mount'||k==='bga')controls();else draw();
    };
  }
+ if(a.guide){
+   button('tabs','Edit as arrays',()=>{delete a.guide;controls()});
+   if(['header','socket'].includes(a.guide)){
+     field('columns','Columns');field('rows','Rows');
+     field('pitch_x_um','Pitch X');field('pitch_y_um','Pitch Y');
+   }else if(['terminal','sip'].includes(a.guide)){
+     field('columns','Pins');field('pitch_x_um','Pitch');
+   }else if(['axial','radial'].includes(a.guide)){
+     field('pitch_x_um','Lead spacing');
+   }else{
+     field('rows','Pins per side');field('pitch_y_um','Pitch');
+     field('pitch_x_um','Row span');
+   }
+   if(a.mount==='smd'){field('width_um','Land length');field('height_um','Width')}
+   else{field('width_um','Pad diameter');field('drill_um','Drill')}
+ }else{
  const ring=a.ring_um>0;
  button('tabs','Grid',()=>{a.ring_um=0;controls()},!ring);
  button('tabs','Circular',()=>{if(!ring)Object.assign(a,{ring_um:5000,columns:a.rows*a.columns,rows:1,numbering:'rows',bga:false,stagger_x_um:0,stagger_y_um:0});controls()},ring);
@@ -152,8 +194,9 @@ function controls(){
  }
  field('x_um','Center X');field('y_um','Center Y');
  field('rotation','Rotation',{0:'0°',90:'90°',180:'180°',270:'270°'});field('mirror','Mirror X');
+ }
  const b=arrays[0].body;
- button('fields',b?'Remove package body':'+ Package body',()=>{
+ if(!a.guide)button('fields',b?'Remove package body':'+ Package body',()=>{
    if(b)delete arrays[0].body;
    else arrays[0].body={width_um:6000,height_um:3500,x_um:0,y_um:0,round:false,courtyard_um:250,clearance_um:200,mark:'pin_one'};
    controls();
@@ -180,6 +223,7 @@ function layout(list){
    const {columns:c,rows:r,rotation:t,numbering:order}=a;
    const hole=a.mount==='non_plated',smd=a.mount==='smd',turn=t===90||t===270;
    check(Number.isInteger(c)&&Number.isInteger(r)&&c>0&&r>0&&(total+=c*r)<=1024,'Use 1–1024 positions in total.');
+   check(!a.guide||order!=='counterclockwise'||r>=2,'Use at least two pins per side.');
    check(order!=='counterclockwise'||r===2||c===2,'Counterclockwise needs two rows or two columns.');
    check(a.pitch_x_um>=0&&a.pitch_y_um>=0&&Math.max(a.pitch_x_um,a.pitch_y_um,Math.abs(a.x_um),Math.abs(a.y_um))<=500000,'Check pitch and offset (maximum 500 mm).');
    const d=smd?0:a.drill_um,slot=smd?0:(a.slot_um||d);
@@ -192,10 +236,11 @@ function layout(list){
    check(hole||smd||(w-dw>=250&&h-dh>=250),'Allow 0.125 mm copper around the drill or slot.');
    if(turn){[w,h]=[h,w];[dw,dh]=[dh,dw]}
    const words=s=>(s||'').split(/[,\s]+/).filter(Boolean);
-   const skips=words(a.omit).map(Number),omit=new Set(skips),names=words(a.names);
+   const skips=words(a.omit).map(v=>/^\d+$/.test(v)?Number(v):NaN),omit=new Set(skips),names=words(a.names);
    check(omit.size===skips.length&&omit.size<c*r&&skips.every(i=>Number.isInteger(i)&&i>0&&i<=c*r),'Check omitted sites (count from 1 by row).');
    check(!names.length||(!hole&&!a.bga&&names.length===c*r-omit.size&&names.every(n=>/^[a-zA-Z0-9_]{1,18}$/.test(n))),'Provide one name per populated pad.');
    const step=a.spacing_mdeg||360000/c;
+   check(Math.abs(a.start_mdeg||0)<=360000&&Math.abs(a.spacing_mdeg||0)<=360000,'Angles must be within ±360°.');
    check(!a.ring_um||(a.ring_um>0&&a.ring_um<=500000&&Math.abs(step)<=360000&&Math.abs(a.start_mdeg||0)<=360000),'Check radius and angles.');
    check(!a.ring_um||!a.rotate_items||step%90000===0||((hole||a.shape==='circle')&&slot===d),'Rotate items requires round pads without slots or 90° steps.');
    check(Math.max(Math.abs(a.stagger_x_um||0),Math.abs(a.stagger_y_um||0))<=500000,'Stagger exceeds 500 mm.');
@@ -302,7 +347,7 @@ function draw(){
   for(const {x,y,w,h,d,dw,dh,name,rad} of pads){
     if(name)shape('rect',{x:x-w/2,y:-y-h/2,width:w,height:h,rx:rad,fill:'#e8a06b'});
     if(d)shape('rect',{x:x-dw/2,y:-y-dh/2,width:dw,height:dh,rx:d/2,fill:'#0a1521',stroke:name?'none':'white','stroke-width':35});
-    if(name)shape('text',{x,y:-y,'font-size':Math.min(w,h)*Math.min(.40,1.1/name.length),fill:d?'white':'#172c43','text-anchor':'middle','dominant-baseline':'central'},name);
+    if(name)shape('text',{x,y:-y,'font-size':Math.min((d ? .40 : .65)*Math.min(w,h),1.2*w/name.length),fill:d?'white':'#172c43','text-anchor':'middle','dominant-baseline':'central'},name);
   }
   const first=pads.find(p=>p.name);
   if(art){

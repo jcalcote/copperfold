@@ -154,7 +154,13 @@ impl DesktopApp {
                     }
                 });
                 if !spec.arrays.is_empty() {
-                    super::pad_arrays::editor(ui, &mut spec.arrays, &mut self.offline.array_index);
+                    super::pad_arrays::editor(
+                        ui,
+                        &mut spec.arrays,
+                        &mut self.offline.array_index,
+                        family,
+                        &spec.package,
+                    );
                 }
                 if matches!(family.key, "r" | "c" | "l") {
                     ui.horizontal_wrapped(|ui| {

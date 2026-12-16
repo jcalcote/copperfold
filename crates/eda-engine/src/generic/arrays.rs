@@ -151,6 +151,7 @@ pub fn array_pattern(arrays: &[PadArray]) -> Result<Footprint> {
             "Pad list too long"
         );
     }
+    super::guides::validate(arrays)?;
     let key = format!("array-v1-{:x}", Sha256::digest(serde_json::to_vec(arrays)?));
     let mut fp = pattern("TestPad")?;
     let proto = fp.pads.remove(0);

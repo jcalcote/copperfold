@@ -875,11 +875,28 @@ pub enum PackageMark {
     Negative,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PackageGuide {
+    Header,
+    Socket,
+    Terminal,
+    Axial,
+    Radial,
+    Dip,
+    Sip,
+    Soic,
+    Sop,
+    Tssop,
+}
+
 /// One grid or circular array. All lengths and offsets are integer micrometers.
 /// Dimensions and pitch refer to the unrotated top view.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct PadArray {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub guide: Option<PackageGuide>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub body: Option<PackageBody>,
     pub columns: u16,
@@ -927,6 +944,7 @@ fn is_default<T: Default + PartialEq>(v: &T) -> bool {
 impl Default for PadArray {
     fn default() -> Self {
         Self {
+            guide: None,
             body: None,
             columns: 1,
             rows: 1,

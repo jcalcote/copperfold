@@ -121,7 +121,7 @@ Implemented 2026-12-16. [Design rationale and Altium references](../adr/0034-gen
 - 1–16 arrays, at most 1,024 positions including holes, with at least one electrical pad. Fixed families require the exact numbered pad set. Headers, socket strips and terminals derive their pins from array order. The first designator is a positive integer optionally preceded by up to eight ASCII letters. Numbering increments within each array. Leading zeros are normalized.
 - Local X points right and Y up. By row starts at upper left and runs right. By column starts at upper left and runs down. Snake modes reverse every alternate pass. Counterclockwise requires two columns or two rows. It starts down the left column or along the bottom row. Mirror X reverses local X before counterclockwise rotation in 90° increments, then the center offset is applied.
 - Dimensions are in mm with 0.001 mm input resolution. Pad width and height range from 0.05 to 50 mm. Drill diameter ranges from 0.1 to 50 mm. Plated slots use drill as their minor diameter. Non-plated holes are round. Zero slot length means no slot. Zero corner radius selects the default rounded-rectangle radius. Rectangular first pad overrides that pad's shape.
-- Envelope checks reject touching or overlapping bounding rectangles, even where rounded corners could fit. The wizard enforces at least 0.125 mm nominal drill margin per side and ±500 mm bounds. Board DRC and device-specific verification still apply. No connector housing, mating direction, courtyard, STEP body or IPC compliance is inferred from the lands.
+- Envelope checks reject touching or overlapping bounding rectangles, even where rounded corners could fit. The wizard enforces at least 0.125 mm nominal drill margin per side and ±500 mm bounds. Board DRC and device-specific verification still apply. Optional body dimensions generate assembly, courtyard and silk references. Verify the housing and mating direction. STEP generation and IPC calculations are separate work.
 
 ### API and interactive atlas
 
@@ -150,3 +150,22 @@ Enable **Package body** for a round or rectangular housing. Enter actual dimensi
 The triangle points toward pad 1, falling back to the first populated land. A plus or minus refers to the first populated land. The mark is placed beyond the nearer left or right edge of the combined envelope. The rectangular courtyard expands the union of the housing, pad and bore bounds. Printed marks can extend outside it. Check mating clearance and marks against the actual part.
 
 For MCP use `spec.arrays[0].body` with `width_um`, `height_um`, `x_um`, `y_um`, `round`, `courtyard_um`, `clearance_um` and `mark` (none, pin_one, positive or negative). Settings apply in footprint coordinates. See [ADR 0035](../adr/0035-footprint-artwork.md).
+
+### Guided patterns
+
+Reviewed 2026-12-16 against the public [Altium Footprint Wizard](https://www.altium.com/documentation/altium-designer/components-libraries/creating-pcb-footprint). This is the direct-dimension workflow. Copperfold adapts the pattern pages to a live form inside the generic component dialog. The standalone PCB library Tools command and IPC calculations are tracked separately in the [roadmap](../plans/footprint-wizards.md).
+
+Select **Footprint Wizard → Pattern**. Choosing a different guide replaces the draft with nominal dimensions. Check the selected device drawing before accepting any values. The choices depend on contact inventory. An available choice establishes a possible numbered mapping, without establishing that the device is sold in that package.
+
+| Pattern | Inputs and top-view numbering |
+| --- | --- |
+| Pin header and socket strip | Dynamic columns and rows, independent pitches. Number down each column from upper left. |
+| Terminal block | Dynamic count, default 5.08 mm pitch, individual housing width, height and offsets. |
+| Axial and radial | Fixed pair, lead spacing, diameter and drill. Radial starts round. Positive first pad is suggested for polarized capacitors and cells. Review polarity manually. |
+| SIP | Single row, pin 1 at left. Fixed symbols retain count. Dynamic strips can change count. |
+| DIP | Fixed even count from the symbol. Span is between row centers. Start upper left, travel down the left and up the right. |
+| SOIC, SOP and TSSOP | Same ordering as DIP. Specify center span, pitch, land length across the span and land width along the row. |
+
+Changing contact dimensions adjusts axes that still match the nominal housing suggestion. An explicit different value stays fixed. Body dimensions and offsets remain independently editable. **Edit as arrays** keeps the geometry and removes the guide constraints. **Use standard package** discards the draft. Cancel or Esc abandons pending changes. Review the mapping, place and save. Reopen with **Properties → Configure Generic** and apply board changes through ECO.
+
+The offline atlas **Guided package** menu offers all ten examples independent of a schematic and supports changing the example pin count. MCP returns ready-to-edit `guided_presets` per search result. Send one entry inside `spec.arrays` with its body and guide fields intact. MCP dimensions are explicit. Remove `guide` for manual changes to topology, numbering or construction.
