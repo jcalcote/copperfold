@@ -97,3 +97,7 @@ The generic battery has four separate alternating long and short plates. Only th
 ### Logic and wave artwork · 2026-12-16
 
 The ANSI two-input gate bases measure 30 units high and 15 units wide before the front curves begin. AND and NAND have a semicircular front. OR, NOR, XOR and XNOR have two circular arcs meeting at a point, a concave input arc and, for exclusive gates, a second input arc. Numbered leads end at the outer edge of the graphic and continue to the curved body as artwork. The two ANSI fuse types and the AC source use two opposite semicircles meeting at the center. IEC rectangular alternatives retain their original geometry. These proportions follow project review within the [Altium symbol drawing model](https://www.altium.com/documentation/altium-designer/components-libraries/creating-schematic-symbol), reviewed 2026-12-16.
+
+### Resettable fuse · 2026-12-16
+
+Only the resettable fuse adds a diagonal PTC mark with short horizontal ends crossing the ANSI wave or IEC rectangle. This is a Copperfold convention informed by the [KiCad Device library](https://kicad.github.io/symbols/Device) and its Polyfuse symbol. The [Altium symbol authoring reference](https://www.altium.com/documentation/altium-designer/components-libraries/creating-schematic-symbol) does not establish a particular resettable fuse drawing. Pin numbers and electrical anchors stay fixed.

@@ -826,3 +826,29 @@ fn ansi_logic_gates_have_round_fronts_and_connected_inputs() {
         }
     }
 }
+
+#[test]
+fn resettable_fuse_adds_only_the_ptc_mark_in_both_modes() {
+    let symbol = |key| generic::family(key).unwrap().part("1812").unwrap().symbol;
+    let ordinary = symbol("fuse");
+    let resettable = symbol("poly");
+    let mark =
+        [(-10, 7), (-7, 7), (7, -7), (10, -7)].map(|(x, y)| Point::new(x * 100_000, y * 100_000));
+    for iec in [false, true] {
+        let base = generic::display_symbol(&ordinary, iec);
+        let marked = generic::display_symbol(&resettable, iec);
+        let mut paths: Vec<_> = marked
+            .artwork
+            .iter()
+            .map(|s| s.vertices.as_slice())
+            .collect();
+        assert_eq!(paths.iter().filter(|p| **p == mark).count(), 1);
+        paths.retain(|p| *p != mark);
+        assert!(
+            paths
+                .into_iter()
+                .eq(base.artwork.iter().map(|s| s.vertices.as_slice()))
+        );
+        assert_eq!(marked.pins, resettable.pins);
+    }
+}

@@ -297,10 +297,16 @@ impl Drawing<'_> {
                     self.line(&[(-10, -6), (10, -6)])
                 }
             }
-            "fuse" if !self.iec => self.wave(500_000),
             "fuse" | "bead" | "jumper" => {
-                self.line(&[(-10, 0), (10, 0)]);
-                self.line(&[(-8, -3), (8, -3), (8, 3), (-8, 3), (-8, -3)]);
+                if g == "fuse" && !self.iec {
+                    self.wave(500_000);
+                } else {
+                    self.line(&[(-10, 0), (10, 0)]);
+                    self.line(&[(-8, -3), (8, -3), (8, 3), (-8, 3), (-8, -3)]);
+                }
+                if f.key == "poly" {
+                    self.line(&[(-10, 7), (-7, 7), (7, -7), (10, -7)]);
+                }
             }
             "photo" if f.key == "phototransistor" => {
                 // The physical contacts remain emitter 1 at right, collector 2 at left.
