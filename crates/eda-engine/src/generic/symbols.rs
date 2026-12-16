@@ -188,14 +188,32 @@ impl Drawing<'_> {
         self.stroke(upper.chain(lower).collect());
     }
     // Keep each turn separate so the cusp does not acquire a long miter join.
-    fn winding(&mut self, orient: impl Fn(i64, i64) -> Point) {
-        const R: i64 = 250_000;
-        for center in [-3 * R, -R, R, 3 * R] {
+    fn winding(&mut self, radius: i64, orient: impl Fn(i64, i64) -> Point) {
+        for center in [-3 * radius, -radius, radius, 3 * radius] {
             self.stroke(
-                Self::semicircle(center, R)
+                Self::semicircle(center, radius)
                     .map(|(x, y)| orient(x, y))
                     .collect(),
             );
+        }
+    }
+    fn relay_coil(&mut self, left: i64, top: i64, right: i64) {
+        let bottom = top + 10;
+        if self.iec {
+            self.line(&[
+                (left, top),
+                (right, top),
+                (right, bottom),
+                (left, bottom),
+                (left, top),
+            ]);
+        } else {
+            let x = left + 9;
+            for y in [top, bottom] {
+                self.line(&[(left, y), (x, y)]);
+            }
+            let center = point((x, top + 5));
+            self.winding(125_000, |y, rise| Point::new(center.x + rise, center.y + y));
         }
     }
     // The straight edges run from x = -15 to 0 on a 30-unit high body.
@@ -292,7 +310,7 @@ impl Drawing<'_> {
                 }
             }
             "coil" | "core" => {
-                self.winding(|x, rise| Point::new(x, -rise));
+                self.winding(250_000, |x, rise| Point::new(x, -rise));
                 if g == "core" {
                     self.line(&[(-10, -6), (10, -6)])
                 }
@@ -581,26 +599,7 @@ impl Drawing<'_> {
                     ((30, -10), (8, -10)),
                     ((30, -20), (17, -20)),
                 ];
-                if self.iec {
-                    self.line(&[(-19, -20), (-8, -20), (-8, -10), (-19, -10), (-19, -20)])
-                } else {
-                    self.line(&[
-                        (-19, -20),
-                        (-15, -20),
-                        (-12, -22),
-                        (-10, -20),
-                        (-10, -18),
-                        (-12, -17),
-                        (-10, -16),
-                        (-10, -14),
-                        (-12, -13),
-                        (-10, -12),
-                        (-10, -10),
-                        (-12, -8),
-                        (-15, -10),
-                        (-19, -10),
-                    ])
-                }
+                self.relay_coil(-19, -20, -8);
                 self.line(&[(-8, 10), (-17, 0)]);
                 self.line(&[(8, -10), (17, 0)]);
                 for x in [-6, -1, 4] {
@@ -621,26 +620,7 @@ impl Drawing<'_> {
                 // Preserve the left COM on the changeover package.
                 let changeover = n == 5;
                 self.ends = vec![((-40, -10), (-22, -10)), ((-40, 0), (-22, 0))];
-                if self.iec {
-                    self.line(&[(-22, -10), (-10, -10), (-10, 0), (-22, 0), (-22, -10)]);
-                } else {
-                    self.line(&[
-                        (-22, -10),
-                        (-18, -10),
-                        (-15, -12),
-                        (-13, -10),
-                        (-13, -8),
-                        (-15, -7),
-                        (-13, -6),
-                        (-13, -4),
-                        (-15, -3),
-                        (-13, -2),
-                        (-13, 0),
-                        (-15, 2),
-                        (-18, 0),
-                        (-22, 0),
-                    ]);
-                }
+                self.relay_coil(-22, -10, -10);
                 for x in [-8, -3, 2, 7] {
                     self.line(&[(x, -5), (x + 2, -5)])
                 }
@@ -675,7 +655,7 @@ impl Drawing<'_> {
                 ];
                 for side in [-1, 1] {
                     self.line(&[(side, -10), (side, 10)]);
-                    self.winding(|y, rise| Point::new(side * (600_000 - rise), y));
+                    self.winding(250_000, |y, rise| Point::new(side * (600_000 - rise), y));
                 }
             }
             "test" => {

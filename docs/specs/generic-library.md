@@ -101,3 +101,7 @@ The ANSI two-input gate bases measure 30 units high and 15 units wide before the
 ### Resettable fuse · 2026-12-16
 
 Only the resettable fuse adds a diagonal PTC mark with short horizontal ends crossing the ANSI wave or IEC rectangle. This is a Copperfold convention informed by the [KiCad Device library](https://kicad.github.io/symbols/Device) and its Polyfuse symbol. The [Altium symbol authoring reference](https://www.altium.com/documentation/altium-designer/components-libraries/creating-schematic-symbol) does not establish a particular resettable fuse drawing. Pin numbers and electrical anchors stay fixed.
+
+### Relay coils · 2026-12-16
+
+SPST, SPDT and DPDT generic relays use the [magnetic symbol](#magnetic-symbols--2026-12-16) winding method at half the radius for the smaller coil terminal spacing. The four semicircles face the mechanical linkage. IEC coil rectangles and all pin assignments remain unchanged.

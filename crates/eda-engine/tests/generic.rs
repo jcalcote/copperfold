@@ -852,3 +852,49 @@ fn resettable_fuse_adds_only_the_ptc_mark_in_both_modes() {
         assert_eq!(marked.pins, resettable.pins);
     }
 }
+
+#[test]
+fn relay_windings_span_the_coil_terminals_in_ansi_only() {
+    for key in ["relay", "relay5", "relay8"] {
+        let f = generic::family(key).unwrap();
+        let s = f.part(&f.draft().package).unwrap().symbol;
+        let ansi = generic::display_symbol(&s, false);
+        let iec = generic::display_symbol(&s, true);
+        let turns = |symbol: &eda_model::Symbol| {
+            symbol
+                .artwork
+                .iter()
+                .filter(|l| l.vertices.len() > 20 && l.vertices.first() != l.vertices.last())
+                .map(|l| l.vertices.clone())
+                .collect::<Vec<_>>()
+        };
+        assert!(turns(&iec).is_empty());
+        let arcs = turns(&ansi);
+        assert_eq!(arcs.len(), 4);
+        let start = arcs[0][0];
+        for (i, arc) in arcs.iter().enumerate() {
+            let top = start.y + i as i64 * 250_000;
+            assert_eq!(arc[0], Point::new(start.x, top));
+            assert_eq!(
+                arc[arc.len() / 2],
+                Point::new(start.x + 125_000, top + 125_000)
+            );
+            assert_eq!(*arc.last().unwrap(), Point::new(start.x, top + 250_000));
+        }
+        for pin in &ansi.pins[..2] {
+            let end = ansi
+                .artwork
+                .iter()
+                .find(|l| l.vertices.first() == Some(&pin.position))
+                .unwrap()
+                .vertices[1];
+            assert!(
+                ansi.artwork
+                    .iter()
+                    .any(|l| l.vertices == [end, Point::new(start.x, pin.position.y)])
+            );
+        }
+        assert_eq!(start.y, ansi.pins[0].position.y);
+        assert_eq!(start.y + 1_000_000, ansi.pins[1].position.y);
+    }
+}
