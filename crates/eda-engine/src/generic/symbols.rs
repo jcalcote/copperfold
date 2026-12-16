@@ -1,4 +1,92 @@
 use super::*;
+use eda_model::schematic::{SymbolText, TextAnchor};
+use std::borrow::Cow;
+
+pub fn has_modes(f: &Family) -> bool {
+    matches!(
+        f.glyph,
+        "r" | "ntc"
+            | "ptc"
+            | "ldr"
+            | "pot"
+            | "mov"
+            | "polar"
+            | "fuse"
+            | "switch"
+            | "button"
+            | "dpdt"
+            | "dip4"
+            | "relay8"
+            | "spdt"
+            | "relay"
+            | "and"
+            | "nand"
+            | "or"
+            | "nor"
+            | "xor"
+            | "xnor"
+            | "not"
+            | "buffer"
+            | "tri"
+            | "schmitt"
+    )
+}
+
+/// Only replace display primitives. A library definition with different pin
+/// anchors cannot use this template, even if it advertises the same family.
+pub fn display_symbol(symbol: &Symbol, iec: bool) -> Cow<'_, Symbol> {
+    let Some(f) = family_of(symbol).filter(|f| has_modes(f)) else {
+        return Cow::Borrowed(symbol);
+    };
+    // Standard project artwork is already the ANSI representation for these.
+    if !iec
+        && !matches!(
+            f.glyph,
+            "polar" | "fuse" | "relay" | "dpdt" | "dip4" | "relay8"
+        )
+    {
+        return Cow::Borrowed(symbol);
+    }
+    let key = format!("{}.{}", f.key, if iec { "iec" } else { "ansi" });
+    let mut d = Drawing {
+        key: &key,
+        iec,
+        lines: vec![],
+        ends: vec![],
+        text: vec![],
+    };
+    let mut offset = None;
+    if d.device(f, symbol.pins.len(), &[]) {
+        offset = Some(180_000)
+    }
+    if !d
+        .ends
+        .iter()
+        .map(|(p, _)| point(*p))
+        .eq(symbol.pins.iter().map(|p| p.position))
+    {
+        return Cow::Borrowed(symbol);
+    }
+    for (a, b) in std::mem::take(&mut d.ends) {
+        d.line(&[a, b]);
+    }
+    // Carry a designer's explicit body fill decision across equivalent gates.
+    if let Some(old) = symbol
+        .artwork
+        .iter()
+        .find(|s| s.ink.local && s.vertices.len() > 2)
+        && let Some(body) = d.lines.iter_mut().find(|s| s.ink.background)
+    {
+        body.ink = old.ink;
+        body.filled = old.filled;
+    }
+    Cow::Owned(Symbol {
+        artwork: d.lines,
+        annotations: d.text,
+        pin_name_offset: offset,
+        ..symbol.clone()
+    })
+}
 use eda_model::schematic::{ElectricalType as E, SymbolStroke};
 type XY = (i64, i64);
 fn point((x, y): XY) -> Point {
@@ -6,10 +94,25 @@ fn point((x, y): XY) -> Point {
 }
 struct Drawing<'a> {
     key: &'a str,
+    iec: bool,
+    text: Vec<SymbolText>,
     lines: Vec<SymbolStroke>,
     ends: Vec<(XY, XY)>,
 }
 impl Drawing<'_> {
+    fn label(&mut self, value: &str, pos: XY, height: i64) {
+        self.text.push(SymbolText {
+            value: value.into(),
+            position: point(pos),
+            height: height * 100_000,
+            rotation: 0,
+            horizontal: TextAnchor::Center,
+            vertical: TextAnchor::Center,
+            bold: false,
+            italic: false,
+            spans: vec![],
+        });
+    }
     fn line(&mut self, pts: &[XY]) {
         self.lines.push(SymbolStroke {
             id: id("stroke", self.key, self.lines.len()),
@@ -45,6 +148,10 @@ impl Drawing<'_> {
         );
     }
     fn resistor(&mut self) {
+        if self.iec {
+            self.line(&[(-10, -3), (10, -3), (10, 3), (-10, 3), (-10, -3)]);
+            return;
+        }
         self.line(&[
             (-10, 0),
             (-8, -3),
@@ -111,7 +218,11 @@ impl Drawing<'_> {
                 } else {
                     7
                 };
-                self.line(&[(2, -h), (2, h)]);
+                if g == "polar" && !self.iec {
+                    self.line(&[(4, -7), (3, -5), (2, -2), (2, 0), (2, 2), (3, 5), (4, 7)]);
+                } else {
+                    self.line(&[(2, -h), (2, h)]);
+                }
                 if g == "xtal" {
                     self.line(&[(-1, -5), (1, -5), (1, 5), (-1, 5), (-1, -5)])
                 }
@@ -124,6 +235,18 @@ impl Drawing<'_> {
                 if g == "core" {
                     self.line(&[(-10, -6), (10, -6)])
                 }
+            }
+            "fuse" if !self.iec => {
+                self.line(&[
+                    (-10, 0),
+                    (-8, -3),
+                    (-5, -4),
+                    (-2, -3),
+                    (2, 3),
+                    (5, 4),
+                    (8, 3),
+                    (10, 0),
+                ]);
             }
             "fuse" | "bead" | "jumper" => {
                 self.line(&[(-10, 0), (10, 0)]);
@@ -186,11 +309,19 @@ impl Drawing<'_> {
             }
             "switch" | "button" => {
                 self.pair(6);
-                self.ring(-6, 0, 1);
-                self.ring(6, 0, 1);
+                if !self.iec {
+                    self.ring(-6, 0, 1);
+                    self.ring(6, 0, 1);
+                }
                 if g == "button" {
                     self.line(&[(-7, -3), (7, -3)]);
-                    self.line(&[(0, -3), (0, -7)])
+                    if self.iec {
+                        self.line(&[(0, -3), (0, -5)]);
+                        self.line(&[(0, -7), (0, -9)]);
+                        self.line(&[(-4, -9), (4, -9)]);
+                    } else {
+                        self.line(&[(0, -3), (0, -7)])
+                    }
                 } else {
                     self.line(&[(-6, 0), (6, -6)])
                 }
@@ -199,7 +330,26 @@ impl Drawing<'_> {
             | "schmitt" => {
                 let inverted = matches!(g, "not" | "schmitt" | "nand" | "nor" | "xnor");
                 let single = matches!(g, "not" | "buffer" | "tri" | "schmitt");
-                if single {
+                if self.iec {
+                    self.body(&[(-14, -15), (14, -15), (14, 15), (-14, 15), (-14, -15)]);
+                    self.label(
+                        match g {
+                            "and" | "nand" => "&",
+                            "or" | "nor" => "≥1",
+                            "xor" | "xnor" => "=1",
+                            _ => "1",
+                        },
+                        (0, -6),
+                        9,
+                    );
+                    if g == "schmitt" {
+                        self.line(&[(-6, 7), (-2, 7), (-2, 1), (6, 1)]);
+                        self.line(&[(-6, 7), (2, 7), (2, 1)]);
+                    }
+                    if g == "tri" {
+                        self.line(&[(4, 6), (8, 2), (12, 6), (8, 10), (4, 6)]);
+                    }
+                } else if single {
                     self.body(&[(-12, -14), (12, 0), (-12, 14), (-12, -14)]);
                     if g == "schmitt" {
                         self.line(&[(-10, 3), (-6, 3), (-6, -3), (-2, -3)]);
@@ -236,13 +386,15 @@ impl Drawing<'_> {
                         self.line(&[(-15, -15), (-11, -7), (-10, 0), (-11, 7), (-15, 15)])
                     }
                 }
-                let end = if single { 12 } else { 14 };
-                let shoulder = if matches!(g, "and" | "nand") {
+                let end = if single && !self.iec { 12 } else { 14 };
+                let shoulder = if self.iec {
+                    -14
+                } else if matches!(g, "and" | "nand") {
                     -12
                 } else {
                     -10
                 };
-                let v = if single { 7 } else { 15 };
+                let v = if single && !self.iec { 7 } else { 15 };
                 self.ends = vec![
                     ((-30, -10), (shoulder, -10)),
                     ((-30, 10), (shoulder, 10)),
@@ -251,14 +403,14 @@ impl Drawing<'_> {
                     ((0, -30), (0, -v)),
                 ];
                 if single {
-                    self.ends[1] = ((-30, 0), (-12, 0));
+                    self.ends[1] = ((-30, 0), (if self.iec { -14 } else { -12 }, 0));
                     self.ends[0] = if g == "tri" {
-                        ((-10, -30), (-10, -15))
+                        ((-10, -30), (-10, if self.iec { -19 } else { -15 }))
                     } else {
                         ((-30, -20), (-20, -20))
                     };
                     if g == "tri" {
-                        self.ring(-10, -13, 2)
+                        self.ring(-10, if self.iec { -17 } else { -13 }, 2)
                     }
                 }
                 if inverted {
@@ -287,9 +439,137 @@ impl Drawing<'_> {
                     ((20, 10), (7, 10)),
                 ];
                 self.line(&[(-7, 0), (7, -10)]);
-                for p in [(7, -10), (-7, 0), (7, 10)] {
-                    self.ring(p.0, p.1, 1);
+                if !self.iec {
+                    for p in [(7, -10), (-7, 0), (7, 10)] {
+                        self.ring(p.0, p.1, 1);
+                    }
                 }
+            }
+            "dip4" => {
+                self.ends.clear();
+                for y in [-20, -10, 0, 10] {
+                    self.ends.push(((-30, y), (-7, y)));
+                    self.line(&[(-7, y), (6, y - 6)]);
+                    if !self.iec {
+                        self.ring(-7, y, 1);
+                        self.ring(7, y, 1);
+                    }
+                }
+                for y in [10, 0, -10, -20] {
+                    self.ends.push(((30, y), (7, y)))
+                }
+            }
+            "dpdt" => {
+                self.ends.clear();
+                for sign in [-1, 1] {
+                    for y in [10 * sign, 0, -10 * sign] {
+                        let x = if y == 0 { 6 } else { 16 };
+                        self.ends.push(((30 * sign, y), (x * sign, y)));
+                        if !self.iec {
+                            self.ring(x * sign, y, 1)
+                        }
+                    }
+                    self.line(&[(6 * sign, 0), (16 * sign, 10 * sign)]);
+                }
+                for x in [-5, 0, 5] {
+                    self.line(&[(x, 0), (x + 2, 0)])
+                }
+            }
+            "relay8" => {
+                self.ends = vec![
+                    ((-30, -20), (-19, -20)),
+                    ((-30, -10), (-19, -10)),
+                    ((-30, 0), (-17, 0)),
+                    ((-30, 10), (-8, 10)),
+                    ((30, 10), (0, 10)),
+                    ((30, 0), (17, 0)),
+                    ((30, -10), (8, -10)),
+                    ((30, -20), (17, -20)),
+                ];
+                if self.iec {
+                    self.line(&[(-19, -20), (-8, -20), (-8, -10), (-19, -10), (-19, -20)])
+                } else {
+                    self.line(&[
+                        (-19, -20),
+                        (-15, -20),
+                        (-12, -22),
+                        (-10, -20),
+                        (-10, -18),
+                        (-12, -17),
+                        (-10, -16),
+                        (-10, -14),
+                        (-12, -13),
+                        (-10, -12),
+                        (-10, -10),
+                        (-12, -8),
+                        (-15, -10),
+                        (-19, -10),
+                    ])
+                }
+                self.line(&[(-8, 10), (-17, 0)]);
+                self.line(&[(8, -10), (17, 0)]);
+                for x in [-6, -1, 4] {
+                    self.line(&[(x, -15), (x + 2, -15)])
+                }
+                for y in [-7, -2, 3] {
+                    self.line(&[(-13, y), (-13, y + 2)])
+                }
+                if !self.iec {
+                    for (x, y) in [(-17, 0), (-8, 10), (0, 10), (17, 0), (8, -10), (17, -20)] {
+                        self.ring(x, y, 1)
+                    }
+                }
+                self.plus(-24, -24);
+            }
+            "relay" => {
+                // The four and five pin packages have different physical lead orders.
+                // Preserve the left COM on the changeover package.
+                let changeover = n == 5;
+                self.ends = vec![((-40, -10), (-22, -10)), ((-40, 0), (-22, 0))];
+                if self.iec {
+                    self.line(&[(-22, -10), (-10, -10), (-10, 0), (-22, 0), (-22, -10)]);
+                } else {
+                    self.line(&[
+                        (-22, -10),
+                        (-18, -10),
+                        (-15, -12),
+                        (-13, -10),
+                        (-13, -8),
+                        (-15, -7),
+                        (-13, -6),
+                        (-13, -4),
+                        (-15, -3),
+                        (-13, -2),
+                        (-13, 0),
+                        (-15, 2),
+                        (-18, 0),
+                        (-22, 0),
+                    ]);
+                }
+                for x in [-8, -3, 2, 7] {
+                    self.line(&[(x, -5), (x + 2, -5)])
+                }
+                if changeover {
+                    self.ends.extend([
+                        ((-40, 10), (10, 10)),
+                        ((40, 0), (18, 0)),
+                        ((40, -10), (18, -10)),
+                    ]);
+                    self.line(&[(10, 10), (10, -10), (18, -10)]);
+                    self.label("NC", (25, -14), 5);
+                    self.label("NO", (25, 4), 5);
+                } else {
+                    self.ends
+                        .extend([((40, 0), (10, 0)), ((40, -10), (18, -10))]);
+                    self.line(&[(10, 0), (14, -10)]);
+                }
+                if !self.iec {
+                    self.ring(18, -10, 1);
+                    if changeover {
+                        self.ring(18, 0, 1)
+                    }
+                }
+                self.plus(-27, -14);
             }
             "xfmr" => {
                 self.ends = vec![
@@ -383,6 +663,8 @@ pub fn draw(s: &mut Symbol, f: &Family, key: &str, n: usize) {
     };
     let mut d = Drawing {
         key,
+        iec: false,
+        text: vec![],
         lines: vec![],
         ends: vec![],
     };
@@ -426,4 +708,5 @@ pub fn draw(s: &mut Symbol, f: &Family, key: &str, n: usize) {
         s.pins.push(pin);
     }
     s.artwork = d.lines;
+    s.annotations = d.text;
 }

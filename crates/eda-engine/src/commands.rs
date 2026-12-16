@@ -375,6 +375,10 @@ pub enum Command {
         field: CaptionField,
         position: Option<Coordinate>,
     },
+    SetSymbolMode {
+        component_id: Id,
+        mode: crate::generic::SymbolMode,
+    },
     SetPartOptions {
         component_id: Id,
         options: eda_model::schematic::PartOptions,
@@ -2891,6 +2895,27 @@ pub(crate) fn apply(
                 },
                 vec![],
             ))
+        }
+        Command::SetSymbolMode { component_id, mode } => {
+            let c = state
+                .schematic
+                .components
+                .iter_mut()
+                .find(|c| c.id == component_id)
+                .ok_or(EngineError::UnknownId)?;
+            let family = state
+                .symbols
+                .symbols
+                .iter()
+                .find(|s| s.id == c.symbol_id)
+                .and_then(crate::generic::family_of);
+            if !family.is_some_and(crate::generic::has_modes) {
+                return Err(EngineError::LibraryImport(
+                    "No alternate display mode for this symbol".into(),
+                ));
+            }
+            c.part_options.symbol_mode = mode;
+            Ok((vec![component_id], vec![state.schematic.id], vec![]))
         }
         Command::SetPartOptions {
             component_id,

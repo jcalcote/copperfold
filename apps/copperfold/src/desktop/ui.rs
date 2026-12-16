@@ -2130,7 +2130,11 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                 let chosen = self.placement_footprint.unwrap_or(origin.footprint_id);
                 if let Some(fp) = state.footprints.footprints.iter().find(|f| f.id == chosen) {
                     ui.collapsing("Preview models", |ui| {
-                        super::library::preview_models(ui, symbol, fp, &mut self.preview_pin);
+                        let display = eda_engine::generic::display_symbol(
+                            symbol,
+                            self.preferences.iec_symbols,
+                        );
+                        super::library::preview_models(ui, &display, fp, &mut self.preview_pin);
                     });
                 }
             }
@@ -2309,7 +2313,8 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                     .find(|component| Some(component.id) == self.selection.single())
                     .filter(|_| self.tool != Tool::Component)
                 {
-                    if let Some(spec) = eda_engine::generic::Spec::from_component(&state, component)
+                    if let Some(mut spec) =
+                        eda_engine::generic::Spec::from_component(&state, component)
                     {
                         ui.strong(if spec.ratings.reviewed {
                             "Generic · Reviewed"
@@ -2317,6 +2322,12 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                             "Generic · Review required"
                         });
                         ui.label(format!("{} · {}", spec.value, spec.package));
+                        if offline::mode(ui, &mut spec, self.preferences.iec_symbols) {
+                            self.execute(Command::SetSymbolMode {
+                                component_id: component.id,
+                                mode: spec.mode,
+                            });
+                        }
                         if ui.button("Configure Generic…").clicked() {
                             self.offline.edit(spec, Some(component.id));
                         }
@@ -4113,7 +4124,15 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                                 self.preferences.numeric_unit_suffix,
                             ),
                             &self.value,
-                            None,
+                            self.offline
+                                .pending
+                                .as_ref()
+                                .filter(|(_, s)| s.id == symbol.id)
+                                .map(|(spec, _)| eda_model::schematic::PartOptions {
+                                    symbol_mode: spec.mode,
+                                    ..Default::default()
+                                })
+                                .as_ref(),
                         ),
                         None,
                     );
@@ -5642,8 +5661,8 @@ impl eframe::App for DesktopApp {
         self.preferences.palette.install(ui.ctx());
         ui.ctx().data_mut(|d| {
             d.insert_temp(
-                egui::Id::unique("IEC resistors"),
-                self.preferences.iec_resistors,
+                egui::Id::unique("IEC symbols"),
+                self.preferences.iec_symbols,
             )
         });
         if self.mechanical.gpu.is_none() {
@@ -6601,6 +6620,14 @@ fn draw_symbol(
     let mut numbers = Vec::new();
     let mut captions = [None; 2];
     let (designator, value, options) = labels;
+    let iec = options.map(|o| o.symbol_mode).unwrap_or_default().iec(
+        painter
+            .ctx()
+            .data(|d| d.get_temp(egui::Id::unique("IEC symbols")))
+            .unwrap_or(false),
+    );
+    let display = eda_engine::generic::display_symbol(symbol, iec);
+    let symbol = display.as_ref();
     let palette = Palette::get(painter);
     let highlight = highlight.or_else(|| {
         options
@@ -6618,7 +6645,6 @@ fn draw_symbol(
     let generated = symbol.artwork.is_empty() && symbol.annotations.is_empty();
     if let [a, b] = symbol.pins.as_slice()
         && (symbol.id == eda_engine::sourcing::FIXED_SYMBOL_ID
-            || eda_engine::generic::family_of(symbol).is_some_and(|f| f.key == "r")
             || generated
                 && (eda_engine::appearance::resistor(symbol)
                     || eda_engine::appearance::resistor_reference(designator)))
@@ -6626,10 +6652,6 @@ fn draw_symbol(
         && !b.hidden
         && a.position != b.position
     {
-        let iec = painter
-            .ctx()
-            .data(|d| d.get_temp(egui::Id::unique("IEC resistors")))
-            .unwrap_or(false);
         let [start, end] =
             [a, b].map(|pin| view.screen(symbol_world(position, pin.position, rotation)));
         let left = start.lerp(end, 0.25);

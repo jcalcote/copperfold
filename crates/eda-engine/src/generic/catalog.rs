@@ -108,11 +108,11 @@ families! {
 "spst","SPST switch","SW","SPST","1 2","Radial5 Row2","switch";
 "push","Push button NO","SW","Push","1 2","Radial5 Row2","button";
 "spdt","SPDT switch","SW","SPDT","A COM B","Row3 Row5x3","spdt";
-"dpdt","DPDT switch","SW","DPDT","A1 COM1 B1 A2 COM2 B2","Grid6","box";
-"dip4","DIP switch 4","SW","DIP-4","A1 A2 A3 A4 B4 B3 B2 B1","DIP8","box";
+"dpdt","DPDT switch","SW","DPDT","A1 COM1 B1 A2 COM2 B2","Grid6","dpdt";
+"dip4","DIP switch 4","SW","DIP-4","A1 A2 A3 A4 B4 B3 B2 B1","DIP8","dip4";
 "relay","SPST NO relay module","K","5V relay","COIL+ COIL- COM NO","Row5x4","relay";
 "relay5","SPDT relay module","K","12V relay","COIL+ COIL- COM NO NC1","Row5x5","relay";
-"relay8","DPDT relay module","K","DPDT relay","COIL+ COIL- A1 COM1 B1 A2 COM2 B2","DIP8","box";
+"relay8","DPDT relay module","K","DPDT relay","COIL+ COIL- A1 COM1 B1 A2 COM2 B2","DIP8","relay8";
 }
 "Connectors and audio"{
 "header","Pin header","J","Header","*","Row2 Row3 Row4 Row5 Row6 Row7 Row8 Row9 Row10 Row12 Row16 Row20","header";

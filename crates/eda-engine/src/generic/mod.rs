@@ -9,10 +9,12 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 pub use catalog::*;
+pub use eda_model::schematic::SymbolMode;
 use eda_model::{Id, Point, ProjectState, Symbol, schematic::GenericRatings};
 pub use packages::pattern;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+pub use symbols::{display_symbol, has_modes};
 const PROVIDER: &str = "copperfold.generic";
 fn id(domain: &str, key: &str, index: usize) -> Id {
     let hash = Sha256::digest(format!("{PROVIDER}/1/{domain}/{key}/{index}"));
@@ -20,6 +22,8 @@ fn id(domain: &str, key: &str, index: usize) -> Id {
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Spec {
+    #[serde(default)]
+    pub mode: SymbolMode,
     pub family: String,
     pub package: String,
     pub value: String,
@@ -60,13 +64,17 @@ impl Family {
     pub fn draft(&self) -> Spec {
         Spec {
             family: self.key.into(),
+            mode: SymbolMode::Inherit,
             package: self.packages.split_whitespace().next().unwrap().into(),
             value: self.default.into(),
             ratings: Default::default(),
         }
     }
-    pub fn custom_copy(&self, package: &str) -> Result<LibraryPart> {
+    pub fn custom_copy(&self, package: &str, iec: bool) -> Result<LibraryPart> {
         let mut part = self.part(package)?;
+        if let std::borrow::Cow::Owned(s) = display_symbol(&part.symbol, iec) {
+            part.symbol = s;
+        }
         part.footprint = pattern(package)?;
         part.alternates.clear();
         let origin = part.symbol.import.as_mut().unwrap();
@@ -129,6 +137,7 @@ impl Spec {
             .find(|p| id("fp", p, 0) == footprint)?;
         Some(Self {
             family: f.key.into(),
+            mode: c.part_options.symbol_mode,
             package: package.into(),
             value: c.value.clone(),
             ratings: c.part_options.generic.clone()?,
@@ -283,6 +292,11 @@ pub(crate) fn put(
 ) -> Result<ApplyEffects, EngineError> {
     let err = |e: anyhow::Error| EngineError::LibraryImport(e.to_string());
     let family = spec.validate().map_err(err)?;
+    if !spec.mode.is_default() && !has_modes(family) {
+        return Err(EngineError::LibraryImport(
+            "No alternate display mode for this symbol".into(),
+        ));
+    }
     let part = family.part(&spec.package).map_err(err)?;
     let symbol_id = part.symbol.id;
     let fp = id("fp", &spec.package, 0);
@@ -378,6 +392,7 @@ pub(crate) fn put(
         .find(|c| c.id == cid)
         .ok_or(EngineError::UnknownId)?;
     c.part_options.generic = Some(spec.ratings);
+    c.part_options.symbol_mode = spec.mode;
     result.0.extend(extra.0);
     result.1.extend(extra.1);
     result.2.extend(extra.2);
@@ -547,7 +562,7 @@ mod tests {
                         .any(|s| s.vertices.first() == Some(&p.position))
                 }));
                 let copy = f
-                    .custom_copy(pkg)
+                    .custom_copy(pkg, false)
                     .unwrap_or_else(|err| panic!("{} {pkg} {err}", f.key));
                 assert_ne!(copy.symbol.id, part.symbol.id);
                 assert_ne!(copy.footprint.id, pattern(pkg).unwrap().id);

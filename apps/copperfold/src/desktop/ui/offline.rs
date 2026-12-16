@@ -3,6 +3,33 @@ use eda_engine::{
     generic::{self, Spec, Target},
     library::authoring,
 };
+pub(super) fn mode(ui: &mut egui::Ui, spec: &mut Spec, default_iec: bool) -> bool {
+    use generic::SymbolMode::*;
+    if !generic::family(&spec.family).is_some_and(generic::has_modes) {
+        return false;
+    }
+    let before = spec.mode;
+    let inherited = if default_iec {
+        "Default (IEC)"
+    } else {
+        "Default (ANSI)"
+    };
+    ui.horizontal(|ui| {
+        ui.label("Mode");
+        egui::ComboBox::from_id_salt("generic mode")
+            .selected_text(match spec.mode {
+                Inherit => inherited,
+                Ansi => "ANSI",
+                Iec => "IEC",
+            })
+            .show_ui(ui, |ui| {
+                for (mode, label) in [(Inherit, inherited), (Ansi, "ANSI"), (Iec, "IEC")] {
+                    ui.selectable_value(&mut spec.mode, mode, label);
+                }
+            });
+    });
+    before != spec.mode
+}
 #[derive(Default)]
 pub(super) struct Browser {
     pub(super) pending: Option<(Spec, eda_model::Symbol)>,
@@ -93,10 +120,11 @@ impl DesktopApp {
             .id(egui::Id::unique("configure generic"))
             .open(&mut open)
             .default_width(520.)
-            .default_height(570.)
+            .default_height(613.)
             .default_pos(egui::pos2(300., 80.))
             .vscroll(true)
             .show(ctx, |ui| {
+                mode(ui, &mut spec, self.preferences.iec_symbols);
                 let before = spec.clone();
                 ui.horizontal(|ui| {
                     ui.label("Value");
@@ -143,7 +171,11 @@ impl DesktopApp {
                     return;
                 };
                 let fp = generic::pattern(&spec.package).unwrap();
-                super::super::library::preview_models(ui, &part.symbol, &fp, &mut self.offline.pin);
+                let display = generic::display_symbol(
+                    &part.symbol,
+                    spec.mode.iec(self.preferences.iec_symbols),
+                );
+                super::super::library::preview_models(ui, &display, &fp, &mut self.offline.pin);
                 let pad = &fp.pads[0];
                 let mm = authoring::length;
                 ui.small(format!(
@@ -289,7 +321,7 @@ impl DesktopApp {
             return;
         }
         if custom {
-            match family.custom_copy(&spec.package) {
+            match family.custom_copy(&spec.package, spec.mode.iec(self.preferences.iec_symbols)) {
                 Ok(part) => {
                     self.component_editor = Some(component_editor::Editor::from_part(part, None))
                 }

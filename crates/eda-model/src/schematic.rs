@@ -358,8 +358,32 @@ pub struct Component {
     pub footprint_id: Option<Id>,
 }
 
+/// Graphical choice for native generic components, independent of sourcing.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SymbolMode {
+    #[default]
+    Inherit,
+    Ansi,
+    Iec,
+}
+impl SymbolMode {
+    pub fn is_default(&self) -> bool {
+        *self == Self::Inherit
+    }
+    pub fn iec(self, default: bool) -> bool {
+        match self {
+            Self::Inherit => default,
+            Self::Ansi => false,
+            Self::Iec => true,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PartOptions {
+    #[serde(default, skip_serializing_if = "SymbolMode::is_default")]
+    pub symbol_mode: SymbolMode,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub generic: Option<GenericRatings>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

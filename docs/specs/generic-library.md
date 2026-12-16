@@ -60,3 +60,22 @@ Simulation uses reviewed assignments. R, C and L use the passive parser. Illustr
 ```
 
 See [ADR 0032](../adr/0032-generic-components.md) and [acceptance evidence](workflow-matrix.md#offline-generic-components--2026-12-16).
+
+## Display modes
+
+**Preferences → Schematic → Graphical Editing → Generic symbol mode** sets a user default across schematics. New profiles start with ANSI. Existing profiles inherit the previous resistor setting. Choose **Mode** in the generic configuration or on a placed component in **Properties**. Default follows the local preference. ANSI and IEC stay with the instance on save, reopen, undo and redo. Changes leave ratings, review, sourcing and board geometry intact.
+
+| Family group | ANSI convention | IEC convention |
+| --- | --- | --- |
+| Fixed resistor, potentiometer, trimmer, NTC, PTC, LDR, MOV | Zigzag | Hollow rectangle |
+| Electrolytic, tantalum and supercapacitor | Curved negative plate | Straight plates with explicit polarity |
+| Fuse and resettable fuse | Wavy element | Struck rectangle |
+| SPST, pushbutton, SPDT, DPDT, DIP switch bank | Contact circles | Plain contacts and pushbutton linkage |
+| Three relay modules | Winding and contact circles | Rectangular coil and plain contacts |
+| Ten single logic gates | Distinctive outlines | Rectangles marked &amp;, ≥1, =1 or 1 |
+
+These 30 families have two presentations. The other 67 retain shared artwork, including nonpolarized capacitors and package-level logic ICs. No selector appears for shared artwork. Inversion bubbles and control marks remain visible on applicable gates. Imported and custom components retain their authored artwork. **Make custom copy** freezes the chosen presentation.
+
+MCP search returns `alternate_modes`. Use `spec.mode` on placement or edit, or call `eda.schematic_set_symbol_mode` with `component_id`, `expected_revision` and `mode` for a graphical change only. The values are `inherit`, `ansi` and `iec`. See [ADR 0033](../adr/0033-generic-symbol-modes.md).
+
+Public sources reviewed 2026-12-16 include [Altium display modes](https://www.altium.com/documentation/altium-designer/components-libraries/creating-schematic-symbol), [TI rectangular logic example](https://www.ti.com/lit/ds/symlink/sn74as832b.pdf) and [symbol convention examples](https://utilitiesbunker.com/kb/schematic-symbols-chart). The local grouping is a drawing convention. Rectangular logic symbols occur in both IEEE and IEC references.

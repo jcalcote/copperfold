@@ -28,6 +28,6 @@ Clicking a snapped destination finishes the whole path. Backspace or Delete retr
 
 ## Display
 
-Preferences → Schematic → Graphical Editing chooses ANSI zigzags or unfilled IEC rectangles for generated two-pin resistors and the fixed resistor template. Authored imported graphics retain their library style. The default is a Copperfold choice. No cleanup action or retroactive library edit is required.
+Preferences → Schematic → Graphical Editing chooses the [generic symbol mode](generic-library.md#display-modes), including ANSI zigzags or unfilled IEC rectangles for generated two-pin resistors and the fixed resistor template. Authored imported graphics retain their library style. The default is a Copperfold choice. No cleanup action or retroactive library edit is required.
 
 Child ports scale with sheet text. Select a port or float one during placement. X reverses a horizontal tip and Y reverses a vertical one. Space rotates counterclockwise, Shift+Space clockwise. **Properties → Point toward** sets an explicit direction or Auto. The anchor stays fixed. A port's I/O type remains independent. Altium's separate flat off-sheet connector semantics are outside this change.

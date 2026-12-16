@@ -470,9 +470,30 @@ fn routed_rc_board_exports_after_reopening() {
         .unwrap();
     }
     let dir = tempfile::tempdir().unwrap();
+    let before = e.snapshot().clone();
+    let c = &before
+        .schematic
+        .components
+        .iter()
+        .find(|c| c.designator == "R1")
+        .unwrap();
+    let mut s = Spec::from_component(&before, c).unwrap();
+    s.mode = generic::SymbolMode::Iec;
+    edit(&mut e, s, c.id);
+    assert_eq!(e.snapshot().pcb, before.pcb);
+    assert_eq!(e.snapshot().symbols, before.symbols);
+    assert_eq!(
+        eda_engine::connectivity::compile(&before),
+        eda_engine::connectivity::compile(e.snapshot())
+    );
+    assert!(eco::propose(e.snapshot(), e.revision()).rows.is_empty());
     let path = dir.path().join("rc.edaproj");
     save_all(&path, e.snapshot()).unwrap();
     let reopened = Engine::new(load_project(&path).unwrap());
+    assert_eq!(
+        reopened.snapshot().schematic.components,
+        e.snapshot().schematic.components
+    );
     let findings = checks::drc(reopened.snapshot());
     assert!(findings.is_empty(), "{findings:?}");
     let output = export::generate(
@@ -537,4 +558,90 @@ fn topology_and_undo_are_atomic() {
     assert_eq!(after.schematic.components, before.schematic.components);
     assert_eq!(after.symbols.symbols, before.symbols.symbols);
     assert_eq!(after.footprints.footprints, before.footprints.footprints);
+}
+
+#[test]
+fn symbol_modes_preserve_all_electrical_and_simulation_details() {
+    use generic::SymbolMode::*;
+    assert!(Inherit.iec(true) && !Inherit.iec(false) && Iec.iec(false) && !Ansi.iec(true));
+    let mut count = 0;
+    for f in generic::ALL {
+        let spec = f.draft();
+        let part = f.part(&spec.package).unwrap();
+        let a = generic::display_symbol(&part.symbol, false);
+        let b = generic::display_symbol(&part.symbol, true);
+        for display in [&a, &b] {
+            assert_eq!(display.pins, part.symbol.pins);
+            assert_eq!(display.import, part.symbol.import);
+            assert_eq!(display.id, part.symbol.id);
+            assert!(display.annotations.iter().all(|t| t.valid()));
+        }
+        let differs = a
+            .artwork
+            .iter()
+            .map(|s| &s.vertices)
+            .ne(b.artwork.iter().map(|s| &s.vertices));
+        assert_eq!(differs, generic::has_modes(f), "{}", f.key);
+        if differs {
+            count += 1;
+            let copy = f.custom_copy(&spec.package, true).unwrap();
+            assert_eq!(copy.symbol.annotations, b.annotations);
+        }
+        if let Some(mark) = match f.key {
+            "nand" | "and" => Some("&"),
+            "xor" | "xnor" => Some("=1"),
+            "or" | "nor" => Some("≥1"),
+            "buffer" | "tri" | "not" | "schmitt" => Some("1"),
+            _ => None,
+        } {
+            assert_eq!(b.annotations[0].value, mark);
+        }
+    }
+    eprintln!("{count} alternate families");
+}
+#[test]
+fn graphical_mode_is_per_placement_and_undoable() {
+    use generic::SymbolMode::*;
+    let mut e = Engine::new(fixture::empty_project("modes"));
+    let mut spec = generic::family("r").unwrap().draft();
+    spec.ratings.reviewed = true;
+    spec.mode = Ansi;
+    let first = add(&mut e, spec.clone(), "R1");
+    spec.mode = Iec;
+    add(&mut e, spec, "R2");
+    let before = e.snapshot().clone();
+    let result = e
+        .execute(
+            e.revision(),
+            Command::SetSymbolMode {
+                component_id: first,
+                mode: Inherit,
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        e.snapshot().schematic.components[0]
+            .part_options
+            .symbol_mode,
+        Inherit
+    );
+    assert_eq!(
+        e.snapshot().schematic.components[1]
+            .part_options
+            .symbol_mode,
+        Iec
+    );
+    assert_eq!(assembly::bill_of_materials(e.snapshot()).len(), 1);
+    assert_eq!(assembly::bom_csv(&before), assembly::bom_csv(e.snapshot()));
+    e.execute(
+        e.revision(),
+        Command::Undo {
+            transaction_id: result.transaction_id.unwrap(),
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        before.schematic.components,
+        e.snapshot().schematic.components
+    );
 }

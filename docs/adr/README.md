@@ -36,3 +36,4 @@ Each dated ADR records a decision, its reason, consequences, and the specificati
 | [0030](0030-symbol-style-review.md) | Review fills across providers and retain project styling on matching reimport. |
 | [0031](0031-schematic-wire-spans.md) | Select spans at real junctions and normalize wires inside the originating edit. |
 | [0032](0032-generic-components.md) | Materialize offline families and keep ratings and review per instance. |
+| [0033](0033-generic-symbol-modes.md) | Inherit a generic symbol style or save an override per placement. |

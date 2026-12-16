@@ -90,6 +90,7 @@ impl Command {
             Self::SetSchematicTextPositions { .. } | Self::SetSchematicTextPosition { .. } => {
                 "Position schematic text"
             }
+            Self::SetSymbolMode { .. } => "Change symbol mode",
             Self::SetPartOptions { .. } => "Edit package annotation options",
             Self::PackComponents { .. } => "Pack schematic components",
             Self::StageBoardGateSwap { .. } => "Swap PCB gates",

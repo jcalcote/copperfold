@@ -316,8 +316,9 @@ fn definitions() -> Vec<Tool> {
         ("eda.pcb_resolve_gate_swap","Apply a pending board gate swap to the schematic, or discard its back-annotation request.",vec!["expected_revision","board_component_id","back_annotate"]),
         ("eda.schematic_swap_package_units","Exchange the physical slots of two interchangeable placed gates.",vec!["expected_revision","first","second"]),
         ("eda.schematic_set_component_unit","Change a placed unit to another available unit within its package.",vec!["expected_revision","component_id","symbol_id"]),
+        ("eda.schematic_set_symbol_mode","Change only the display mode of a supported generic instance. Use inherit, ansi or iec.",vec!["expected_revision","component_id","mode"]),
         ("eda.generic_search","Search offline families by query (empty for all). Returns editable spec, ordered pin names and package choices.",vec!["query"]),
- ("eda.schematic_put_generic","Place or edit a generic spec from eda.generic_search. target action place requires sheet_id, position, designator, optional rotation, mirrored and cut_wire. Action edit requires component_id. Explicit ratings.reviewed confirms value, package and pin map.",vec!["expected_revision","spec","target"]),
+ ("eda.schematic_put_generic","Place or edit a generic spec from eda.generic_search. target action place requires sheet_id, position, designator, optional rotation, mirrored and cut_wire. Action edit requires component_id. spec.mode is inherit, ansi or iec. Explicit ratings.reviewed confirms value, package and pin map.",vec!["expected_revision","spec","target"]),
  ("eda.schematic_add_component", "Add a component; provide expected_revision, sheet_id, symbol_id, position, rotation, designator, and value.", vec!["expected_revision", "sheet_id", "symbol_id", "position", "rotation", "designator", "value"]),
         ("eda.schematic_set_component", "Change a component designator, value, or footprint binding with expected_revision.", vec!["expected_revision", "component_id"]),
         ("eda.schematic_transform_component","Orient and reposition a placed component. Wiring selects plain move, connected drag or the alternate orthogonal bend.",vec!["expected_revision","component_id","position","rotation","mirrored","wiring","snap_grid_native"]),
@@ -402,7 +403,7 @@ impl EdaMcp {
     fn call(&self, name: &str, mut args: Map<String, Value>) -> Result<CallToolResult, String> {
         let response = match name {
  "eda.generic_search"=>{let query=args.get("query").and_then(Value::as_str).unwrap_or_default();
- let parts:Vec<_>=eda_engine::generic::search(query).into_iter().map(|spec|{let f=eda_engine::generic::family(&spec.family).unwrap();json!({"spec":spec,"name":f.name,"group":f.group,"pins":f.pins,"packages":f.packages,"prefix":f.prefix})}).collect();
+ let parts:Vec<_>=eda_engine::generic::search(query).into_iter().map(|spec|{let f=eda_engine::generic::family(&spec.family).unwrap();json!({"spec":spec,"alternate_modes":eda_engine::generic::has_modes(f),"name":f.name,"group":f.group,"pins":f.pins,"packages":f.packages,"prefix":f.prefix})}).collect();
  return Ok(CallToolResult::structured(json!({"parts":parts})))},
             "eda.schematic_copy_selection" => {
                 let ids:Vec<Id>=serde_json::from_value(args.remove("object_ids").ok_or("missing object_ids")?).map_err(|e|e.to_string())?;
@@ -527,7 +528,7 @@ impl EdaMcp {
                     "eda.pcb_resolve_gate_swap"=>"resolve_board_gate_swap",
                     "eda.schematic_swap_package_units"=>"swap_package_units",
                     "eda.schematic_set_component_unit"=>"set_component_unit",
-                    "eda.schematic_put_generic"=>"put_generic","eda.schematic_add_component" => "add_component",
+                    "eda.schematic_set_symbol_mode"=>"set_symbol_mode","eda.schematic_put_generic"=>"put_generic","eda.schematic_add_component" => "add_component",
                     "eda.pcb_set_via_tenting"=>"set_via_tenting",
                     "eda.pcb_set_pad_probe_access"=>"set_pad_probe_access",
                     "eda.arrange_components"=>"arrange_components",

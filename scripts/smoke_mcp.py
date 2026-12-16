@@ -220,6 +220,7 @@ def main():
         assert resistor["error_code"] is None, resistor
         component = resistor["result"]["changed_object_ids"][0]
         spec["package"] = "0805"
+        spec["mode"] = "iec"
         spec["ratings"].update(reviewed=True, power_mw=125)
         reviewed = variant_call("eda.schematic_put_generic", resistor["project_revision"],
                                 spec=spec, target=dict(action="edit", component_id=component))
@@ -227,6 +228,13 @@ def main():
         drawing = call("eda.document_get", {"document_id": schematic_id})["result"]
         placed_r = next(c for c in drawing["components"] if c["id"] == component)
         assert placed_r["part_options"]["generic"] == spec["ratings"]
+        assert placed_r["part_options"]["symbol_mode"] == "iec"
+        mode_edit = variant_call("eda.schematic_set_symbol_mode", reviewed["project_revision"],
+                                 component_id=component, mode="ansi")
+        assert mode_edit["error_code"] is None, mode_edit
+        drawing = call("eda.document_get", {"document_id": schematic_id})["result"]
+        options = next(c for c in drawing["components"] if c["id"] == component)["part_options"]
+        assert options["symbol_mode"] == "ansi" and options["generic"] == spec["ratings"]
         saved = request("tools/call", {"name": "eda.project_save_all", "arguments": {}})["structuredContent"]
         assert saved["error_code"] is None, saved
         process.stdin.close()
