@@ -10,7 +10,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 mod geometry;
 use geometry::add;
-pub use geometry::{edge_point, set_geometry};
+pub use geometry::{edge_point, set_geometry, set_geometry_with_options};
 
 pub const ENTRY_PITCH: i64 = 2_000_000;
 pub const SYMBOL_WIDTH: i64 = 8_000_000;

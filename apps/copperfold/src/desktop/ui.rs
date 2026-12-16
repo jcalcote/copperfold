@@ -3728,14 +3728,17 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                         rejected_wire_drag = Some((position, error));
                     }
                 } else if let Some(id) = self.selection.single()
-                    && let Err(error) = eda_engine::commands::transform_schematic_component(
+                    && let Err(error) = eda_engine::commands::transform_component_with_options(
                         &mut state,
                         id,
                         position,
                         self.preview_rotation,
                         self.preview_mirrored,
                         self.schematic_wiring(),
-                        grid_native_step(self.grid),
+                        eda_engine::commands::DragOptions {
+                            snap_grid_native: Some(grid_native_step(self.grid)),
+                            optimize_wires: self.preferences.optimize_wires,
+                        },
                     )
                 {
                     rejected_drag = Some((id, position, error.to_string()));
@@ -4985,14 +4988,17 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                         }
                     } else if let Some(component_id) = self.selection.single() {
                         let mut candidate = self.state.clone().expect("open schematic state");
-                        match eda_engine::commands::transform_schematic_component(
+                        match eda_engine::commands::transform_component_with_options(
                             &mut candidate,
                             component_id,
                             position,
                             self.preview_rotation,
                             self.preview_mirrored,
                             self.schematic_wiring(),
-                            grid_native_step(self.grid),
+                            eda_engine::commands::DragOptions {
+                                snap_grid_native: Some(grid_native_step(self.grid)),
+                                optimize_wires: self.preferences.optimize_wires,
+                            },
                         ) {
                             Ok(_) => self.execute(Command::TransformSchematicComponent {
                                 mirrored: self.preview_mirrored,

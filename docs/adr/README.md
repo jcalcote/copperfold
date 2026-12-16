@@ -39,3 +39,4 @@ Each dated ADR records a decision, its reason, consequences, and the specificati
 | [0033](0033-generic-symbol-modes.md) | Inherit a generic symbol style or save an override per placement. |
 | [0034](0034-generic-pad-arrays.md) | Retain editable array parameters alongside generated generic footprint geometry. |
 | [0035](0035-footprint-artwork.md) | Separate assembly, courtyard and printed footprint artwork. |
+| [0036](0036-schematic-lead-routing.md) | Reroute a moved schematic lead up to its first fixed electrical node. |

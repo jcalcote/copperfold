@@ -480,11 +480,12 @@ impl DesktopApp {
                     s.schematic.clone_from(before);
                     Ok(())
                 } else {
-                    eda_engine::schematic_selection::preview(
+                    eda_engine::schematic_selection::preview_with_options(
                         s,
                         &g.ids,
                         t,
                         keep,
+                        self.preferences.optimize_wires,
                         &mut self.block_editor.conflicts,
                     )
                 };

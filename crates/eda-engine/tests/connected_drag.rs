@@ -473,3 +473,258 @@ fn either_tip_can_reconnect_off_axis_and_collapse_back_to_a_single_edge() {
         }
     }
 }
+
+fn port(s: &mut ProjectState, at: Point, facing: eda_model::schematic::PortFacing) -> Id {
+    use eda_model::schematic::{PortDirection, SheetTerminal};
+    let id = Id::new_v4();
+    let ports = &mut s.schematic.sheets[0].ports;
+    ports.push(SheetTerminal {
+        id,
+        name: format!("Signal{}", ports.len()),
+        position: at,
+        io: PortDirection::Bidirectional,
+        facing,
+    });
+    id
+}
+
+fn move_port(object: Id, at: Point) -> Command {
+    Command::SetSheetGeometry {
+        object,
+        position: eda_engine::Coordinate {
+            x: at.x.to_string(),
+            y: at.y.to_string(),
+            unit: eda_model::Unit::Native,
+        },
+        size: None,
+    }
+}
+
+#[test]
+fn port_drags_replace_old_corners_across_records_without_accumulating_bridges() {
+    use eda_model::schematic::PortFacing::Left;
+    let mut s = sheet();
+    let pin = label(&mut s, p(0, 0));
+    let id = port(&mut s, p(20, -3), Left);
+    wire(&mut s, p(0, 0), p(4, 0));
+    wire(&mut s, p(4, -6), p(4, 0));
+    wire(&mut s, p(4, -6), p(24, -6));
+    let tip = wire(&mut s, p(20, -3), p(24, -3));
+    s.schematic
+        .wires
+        .last_mut()
+        .unwrap()
+        .vertices
+        .push(p(24, -6));
+    // The adjacent signal and its own bends must not be touched.
+    let other = port(&mut s, p(20, 6), Left);
+    wire(&mut s, p(0, 6), p(20, 6));
+    let neighbor = s.schematic.wires.last().unwrap().clone();
+    let mut e = Engine::new(s.clone());
+    for (i, dest) in [p(18, -1), p(16, 3), p(24, -7), p(28, 0)]
+        .into_iter()
+        .enumerate()
+    {
+        let result = e.execute(e.revision(), move_port(id, dest)).unwrap();
+        assert!(result.changed_object_ids.contains(&tip));
+        let wires = &e.snapshot().schematic.wires;
+        assert_eq!(wires.len(), 2);
+        assert!(wires.contains(&neighbor));
+        let v = &wires.iter().find(|w| w.id == tip).unwrap().vertices;
+        assert_eq!(v[0], dest);
+        assert_eq!(*v.last().unwrap(), p(0, 0));
+        assert_eq!(v.len(), if dest.y == 0 { 2 } else { 4 });
+        assert!(v[1].x < dest.x && v[1].y == dest.y);
+        assert_eq!(
+            v.windows(2)
+                .map(|edge| edge[0].x.abs_diff(edge[1].x) + edge[0].y.abs_diff(edge[1].y))
+                .sum::<u64>(),
+            dest.x.unsigned_abs() + dest.y.unsigned_abs()
+        );
+        let nets = connectivity::compile(e.snapshot());
+        let sig = nets.iter().find(|n| n.drawing_ids.contains(&pin)).unwrap();
+        assert!(sig.drawing_ids.contains(&id) && !sig.drawing_ids.contains(&other));
+        if i == 0 {
+            let transaction_id = result.transaction_id.unwrap();
+            e.execute(e.revision(), Command::Undo { transaction_id })
+                .unwrap();
+            assert_eq!(e.snapshot().schematic.wires, s.schematic.wires);
+            e.execute(e.revision(), Command::Redo { transaction_id })
+                .unwrap();
+        }
+    }
+}
+
+#[test]
+fn port_reroute_stops_at_an_interior_branch_and_rejects_a_short() {
+    use eda_model::schematic::PortFacing::Left;
+    let mut s = sheet();
+    let id = port(&mut s, p(20, -5), Left);
+    wire(&mut s, p(0, 0), p(12, 0));
+    s.schematic.wires[0].vertices.extend([p(12, -5), p(20, -5)]);
+    wire(&mut s, p(8, 0), p(8, 4));
+    label(&mut s, p(22, 8));
+    let mut e = Engine::new(s.clone());
+    e.execute(e.revision(), move_port(id, p(24, 0))).unwrap();
+    let w = &e.snapshot().schematic.wires;
+    assert_eq!(w.len(), 2);
+    assert_eq!(w[0].vertices, [p(0, 0), p(24, 0)]);
+    assert_eq!(w[1], s.schematic.wires[1]);
+    e.execute(e.revision(), move_port(id, p(18, -4))).unwrap();
+    assert_eq!(e.snapshot().schematic.wires[0].vertices[0], p(0, 0));
+    assert!(
+        connectivity::schematic_junctions(e.snapshot())
+            .contains(&(s.schematic.sheets[0].id, p(8, 0)))
+    );
+    let before = e.snapshot().clone();
+    assert!(e.execute(e.revision(), move_port(id, p(22, 8))).is_err());
+    assert_eq!(e.snapshot(), &before);
+}
+
+#[test]
+fn a_tap_protects_all_bends_beyond_it_in_either_wire_direction() {
+    use eda_model::schematic::PortFacing::Left;
+    for reverse in [true, false] {
+        for node in ["tee", "explicit", "label", "through"] {
+            let mut s = sheet();
+            let at = p(8, 0);
+            let id = port(&mut s, p(24, -4), Left);
+            let away = [p(0, 2), p(3, 2), p(3, 5), p(6, 5), p(6, 0)];
+            wire(&mut s, away[0], away[1]);
+            let mut v = away.to_vec();
+            if node == "through" {
+                v.push(at);
+            }
+            v.extend([p(12, 0), p(12, 3), p(15, 3), p(15, -4), p(24, -4)]);
+            if reverse {
+                v.reverse();
+            }
+            s.schematic.wires[0].vertices = v;
+            match node {
+                "tee" => {
+                    wire(&mut s, at, p(8, 8));
+                }
+                "through" => {
+                    wire(&mut s, p(8, -6), p(8, 8));
+                }
+                "label" => {
+                    label(&mut s, at);
+                }
+                _ => s.schematic.junctions.push(eda_model::Junction {
+                    id: Id::new_v4(),
+                    sheet_id: s.schematic.sheets[0].id,
+                    position: at,
+                }),
+            }
+            let mut e = Engine::new(s.clone());
+            for dest in [p(25, 6), p(20, -6), p(14, 0)] {
+                e.execute(e.revision(), move_port(id, dest))
+                    .unwrap_or_else(|err| panic!("{node} {reverse} {dest:?} {err:?}"));
+                let wires = &e.snapshot().schematic.wires;
+                assert_eq!(wires[1..], s.schematic.wires[1..]);
+                let mut actual = wires[0].vertices.clone();
+                if reverse {
+                    actual.reverse();
+                }
+                assert!(actual.starts_with(&away), "{node} {actual:?}");
+                assert_eq!(actual.last(), Some(&dest));
+                assert!(actual[away.len()..].iter().all(|point| point.x >= at.x));
+                assert!(actual.len() <= away.len() + 4, "{node} {actual:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn moving_a_component_rebuilds_the_lead_to_a_stationary_port() {
+    use eda_model::schematic::PortFacing::Left;
+    let mut s = fixture::power_io();
+    let c = s
+        .schematic
+        .components
+        .iter()
+        .find(|c| c.designator == "TP4")
+        .unwrap()
+        .clone();
+    let sym = s
+        .symbols
+        .symbols
+        .iter()
+        .find(|v| v.id == c.symbol_id)
+        .unwrap();
+    let at = connectivity::pin_position(&c, sym.pins[0].position);
+    s.schematic.components.retain(|v| v.id == c.id);
+    s.schematic.wires.clear();
+    s.schematic.junctions.clear();
+    s.schematic.labels.clear();
+    let offset = |x, y| Point::new(at.x + x * GRID, at.y + y * GRID);
+    let dest = offset(24, 0);
+    port(&mut s, dest, Left);
+    wire(&mut s, at, offset(3, 0));
+    wire(&mut s, offset(3, 0), offset(3, -4));
+    wire(&mut s, offset(3, -4), offset(18, -4));
+    wire(&mut s, offset(18, -4), offset(18, 0));
+    wire(&mut s, offset(18, 0), dest);
+    for (dx, dy) in [(3, 5), (-2, 7), (0, -1), (2, 0)] {
+        let position = Point::new(c.position.x + dx * GRID, c.position.y + dy * GRID);
+        eda_engine::commands::move_schematic_component(&mut s, c.id, position, c.rotation).unwrap();
+        assert_eq!(s.schematic.wires.len(), 1);
+        let v = &s.schematic.wires[0].vertices;
+        assert_eq!(v[0], offset(dx, dy));
+        assert_eq!(v.last(), Some(&dest));
+        assert_eq!(v.len(), if dy == 0 { 2 } else { 4 });
+    }
+}
+
+#[test]
+fn a_shared_terminal_needs_only_one_reusable_bridge() {
+    use eda_model::schematic::PortFacing::Up;
+    let mut s = sheet();
+    let id = port(&mut s, p(10, 0), Up);
+    let trunk = wire(&mut s, p(0, 0), p(20, 0));
+    let mut e = Engine::new(s.clone());
+    for dest in [p(16, 6), p(8, 4), p(14, 8)] {
+        e.execute(e.revision(), move_port(id, dest)).unwrap();
+        let wires = &e.snapshot().schematic.wires;
+        assert_eq!(wires.len(), 2);
+        assert_eq!(wires[0], s.schematic.wires[0]);
+        let path = &wires[1].vertices;
+        assert_eq!(path[0], p(10, 0));
+        assert_eq!(path.last(), Some(&dest));
+        let last = path[path.len() - 2];
+        assert!(last.x == dest.x && last.y < dest.y);
+    }
+    e.execute(e.revision(), move_port(id, p(10, 0))).unwrap();
+    assert_eq!(e.snapshot().schematic.wires, s.schematic.wires);
+    assert!(
+        connectivity::compile(e.snapshot())
+            .iter()
+            .any(|net| net.drawing_ids.contains(&trunk) && net.drawing_ids.contains(&id))
+    );
+}
+
+#[test]
+fn port_drag_respects_style_boundaries_and_disabled_record_merging() {
+    for optimize in [true, false] {
+        let mut s = sheet();
+        let id = port(&mut s, p(20, 2), eda_model::schematic::PortFacing::Left);
+        wire(&mut s, p(0, 0), p(6, 0));
+        if optimize {
+            s.schematic.wires[0].color = Some([12, 45, 165]);
+        }
+        wire(&mut s, p(6, 0), p(6, 2));
+        s.schematic.wires[1].vertices.push(p(20, 2));
+        let mut e = Engine::new(s.clone());
+        e.execute_with_options(
+            e.revision(),
+            move_port(id, p(16, 6)),
+            eda_engine::undo::Origin::Desktop,
+            optimize,
+        )
+        .unwrap();
+        let wires = &e.snapshot().schematic.wires;
+        assert_eq!(wires.len(), 2);
+        assert_eq!(wires[0], s.schematic.wires[0]);
+        assert_eq!(wires[1].vertices, [p(6, 0), p(6, 6), p(16, 6)]);
+    }
+}

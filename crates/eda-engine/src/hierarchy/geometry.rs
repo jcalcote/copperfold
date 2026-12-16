@@ -48,7 +48,7 @@ struct TerminalMotion {
     id: Id,
     old: Point,
     new: Point,
-    side: Option<Edge>,
+    side: Edge,
 }
 
 /// Rebuild from the original sheet for each preview and commit. A labeled entry
@@ -59,26 +59,45 @@ pub fn set_geometry(
     at: Point,
     size: Option<Point>,
 ) -> Result<(), EngineError> {
-    use crate::schematic_selection::islands;
+    set_geometry_with_options(s, id, at, size, true).map(|_| ())
+}
+
+pub fn set_geometry_with_options(
+    s: &mut ProjectState,
+    id: Id,
+    at: Point,
+    size: Option<Point>,
+    optimize_wires: bool,
+) -> Result<Vec<Id>, EngineError> {
+    use crate::schematic_selection::{Transform, islands, reposition_with_options};
+    if let Some(port) = s
+        .schematic
+        .sheets
+        .iter()
+        .flat_map(|sheet| &sheet.ports)
+        .find(|t| t.id == id)
+    {
+        if size.is_some() {
+            return Err(EngineError::InvalidGeometry);
+        }
+        let t = Transform {
+            anchor: port.position,
+            destination: at,
+            rotation: 0,
+        };
+        return reposition_with_options(
+            s,
+            &[id],
+            t,
+            true,
+            crate::commands::DragOptions::on_sheet(optimize_wires),
+        );
+    }
     let mut moves = Vec::new();
     let mut sheet_id = None;
     let physical = compile_islands(s, false);
     let signature = islands(s, &HashSet::new());
     for sheet in &mut s.schematic.sheets {
-        if let Some(port) = sheet.ports.iter_mut().find(|t| t.id == id) {
-            if size.is_some() {
-                return Err(EngineError::InvalidGeometry);
-            }
-            moves.push(TerminalMotion {
-                id,
-                old: port.position,
-                new: at,
-                side: None,
-            });
-            port.position = at;
-            sheet_id = Some(sheet.id);
-            break;
-        }
         for sym in &mut sheet.symbols {
             if sym.id == id {
                 let old = sym.clone();
@@ -114,7 +133,7 @@ pub fn set_geometry(
                         id: t.id,
                         old: t.position,
                         new,
-                        side: Some(side),
+                        side,
                     });
                     sym.entries[i].position = new;
                 }
@@ -128,7 +147,7 @@ pub fn set_geometry(
                     id,
                     old: sym.entries[i].position,
                     new,
-                    side: Some(side),
+                    side,
                 });
                 sym.entries[i].position = new;
             } else {
@@ -160,8 +179,7 @@ pub fn set_geometry(
         if net.pins.is_empty() && net.drawing_ids.len() == 1 {
             continue;
         }
-        if let Some(side) = m.side
-            && net.pins.is_empty()
+        if net.pins.is_empty()
             && net.drawing_ids.len() == 3
             && let Some(w) = s.schematic.wires.iter_mut().find(|w| {
                 net.drawing_ids.contains(&w.id)
@@ -183,7 +201,7 @@ pub fn set_geometry(
             .map_err(|_| EngineError::InvalidGeometry)?;
             let tail = add(
                 m.new,
-                match side {
+                match m.side {
                     Edge::Left => Point::new(-len, 0),
                     Edge::Right => Point::new(len, 0),
                     Edge::Top => Point::new(0, -len),
@@ -210,5 +228,5 @@ pub fn set_geometry(
     if signature != islands(s, &bridges) {
         return Err(invalid("Position would change schematic connectivity"));
     }
-    Ok(())
+    Ok(vec![id])
 }

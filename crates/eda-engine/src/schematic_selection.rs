@@ -1,6 +1,7 @@
 //! Transform sheet objects as one edit. Clipboard geometry is captured at copy time.
 mod routing;
 use crate::EngineError;
+use crate::commands::DragOptions;
 use crate::connectivity::{compile_islands, on_segment, valid_wire};
 use eda_model::{Component, Id, Junction, NetLabel, PinBinding, Point, ProjectState, Wire};
 pub use routing::auto_wire;
@@ -393,9 +394,14 @@ fn contacts(s: &ProjectState, selected: &HashSet<Id>, sheet: Id) -> Vec<Contact>
     for (p, id) in anchors(s, &s.schematic, sheet) {
         sites.entry((p.x, p.y)).or_default()[usize::from(selected.contains(&id))] = true;
     }
-    for w in &wires {
-        for p in &w.vertices {
-            sites.entry((p.x, p.y)).or_default();
+    // With no selected wires the only possible contacts are selected terminals.
+    if !wires.iter().any(|w| selected.contains(&w.id)) {
+        sites.retain(|_, fixed| fixed[1]);
+    } else {
+        for w in &wires {
+            for p in &w.vertices {
+                sites.entry((p.x, p.y)).or_default();
+            }
         }
     }
     sites
@@ -435,7 +441,17 @@ pub fn reposition(
     t: Transform,
     keep: bool,
 ) -> Result<Vec<Id>, EngineError> {
-    plan(s, ids, t, keep, None)
+    reposition_with_options(s, ids, t, keep, DragOptions::on_sheet(true))
+}
+
+pub(crate) fn reposition_with_options(
+    s: &mut ProjectState,
+    ids: &[Id],
+    t: Transform,
+    keep: bool,
+    options: DragOptions,
+) -> Result<Vec<Id>, EngineError> {
+    plan(s, ids, t, keep, options, None)
 }
 
 /// Draw a trial on a disposable projected sheet. A rejected trial may
@@ -447,8 +463,27 @@ pub fn preview(
     keep: bool,
     conflicts: &mut HashSet<Id>,
 ) -> Result<(), EngineError> {
+    preview_with_options(s, ids, t, keep, true, conflicts)
+}
+
+pub fn preview_with_options(
+    s: &mut ProjectState,
+    ids: &[Id],
+    t: Transform,
+    keep: bool,
+    optimize: bool,
+    conflicts: &mut HashSet<Id>,
+) -> Result<(), EngineError> {
     conflicts.clear();
-    plan(s, ids, t, keep, Some(conflicts)).map(|_| ())
+    plan(
+        s,
+        ids,
+        t,
+        keep,
+        DragOptions::on_sheet(optimize),
+        Some(conflicts),
+    )
+    .map(|_| ())
 }
 
 fn plan(
@@ -456,6 +491,7 @@ fn plan(
     ids: &[Id],
     t: Transform,
     keep: bool,
+    options: DragOptions,
     feedback: Option<&mut HashSet<Id>>,
 ) -> Result<Vec<Id>, EngineError> {
     let (mut block, sheet, _) = Block::capture_on_sheet(s, ids, true)?;
@@ -466,7 +502,6 @@ fn plan(
     } else {
         vec![]
     };
-    let before = keep.then(|| islands(s, &HashSet::new()));
     let mut target = s.schematic.clone();
     macro_rules! replace_objects {
         ($field:ident) => {
@@ -509,7 +544,9 @@ fn plan(
             changed.push(entry.id);
         }
     }
-    let bridges = routing::reflow(s, &mut target, sheet, &boundary, t, &mut changed)?;
+    let (bridges, retired) =
+        routing::reflow(s, &mut target, sheet, &boundary, t, &mut changed, options)?;
+    let before = keep.then(|| islands(s, &retired));
     let old = std::mem::replace(&mut s.schematic, target);
     if let Some(before) = before {
         let after = islands(s, &bridges);
@@ -529,6 +566,7 @@ fn plan(
             return Err(EngineError::ConnectivityChanged);
         }
     }
+    changed.extend(retired);
     changed.extend(bridges);
     Ok(changed)
 }

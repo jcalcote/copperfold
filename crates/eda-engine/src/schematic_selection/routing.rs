@@ -2,10 +2,11 @@
 //! Only the span between the moving endpoint and its next anchor is elastic.
 use super::*;
 use crate::commands::simplify_collinear_wire;
-use eda_model::Schematic;
+use eda_model::{Schematic, schematic::PortFacing};
 
 #[derive(Default)]
 struct Occupied {
+    ports: HashMap<Point, PortFacing>,
     points: HashSet<Point>,
     edges: Vec<(Point, Point)>,
     bodies: Vec<(Point, Point)>,
@@ -49,6 +50,26 @@ impl Occupied {
         true
     }
 
+    // Only simplify the seam we just made. A vertex on the interior of
+    // a crossing wire can be the sole reason these two wires are connected.
+    fn join_at_node(&self, path: &mut Vec<Point>, rest: &[Point]) {
+        let n = path.len();
+        if n >= 2
+            && let Some(&next) = rest.first()
+        {
+            let at = path[n - 1];
+            if on_segment(at, path[n - 2], next)
+                && !self
+                    .edges
+                    .iter()
+                    .any(|&(a, b)| at != a && at != b && on_segment(at, a, b))
+            {
+                path.pop();
+            }
+        }
+        path.extend_from_slice(rest);
+    }
+
     fn through_body(&self, path: &[Point]) -> bool {
         path.windows(2).any(|e| {
             self.bodies.iter().any(|(lo, hi)| {
@@ -60,14 +81,14 @@ impl Occupied {
         })
     }
 
-    fn route(&self, a: Point, b: Point, horizontal: Option<bool>, step: i64) -> Vec<Point> {
-        self.find(a, b, horizontal, step, None)
+    fn route(&self, a: Point, b: Point, axes: Option<[bool; 2]>, step: i64) -> Vec<Point> {
+        self.find(a, b, axes, step, None)
     }
     fn find(
         &self,
         a: Point,
         b: Point,
-        horizontal: Option<bool>,
+        axes: Option<[bool; 2]>,
         step: i64,
         auto: Option<bool>,
     ) -> Vec<Point> {
@@ -85,12 +106,23 @@ impl Occupied {
                 return;
             }
             let length: u128 = path.windows(2).map(|e| distance(e[0], e[1])).sum();
-            let wrong = horizontal.map_or(0, |h| {
-                usize::from(h != (path[0].y == path[1].y))
-                    + usize::from(h != (path[path.len() - 2].y == b.y))
+            let end = path[path.len() - 2];
+            let wrong = axes.map_or(0, |[start, finish]| {
+                usize::from(start != (path[0].y == path[1].y))
+                    + usize::from(finish != (end.y == b.y))
             });
-            // Prefer preserving both exit directions on parallel wires.
-            let score = length + (wrong * 3 + path.len()) as u128 * step as u128;
+            let behind = |at: Point, next: Point| match self.ports.get(&at) {
+                Some(PortFacing::Left) => next.x >= at.x,
+                Some(PortFacing::Right) => next.x <= at.x,
+                Some(PortFacing::Up) => next.y >= at.y,
+                Some(PortFacing::Down) => next.y <= at.y,
+                _ => false,
+            };
+            // Prefer straight runs, then the original pin axes. A user-set
+            // port direction takes priority over the old wire orientation.
+            let misses = usize::from(behind(a, path[1])) + usize::from(behind(b, end));
+            let cost = if path.len() == 2 { 0 } else { wrong * 3 };
+            let score = length + (misses * 16 + cost + path.len()) as u128 * step as u128;
             candidates.push((score, path));
         };
         add(&[a, Point::new(b.x, a.y), b]);
@@ -118,7 +150,7 @@ impl Occupied {
                 }
             }
         }
-        if let Some(avoid) = auto {
+        if auto.is_some() {
             for &(lo, hi) in &self.bodies {
                 if lo.x > a.x.max(b.x)
                     || hi.x < a.x.min(b.x)
@@ -134,32 +166,33 @@ impl Occupied {
                     add(&[a, Point::new(a.x, y), Point::new(b.x, y), b]);
                 }
             }
+        }
+        // Break ties between equivalent drag lanes by preferring fewer
+        // crossings. Auto Wire can explicitly trade length for clearance.
+        if auto != Some(false) {
             candidates.sort_by_key(|(score, _)| *score);
             candidates.dedup();
-            if avoid {
-                for (cost, path) in &mut candidates {
-                    for e in path.windows(2) {
-                        *cost += self
-                            .edges
-                            .iter()
-                            .filter(|&&(c, d)| {
-                                let (u, v) = (e[0], e[1]);
-                                if u.x == v.x {
-                                    c.x.min(d.x) < u.x
-                                        && u.x < c.x.max(d.x)
-                                        && u.y.min(v.y) < c.y
-                                        && c.y < u.y.max(v.y)
-                                } else {
-                                    c.y.min(d.y) < u.y
-                                        && u.y < c.y.max(d.y)
-                                        && u.x.min(v.x) < c.x
-                                        && c.x < u.x.max(v.x)
-                                }
-                            })
-                            .count() as u128
-                            * step as u128
-                            * 12;
-                    }
+            for (cost, path) in &mut candidates {
+                for e in path.windows(2) {
+                    *cost += self
+                        .edges
+                        .iter()
+                        .filter(|&&(c, d)| {
+                            let (u, v) = (e[0], e[1]);
+                            if u.x == v.x {
+                                c.x.min(d.x) < u.x
+                                    && u.x < c.x.max(d.x)
+                                    && u.y.min(v.y) < c.y
+                                    && c.y < u.y.max(v.y)
+                            } else {
+                                c.y.min(d.y) < u.y
+                                    && u.y < c.y.max(d.y)
+                                    && u.x.min(v.x) < c.x
+                                    && c.x < u.x.max(v.x)
+                            }
+                        })
+                        .count() as u128
+                        * if auto.is_none() { 1 } else { 12 * step as u128 };
                 }
             }
         }
@@ -185,11 +218,94 @@ fn distance(a: Point, b: Point) -> u128 {
     u128::from(a.x.abs_diff(b.x)) + u128::from(a.y.abs_diff(b.y))
 }
 
+/// A saved wire boundary is not necessarily an electrical attachment. Walk
+/// through same-style degree-two seams, including elbows left by older drags.
+/// At a tap, keep the entire remainder verbatim, even if the tap is mid-edge.
+struct Leads<'a> {
+    fixed: HashSet<Point>,
+    wires: Vec<&'a Wire>,
+    protected: HashSet<Id>,
+    join: bool,
+}
+
+impl Leads<'_> {
+    fn trim(&self, w: &Wire, points: &mut Vec<Point>, retired: &mut HashSet<Id>) -> [bool; 2] {
+        let horizontal = points[0].y == points[1].y;
+        let mut current = w.id;
+        let mut i = 1;
+        loop {
+            let (a, b) = (points[i - 1], points[i]);
+            let axis = a.y == b.y;
+            // Angled authored edges beyond the lead are not elastic.
+            if !axis && a.x != b.x && i > 1 {
+                i -= 1;
+                break;
+            }
+            let other = || self.wires.iter().copied().filter(|v| v.id != current);
+            let stop = self
+                .fixed
+                .iter()
+                .copied()
+                .chain(other().flat_map(|v| v.vertices.iter().copied()))
+                .filter(|&p| p != a && p != b && on_segment(p, a, b))
+                .min_by_key(|&p| distance(p, a));
+            if let Some(p) = stop {
+                points.insert(i, p);
+                break;
+            }
+            if self.fixed.contains(&b) {
+                break;
+            }
+            // A bend on the interior of another wire is also a branch. A
+            // crossing with no vertex on either path is deliberately absent.
+            let mut touching =
+                other().filter(|v| v.vertices.windows(2).any(|e| on_segment(b, e[0], e[1])));
+            if i + 1 < points.len() {
+                if touching.next().is_some() {
+                    break;
+                }
+                i += 1;
+                continue;
+            }
+            let Some(next) = touching.next() else { break };
+            if !self.join
+                || touching.next().is_some()
+                || next.color != w.color
+                || self.protected.contains(&next.id)
+                || retired.contains(&next.id)
+                || next.vertices[1..next.vertices.len() - 1].contains(&b)
+            {
+                break;
+            }
+            let v = &next.vertices;
+            let forward = v[0] == b;
+            if !forward && v.last() != Some(&b) {
+                break;
+            }
+            let c = if forward { v[1] } else { v[v.len() - 2] };
+            if (b.x != c.x && b.y != c.y) || on_segment(a, b, c) || on_segment(c, a, b) {
+                break;
+            }
+            if forward {
+                points.extend_from_slice(&v[1..]);
+            } else {
+                points.extend(v.iter().rev().skip(1));
+            }
+            current = next.id;
+            retired.insert(current);
+            i += 1;
+        }
+        let fixed_axis = points[i - 1].y == points[i].y;
+        points.drain(1..i);
+        [horizontal, fixed_axis]
+    }
+}
+
 struct Run {
     index: usize,
     points: Vec<Point>,
-    start: Option<bool>,
-    end: Option<bool>,
+    start: Option<[bool; 2]>,
+    end: Option<[bool; 2]>,
 }
 
 pub(super) fn reflow(
@@ -199,10 +315,12 @@ pub(super) fn reflow(
     contacts: &[Contact],
     t: Transform,
     changed: &mut Vec<Id>,
-) -> Result<HashSet<Id>, EngineError> {
+    options: DragOptions,
+) -> Result<(HashSet<Id>, HashSet<Id>), EngineError> {
+    let mut retired = HashSet::new();
     let mut bridges = HashSet::new();
     if contacts.is_empty() {
-        return Ok(bridges);
+        return Ok((bridges, retired));
     }
     let mut tips = HashMap::new();
     let mut runs = Vec::new();
@@ -240,28 +358,41 @@ pub(super) fn reflow(
             });
         }
     }
-    let (mut occupied, step) = obstacles(original, target, sheet)?;
-    // Preserve intermediate attachments, including labels halfway along an
-    // otherwise straight run. They need not be explicit wire vertices.
-    let stops: Vec<_> = anchors(original, &original.schematic, sheet)
-        .into_iter()
-        .chain(
-            original
-                .schematic
-                .labels
-                .iter()
-                .filter(|l| l.sheet_id == sheet && l.is_power_flag())
-                .map(|l| (l.position, l.id)),
-        )
-        .chain(
-            original
-                .schematic
-                .wires
-                .iter()
-                .filter(|w| w.sheet_id == sheet)
-                .flat_map(|w| w.vertices.iter().map(|p| (*p, w.id))),
-        )
-        .collect();
+    let (mut occupied, grid) = obstacles(original, target, sheet)?;
+    let step = options.snap_grid_native.unwrap_or(grid);
+    let page = original
+        .schematic
+        .sheets
+        .iter()
+        .find(|p| p.id == sheet)
+        .ok_or(EngineError::UnknownId)?;
+    let leads = Leads {
+        fixed: anchors(original, &original.schematic, sheet)
+            .into_iter()
+            .map(|(p, _)| p)
+            .chain(
+                original
+                    .schematic
+                    .labels
+                    .iter()
+                    .filter(|l| l.sheet_id == sheet && l.is_power_flag())
+                    .map(|l| l.position),
+            )
+            .collect(),
+        wires: original
+            .schematic
+            .wires
+            .iter()
+            .filter(|w| w.sheet_id == sheet)
+            .collect(),
+        protected: changed
+            .iter()
+            .copied()
+            .chain(tips.keys().map(|(id, _)| *id))
+            .chain(page.net_colors.keys().copied())
+            .collect(),
+        join: options.optimize_wires,
+    };
     for (index, w) in original
         .schematic
         .wires
@@ -269,41 +400,29 @@ pub(super) fn reflow(
         .enumerate()
         .filter(|(_, w)| w.sheet_id == sheet)
     {
-        let mut points = target.wires[index].vertices.clone();
+        let dests = [tips.get(&(w.id, true)), tips.get(&(w.id, false))];
+        if dests == [None, None] {
+            continue;
+        }
+        let mut points = w.vertices.clone();
         let mut axes = [None, None];
-        for (side, axis) in axes.iter_mut().enumerate() {
-            let first = side == 0;
-            let Some(&destination) = tips.get(&(w.id, first)) else {
+        for (side, dest) in dests.iter().enumerate() {
+            if dest.is_none() {
                 continue;
-            };
-            let n = w.vertices.len();
-            let (a, b) = if first {
-                (w.vertices[0], w.vertices[1])
-            } else {
-                (w.vertices[n - 1], w.vertices[n - 2])
-            };
-            if !first {
+            }
+            if side == 1 {
                 points.reverse();
             }
-            if let Some((p, _)) = stops
-                .iter()
-                .filter(|&&(p, id)| id != w.id && p != a && p != b && on_segment(p, a, b))
-                .min_by_key(|(p, _)| distance(*p, a))
-            {
-                let fixed = *p;
-                if points[1] != fixed {
-                    points.insert(1, fixed);
-                }
-            }
-            *axis = Some(points[0].y == points[1].y);
-            points[0] = destination;
-            if !first {
+            axes[side] = Some(leads.trim(w, &mut points, &mut retired));
+            if side == 1 {
                 points.reverse();
             }
         }
-        if axes == [None, None] {
-            occupied.reserve(&points);
-            continue;
+        if let Some(&p) = dests[0] {
+            points[0] = p;
+        }
+        if let Some(&p) = dests[1] {
+            *points.last_mut().unwrap() = p;
         }
         let lo = usize::from(axes[0].is_some());
         let hi = points.len() - usize::from(axes[1].is_some());
@@ -313,8 +432,17 @@ pub(super) fn reflow(
             index,
             points,
             start: axes[0],
-            end: axes[1],
+            end: axes[1].map(|[a, b]| [b, a]),
         });
+    }
+    // Reserve the rest only once all the consumed records are known.
+    for w in target.wires.iter().filter(|w| {
+        w.sheet_id == sheet
+            && !retired.contains(&w.id)
+            && !tips.contains_key(&(w.id, true))
+            && !tips.contains_key(&(w.id, false))
+    }) {
+        occupied.reserve(&w.vertices);
     }
     for run in &runs {
         occupied.points.insert(run.points[0]);
@@ -330,35 +458,42 @@ pub(super) fn reflow(
     for run in runs {
         let p = run.points;
         let last = p.len() - 1;
-        let mut result = if last == 1 {
+        let result = if last == 1 {
+            if p[0] == p[1] {
+                // Dropping directly back onto a fixed terminal can make
+                // a previously necessary bridge disappear.
+                let id = target.wires[run.index].id;
+                if page.net_colors.contains_key(&id) {
+                    return Err(EngineError::ConnectivityChanged);
+                }
+                retired.insert(id);
+                continue;
+            }
             occupied.route(p[0], p[1], run.start.or(run.end), step)
         } else {
-            let mut path = if let Some(h) = run.start {
-                occupied.route(p[0], p[1], Some(h), step)
+            // The middle of this wire may contain arbitrary authored geometry.
+            let split = if run.end.is_some() { last } else { p.len() };
+            let mut path = if let Some(axes) = run.start {
+                let mut head = occupied.route(p[0], p[1], Some(axes), step);
+                occupied.join_at_node(&mut head, &p[2..split]);
+                head
             } else {
-                p[..2].to_vec()
+                p[..split].to_vec()
             };
-            path.extend_from_slice(&p[2..last]);
-            if let Some(h) = run.end {
-                path.extend(
-                    occupied
-                        .route(p[last - 1], p[last], Some(h), step)
-                        .into_iter()
-                        .skip(1),
-                );
-            } else {
-                path.push(p[last]);
+            if let Some(axes) = run.end {
+                let tail = occupied.route(p[last - 1], p[last], Some(axes), step);
+                occupied.join_at_node(&mut path, &tail[1..]);
             }
             path
         };
-        result = simplify_collinear_wire(&result);
         if !valid_wire(&result) {
             return Err(EngineError::ConnectivityChanged);
         }
         occupied.reserve(&result);
         target.wires[run.index].vertices = result;
     }
-    Ok(bridges)
+    target.wires.retain(|w| !retired.contains(&w.id));
+    Ok((bridges, retired))
 }
 
 fn obstacles(
@@ -406,13 +541,15 @@ fn obstacles(
     for (pos, _) in anchors(original, target, sheet) {
         occupied.points.insert(pos);
     }
-    let step = target
+    let page = target
         .sheets
         .iter()
         .find(|p| p.id == sheet)
-        .ok_or(EngineError::UnknownId)?
-        .snap_grid_native
-        .max(1);
+        .ok_or(EngineError::UnknownId)?;
+    occupied
+        .ports
+        .extend(page.ports.iter().map(|p| (p.position, p.facing)));
+    let step = page.snap_grid_native.max(1);
     Ok((occupied, step))
 }
 

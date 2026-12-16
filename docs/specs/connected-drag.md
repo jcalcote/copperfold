@@ -20,11 +20,21 @@ Reviewed 2026-12-15. Altium documents the [Properties selection filter](https://
 
 ## Routing and limitations
 
-* Keep selected wires rigid. Stretch lone external wire tips up to the next bend or attachment. A fixed branch or shared pin may need an additional wire. Sliding along a continuous wire can reuse it.
-* Consider straight, elbow and two-bend paths with offsets based on the sheet grid. Prefer original exit directions, clear symbol bodies and separate lanes. Permit interior crossings without contact. Simplify duplicate and collinear points on affected paths. Recompute automatic junctions. Retain explicit junctions and authored drawing IDs.
+* Keep selected wires rigid. Reroute unselected external leads up to the [first fixed node](#first-fixed-node). A fixed branch or shared pin may need an additional wire. Sliding along a continuous wire can reuse it.
+* Consider straight, elbow and two-bend paths with offsets based on the sheet grid. Prefer original exit directions, clear symbol bodies and separate lanes. Permit interior crossings without contact. Simplify duplicate and collinear points on affected paths. Recompute automatic junctions. Retain explicit junctions and the ID of the wire at the moving end when joining records.
 * Validate physical connections, including hierarchical terminals and flag attachments, even when two separate islands share a name. The check covers connectivity. It does not guarantee visual clearance or an optimal solution. Symbol bodies may be crossed in congested layouts. The search is local, so a proposed position can be rejected even when a longer legal path exists.
 * MCP uses the same engine through `eda.schematic_reposition_selection` with `keep_connections` true. An intervening edit, a different selection, rotation or reopening can require fresh routing rather than exact restoration.
 * Remaining work includes manual corner-mode cycling, diagonal wiring, buses, harnesses, rotation of sheet symbols and longer obstacle detours.
+
+## First fixed node
+
+Drag a child port by its body and release to place it. Each preview and drop replaces the route from the port tip to the **first fixed electrical attachment along the wire**. An ordinary corner or a change of wire record does not pin the path. With no intervening attachment the route runs all the way to the component pin. Moving the port back into line can reduce the lead to one straight segment. The router favors the chosen port facing and the existing pin exit axis.
+
+A T branch, connected crossing, junction, pin, terminal, net label or ERC flag fixes the route at that point, even between vertices. Retain the path and branches on the far side. An interior crossing without contact does not stop the search. When the port starts directly on a shared contact, keep that contact fixed and extend a single lead. Subsequent drops reuse the lead. Dropping back on the contact can remove it.
+
+With **Optimize Wires & Buses** enabled, follow matching orthogonal records through unbranched corners. Stop at a style boundary, protected ID or selected wire. Disabling optimization prevents merging across records. Reopening a file does not change its wiring. Drag the port to reflow an older path. An existing electrical branch still counts as a stop even if it arose from an earlier edit.
+
+Connected selection drags and ordinary component translations use the same routing logic. Parallel leads to a column of labels retain their dedicated fanout layout. Rotation, mirroring and alternate bend mode retain their separate handling. The same port edit is available through `eda.schematic_set_sheet_geometry`. See [ADR 0036](../adr/0036-schematic-lead-routing.md).
 
 ## Public references
 

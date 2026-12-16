@@ -963,7 +963,7 @@ impl Engine {
                 next.schematic.clone_from(original);
                 (changed.clone(), vec![next.schematic.id], Vec::new())
             } else {
-                apply(&mut next, command)?
+                apply_with_options(&mut next, command, optimize_wires)?
             };
         if optimize_wires && cleanup && inverse.is_none() {
             crate::wire_cleanup::normalize(&self.state, &mut next, &mut objects);
@@ -1455,6 +1455,22 @@ pub fn move_schematic_component_with_grid(
     )
 }
 
+#[derive(Clone, Copy)]
+pub struct DragOptions {
+    /// Use the sheet grid unless the caller specifies a different spacing.
+    pub snap_grid_native: Option<i64>,
+    pub optimize_wires: bool,
+}
+
+impl DragOptions {
+    pub(crate) fn on_sheet(optimize_wires: bool) -> Self {
+        Self {
+            snap_grid_native: None,
+            optimize_wires,
+        }
+    }
+}
+
 pub fn transform_schematic_component(
     state: &mut ProjectState,
     component_id: Id,
@@ -1464,7 +1480,30 @@ pub fn transform_schematic_component(
     wiring: SchematicWiring,
     snap_grid_native: i64,
 ) -> Result<Vec<Id>, EngineError> {
-    if snap_grid_native <= 0 {
+    transform_component_with_options(
+        state,
+        component_id,
+        position,
+        rotation,
+        mirrored,
+        wiring,
+        DragOptions {
+            snap_grid_native: Some(snap_grid_native),
+            optimize_wires: true,
+        },
+    )
+}
+
+pub fn transform_component_with_options(
+    state: &mut ProjectState,
+    component_id: Id,
+    position: Point,
+    rotation: u16,
+    mirrored: bool,
+    wiring: SchematicWiring,
+    options: DragOptions,
+) -> Result<Vec<Id>, EngineError> {
+    if options.snap_grid_native.is_some_and(|grid| grid <= 0) {
         return Err(EngineError::InvalidGeometry);
     }
     valid_rotation(rotation)?;
@@ -1503,8 +1542,6 @@ pub fn transform_schematic_component(
         component.mirrored = mirrored;
         return Ok(vec![component_id]);
     }
-    let original_nets = crate::schematic_selection::islands(state, &Default::default());
-    let original_schematic = state.schematic.clone();
     let mut attachments = Vec::new();
     for wire in &state.schematic.wires {
         if wire.sheet_id != component.sheet_id || wire.vertices.len() < 2 {
@@ -1525,6 +1562,53 @@ pub fn transform_schematic_component(
         }
     }
     let sheet_id = component.sheet_id;
+    if options.optimize_wires
+        && wiring == SchematicWiring::Drag
+        && rotation == component.rotation
+        && mirrored == component.mirrored
+    {
+        // Parallel stubs ending on a column of labels use the specialized
+        // fanout below to reserve clearance for the label text.
+        let mut columns = std::collections::HashSet::new();
+        let label_bundle = attachments.iter().any(|lead| {
+            let far = if lead.pin_at_start {
+                *lead.vertices.last().unwrap()
+            } else {
+                lead.vertices[0]
+            };
+            far.x != lead.old_pin.x
+                && state
+                    .schematic
+                    .labels
+                    .iter()
+                    .any(|l| l.sheet_id == sheet_id && l.position == far)
+                && !columns.insert((lead.old_pin.x, far.x))
+        });
+        if !label_bundle {
+            let t = crate::schematic_selection::Transform {
+                anchor: component.position,
+                destination: position,
+                rotation: 0,
+            };
+            return crate::schematic_selection::reposition_with_options(
+                state,
+                &[component_id],
+                t,
+                true,
+                options,
+            );
+        }
+    }
+    let snap_grid_native = options.snap_grid_native.unwrap_or_else(|| {
+        state
+            .schematic
+            .sheets
+            .iter()
+            .find(|s| s.id == sheet_id)
+            .map_or(1, |s| s.snap_grid_native.max(1))
+    });
+    let original_nets = crate::schematic_selection::islands(state, &Default::default());
+    let original_schematic = state.schematic.clone();
     let component = state
         .schematic
         .components
@@ -1804,6 +1888,14 @@ pub(crate) fn apply(
     state: &mut ProjectState,
     command: Command,
 ) -> Result<ApplyEffects, EngineError> {
+    apply_with_options(state, command, true)
+}
+
+fn apply_with_options(
+    state: &mut ProjectState,
+    command: Command,
+    optimize_wires: bool,
+) -> Result<ApplyEffects, EngineError> {
     match command {
         Command::PlaceSheetInstance {
             parent,
@@ -1837,13 +1929,14 @@ pub(crate) fn apply(
             position,
             size,
         } => {
-            crate::hierarchy::set_geometry(
+            let changed = crate::hierarchy::set_geometry_with_options(
                 state,
                 object,
                 position.to_native()?,
                 size.map(|p| p.to_native()).transpose()?,
+                optimize_wires,
             )?;
-            Ok((vec![object], vec![state.schematic.id], vec![]))
+            Ok((changed, vec![state.schematic.id], vec![]))
         }
         Command::RefactorToSheet {
             source,
@@ -3217,11 +3310,12 @@ pub(crate) fn apply(
             transform,
             keep_connections,
         } => Ok((
-            crate::schematic_selection::reposition(
+            crate::schematic_selection::reposition_with_options(
                 state,
                 &object_ids,
                 transform,
                 keep_connections,
+                DragOptions::on_sheet(optimize_wires),
             )?,
             vec![state.schematic.id],
             vec![],
@@ -3244,14 +3338,17 @@ pub(crate) fn apply(
             wiring,
             snap_grid_native,
         } => {
-            let changed = transform_schematic_component(
+            let changed = transform_component_with_options(
                 state,
                 component_id,
                 position.to_native()?,
                 rotation,
                 mirrored,
                 wiring,
-                snap_grid_native,
+                DragOptions {
+                    snap_grid_native: Some(snap_grid_native),
+                    optimize_wires,
+                },
             )?;
             Ok((changed, vec![state.schematic.id], vec![]))
         }
@@ -3262,14 +3359,25 @@ pub(crate) fn apply(
             snap_grid_native,
         } => {
             valid_rotation(rotation)?;
-            let changed = move_schematic_component_with_grid(
+            let mirrored = state
+                .schematic
+                .components
+                .iter()
+                .find(|c| c.id == component_id)
+                .ok_or(EngineError::UnknownId)?
+                .mirrored;
+            apply_with_options(
                 state,
-                component_id,
-                position.to_native()?,
-                rotation,
-                snap_grid_native.unwrap_or(196_850),
-            )?;
-            Ok((changed, vec![state.schematic.id], vec![]))
+                Command::TransformSchematicComponent {
+                    component_id,
+                    position,
+                    rotation,
+                    mirrored,
+                    wiring: SchematicWiring::Drag,
+                    snap_grid_native: snap_grid_native.unwrap_or(196_850),
+                },
+                optimize_wires,
+            )
         }
         Command::SetSchematicPage {
             sheet_id,

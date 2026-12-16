@@ -180,7 +180,13 @@ impl DesktopApp {
             (Point::new(drag.origin.x + dx, drag.origin.y + dy), None)
         };
         let mut preview = state.clone();
-        let result = eda_engine::hierarchy::set_geometry(&mut preview, drag.id, at, size);
+        let result = eda_engine::hierarchy::set_geometry_with_options(
+            &mut preview,
+            drag.id,
+            at,
+            size,
+            self.preferences.optimize_wires,
+        );
         self.paint_sheet(
             &painter,
             if result.is_ok() { &preview } else { state },
@@ -193,7 +199,7 @@ impl DesktopApp {
         if response.drag_stopped_by(egui::PointerButton::Primary) {
             self.documents.hierarchy.drag = None;
             match result {
-                Ok(()) if dx != 0 || dy != 0 => self.execute(Command::SetSheetGeometry {
+                Ok(_) if dx != 0 || dy != 0 => self.execute(Command::SetSheetGeometry {
                     object: drag.id,
                     position: coordinate(at),
                     size: size.map(coordinate),
