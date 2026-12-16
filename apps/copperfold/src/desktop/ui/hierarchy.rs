@@ -1,6 +1,7 @@
 mod editing;
 use super::*;
 use eda_engine::hierarchy::{ENTRY_PITCH, SYMBOL_WIDTH};
+use eda_model::schematic::PortFacing;
 use eda_model::schematic::{PortDirection, SheetSymbol, SheetTerminal};
 
 #[derive(Default)]
@@ -8,6 +9,7 @@ pub(super) struct HierarchyUi {
     pub last_sheet: Option<Tab>,
     terminal_name: Option<(bool, String)>,
     terminal: Option<(bool, String)>,
+    facing: PortFacing,
     new_name: Option<String>,
     placing: Option<(String, Option<Id>)>,
     choose_instance: Option<(Id, String)>,
@@ -19,7 +21,7 @@ pub(super) struct HierarchyUi {
     choose_destination: bool,
     transfer: Option<Transfer>,
     drag: Option<SheetDrag>,
-    property: Option<(SheetTerminal, String, PortDirection)>,
+    property: Option<(SheetTerminal, String, PortDirection, PortFacing)>,
 }
 impl HierarchyUi {
     pub(super) fn cancel_placement(&mut self) {
@@ -422,6 +424,7 @@ impl DesktopApp {
             });
             if place {
                 self.reset_editor_interaction();
+                self.documents.hierarchy.facing = PortFacing::Auto;
                 self.documents.hierarchy.terminal = Some((entry, name));
                 self.status = if entry {
                     "Click the destination sheet symbol"
@@ -605,6 +608,7 @@ impl DesktopApp {
                     });
                     if ui.button("Apply Properties").clicked() {
                         command = Some(Command::EditSheetTerminal {
+                            facing: None,
                             terminal: *id,
                             name: name.clone(),
                             io: *io,
@@ -633,6 +637,7 @@ impl DesktopApp {
                 review,
                 revision: self.revision,
             });
+            self.documents.hierarchy.facing = PortFacing::Auto;
             self.documents.hierarchy.terminal = Some((entry, term.name));
             self.status =
                 "Click or press Enter to place the matching terminal · Esc returns to comparison"
@@ -747,18 +752,37 @@ impl DesktopApp {
                     4.,
                     Stroke::new(1.5, Color32::DARK_GREEN),
                 );
-                ui.painter().text(
-                    view.screen(point) + Vec2::new(8., -4.),
-                    egui::Align2::LEFT_BOTTOM,
-                    &name,
-                    egui::FontId::proportional(14.),
-                    Color32::DARK_GREEN,
-                );
+                if entry {
+                    ui.painter().text(
+                        view.screen(point) + Vec2::new(8., -4.),
+                        egui::Align2::LEFT_BOTTOM,
+                        &name,
+                        egui::FontId::proportional(14.),
+                        Color32::DARK_GREEN,
+                    );
+                } else {
+                    let mut term = SheetTerminal {
+                        id: Id::nil(),
+                        position: point,
+                        io: Default::default(),
+                        name: name.clone(),
+                        facing: self.documents.hierarchy.facing,
+                    };
+                    if let Some(f) = face_key(ui, resolve(state, &term)) {
+                        term.facing = f;
+                        self.documents.hierarchy.facing = f;
+                    }
+                    paint_port(ui.painter(), view, state, &term, true);
+                    self.status =
+                        "Port · X/Y flip · Space rotates · Shift+Space reverses · click to place"
+                            .into();
+                }
                 let sync = self.documents.hierarchy.sync_placement.as_ref();
                 if (response.clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter)))
                     && let Some(owner) = owner
                     && sync.is_none_or(|op| op.owner == owner)
                     && self.execute_result(Command::PlaceSheetTerminal {
+                        facing: (!entry).then_some(self.documents.hierarchy.facing),
                         owner,
                         position: coordinate(point),
                         name: name.clone(),
@@ -974,63 +998,101 @@ impl DesktopApp {
                     ink,
                 );
                 let (offset, align) = entry_text(rect, at);
-                p.text(at + offset, align, &t.name, font.clone(), ink);
+                let text = sheet_text(p, &t.name, view.camera.scale * 1.9, ink);
+                let origin = align.anchor_size(at + offset, text.size).min;
+                text.paint(p, origin, 0.);
             }
         }
         for t in &sheet.ports {
-            let at = view.screen(t.position);
-            let galley = p.layout_no_wrap(t.name.clone(), font.clone(), ink);
-            let r = port_rect(p, view, state, t);
-            let corners = if r.left() > at.x {
-                vec![
-                    at,
-                    r.left_top(),
-                    r.right_top(),
-                    r.right_bottom(),
-                    r.left_bottom(),
-                ]
-            } else {
-                vec![
-                    r.left_top(),
-                    r.right_top(),
-                    at,
-                    r.right_bottom(),
-                    r.left_bottom(),
-                ]
-            };
-            p.add(egui::Shape::convex_polygon(
-                corners,
-                Color32::from_rgb(255, 223, 148),
-                Stroke::new(1., ink),
-            ));
-            if self.selection.contains(t.id) {
-                p.rect_stroke(
-                    r.expand(2.),
-                    0.,
-                    Stroke::new(1., Color32::DARK_BLUE),
-                    egui::StrokeKind::Outside,
-                );
-            }
-            p.galley(r.min + Vec2::new(2., 0.), galley, ink);
+            paint_port(p, view, state, t, self.selection.contains(t.id));
         }
+    }
+
+    pub(super) fn port_keys(&mut self, ui: &egui::Ui) -> bool {
+        if !self.tab.is_schematic()
+            || ui.ctx().egui_wants_keyboard_input()
+            || egui::Popup::is_any_open(ui.ctx())
+            || self.tool != Tool::Select
+        {
+            return false;
+        }
+        if self.documents.hierarchy.terminal.is_some() {
+            return true;
+        }
+        let Some(state) = &self.state else {
+            return false;
+        };
+        let Some(t) = state.schematic.sheets.first().and_then(|s| {
+            s.ports
+                .iter()
+                .find(|p| Some(p.id) == self.selection.single())
+        }) else {
+            return false;
+        };
+        if let Some(facing) = face_key(ui, resolve(state, t)) {
+            self.execute(Command::EditSheetTerminal {
+                terminal: t.id,
+                name: t.name.clone(),
+                io: t.io,
+                facing: Some(facing),
+            });
+            return true;
+        }
+        false
     }
 }
 
-pub(super) fn port_rect(
-    p: &egui::Painter,
-    view: &View,
-    state: &ProjectState,
-    t: &SheetTerminal,
-) -> Rect {
-    let font = egui::FontId::proportional((view.camera.scale * 1.9).clamp(8., 19.));
-    let size = p
-        .layout_no_wrap(t.name.clone(), font, Color32::BLACK)
-        .size()
-        + Vec2::new(6., 0.);
-    let at = view.screen(t.position);
-    // Choose the free side when the hotspot sits directly on a horizontal pin.
-    let right = state.schematic.components.iter().any(|c| {
-        c.position.x < t.position.x
+fn face_key(ui: &egui::Ui, dir: PortFacing) -> Option<PortFacing> {
+    use PortFacing::*;
+    use egui::Key;
+    ui.input(|i| {
+        if i.modifiers.command || i.modifiers.alt {
+            return None;
+        }
+        if i.key_pressed(Key::Space) {
+            Some(dir.rotated(if i.modifiers.shift { 90 } else { 270 }))
+        } else if (i.key_pressed(Key::X) && matches!(dir, Left | Right))
+            || (i.key_pressed(Key::Y) && matches!(dir, Up | Down))
+        {
+            Some(dir.rotated(180))
+        } else {
+            None
+        }
+    })
+}
+
+fn resolve(state: &ProjectState, t: &SheetTerminal) -> PortFacing {
+    use PortFacing::*;
+    if t.facing != Auto {
+        return t.facing;
+    }
+    let sheet = state.schematic.sheets.first().map(|s| s.id);
+    let at = t.position;
+    for w in state
+        .schematic
+        .wires
+        .iter()
+        .filter(|w| Some(w.sheet_id) == sheet)
+    {
+        for pair in w.vertices.windows(2) {
+            let p = if pair[0] == at {
+                pair[1]
+            } else if pair[1] == at {
+                pair[0]
+            } else {
+                continue;
+            };
+            if p.x == at.x {
+                return if p.y < at.y { Up } else { Down };
+            }
+            if p.y == at.y {
+                return if p.x < at.x { Left } else { Right };
+            }
+        }
+    }
+    if state.schematic.components.iter().any(|c| {
+        Some(c.sheet_id) == sheet
+            && c.position.x < at.x
             && state
                 .symbols
                 .symbols
@@ -1038,15 +1100,81 @@ pub(super) fn port_rect(
                 .find(|s| s.id == c.symbol_id)
                 .is_some_and(|s| {
                     s.pins.iter().any(|pin| {
-                        symbol_world(c.position, pin.position, (c.rotation, c.mirrored))
-                            == t.position
+                        !pin.hidden && eda_engine::connectivity::pin_position(c, pin.position) == at
                     })
                 })
-    });
-    Rect::from_min_size(
-        at + Vec2::new(if right { 3. } else { -size.x - 3. }, -size.y * 0.5),
-        size,
+    }) {
+        Left
+    } else {
+        Right
+    }
+}
+
+fn layout(at: Pos2, dir: PortFacing, size: Vec2, scale: f32) -> (Rect, Vec<Pos2>) {
+    use PortFacing::*;
+    let along = match dir {
+        Left => Vec2::X,
+        Up => Vec2::Y,
+        Down => -Vec2::Y,
+        _ => -Vec2::X,
+    };
+    let side = along.rot90() * (size.y * 0.5 + 0.32 * scale);
+    let a = at + along * 1.25 * scale;
+    let b = a + along * (size.x + 1.25 * scale);
+    (
+        Rect::from_two_pos(a - side, b + side),
+        vec![at, a - side, b - side, b + side, a + side],
     )
+}
+pub(super) fn port_rect(
+    p: &egui::Painter,
+    view: &View,
+    state: &ProjectState,
+    t: &SheetTerminal,
+) -> Rect {
+    let scale = view.camera.scale;
+    layout(
+        view.screen(t.position),
+        resolve(state, t),
+        sheet_text(p, &t.name, scale * 1.9, Color32::BLACK).size,
+        scale,
+    )
+    .0
+}
+fn paint_port(
+    p: &egui::Painter,
+    view: &View,
+    state: &ProjectState,
+    t: &SheetTerminal,
+    selected: bool,
+) {
+    let scale = view.camera.scale;
+    let ink = Color32::from_rgb(45, 74, 39);
+    let text = sheet_text(p, &t.name, scale * 1.9, ink);
+    let dir = resolve(state, t);
+    let at = view.screen(t.position);
+    let (r, points) = layout(at, dir, text.size, scale);
+    p.add(egui::Shape::convex_polygon(
+        points,
+        Color32::from_rgb(255, 223, 148),
+        Stroke::new((scale * 0.14).max(0.65), ink),
+    ));
+    if selected {
+        p.rect_stroke(
+            r.expand(2.),
+            0.,
+            Stroke::new(1., Color32::DARK_BLUE),
+            egui::StrokeKind::Outside,
+        );
+        p.circle_filled(at, 3., Color32::DARK_BLUE);
+    }
+    let angle = if matches!(dir, PortFacing::Up | PortFacing::Down) {
+        -std::f32::consts::FRAC_PI_2
+    } else {
+        0.
+    };
+    let origin = r.center() - egui::emath::Rot2::from_angle(angle) * text.size * 0.5;
+    text.paint(p, origin, angle);
 }
 
 pub(super) fn symbol_rect(view: &View, s: &SheetSymbol) -> Rect {

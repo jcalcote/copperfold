@@ -227,7 +227,7 @@ fn known_fields(kind: u8, stream: &str, tag: u16) -> Option<&'static [u16]> {
             1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21,
         ]),
         (1, "Main", 7) => Some(&[1, 2, 3, 4, 5, 6, 7, 8]),
-        (1, "Main", 8 | 9) => Some(&[1, 2, 3, 4, 5]),
+        (1, "Main", 8 | 9) => Some(&[1, 2, 3, 4, 5, 6]),
         (1, "Main", 2) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]),
         (1, "Main", 3) => Some(&[1, 2, 3]),
         (1, "Main", 4) => Some(&[1, 2, 3]),
@@ -343,7 +343,7 @@ fn terminal_record(tag: u16, owner: Id, t: &SheetTerminal) -> Record {
         PortDirection::Output => 2,
         PortDirection::Bidirectional => 3,
     };
-    record(
+    let mut result = record(
         tag,
         t.id,
         vec![
@@ -353,7 +353,13 @@ fn terminal_record(tag: u16, owner: Id, t: &SheetTerminal) -> Record {
             text(4, &t.name),
             small(5, io),
         ],
-    )
+    );
+    if t.facing != Default::default() {
+        let mut field = small(6, t.facing as u16);
+        field.required = false;
+        result.fields.push(field);
+    }
+    result
 }
 
 fn appearance<T: serde::Serialize>(
@@ -736,6 +742,19 @@ pub fn decode_schematic(doc: &NativeDocument) -> Result<Schematic, FormatError> 
             _ => return Err(FormatError::Invalid("terminal I/O type".into())),
         };
         terms.push(SheetTerminal {
+            facing: if row.fields.iter().any(|f| f.id == 6) {
+                use eda_model::schematic::PortFacing::*;
+                match read_small(row, 6)? {
+                    0 => Auto,
+                    1 => Right,
+                    2 => Down,
+                    3 => Left,
+                    4 => Up,
+                    _ => return Err(FormatError::Invalid("port facing".into())),
+                }
+            } else {
+                Default::default()
+            },
             id: row.id,
             position: point(row, 2, 3)?,
             name: read_text(row, 4)?,

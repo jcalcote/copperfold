@@ -92,10 +92,35 @@ impl SheetSymbol {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SheetTerminal {
+    #[serde(default)]
+    pub facing: PortFacing,
     pub id: Id,
     pub position: Point,
     pub name: String,
     pub io: PortDirection,
+}
+
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PortFacing {
+    #[default]
+    Auto,
+    Right,
+    Down,
+    Left,
+    Up,
+}
+impl PortFacing {
+    pub fn rotated(self, degrees: u16) -> Self {
+        use PortFacing::*;
+        let i = match self {
+            Auto => return Auto,
+            Right => 0,
+            Down => 1,
+            Left => 2,
+            Up => 3,
+        };
+        [Right, Down, Left, Up][(i + usize::from(degrees / 90)) % 4]
+    }
 }
 
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq, Serialize, Deserialize)]

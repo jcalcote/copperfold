@@ -889,3 +889,9 @@ two-pin KiCad sample.
 ### Generated resistors · Linux · 2026-12-15
 
 [Altium schematic editing](https://www.altium.com/documentation/altium-designer/schematic/placement-editing-techniques) provides the reference for symbol transforms. No universal resistor glyph requirement established. Copperfold display choice under Preferences → Schematic → Graphical Editing defaults generated two-pin R symbols and the fixed resistor template to ANSI zigzag. IEC draws a transparent rectangle. Preserve authored library art. Design check — both axes and IEC closure tested, no project edit. Interaction check — reopened isolated Power IO copy, Page Up on R1 showed zigzag between numbered pins, previous joined wire remained selectable. Preference switch not exercised interactively.
+
+### Sheet ports · 2026-12-15 · Linux
+
+[Altium circuit connectivity](https://www.altium.com/documentation/altium-designer/schematic/creating-circuit-connectivity) documents anchored rotation and X/Y flips. Copperfold uses these gestures on hierarchical ports while placing or selected. X reverses horizontal direction, Y vertical. Space rotates counterclockwise and Shift+Space clockwise. **Properties → Point toward** also offers Auto, resolving from a connected wire end or pin. Port name and polygon scale together. Facing is independent of I/O type. This does not introduce Altium's separate flat off-sheet net scope.
+
+Design check — hierarchical Power IO, all four directions and Auto survived native save/reopen with identical anchor and compiled connectivity. Optional terminal field 6 absent means Auto. Interaction check — opened IO.edasch in an isolated X11 copy, zoomed three steps, clicked IO_OUT body, X then Space, saw the vertical port at the original wire tip and saved with Ctrl+S. Property and floating placement alternatives unverified.

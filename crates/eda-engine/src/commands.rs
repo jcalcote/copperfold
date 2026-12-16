@@ -131,12 +131,16 @@ pub enum Command {
         objects: Vec<Id>,
     },
     PlaceSheetTerminal {
+        #[serde(default)]
+        facing: Option<eda_model::schematic::PortFacing>,
         owner: Id,
         position: Coordinate,
         name: String,
         io: eda_model::schematic::PortDirection,
     },
     EditSheetTerminal {
+        #[serde(default)]
+        facing: Option<eda_model::schematic::PortFacing>,
         terminal: Id,
         name: String,
         io: eda_model::schematic::PortDirection,
@@ -1846,6 +1850,7 @@ pub(crate) fn apply(
             Ok((objects, vec![state.schematic.id], vec![]))
         }
         Command::PlaceSheetTerminal {
+            facing,
             owner,
             position,
             name,
@@ -1853,9 +1858,16 @@ pub(crate) fn apply(
         } => {
             let id =
                 crate::hierarchy::place_terminal(state, owner, position.to_native()?, &name, io)?;
+            crate::hierarchy::face_port(state, id, facing)?;
             Ok((vec![id], vec![state.schematic.id], vec![]))
         }
-        Command::EditSheetTerminal { terminal, name, io } => {
+        Command::EditSheetTerminal {
+            terminal,
+            name,
+            io,
+            facing,
+        } => {
+            crate::hierarchy::face_port(state, terminal, facing)?;
             crate::hierarchy::edit_terminal(state, terminal, &name, io)?;
             Ok((vec![terminal], vec![state.schematic.id], vec![]))
         }

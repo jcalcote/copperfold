@@ -5105,6 +5105,9 @@ impl DesktopApp {
     }
 
     fn editor_keys(&mut self, ui: &mut egui::Ui) {
+        if self.port_keys(ui) {
+            return;
+        }
         if self.mechanical_keys(ui) {
             return;
         }

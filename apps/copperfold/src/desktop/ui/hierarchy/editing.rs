@@ -47,13 +47,8 @@ impl DesktopApp {
                 if let Some(t) = sym.entries.iter().find(|t| {
                     let at = view.screen(t.position);
                     let (offset, align) = entry_text(rect, at);
-                    let size = painter
-                        .layout_no_wrap(
-                            t.name.clone(),
-                            egui::FontId::proportional((view.camera.scale * 1.9).clamp(8., 19.)),
-                            Color32::BLACK,
-                        )
-                        .size();
+                    let size =
+                        sheet_text(&painter, &t.name, view.camera.scale * 1.9, Color32::BLACK).size;
                     at.distance(origin) <= 5.
                         || align.anchor_size(at + offset, size).contains(origin)
                 }) {
@@ -264,9 +259,9 @@ impl DesktopApp {
                 });
                 let draft = &mut self.documents.hierarchy.property;
                 if draft.as_ref().is_none_or(|d| &d.0 != t) {
-                    *draft = Some((t.clone(), t.name.clone(), t.io));
+                    *draft = Some((t.clone(), t.name.clone(), t.io, t.facing));
                 }
-                let (_, name, io) = draft.as_mut().unwrap();
+                let (_, name, io, facing) = draft.as_mut().unwrap();
                 ui.label("Name");
                 let field = ui.text_edit_singleline(name);
                 egui::ComboBox::from_label("I/O Type")
@@ -281,10 +276,23 @@ impl DesktopApp {
                             ui.selectable_value(io, v, format!("{v:?}"));
                         }
                     });
+                let port = page.ports.iter().any(|p| p.id == id);
+                if port {
+                    use PortFacing::*;
+                    egui::ComboBox::from_label("Point toward")
+                        .selected_text(format!("{facing:?}"))
+                        .show_ui(ui, |ui| {
+                            for dir in [Auto, Left, Right, Up, Down] {
+                                ui.selectable_value(facing, dir, format!("{dir:?}"));
+                            }
+                        });
+                    ui.weak("X/Y flip · Space rotates around the wire end");
+                }
                 if ui.button("Apply").clicked()
                     || field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))
                 {
                     let c = Command::EditSheetTerminal {
+                        facing: port.then_some(*facing),
                         terminal: id,
                         name: name.clone(),
                         io: *io,

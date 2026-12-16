@@ -101,6 +101,7 @@ fn split_routed_power_io_repair_interface_and_reopen() {
         run(
             &mut e,
             Command::PlaceSheetTerminal {
+                facing: None,
                 owner,
                 position: at.clone(),
                 name: "TEST_PORT".into(),
@@ -182,6 +183,7 @@ fn split_routed_power_io_repair_interface_and_reopen() {
     run(
         &mut e,
         Command::EditSheetTerminal {
+            facing: None,
             terminal: port,
             name: "SENSE".into(),
             io: PortDirection::Input,
@@ -251,6 +253,7 @@ fn split_routed_power_io_repair_interface_and_reopen() {
     let edit = run(
         &mut e,
         Command::EditSheetTerminal {
+            facing: None,
             terminal: port,
             name: "SENSE".into(),
             io: PortDirection::Output,
@@ -676,4 +679,46 @@ fn channel_undo_and_navigator_follow_physical_identity() {
     assert!(eco::propose(e.snapshot(), e.revision()).rows.is_empty());
     run(&mut e, Command::Redo { transaction_id });
     assert_eq!(connectivity::compile(e.snapshot()), nets);
+}
+
+#[test]
+fn rotating_a_port_preserves_hotspot_and_pin_map_on_disk() {
+    use eda_model::schematic::PortFacing::*;
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/power_io_hierarchical/power_io.edaproj");
+    let s = load_project(&path).unwrap();
+    let net = connectivity::compile(&s);
+    let t = s
+        .schematic
+        .sheets
+        .iter()
+        .flat_map(|s| &s.ports)
+        .next()
+        .unwrap()
+        .clone();
+    let mut e = Engine::new(s);
+    let temp = tempfile::tempdir().unwrap();
+    let dst = temp.path().join("power_io.edaproj");
+    for facing in [Left, Right, Up, Down, Auto] {
+        run(
+            &mut e,
+            Command::EditSheetTerminal {
+                terminal: t.id,
+                name: t.name.clone(),
+                io: t.io,
+                facing: Some(facing),
+            },
+        );
+        save_all(&dst, e.snapshot()).unwrap();
+        let new = load_project(&dst).unwrap();
+        let port = new
+            .schematic
+            .sheets
+            .iter()
+            .flat_map(|s| &s.ports)
+            .find(|p| p.id == t.id)
+            .unwrap();
+        assert_eq!((port.facing, port.position), (facing, t.position));
+        assert_eq!(connectivity::compile(&new), net);
+    }
 }

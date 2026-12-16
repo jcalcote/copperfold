@@ -52,6 +52,7 @@ fn direction(name: &str) -> Result<PortDirection> {
 }
 fn terminal(node: &Node, kind: &str) -> Result<SheetTerminal> {
     Ok(SheetTerminal {
+        facing: Default::default(),
         id: Id::new_v4(),
         name: node.atom(1)?.into(),
         position: at(node)?,

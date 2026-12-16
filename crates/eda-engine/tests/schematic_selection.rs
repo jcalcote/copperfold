@@ -256,6 +256,7 @@ fn wired_sheet_interfaces_follow_the_selected_sheet_only() {
             .changed_object_ids[0]
     };
     let terminal = |owner, position| Command::PlaceSheetTerminal {
+        facing: None,
         owner,
         position: at(position),
         name: "ENABLE".into(),

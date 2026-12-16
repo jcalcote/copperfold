@@ -492,6 +492,7 @@ fn plan(
         .ok_or(EngineError::UnknownId)?;
     for port in page.ports.iter_mut().filter(|p| selected.contains(&p.id)) {
         port.position = t.point(port.position)?;
+        port.facing = port.facing.rotated(t.rotation);
     }
     for symbol in page
         .symbols

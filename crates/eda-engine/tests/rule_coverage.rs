@@ -210,6 +210,7 @@ fn annotation_mapping_package_and_interface_defects_are_located() {
     s.schematic.components[0].package_id = None;
     for name in ["A", "a"] {
         s.schematic.sheets[0].ports.push(SheetTerminal {
+            facing: Default::default(),
             id: Id::new_v4(),
             name: name.into(),
             position: Point::default(),

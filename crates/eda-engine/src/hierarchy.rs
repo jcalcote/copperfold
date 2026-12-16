@@ -97,6 +97,7 @@ pub(crate) fn place_instance(
         .enumerate()
         .map(|(i, t)| {
             Ok(SheetTerminal {
+                facing: Default::default(),
                 id: Id::new_v4(),
                 position: add(position, Point::new(0, (i as i64 + 1) * ENTRY_PITCH))?,
                 ..t.clone()
@@ -140,6 +141,7 @@ pub(crate) fn place_terminal(
 ) -> Result<Id, EngineError> {
     let id = Id::new_v4();
     let mut term = SheetTerminal {
+        facing: Default::default(),
         id,
         position,
         name: String::new(),
@@ -175,6 +177,24 @@ fn terminal_groups(s: &mut ProjectState) -> impl Iterator<Item = &mut Vec<SheetT
     s.schematic.sheets.iter_mut().flat_map(|p| {
         std::iter::once(&mut p.ports).chain(p.symbols.iter_mut().map(|s| &mut s.entries))
     })
+}
+
+pub(crate) fn face_port(
+    state: &mut ProjectState,
+    id: Id,
+    facing: Option<eda_model::schematic::PortFacing>,
+) -> Result<(), EngineError> {
+    if let Some(f) = facing {
+        let port = state
+            .schematic
+            .sheets
+            .iter_mut()
+            .flat_map(|s| &mut s.ports)
+            .find(|t| t.id == id)
+            .ok_or(EngineError::UnknownId)?;
+        port.facing = f;
+    }
+    Ok(())
 }
 
 pub(crate) fn edit_terminal(
@@ -534,6 +554,7 @@ pub(crate) fn refactor(
             }
             let stub = add(entry, Point::new(-2 * ENTRY_PITCH, 0))?;
             sym.entries.push(SheetTerminal {
+                facing: Default::default(),
                 id: Id::new_v4(),
                 name: name.clone(),
                 position: entry,
@@ -569,6 +590,7 @@ pub(crate) fn refactor(
                 .unwrap();
             if !page.ports.iter().any(|p| p.name.eq_ignore_ascii_case(name)) {
                 page.ports.push(SheetTerminal {
+                    facing: Default::default(),
                     id: Id::new_v4(),
                     name: name.clone(),
                     position: point,
