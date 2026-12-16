@@ -966,7 +966,11 @@ impl DesktopApp {
         let mut succeeded = false;
         if let Some(revision) = self.revision {
             let applied_eco = matches!(&command, Command::ApplyEco { .. });
-            match self.client.execute(revision, command) {
+            match self.client.execute_with_options(
+                revision,
+                command,
+                self.preferences.optimize_wires,
+            ) {
                 Ok(response) => {
                     succeeded = response.error_code.is_none();
                     if applied_eco && response.error_code.is_none() {

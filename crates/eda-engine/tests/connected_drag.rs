@@ -231,3 +231,76 @@ fn manual_move_remains_distinct_and_intervening_edit_ends_the_return_shortcut() 
     assert_eq!(e.snapshot().schematic.wires, wires);
     assert_eq!(e.snapshot().schematic.labels[0].position, p(2, 2));
 }
+
+#[test]
+fn inline_fragments_coalesce_during_drag_and_undo_restores_original_ids() {
+    let mut s = sheet();
+    let a = label(&mut s, p(0, 0));
+    wire(&mut s, p(0, 0), p(3, 0));
+    wire(&mut s, p(6, 0), p(3, 0));
+    wire(&mut s, p(6, 0), p(10, 0));
+    let mut e = Engine::new(s.clone());
+    let t = e
+        .execute(e.revision(), drag(&[a], 1, 0))
+        .unwrap()
+        .transaction_id
+        .unwrap();
+    assert_eq!(e.snapshot().schematic.wires.len(), 1);
+    e.execute(e.revision(), Command::Undo { transaction_id: t })
+        .unwrap();
+    assert_eq!(e.snapshot().schematic.wires, s.schematic.wires);
+    e.execute(e.revision(), Command::Redo { transaction_id: t })
+        .unwrap();
+    for dx in [1, 2, -1] {
+        e.execute(e.revision(), drag(&[a], dx, 0)).unwrap();
+        assert_eq!(e.snapshot().schematic.wires.len(), 1);
+        assert_eq!(e.snapshot().schematic.wires[0].vertices.len(), 2);
+    }
+}
+
+#[test]
+fn deleting_a_branch_rejoins_a_straight_run() {
+    let mut s = sheet();
+    wire(&mut s, p(0, 0), p(5, 0));
+    wire(&mut s, p(5, 0), p(10, 0));
+    let branch = wire(&mut s, p(5, 0), p(5, 4));
+    let mut e = Engine::new(s);
+    e.execute(
+        e.revision(),
+        Command::DeleteSchematicWire { wire_id: branch },
+    )
+    .unwrap();
+    assert_eq!(e.snapshot().schematic.wires.len(), 1);
+}
+
+#[test]
+fn overlapping_extensions_obey_preferences_and_keep_the_original_id() {
+    let mut s = sheet();
+    let id = wire(&mut s, p(0, 0), p(8, 0));
+    let mut e = Engine::new(s);
+    let add = |x, y| Command::PlaceWire {
+        sheet_id: e.snapshot().schematic.sheets[0].id,
+        vertices: vec![
+            eda_engine::Coordinate {
+                x: p(x, 0).x.to_string(),
+                y: "0".into(),
+                unit: eda_model::Unit::Native,
+            },
+            eda_engine::Coordinate {
+                x: p(y, 0).x.to_string(),
+                y: "0".into(),
+                unit: eda_model::Unit::Native,
+            },
+        ],
+    };
+    let a = add(4, 10);
+    let b = add(9, 6);
+    let c = add(10, 15);
+    e.execute(e.revision(), a).unwrap();
+    e.execute(e.revision(), b).unwrap();
+    assert_eq!(e.snapshot().schematic.wires.len(), 1);
+    assert_eq!(e.snapshot().schematic.wires[0].id, id);
+    e.execute_with_options(e.revision(), c, eda_engine::undo::Origin::Desktop, false)
+        .unwrap();
+    assert_eq!(e.snapshot().schematic.wires.len(), 2);
+}

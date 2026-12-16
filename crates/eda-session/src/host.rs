@@ -425,9 +425,15 @@ fn dispatch_editor(
             ),
         },
         Operation::Execute {
+            preserve_wire_segments,
             expected_revision,
             command,
-        } => match engine.execute_as(expected_revision, command, request.origin) {
+        } => match engine.execute_with_options(
+            expected_revision,
+            command,
+            request.origin,
+            !preserve_wire_segments,
+        ) {
             Ok(result) => Response::ok(request.request_id, engine.revision(), result),
             Err(error) => Response::error(
                 request.request_id,

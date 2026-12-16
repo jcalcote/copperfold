@@ -853,6 +853,15 @@ impl Engine {
         command: Command,
         origin: Origin,
     ) -> Result<CommandResult, EngineError> {
+        self.execute_with_options(expected, command, origin, true)
+    }
+    pub fn execute_with_options(
+        &mut self,
+        expected: ProjectRevision,
+        command: Command,
+        origin: Origin,
+        optimize_wires: bool,
+    ) -> Result<CommandResult, EngineError> {
         if expected != self.revision {
             return Err(EngineError::StaleRevision {
                 actual: self.revision,
@@ -919,13 +928,28 @@ impl Engine {
                 .reverses(prior)
                 .then_some((&tip.state.schematic, changed))
         });
-        let (objects, mut documents, pending_eco_row_ids) =
+        let cleanup = matches!(
+            &command,
+            Command::RepositionSchematicSelection { .. }
+                | Command::TransformSchematicComponent { .. }
+                | Command::MoveSchematicWireSegment { .. }
+                | Command::DeleteSchematicSelection { .. }
+                | Command::DeleteSchematicComponent { .. }
+                | Command::DeleteSchematicWire { .. }
+                | Command::DeleteJunction { .. }
+                | Command::PlaceWire { .. }
+                | Command::SetWireVertices { .. }
+        );
+        let (mut objects, mut documents, pending_eco_row_ids) =
             if let Some((original, changed)) = inverse {
                 next.schematic.clone_from(original);
                 (changed.clone(), vec![next.schematic.id], Vec::new())
             } else {
                 apply(&mut next, command)?
             };
+        if optimize_wires && cleanup && inverse.is_none() {
+            crate::wire_cleanup::normalize(&self.state, &mut next, &mut objects);
+        }
         if documents.contains(&next.schematic.id) && next.schematic.package_crosses_channel() {
             return Err(EngineError::Hierarchy(
                 "Place all parts of a repeated package on its source sheet".into(),

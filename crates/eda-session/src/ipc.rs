@@ -54,6 +54,8 @@ pub enum Operation {
         limit: usize,
     },
     Execute {
+        #[serde(default)]
+        preserve_wire_segments: bool,
         expected_revision: ProjectRevision,
         command: Command,
     },
@@ -248,7 +250,16 @@ impl Client {
         expected_revision: ProjectRevision,
         command: Command,
     ) -> Result<Response, ClientError> {
+        self.execute_with_options(expected_revision, command, true)
+    }
+    pub fn execute_with_options(
+        &self,
+        expected_revision: ProjectRevision,
+        command: Command,
+        optimize_wires: bool,
+    ) -> Result<Response, ClientError> {
         self.request(Operation::Execute {
+            preserve_wire_segments: !optimize_wires,
             expected_revision,
             command,
         })

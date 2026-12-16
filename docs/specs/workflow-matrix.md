@@ -881,3 +881,7 @@ two-pin KiCad sample.
 - Interaction — Tools → Normalize Symbol Fills, search and select the sample.
   Both previews remained hollow, the exclusion reason appeared and Apply
   was disabled. Cancelled with Esc. Source recovery entry unverified in desktop.
+
+### Straight wire cleanup · Linux · 2026-12-15
+
+[Reference and scope](connected-drag.md#straight-runs). Design check — connected_drag covers three records, reversed order, repeated translations, undo/redo, overlap, opt-out and deletion of a T branch. Interaction check — isolated X11 Power IO copy, Ctrl+W, two separate straight placements joined end-to-end, Esc, select first half, both outer handles highlighted with no middle handle, Ctrl+S succeeded. Alternate menu entry unverified.

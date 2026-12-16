@@ -55,3 +55,4 @@ mod artwork;
 pub mod pours;
 pub mod simulation;
 pub mod vcs;
+mod wire_cleanup;
