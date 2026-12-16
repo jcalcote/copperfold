@@ -839,11 +839,49 @@ pub struct CopperRegion {
     pub outline: SymbolStroke,
 }
 
+/// Mechanical dimensions in footprint coordinates, independent of bank transforms.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PackageBody {
+    pub width_um: u32,
+    pub height_um: u32,
+    pub x_um: i32,
+    pub y_um: i32,
+    pub round: bool,
+    pub courtyard_um: u32,
+    pub clearance_um: u32,
+    pub mark: PackageMark,
+}
+impl Default for PackageBody {
+    fn default() -> Self {
+        Self {
+            width_um: 6000,
+            height_um: 3500,
+            x_um: 0,
+            y_um: 0,
+            round: false,
+            courtyard_um: 250,
+            clearance_um: 200,
+            mark: PackageMark::PinOne,
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PackageMark {
+    None,
+    PinOne,
+    Positive,
+    Negative,
+}
+
 /// One grid or circular array. All lengths and offsets are integer micrometers.
 /// Dimensions and pitch refer to the unrotated top view.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct PadArray {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub body: Option<PackageBody>,
     pub columns: u16,
     pub rows: u16,
     pub pitch_x_um: u32,
@@ -889,6 +927,7 @@ fn is_default<T: Default + PartialEq>(v: &T) -> bool {
 impl Default for PadArray {
     fn default() -> Self {
         Self {
+            body: None,
             columns: 1,
             rows: 1,
             pitch_x_um: 2540,
@@ -941,6 +980,10 @@ pub enum ArrayOrder {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FootprintDetails {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub assembly: Vec<Point>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub courtyard: Vec<Point>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pad_arrays: Vec<PadArray>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub step: Option<StepModel>,
@@ -951,7 +994,9 @@ pub struct FootprintDetails {
 
 impl FootprintDetails {
     pub fn is_empty(&self) -> bool {
-        self.pad_arrays.is_empty()
+        self.assembly.is_empty()
+            && self.courtyard.is_empty()
+            && self.pad_arrays.is_empty()
             && self.step.is_none()
             && self.slots.is_empty()
             && self.copper.is_empty()

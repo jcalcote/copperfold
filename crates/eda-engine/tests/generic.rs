@@ -1200,3 +1200,117 @@ fn large_grid_roundtrip() {
         s.arrays
     );
 }
+
+#[test]
+fn array_mechanical_artwork_isolated_in_cam() {
+    use eda_engine::library::authoring::mm;
+    use generic::{PackageBody, PackageMark, PadArray};
+    let mut s = generic::family("electro").unwrap().draft();
+    s.arrays = vec![PadArray {
+        columns: 2,
+        pitch_x_um: 5000,
+        body: Some(PackageBody {
+            width_um: 8000,
+            height_um: 8000,
+            round: true,
+            mark: PackageMark::Positive,
+            ..Default::default()
+        }),
+        ..Default::default()
+    }];
+    s.ratings.reviewed = true;
+    let fp = s.footprint().unwrap();
+    assert_eq!(fp.details.assembly.len(), 65);
+    assert_eq!(fp.details.assembly[0], *fp.details.assembly.last().unwrap());
+    assert!((fp.details.courtyard[0].x + mm(4.25)).abs() <= 1);
+    assert_eq!(fp.legend.len(), 66);
+    let mut e = Engine::new(fixture::empty_project("art"));
+    add(&mut e, s, "C1");
+    let proposal = eco::propose(e.snapshot(), e.revision());
+    let enabled_row_ids = proposal.rows.iter().map(|r| r.id).collect();
+    e.execute(
+        e.revision(),
+        Command::ApplyEco {
+            proposal,
+            enabled_row_ids,
+        },
+    )
+    .unwrap();
+    e.execute(
+        e.revision(),
+        Command::MovePcbComponent {
+            component_id: e.snapshot().pcb.components[0].id,
+            position: at(6_000_000, 6_000_000),
+            rotation: 90,
+            bottom: false,
+        },
+    )
+    .unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("test.edaproj");
+    save_all(&file, e.snapshot()).unwrap();
+    let mut state = load_project(&file).unwrap();
+    assert!(state.footprints.footprints.contains(&fp));
+    assert!(eda_engine::assembly_drawing::drawing(&state, false).contains("assembly-body"));
+    let cam = |state: &eda_model::ProjectState, name: &str| {
+        let out = tmp.path().join(name);
+        export::generate(state, e.revision(), &out).unwrap();
+        [
+            "top_copper.gbr",
+            "bottom_copper.gbr",
+            "plated.drl",
+            "top_silkscreen.gbr",
+        ]
+        .map(|f| std::fs::read(out.join(f)).unwrap())
+    };
+    let original = cam(&state, "one");
+    let lookup = |s: &eda_model::ProjectState| {
+        s.footprints
+            .footprints
+            .iter()
+            .position(|f| f.id == fp.id)
+            .unwrap()
+    };
+    let i = lookup(&state);
+    state.footprints.footprints[i].details.assembly.clear();
+    state.footprints.footprints[i].details.courtyard.clear();
+    assert_eq!(original, cam(&state, "two"));
+    state.footprints.footprints[i].legend.clear();
+    let no_silk = cam(&state, "three");
+    assert_eq!(original[..3], no_silk[..3]);
+    assert_ne!(original[3], no_silk[3]);
+}
+
+#[test]
+fn array_offset_body_clips_silk_clear_of_terminals() {
+    use eda_engine::library::authoring::mm;
+    use generic::{PackageBody, PadArray};
+    let mut a = PadArray {
+        columns: 2,
+        body: Some(PackageBody {
+            x_um: 1000,
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let fp = generic::array_pattern(&[a.clone()]).unwrap();
+    assert!((fp.details.assembly[0].x + mm(2.)).abs() <= 1);
+    assert!((fp.details.courtyard[0].x + mm(2.395)).abs() <= 1);
+    assert_eq!(fp.legend.len(), 6);
+    for line in &fp.legend {
+        for edge in line.vertices.windows(2) {
+            for pad in &fp.pads {
+                let clear = mm(0.2) + line.width / 2;
+                let (p, q) = (edge[0], edge[1]);
+                assert!(
+                    p.x.min(q.x) >= pad.position.x + pad.width / 2 + clear
+                        || p.x.max(q.x) <= pad.position.x - pad.width / 2 - clear
+                        || p.y.min(q.y) >= pad.position.y + pad.height / 2 + clear
+                        || p.y.max(q.y) <= pad.position.y - pad.height / 2 - clear
+                );
+            }
+        }
+    }
+    a.body.as_mut().unwrap().clearance_um = 5000;
+    assert!(generic::array_pattern(&[a]).is_err());
+}

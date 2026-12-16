@@ -111,7 +111,30 @@ pub fn drawing(state: &ProjectState, bottom: bool) -> String {
                 writeln!(svg,r##"<circle class="pin-one" cx="{x:.6}" cy="{y:.6}" r="0.10" fill="#222"><title>Pad 1</title></circle>"##).unwrap();
             }
         }
-        for line in fp.legend.iter().filter(|l| !l.bottom) {
+        if !fp.details.assembly.is_empty() {
+            let outline = fp
+                .details
+                .assembly
+                .iter()
+                .map(|&at| {
+                    let (x, y) = world(at);
+                    bounds = (
+                        bounds.0.min(x),
+                        bounds.1.min(y),
+                        bounds.2.max(x),
+                        bounds.3.max(y),
+                    );
+                    format!("{x:.6},{y:.6}")
+                })
+                .collect::<Vec<_>>()
+                .join(" ");
+            writeln!(svg,r##"<polyline class="assembly-body" points="{outline}" fill="none" stroke="#333" stroke-width="0.10"/>"##).unwrap();
+        }
+        for line in fp
+            .legend
+            .iter()
+            .filter(|l| !l.bottom && fp.details.assembly.is_empty())
+        {
             let points = line
                 .vertices
                 .iter()

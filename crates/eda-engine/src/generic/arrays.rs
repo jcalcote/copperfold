@@ -369,6 +369,13 @@ pub fn array_pattern(arrays: &[PadArray]) -> Result<Footprint> {
         width: mm(0.15),
         vertices: vec![Point::new(x - mm(0.28), y), Point::new(x + mm(0.28), y)],
     }];
+    ensure!(
+        arrays[1..].iter().all(|a| a.body.is_none()),
+        "Set the common package body on the first array only"
+    );
+    if let Some(body) = &arrays[0].body {
+        super::artwork::generate(&mut fp, body, &bounds, &key)?;
+    }
     fp.name = format!("CF_Array_{}P_{}", fp.pads.len(), &key[9..21]);
     Ok(fp)
 }

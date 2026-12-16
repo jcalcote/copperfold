@@ -91,16 +91,16 @@ function controls(){
  if(arrays.length<16)button('tabs','+ Array',()=>{
    const first=1+arrays.reduce((n,b)=>n+(b.mount==='non_plated'?0:b.rows*b.columns),0);
    index=arrays.length;
-   arrays.push({...a,names:'',bga:false,first:String(first),square_first:false,y_um:a.y_um-Math.max(a.height_um,a.pitch_y_um)*a.rows});
+   arrays.push({...a,body:undefined,names:'',bga:false,first:String(first),square_first:false,y_um:a.y_um-Math.max(a.height_um,a.pitch_y_um)*a.rows});
    controls();
  });
- if(arrays.length>1)button('tabs','Remove',()=>{arrays.splice(index,1);index=Math.min(index,arrays.length-1);controls()});
+ if(arrays.length>1)button('tabs','Remove',()=>{const body=arrays[0].body;arrays.splice(index,1);arrays[0].body=body;index=Math.min(index,arrays.length-1);controls()});
  $('fields').replaceChildren();
- function field(k,title,opts){
+ function field(k,title,opts,a=arrays[index]){
    const label=document.createElement('label');
    const el=document.createElement(opts?'select':'input');
    const bool=typeof a[k]==='boolean', scale=(k.endsWith('_um')||k.endsWith('_mdeg'))?1000:1;
-   el.id='array-'+k;
+   el.id=(a===arrays[index]?'array-':'body-')+k;
    if(opts){
      for(const [v,name] of Object.entries(opts))el.add(new Option(name,v));
      el.value=a[k];
@@ -112,6 +112,11 @@ function controls(){
    el.oninput=()=>{
      a[k]=bool?el.checked:typeof a[k]==='number'?Number(el.value)*scale:el.value;
      if(scale===1000)a[k]=Math.round(a[k]);
+     if(a===arrays[0].body){
+       if(a.round)a.height_um=a.width_um;
+       if(k==='round')controls();else draw();
+       return;
+     }
      if(k==='mount'){if(a.mount==='non_plated'){a.names='';a.bga=false}a.drill_um=a[k]==='smd'?0:1000;a.slot_um=0}
      if(a.shape==='circle')a.height_um=a.width_um;
      if(k==='bga')a.names='';
@@ -147,6 +152,20 @@ function controls(){
  }
  field('x_um','Center X');field('y_um','Center Y');
  field('rotation','Rotation',{0:'0°',90:'90°',180:'180°',270:'270°'});field('mirror','Mirror X');
+ const b=arrays[0].body;
+ button('fields',b?'Remove package body':'+ Package body',()=>{
+   if(b)delete arrays[0].body;
+   else arrays[0].body={width_um:6000,height_um:3500,x_um:0,y_um:0,round:false,courtyard_um:250,clearance_um:200,mark:'pin_one'};
+   controls();
+ });
+ if(b){
+   field('round','Round body',null,b);
+   field('width_um',b.round?'Diameter':'Body width',null,b);
+   if(!b.round)field('height_um','Body height',null,b);
+   field('x_um','Body X',null,b);field('y_um','Body Y',null,b);
+   field('courtyard_um','Courtyard',null,b);field('clearance_um','Silk gap',null,b);
+   field('mark','Mark',{none:'None',pin_one:'Pin 1',positive:'+ first pad',negative:'− first pad'},b);
+ }
  draw();
 }
 function layout(list){
@@ -215,6 +234,45 @@ function layout(list){
  check(seen.size,'Include at least one electrical pad.');
  return result;
 }
+function artwork(pads,b){
+ const {x_um:x,y_um:y,width_um:width,height_um:height,courtyard_um:m,clearance_um:c}=b;
+ if(Math.min(width,height)<200||Math.max(width,height,m,c)>500000||Math.min(m,c)<0)throw Error('Check body dimensions and clearances.');
+ const w=width/2,h=height/2;
+ const rect=(l,b,r,t)=>[[l,b],[r,b],[r,t],[l,t],[l,b]];
+ const outline=d=>b.round?Array.from({length:65},(_,i)=>[x+(w+d)*Math.cos(i*Math.PI/32),y+(w+d)*Math.sin(i*Math.PI/32)]):rect(x-w-d,y-h-d,x+w+d,y+h+d);
+ const l=Math.min(x-w,...pads.map(p=>p.x-p.w/2)),r=Math.max(x+w,...pads.map(p=>p.x+p.w/2));
+ const low=Math.min(y-h,...pads.map(p=>p.y-p.h/2)),high=Math.max(y+h,...pads.map(p=>p.y+p.h/2));
+ const courtyard=rect(l-m,low-m,r+m,high+m),assembly=outline(0),border=outline(150),silk=[],gap=c+75.005;
+ for(let i=1;i<border.length;i++){
+   const [x0,y0]=border[i-1],dx=border[i][0]-x0,dy=border[i][1]-y0;
+   const at=u=>[x0+dx*u,y0+dy*u], blocked=[];
+   for(const p of pads){
+     let lo=0,hi=1;
+     for(const [v,d,k,size] of [[x0,dx,p.x,p.w],[y0,dy,p.y,p.h]]){
+       const radius=size/2+gap;
+       if(!d){if(Math.abs(k-v)>radius)hi=-1;continue}
+       const a=(k-v-radius)/d,z=(k-v+radius)/d;
+       lo=Math.max(lo,Math.min(a,z));hi=Math.min(hi,Math.max(a,z));
+     }
+     if(lo<=hi)blocked.push([lo,hi]);
+   }
+   let start=0;
+   blocked.sort((a,z)=>a[0]-z[0]).concat([[1,1]]).forEach(([lo,hi])=>{
+     if(start<lo)silk.push([at(start),at(lo)]);
+     start=Math.max(start,hi);
+   });
+ }
+ if(!silk.length)throw Error('No silk remains. Increase body size or reduce silk clearance.');
+ if(b.mark!=='none'){
+   const p=(b.mark==='pin_one'&&pads.find(p=>p.name==='1'))||pads.find(p=>p.name);
+   const side=p.x-l<=r-p.x?-1:1,cx=(side<0?l:r)+side*(gap+500),q=(i,j)=>[cx+side*i,p.y+j];
+   if(b.mark==='pin_one')silk.push([q(300,-300),q(-300,0),q(300,300),q(300,-300)]);
+   else{silk.push([q(-300,0),q(300,0)]);if(b.mark==='positive')silk.push([q(0,-300),q(0,300)])}
+ }
+ const points=[courtyard,...silk].flat();
+ if(points.some(([i,j])=>Math.max(Math.abs(i),Math.abs(j))>500000))throw Error('Artwork exceeds ±500 mm.');
+ return {courtyard,assembly,silk,points};
+}
 function draw(){
  const board=$('board');
  const a=arrays[index];
@@ -227,8 +285,12 @@ function draw(){
  board.replaceChildren();$('error').textContent='';$('summary').textContent='';$('recipe').value='';
  try{
   const pads=layout(arrays);
-  const minX=Math.min(...pads.map(p=>p.x-p.w/2)),maxX=Math.max(...pads.map(p=>p.x+p.w/2));
-  const minY=Math.min(...pads.map(p=>p.y-p.h/2)),maxY=Math.max(...pads.map(p=>p.y+p.h/2));
+  let minX=Math.min(...pads.map(p=>p.x-p.w/2)),maxX=Math.max(...pads.map(p=>p.x+p.w/2));
+  let minY=Math.min(...pads.map(p=>p.y-p.h/2)),maxY=Math.max(...pads.map(p=>p.y+p.h/2));
+  const art=arrays[0].body&&artwork(pads,arrays[0].body);
+  if(art){
+    for(const [x,y] of art.points){minX=Math.min(minX,x);maxX=Math.max(maxX,x);minY=Math.min(minY,y);maxY=Math.max(maxY,y)}
+  }
   const margin=Math.max(700,Math.max(maxX-minX,maxY-minY)*0.08);
   board.setAttribute('viewBox',[minX-margin,-maxY-margin,maxX-minX+2*margin,maxY-minY+2*margin].join(' '));
   function shape(type,props,text){
@@ -243,9 +305,13 @@ function draw(){
     if(name)shape('text',{x,y:-y,'font-size':Math.min(w,h)*Math.min(.40,1.1/name.length),fill:d?'white':'#172c43','text-anchor':'middle','dominant-baseline':'central'},name);
   }
   const first=pads.find(p=>p.name);
-  shape('line',{x1:first.x-280,x2:first.x+280,y1:-maxY-420,y2:-maxY-420,stroke:'white','stroke-width':150});
+  if(art){
+    const path=(points,stroke,width)=>shape('polyline',{points:points.map(([x,y])=>[x,-y].join(',')).join(' '),stroke,'stroke-width':width,fill:'none','stroke-linecap':'round'});
+    path(art.courtyard,'#89ea96',65);path(art.assembly,'#85cafa',70);
+    for(const line of art.silk)path(line,'white',150);
+  }else shape('line',{x1:first.x-280,x2:first.x+280,y1:-maxY-420,y2:-maxY-420,stroke:'white','stroke-width':150});
   const span=k=>((Math.max(...pads.map(p=>p[k]))-Math.min(...pads.map(p=>p[k])))/1000).toFixed(3);
-  $('summary').textContent=pads.filter(p=>p.name).length+' pads · '+pads.filter(p=>!p.name).length+' mounting holes · center span '+span('x')+' × '+span('y')+' mm';
+  $('summary').textContent=pads.filter(p=>p.name).length+' pads · '+pads.filter(p=>!p.name).length+' mounting holes · center span '+span('x')+' × '+span('y')+' mm'+(art?' · Blue assembly · Green courtyard · White silk':'');
   $('recipe').value=JSON.stringify(arrays,null,2);
  }catch(e){$('error').textContent=e.message}
 }

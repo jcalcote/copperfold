@@ -142,3 +142,11 @@ The HTML atlas is a standalone simulator. Select **Footprint Wizard** or **Custo
 Under **Stagger, omitted sites and pad names**, offset every second row by `stagger_x_um` and every second column by `stagger_y_um`. The center refers to the unshifted grid. Enter `omit` as comma or space separated one-based sites in row order before transforms, or in angular order for rings. Numbering skips gaps. BGA names use physical coordinates, row letters ABCDEFGHJKLMNPRTUVWY, then AA, AB and so on. Explicit `names` override sequential numbering with one unique alphanumeric or underscore designator per populated site in traversal order. Names and BGA mode are mutually exclusive. The first-pad shape applies to the first populated site. Fixed symbol mappings continue to require exactly pads 1 through N.
 
 The 1,024-site budget includes holes and omitted sites. New settings default off and are omitted from the original recipe hash when unused. No saved footprint is regenerated on load.
+
+### Package artwork · 2026-12-16
+
+Enable **Package body** for a round or rectangular housing. Enter actual dimensions, body center, silk gap and courtyard expansion in mm. The [mechanical paths](../adr/0035-footprint-artwork.md) appear in blue (assembly) and green (courtyard). White shows the printable outline offset 0.15 mm from the body. Round outlines use 64 chords. Silk stroke width is 0.15 mm. The gap is measured from pad and hole envelopes to the stroke edge. The generator trims segments and blocks placement when the entire perimeter disappears. Correct the inputs or cancel to retain the project. Mask expansion and neighboring objects still require board checks.
+
+The triangle points toward pad 1, falling back to the first populated land. A plus or minus refers to the first populated land. The mark is placed beyond the nearer left or right edge of the combined envelope. The rectangular courtyard expands the union of the housing, pad and bore bounds. Printed marks can extend outside it. Check mating clearance and marks against the actual part.
+
+For MCP use `spec.arrays[0].body` with `width_um`, `height_um`, `x_um`, `y_um`, `round`, `courtyard_um`, `clearance_um` and `mark` (none, pin_one, positive or negative). Settings apply in footprint coordinates. See [ADR 0035](../adr/0035-footprint-artwork.md).

@@ -23,9 +23,9 @@ Public documentation reviewed 2026-12-16. [Creating a PCB footprint](https://www
 
 ### M2 · Footprint artwork
 
-- [ ] Generate body and assembly outlines, silkscreen, pin-one and polarity marks from explicit mechanical inputs. Keep orientation consistent through rotation, reflection and placement.
-- [ ] Generate courtyards with configurable clearances. Check silk against exposed pads and holes. Report impossible clearances and preserve the last valid design.
-- [ ] Check a polarized radial part and an asymmetric connector against dimensioned fixtures. Inspect native layers, reopened geometry and exported silk. Verify mechanical artwork stays off copper and drill outputs.
+- [x] Generate body and assembly outlines, silkscreen, pin-one and polarity marks from explicit mechanical inputs. Keep orientation consistent through rotation, reflection and placement.
+- [x] Generate courtyards with configurable clearances. Check silk against exposed pads and holes. Report impossible clearances and preserve the last valid design.
+- [x] Check a polarized radial part and an asymmetric connector against dimensioned fixtures. Inspect native layers, reopened geometry and exported silk. Verify mechanical artwork stays off copper and drill outputs.
 
 ### M3a · First guided package families
 

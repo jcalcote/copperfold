@@ -70,6 +70,7 @@ pub(super) fn editor(ui: &mut Ui, arrays: &mut Vec<PadArray>, active: &mut usize
                 .map(|p| u32::from(p.rows) * u32::from(p.columns))
                 .sum::<u32>()
                 + 1;
+            a.body = None;
             a.first = next.to_string();
             a.names.clear();
             a.bga = false;
@@ -81,7 +82,10 @@ pub(super) fn editor(ui: &mut Ui, arrays: &mut Vec<PadArray>, active: &mut usize
             arrays.push(a);
         }
         if arrays.len() > 1 && ui.button("Remove").clicked() {
-            arrays.remove(*active);
+            let removed = arrays.remove(*active);
+            if *active == 0 {
+                arrays[0].body = removed.body;
+            }
             *active = (*active).min(arrays.len() - 1);
         }
     });
@@ -257,5 +261,55 @@ pub(super) fn editor(ui: &mut Ui, arrays: &mut Vec<PadArray>, active: &mut usize
             );
             ui.checkbox(&mut a.mirror, "Mirror X");
         });
+    });
+
+    artwork(ui, &mut arrays[0].body);
+}
+
+fn artwork(ui: &mut Ui, body: &mut Option<generic::PackageBody>) {
+    use generic::PackageMark;
+    let mut enabled = body.is_some();
+    ui.horizontal_wrapped(|ui| {
+        if ui.checkbox(&mut enabled, "Package body").changed() {
+            *body = enabled.then(generic::PackageBody::default);
+        }
+        if enabled {
+            ui.colored_label(egui::Color32::LIGHT_BLUE, "Assembly");
+            ui.colored_label(egui::Color32::LIGHT_GREEN, "Courtyard");
+            ui.label("Silkscreen");
+        }
+    });
+    let Some(b) = body else {
+        return;
+    };
+    ui.horizontal_wrapped(|ui| {
+        ui.checkbox(&mut b.round, "Round");
+        mm(
+            ui,
+            if b.round { "Diameter" } else { "Width" },
+            &mut b.width_um,
+        );
+        if b.round {
+            b.height_um = b.width_um;
+        } else {
+            mm(ui, "Height", &mut b.height_um);
+        }
+        choices(
+            ui,
+            "mark",
+            &mut b.mark,
+            &[
+                (PackageMark::None, "No mark"),
+                (PackageMark::PinOne, "Pin 1"),
+                (PackageMark::Positive, "+ first pad"),
+                (PackageMark::Negative, "− first pad"),
+            ],
+        );
+    });
+    ui.horizontal_wrapped(|ui| {
+        offset(ui, "Body X", &mut b.x_um);
+        offset(ui, "Y", &mut b.y_um);
+        mm(ui, "Courtyard", &mut b.courtyard_um);
+        mm(ui, "Silk gap", &mut b.clearance_um);
     });
 }

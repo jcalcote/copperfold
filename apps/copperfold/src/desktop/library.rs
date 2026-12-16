@@ -417,6 +417,8 @@ pub(super) fn preview_models(
                             Point::new(h.position.x + r, h.position.y + r),
                         ]
                     }))
+                    .chain(fp.details.courtyard.iter().copied())
+                    .chain(fp.details.assembly.iter().copied())
                     .chain(fp.legend.iter().flat_map(|g| g.vertices.iter().copied()))
                     .collect()
             };
@@ -488,6 +490,17 @@ pub(super) fn preview_models(
                     Some(Color32::from_rgb(215, 130, 82)),
                     Some(Color32::LIGHT_GRAY),
                 );
+                for (path, color) in [
+                    (&fp.details.assembly, Color32::LIGHT_BLUE),
+                    (&fp.details.courtyard, Color32::LIGHT_GREEN),
+                ] {
+                    if path.len() > 1 {
+                        painter.add(egui::Shape::line(
+                            path.iter().map(|&p| screen(p)).collect(),
+                            Stroke::new(1., color),
+                        ));
+                    }
+                }
                 for line in &fp.legend {
                     painter.add(egui::Shape::line(
                         line.vertices.iter().map(|&p| screen(p)).collect(),

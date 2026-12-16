@@ -63,6 +63,15 @@ def main():
     document.querySelectorAll('#templates button')[7].click();
     const stagger=layout(arrays);
     check(stagger.length===10&&stagger[0].name==='A2'&&stagger[3].name==='B1'&&stagger[3].x===-2540,'stagger');
+    load([{...stock.Row2[0]}]);
+    document.querySelector("#fields button").click();
+    const setBody=(k,v)=>{const el=document.getElementById("body-"+k);el.value=v;el.oninput()};
+    setBody("x_um",1);
+    check(document.querySelectorAll("#board polyline").length===8,"offset housing");
+    setBody("clearance_um",5);
+    check(!document.getElementById("recipe").value,"invalid silk");
+    setBody("clearance_um",0.2);
+    check(JSON.parse(document.getElementById("recipe").value)[0].body.x_um===1000,"recovery");
     document.documentElement.dataset.verified='yes';
     """.replace("EXPECTED", json.dumps(expected))
     html = render(data).replace("})();", "window.addEventListener('load',()=>{" + test + "});})();")

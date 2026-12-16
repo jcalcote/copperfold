@@ -1,8 +1,10 @@
 //! Offline family templates. Only the generated definitions and instance
 //! requirements are persisted. Search and preview never touch project state.
 mod arrays;
+mod artwork;
 pub use arrays::{MAX_ARRAYS, MAX_PADS, array_pattern, array_preset};
 pub use eda_model::schematic::{ArrayMount, ArrayOrder, PadArray};
+pub use eda_model::schematic::{PackageBody, PackageMark};
 mod catalog;
 mod packages;
 mod symbols;
