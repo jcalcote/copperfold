@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Check the checksum, executable and example designs in an extracted native package."""
 import hashlib
+from html.parser import HTMLParser
 import json
 import os
 from pathlib import Path
@@ -8,6 +9,25 @@ import shutil
 import subprocess
 import sys
 import tempfile
+
+
+class Atlas(HTMLParser):
+    """Check package destinations independently of the surrounding card markup."""
+
+    def __init__(self):
+        super().__init__()
+        self.ids = set()
+        self.links = set()
+        self.options = set()
+
+    def handle_starttag(self, tag, attrs):
+        attributes = dict(attrs)
+        if "id" in attributes:
+            self.ids.add(attributes["id"])
+        if tag == "a" and attributes.get("href", "").startswith("#"):
+            self.links.add(attributes["href"][1:])
+        if tag == "option" and attributes.get("value"):
+            self.options.add(attributes["value"])
 
 
 def verify(archive):
@@ -33,7 +53,13 @@ def verify(archive):
         assert abs(volts["values"][30] - 0.84673) < 0.00001
         print("Bundled ngspice passed the Power IO AC sweep.")
         atlas = (folder / "Generic Components.html").read_text(encoding="utf8")
-        assert '<article id="nand">' in atlas and '<article id="SOT23-5">' in atlas
+        catalog = Atlas()
+        catalog.feed(atlas)
+        catalog.close()
+        assert {"nand", "wizard"} <= catalog.ids
+        assert {"SOT23-5", "Row12"} <= catalog.options
+        assert catalog.options <= catalog.links, catalog.options - catalog.links
+        assert catalog.links <= catalog.ids, catalog.links - catalog.ids
         rc = "Generic RC/rc.edaproj"
         data = json.loads(subprocess.check_output(
             [exe, "cli", rc, "simulate"], cwd=folder, env=env, timeout=45))
