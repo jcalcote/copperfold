@@ -645,3 +645,52 @@ fn graphical_mode_is_per_placement_and_undoable() {
         e.snapshot().schematic.components
     );
 }
+
+#[test]
+fn optical_and_diode_variants_have_distinct_strokes() {
+    let mut drawings = Vec::new();
+    for key in [
+        "d",
+        "photo",
+        "phototransistor",
+        "zener",
+        "schottky",
+        "varactor",
+        "led",
+    ] {
+        let f = generic::family(key).unwrap();
+        let strokes: Vec<_> = f
+            .part(&f.draft().package)
+            .unwrap()
+            .symbol
+            .artwork
+            .into_iter()
+            .map(|line| line.vertices)
+            .collect();
+        assert!(!drawings.contains(&strokes), "{key}");
+        drawings.push(strokes);
+    }
+}
+
+#[test]
+fn nominal_pad_clearances_and_clock_pin_order() {
+    use eda_engine::library::authoring::mm;
+    for f in generic::ALL {
+        for pkg in f.packages.split_whitespace() {
+            let pads = generic::pattern(pkg).unwrap().pads;
+            for (i, p) in pads.iter().enumerate() {
+                assert_eq!(p.number, (i + 1).to_string());
+                assert!(p.width.min(p.height) - p.drill >= mm(0.30), "{pkg}");
+                for q in &pads[..i] {
+                    let x = 2 * (p.position.x - q.position.x).abs() - p.width - q.width;
+                    let y = 2 * (p.position.y - q.position.y).abs() - p.height - q.height;
+                    assert!(x.max(y) >= 2 * mm(0.2), "{pkg}");
+                }
+            }
+        }
+    }
+    let clock = generic::pattern("DIP14Osc").unwrap();
+    let p = &clock.pads;
+    assert_eq!(p[1].position.y - p[0].position.y, mm(15.24));
+    assert_eq!(p[2].position.x - p[1].position.x, mm(7.62));
+}

@@ -292,7 +292,9 @@ impl DesktopApp {
                     &mut r.reviewed,
                     "I reviewed the value, ratings, dimensions and pin mapping",
                 );
-                if !r.reviewed {
+                if r.reviewed {
+                    ui.weak("Reviewed · verify against the exact part before manufacture.");
+                } else {
                     ui.weak("Red placeholder · validation will flag this component.");
                 }
                 let validation = spec.validate();

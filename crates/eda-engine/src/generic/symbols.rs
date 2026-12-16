@@ -132,20 +132,25 @@ impl Drawing<'_> {
         self.ends = vec![((-20, 0), (-x, 0)), ((20, 0), (x, 0))];
     }
     fn ring(&mut self, x: i64, y: i64, r: i64) {
-        self.line(
-            &[
-                (-r, 0),
-                (-r * 2 / 3, -r * 2 / 3),
-                (0, -r),
-                (r * 2 / 3, -r * 2 / 3),
-                (r, 0),
-                (r * 2 / 3, r * 2 / 3),
-                (0, r),
-                (-r * 2 / 3, r * 2 / 3),
-                (-r, 0),
-            ]
-            .map(|(a, b)| (a + x, b + y)),
-        );
+        // Fixed-point unit circle keeps sub-grid bubbles round on every platform.
+        let vertices = (0..32)
+            .chain([0])
+            .map(|i| {
+                let angle = std::f64::consts::TAU * f64::from(i) / 32.;
+                let radius = (r * 100_000) as f64;
+                Point::new(
+                    x * 100_000 + (radius * angle.cos()).round() as i64,
+                    y * 100_000 + (radius * angle.sin()).round() as i64,
+                )
+            })
+            .collect();
+        self.lines.push(SymbolStroke {
+            id: id("stroke", self.key, self.lines.len()),
+            ink: Default::default(),
+            vertices,
+            width: 80_000,
+            filled: false,
+        });
     }
     fn resistor(&mut self) {
         if self.iec {
@@ -206,11 +211,17 @@ impl Drawing<'_> {
                             self.line(&[(-8, -7), (-4, -7)])
                         }
                     }
-                    "ldr" => self.ring(0, 0, 10),
+                    "ldr" => {
+                        self.ring(0, 0, 11);
+                        for x in [-7, -2] {
+                            self.line(&[(x - 6, -16), (x, -10)]);
+                            self.line(&[(x - 3, -10), (x, -10), (x, -13)])
+                        }
+                    }
                     _ => {}
                 }
             }
-            "cap" | "polar" | "battery" | "cell" | "xtal" => {
+            "cap" | "polar" | "cell" | "xtal" => {
                 self.pair(2);
                 self.line(&[(-2, -7), (-2, 7)]);
                 let h = if matches!(g, "cell" | "battery") {
@@ -252,12 +263,31 @@ impl Drawing<'_> {
                 self.line(&[(-10, 0), (10, 0)]);
                 self.line(&[(-8, -3), (8, -3), (8, 3), (-8, 3), (-8, -3)]);
             }
+            "photo" if f.key == "phototransistor" => {
+                // The physical contacts remain emitter 1 at right, collector 2 at left.
+                self.pair(9);
+                self.ends.reverse();
+                self.line(&[(-9, 0), (-3, 7)]);
+                self.line(&[(3, 7), (9, 0)]);
+                self.line(&[(-7, 7), (7, 7)]);
+                self.line(&[(4, 1), (9, 0), (8, 5)]);
+                for x in [-4, 1] {
+                    self.line(&[(x - 5, 17), (x, 10)]);
+                    self.line(&[(x - 3, 11), (x, 10), (x, 13)])
+                }
+            }
             "diode" | "led" | "photo" | "schottky" | "tunnel" | "zener" | "varactor" => {
                 self.pair(5);
                 self.ends.reverse();
                 self.line(&[(-5, -6), (5, 0), (-5, 6), (-5, -6)]);
                 self.line(&[(5, -6), (5, 6)]);
-                if matches!(g, "schottky" | "zener" | "tunnel") {
+                if g == "schottky" {
+                    self.line(&[(2, -4), (2, -6), (5, -6)]);
+                    self.line(&[(5, 6), (8, 6), (8, 4)]);
+                } else if g == "tunnel" {
+                    self.line(&[(2, -6), (5, -6)]);
+                    self.line(&[(5, 6), (2, 6)]);
+                } else if g == "zener" {
                     self.line(&[(2, -7), (5, -6)]);
                     self.line(&[(5, 6), (8, 7)]);
                 }
@@ -274,6 +304,22 @@ impl Drawing<'_> {
                         }
                     }
                 }
+            }
+            "tvs" if f.key == "tvsbi" => {
+                self.pair(10);
+                self.line(&[
+                    (-10, 0),
+                    (-9, 0),
+                    (-9, -6),
+                    (0, 0),
+                    (9, -6),
+                    (9, 6),
+                    (0, 0),
+                    (-9, 6),
+                    (-9, 0),
+                ]);
+                self.line(&[(9, 0), (10, 0)]);
+                self.line(&[(-3, -7), (0, -6), (0, 6), (3, 7)]);
             }
             "tvs" => {
                 self.pair(6);
@@ -298,12 +344,26 @@ impl Drawing<'_> {
                         self.line(&[(3, 3), (-2, 4), (1, 8)])
                     }
                 } else {
-                    let x = if g.ends_with("mos") { -1 } else { -4 };
-                    self.line(&[(10, -10), (10, -7), (x, -7), (x, 7), (10, 7), (10, 10)]);
-                    if g.starts_with('n') {
-                        self.line(&[(-9, -2), (-5, 0), (-9, 2)])
+                    if g.ends_with("mos") {
+                        for y in [-7, 0, 7] {
+                            self.line(&[(-1, y - 2), (-1, y + 2)])
+                        }
+                        self.line(&[(-1, -7), (10, -7), (10, -10)]);
+                        self.line(&[(-1, 7), (10, 7), (10, 10)]);
+                        self.line(&[(-1, 0), (7, 0), (7, 7)]);
+                        if g == "nmos" {
+                            self.line(&[(4, -2), (0, 0), (4, 2)])
+                        } else {
+                            self.line(&[(2, -2), (6, 0), (2, 2)])
+                        }
                     } else {
-                        self.line(&[(-5, -2), (-9, 0), (-5, 2)])
+                        let x = -4;
+                        self.line(&[(10, -10), (10, -7), (x, -7), (x, 7), (10, 7), (10, 10)]);
+                        if g.starts_with('n') {
+                            self.line(&[(-9, -2), (-5, 0), (-9, 2)])
+                        } else {
+                            self.line(&[(-5, -2), (-9, 0), (-5, 2)])
+                        }
                     }
                 }
             }
@@ -594,6 +654,15 @@ impl Drawing<'_> {
                 self.ends = vec![((0, 10), (0, 3))];
                 self.ring(0, 0, 3)
             }
+            "battery" => {
+                self.pair(6);
+                for x in [-6, 2] {
+                    self.line(&[(x, -7), (x, 7)]);
+                    self.line(&[(x + 4, -4), (x + 4, 4)])
+                }
+                self.line(&[(-2, 0), (2, 0)]);
+                self.plus(-10, -6);
+            }
             "voltage" | "current" | "ac" | "motor" => {
                 self.ring(0, 0, 10);
                 match g {
@@ -608,6 +677,18 @@ impl Drawing<'_> {
                     "motor" => self.line(&[(-5, 5), (-5, -5), (0, 1), (5, -5), (5, 5)]),
                     _ => self.line(&[(-7, 0), (-4, -3), (4, 3), (7, 0)]),
                 }
+            }
+            "speaker" => {
+                self.ends = vec![((-20, 0), (-8, 0)), ((20, 0), (8, 0))];
+                self.line(&[(-8, 0), (-8, 4), (8, 4), (8, 0), (-8, 0)]);
+                self.line(&[(-5, 0), (-11, -8), (11, -8), (5, 0)]);
+                self.plus(-13, -5);
+            }
+            "mic" => {
+                self.pair(9);
+                self.ring(0, 0, 9);
+                self.line(&[(-6, -11), (6, -11)]);
+                self.plus(-13, -5)
             }
             "header" | "socket" => {
                 let top = -((n as i64 - 1) / 2) * 10;

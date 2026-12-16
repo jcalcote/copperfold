@@ -79,3 +79,9 @@ These 30 families have two presentations. The other 67 retain shared artwork, in
 MCP search returns `alternate_modes`. Use `spec.mode` on placement or edit, or call `eda.schematic_set_symbol_mode` with `component_id`, `expected_revision` and `mode` for a graphical change only. The values are `inherit`, `ansi` and `iec`. See [ADR 0033](../adr/0033-generic-symbol-modes.md).
 
 Public sources reviewed 2026-12-16 include [Altium display modes](https://www.altium.com/documentation/altium-designer/components-libraries/creating-schematic-symbol), [TI rectangular logic example](https://www.ti.com/lit/ds/symlink/sn74as832b.pdf) and [symbol convention examples](https://utilitiesbunker.com/kb/schematic-symbols-chart). The local grouping is a drawing convention. Rectangular logic symbols occur in both IEEE and IEC references.
+
+## Visual and dimensional review
+
+The [0.4.0 atlas](../verification/0.4.0/generic-atlas.pdf) pairs alternate drawings and shows each footprint from above. Run `python scripts/generic_catalog.py catalog.html` for the searchable version. The engine supplies the paths, pin anchors and pad geometry. The atlas fits each drawing separately and uses simplified labels. Variable-pin families show the default pin map. Consult the [dimension table](../verification/0.4.0/footprints.md) for scale.
+
+The review checkbox keeps the Place button in position by replacing the placeholder warning with a reminder to verify the selected device. The oscillator uses the long side between EN and GND. Existing project-owned drawings and footprints are not rewritten by this review.

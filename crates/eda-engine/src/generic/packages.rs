@@ -54,7 +54,7 @@ pub fn pattern(name: &str) -> Result<Footprint> {
             (0., 1.2, 0.6, 0.)
         }
         "DIP14Osc" => {
-            centers.extend([(-7.62, -3.81), (-7.62, 3.81), (7.62, 3.81), (7.62, -3.81)]);
+            centers.extend([(-3.81, -7.62), (-3.81, 7.62), (3.81, 7.62), (3.81, -7.62)]);
             (0., 1.8, 1.8, 0.9)
         }
         _ if name.starts_with("DIP") || name.starts_with("SOIC") || name.starts_with("Grid") => {
