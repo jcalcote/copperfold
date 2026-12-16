@@ -1,0 +1,63 @@
+# Parametric footprint wizards · 0.4.0 and 0.5.0
+
+Proposed release split, 2026-12-16. Check off a row only after recording evidence in the [workflow matrix](../specs/workflow-matrix.md). If a row misses the 0.4.0 cutoff, move it to the front of 0.5.0 with its remaining checks. Release notes describe verified behavior only.
+
+## Starting point
+
+Commit `54613d9` implements the [generic array editor](../specs/generic-library.md#footprint-wizard) and offline HTML simulator. All 61 stock patterns seed editable rectangular banks. A single pad is a 1 × 1 bank. Current limits are 16 banks and 256 positions including holes. Existing presets and composed banks can approximate many packages. A guided package wizard also needs family-specific inputs, artwork and validation.
+
+Keep [ADR 0034](../adr/0034-generic-pad-arrays.md) as the baseline. Generate ordinary native primitives through the shared Rust engine, retain editable settings, preserve saved geometry on reopen and require ECO review for board changes. Keep the generic component entry point and independent custom copies.
+
+## Altium reference
+
+Public documentation reviewed 2026-12-16. [Creating a PCB footprint](https://www.altium.com/documentation/altium-designer/components-libraries/creating-pcb-footprint) describes the standard wizard with 12 pattern choices, the IPC wizard with 30 family entries and the batch generator. The standard wizard takes land and overlay dimensions. The IPC wizard works from component dimensions and tolerances. [Paste Array](https://www.altium.com/documentation/altium-designer/pcb/placement-editing-techniques) documents linear and circular replication with designator increments. Copperfold applies these concepts inside generic components. General clipboard replication remains separate. Recheck the relevant public pages before implementing each interaction.
+
+## 0.4.0 target
+
+### M1 · Pad placement and numbering
+
+- [ ] Add circular placement with center, radius, start angle, angular step, direction and pad orientation. Verify an eight-pad ring closes without duplicating the start.
+- [ ] Add staggered rows and columns, omitted sites and BGA coordinate numbering. Verify an asymmetric grid with a missing corner and an interior gap. Keep physical coordinates stable across gaps.
+- [ ] Add explicit designator sequences. Diagnose duplicates and incompatible symbol mappings before placement. Retain existing numbering modes.
+- [ ] Raise the capacity after measuring preview, editing and save/reopen on a grid exceeding 256 positions. Document tested limits and reject oversized inputs before allocation.
+
+### M2 · Footprint artwork
+
+- [ ] Generate body and assembly outlines, silkscreen, pin-one and polarity marks from explicit mechanical inputs. Keep orientation consistent through rotation, reflection and placement.
+- [ ] Generate courtyards with configurable clearances. Check silk against exposed pads and holes. Report impossible clearances and preserve the last valid design.
+- [ ] Check a polarized radial part and an asymmetric connector against dimensioned fixtures. Inspect native layers, reopened geometry and exported silk. Verify mechanical artwork stays off copper and drill outputs.
+
+### M3a · First guided package families
+
+- [ ] Headers, sockets and terminal blocks. Exercise a 2 × 5 header and a 5.08 mm terminal block with a specified housing.
+- [ ] Axial and radial passives. Exercise lead spacing, drill, body size and polarity where applicable.
+- [ ] DIP and SIP. Check DIP-14 numbering from the top and the SIP pin-one end.
+- [ ] Small-outline packages. Start with SOIC, SOP and TSSOP. Verify row span, pitch and land dimensions independently.
+
+Each family should collect only relevant dimensions, preview the complete footprint and allow correction before placement. Preserve **Components → Generic Components → Footprint Wizard** and **Properties → Configure Generic**. Include these families in the offline atlas. Stop the proposed 0.4.0 scope here.
+
+## 0.5.0 continuation
+
+### M3b · Remaining package families and library entry
+
+- [ ] Finish any carried-over rows above. Add SOT and DPAK, then QFP, QFN and DFN with appropriate exposed-pad options.
+- [ ] Add BGA, PGA and LGA, including staggered variants where applicable. Cover edge connectors and leadless chip carriers. Test a deliberately asymmetric example per family to catch mirrored numbering.
+- [ ] Add the PCB footprint library editor's **Tools → Footprint Wizard** and matching context entry. Verify creation without a schematic instance, naming, destination, cancel and reuse. Track remaining differences against Altium's pattern list.
+
+### M4 · IPC land-pattern calculations
+
+- [ ] Establish the standard revision, permitted references and independent worked examples before claiming compliance. Altium documents IPC-7351B. Record assumptions and coverage per family.
+- [ ] Accept package dimensions and tolerances, fabrication and placement tolerances, and least, nominal and most material variants. Show calculated lands, naming and overrides. Distinguish user overrides from verified results.
+- [ ] Start with a two-terminal chip and a gull-wing package. Compare dimensions and courtyard against independent calculations at all three densities. Expand by verified family.
+
+### M5 · Batch creation and optional 3D bodies
+
+- [ ] Generate named library footprints from parameter tables across supported families and density levels. Preview conflicts and invalid rows, report results per row and verify repeatable reruns against single-wizard output.
+- [ ] Generate optional simple package bodies, preview alignment and verify STEP dimensions, orientation and standoff after reopening. Keep 2D generation independent of 3D availability. A general 3D editor is outside this plan.
+
+## Evidence required for each increment
+
+1. **Design result.** Use project-owned fixtures and disposable project copies. Compare geometry and pin mapping with independent expected values. Exercise MCP and desktop, save/reopen, ECO isolation and applicable manufacturing outputs. Keep old recipes readable. For new generic controls update the HTML simulator and extend `scripts/verify_array_wizard.py` alongside engine tests.
+2. **Interaction.** Record source, date and platform. Exercise documented menus, context entries, keys, mouse targets, live feedback, completion, cancellation and recovery from invalid inputs. Mark untested paths and deliberate differences explicitly.
+
+Run formatting, workspace build and tests, Clippy with warnings denied, and the affected preview and output checks. Update the specification, matrix and any changed design decisions with each verified workflow.

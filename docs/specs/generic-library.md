@@ -107,6 +107,7 @@ Only the resettable fuse adds a diagonal PTC mark with short horizontal ends cro
 SPST, SPDT and DPDT generic relays use the [magnetic symbol](#magnetic-symbols--2026-12-16) winding method at half the radius for the smaller coil terminal spacing. The four semicircles face the mechanical linkage. IEC coil rectangles and all pin assignments remain unchanged.
 
 ## Footprint Wizard
+See the [0.4.0 and 0.5.0 wizard milestones](../plans/footprint-wizards.md) for planned extensions and acceptance checks.
 
 Implemented 2026-12-16. [Design rationale and Altium references](../adr/0034-generic-pad-arrays.md). All 61 stock patterns can seed the wizard. The 213 catalog combinations count presets only.
 
