@@ -114,10 +114,13 @@ impl Drawing<'_> {
         });
     }
     fn line(&mut self, pts: &[XY]) {
+        self.stroke(pts.iter().copied().map(point).collect());
+    }
+    fn stroke(&mut self, vertices: Vec<Point>) {
         self.lines.push(SymbolStroke {
             id: id("stroke", self.key, self.lines.len()),
             ink: Default::default(),
-            vertices: pts.iter().copied().map(point).collect(),
+            vertices,
             width: 80_000,
             filled: false,
         })
@@ -144,13 +147,7 @@ impl Drawing<'_> {
                 )
             })
             .collect();
-        self.lines.push(SymbolStroke {
-            id: id("stroke", self.key, self.lines.len()),
-            ink: Default::default(),
-            vertices,
-            width: 80_000,
-            filled: false,
-        });
+        self.stroke(vertices);
     }
     fn resistor(&mut self) {
         if self.iec {
@@ -171,26 +168,23 @@ impl Drawing<'_> {
         self.line(&[(x - 2, y), (x + 2, y)]);
         self.line(&[(x, y - 2), (x, y + 2)]);
     }
-    fn coil(&mut self) {
-        self.line(&[
-            (-10, 0),
-            (-9, -3),
-            (-7, -4),
-            (-5, -3),
-            (-5, 0),
-            (-4, -3),
-            (-2, -4),
-            (0, -3),
-            (0, 0),
-            (1, -3),
-            (3, -4),
-            (5, -3),
-            (5, 0),
-            (6, -3),
-            (8, -4),
-            (10, -3),
-            (10, 0),
-        ])
+    // Four semicircles across the same 20 drawing units as the original winding.
+    // Keep each turn separate so the cusp does not acquire a long miter join.
+    fn winding(&mut self, orient: impl Fn(i64, i64) -> Point) {
+        const R: i64 = 250_000;
+        const STEPS: i32 = 32;
+        for center in [-3 * R, -R, R, 3 * R] {
+            self.stroke(
+                (0..=STEPS)
+                    .map(|i| {
+                        let angle = std::f64::consts::PI * f64::from(i) / f64::from(STEPS);
+                        let along = center - (R as f64 * angle.cos()).round() as i64;
+                        let rise = (R as f64 * angle.sin()).round() as i64;
+                        orient(along, rise)
+                    })
+                    .collect(),
+            );
+        }
     }
     fn device(&mut self, f: &Family, n: usize, names: &[String]) -> bool {
         let g = f.glyph;
@@ -242,7 +236,7 @@ impl Drawing<'_> {
                 }
             }
             "coil" | "core" => {
-                self.coil();
+                self.winding(|x, rise| Point::new(x, -rise));
                 if g == "core" {
                     self.line(&[(-10, -6), (10, -6)])
                 }
@@ -640,14 +634,7 @@ impl Drawing<'_> {
                 ];
                 for side in [-1, 1] {
                     self.line(&[(side, -10), (side, 10)]);
-                    for y in [-10, -5, 0, 5] {
-                        self.line(&[
-                            (6 * side, y),
-                            (3 * side, y + 2),
-                            (3 * side, y + 3),
-                            (6 * side, y + 5),
-                        ])
-                    }
+                    self.winding(|y, rise| Point::new(side * (600_000 - rise), y));
                 }
             }
             "test" => {

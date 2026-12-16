@@ -694,3 +694,51 @@ fn nominal_pad_clearances_and_clock_pin_order() {
     assert_eq!(p[1].position.y - p[0].position.y, mm(15.24));
     assert_eq!(p[2].position.x - p[1].position.x, mm(7.62));
 }
+
+#[test]
+fn magnetic_windings_are_joined_semicircles_between_the_leads() {
+    for key in ["l", "core", "transformer", "choke"] {
+        let f = generic::family(key).unwrap();
+        let symbol = f.part(&f.draft().package).unwrap().symbol;
+        let turns: Vec<_> = symbol
+            .artwork
+            .iter()
+            .filter(|s| s.vertices.len() > 2)
+            .collect();
+        let sides: &[i64] = if matches!(key, "l" | "core") {
+            &[0]
+        } else {
+            &[-1, 1]
+        };
+        assert_eq!(turns.len(), 4 * sides.len(), "{key}");
+        for (&side, winding) in sides.iter().zip(turns.as_chunks::<4>().0) {
+            let orient = |along: i64, rise: i64| {
+                if side == 0 {
+                    Point::new(along, -rise)
+                } else {
+                    Point::new(side * (600_000 - rise), along)
+                }
+            };
+            for (turn, center) in winding.iter().zip([-750_000, -250_000, 250_000, 750_000]) {
+                let pts = &turn.vertices;
+                assert!(pts.len() >= 25);
+                assert_eq!(pts[0], orient(center - 250_000, 0));
+                assert_eq!(*pts.last().unwrap(), orient(center + 250_000, 0));
+                assert_eq!(pts[pts.len() / 2], orient(center, 250_000));
+                let origin = orient(center, 0);
+                for p in pts {
+                    let radius = ((p.x - origin.x) as f64).hypot((p.y - origin.y) as f64);
+                    assert!((radius - 250_000.).abs() < 1., "{key}");
+                }
+            }
+            for end in [-1_000_000, 1_000_000] {
+                assert!(
+                    symbol
+                        .artwork
+                        .iter()
+                        .any(|s| s.vertices.len() == 2 && s.vertices[1] == orient(end, 0))
+                );
+            }
+        }
+    }
+}

@@ -85,3 +85,7 @@ Public sources reviewed 2026-12-16 include [Altium display modes](https://www.al
 The [0.4.0 atlas](../verification/0.4.0/generic-atlas.pdf) pairs alternate drawings and shows each footprint from above. Run `python scripts/generic_catalog.py catalog.html` for the searchable version. The engine supplies the paths, pin anchors and pad geometry. The atlas fits each drawing separately and uses simplified labels. Variable-pin families show the default pin map. Consult the [dimension table](../verification/0.4.0/footprints.md) for scale.
 
 The review checkbox keeps the Place button in position by replacing the placeholder warning with a reminder to verify the selected device. The oscillator uses the long side between EN and GND. Existing project-owned drawings and footprints are not rewritten by this review.
+
+### Magnetic symbols · 2026-12-16
+
+Generic inductors and iron-core inductors have four equal semicircular turns. Transformers and common-mode chokes mirror that winding on either side of the core. Each turn is an independent stroke sampled at 32 equal angular intervals so adjacent arcs meet without a miter spike. Lead endpoints, contact order and core lines are unchanged. This geometry is a Copperfold drawing choice within the [Altium symbol authoring reference](https://www.altium.com/documentation/altium-designer/components-libraries/creating-schematic-symbol) reviewed 2026-12-16.
