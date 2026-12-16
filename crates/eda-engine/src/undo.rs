@@ -107,6 +107,7 @@ impl Command {
             Self::PlaceWire { .. } => "Place wire",
             Self::SetWireVertices { .. } => "Set wire vertices",
             Self::MoveSchematicWireSegment { .. } => "Move schematic wire segment",
+            Self::DeleteWireSegments { .. } => "Delete wire segments",
             Self::DeleteSchematicWire { .. } => "Delete schematic wire",
             Self::PlaceJunction { .. } => "Place junction",
             Self::PlacePowerPort { .. } => "Place power port",

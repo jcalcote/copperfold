@@ -462,6 +462,9 @@ pub enum Command {
         segment_index: usize,
         target: Coordinate,
     },
+    DeleteWireSegments {
+        segments: Vec<crate::wire_edit::Span>,
+    },
     DeleteSchematicWire {
         wire_id: Id,
     },
@@ -936,9 +939,12 @@ impl Engine {
             &command,
             Command::RepositionSchematicSelection { .. }
                 | Command::TransformSchematicComponent { .. }
+                | Command::MoveSchematicComponent { .. }
+                | Command::MoveJunction { .. }
                 | Command::MoveSchematicWireSegment { .. }
                 | Command::DeleteSchematicSelection { .. }
                 | Command::DeleteSchematicComponent { .. }
+                | Command::DeleteWireSegments { .. }
                 | Command::DeleteSchematicWire { .. }
                 | Command::DeleteJunction { .. }
                 | Command::PlaceWire { .. }
@@ -1197,7 +1203,10 @@ pub(crate) fn simplify_collinear_wire(vertices: &[Point]) -> Vec<Point> {
         while simple.len() >= 3 {
             let end = simple.len();
             let (a, b, c) = (simple[end - 3], simple[end - 2], simple[end - 1]);
-            if (a.x == b.x && b.x == c.x) || (a.y == b.y && b.y == c.y) {
+            if (a.x == b.x && b.x == c.x)
+                || (a.y == b.y && b.y == c.y)
+                || crate::connectivity::on_segment(b, a, c)
+            {
                 simple.remove(end - 2);
             } else {
                 break;
@@ -1207,7 +1216,7 @@ pub(crate) fn simplify_collinear_wire(vertices: &[Point]) -> Vec<Point> {
     simple
 }
 
-/// Preview path for moving one wire vertex while retaining 90-degree edges.
+/// Keep rectilinear edges orthogonal and move existing angled leads directly.
 /// Callers decide whether changing the endpoint's electrical attachment is
 /// intentional before committing the resulting vertices.
 pub fn orthogonal_wire_vertex_path(
@@ -1225,20 +1234,18 @@ pub fn orthogonal_wire_vertex_path(
         let (a, b) = (pair[0], pair[1]);
         if a.x != b.x && a.y != b.y {
             let old = &vertices[edge_index..=edge_index + 1];
-            let bend = if old[0].x == old[1].x {
-                if edge_index == index {
-                    Point::new(a.x, b.y)
-                } else {
-                    Point::new(b.x, a.y)
-                }
-            } else if old[0].y == old[1].y {
-                if edge_index == index {
-                    Point::new(a.x, old[0].y)
-                } else {
-                    Point::new(old[1].x, a.y)
-                }
+            if old[0].x != old[1].x && old[0].y != old[1].y {
+                path.push(b);
+                continue;
+            }
+            // The fixed end retains its original exit direction. Both
+            // coordinates must come from the new pair, never the old tip.
+            let moving_start = edge_index == index;
+            let horizontal = old[0].y == old[1].y;
+            let bend = if moving_start == horizontal {
+                Point::new(a.x, b.y)
             } else {
-                return Err(EngineError::InvalidGeometry);
+                Point::new(b.x, a.y)
             };
             if bend != a && bend != b {
                 path.push(bend);
@@ -3309,11 +3316,7 @@ pub(crate) fn apply(
                 .iter()
                 .map(Coordinate::to_native)
                 .collect::<Result<Vec<_>, _>>()?;
-            if points.len() < 2
-                || points.windows(2).any(|pair| {
-                    pair[0] == pair[1] || (pair[0].x != pair[1].x && pair[0].y != pair[1].y)
-                })
-            {
+            if !crate::connectivity::valid_wire(&points) {
                 return Err(EngineError::InvalidGeometry);
             }
             let id = Id::new_v4();
@@ -3351,6 +3354,7 @@ pub(crate) fn apply(
                 crate::wire_slide::apply(state, wire_id, segment_index, target.to_native()?)?;
             Ok((changed, vec![state.schematic.id], vec![]))
         }
+        Command::DeleteWireSegments { segments } => crate::wire_edit::remove(state, segments),
         Command::DeleteSchematicWire { wire_id } => {
             let before = state.schematic.wires.len();
             state.schematic.wires.retain(|wire| wire.id != wire_id);

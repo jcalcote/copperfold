@@ -3,6 +3,7 @@ mod routing;
 use crate::EngineError;
 use crate::connectivity::{compile_islands, on_segment, valid_wire};
 use eda_model::{Component, Id, Junction, NetLabel, PinBinding, Point, ProjectState, Wire};
+pub use routing::auto_wire;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 

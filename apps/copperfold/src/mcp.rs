@@ -39,6 +39,19 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
         };
         properties.insert((*name).into(), json!({"type": kind}));
     }
+    if tool == "eda.schematic_delete_wire_segments" {
+        let point = json!({"type":"object","required":["x","y"],"properties":{"x":{"type":"integer"},"y":{"type":"integer"}}});
+        properties.insert("segments".into(),json!({"type":"array","minItems":1,"items":{
+            "type":"object","required":["wire","edge","a","b"],
+            "properties":{"wire":{"type":"string","format":"uuid"},"edge":{"type":"integer","minimum":0},"a":point,"b":point}
+        }}));
+    }
+    if matches!(
+        tool,
+        "eda.schematic_place_sheet_terminal" | "eda.schematic_edit_sheet_terminal"
+    ) {
+        properties.insert("facing".into(),json!({"description":"Child port tip direction. Omit for sheet entries.","enum":["Auto","Right","Down","Left","Up"]}));
+    }
     if tool == "eda.schematic_set_sheet_geometry" {
         properties.insert("size".into(), json!({"type":"object"}));
     }
@@ -311,7 +324,8 @@ fn definitions() -> Vec<Tool> {
         ("eda.schematic_delete_component", "Delete a placed schematic component and its pin bindings.", vec!["expected_revision", "component_id"]),
         ("eda.schematic_place_wire", "Place a wire with explicit-unit vertices and expected_revision.", vec!["expected_revision", "sheet_id", "vertices"]),
         ("eda.schematic_set_wire_vertices", "Reshape a schematic wire with ordered explicit-unit vertices.", vec!["expected_revision", "wire_id", "vertices"]),
-        ("eda.schematic_move_wire_segment", "Move a selected orthogonal wire segment perpendicular to itself, keeping its endpoints anchored.", vec!["expected_revision", "wire_id", "segment_index", "target"]),
+        ("eda.schematic_move_wire_segment", "Slide a schematic wire span while retaining its endpoints. Axis-aligned runs follow the perpendicular coordinate. Angled runs use vertical offset.", vec!["expected_revision", "wire_id", "segment_index", "target"]),
+        ("eda.schematic_delete_wire_segments","Delete exact electrical spans in one edit. Each entry has wire UUID, zero-based edge and native integer points a and b in wire order. Subdivide at junctions.",vec!["expected_revision","segments"]),
         ("eda.schematic_delete_wire", "Delete a schematic wire as one undoable edit.", vec!["expected_revision", "wire_id"]),
         ("eda.schematic_place_junction", "Place an explicit schematic junction at a crossing with expected_revision.", vec!["expected_revision", "sheet_id", "position"]),
         ("eda.schematic_place_power_port","Place a global schematic power port or local ERC flag. No physical component.",vec!["expected_revision","sheet_id","position","style"]),
@@ -546,6 +560,7 @@ impl EdaMcp {
                     "eda.schematic_place_wire" => "place_wire",
                     "eda.schematic_set_wire_vertices" => "set_wire_vertices",
                     "eda.schematic_move_wire_segment" => "move_schematic_wire_segment",
+                    "eda.schematic_delete_wire_segments" => "delete_wire_segments",
                     "eda.schematic_delete_wire" => "delete_schematic_wire",
                     "eda.schematic_place_junction" => "place_junction",
                     "eda.schematic_place_power_port" => "place_power_port",

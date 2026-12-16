@@ -34,3 +34,4 @@ Each dated ADR records a decision, its reason, consequences, and the specificati
 | [0028](0028-connected-selection-drag.md) | Validate physical islands and recover exact geometry on a reverse schematic drag. |
 | [0029](0029-schematic-colors.md) | Separate display defaults, drawing overrides and physical net colors. |
 | [0030](0030-symbol-style-review.md) | Review fills across providers and retain project styling on matching reimport. |
+| [0031](0031-schematic-wire-spans.md) | Select spans at real junctions and normalize wires inside the originating edit. |

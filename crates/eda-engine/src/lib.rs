@@ -56,3 +56,4 @@ pub mod pours;
 pub mod simulation;
 pub mod vcs;
 mod wire_cleanup;
+pub mod wire_edit;

@@ -1,4 +1,5 @@
 use super::*;
+use eda_engine::wire_edit::Span;
 
 pub(super) struct Vertices {
     original: eda_model::Wire,
@@ -91,7 +92,7 @@ impl DesktopApp {
                 .as_ref()
                 .is_ok_and(|p| eda_engine::connectivity::valid_wire(p));
             if !valid {
-                ui.label("Enter distinct adjacent vertices joined horizontally or vertically.");
+                ui.label("Adjacent vertices must be distinct. Enter X and Y in mm.");
             }
             ui.horizontal(|ui| {
                 if ui.button("Cancel").clicked() {
@@ -119,6 +120,188 @@ impl DesktopApp {
         }
         if let Some(c) = command {
             self.execute(c);
+        }
+    }
+}
+
+pub(super) fn span_at(s: &ProjectState, v: &View, p: Pos2, id: Id) -> Option<Span> {
+    let (_, edge) = wire_segment_at(s, v, p, id)?;
+    let w = s.schematic.wires.iter().find(|w| w.id == id)?;
+    let distance = |span: &Span| {
+        let a = v.screen(span.a);
+        let d = v.screen(span.b) - a;
+        (a + d * ((p - a).dot(d) / d.length_sq().max(f32::EPSILON)).clamp(0., 1.)).distance_sq(p)
+    };
+    eda_engine::wire_edit::segments(s, w)
+        .into_iter()
+        .filter(|sp| sp.edge == edge)
+        .min_by(|l, r| distance(l).total_cmp(&distance(r)))
+}
+
+impl DesktopApp {
+    pub(super) fn single_wire_handle(
+        &self,
+        s: &ProjectState,
+        v: &View,
+        p: Pos2,
+    ) -> Option<(Id, usize)> {
+        let id = self.selection.single()?;
+        wire_vertex_at(s, v, p, id).or_else(|| wire_segment_at(s, v, p, id))
+    }
+    pub(super) fn vertex_target(&self, s: &ProjectState, v: &View, p: Pos2) -> Point {
+        if let Some((id, i)) = self.wire_vertex_drag
+            && let Some(w) = s.schematic.wires.iter().find(|w| w.id == id)
+            && (i == 0 || i + 1 == w.vertices.len())
+            && let Some(at) = schematic_hotspot_except(s, v, p, self.grid, Some(id))
+        {
+            return at;
+        }
+        v.native(p, self.grid)
+    }
+    pub(super) fn wire_feedback(
+        &self,
+        p: &egui::Painter,
+        r: &egui::Response,
+        s: &ProjectState,
+        v: &View,
+    ) {
+        let red = Color32::from_rgb(225, 33, 30);
+        for span in &self.selection.segments {
+            if !self.selection.contains(span.wire) {
+                continue;
+            }
+            let ends = [v.screen(span.a), v.screen(span.b)];
+            p.line_segment(ends, Stroke::new(2.5, red));
+            for at in ends {
+                p.rect_filled(Rect::from_center_size(at, Vec2::splat(7.)), 0., red);
+            }
+        }
+        if let Some(pos) = r.hover_pos()
+            && let Some(id) = self.selection.single()
+            && let Some(w) = s.schematic.wires.iter().find(|w| w.id == id)
+        {
+            let ink = Color32::from_rgb(5, 127, 176);
+            if let Some((_, i)) = wire_vertex_at(s, v, pos, id) {
+                p.circle_stroke(v.screen(w.vertices[i]), 6., Stroke::new(1.5, ink));
+                p.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+            } else if let Some((_, i)) = wire_segment_at(s, v, pos, id) {
+                let a = v.screen(w.vertices[i]);
+                let b = v.screen(w.vertices[i + 1]);
+                p.ctx().set_cursor_icon(if a.x == b.x {
+                    egui::CursorIcon::ResizeHorizontal
+                } else if a.y == b.y {
+                    egui::CursorIcon::ResizeVertical
+                } else {
+                    egui::CursorIcon::Grab
+                });
+                if self.selection.segments.is_empty() {
+                    p.line_segment([a, b], Stroke::new(2., ink));
+                }
+            }
+        }
+    }
+    pub(super) fn delete_spans(&mut self) {
+        if self.execute_result(Command::DeleteWireSegments {
+            segments: self.selection.segments.clone(),
+        }) {
+            self.selection.replace(None);
+        }
+    }
+    fn remove_vertex(&mut self, id: Id, i: usize) {
+        let Some(w) = self
+            .state
+            .as_ref()
+            .and_then(|s| s.schematic.wires.iter().find(|w| w.id == id))
+        else {
+            return;
+        };
+        if w.vertices.len() <= 2 || i >= w.vertices.len() {
+            self.status = "Select the segment to delete the last wire span".into();
+            return;
+        }
+        let mut path = w.vertices.clone();
+        path.remove(i);
+        self.execute(Command::SetWireVertices {
+            wire_id: id,
+            vertices: path.into_iter().map(coordinate).collect(),
+        });
+    }
+    pub(super) fn wire_edit_keys(&mut self, ui: &egui::Ui) -> bool {
+        if !self.tab.is_schematic()
+            || self.tool != Tool::Select
+            || ui.ctx().egui_wants_keyboard_input()
+            || egui::Popup::is_any_open(ui.ctx())
+        {
+            return false;
+        }
+        if !self.selection.segments.is_empty() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.selection.segments.clear();
+            self.status = "Whole wire selected".into();
+            return true;
+        }
+        if ui.input(|i| i.key_pressed(egui::Key::Delete)) {
+            if let Some((id, i)) = self.wire_vertex_drag.take().or(self
+                .selection
+                .held_vertex
+                .take()
+                .filter(|_| ui.input(|i| i.pointer.primary_down())))
+            {
+                self.dragging = false;
+                self.remove_vertex(id, i);
+                return true;
+            }
+            if !self.selection.segments.is_empty() {
+                self.delete_spans();
+                return true;
+            }
+            if self.dragging || ui.input(|i| i.pointer.primary_down()) {
+                return true;
+            }
+        }
+        false
+    }
+    pub(super) fn wire_menu(&mut self, ui: &mut egui::Ui, s: &ProjectState, v: &View) {
+        let Some(at) = self.selection.wire_context else {
+            return;
+        };
+        let Some(id) = wire_at(s, v, at) else { return };
+        let Some(w) = s.schematic.wires.iter().find(|w| w.id == id) else {
+            return;
+        };
+        if let Some((_, i)) = wire_vertex_at(s, v, at, id) {
+            if ui.button(format!("Edit Wire Vertex {}", i + 1)).clicked() {
+                self.wire_vertices = Some(Vertices {
+                    selected: i,
+                    ..w.into()
+                });
+                ui.close();
+            }
+            if w.vertices.len() > 2 && ui.button("Delete Wire Vertex").clicked() {
+                self.remove_vertex(id, i);
+                ui.close();
+            }
+        } else if let Some(span) = span_at(s, v, at, id) {
+            if ui.button("Insert Wire Vertex…").clicked() {
+                let mut draft = Vertices::from(w);
+                draft.selected = span.edge + 1;
+                let pos = segment_snap(v, at, self.grid, &[span.a, span.b])
+                    .map_or_else(|| v.native(at, self.grid), |(_, p)| p);
+                draft.rows.insert(
+                    draft.selected,
+                    Coordinate {
+                        x: selection::width_mm(pos.x),
+                        y: selection::width_mm(pos.y),
+                        unit: Unit::Millimeter,
+                    },
+                );
+                self.wire_vertices = Some(draft);
+                ui.close();
+            }
+            if ui.button("Delete Wire Segment").clicked() {
+                self.selection.segments = vec![span];
+                self.delete_spans();
+                ui.close();
+            }
         }
     }
 }

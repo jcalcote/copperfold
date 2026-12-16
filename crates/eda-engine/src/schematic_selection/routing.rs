@@ -61,13 +61,27 @@ impl Occupied {
     }
 
     fn route(&self, a: Point, b: Point, horizontal: Option<bool>, step: i64) -> Vec<Point> {
+        self.find(a, b, horizontal, step, None)
+    }
+    fn find(
+        &self,
+        a: Point,
+        b: Point,
+        horizontal: Option<bool>,
+        step: i64,
+        auto: Option<bool>,
+    ) -> Vec<Point> {
         if a == b {
             return vec![a];
         }
         let mut candidates = Vec::new();
         let mut add = |v: &[Point]| {
             let path = simplify_collinear_wire(v);
-            if !valid_wire(&path) {
+            if !valid_wire(&path)
+                || path
+                    .windows(2)
+                    .any(|p| p[0].x != p[1].x && p[0].y != p[1].y)
+            {
                 return;
             }
             let length: u128 = path.windows(2).map(|e| distance(e[0], e[1])).sum();
@@ -101,6 +115,51 @@ impl Occupied {
                 let y = y.saturating_add(shift);
                 if a.x != b.x {
                     add(&[a, Point::new(a.x, y), Point::new(b.x, y), b]);
+                }
+            }
+        }
+        if let Some(avoid) = auto {
+            for &(lo, hi) in &self.bodies {
+                if lo.x > a.x.max(b.x)
+                    || hi.x < a.x.min(b.x)
+                    || lo.y > a.y.max(b.y)
+                    || hi.y < a.y.min(b.y)
+                {
+                    continue;
+                }
+                for x in [lo.x.saturating_sub(step), hi.x.saturating_add(step)] {
+                    add(&[a, Point::new(x, a.y), Point::new(x, b.y), b]);
+                }
+                for y in [lo.y.saturating_sub(step), hi.y.saturating_add(step)] {
+                    add(&[a, Point::new(a.x, y), Point::new(b.x, y), b]);
+                }
+            }
+            candidates.sort_by_key(|(score, _)| *score);
+            candidates.dedup();
+            if avoid {
+                for (cost, path) in &mut candidates {
+                    for e in path.windows(2) {
+                        *cost += self
+                            .edges
+                            .iter()
+                            .filter(|&&(c, d)| {
+                                let (u, v) = (e[0], e[1]);
+                                if u.x == v.x {
+                                    c.x.min(d.x) < u.x
+                                        && u.x < c.x.max(d.x)
+                                        && u.y.min(v.y) < c.y
+                                        && c.y < u.y.max(v.y)
+                                } else {
+                                    c.y.min(d.y) < u.y
+                                        && u.y < c.y.max(d.y)
+                                        && u.x.min(v.x) < c.x
+                                        && c.x < u.x.max(v.x)
+                                }
+                            })
+                            .count() as u128
+                            * step as u128
+                            * 12;
+                    }
                 }
             }
         }
@@ -181,53 +240,7 @@ pub(super) fn reflow(
             });
         }
     }
-    let mut occupied = Occupied::default();
-    for part in target.components.iter().filter(|c| c.sheet_id == sheet) {
-        if let Some(sym) = original
-            .symbols
-            .symbols
-            .iter()
-            .find(|sym| sym.id == part.symbol_id)
-        {
-            let [a, _, b, _] = crate::alignment::symbol_body_corners(sym)
-                .map(|local| crate::connectivity::pin_position(part, local));
-            occupied.bodies.push((
-                Point::new(a.x.min(b.x), a.y.min(b.y)),
-                Point::new(a.x.max(b.x), a.y.max(b.y)),
-            ));
-        }
-    }
-    for sym in &target
-        .sheets
-        .iter()
-        .find(|p| p.id == sheet)
-        .ok_or(EngineError::UnknownId)?
-        .symbols
-    {
-        let at = sym.position;
-        let size = sym.dimensions();
-        occupied.bodies.push((
-            at,
-            Point::new(at.x.saturating_add(size.x), at.y.saturating_add(size.y)),
-        ));
-    }
-    occupied.points.extend(
-        target
-            .labels
-            .iter()
-            .filter(|l| l.sheet_id == sheet && l.is_power_flag())
-            .map(|l| l.position),
-    );
-    for (pos, _) in anchors(original, target, sheet) {
-        occupied.points.insert(pos);
-    }
-    let step = target
-        .sheets
-        .iter()
-        .find(|p| p.id == sheet)
-        .ok_or(EngineError::UnknownId)?
-        .snap_grid_native
-        .max(1);
+    let (mut occupied, step) = obstacles(original, target, sheet)?;
     // Preserve intermediate attachments, including labels halfway along an
     // otherwise straight run. They need not be explicit wire vertices.
     let stops: Vec<_> = anchors(original, &original.schematic, sheet)
@@ -346,4 +359,95 @@ pub(super) fn reflow(
         target.wires[run.index].vertices = result;
     }
     Ok(bridges)
+}
+
+fn obstacles(
+    original: &ProjectState,
+    target: &Schematic,
+    sheet: Id,
+) -> Result<(Occupied, i64), EngineError> {
+    let mut occupied = Occupied::default();
+    for part in target.components.iter().filter(|c| c.sheet_id == sheet) {
+        if let Some(sym) = original
+            .symbols
+            .symbols
+            .iter()
+            .find(|sym| sym.id == part.symbol_id)
+        {
+            let [a, _, b, _] = crate::alignment::symbol_body_corners(sym)
+                .map(|local| crate::connectivity::pin_position(part, local));
+            occupied.bodies.push((
+                Point::new(a.x.min(b.x), a.y.min(b.y)),
+                Point::new(a.x.max(b.x), a.y.max(b.y)),
+            ));
+        }
+    }
+    for sym in &target
+        .sheets
+        .iter()
+        .find(|p| p.id == sheet)
+        .ok_or(EngineError::UnknownId)?
+        .symbols
+    {
+        let at = sym.position;
+        let size = sym.dimensions();
+        occupied.bodies.push((
+            at,
+            Point::new(at.x.saturating_add(size.x), at.y.saturating_add(size.y)),
+        ));
+    }
+    occupied.points.extend(
+        target
+            .labels
+            .iter()
+            .filter(|l| l.sheet_id == sheet && l.is_power_flag())
+            .map(|l| l.position),
+    );
+    for (pos, _) in anchors(original, target, sheet) {
+        occupied.points.insert(pos);
+    }
+    let step = target
+        .sheets
+        .iter()
+        .find(|p| p.id == sheet)
+        .ok_or(EngineError::UnknownId)?
+        .snap_grid_native
+        .max(1);
+    Ok((occupied, step))
+}
+
+/// Return an orthogonal path excluding the start, or None when blocked.
+/// Unlike connected drag, never fall back to a route through an obstacle.
+pub fn auto_wire(
+    state: &ProjectState,
+    sheet: Id,
+    path: &[Point],
+    end: Point,
+    avoid_crossings: bool,
+) -> Option<Vec<Point>> {
+    let start = *path.last()?;
+    if start == end {
+        return Some(vec![]);
+    }
+    let (mut occupied, step) = obstacles(state, &state.schematic, sheet).ok()?;
+    for (lo, hi) in &mut occupied.bodies {
+        let inside = |p: Point| lo.x <= p.x && p.x <= hi.x && lo.y <= p.y && p.y <= hi.y;
+        if !inside(start) && !inside(end) {
+            let pad = step / 2;
+            lo.x = lo.x.saturating_sub(pad);
+            lo.y = lo.y.saturating_sub(pad);
+            hi.x = hi.x.saturating_add(pad);
+            hi.y = hi.y.saturating_add(pad);
+        }
+    }
+    for w in state.schematic.wires.iter().filter(|w| w.sheet_id == sheet) {
+        occupied.reserve(&w.vertices);
+    }
+    occupied.reserve(path);
+    let mut candidate = occupied.find(start, end, None, step, Some(avoid_crossings));
+    if !occupied.clear(&candidate) || occupied.through_body(&candidate) {
+        return None;
+    }
+    candidate.remove(0);
+    Some(candidate)
 }

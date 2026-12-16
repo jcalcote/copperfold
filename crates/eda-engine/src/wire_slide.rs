@@ -12,6 +12,13 @@ impl Segment {
     fn project(&self, point: Point) -> Point {
         if self.a.x == self.b.x {
             Point::new(self.target.x, point.y)
+        } else if self.a.y != self.b.y {
+            Point::new(
+                point.x,
+                self.target
+                    .y
+                    .saturating_add(point.y.saturating_sub(self.a.y)),
+            )
         } else {
             Point::new(point.x, self.target.y)
         }

@@ -163,15 +163,15 @@ impl DesktopApp {
         } else {
             match self.tool {
                 Tool::Probe => "Cross Probe · click a pin or pad".into(),
-                Tool::Wire if self.path.is_empty() => "Wire · click a pin or wire to begin".into(),
-                Tool::Wire => {
-                    "Wire · click to anchor · Tab for properties · Backspace steps back · Esc finishes".into()
-                }
+                Tool::Wire => self.wire_status(),
                 Tool::Route => "Interactive Routing · choose a pad, via or track".into(),
                 Tool::Component => {
                     "Place Component · Space rotates · X/Y mirror · Tab edits properties".into()
                 }
-                Tool::Label if self.power_port.is_some() => format!("{} · Space rotates · Tab edits · click to place",self.label),
+                Tool::Label if self.power_port.is_some() => format!(
+                    "{} · Space rotates · Tab edits · click to place",
+                    self.label
+                ),
                 Tool::Label => "Net Label · click a wire to attach".into(),
                 Tool::Junction => "Manual Junction · click to place".into(),
                 _ => return,
@@ -255,11 +255,15 @@ impl DesktopApp {
                         Tool::Wire if self.path.is_empty() => &[
                             ("Click / Enter", "Start wire"),
                             ("Tab", "Edit wire properties"),
+                            ("Shift+Space", "Change wire mode"),
+                            ("Shift+E", "Toggle electrical snap"),
                             ("Esc", "Leave wiring"),
                         ],
                         Tool::Wire => &[
                             ("Click", "Anchor wire"),
                             ("Tab", "Edit wire properties"),
+                            ("Shift+Space", "Change wire mode"),
+                            ("Shift+E", "Toggle electrical snap"),
                             ("Space", "Reverse bend"),
                             ("Backspace", "Remove last point"),
                             ("Enter", "Anchor at cursor"),
@@ -292,6 +296,7 @@ impl DesktopApp {
                             "Esc" => paused,
                             "Space" => routing || moving || self.tool == Tool::Wire,
                             "Backspace" => routing || self.tool == Tool::Wire,
+                            "Shift+Space" | "Shift+E" if self.tool == Tool::Wire => true,
                             "3"
                             | "Ctrl+W"
                             | "Shift+R"
@@ -319,7 +324,10 @@ impl DesktopApp {
                 "Esc" if paused && can_resume => self.resume_interaction(),
                 "Esc" if paused => self.bar_tool(Tool::Select),
                 "Space" if moving => self.set_move_rotation((self.preview_rotation + 90) % 360),
+                "Space" if self.tool == Tool::Wire => self.wire_forward = !self.wire_forward,
                 "Space" => self.corner_forward = !self.corner_forward,
+                "Shift+Space" if self.tool == Tool::Wire => self.wire_mode = self.wire_mode.next(),
+                "Shift+E" => self.wire_snap = !self.wire_snap,
                 "Shift+Space" => self.cycle_corner_style(),
                 "Backspace" => self.retract_route_point(),
                 "Keypad * / Ctrl+Shift+wheel" => {

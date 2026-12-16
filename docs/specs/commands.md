@@ -31,9 +31,10 @@ A successful query returns `request_id`, `project_revision`, `document_revisions
 | `schematic.move_component` | component ID, position, rotation; optional `snap_grid_native` | One undoable placed-part move; attached wires follow pins with orthogonal bends. Parallel pin fanout uses the requested snap interval, defaulting to 196,850 native units (about 0.5 mm) when omitted. A changed compiled net membership rejects the move. |
 | `schematic.set_grid` | sheet ID, snap grid in native units, visible grid flag | One undoable schematic-document setting change; saved and restored with the sheet. The accepted snap interval is 0.05–10 mm. |
 | `schematic.delete_component` | component ID | Removes the part and its pin bindings in one undoable edit; existing wires remain editable. |
-| `schematic.place_wire` | sheet ID and ordered integer-unit vertices | Adds an orthogonal wire and updates derived connectivity; diagonal and zero-length edges are rejected in the first slice. |
-| `schematic.set_wire_vertices` | wire ID and ordered integer-unit vertices | Reshapes one selected wire without changing its identity; diagonal and zero-length edges are rejected in the first slice. |
+| `schematic.place_wire` | sheet ID and ordered integer-unit vertices | Updates connectivity for straight or angled runs. Rejects zero-length edges. An extension may join an existing wire. |
+| `schematic.set_wire_vertices` | wire ID and ordered integer-unit vertices | Reshapes a wire with distinct adjacent vertices. Refresh wire IDs after automatic joining. |
 | `schematic.move_wire_segment` | wire ID, zero-based segment index, unit-bearing target point | Moves an orthogonal segment and its attached perpendicular branch tips, junctions and labels. The returned object IDs identify the affected items. Physical connectivity is checked before grouping by net name. One undo item on success. |
+| `schematic.delete_wire_segments` | segments with wire UUID, zero-based edge, ordered native points a and b | Remove exact junction-limited spans as one edit. Reject stale endpoints. |
 | `schematic.delete_wire` | wire ID | Removes one wire in an undoable edit; ERC can report resulting disconnections. |
 | `schematic.place_junction` | sheet ID and position | Explicit crossing junction and derived connectivity update. |
 | `schematic.place_net_label` | sheet ID, anchor, name | Label ID and derived connectivity update. |

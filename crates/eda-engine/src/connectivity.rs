@@ -53,7 +53,7 @@ pub(crate) fn on_segment(p: Point, a: Point, b: Point) -> bool {
         && p.y <= a.y.max(b.y)
 }
 
-/// Branch dots at electrically joined vertices of orthogonal wires. A crossing
+/// Branch dots at electrically joined vertices of wires. A crossing
 /// without a vertex on either wire has no node in the connectivity graph.
 pub fn wire_junctions(wires: &[eda_model::Wire]) -> Vec<(Id, Point)> {
     junctions_with_pins(wires, &HashMap::new())
@@ -84,6 +84,7 @@ fn junctions_with_pins(
     wires: &[eda_model::Wire],
     pins: &HashMap<(Id, Point), u8>,
 ) -> Vec<(Id, Point)> {
+    let mut diagonals = Vec::new();
     let mut rows = HashMap::new();
     let mut columns = HashMap::new();
     let mut vertices = std::collections::HashSet::new();
@@ -102,6 +103,8 @@ fn junctions_with_pins(
                     .entry((wire.sheet_id, a.x))
                     .or_insert_with(Vec::new)
                     .push((a.y.min(b.y), a.y.max(b.y)));
+            } else {
+                diagonals.push((wire.sheet_id, a, b));
             }
         }
     }
@@ -120,7 +123,29 @@ fn junctions_with_pins(
         .filter(|(sheet, p)| {
             let wire_arms =
                 rays(rows.get(&(*sheet, p.y)), p.x) + rays(columns.get(&(*sheet, p.x)), p.y);
-            wire_arms.saturating_add(*pins.get(&(*sheet, *p)).unwrap_or(&0)) >= 3
+            let count = wire_arms.saturating_add(*pins.get(&(*sheet, *p)).unwrap_or(&0));
+            if count >= 3 {
+                return true;
+            }
+            let mut rays: Vec<Point> = vec![];
+            for &(id, a, b) in &diagonals {
+                if id != *sheet || !on_segment(*p, a, b) {
+                    continue;
+                }
+                for q in [a, b] {
+                    if q != *p
+                        && !rays
+                            .iter()
+                            .any(|&r| on_segment(q, *p, r) || on_segment(r, *p, q))
+                    {
+                        rays.push(q)
+                    }
+                }
+                if count as usize + rays.len() >= 3 {
+                    return true;
+                }
+            }
+            false
         })
         .collect()
 }
@@ -467,10 +492,7 @@ pub(crate) fn compile_islands(state: &ProjectState, join_labels: bool) -> Vec<Co
 }
 
 pub fn valid_wire(points: &[Point]) -> bool {
-    points.len() >= 2
-        && points
-            .windows(2)
-            .all(|p| p[0] != p[1] && (p[0].x == p[1].x || p[0].y == p[1].y))
+    points.len() >= 2 && points.windows(2).all(|p| p[0] != p[1])
 }
 
 /// Return the two interior cut ends in the direction of the wire segment.

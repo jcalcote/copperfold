@@ -50,7 +50,7 @@ fn join(a: &Wire, b: &Wire, fixed: &HashSet<(Id, Point)>) -> Option<Vec<Point>> 
             if p == s
                 || !on_segment(r, p, q)
                 || !on_segment(q, r, s)
-                || !((p.x == q.x && q.x == s.x) || (p.y == q.y && q.y == s.y))
+                || !on_segment(q, p, s)
                 || fixed.contains(&(a.sheet_id, q))
                 || fixed.contains(&(a.sheet_id, r))
             {
@@ -79,6 +79,17 @@ pub(crate) fn normalize(old: &ProjectState, state: &mut ProjectState, changed: &
     let mut active: HashSet<_> = changed.iter().copied().collect();
     let mut sites = Vec::new();
     for sch in [&old.schematic, &state.schematic] {
+        for c in sch.components.iter().filter(|c| active.contains(&c.id)) {
+            if let Some(symbol) = state.symbols.symbols.iter().find(|s| s.id == c.symbol_id) {
+                sites.extend(
+                    symbol
+                        .pins
+                        .iter()
+                        .filter(|p| !p.hidden)
+                        .map(|p| (c.sheet_id, crate::connectivity::pin_position(c, p.position))),
+                );
+            }
+        }
         for w in sch.wires.iter().filter(|w| active.contains(&w.id)) {
             sites.extend(w.vertices.iter().map(|p| (w.sheet_id, *p)));
         }
@@ -158,8 +169,9 @@ pub(crate) fn normalize(old: &ProjectState, state: &mut ProjectState, changed: &
     if &next == wires {
         return;
     }
+    let original_by_id: std::collections::HashMap<_, _> = wires.iter().map(|w| (w.id, w)).collect();
     for w in &next {
-        if !wires.contains(w) {
+        if original_by_id.get(&w.id).copied() != Some(w) {
             touched.push(w.id)
         }
     }
@@ -171,7 +183,11 @@ pub(crate) fn normalize(old: &ProjectState, state: &mut ProjectState, changed: &
         state.schematic.wires = original;
         return;
     }
-    touched.extend(retired);
+    // A newly placed extension might be consumed immediately. Report the
+    // surviving wire first so clients can select it after placement.
+    let absorbed: HashSet<_> = retired.difference(&prior).copied().collect();
+    changed.retain(|id| !absorbed.contains(id));
+    touched.extend(retired.intersection(&prior).copied());
     touched.sort();
     for id in touched {
         if !changed.contains(&id) {

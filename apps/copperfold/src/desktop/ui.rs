@@ -39,6 +39,7 @@ mod sourcing;
 mod symbol_styles;
 mod variants;
 mod vertices;
+mod wiring;
 mod zoom;
 use selection::{SchematicFilter, Selection};
 mod active_bar;
@@ -404,6 +405,10 @@ pub struct DesktopApp {
     path: Vec<Point>,
     route_legs: Vec<RouteLeg>,
     corner_style: CornerStyle,
+    wire_forward: bool,
+    wire_mode: wiring::Mode,
+    wire_snap: bool,
+    avoid_crossings: bool,
     corner_forward: bool,
     eco: Option<EcoProposal>,
     eco_view: eco_dialog::Review,
@@ -633,6 +638,10 @@ impl DesktopApp {
             path: Vec::new(),
             route_legs: Vec::new(),
             corner_style: CornerStyle::Track45,
+            wire_forward: true,
+            wire_mode: Default::default(),
+            wire_snap: true,
+            avoid_crossings: true,
             corner_forward: true,
             eco: None,
             eco_view: Default::default(),
@@ -733,6 +742,18 @@ impl DesktopApp {
                     && self.panes.probe.take().is_some()
                 {
                     self.jump_marker = None;
+                }
+                if self.revision != Some(response.project_revision) {
+                    self.selection.segments.clear();
+                    self.selection.held_vertex = None;
+                    if self.dragging
+                        && (self.wire_vertex_drag.is_some() || self.wire_segment_drag.is_some())
+                    {
+                        self.dragging = false;
+                        self.wire_vertex_drag = None;
+                        self.wire_segment_drag = None;
+                        self.status = "Wire drag canceled because the project changed".into();
+                    }
                 }
                 self.revision = Some(response.project_revision);
                 if let Some(value) = response.result {
@@ -2160,10 +2181,7 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
             return;
         }
         if self.tab.is_schematic() && self.tool == Tool::Wire {
-            ui.strong("Wire");
-            ui.label("Orthogonal bend");
-            ui.radio_value(&mut self.corner_forward, true, "Horizontal first");
-            ui.radio_value(&mut self.corner_forward, false, "Vertical first");
+            self.wire_options(ui);
             if self.placement_paused && ui.button("Resume").clicked() {
                 self.resume_interaction();
             }
@@ -2414,7 +2432,12 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                     if ui.button("Edit Vertices…").clicked() {
                         self.wire_vertices = Some(wire.into());
                     }
-                    ui.label("Drag a vertex or segment to reshape this wire.");
+                    ui.label("Drag handles to reshape. Click again to select a segment.");
+                    if !self.selection.segments.is_empty()
+                        && ui.button("Delete selected segments").clicked()
+                    {
+                        self.delete_spans();
+                    }
                     if ui.button("Delete Wire").clicked() {
                         self.execute(Command::DeleteSchematicWire { wire_id: wire.id });
                         self.selection.replace(None);
@@ -3403,7 +3426,11 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                 {
                     self.selection.replace(Some(id));
                 }
+                if response.secondary_clicked() {
+                    self.selection.wire_context = response.interact_pointer_pos();
+                }
                 response.context_menu(|ui| {
+                    self.wire_menu(ui, &state, &view);
                     ui.menu_button("Sheet Actions", |ui| self.instance_menu(ui));
                     ui.menu_button("Place", |ui| {
                         if ui.button("Wire").clicked() {
@@ -3581,6 +3608,8 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
             self.dragging = false;
             self.route_drag = None;
             self.pcb_ui.clear_gesture();
+            self.wire_vertex_drag = None;
+            self.wire_segment_drag = None;
             self.status = "Drag canceled".into();
         }
         let mut displaced = Vec::new();
@@ -3591,7 +3620,7 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
         if self.dragging
             && let Some(pointer) = slide_pointer
         {
-            let pointer = view.native(pointer, self.grid);
+            let pointer = self.vertex_target(&state, &view, pointer);
             let position = Point::new(
                 pointer.x + self.drag_offset.x,
                 pointer.y + self.drag_offset.y,
@@ -3780,9 +3809,33 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                 );
                 painter.galley(at, galley, Color32::WHITE);
             } else if self.dragging
-                && self.wire_segment_drag.is_some()
+                && (self.wire_segment_drag.is_some() || self.wire_vertex_drag.is_some())
                 && let Some(original) = &self.state
             {
+                if let Some((id, i)) = self.wire_vertex_drag
+                    && let Some(w) = original.schematic.wires.iter().find(|w| w.id == id)
+                    && (i == 0 || i + 1 == w.vertices.len())
+                    && let Some(pos) = slide_pointer
+                {
+                    if let Some(at) =
+                        schematic_hotspot_except(original, &view, pos, self.grid, Some(id))
+                    {
+                        let at = view.screen(at);
+                        for d in [Vec2::X * 7., Vec2::Y * 7.] {
+                            painter.line_segment(
+                                [at - d, at + d],
+                                Stroke::new(2., Color32::from_rgb(25, 90, 225)),
+                            );
+                        }
+                    } else {
+                        connection_hint(
+                            &painter,
+                            view.rect,
+                            pos,
+                            "Free wire end · release to disconnect",
+                        );
+                    }
+                }
                 let previous: std::collections::HashSet<_> =
                     eda_engine::connectivity::schematic_junctions(original)
                         .into_iter()
@@ -4010,17 +4063,30 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                 && let Some(last) = self.path.last()
             {
                 let preview = if self.tab.is_schematic() {
-                    schematic_hotspot_at(&state, &view, pointer, self.grid)
+                    self.wire_hotspot(&state, &view, pointer)
                         .unwrap_or_else(|| view.native(pointer, self.grid))
                 } else {
                     copper_target.map_or_else(|| view.native(pointer, self.grid), |t| t.position)
                 };
-                let style = if self.tab.is_schematic() {
-                    CornerStyle::Orthogonal
+                let mut lookahead = false;
+                let bends = if self.tab.is_schematic() {
+                    let path = self.planned_wire(&state, preview, true);
+                    if path.is_none() {
+                        connection_hint(
+                            &painter,
+                            view.rect,
+                            pointer,
+                            "Auto Wire blocked · click an intermediate point",
+                        );
+                    }
+                    let path = path.unwrap_or_default();
+                    lookahead = self.wire_mode.lookahead()
+                        && path.len() == 2
+                        && self.wire_hotspot(&state, &view, pointer).is_none();
+                    path
                 } else {
-                    self.corner_style
+                    corner_path(*last, preview, self.corner_style, self.corner_forward)
                 };
-                let bends = corner_path(*last, preview, style, self.corner_forward);
                 let mut warning = None;
                 let mut thickness = 1.5;
                 if self.tab == Tab::Pcb
@@ -4050,7 +4116,16 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                     if self.tab == Tab::Pcb {
                         draw_track_segment(&painter, segment, thickness, color);
                     } else {
-                        painter.line_segment(segment, Stroke::new(thickness, color));
+                        if lookahead && to == preview {
+                            painter.extend(egui::Shape::dashed_line(
+                                &segment,
+                                Stroke::new(thickness, color),
+                                5.,
+                                4.,
+                            ));
+                        } else {
+                            painter.line_segment(segment, Stroke::new(thickness, color));
+                        }
                     }
                     from = to;
                 }
@@ -4098,10 +4173,15 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                 .clone()
                 .on_hover_cursor(egui::CursorIcon::Crosshair);
             if matches!(self.tool, Tool::Wire | Tool::Label)
-                && let Some(p) = schematic_hotspot_at(&state, &view, pos, self.grid)
+                && let Some(p) = self.wire_hotspot(&state, &view, pos)
             {
                 let at = view.screen(p);
-                painter.circle_stroke(at, 6., Stroke::new(2., Color32::from_rgb(0, 130, 99)));
+                for delta in [Vec2::X * 7., Vec2::Y * 7.] {
+                    painter.line_segment(
+                        [at - delta, at + delta],
+                        Stroke::new(2., Color32::from_rgb(25, 90, 225)),
+                    );
+                }
             }
             if self.tool == Tool::Wire
                 && let Some(last) = self.path.last()
@@ -4422,6 +4502,13 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
             }
             return;
         }
+        if self.tab.is_schematic()
+            && self.tool == Tool::Select
+            && !self.dragging
+            && self.sch_filter.wires
+        {
+            self.wire_feedback(&painter, &response, &state, &view);
+        }
         let wire_enter = !self.command_help
             && !self.closing()
             && self.tool == Tool::Wire
@@ -4437,10 +4524,10 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
             let point = if self.tab.is_schematic()
                 && matches!(self.tool, Tool::Wire | Tool::Junction | Tool::Label)
             {
-                schematic_hotspot_at(&state, &view, pointer, self.grid)
+                self.wire_hotspot(&state, &view, pointer)
                     .unwrap_or_else(|| view.native(pointer, self.grid))
             } else {
-                view.native(pointer, self.grid)
+                self.vertex_target(&state, &view, pointer)
             };
             if matches!(self.tab, Tab::Schematic | Tab::Child(_) | Tab::Pcb)
                 && self.tool == Tool::Select
@@ -4477,6 +4564,7 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                     };
                 }
                 if self.wire_vertex_drag.is_some() || self.wire_segment_drag.is_some() {
+                    self.selection.segments.clear();
                     self.dragging = true;
                     self.drag_offset = Point::new(0, 0);
                     if let Some((wire_id, segment_index)) = self.wire_segment_drag
@@ -4630,8 +4718,12 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                     (Tab::Schematic | Tab::Child(_), Tool::Wire) => {
                         let finish = !self.path.is_empty()
                             && self.path.last() != Some(&point)
-                            && schematic_hotspot_at(&state, &view, pointer, self.grid).is_some();
-                        self.append_path(point);
+                            && self.wire_hotspot(&state, &view, pointer).is_some();
+                        let Some(leg) = self.planned_wire(&state, point, finish) else {
+                            self.status = "Auto Wire blocked · choose another waypoint".into();
+                            return;
+                        };
+                        self.path.extend(leg);
                         if finish {
                             self.commit_path();
                         }
@@ -4715,7 +4807,29 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                                     .then(|| wire_at(&state, &view, pointer))
                                     .flatten()
                             });
-                        self.selection.pick(hit, ui.input(|i| i.modifiers.shift));
+                        let shift = ui.input(|i| i.modifiers.shift);
+                        if let Some(id) = hit
+                            && self.selection.contains(id)
+                            && let Some(span) = vertices::span_at(&state, &view, pointer, id)
+                        {
+                            if !shift {
+                                self.selection.replace(Some(id));
+                            }
+                            if let Some(i) = self.selection.segments.iter().position(|s| *s == span)
+                            {
+                                self.selection.segments.remove(i);
+                            } else {
+                                self.selection.segments.push(span);
+                            }
+                            self.status = format!(
+                                "{} wire segment(s) · Delete removes highlighted spans · Esc clears",
+                                self.selection.segments.len()
+                            );
+                        } else {
+                            self.selection.pick(hit, shift);
+                            let ids = &self.selection.ids;
+                            self.selection.segments.retain(|s| ids.contains(&s.wire));
+                        }
                         if hit.is_some() && response.double_clicked() {
                             self.reveal(PanelTab::Properties);
                         }
@@ -5105,6 +5219,22 @@ impl DesktopApp {
     }
 
     fn editor_keys(&mut self, ui: &mut egui::Ui) {
+        if self.tool == Tool::Wire
+            && !ui.ctx().egui_wants_keyboard_input()
+            && ui.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::E))
+        {
+            self.wire_snap = !self.wire_snap;
+            self.status = if self.wire_snap {
+                "Electrical snap enabled"
+            } else {
+                "Electrical snap disabled"
+            }
+            .into();
+            return;
+        }
+        if self.wire_edit_keys(ui) {
+            return;
+        }
         if self.port_keys(ui) {
             return;
         }
@@ -5394,7 +5524,12 @@ impl DesktopApp {
             && ui.input(|input| input.key_pressed(egui::Key::Space))
         {
             if self.tool == Tool::Wire && ui.input(|i| i.modifiers.shift) {
-                self.status = "Orthogonal wire mode · Space reverses the bend".into();
+                self.wire_mode = self.wire_mode.next();
+                self.status = "Wire mode changed · Tab opens Properties".into();
+            } else if self.tool == Tool::Wire {
+                if self.wire_mode.lookahead() {
+                    self.wire_forward = !self.wire_forward;
+                }
             } else if self.tab == Tab::Pcb && ui.input(|input| input.modifiers.shift) {
                 self.cycle_corner_style();
             } else {
@@ -6111,12 +6246,13 @@ fn wire_vertex_at(
     pointer: Pos2,
     wire_id: Id,
 ) -> Option<(Id, usize)> {
-    state
+    let points = &state
         .schematic
         .wires
         .iter()
         .find(|wire| wire.id == wire_id)?
-        .vertices
+        .vertices;
+    points
         .iter()
         .enumerate()
         .min_by(|left, right| {
@@ -6124,7 +6260,17 @@ fn wire_vertex_at(
                 .distance_sq(pointer)
                 .total_cmp(&view.screen(*right.1).distance_sq(pointer))
         })
-        .filter(|(_, point)| view.screen(**point).distance_sq(pointer) <= 10.0_f32.powi(2))
+        .filter(|(index, point)| {
+            let at = view.screen(**point);
+            let radius = [index.checked_sub(1), Some(index + 1)]
+                .into_iter()
+                .flatten()
+                .filter_map(|i| points.get(i))
+                .map(|p| at.distance(view.screen(*p)) * 0.32)
+                .fold(7., f32::min)
+                .max(2.);
+            at.distance(pointer) <= radius
+        })
         .map(|(index, _)| (wire_id, index))
 }
 
@@ -6197,10 +6343,11 @@ fn segment_snap(view: &View, pointer: Pos2, grid: f32, edge: &[Point]) -> Option
     let t = (((grid_point.x - a.x) as f64 * dx + (grid_point.y - a.y) as f64 * dy)
         / (dx * dx + dy * dy).max(1.))
     .clamp(0., 1.);
-    Some((
-        distance,
-        Point::new(a.x + (dx * t).round() as i64, a.y + (dy * t).round() as i64),
-    ))
+    let at = wiring::project(a, b, t);
+    if a.x != b.x && a.y != b.y && view.screen(at).distance(pointer) > 8. {
+        return None;
+    }
+    Some((distance, at))
 }
 
 fn schematic_hotspot_at(
@@ -6261,7 +6408,12 @@ fn schematic_hotspot_except(
             nearest = Some((gap, terminal.position));
         }
     }
-    for wire in &state.schematic.wires {
+    for wire in state
+        .schematic
+        .wires
+        .iter()
+        .filter(|w| Some(w.id) != exclude)
+    {
         for position in &wire.vertices {
             let gap = view.screen(*position).distance_sq(pointer);
             if gap <= 12.0_f32.powi(2) && nearest.is_none_or(|(best, _)| gap < best) {
@@ -6274,6 +6426,7 @@ fn schematic_hotspot_except(
             .schematic
             .wires
             .iter()
+            .filter(|w| Some(w.id) != exclude)
             .flat_map(|wire| wire.vertices.windows(2))
             .filter_map(|edge| segment_snap(view, pointer, grid, edge))
             .min_by(|a, b| a.0.total_cmp(&b.0))

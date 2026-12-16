@@ -5,6 +5,9 @@ use std::collections::BTreeMap;
 #[derive(Default)]
 pub(super) struct Selection {
     pub ids: Vec<Id>,
+    pub segments: Vec<eda_engine::wire_edit::Span>,
+    pub wire_context: Option<Pos2>,
+    pub held_vertex: Option<(Id, usize)>,
     pub captions: HashSet<captions::Key>,
     pub all_captions: bool,
     pub origin: Option<Pos2>,
@@ -85,6 +88,8 @@ impl Selection {
         }
     }
     pub fn replace(&mut self, id: Option<Id>) {
+        self.segments.clear();
+        self.held_vertex = None;
         self.all_captions = false;
         self.captions.clear();
         self.ids.clear();
@@ -334,6 +339,16 @@ impl DesktopApp {
         if self.tool != Tool::Select || self.pcb_ui.click_to_place || self.dragging {
             return false;
         }
+        if self.tab.is_schematic() {
+            self.selection.held_vertex =
+                if response.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_down()) {
+                    self.selection.single().and_then(|id| {
+                        wire_vertex_at(state, view, ui.input(|i| i.pointer.press_origin())?, id)
+                    })
+                } else {
+                    None
+                };
+        }
         let started = response.drag_started_by(egui::PointerButton::Primary);
         if !(started || self.selection.origin.is_some() || !self.selection.ids.is_empty()) {
             return false;
@@ -379,7 +394,10 @@ impl DesktopApp {
                 self.status = "Select one object to drag its geometry".into();
                 return true;
             }
-            if hits.is_empty() {
+            if hits.is_empty()
+                && !(self.tab.is_schematic()
+                    && self.single_wire_handle(state, view, origin).is_some())
+            {
                 self.selection.origin = Some(origin);
             }
         }
@@ -398,6 +416,7 @@ impl DesktopApp {
             painter.rect_stroke(rect, 0., Stroke::new(1., color), egui::StrokeKind::Inside);
             if response.drag_stopped_by(egui::PointerButton::Primary) {
                 let ids = geom.matching(rect, crossing);
+                self.selection.segments.clear();
                 let extend = ui.input(|i| i.modifiers.shift);
                 if self.tab.is_schematic()
                     && ids.is_empty()

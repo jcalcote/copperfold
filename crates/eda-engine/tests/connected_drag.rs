@@ -304,3 +304,172 @@ fn overlapping_extensions_obey_preferences_and_keep_the_original_id() {
         .unwrap();
     assert_eq!(e.snapshot().schematic.wires.len(), 2);
 }
+
+#[test]
+fn subselect_across_wires_to_nearest_junction_and_restore() {
+    let mut s = sheet();
+    wire(&mut s, p(0, 0), p(10, 0));
+    wire(&mut s, p(5, 0), p(5, 4));
+    wire(&mut s, p(0, 10), p(5, 10));
+    s.schematic.wires[2].vertices.extend([p(5, 12), p(10, 12)]);
+    let spans = |i| eda_engine::wire_edit::segments(&s, &s.schematic.wires[i]);
+    assert_eq!(spans(0).len(), 2);
+    let cmd = Command::DeleteWireSegments {
+        segments: vec![spans(0)[1], spans(2)[1]],
+    };
+    let mut e = Engine::new(s.clone());
+    let t = e
+        .execute(e.revision(), cmd.clone())
+        .unwrap()
+        .transaction_id
+        .unwrap();
+    assert_eq!(e.snapshot().schematic.wires.len(), 4);
+    assert_eq!(e.snapshot().schematic.wires[0].vertices, [p(0, 0), p(5, 0)]);
+    assert!(e.execute(e.revision(), cmd).is_err());
+    e.execute(e.revision(), Command::Undo { transaction_id: t })
+        .unwrap();
+    assert_eq!(e.snapshot().schematic.wires, s.schematic.wires);
+}
+
+#[test]
+fn auto_wire_avoids_bodies_hotspots_and_optional_crossings() {
+    use eda_engine::schematic_selection::auto_wire;
+    let mut s = sheet();
+    let id = s.schematic.sheets[0].id;
+    let a = p(0, 0);
+    let b = p(30, 0);
+    wire(&mut s, p(12, -1), p(12, 1));
+    assert_eq!(auto_wire(&s, id, &[a], b, false), Some(vec![b]));
+    let detour = auto_wire(&s, id, &[a], b, true).unwrap();
+    assert_ne!(detour, vec![b]);
+    assert_eq!(detour.last(), Some(&b));
+    label(&mut s, p(18, 0));
+    assert_ne!(auto_wire(&s, id, &[a], b, false), Some(vec![b]));
+    s.schematic.sheets[0]
+        .symbols
+        .push(eda_model::schematic::SheetSymbol {
+            annotations: Default::default(),
+            channel: None,
+            id: Id::new_v4(),
+            child: Id::new_v4(),
+            position: p(7, -10),
+            size: Some(p(14, 20)),
+            entries: vec![],
+        });
+    let detour = auto_wire(&s, id, &[a], b, true).unwrap();
+    assert!(detour.iter().any(|q| q.y.abs() > 10 * GRID));
+    assert_eq!(auto_wire(&s, id, &[a], p(14, 1), true), None);
+}
+
+#[test]
+fn diagonals_cross_without_connection_then_join_at_an_explicit_wire_end() {
+    let mut s = sheet();
+    let id = s.schematic.sheets[0].id;
+    wire(&mut s, p(0, 0), p(10, 6));
+    wire(&mut s, p(0, 6), p(10, 0));
+    assert!(connectivity::schematic_junctions(&s).is_empty());
+    assert_eq!(connectivity::compile(&s).len(), 2);
+    wire(&mut s, p(5, 3), p(5, 8));
+    assert_eq!(connectivity::schematic_junctions(&s), [(id, p(5, 3))]);
+    assert_eq!(connectivity::compile(&s).len(), 1);
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("Drag.edaproj");
+    eda_format::project_io::save_all(&file, &s).unwrap();
+    let reopened = eda_format::project_io::load_project(&file).unwrap();
+    assert_eq!(reopened.schematic.wires, s.schematic.wires);
+    assert_eq!(connectivity::compile(&reopened), connectivity::compile(&s));
+}
+
+#[test]
+fn repeatedly_dragging_a_real_part_along_its_leads_leaves_one_span_after_save() {
+    let mut s = fixture::power_io();
+    let r = s
+        .schematic
+        .components
+        .iter()
+        .find(|c| c.designator == "R1")
+        .unwrap()
+        .clone();
+    let pins = s
+        .symbols
+        .symbols
+        .iter()
+        .find(|x| x.id == r.symbol_id)
+        .unwrap()
+        .pins
+        .iter()
+        .map(|x| connectivity::pin_position(&r, x.position))
+        .collect::<Vec<_>>();
+    let lead = s
+        .schematic
+        .wires
+        .iter_mut()
+        .find(|w| {
+            w.vertices.len() == 2
+                && w.vertices[0].x == w.vertices[1].x
+                && w.vertices.iter().any(|v| pins.contains(v))
+        })
+        .unwrap();
+    let ends = lead.vertices.clone();
+    let id = lead.id;
+    let mut extra = lead.clone();
+    let mid = Point::new(ends[0].x, (ends[0].y + ends[1].y) / 2);
+    lead.vertices[1] = mid;
+    extra.id = Id::new_v4();
+    extra.vertices[0] = mid;
+    s.schematic.wires.push(extra);
+
+    let original_count = s.schematic.wires.len() - 1;
+    let mut e = Engine::new(s);
+    for dy in [1, 2, -1, 0] {
+        e.execute(
+            e.revision(),
+            Command::MoveSchematicComponent {
+                component_id: r.id,
+                position: eda_engine::Coordinate {
+                    x: r.position.x.to_string(),
+                    y: (r.position.y + dy * 40_000).to_string(),
+                    unit: eda_model::Unit::Native,
+                },
+                rotation: r.rotation,
+                snap_grid_native: Some(40_000),
+            },
+        )
+        .unwrap();
+        assert_eq!(e.snapshot().schematic.wires.len(), original_count);
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("power_io.edaproj");
+    eda_format::project_io::save_all(&path, e.snapshot()).unwrap();
+    let reopened = eda_format::project_io::load_project(&path).unwrap();
+    assert_eq!(reopened.schematic.wires.len(), original_count);
+    assert!(
+        reopened
+            .schematic
+            .wires
+            .iter()
+            .any(|w| w.vertices == ends || w.vertices == [ends[1], ends[0]]),
+        "{id}"
+    );
+}
+
+#[test]
+fn either_tip_can_reconnect_off_axis_and_collapse_back_to_a_single_edge() {
+    use eda_engine::commands::orthogonal_wire_vertex_path;
+    for original in [[p(0, 0), p(10, 0)], [p(0, 0), p(0, 10)]] {
+        for i in [0, 1] {
+            for dest in [p(7, 3), p(-4, -1)] {
+                let next = orthogonal_wire_vertex_path(&original, i, dest).unwrap();
+                assert_eq!(next.len(), 3);
+                assert_eq!(next[i * 2], dest);
+                assert_eq!(next[(1 - i) * 2], original[1 - i]);
+                assert!(
+                    next.windows(2)
+                        .all(|w| w[0].x == w[1].x || w[0].y == w[1].y)
+                );
+                let back = orthogonal_wire_vertex_path(&next, i * 2, original[i]).unwrap();
+                assert_eq!(back, original);
+            }
+        }
+    }
+}

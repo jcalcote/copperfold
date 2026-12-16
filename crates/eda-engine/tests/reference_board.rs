@@ -848,14 +848,14 @@ fn schematic_wire_can_be_reshaped_deleted_and_restored() {
         y: point.y.to_string(),
         unit: Unit::Native,
     };
-    let diagonal = engine.execute(
+    let duplicate = engine.execute(
         engine.revision(),
         Command::SetWireVertices {
             wire_id: original.id,
-            vertices: vec![coordinate(start), coordinate(first_bend), coordinate(end)],
+            vertices: vec![coordinate(start), coordinate(start), coordinate(end)],
         },
     );
-    assert_eq!(diagonal, Err(eda_engine::EngineError::InvalidGeometry));
+    assert_eq!(duplicate, Err(eda_engine::EngineError::InvalidGeometry));
     assert_eq!(engine.snapshot().schematic.wires[0], original);
     engine
         .execute(

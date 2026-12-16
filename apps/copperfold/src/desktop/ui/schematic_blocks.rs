@@ -347,6 +347,34 @@ impl DesktopApp {
         view: &View,
         s: &mut ProjectState,
     ) -> bool {
+        if self.block_editor.gesture.is_none()
+            && self.tool == Tool::Select
+            && self.sch_filter.wires
+            && !self.sch_filter.text.active()
+            && response.drag_started_by(egui::PointerButton::Primary)
+            && let Some(at) = ui.input(|i| i.pointer.press_origin())
+            && self.single_wire_handle(s, view, at).is_none()
+            && let Some(id) = wire_at(s, view, at)
+            && !self.selection.contains(id)
+            && schematic_component_at(s, view, at, 8.).is_none()
+            && !s
+                .schematic
+                .labels
+                .iter()
+                .any(|l| view.screen(l.position).distance(at) < 10.)
+        {
+            self.selection.replace(Some(id));
+            self.block_editor.gesture = Some(Gesture {
+                revision: self.revision,
+                action: Action::Move {
+                    keep: self.preferences.always_drag ^ ui.input(|i| i.modifiers.ctrl),
+                },
+                anchor: view.native(at, self.grid),
+                rotation: 0,
+                mouse_drag: true,
+                ids: vec![id],
+            });
+        }
         self.block_editor.connected = None;
         self.block_editor.conflicts.clear();
         if self.block_editor.gesture.is_none()
