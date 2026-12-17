@@ -1,110 +1,135 @@
-![Copperfold wordmark framed by a folded copper ribbon and traces leading to a chip](docs/images/copperfold-banner.png)
+![Copperfold](docs/images/copperfold-banner.png)
 
 # Copperfold
 
-Copperfold is a free, open-source desktop application for schematic capture and PCB layout, written in Rust. It follows Altium Designer's editing conventions so that familiar actions carry over, from wiring a schematic to reviewing an engineering change order (ECO) before it touches the board.
+Copperfold is a free, open-source schematic and PCB editor for Linux, Windows and macOS, written in Rust. Draw a circuit, simulate it, review changes before transferring them to the board, and generate manufacturing files. The desktop, command line and built-in MCP server work on the same project.
 
-**Copperfold 0.4.0 adds 97 offline component families, 61 footprint presets, ten footprint guides and more precise schematic editing.** Start from a blank schematic or import a supported two-layer KiCad design. Native Altium document import and export remain future work. [Candidate notes](docs/releases/0.4.0.md) · [Workflow coverage](docs/specs/workflow-matrix.md) · [ERC and DRC coverage](docs/specs/rule-coverage.md)
+Copperfold follows Altium Designer’s editing conventions. It uses its own project format and can import supported KiCad projects. Native Altium file import and export are still planned.
 
-**On main for 0.5.0** · [Multilayer boards](docs/specs/layer-stack.md) add a stack manager, inner routing, planes and separate drill programs. Check the documented limits before fabrication.
+[Download the latest preview](https://github.com/jcalcote/copperfold/releases/latest) · [Build your first board](docs/verification/logic-light/README.md) · [Join Discord](https://discord.gg/G2psDGFWH2) · [Report a bug](https://github.com/jcalcote/copperfold/issues)
 
-![Power IO schematic and routed PCB open side by side in Copperfold](docs/verification/paired-editors/restored-layout.png)
+![Power IO in split view, with its schematic on the left and the routed two-layer PCB on the right](docs/images/desktop/power-io.png)
 
-## Community
+## Which version should I try?
 
-[Join the Copperfold Discord](https://discord.gg/G2psDGFWH2) for release announcements in **#announcements** and discussion in **#general**. Please report reproducible bugs in [GitHub Issues](https://github.com/jcalcote/copperfold/issues) so we can track fixes.
+- **[0.4.0 developer preview](https://github.com/jcalcote/copperfold/releases/tag/v0.4.0)** is the current download. It includes a simulator, worked examples, 97 offline component families, 61 footprint presets and ten footprint guides. [Release notes](docs/releases/0.4.0.md)
+- **`main`** includes unreleased work toward 0.5.0. Build from source for schematic buses, multilayer boards, guided and automatic routing, differential pairs and length tuning. The [screenshots](docs/images/desktop/README.md) show `main`.
 
-## Run Copperfold
+## Get started
 
-This README describes the 0.4.0 candidate. Check the version on the release page for features available in published builds.
+### Run a download
 
-Download the archive for your platform from the [latest release](https://github.com/jcalcote/copperfold/releases/latest), extract it into a writable directory and open Copperfold. The archive includes Power IO and Catalog Power IO.
+Choose the archive for Windows x86-64, Linux x86-64 or Apple silicon macOS. Extract the entire archive into a writable folder and open Copperfold. Keep the bundled ngspice simulator with the application. The Windows executable is unsigned and Windows 11 Smart App Control may block it.
 
-**Windows 11.** Copperfold is unsigned. Smart App Control may block the executable. The [release downloads](https://github.com/jcalcote/copperfold/releases/latest) also include Linux x86-64 and Apple silicon builds.
+Choose **New Project…** to start from scratch. The location you select is the parent folder for the new project directory. Choose **Open Project…** to open an existing `.edaproj`.
 
-From a checkout with Rust installed through rustup, run:
+| To try… | Open in the extracted folder |
+| --- | --- |
+| A completed two-layer board | **Power IO/power_io.edaproj** |
+| A small LED circuit | **Catalog Power IO/design.edaproj** |
+| An AC simulation | **Generic RC/rc.edaproj** |
+| The offline library catalog | **Generic Components.html** |
+
+### Run from source
+
+From the repository root with Rust installed through rustup, run the following command. The [toolchain file](rust-toolchain.toml) selects the Rust version.
 
 ```sh
 cargo run --locked -p copperfold
 ```
 
-Choose **New Project…** to start on a blank schematic or **Open Project…** to open an existing `.edaproj`. For a guided first design, build **Logic Light**, a five-part indicator with a header, a logic gate, an LED, a resistor and a capacitor. The walkthrough includes pin connections, placement, routing a via, and generating a BOM and fabrication files. [Illustrated walkthrough](docs/verification/logic-light/README.md) · [Pinned Rust toolchain](rust-toolchain.toml)
+Install ngspice on your `PATH` for simulation. On Linux, `python3 scripts/install_linux_desktop.py target/debug/copperfold` installs an application-menu entry and icon for the built executable.
 
-### Try a completed board
+### Explore Power IO
 
-Power IO has 17 components and seven nets on a 50 × 30 mm board. From a Linux or macOS shell, open a writable copy:
+Power IO has 17 parts and seven nets on a 50 × 30 mm board. Use the packaged example or make a writable copy from a checkout. On Linux or macOS, run the following commands in one shell.
 
 ```sh
 board_dir=$(mktemp -d)
 cp fixtures/power_io_preview/*.eda* "$board_dir/"
+cp fixtures/simulation/power-io-bypass.edasim "$board_dir/power_io.edasim"
 cargo run --locked -p copperfold -- "$board_dir/power_io.edaproj"
 ```
 
-On Windows, copy the `fixtures/power_io_preview` directory and open its `power_io.edaproj` from Copperfold.
+On Windows, copy [power_io_preview](fixtures/power_io_preview) to a writable folder and open `power_io.edaproj`. For the AC example, put [the bypass setup](fixtures/simulation/power-io-bypass.edasim) beside it as `power_io.edasim`.
 
-1. Right-click the schematic tab and choose **Split Vertical**. In the schematic, choose **Tools → Cross Probe** and click pin 1 of **J3**. The PCB pane centers on its +5V pad. Press **Esc** to leave the tool.
-2. Open **fabrication.edaoutjob** from Projects. Choose **Generate content** under **Output Container** and inspect the generated files.
-3. To try the schematic-to-PCB transfer yourself, start with a copy of `fixtures/power_io`. It has the same design with an empty PCB. Choose **Design → Update PCB Document**, validate the changes and execute the ECO. [Routed Power IO](fixtures/power_io_routed/README.md) · [Empty-board walkthrough](docs/verification/gate4-power-io/README.md) · [Smaller LED example](fixtures/catalog_power_io/README.md)
+1. Right-click the schematic tab and choose **Split Vertical** to see both editors. Choose **Tools → Cross Probe** and click pin 1 of **J3**. The board centers on the corresponding +5V pad. Press **Esc** to finish.
+2. Activate the PCB and press **3** for 3D layout. Hold **Shift** and drag with the right mouse button to orbit. This example has no component bodies, so you’ll see the bare board. Press **2** to return to layout.
+3. Open **fabrication.edaoutjob** from Projects. Choose **Generate content** under **Output Container** and inspect the files.
 
-## Import a KiCad project
+To try transferring a schematic to an empty PCB, copy [power_io](fixtures/power_io) instead. Choose **Design → Update PCB Document**, validate the engineering change order (ECO), then execute it. [Power IO walkthrough](docs/verification/gate4-power-io/README.md)
 
-Choose **File → Import Wizard**, select a `.kicad_pro` with its matching schematic and board, and review the proposed files and connectivity comparison. **Finish** creates a new Copperfold project. Repeated child sheets share one editor and retain their physical references. The wizard imports supported layouts by default. In development builds, review multilayer imports in **Design → Layer Stack Manager**. Check routing, manufacturing notices and optional repairs before finishing. Select **Schematics only** to start with an empty board. [Supported designs and limitations](docs/specs/kicad-project-import.md)
+During placement or routing, press **Tab** over the canvas to pause for Properties. Press **Shift+F1** for shortcuts available at that step. [Desktop controls](docs/specs/ui.md)
+
+To build a board yourself, follow the [illustrated Logic Light walkthrough](docs/verification/logic-light/README.md). It covers placing five parts, wiring, routing a via, and generating a bill of materials and fabrication files.
+
+## Try buses and routing on main
+
+Generate a disposable four-layer project with two connectors and a child sheet. Choose a directory that doesn’t already exist.
+
+```sh
+cargo run --locked -p eda-engine --example bus_reference -- bus-demo
+cargo run --locked -p copperfold -- bus-demo/bus.edaproj
+```
+
+1. Open **Sheet1** and **Receiver**. The bus labeled `D[0..3]` carries four independent signals. One sheet uses diagonal bus entries and the other uses direct wire connections. Use **Place → Bus**, **Bus Entry** and **Net Label** to draw your own. [Schematic buses](docs/specs/schematic-buses.md)
+2. Open **PCB1.edapcb**. Inspect the four copper layers in **Design → Layer Stack Manager**. Close the manager without making changes.
+3. Choose **Route → Auto Route → All…**, then **Route All in Scope**. Review the proposed copper and completion count. Choose **Apply reviewed routes** to commit the four routes to the design, or **Esc** to discard the preview. Run design-rule checks after applying.
+
+![Auto Route preview with all four connections routed between J1 and J2, ready for review](docs/images/desktop/auto-route.png)
+
+The router protects existing copper and can return a partial solution. Check unresolved connections before accepting a result. For more control, select airwires and press **Shift+A** for ActiveRoute, or route individual traces with **Ctrl+W**.
+
+| Board task | Guides |
+| --- | --- |
+| Configure layers, planes, via spans and drill outputs | [Layer stack](docs/specs/layer-stack.md) · [Polygon pours](docs/specs/polygon-pours.md) · [Fixed copper](docs/specs/fixed-copper.md) |
+| Place components and plan escape routes | [Placement and fanout](docs/specs/pcb-placement.md) · [Routing preflight](docs/specs/routing-planning.md) |
+| Route and revise copper | [Interactive routing](docs/specs/pcb-routing.md) · [ActiveRoute](docs/specs/guided-routing.md) · [Auto Route](docs/specs/batch-routing.md) |
+| Route related signals and tune paths | [Differential pairs, multi-routing and swaps](docs/specs/pcb-signals.md) · [Length and delay tuning](docs/specs/pcb-timing.md) |
 
 ## Simulate a circuit
 
-For a small first circuit, open **Generic RC/rc.edaproj** from the package or copy [the fixture](fixtures/generic_rc). Press **F9** on Sheet1 and select **OUT [V]**. Sample 30 shows the low-pass filter response at 1 kHz. Open PCB1 to see the same three components routed.
+Open **Generic RC/rc.edaproj** from the package or a copy of [generic_rc](fixtures/generic_rc). Press **F9** on Sheet1, select **OUT [V]** and set **Sample** to **30**. At 1 kHz the low-pass filter passes about 0.847 V of the 1 V AC input.
 
-![Generic RC schematic alongside the measured 0.84673 V output at 1 kHz](docs/verification/0.4.0/rc-ac.png)
+![Generic RC schematic with an output probe and the Simulation Dashboard showing 0.846733 V at 1 kHz](docs/images/desktop/rc-sweep.png)
 
+For a design of your own, open **Simulate → Simulation Dashboard** to select models and sources. Use **Simulate → Place Probe** on a wire or pin. Press **F9** to run an operating point, transient response or AC sweep. Only selected models participate.
 
-In the extracted archive, open **Power IO/power_io.edaproj** and press **F9** on the schematic. The bundled solver runs an AC sweep offline. Select **+5V [V]** and move the cursor to 1 kHz to see the bypass network’s response.
+Power IO includes an AC bypass example. Use **Open setup…** to try a [three-terminal divider](fixtures/simulation/power-io-divider.edasim), [supply sweep](fixtures/simulation/power-io-sweep.edasim) or [digital buffer](fixtures/simulation/power-io-logic.edasim). [Simulation and SPICE model guide](docs/specs/simulation.md)
 
-![Copperfold Simulation Dashboard showing the Power IO voltage response at 1 kHz](docs/verification/0.3.0/power-io-ac.png)
+## Find or create a part
 
-For source builds, install the ngspice executable on PATH. Open a schematic and choose **Simulate → Simulation Dashboard**. Select parts and sources, then use **Simulate → Place Probe** on a wire or pin. Press **F9** for an operating point, transient response or AC sweep. Only selected models participate. [Try a Power IO simulation](docs/specs/simulation.md)
+Open **Components** and search for `20k tht`, `4k7 0603`, `100nF`, `555` or `nand`. Select a generic tile to review the symbol, footprint, ratings and pin map. Choose **Place** and click the sheet. Revisit red placeholders through **Properties → Configure Generic**.
 
-Use **Open setup…** and **F9** with routed Power IO to try a [three-terminal divider](fixtures/simulation/power-io-divider.edasim), [supply sweep](fixtures/simulation/power-io-sweep.edasim) or [digital buffer](fixtures/simulation/power-io-logic.edasim). Compare traces with **Add waveform…**. The [simulation guide](docs/specs/simulation.md#acquire-and-verify-spice-models) covers SPICE files, model pin assignments and operating-point checks.
-
-## Find a part
-
-Browse the [visual catalog](docs/verification/0.4.0/generic-atlas.pdf) or open **Generic Components.html** in the extracted package to search offline. Thirty families offer alternate ANSI and IEC drawings. The rest use shared artwork. The [footprint table](docs/verification/0.4.0/footprints.md) lists nominal dimensions. Check the actual device drawing and pin order before fabrication.
-
-In the HTML catalog, select **Footprints**, choose a size on a family card and click **Customize**. In Copperfold, open **Components → Generic Components → Pin header → Footprint Wizard**. Choose **Pattern → Pin header**, five columns and two rows. Check the housing and drill against the part drawing. **Edit as arrays** exposes individual banks, circular placement, missing sites and custom numbering. [Array settings and limits](docs/specs/generic-library.md#footprint-wizard)
-
-![Generic header with a numbered 2 × 5 pad preview](docs/verification/0.4.0/guided-header.png)
-
-![NAND gate configuration with symbol and SOT23-5 footprint](docs/verification/0.4.0/nand.png)
-
-
-| Starting point | What to do |
+| NAND gate with an ANSI symbol and SOT23-5 footprint | Pin header with a custom 2 × 5 pad array |
 | --- | --- |
-| Offline generic part | In **Components → Generic Components**, type `20k tht`, `4k7 0603`, `100nF` or `555` and click a tile. Review the package and pin map, choose **Place** and click the sheet. Red placeholders need review in **Properties → Configure Generic**. [Generic library and limits](docs/specs/generic-library.md) |
-| Manufacturer part number | In **Components**, type `STM32F103C8T6` and press **Enter**. Manufacturer Part Search opens the public Datasheets.md catalog without an API key. Select the STMicroelectronics row, inspect the symbol and footprint, then place it or save individual assets, including the original PDF. |
-| Resistor value | Search for `20k` and filter by mount, package, tolerance and rated power. Copperfold checks individual catalog records and shows which candidates have enough data to establish a match. |
-| Library or downloaded file | In **Components → Import Library Part…**, choose the LibrePCB catalog, **EasyEDA / LCSC** for online lookup, or **Import from File** for a modern KiCad symbol-and-footprint ZIP or folder, including SnapMagic downloads. Review the pin-to-pad mapping before importing. |
-| Distributor information | Choose **Mouser** in Manufacturer Part Search to use a personal Search API key configured under **Preferences → Parts Providers**. **Search DigiKey** opens a browser search for the selected part. |
+| ![NAND symbol, pin assignments and five surface-mount pads](docs/images/desktop/nand.png) | ![Header preview with odd and even pad rows on a 2.54 mm pitch](docs/images/desktop/header.png) |
 
-Model availability and supported geometry vary by part. After acquisition, the project contains the editable native models. [Provider coverage](docs/specs/part-providers.md) · [Supported library formats and limits](docs/specs/library-import.md)
+To reproduce the header, search for `header`, select **Pin header**, open **Footprint Wizard** and choose **Pattern → Pin header**. Set five columns and two rows. **Edit as arrays** exposes individual banks, circular placement, missing sites and custom numbering. Check dimensions and pin order against the actual part drawing.
 
-## Create your own components
+[Visual catalog](docs/verification/0.4.0/generic-atlas.pdf) · [Footprint dimensions](docs/verification/0.4.0/footprints.md) · [Generic library and wizard](docs/specs/generic-library.md)
 
-Choose **File → New → Component**. Draw a symbol and footprint, add 3D bodies and an optional SPICE model, then review **Pin Mapping**. Choose **Save to Project** and **Save All**. Double-click the part in Components to place it. [Custom component guide and limitations](docs/specs/component-authoring.md)
+| Starting point | Where to look |
+| --- | --- |
+| Manufacturer part number | Type an MPN such as `STM32F103C8T6` in Components and press **Enter**. Manufacturer Part Search can query the public Datasheets.md catalog without an API key. Inspect the available models and datasheet before placing the part. |
+| Electrical requirements | Search for `20k` and filter by mount, package, tolerance and rated power. Check whether the catalog record supplies enough information to verify the match. |
+| Library or downloaded file | **Components → Import Library Part…** offers LibrePCB, EasyEDA / LCSC and **Import from File** for supported KiCad symbol-and-footprint ZIPs or folders, including SnapMagic downloads. |
+| Distributor information | Configure a personal Mouser Search API key in **Preferences → Parts Providers**. **Search DigiKey** opens a browser search. |
+| Custom part | Choose **File → New → Component**. Draw the symbol and footprint, attach a STEP body or SPICE model, review **Pin Mapping**, then choose **Save to Project** and **Save All**. |
 
-With the PCB active, press **3** to inspect it in 3D and **2** to return to layout. Use **Checks** to find missing bodies, select a component and choose **3D Body** to attach a STEP file. [Mechanical inspection and STEP export](docs/specs/mechanical.md)
+[Part providers](docs/specs/part-providers.md) · [Library import limits](docs/specs/library-import.md) · [Component editor](docs/specs/component-authoring.md) · [3D bodies and STEP export](docs/specs/mechanical.md)
 
-![Power IO in perspective with the missing body count visible](docs/verification/0.3.0/power-io-3d.png)
+## Import a KiCad project
 
-Power IO demonstrates the bare board. Its 17 components have no linked 3D bodies. Use **Views** to change orientation and the projection menu to switch between orthographic and perspective. Hold **Shift** and drag with the right mouse button to orbit.
+Choose **File → Import Wizard** and select a modern `.kicad_pro` with its matching schematic and board. Review the proposed files, connectivity comparison, manufacturing notices and optional repairs. **Finish** creates a new Copperfold project. Select **Schematics only** to start with an empty board.
 
-## Edit and check a design
+Repeated child sheets share an editor and retain their physical references. On `main`, inspect imported multilayer stackups in **Design → Layer Stack Manager**. Indexed buses are supported, while grouped buses and aliases remain outside the import profile. [Supported designs and limitations](docs/specs/kicad-project-import.md)
 
-- **Schematic.** Place and rotate parts, wire with orthogonal segments, move connected symbols, annotate designators, and navigate hierarchical sheets. Cross-probe a pin to its PCB pad. [Desktop editing](docs/specs/ui.md)
-- **PCB.** Review the ECO, place footprints, route manually across copper layers, slide traces and inspect clearance feedback. During placement, wiring, footprint movement or routing, press **Tab** over the canvas to pause for Properties. Resume to continue the pending edit. **Shift+F1** shows shortcuts for the current stage. [Desktop interaction checks](docs/verification/logic-light/interactions.md)
-- **Verification and outputs.** Run schematic validation and board design-rule checks, locate findings, and generate Gerber, NC drill, BOM, pick-and-place and assembly outputs through an Output Job. Assembly variants can change fitted parts and their reported values. [Output formats](docs/specs/outputs.md) · [Assembly variants](docs/specs/assembly-variants.md)
+## Check a design and generate outputs
 
-**Check coverage.** Review omitted rules and unset limits before relying on a clean result. See [rule coverage and known gaps](docs/specs/rule-coverage.md).
+Run schematic validation and PCB design-rule checks. Review [rule coverage and known gaps](docs/specs/rule-coverage.md) and confirm the fabrication limits for your board. A clean result covers only the enabled checks.
 
-**Silkscreen at the board edge.** The PCB editor shows the entire footprint, including any intentional overhang such as a module antenna. When exporting top and bottom Gerbers, Copperfold clips silkscreen to the board outline. Marks entirely outside the board disappear from the plot. The footprint and component placement stay unchanged. Check your fabricator’s required edge clearance separately. [Silkscreen export details](docs/specs/outputs.md#silkscreen-at-the-board-edge)
+Use an Output Job to generate Gerbers, NC drill files, BOM, pick-and-place and assembly outputs. Copperfold clips silkscreen to the board outline during Gerber export. The editor keeps the original footprint geometry, including overhangs. Check the fabricator’s edge clearance separately. [Output formats](docs/specs/outputs.md) · [Assembly variants](docs/specs/assembly-variants.md)
 
 ## Track revisions with Git
 
@@ -119,11 +144,17 @@ The desktop, CLI and built-in Model Context Protocol (MCP) server share one Rust
 ./target/debug/copperfold cli "$board_dir/power_io.edaproj" export "$board_dir/cam"
 ```
 
-For a stdio MCP client, use the absolute path to the `copperfold` executable and pass `mcp`, the absolute manifest path, and `attach`. Use `background` to open a closed project without a window. The desktop is the default when launching Copperfold directly. [MCP tools](docs/specs/mcp.md) · [Session ownership](docs/specs/session.md)
+For a stdio MCP client, set the executable to the absolute path of `copperfold`. Pass three arguments in order, for example `["mcp", "/absolute/path/to/power_io.edaproj", "attach"]`. Choose the last argument according to how you want to work.
 
-On Linux, `python3 scripts/install_linux_desktop.py target/debug/copperfold` installs an application-menu entry and icon for the built executable.
+- `attach` requires an open session.
+- `visible` opens a window for a closed project.
+- `background` opens a closed project without a window. This is the default for `mcp`.
 
-## Development
+[MCP tools](docs/specs/mcp.md) · [Session ownership](docs/specs/session.md)
+
+## Community and development
+
+Follow **#announcements** on [Discord](https://discord.gg/G2psDGFWH2) for releases and use **#general** for questions. For bugs, [open an issue](https://github.com/jcalcote/copperfold/issues) with the Copperfold version, operating system and steps to reproduce.
 
 Contributors use Altium Designer as the baseline for menus, gestures, feedback, and recovery. The contributor guide explains how to research a workflow, handle an undocumented detail, and propose a necessary departure. [Contributing to Copperfold](CONTRIBUTING.md)
 
