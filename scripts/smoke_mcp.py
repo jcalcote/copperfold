@@ -90,6 +90,8 @@ def main():
                 assert route["properties"][flag]["type"] == "boolean"
                 assert route["properties"][flag]["default"] is False and flag not in route["required"]
         for op in ("commit_route", "commit_route_with_vias"):
+            antennas = schemas[f"eda.pcb_{op}"]["properties"]["remove_antennas"]
+            assert antennas["type"] == "boolean" and antennas["default"] is False
             removal = schemas[f"eda.pcb_{op}"]["properties"]["loop_removal"]
             assert removal["default"] == "off" and set(removal["enum"]) == {"off", "tracks", "with_vias"}
         assert schemas["eda.pcb_set_preserve_loops"]["properties"]["enabled"]["type"] == "boolean"

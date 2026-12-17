@@ -146,6 +146,8 @@ impl DesktopApp {
         );
         if self.remove_loops {
             ui.checkbox(&mut self.remove_via_loops, "Remove Loops with Vias");
+            ui.checkbox(&mut self.remove_antennas, "Remove Net Antennas")
+                .on_hover_text("Trim dangling tracks at the route ends. Keep via stubs, pads and locked copper.");
             if self.net_protected() {
                 ui.label("Loops protected in PCB → Nets");
             }

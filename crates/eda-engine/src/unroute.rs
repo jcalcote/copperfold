@@ -58,7 +58,7 @@ pub fn connection(state: &ProjectState, seed: Id, pick: Point, layer: Layer) -> 
             .min_by_key(|t| (t.layer != layer, t.layer != Layer::TopCopper, t.id))
     })?;
     let pick = land.map_or(pick, |p| p.shape.center());
-    trace(state, track, pick, None)
+    trace(state, track, pick, None, false)
 }
 
 /// Find the redundant, unbranched part of the existing net. A branch,
@@ -69,6 +69,7 @@ pub(crate) fn replacement(
     start: (Point, Layer),
     end: (Point, Layer),
     mode: crate::LoopRemoval,
+    trim: bool,
 ) -> Option<Connection> {
     if mode == crate::LoopRemoval::Off
         || start.0 == end.0
@@ -89,9 +90,13 @@ pub(crate) fn replacement(
                     .any(|edge| on_segment(p, edge[0], edge[1]))
         })
     };
-    let seed = on(end)?;
-    on(start)?;
-    let plan = trace(state, seed, start.0, Some([start, end]))?;
+    let seed = if trim {
+        on(end).or_else(|| on(start))?
+    } else {
+        on(start)?;
+        on(end)?
+    };
+    let plan = trace(state, seed, start.0, Some([start, end]), trim)?;
     if !plan.vias.is_empty()
         && (mode != crate::LoopRemoval::WithVias
             || state
@@ -161,11 +166,51 @@ fn span(
     Some(path)
 }
 
+/// A dangling arm is removable only from a new route contact up to a free
+/// endpoint. Never run past a junction, through a land or across a layer.
+fn antennas(
+    endpoints: [Site; 2],
+    pieces: &[Interval],
+    neighbors: &HashMap<Site, Vec<usize>>,
+    node: impl Fn(Point, Layer) -> Site,
+    anchored: impl Fn(Site) -> bool,
+    protected: impl Fn(&Interval) -> bool,
+) -> HashSet<usize> {
+    let mut trim = HashSet::new();
+    for start in endpoints {
+        for &first in neighbors.get(&start).into_iter().flatten() {
+            let (mut site, mut index) = (start, first);
+            let mut arm = HashSet::new();
+            while arm.insert(index) {
+                let piece = &pieces[index];
+                if protected(piece) {
+                    break;
+                }
+                let [a, b] = piece.ends.map(|p| node(p, piece.layer));
+                site = if site == a { b } else { a };
+                if endpoints.contains(&site) || anchored(site) {
+                    break;
+                }
+                match neighbors[&site].as_slice() {
+                    [_] => {
+                        trim.extend(arm);
+                        break;
+                    }
+                    [a, b] => index = if index == *a { *b } else { *a },
+                    _ => break,
+                }
+            }
+        }
+    }
+    trim
+}
+
 fn trace(
     state: &ProjectState,
     track: &eda_model::Track,
     pick: Point,
     terminals: Option<Terminals>,
+    trim: bool,
 ) -> Option<Connection> {
     let lands = lands(state);
     let via_ids: HashSet<_> = state.pcb.vias.iter().map(|v| v.id).collect();
@@ -247,14 +292,44 @@ fn trace(
             .any(|pad| pad.layers & key.1 != 0 && separation(pad.shape, point_shape(key.0)) == 0.)
     };
     let removed = if let Some([(a, first), (b, last)]) = terminals {
-        span(
-            node(a, first),
-            node(b, last),
-            &pieces,
-            &neighbors,
-            node,
-            is_pad,
-        )?
+        let ends = [node(a, first), node(b, last)];
+        let mut remove =
+            span(ends[0], ends[1], &pieces, &neighbors, node, is_pad).unwrap_or_default();
+        if trim {
+            let fixed: HashSet<_> = state
+                .pcb
+                .tracks
+                .iter()
+                .filter(|t| t.locked)
+                .map(|t| t.id)
+                .collect();
+            // A tail may be a deliberate pour connection even with no pad
+            // or track at its end. Skip such layers until we test filled faces.
+            let poured = state
+                .pcb
+                .board
+                .pours
+                .polygons
+                .iter()
+                .filter(|p| !p.shelved && p.zone == eda_model::pcb::Zone::Pour(track.net_id))
+                .fold(0, |mask, p| mask | layer_bit(p.layer));
+            remove.extend(antennas(
+                ends,
+                &pieces,
+                &neighbors,
+                node,
+                |key| {
+                    lands.iter().any(|land| {
+                        land.layers & key.1 != 0 && separation(land.shape, point_shape(key.0)) == 0.
+                    })
+                },
+                |e| fixed.contains(&e.track) || layer_bit(e.layer) & poured != 0,
+            ));
+        }
+        if remove.is_empty() {
+            return None;
+        }
+        remove
     } else {
         let start = pieces
             .iter()

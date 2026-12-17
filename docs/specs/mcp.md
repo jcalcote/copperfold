@@ -114,6 +114,6 @@ As of 2026-12-16, each contiguous leg of `eda.pcb_commit_route_with_vias` requir
 
 ## Loop removal
 
-Both route commands accept `loop_removal` values `off`, `tracks` or `with_vias`. Omission preserves the existing additive API. The desktop initially requests `tracks`. Use `eda.pcb_set_preserve_loops(expected_revision, net_id, enabled)` to protect a net from automatic removal across sessions. An explicit request for automatic removal cannot override this setting. See [rerouting](pcb-routing.md#reroute-and-remove-loops).
+Both route commands accept `loop_removal` values `off`, `tracks` or `with_vias`. Omission preserves the existing additive API. Optional `remove_antennas` defaults to false. When combined with an active loop-removal mode it allows [trimming dangling arms](pcb-routing.md#remove-net-antennas) at the two route contacts. The desktop initially requests `tracks`. Use `eda.pcb_set_preserve_loops(expected_revision, net_id, enabled)` to protect a net from automatic removal across sessions. An explicit request for automatic removal cannot override this setting. See [rerouting](pcb-routing.md#reroute-and-remove-loops).
 
 `eda.pcb_set_copper_locked` takes `expected_revision`, a nonempty `object_ids` array of distinct track or via IDs and boolean `enabled`. A true `locked` in the PCB document protects the entire track or via geometry. Absence means unlocked. A selection can span nets and layers. Edits that would reshape or remove protected copper fail atomically. See [copper locks](pcb-routing.md#lock-routed-copper).

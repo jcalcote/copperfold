@@ -109,6 +109,7 @@ fn adding_a_surface_test_point_keeps_every_original_route_and_placement() {
         .execute(
             engine.revision(),
             Command::CommitRoute {
+                remove_antennas: false,
                 loop_removal: Default::default(),
                 walkaround: false,
                 net_id: net.id,

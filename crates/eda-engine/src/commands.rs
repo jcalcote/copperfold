@@ -611,6 +611,8 @@ pub enum Command {
         #[serde(default)]
         loop_removal: LoopRemoval,
         #[serde(default)]
+        remove_antennas: bool,
+        #[serde(default)]
         push_obstacles: bool,
         #[serde(default)]
         push_vias: bool,
@@ -625,6 +627,8 @@ pub enum Command {
         walkaround: bool,
         #[serde(default)]
         loop_removal: LoopRemoval,
+        #[serde(default)]
+        remove_antennas: bool,
         #[serde(default)]
         push_obstacles: bool,
         #[serde(default)]
@@ -3964,6 +3968,7 @@ fn apply_with_options(
             push_vias,
             walkaround,
             loop_removal,
+            remove_antennas,
             net_id,
             layer,
             width,
@@ -3994,6 +3999,7 @@ fn apply_with_options(
                 (points[0], layer),
                 (*points.last().unwrap(), layer),
                 loop_removal,
+                remove_antennas,
             )
             .map(|plan| plan.apply(state))
             .unwrap_or_default();
@@ -4016,6 +4022,7 @@ fn apply_with_options(
             push_vias,
             walkaround,
             loop_removal,
+            remove_antennas,
             net_id,
             width,
             width_unit,
@@ -4077,6 +4084,7 @@ fn apply_with_options(
                 (first.1[0], first.0),
                 (*last.1.last().unwrap(), last.0),
                 loop_removal,
+                remove_antennas,
             )
             .filter(|plan| {
                 !state.pcb.vias.iter().any(|v| {

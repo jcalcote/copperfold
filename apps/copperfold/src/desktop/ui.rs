@@ -512,6 +512,7 @@ pub struct DesktopApp {
     component_search: String,
     remove_loops: bool,
     remove_via_loops: bool,
+    remove_antennas: bool,
     hidden_connections: HashSet<Id>,
     history_actions: [Option<eda_engine::undo::HistoryAction>; 2],
     ratsnest: Vec<(Id, Point, Point)>,
@@ -758,6 +759,7 @@ impl DesktopApp {
             component_search: String::new(),
             remove_loops: true,
             remove_via_loops: false,
+            remove_antennas: false,
             hidden_connections: HashSet::new(),
             history_actions: [None, None],
             ratsnest: Vec::new(),
@@ -1245,6 +1247,7 @@ impl DesktopApp {
         self.net.map(|net_id| {
             if self.route_legs.is_empty() {
                 Command::CommitRoute {
+                    remove_antennas: self.remove_antennas,
                     loop_removal: self.loop_mode(),
                     walkaround: self.routing_mode.walks(),
                     push_obstacles: self.routing_mode.pushes(),
@@ -1264,6 +1267,7 @@ impl DesktopApp {
                     vertices,
                 });
                 Command::CommitRouteWithVias {
+                    remove_antennas: self.remove_antennas,
                     loop_removal: self.loop_mode(),
                     walkaround: self.routing_mode.walks(),
                     push_obstacles: self.routing_mode.pushes(),

@@ -183,6 +183,7 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
         tool,
         "eda.pcb_commit_route" | "eda.pcb_commit_route_with_vias"
     ) {
+        properties.insert("remove_antennas".into(),json!({"type":"boolean","default":false,"description":"When loop removal is enabled, trim unconnected tails at the two route contacts. Preserve via-ended stubs."}));
         properties.insert("loop_removal".into(),json!({"type":"string","enum":["off","tracks","with_vias"],"default":"off","description":"Replace one redundant unbranched span on rejoin. Preserve existing loops, testpoints and branches."}));
         properties.insert("walkaround".into(),json!({"type":"boolean","default":false,"description":"Plan 45-degree detours around obstacles. Combine with push_obstacles for HugNPush."}));
     }

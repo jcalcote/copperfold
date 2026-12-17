@@ -45,6 +45,7 @@ fn detour(s: &ProjectState, mode: LoopRemoval) -> Command {
                 unit: Unit::Native,
             })
             .collect(),
+        remove_antennas: false,
         loop_removal: mode,
         push_vias: false,
         push_obstacles: true,
@@ -178,4 +179,97 @@ fn automatic_loop_cleanup_leaves_a_locked_span_intact() {
     let after = routed(&s, LoopRemoval::Tracks);
     assert_eq!(after.pcb.tracks.len(), 2);
     assert_eq!(after.pcb.tracks[0], s.pcb.tracks[0]);
+}
+
+fn trim(s: &ProjectState, mode: LoopRemoval) -> Command {
+    let mut cmd = detour(s, mode);
+    let Command::CommitRoute {
+        remove_antennas, ..
+    } = &mut cmd
+    else {
+        unreachable!()
+    };
+    *remove_antennas = true;
+    cmd
+}
+
+#[test]
+fn antenna_cleanup_is_local_optional_previewed_and_undoable() {
+    let mut s = board();
+    s.pcb.tracks.push(track(&s, TopCopper, 30, 35));
+    let mut e = Engine::new(s.clone());
+    let cmd = trim(&s, LoopRemoval::Tracks);
+    let (edits, added) = preview_route_copper(&s, cmd.clone()).unwrap();
+    let mut preview = s.clone();
+    edits.install(&mut preview);
+    assert_eq!(preview.pcb.tracks, s.pcb.tracks[1..]);
+    let transaction_id = e
+        .execute(e.revision(), cmd)
+        .unwrap()
+        .transaction_id
+        .unwrap();
+    assert_eq!(e.snapshot().pcb.tracks.len(), 2);
+    assert_eq!(e.snapshot().pcb.tracks[0], s.pcb.tracks[1]);
+    assert_eq!(e.snapshot().pcb.tracks[1].vertices, added[0].vertices);
+    e.execute(e.revision(), Command::Undo { transaction_id })
+        .unwrap();
+    assert_eq!(e.snapshot().pcb.tracks, s.pcb.tracks);
+    e.execute(e.revision(), trim(&s, LoopRemoval::Off)).unwrap();
+    assert_eq!(&e.snapshot().pcb.tracks[..2], s.pcb.tracks.as_slice());
+}
+
+#[test]
+fn trim_one_ended_rejoin_but_keep_via_branch_lock_and_possible_pour_contact() {
+    let mut s = board();
+    s.pcb.tracks[0].vertices[1] = point(12, 10);
+    s.pcb.tracks.push(track(&s, TopCopper, 12, 15));
+    s.pcb.vias.push(Via {
+        id: Id::new_v4(),
+        locked: false,
+        net_id: s.pcb.nets[0].id,
+        position: point(5, 10),
+        diameter: 240_000,
+        drill: 120_000,
+        layer_mask: 3,
+        tented: [false; 2],
+        testpoints: [false; 4],
+    });
+    let clean = |s: &ProjectState| {
+        let mut e = Engine::new(s.clone());
+        e.execute(e.revision(), trim(s, LoopRemoval::WithVias))
+            .unwrap();
+        let pcb = &e.snapshot().pcb;
+        assert_eq!(pcb.vias, s.pcb.vias);
+        pcb.tracks[..pcb.tracks.len() - 1].to_vec()
+    };
+    let trimmed = clean(&s);
+    assert_eq!(trimmed.len(), 1);
+    assert_eq!(trimmed[0].vertices, [point(5, 10), point(8, 10)]);
+    let mut via = s.pcb.vias[0].clone();
+    via.id = Id::new_v4();
+    via.position = point(15, 10);
+    s.pcb.vias.push(via);
+    assert_eq!(clean(&s), s.pcb.tracks);
+    s.pcb.vias.pop();
+    s.pcb.tracks[1].locked = true;
+    assert_eq!(clean(&s), s.pcb.tracks);
+    s.pcb.tracks[1].locked = false;
+    let mut branch = track(&s, TopCopper, 12, 12);
+    branch.vertices[1] = point(12, 6);
+    s.pcb.tracks.push(branch);
+    assert_eq!(clean(&s), s.pcb.tracks);
+    s.pcb.tracks.pop();
+    s.pcb.nets[0].preserve_loops = true;
+    assert_eq!(clean(&s), s.pcb.tracks);
+    s.pcb.nets[0].preserve_loops = false;
+    s.pcb
+        .board
+        .pours
+        .polygons
+        .push(eda_model::pcb::Polygon::new(
+            TopCopper,
+            eda_model::pcb::Zone::Pour(s.pcb.nets[0].id),
+            vec![point(13, 8), point(17, 8), point(17, 12), point(13, 12)],
+        ));
+    assert_eq!(clean(&s), s.pcb.tracks);
 }
