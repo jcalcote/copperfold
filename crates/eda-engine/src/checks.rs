@@ -830,8 +830,10 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
                     continue;
                 }
                 let other: Vec<P> = r.points.iter().copied().map(Into::into).collect();
-                if (r.filled && crate::geometry::inside_polygon(at.into(), &other))
-                    || other
+                let gap = if r.filled && crate::geometry::inside_polygon(at.into(), &other) {
+                    0.
+                } else {
+                    other
                         .iter()
                         .zip(other.iter().cycle().skip(1))
                         .take(if r.filled {
@@ -839,18 +841,23 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
                         } else {
                             other.len() - 1
                         })
-                        .any(|(&a, &b)| {
-                            distance(Shape::Capsule(a, b, r.width as f64 / 2.))
-                                < rules.copper_clearance.max(1) as f64
-                        })
-                {
+                        .map(|(&a, &b)| distance(Shape::Capsule(a, b, r.width as f64 / 2.)))
+                        .fold(f64::INFINITY, f64::min)
+                };
+                if gap < rules.copper_clearance.max(1) as f64 {
                     reported.insert((region.id, r.id));
                     findings.push(located(
-                        finding(
+                        measured_finding(
                             "DRC_CLEARANCE",
                             document_id,
                             vec![region.id, r.id],
-                            "Copper graphic violates region clearance".into(),
+                            gap,
+                            rules.copper_clearance,
+                            if gap == 0. && region.net.is_some() && r.net.is_some() {
+                                "Short between copper regions on different nets"
+                            } else {
+                                "Copper region clearance"
+                            },
                         ),
                         at,
                     ));
@@ -889,7 +896,11 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
                         vec![region.id, other.object_id],
                         gap,
                         required,
-                        "copper region clearance",
+                        if gap == 0. && region.net.is_some() && other.net_id.is_some() {
+                            "Short between a copper region and a different net"
+                        } else {
+                            "Copper region clearance"
+                        },
                     ),
                     other.shape.center(),
                 ));
@@ -1256,8 +1267,9 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
             }
         }
     }
+    let terminals: Vec<_> = crate::geometry::fixed_terminals(state).collect();
     for net in &state.pcb.nets {
-        let members: Vec<_> = shapes
+        let mut members: Vec<_> = shapes
             .iter()
             .filter(|shape| shape.net_id == Some(net.id))
             .collect();
@@ -1269,24 +1281,44 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
             rules.antenna_tolerance,
             &mut findings,
         );
+        let primitive_count = members.len();
+        members.extend(terminals.iter().filter(|c| c.net_id == Some(net.id)));
         let groups = crate::pours::groups(state, &members);
         let group_count = groups.iter().collect::<HashSet<_>>().len();
         if group_count <= 1 {
             continue;
         }
-        // Include isolated track and via islands, even when neither carries a pad.
+        // Measure the closest gap against real edges, not the arbitrary
+        // representative vertex of each fill. Expand only disconnected nets.
+        let mut edges = Vec::new();
+        for (i, m) in members.iter().enumerate() {
+            if i < primitive_count {
+                edges.push((m.object_id, m.shape, groups[i]));
+                continue;
+            }
+            let f = state
+                .pcb
+                .board
+                .fixed_copper
+                .iter()
+                .find(|f| f.id == m.object_id)
+                .expect("fixed terminal");
+            for (&a, &b) in f.vertices.iter().zip(f.vertices.iter().cycle().skip(1)) {
+                edges.push((f.id, Shape::Capsule(a.into(), b.into(), 0.), groups[i]));
+            }
+        }
         let mut closest = None;
-        for (i, a) in members.iter().enumerate() {
-            for (j, b) in members.iter().enumerate().skip(i + 1) {
-                if groups[i] == groups[j] {
+        for (i, &(id_a, shape_a, group_a)) in edges.iter().enumerate() {
+            for &(id_b, shape_b, group_b) in &edges[i + 1..] {
+                if group_a == group_b {
                     continue;
                 }
-                let gap = separation(a.shape, b.shape);
-                let pair = [a.object_id.min(b.object_id), a.object_id.max(b.object_id)];
+                let gap = separation(shape_a, shape_b);
+                let pair = [id_a.min(id_b), id_a.max(id_b)];
                 if closest
                     .is_none_or(|(best_gap, best_pair, _, _)| (gap, pair) < (best_gap, best_pair))
                 {
-                    closest = Some((gap, pair, a.shape, b.shape));
+                    closest = Some((gap, pair, shape_a, shape_b));
                 }
             }
         }

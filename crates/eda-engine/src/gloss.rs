@@ -20,6 +20,8 @@ fn length(points: &[Point]) -> f64 {
 }
 
 struct Neighborhood<'a> {
+    fixed: &'a [eda_model::pcb::FixedCopper],
+    layer: Layer,
     outline: &'a [P],
     rules: &'a RuleSettings,
     others: Vec<&'a Copper>,
@@ -35,6 +37,28 @@ impl Neighborhood<'_> {
     fn conflict(&self, old: &[Point], replacement: &[Point]) -> Option<crate::EngineError> {
         use crate::EngineError::{SlideBlocked, SlideObstruction};
         let new: Vec<_> = replacement.windows(2).map(|p| self.segment(p)).collect();
+        for item in self.fixed.iter().filter(|f| f.layer == self.layer) {
+            let ring = crate::fixed_copper::outline(item);
+            if item.net_id == Some(self.net) {
+                if old
+                    .windows(2)
+                    .any(|pair| crate::fixed_copper::gap(&ring, self.segment(pair)) == 0.)
+                    && !new
+                        .iter()
+                        .any(|&s| crate::fixed_copper::gap(&ring, s) == 0.)
+                {
+                    return Some(SlideBlocked("Move would detach fixed copper"));
+                }
+            } else if let Some(hit) = new.iter().find(|&&s| {
+                crate::fixed_copper::gap(&ring, s) < self.rules.copper_clearance.max(1) as f64
+            }) {
+                return Some(SlideObstruction {
+                    reason: "Fixed copper clearance",
+                    object_id: item.id,
+                    position: hit.center(),
+                });
+            }
+        }
         if new.iter().any(|&s| {
             let (inside, gap) = board_distance(s, self.outline);
             !inside || gap < self.rules.board_edge_clearance as f64
@@ -133,6 +157,8 @@ pub(crate) fn board(state: &mut ProjectState) -> Vec<Id> {
                 2
             };
             let region = Neighborhood {
+                fixed: &state.pcb.board.fixed_copper,
+                layer: track.layer,
                 outline: &outline,
                 rules: &rules,
                 net: track.net_id,
@@ -371,6 +397,8 @@ pub(super) fn slide_with_movable(
     let rules = crate::checks::constraints(state);
     let shapes = copper(state);
     let region = Neighborhood {
+        fixed: &state.pcb.board.fixed_copper,
+        layer: track.layer,
         outline: &outline,
         rules: &rules,
         net: track.net_id,

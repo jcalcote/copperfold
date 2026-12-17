@@ -520,6 +520,7 @@ fn build_power_io(starter_library: bool) -> ProjectState {
         id: Id::new_v4(),
         revision: 0,
         board: Board {
+            fixed_copper: vec![],
             graphics: vec![],
             via_tenting: [false; 2],
             legend: vec![],

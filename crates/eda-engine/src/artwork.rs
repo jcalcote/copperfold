@@ -17,6 +17,16 @@ pub struct Region {
 }
 pub fn placed(state: &ProjectState) -> Artwork {
     let mut out = Artwork::default();
+    out.regions
+        .extend(state.pcb.board.fixed_copper.iter().map(|item| Region {
+            id: item.id,
+            net: item.net_id,
+            bit: item.bit(),
+            legend: false,
+            points: item.vertices.clone(),
+            width: 0,
+            filled: true,
+        }));
     for g in &state.pcb.board.graphics {
         if g.material == eda_model::pcb::GraphicMaterial::Copper {
             out.regions.extend(g.triangles.iter().map(|t| Region {

@@ -457,6 +457,9 @@ pub(crate) fn settle_route(
     let holes = crate::geometry::nonplated_holes(state);
     for part in all.iter().filter(|s| new_ids.contains(&s.object_id)) {
         let (inside, gap) = board_distance(part.shape, &outline);
+        if crate::fixed_copper::obstructs(state, *part, &solver.rules) {
+            return Err(EngineError::SlideBlocked("Fixed copper clearance"));
+        }
         if !inside || gap < solver.rules.board_edge_clearance as f64 {
             return Err(EngineError::SlideBlocked("Board edge clearance"));
         }

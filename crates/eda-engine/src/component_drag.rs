@@ -268,6 +268,7 @@ pub fn drag_component(
         let (inside, gap) = board_distance(s.shape, &outline);
         inside
             && gap >= rules.board_edge_clearance as f64
+            && !crate::fixed_copper::obstructs(state, s, &rules)
             && holes.iter().all(|h| {
                 separation(
                     s.shape,
@@ -295,6 +296,7 @@ pub fn drag_component(
         .iter()
         .map(|&net| (net, islands(&before, net)))
         .collect();
+    let attached = crate::fixed_copper::attached(state, &before);
     let mut options = Vec::new();
     for (i, paths) in &routes {
         let t = &trial.pcb.tracks[*i];
@@ -327,6 +329,7 @@ pub fn drag_component(
             if reference
                 .iter()
                 .all(|(net, groups)| islands(&after, *net) == *groups)
+                && attached.is_subset(&crate::fixed_copper::attached(&trial, &after))
             {
                 let mut changed = vec![component_id];
                 changed.extend(routes.iter().map(|(i, _)| state.pcb.tracks[*i].id));

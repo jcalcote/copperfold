@@ -471,6 +471,14 @@ impl DesktopApp {
             }
         }
         if self.place_accelerator {
+            if key(egui::Key::F) {
+                self.start_fixed(eda_model::pcb::CopperKind::Fill);
+                return true;
+            }
+            if key(egui::Key::R) {
+                self.start_fixed(eda_model::pcb::CopperKind::Region);
+                return true;
+            }
             if key(egui::Key::H) {
                 self.start_graphic();
                 return true;
@@ -489,7 +497,7 @@ impl DesktopApp {
         }
         if key(egui::Key::P) {
             self.place_accelerator = true;
-            self.status = "Place · H Graphics".into();
+            self.status = "Place · F Fill · R Solid Region · H Graphics".into();
             return true;
         }
         false

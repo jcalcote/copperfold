@@ -12,6 +12,7 @@ mod cross_select;
 mod diagnostics;
 mod eco_dialog;
 mod eco_nets;
+mod fixed;
 mod graphics;
 mod hierarchy;
 mod history;
@@ -370,6 +371,7 @@ pub struct DesktopApp {
     plotted_legend: bool,
     assembly_overlay: bool,
     graphics: graphics::Graphics,
+    fixed: fixed::Editor,
     holes: holes::HoleEditor,
     measurement: measure::Measurement,
     via_draft: Option<placement::ViaDraft>,
@@ -617,6 +619,7 @@ impl DesktopApp {
             plotted_legend: false,
             assembly_overlay: false,
             graphics: Default::default(),
+            fixed: Default::default(),
             holes: Default::default(),
             measurement: Default::default(),
             via_draft: None,
@@ -1002,6 +1005,7 @@ impl DesktopApp {
     }
 
     fn reset_editor_interaction(&mut self) {
+        self.fixed = Default::default();
         self.graphics = Default::default();
         self.simulation.cancel_probe();
         self.polygons = Default::default();
@@ -2286,6 +2290,9 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
         let Some(state) = self.state.clone() else {
             return;
         };
+        if self.tab == Tab::Pcb && self.fixed_properties(ui, &state) {
+            return;
+        }
         if self.tab.is_schematic() && self.tool == Tool::Label {
             ui.strong(if self.power_port.is_some() {
                 "Power Port"
@@ -2722,6 +2729,7 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                         ui.checkbox(&mut self.pcb_ui.filter.pads, "Pads");
                         ui.checkbox(&mut self.pcb_ui.filter.tracks, "Tracks");
                         ui.checkbox(&mut self.pcb_ui.filter.vias, "Vias");
+                        ui.checkbox(&mut self.pcb_ui.filter.fixed, "Fills / Regions");
                     });
                     ui.checkbox(
                         &mut self.pcb_ui.popup_enabled,
@@ -4124,7 +4132,9 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                 self.grid,
                 self.dragging,
             );
-            if !self.graphics.busy() && self.polygon_canvas(ui, &response, &painter, &view, &state)
+            if !self.placing_fixed()
+                && !self.graphics.busy()
+                && self.polygon_canvas(ui, &response, &painter, &view, &state)
             {
                 return;
             }
@@ -4396,6 +4406,9 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
         }
         if self.tab == Tab::Pcb {
             draw_pcb_components(&painter, &state, &view, &self.selection, self.pcb_options());
+            if self.fixed_canvas(ui, &response, &painter, &view, &state) {
+                return;
+            }
             if self.graphic_canvas(ui, &response, &painter, &view, &state) {
                 return;
             }
@@ -5426,6 +5439,9 @@ impl DesktopApp {
                 "Electrical snap disabled"
             }
             .into();
+            return;
+        }
+        if self.fixed_keys(ui) {
             return;
         }
         if self.wire_edit_keys(ui) {
@@ -7880,20 +7896,24 @@ fn pcb_copper_color(layer: Layer) -> Color32 {
 }
 
 fn ratsnest(state: &ProjectState) -> Vec<(Id, Point, Point)> {
-    use eda_engine::geometry::copper;
-    let shapes = copper(state);
+    use eda_engine::geometry::{copper, fixed_terminals};
+    let mut shapes = copper(state);
+    let fixed: HashSet<_> = state.pcb.board.fixed_copper.iter().map(|f| f.id).collect();
+    shapes.extend(fixed_terminals(state));
     let mut lines = Vec::new();
     for net in &state.pcb.nets {
         let members: Vec<_> = shapes.iter().filter(|s| s.net_id == Some(net.id)).collect();
         let groups = eda_engine::pours::groups(state, &members);
         let mut pads = Vec::new();
         for (shape, group) in members.into_iter().zip(groups) {
-            if !net.member_pad_ids.contains(&shape.object_id) {
+            if !net.member_pad_ids.contains(&shape.object_id)
+                && !(fixed.contains(&shape.object_id) && !pads.iter().any(|&(_, g)| g == group))
+            {
                 continue;
             }
             pads.push((shape.shape.center(), group));
         }
-        // Join the closest pair of still-disconnected pad islands.
+        // Include one anchor for each fixed island without a pad.
         loop {
             let mut best = None;
             for (i, &(a, g)) in pads.iter().enumerate() {

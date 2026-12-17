@@ -666,6 +666,12 @@ pub fn validate_project(state: &ProjectState) -> Result<(), FormatError> {
             return Err(FormatError::Invalid("pad net reference".into()));
         }
     }
+    if !state.pcb.valid_fixed_copper() {
+        return Err(FormatError::Invalid("invalid fixed copper".into()));
+    }
+    for item in &state.pcb.board.fixed_copper {
+        unique(item.id)?;
+    }
     for track in &state.pcb.tracks {
         unique(track.id)?;
         if !pcb_net_ids.contains(&track.net_id) {

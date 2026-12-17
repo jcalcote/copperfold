@@ -210,3 +210,7 @@ shared fill. No extra library object or electrical primitive is generated.
 Footprint details (field 7) optionally carry `pad_arrays` as an ordered list of [generation parameters](generic-library.md#geometry-and-limits). Empty lists are omitted and missing lists default to empty. The stored primitive geometry is authoritative for fabrication and reopening. External tools that discard the optional settings lose regeneration capability. See [ADR 0034](../adr/0034-generic-pad-arrays.md).
 
 Footprint details field 7 also stores optional closed native point lists `assembly` and `courtyard`. Missing paths default to empty. Only the first array may carry `body`. [ADR 0035](../adr/0035-footprint-artwork.md) defines placement and CAM semantics.
+
+### PCB fills and solid regions · 2026-12-16
+
+Each [fixed copper object](fixed-copper.md) adds a required record with tag 49 in `Board/Data`. The record ID is the shape ID. Fields 1 and 2 are u16 kind (1 fill, 2 solid region) and existing layer code (1 top, 2 bottom). Field 3 stores ordered native points without a repeated closing point. Fills have four vertices starting with a horizontal edge. Field 4 is the lock boolean. Optional field 5 holds the assigned net UUID. Absence means No Net. Files without these records retain their original representation. Older builds may reject boards containing these records.

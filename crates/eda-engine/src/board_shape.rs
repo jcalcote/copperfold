@@ -127,6 +127,12 @@ pub(crate) fn translate_board(
         Ok(())
     };
     let mut changed = vec![pcb.board.id];
+    for item in &mut pcb.board.fixed_copper {
+        for p in &mut item.vertices {
+            translate(p)?;
+        }
+        changed.push(item.id);
+    }
     for fill in &mut pcb.board.graphics {
         for p in fill.triangles.iter_mut().flatten() {
             translate(p)?;

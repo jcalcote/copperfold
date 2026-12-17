@@ -52,6 +52,21 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
         };
         properties.insert((*name).into(), json!({"type": kind}));
     }
+    if tool == "eda.pcb_set_fixed_copper" {
+        properties.insert(
+            "kind".into(),
+            json!({"type":"string","enum":["fill","region"]}),
+        );
+        properties.insert(
+            "layer".into(),
+            json!({"type":"string","enum":["top_copper","bottom_copper"]}),
+        );
+        properties.insert("vertices".into(),json!({"type":"array","minItems":2,"maxItems":4096,"items":{"type":"object","required":["x","y"],"properties":{"x":{"type":"integer"},"y":{"type":"integer"}}}}));
+        properties.insert("object_id".into(),json!({"type":"string","description":"Existing fixed copper ID to replace. Omit to create."}));
+        properties.insert("net_id".into(),json!({"type":"string","description":"Board net UUID. Omit for No Net or automatic adoption."}));
+        properties.insert("auto_net".into(),json!({"type":"boolean","description":"Adopt a single touching net. Multiple nets reject the operation."}));
+        properties.insert("locked".into(), json!({"type":"boolean"}));
+    }
     if tool == "eda.schematic_move_wire_segment" {
         properties.insert(
             "target".into(),
@@ -339,6 +354,8 @@ fn definitions() -> Vec<Tool> {
         ("eda.schematic_annotate","Assign available references to unannotated components and optionally duplicate designators in one transaction.",vec!["expected_revision","reset_duplicates"]),
         ("eda.schematic_break_wire","Open an interior gap in a wire segment using the specified center and positive half-gap in native units.",vec!["expected_revision","wire_id","segment_index","position","half_gap_native"]),
         ("eda.pcb_move_board_edge","Slide one edge of a rectangular board.",vec!["expected_revision","edge_index","position"]),
+        ("eda.pcb_set_fixed_copper","Place or replace a fixed copper fill (opposite corners) or solid region (simple open vertex list). Use native integer coordinates. Omitted net and lock default to No Net and unlocked.",vec!["expected_revision","kind","layer","vertices"]),
+        ("eda.pcb_remove_fixed_copper","Remove one unlocked fill or solid region.",vec!["expected_revision","object_id"]),
         ("eda.pcb_set_polygons","Replace all polygon definitions in board.pours.polygons using native units. Derived copper rebuilds automatically.",vec!["expected_revision","polygons"]),
         ("eda.pcb_set_board_outline","Replace the perimeter with one simple straight-edged polygon.",vec!["expected_revision","vertices"]),
         ("eda.pcb_move_board","Translate the board and on-board design objects together.",vec!["expected_revision","offset"]),
@@ -616,6 +633,8 @@ impl EdaMcp {
                     "eda.schematic_annotate" => "annotate_schematic",
                     "eda.schematic_break_wire" => "break_wire",
                     "eda.pcb_move_board_edge" => "move_board_edge",
+                    "eda.pcb_set_fixed_copper"=>"set_fixed_copper",
+                    "eda.pcb_remove_fixed_copper"=>"remove_fixed_copper",
                     "eda.pcb_set_polygons"=>"set_polygons",
                     "eda.pcb_set_board_outline" => "set_board_outline",
                     "eda.pcb_move_board" => "move_board",

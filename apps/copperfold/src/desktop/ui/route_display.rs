@@ -69,6 +69,20 @@ impl DesktopApp {
                 expanded(Shape::Circle(at, r), rules.drill_copper_clearance);
             }
         }
+        for f in s
+            .pcb
+            .board
+            .fixed_copper
+            .iter()
+            .filter(|f| f.bit() == layer && f.net_id != Some(net))
+        {
+            for (&a, &b) in f.vertices.iter().zip(f.vertices.iter().cycle().skip(1)) {
+                expanded(
+                    Shape::Capsule(a.into(), b.into(), 0.),
+                    rules.copper_clearance,
+                );
+            }
+        }
         for h in &s.pcb.board.mounting_holes {
             expanded(
                 Shape::Circle(h.position.into(), h.diameter as f64 / 2.),

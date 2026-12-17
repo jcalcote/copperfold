@@ -31,7 +31,7 @@ The reference two-layer board uses millimeter values below. These are **fixture 
 | ID | Predicate | Fixture threshold | Default severity |
 | --- | --- | --- | --- |
 | `DRC_NET_ANTENNAE` | Free or via-ended stub length exceeds the applied tolerance. | 0 mm | error |
-| `DRC_UNROUTED` | For each net, conductive pads/tracks/vias on its allowed layers form more than one connected copper component. Report the shortest remaining connection between components. | Fully connected | error |
+| `DRC_UNROUTED` | For each net, conductive pads, tracks, vias and [assigned fixed copper](fixed-copper.md) on its allowed layers form more than one connected copper component. Report the shortest remaining connection between components. | Fully connected | error |
 | `DRC_CLEARANCE` | Minimum edge-to-edge distance between copper belonging to different nets on the same copper layer is below threshold. | 0.20 mm | error |
 | `DRC_TRACK_WIDTH` | A track's stored width is below the effective rule for its net/layer. | 0.25 mm default; 0.50 mm for `VIN12`, `VIN_FUSED`, and `+5V` | error |
 | `DRC_DRILL_COPPER` | Distance from the drilled hole edge to unrelated copper on a traversed layer is below threshold; do not flag copper of the drilled pad/via's own net. | 0.25 mm | error |

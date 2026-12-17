@@ -197,6 +197,9 @@ pub(super) fn validate(original: &ProjectState, trial: &ProjectState, ids: &[Id]
         }) {
             return Err(blocked("Mounting hole clearance"));
         }
+        if crate::fixed_copper::obstructs(trial, *a, &rules) {
+            return Err(blocked("Fixed copper clearance"));
+        }
         if shapes.iter().any(|&b| {
             crate::geometry::touches_other_net(
                 *a,
@@ -208,7 +211,11 @@ pub(super) fn validate(original: &ProjectState, trial: &ProjectState, ids: &[Id]
             return Err(blocked("Copper or drill clearance"));
         }
     }
-    if !contacts(&copper(original), &changed).is_subset(&contacts(&shapes, &changed)) {
+    let before = copper(original);
+    if !contacts(&before, &changed).is_subset(&contacts(&shapes, &changed))
+        || !crate::fixed_copper::attached(original, &before)
+            .is_subset(&crate::fixed_copper::attached(trial, &shapes))
+    {
         return Err(blocked("Move would detach connected copper"));
     }
     Ok(())

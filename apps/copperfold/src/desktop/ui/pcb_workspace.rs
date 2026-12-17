@@ -49,6 +49,7 @@ impl LayerMode {
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) struct SelectionFilter {
+    pub fixed: bool,
     pub tracks: bool,
     pub components: bool,
     pub vias: bool,
@@ -57,6 +58,7 @@ pub(super) struct SelectionFilter {
 impl Default for SelectionFilter {
     fn default() -> Self {
         Self {
+            fixed: true,
             tracks: true,
             components: true,
             vias: true,
@@ -178,6 +180,7 @@ impl DesktopApp {
         self.layer_shown(layer) && (self.pcb_ui.mode == LayerMode::Normal || layer == self.layer)
     }
     pub(super) fn activate_layer(&mut self, layer: Layer) {
+        self.set_fixed_layer(layer);
         if self.layer == layer {
             return;
         }

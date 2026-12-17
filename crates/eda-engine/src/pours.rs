@@ -25,6 +25,14 @@ pub struct Island {
     pub contacts: HashSet<Id>,
     pub triangles: Vec<usize>,
 }
+impl Island {
+    pub(crate) fn outline(&self) -> Vec<Vec<P>> {
+        self.contours
+            .iter()
+            .map(|r| r.iter().map(|&[x, y]| P { x, y }).collect())
+            .collect()
+    }
+}
 struct Cache {
     pcb: eda_model::Pcb,
     parts: eda_model::FootprintLibrary,
@@ -318,6 +326,16 @@ fn build(s: &ProjectState) -> Vec<Island> {
                 })
                 .map(|c| c.object_id)
                 .collect();
+            for item in pcb
+                .board
+                .fixed_copper
+                .iter()
+                .filter(|f| f.net_id == Some(net) && f.bit() == bit)
+            {
+                if crate::fixed_copper::meets(&crate::fixed_copper::outline(item), &outline) {
+                    contacts.insert(item.id);
+                }
+            }
             // A higher-priority polygon can supply a return path through a shared edge.
             // Propagate the union of its terminals when the two fills form one area.
             let adjacent: Vec<_> = result
@@ -380,14 +398,20 @@ pub fn groups(state: &ProjectState, members: &[&Copper]) -> Vec<usize> {
         .polygons
         .iter()
         .any(|z| !z.shelved && z.zone == Zone::Pour(net))
+        && !state
+            .pcb
+            .board
+            .fixed_copper
+            .iter()
+            .any(|f| f.net_id == Some(net))
     {
         return groups;
     }
-    for island in fill(state).iter().filter(|i| i.net == net) {
+    for contacts in crate::fixed_copper::contacts(state, members, Some(net)) {
         let joined: HashSet<_> = members
             .iter()
             .zip(&groups)
-            .filter(|(c, _)| island.contacts.contains(&c.object_id))
+            .filter(|(c, _)| contacts.contains(&c.object_id))
             .map(|(_, g)| *g)
             .collect();
         if let Some(&first) = joined.iter().min() {

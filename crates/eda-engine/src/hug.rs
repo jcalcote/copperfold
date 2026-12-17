@@ -195,6 +195,22 @@ impl Scene {
                 });
             }
         }
+        for f in state
+            .pcb
+            .board
+            .fixed_copper
+            .iter()
+            .filter(|f| f.bit() == layer && f.net_id != Some(track.net_id))
+        {
+            for (&a, &b) in f.vertices.iter().zip(f.vertices.iter().cycle().skip(1)) {
+                obstacles.push(Obstacle {
+                    id: f.id,
+                    shape: Shape::Capsule(a.into(), b.into(), 0.),
+                    gap: rad + rules.copper_clearance as f64,
+                    movable: false,
+                });
+            }
+        }
         for h in crate::geometry::nonplated_holes(state) {
             obstacles.push(Obstacle {
                 id: h.id,

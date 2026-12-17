@@ -109,6 +109,7 @@ fn settings(ui: &mut egui::Ui, z: &mut Polygon, s: &ProjectState) {
 }
 impl DesktopApp {
     pub(super) fn polygon_place(&mut self, ui: &mut egui::Ui) {
+        self.fixed_menu(ui);
         self.graphic_menu(ui);
         for (label, kind) in [
             ("Polygon Pour", 0),
@@ -387,7 +388,10 @@ impl DesktopApp {
                     if let Some(id) = self.polygons.copper_context {
                         self.copper_lock_menu(ui, s, id);
                     }
-                    ui.menu_button("Place", |ui| self.graphic_menu(ui));
+                    ui.menu_button("Place", |ui| {
+                        self.fixed_menu(ui);
+                        self.graphic_menu(ui)
+                    });
                     if let Some(z) = s
                         .pcb
                         .board
@@ -524,6 +528,7 @@ impl DesktopApp {
                     .extend(island.triangles.iter().map(|i| *i as u32));
                 p.add(egui::Shape::mesh(mesh));
             }
+            self.paint_fixed(p, s, v, layer);
             for z in s
                 .pcb
                 .board

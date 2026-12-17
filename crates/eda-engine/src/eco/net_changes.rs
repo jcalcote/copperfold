@@ -128,6 +128,13 @@ impl NetChange {
                     .unwrap_or_else(|| fallback(track.net_id));
             }
         }
+        for item in &mut pcb.board.fixed_copper {
+            if let Some(id) = &mut item.net_id
+                && old_ids.contains(id)
+            {
+                *id = fallback(*id);
+            }
+        }
         for z in &mut pcb.board.pours.polygons {
             if let eda_model::pcb::Zone::Pour(id) = &mut z.zone
                 && old_ids.contains(id)

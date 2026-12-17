@@ -132,6 +132,23 @@ def main():
         def call(name, arguments):
             return request("tools/call", {"name": name, "arguments": arguments})["structuredContent"]
 
+        fixed = "eda.pcb_set_fixed_copper"
+        props = schemas[fixed]["properties"]
+        assert props["vertices"]["items"]["properties"]["x"]["type"] == "integer"
+        assert set(props["kind"]["enum"]) == {"fill", "region"}
+        spec = dict(kind="fill", layer="top_copper", vertices=[dict(x=700000,y=700000), dict(x=900000,y=900000)])
+        added = call(fixed, dict(spec, expected_revision=revision))
+        assert added["error_code"] is None, added
+        obj = added["result"]["changed_object_ids"][0]
+        revision = added["project_revision"]
+        spec.update(object_id=obj, layer="bottom_copper", kind="region")
+        spec["vertices"].append(dict(x=700000, y=900000))
+        edited = call(fixed, dict(spec, expected_revision=revision))
+        assert edited["error_code"] is None, edited
+        removed = call("eda.pcb_remove_fixed_copper", dict(object_id=obj, expected_revision=edited["project_revision"]))
+        assert removed["error_code"] is None, removed
+        revision = removed["project_revision"]
+
         # Slide to the current start point so the remaining checks see the original fixture.
         wires = call("eda.document_get", {"document_id": schematic_id})["result"]["wires"]
         wire = next(w for w in wires if len(w["vertices"]) == 2)

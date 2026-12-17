@@ -14,6 +14,7 @@ These specifications turn the Altium Designer clone goal into observable behavio
 | [Generic components](generic-library.md) | 0.4.0 | Parametric offline parts, packages, sourcing and the [wizard roadmap](../plans/footprint-wizards.md). |
 | [Custom components](component-authoring.md) | Implemented subset | Author symbol, footprint, 3D bodies and simulation model, check assignments and reuse. |
 | [Mechanical integration](mechanical.md) | Implemented subset | Attach STEP bodies, inspect PCB geometry, screen clearance and export assemblies. |
+| [PCB fills and solid regions](fixed-copper.md) | Implemented subset | Draw, edit, connect, check and plot fixed copper on either signal layer. |
 | [Solid polygon pours](polygon-pours.md) | Two-layer desktop slice | Placement, connection styles, order, editing, derived connectivity and output. |
 | [Circuit simulation](simulation.md) | Scoped ngspice analyses | Models, sources, probes and results. |
 | [Workflow matrix](workflow-matrix.md) | Draft evidence baseline | Supported first-slice workflow, evidence, and verification status. |

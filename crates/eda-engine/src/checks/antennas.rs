@@ -1,7 +1,7 @@
 //! Trace a free track end back to the first termination, even across records.
 use super::{located, measured_finding};
 use crate::{
-    geometry::{Copper, P, Shape, separation},
+    geometry::{Copper, Shape, separation},
     pours,
     unroute::Network,
 };
@@ -44,14 +44,16 @@ pub(super) fn check(
     let faces: Vec<_> = pours::fill(state)
         .iter()
         .filter(|f| f.net == net.id)
-        .map(|f| {
-            let outline = f
-                .contours
+        .map(|f| (f.bit, f.outline()))
+        .chain(
+            state
+                .pcb
+                .board
+                .fixed_copper
                 .iter()
-                .map(|r| r.iter().map(|&[x, y]| P { x, y }).collect::<Vec<_>>())
-                .collect::<Vec<_>>();
-            (f.bit, outline)
-        })
+                .filter(|f| f.net_id == Some(net.id))
+                .map(|f| (f.bit(), vec![crate::fixed_copper::outline(f)])),
+        )
         .collect();
     let poured = |shape: Shape, layers: u64| {
         faces

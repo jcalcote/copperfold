@@ -157,6 +157,25 @@ pub(crate) fn footprint_bores(
 pub fn copper(state: &ProjectState) -> Vec<Copper> {
     build_copper(state, &state.pcb.tracks)
 }
+/// One addressable point per assigned boundary for the connection graph.
+/// The full copper area participates through fixed_copper::contacts. Never
+/// use these points for plotting, clearance or pad/drill counts.
+pub fn fixed_terminals(state: &ProjectState) -> impl Iterator<Item = Copper> + '_ {
+    state
+        .pcb
+        .board
+        .fixed_copper
+        .iter()
+        .filter(|f| f.net_id.is_some())
+        .map(|f| Copper {
+            object_id: f.id,
+            net_id: f.net_id,
+            layers: f.bit(),
+            shape: Shape::Circle(f.vertices[0].into(), 0.),
+            drill: None,
+            clearance: 0,
+        })
+}
 pub(crate) fn land_shape(
     pad: &eda_model::FootprintPad,
     center: P,
@@ -539,35 +558,34 @@ pub fn copper_groups(shapes: &[&Copper]) -> Vec<usize> {
 pub fn connected_copper(state: &ProjectState, seed: Id) -> Vec<Id> {
     let shapes = copper(state);
     let mut reached: std::collections::HashSet<Id> = std::collections::HashSet::new();
-    let mut queue: Vec<usize> = Vec::new();
+    let mut queue: Vec<Id> = Vec::new();
     let mut by_id: HashMap<Id, Vec<usize>> = HashMap::new();
     for (i, s) in shapes.iter().enumerate() {
         by_id.entry(s.object_id).or_default().push(i);
     }
-    if let Some(parts) = by_id.get(&seed) {
+    let contacts = crate::fixed_copper::contacts(state, &shapes.iter().collect::<Vec<_>>(), None);
+    if by_id.contains_key(&seed) || contacts.iter().any(|ids| ids.contains(&seed)) {
         reached.insert(seed);
-        queue.extend(parts);
+        queue.push(seed);
     }
-    let islands = crate::pours::fill(state);
-    while let Some(i) = queue.pop() {
-        for island in islands
-            .iter()
-            .filter(|a| a.contacts.contains(&shapes[i].object_id))
-        {
-            for id in &island.contacts {
+    while let Some(current) = queue.pop() {
+        for ids in contacts.iter().filter(|ids| ids.contains(&current)) {
+            for id in ids {
                 if reached.insert(*id) {
-                    queue.extend(&by_id[id]);
+                    queue.push(*id);
                 }
             }
         }
-        let a = shapes[i];
-        for b in &shapes {
-            if a.layers & b.layers != 0
-                && !reached.contains(&b.object_id)
-                && separation(a.shape, b.shape) == 0.
-            {
-                reached.insert(b.object_id);
-                queue.extend(&by_id[&b.object_id]);
+        for &i in by_id.get(&current).into_iter().flatten() {
+            let a = shapes[i];
+            for b in &shapes {
+                if a.layers & b.layers != 0
+                    && !reached.contains(&b.object_id)
+                    && separation(a.shape, b.shape) == 0.
+                {
+                    reached.insert(b.object_id);
+                    queue.push(b.object_id);
+                }
             }
         }
     }

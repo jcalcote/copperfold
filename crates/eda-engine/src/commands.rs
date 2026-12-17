@@ -236,6 +236,20 @@ pub enum Command {
         drill: String,
         unit: Unit,
     },
+    SetFixedCopper {
+        object_id: Option<Id>,
+        kind: eda_model::pcb::CopperKind,
+        layer: eda_model::Layer,
+        vertices: Vec<Point>,
+        net_id: Option<Id>,
+        #[serde(default)]
+        auto_net: bool,
+        #[serde(default)]
+        locked: bool,
+    },
+    RemoveFixedCopper {
+        object_id: Id,
+    },
     SetBoardGraphic {
         previous: Option<eda_model::pcb::BoardGraphic>,
         graphic: Option<eda_model::pcb::BoardGraphic>,
@@ -679,7 +693,7 @@ pub struct CommandResult {
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum EngineError {
-    #[error("Reassign or remove polygons on the deleted net first")]
+    #[error("Reassign or remove polygons and fixed copper on the deleted net first")]
     PolygonNet,
     #[error("{0}")]
     Hierarchy(String),
@@ -1067,7 +1081,12 @@ impl Engine {
                 "Place all parts of a repeated package on its source sheet".into(),
             ));
         }
-        if !next.pcb.board.pours.valid(&next.pcb.nets) {
+        if !next.pcb.board.pours.valid(&next.pcb.nets)
+            || next.pcb.board.fixed_copper.iter().any(|item| {
+                item.net_id
+                    .is_some_and(|n| !next.pcb.nets.iter().any(|net| net.id == n))
+            })
+        {
             return Err(EngineError::PolygonNet);
         }
         if next == self.state {
@@ -2324,6 +2343,66 @@ fn apply_with_options(
             via.diameter = diameter;
             via.drill = drill;
             Ok((vec![via_id], vec![state.pcb.id], vec![]))
+        }
+        Command::SetFixedCopper {
+            object_id,
+            kind,
+            layer,
+            mut vertices,
+            net_id,
+            auto_net,
+            locked,
+        } => {
+            use eda_model::pcb::{CopperKind, FixedCopper};
+            let id = object_id.unwrap_or_else(Id::new_v4);
+            if kind == CopperKind::Fill && vertices.len() == 2 {
+                vertices = FixedCopper::rectangle(vertices[0], vertices[1]);
+            }
+            let mut item = FixedCopper {
+                id,
+                kind,
+                layer,
+                vertices,
+                net_id,
+                locked,
+            };
+            if !item.valid_geometry() || (net_id.is_some() && auto_net) {
+                return Err(EngineError::InvalidGeometry);
+            }
+            if auto_net {
+                item.net_id = crate::fixed_copper::adopted_net(state, &item)?;
+            }
+            let items = &mut state.pcb.board.fixed_copper;
+            if object_id.is_some() {
+                let old = items
+                    .iter_mut()
+                    .find(|v| v.id == id)
+                    .ok_or(EngineError::UnknownId)?;
+                if old.locked
+                    && (old.vertices != item.vertices
+                        || old.kind != kind
+                        || old.net_id != item.net_id
+                        || old.layer != layer)
+                {
+                    return Err(crate::copper_lock::LOCKED);
+                }
+                *old = item;
+            } else {
+                items.push(item);
+            }
+            Ok((vec![id], vec![state.pcb.id], vec![]))
+        }
+        Command::RemoveFixedCopper { object_id } => {
+            let items = &mut state.pcb.board.fixed_copper;
+            let index = items
+                .iter()
+                .position(|v| v.id == object_id)
+                .ok_or(EngineError::UnknownId)?;
+            if items[index].locked {
+                return Err(crate::copper_lock::LOCKED);
+            }
+            items.remove(index);
+            Ok((vec![object_id], vec![state.pcb.id], vec![]))
         }
         Command::SetBoardGraphic { previous, graphic } => {
             let graphics = &mut state.pcb.board.graphics;

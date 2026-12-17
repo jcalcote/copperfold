@@ -3,9 +3,8 @@ use crate::EngineError;
 use eda_model::{Id, Pcb};
 use std::collections::{HashMap, HashSet};
 
-pub(crate) const LOCKED: EngineError = EngineError::SlideBlocked(
-    "Locked copper · unlock the track or via in Properties before editing",
-);
+pub(crate) const LOCKED: EngineError =
+    EngineError::SlideBlocked("Locked copper · unlock the object in Properties before editing");
 
 pub(crate) fn set(board: &mut Pcb, ids: Vec<Id>, locked: bool) -> Result<Vec<Id>, EngineError> {
     let wanted: HashSet<Id> = ids.iter().copied().collect();
@@ -33,6 +32,16 @@ pub(crate) fn set(board: &mut Pcb, ids: Vec<Id>, locked: bool) -> Result<Vec<Id>
 
 /// An ECO can rename or reassign the net. Geometry and identity must survive.
 pub(crate) fn check(before: &Pcb, after: &Pcb) -> Result<(), EngineError> {
+    for item in before.board.fixed_copper.iter().filter(|c| c.locked) {
+        if !after.board.fixed_copper.iter().any(|other| {
+            other.id == item.id
+                && item.layer == other.layer
+                && item.vertices == other.vertices
+                && item.kind == other.kind
+        }) {
+            return Err(LOCKED);
+        }
+    }
     if before.tracks.iter().any(|t| t.locked) {
         let tracks: HashMap<_, _> = after.tracks.iter().map(|t| (t.id, t)).collect();
         for old in before.tracks.iter().filter(|t| t.locked) {

@@ -3,6 +3,8 @@ use super::*;
 // Original editor glyphs on a 20-unit canvas.
 #[derive(Clone, Copy)]
 enum Icon {
+    Fill,
+    Region,
     Pointer,
     Part,
     Wire,
@@ -39,6 +41,26 @@ fn icon(ui: &mut egui::Ui, kind: Icon, title: &str, active: bool, group: bool) -
     };
     let pad = |x, y| p.circle_stroke(at(x, y), 2.35, stroke);
     match kind {
+        Icon::Fill => {
+            p.rect_filled(
+                Rect::from_two_pos(at(2., 4.), at(18., 16.)),
+                0.,
+                stroke.color,
+            );
+        }
+        Icon::Region => {
+            p.add(egui::Shape::convex_polygon(
+                vec![
+                    at(2., 5.),
+                    at(12., 2.),
+                    at(18., 8.),
+                    at(15., 17.),
+                    at(2., 17.),
+                ],
+                stroke.color,
+                Stroke::NONE,
+            ));
+        }
         Icon::Pointer => {
             line(&[
                 (3., 2.),
@@ -214,6 +236,30 @@ impl DesktopApp {
                         }
                     }
                 });
+            if self.tab == Tab::Pcb {
+                if icon(
+                    ui,
+                    Icon::Fill,
+                    "Place Fill",
+                    self.placement_kind() == Some(eda_model::pcb::CopperKind::Fill),
+                    false,
+                )
+                .clicked()
+                {
+                    self.start_fixed(eda_model::pcb::CopperKind::Fill);
+                }
+                if icon(
+                    ui,
+                    Icon::Region,
+                    "Place Solid Region",
+                    self.placement_kind() == Some(eda_model::pcb::CopperKind::Region),
+                    false,
+                )
+                .clicked()
+                {
+                    self.start_fixed(eda_model::pcb::CopperKind::Region);
+                }
+            }
             if icon(
                 ui,
                 Icon::Probe,

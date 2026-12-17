@@ -1,0 +1,164 @@
+//! Electrical contact for fixed copper. The authored boundary is independent
+//! of derived pours, even if it overlaps them or violates a clearance.
+use crate::{
+    EngineError,
+    geometry::{self, Copper, P, Shape},
+    pours,
+};
+use eda_model::{Id, ProjectState, pcb::FixedCopper};
+use std::collections::HashSet;
+
+pub(crate) fn outline(item: &FixedCopper) -> Vec<P> {
+    item.vertices.iter().copied().map(Into::into).collect()
+}
+
+pub(crate) fn meets(ring: &[P], contours: &[Vec<P>]) -> bool {
+    // Check containment in both directions, including islands with holes.
+    geometry::inside_polygon(contours[0][0], ring)
+        || ring
+            .iter()
+            .zip(ring.iter().cycle().skip(1))
+            .any(|(&a, &b)| pours::touches(Shape::Capsule(a, b, 0.), contours))
+}
+
+pub(crate) fn adopted_net(s: &ProjectState, item: &FixedCopper) -> Result<Option<Id>, EngineError> {
+    let ring = outline(item);
+    let contours = std::slice::from_ref(&ring);
+    let mut nets = HashSet::new();
+    for c in geometry::copper(s) {
+        if c.layers & item.bit() != 0
+            && let Some(id) = c.net_id
+            && pours::touches(c.shape, contours)
+        {
+            nets.insert(id);
+        }
+    }
+    for r in crate::artwork::placed(s).regions {
+        if !r.legend
+            && r.bit == item.bit()
+            && r.id != item.id
+            && let Some(net) = r.net
+            && !r.points.is_empty()
+        {
+            let other: Vec<P> = r.points.into_iter().map(Into::into).collect();
+            if (r.filled && geometry::inside_polygon(ring[0], &other))
+                || other
+                    .iter()
+                    .zip(other.iter().cycle().skip(1))
+                    .take(if r.filled {
+                        other.len()
+                    } else {
+                        other.len() - 1
+                    })
+                    .any(|(&a, &b)| {
+                        pours::touches(Shape::Capsule(a, b, r.width as f64 / 2.), contours)
+                    })
+            {
+                nets.insert(net);
+            }
+        }
+    }
+    for island in pours::fill(s).iter().filter(|i| i.bit == item.bit()) {
+        if meets(&ring, &island.outline()) {
+            nets.insert(island.net);
+        }
+    }
+    if nets.len() > 1 {
+        return Err(EngineError::SlideBlocked(
+            "Copper touches multiple nets. Choose a net or No Net in Properties.",
+        ));
+    }
+    Ok(nets.into_iter().next())
+}
+
+/// Return groups of mutually connected objects. Include the fixed IDs, so
+/// a chain of shapes can connect two pads without any intermediate tracks.
+pub(crate) fn contacts(s: &ProjectState, members: &[&Copper], net: Option<Id>) -> Vec<HashSet<Id>> {
+    let mut sets: Vec<_> = pours::fill(s)
+        .iter()
+        .filter(|a| net.is_none_or(|n| n == a.net))
+        .map(|a| a.contacts.clone())
+        .collect();
+    let fixed: Vec<_> = s
+        .pcb
+        .board
+        .fixed_copper
+        .iter()
+        .filter(|f| net.is_none_or(|n| f.net_id == Some(n)))
+        .map(|f| (f, outline(f)))
+        .collect();
+    for (i, (item, ring)) in fixed.iter().enumerate() {
+        let contours = std::slice::from_ref(ring);
+        let mut joined = HashSet::from([item.id]);
+        for c in members {
+            if c.layers & item.bit() != 0 && pours::touches(c.shape, contours) {
+                joined.insert(c.object_id);
+            }
+        }
+        for (other, path) in &fixed[..i] {
+            if item.layer == other.layer && meets(path, contours) {
+                joined.insert(other.id);
+            }
+        }
+        sets.push(joined);
+    }
+    // Coalesce transitively. The physical-selection path may include shorts,
+    // whereas net connectivity is evaluated with only members of that net.
+    let mut groups: Vec<HashSet<Id>> = vec![];
+    for mut ids in sets {
+        for i in (0..groups.len()).rev() {
+            if !ids.is_disjoint(&groups[i]) {
+                ids.extend(groups.swap_remove(i));
+            }
+        }
+        if !ids.is_empty() {
+            groups.push(ids);
+        }
+    }
+    groups
+}
+
+/// Both the interior and the boundary obstruct routes. Checking edges alone
+/// misses a via or a short segment entirely inside the copper.
+pub(crate) fn gap(ring: &[P], shape: Shape) -> f64 {
+    if geometry::inside_polygon(shape.center().into(), ring) {
+        return 0.;
+    }
+    ring.iter()
+        .zip(ring.iter().cycle().skip(1))
+        .map(|(&a, &b)| geometry::separation(Shape::Capsule(a, b, 0.), shape))
+        .fold(f64::INFINITY, f64::min)
+}
+pub(crate) fn obstructs(s: &ProjectState, c: Copper, rules: &eda_model::RuleSettings) -> bool {
+    s.pcb.board.fixed_copper.iter().any(|item| {
+        if item.bit() & c.layers == 0 || (item.net_id.is_some() && item.net_id == c.net_id) {
+            return false;
+        }
+        let ring = outline(item);
+        gap(&ring, c.shape) < rules.copper_clearance.max(c.clearance).max(1) as f64
+            || c.drill.is_some_and(|(p, r)| {
+                gap(&ring, Shape::Circle(p, r)) < rules.drill_copper_clearance as f64
+            })
+    })
+}
+pub(crate) fn attached(s: &ProjectState, shapes: &[Copper]) -> HashSet<(Id, Id)> {
+    let mut contacts = HashSet::new();
+    for item in s
+        .pcb
+        .board
+        .fixed_copper
+        .iter()
+        .filter(|f| f.net_id.is_some())
+    {
+        let ring = outline(item);
+        for c in shapes
+            .iter()
+            .filter(|c| c.net_id == item.net_id && c.layers & item.bit() != 0)
+        {
+            if pours::touches(c.shape, std::slice::from_ref(&ring)) {
+                contacts.insert((item.id, c.object_id));
+            }
+        }
+    }
+    contacts
+}

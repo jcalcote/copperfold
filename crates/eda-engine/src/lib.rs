@@ -13,6 +13,7 @@ pub use component_drag::drag_component;
 pub mod connectivity;
 pub mod eco;
 pub mod export;
+mod fixed_copper;
 pub mod fixture;
 pub mod geometry;
 mod gloss;

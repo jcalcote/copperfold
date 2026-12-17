@@ -51,6 +51,8 @@ impl Command {
             Self::SetDesignatorStroke { .. } => "Set designator stroke widths",
             Self::SetDesignatorStyle { .. } => "Edit PCB designator",
             Self::SetViaDimensions { .. } => "Resize via",
+            Self::SetFixedCopper { .. } => "Place or edit fixed copper",
+            Self::RemoveFixedCopper { .. } => "Delete fixed copper",
             Self::SetBoardGraphic { .. } => "Edit PCB graphic",
             Self::SetMountingHole { .. } => "Set mounting hole",
             Self::RemoveMountingHole { .. } => "Remove mounting hole",

@@ -187,6 +187,9 @@ def expected_geometry(state, *, archived_y_down=False, clip_legend=True):
                     if bits & (16 >> col):
                         x, y = (6*i + col)*pixel, (row if archived_y_down else 6-row)*pixel
                         legend(side, label_point(x,y), label_point(x+0.75*pixel,y),width)
+    for copper in pcb["board"].get("fixed_copper", []):
+        boundary = [point(p) for p in copper["vertices"]]
+        images[copper["layer"]][item("fixed", *(v for xy in boundary for v in xy))] += 1
     return images
 
 
@@ -206,6 +209,11 @@ def verify_rounded_macro(aperture):
 
 def gerber_objects(path):
     for o in GerberFile.open(path).objects:
+        if isinstance(o, Region) and path.name.endswith("_copper.gbr"):
+            assert o.polarity_dark and o.unit == MM and not any(o.arc_centers)
+            assert o.outline[0] == o.outline[-1] and len(o.outline) >= 4
+            yield item("fixed", *(v for xy in o.outline[:-1] for v in xy))
+            continue
         if isinstance(o, Region) and path.name.endswith("_silkscreen.gbr"):
             assert o.polarity_dark and o.unit == MM and not any(o.arc_centers)
             xs, ys = zip(*o.outline)

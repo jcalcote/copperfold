@@ -32,6 +32,7 @@ fn empty_project() -> (ProjectState, Id, Id) {
         bindings: vec![],
     };
     let board = Board {
+        fixed_copper: vec![],
         graphics: vec![],
         via_tenting: [false; 2],
         legend: vec![],

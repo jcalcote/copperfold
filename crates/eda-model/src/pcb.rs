@@ -33,6 +33,8 @@ pub struct BoardGraphic {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Board {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fixed_copper: Vec<FixedCopper>,
     #[serde(default, alias = "legend_fills", skip_serializing_if = "Vec::is_empty")]
     pub graphics: Vec<BoardGraphic>,
     #[serde(default)]
@@ -271,6 +273,98 @@ impl PourPlan {
                 && z.outline.iter().all(|p| {
                     p.x.unsigned_abs() < 10_000_000_000 && p.y.unsigned_abs() < 10_000_000_000
                 })
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CopperKind {
+    Fill,
+    Region,
+}
+
+/// An authored copper boundary. It is never clipped, shelved or repoured.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FixedCopper {
+    pub id: Id,
+    pub kind: CopperKind,
+    pub layer: Layer,
+    pub net_id: Option<Id>,
+    pub vertices: Vec<Point>,
+    pub locked: bool,
+}
+impl FixedCopper {
+    pub fn bit(&self) -> u64 {
+        if self.layer == Layer::TopCopper { 1 } else { 2 }
+    }
+
+    pub fn rectangle(a: Point, b: Point) -> Vec<Point> {
+        vec![a, Point::new(b.x, a.y), b, Point::new(a.x, b.y)]
+    }
+
+    pub fn valid_geometry(&self) -> bool {
+        let v = &self.vertices;
+        if !matches!(self.layer, Layer::TopCopper | Layer::BottomCopper)
+            || !(3..=4096).contains(&v.len())
+            || v.iter()
+                .any(|p| p.x.unsigned_abs() > 40_000_000_000 || p.y.unsigned_abs() > 40_000_000_000)
+        {
+            return false;
+        }
+        if self.kind == CopperKind::Fill {
+            return v.len() == 4
+                && v[0].x != v[2].x
+                && v[0].y != v[2].y
+                && *v == Self::rectangle(v[0], v[2]);
+        }
+        // Native coordinates can exceed exact f64 products. Validate the simple
+        // boundary in integer space, including folds and nonadjacent touches.
+        let turn = |a: Point, b: Point, c: Point| {
+            i128::from(b.x - a.x) * i128::from(c.y - a.y)
+                - i128::from(b.y - a.y) * i128::from(c.x - a.x)
+        };
+        let edges = || v.iter().copied().zip(v.iter().copied().cycle().skip(1));
+        let overlaps =
+            |a: i64, b: i64, c: i64, d: i64| a.min(b) <= c.max(d) && c.min(d) <= a.max(b);
+        for (i, (a, b)) in edges().enumerate() {
+            let c = v[(i + 2) % v.len()];
+            if a == b
+                || (turn(a, b, c) == 0
+                    && (i128::from(b.x - a.x) * i128::from(c.x - b.x)
+                        + i128::from(b.y - a.y) * i128::from(c.y - b.y))
+                        <= 0)
+            {
+                return false;
+            }
+            for (j, (c, d)) in edges().enumerate().skip(i + 2) {
+                if i == 0 && j + 1 == v.len() {
+                    continue;
+                }
+                if overlaps(a.x, b.x, c.x, d.x)
+                    && overlaps(a.y, b.y, c.y, d.y)
+                    && turn(a, b, c).signum() * turn(a, b, d).signum() <= 0
+                    && turn(c, d, a).signum() * turn(c, d, b).signum() <= 0
+                {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+}
+impl Pcb {
+    pub fn valid_fixed_copper(&self) -> bool {
+        if self.board.fixed_copper.is_empty() {
+            return true;
+        }
+        let mut ids = std::collections::HashSet::new();
+        self.board.fixed_copper.iter().all(|c| {
+            !c.id.is_nil()
+                && ids.insert(c.id)
+                && c.net_id
+                    .is_none_or(|id| self.nets.iter().any(|n| n.id == id))
+                && c.valid_geometry()
         })
     }
 }

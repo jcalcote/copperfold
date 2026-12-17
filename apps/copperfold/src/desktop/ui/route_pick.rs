@@ -88,11 +88,20 @@ fn nearest_line(
 impl DesktopApp {
     fn line_anchor(&self, state: &ProjectState, line: Connection) -> Option<RouteTarget> {
         let net = state.pcb.nets.iter().find(|n| n.id == line.net)?;
-        let pad = eda_engine::geometry::lands(state).into_iter().find(|s| {
-            s.net_id == Some(line.net)
-                && s.shape.center() == line.start
-                && net.member_pad_ids.contains(&s.object_id)
-        })?;
+        let pad = eda_engine::geometry::lands(state)
+            .into_iter()
+            .chain(eda_engine::geometry::fixed_terminals(state))
+            .find(|s| {
+                s.net_id == Some(line.net)
+                    && s.shape.center() == line.start
+                    && (net.member_pad_ids.contains(&s.object_id)
+                        || state
+                            .pcb
+                            .board
+                            .fixed_copper
+                            .iter()
+                            .any(|f| f.id == s.object_id))
+            })?;
         let layer = [self.layer, pcb_workspace::other_layer(self.layer)]
             .into_iter()
             .find(|&l| {
@@ -284,15 +293,34 @@ fn completion_target(
     cursor: Point,
 ) -> Option<Point> {
     use eda_engine::geometry::{Shape, copper, separation};
-    let shapes = copper(state);
+    let mut shapes = copper(state);
+    shapes.extend(eda_engine::geometry::fixed_terminals(state));
     let members: Vec<_> = shapes.iter().filter(|s| s.net_id == Some(net)).collect();
     let groups = eda_engine::pours::groups(state, &members);
     let mask = |layer| if layer == Layer::TopCopper { 1 } else { 2 };
     let start_index = members.iter().position(|s| {
-        s.layers & mask(first) != 0 && separation(Shape::Circle(start.into(), 0.), s.shape) == 0.
+        s.layers & mask(first) != 0
+            && (separation(Shape::Circle(start.into(), 0.), s.shape) == 0.
+                || state.pcb.board.fixed_copper.iter().any(|f| {
+                    f.id == s.object_id
+                        && eda_engine::geometry::inside_polygon(
+                            start.into(),
+                            &f.vertices
+                                .iter()
+                                .copied()
+                                .map(Into::into)
+                                .collect::<Vec<_>>(),
+                        )
+                }))
     })?;
     let start_group = groups[start_index];
-    let pads: HashSet<_> = state.pcb.pads.iter().map(|p| p.id).collect();
+    let pads: HashSet<_> = state
+        .pcb
+        .pads
+        .iter()
+        .map(|p| p.id)
+        .chain(state.pcb.board.fixed_copper.iter().map(|f| f.id))
+        .collect();
     members
         .iter()
         .zip(groups)
@@ -480,6 +508,29 @@ impl DesktopApp {
                     .then((a.layer != self.layer).cmp(&(b.layer != self.layer)))
             })
             .map(|(target, _)| target)
+            .or_else(|| {
+                if self.tool != Tool::Route {
+                    return None;
+                }
+                let position = view.native(pointer, self.grid);
+                state.pcb.board.fixed_copper.iter().rev().find_map(|f| {
+                    let net = f.net_id?;
+                    if f.layer != self.layer || !self.pick_layer(f.layer) || !eligible_net(net) {
+                        return None;
+                    }
+                    let ring: Vec<_> = f.vertices.iter().map(|&p| p.into()).collect();
+                    eda_engine::geometry::inside_polygon(position.into(), &ring).then_some(
+                        RouteTarget {
+                            object: f.id,
+                            net,
+                            position,
+                            layer: f.layer,
+                            kind: "Fixed copper",
+                            connection: None,
+                        },
+                    )
+                })
+            })
             .or_else(|| {
                 if !starting || self.tool != Tool::Route || !self.view_connections {
                     return None;

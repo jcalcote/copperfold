@@ -119,3 +119,11 @@ As of 2026-12-16, each contiguous leg of `eda.pcb_commit_route_with_vias` requir
 Both route commands accept `loop_removal` values `off`, `tracks` or `with_vias`. Omission preserves the existing additive API. Optional `remove_antennas` defaults to false. When combined with an active loop-removal mode it allows [trimming dangling arms](pcb-routing.md#remove-net-antennas) at the two route contacts. The desktop initially requests `tracks`. Use `eda.pcb_set_preserve_loops(expected_revision, net_id, enabled)` to protect a net from automatic removal across sessions. An explicit request for automatic removal cannot override this setting. See [rerouting](pcb-routing.md#reroute-and-remove-loops).
 
 `eda.pcb_set_copper_locked` takes `expected_revision`, a nonempty `object_ids` array of distinct track or via IDs and boolean `enabled`. A true `locked` in the PCB document protects the entire track or via geometry. Absence means unlocked. A selection can span nets and layers. Edits that would reshape or remove protected copper fail atomically. See [copper locks](pcb-routing.md#lock-routed-copper).
+
+## Fixed copper
+
+Read `board.fixed_copper` in the PCB returned by `eda.document_get`. An omitted collection is empty. Both [fixed copper](fixed-copper.md) tools require `expected_revision`.
+
+- `eda.pcb_set_fixed_copper` accepts `kind` (`fill` or `region`), `layer` (`top_copper` or `bottom_copper`) and `vertices` (integer native X and Y in objects with lowercase keys `x`, `y`). Supply opposite corners for a fill or the complete stored boundary for either kind. Omit `object_id` to create. Supply the ID to replace the full definition. The result includes the ID in `changed_object_ids`.
+- Supply a PCB `net_id`, or set `auto_net` to true to adopt on contact. Omitting both requests No Net. Omitted `locked` defaults to false. Preserve the previous net and lock explicitly when replacing an object. Unlock in a separate transaction before altering geometry.
+- `eda.pcb_remove_fixed_copper` takes `object_id` and removes one unlocked object.

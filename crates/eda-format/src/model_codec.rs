@@ -1,5 +1,6 @@
 use crate::FormatError;
 use crate::cfb::{Field, NativeDocument, Record};
+use eda_model::pcb::{CopperKind, FixedCopper};
 use eda_model::schematic::{
     PadShape, PageStyle, PortDirection, SheetSymbol, SheetTerminal, ZoneOrigin,
     default_snap_grid_native, default_visible_grid,
@@ -234,6 +235,7 @@ fn known_fields(kind: u8, stream: &str, tag: u16) -> Option<&'static [u16]> {
         (1, "Main", 5) => Some(&[1, 2, 3, 4, 5, 6, 7]),
         (1, "Main", 6) => Some(&[1, 2, 3]),
         (2, "Board/Data", 40) => Some(&[1, 2, 3, 4, 5, 6, 7]),
+        (2, "Board/Data", 49) => Some(&[1, 2, 3, 4, 5]),
         (2, "Board/Data", 48) => Some(&[1, 2, 3, 4, 5]),
         (2, "Components/Data", 41) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]),
         (2, "Pads/Data", 42) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]),
@@ -1390,6 +1392,27 @@ pub fn encode_pcb(model: &Pcb) -> Result<NativeDocument, FormatError> {
         }
         fields
     }));
+    if !model.valid_fixed_copper() {
+        return Err(FormatError::Invalid("invalid fixed copper".into()));
+    }
+    for item in &model.board.fixed_copper {
+        let mut fields = vec![
+            small(
+                1,
+                match item.kind {
+                    CopperKind::Fill => 1,
+                    CopperKind::Region => 2,
+                },
+            ),
+            small(2, layer_code(item.layer)),
+            points(3, &item.vertices)?,
+            boolean(4, item.locked),
+        ];
+        if let Some(net) = item.net_id {
+            fields.push(uuid(5, net));
+        }
+        stream_mut(&mut doc, "Board/Data").push(record(49, item.id, fields));
+    }
     for hole in &model.board.mounting_holes {
         if hole.diameter <= 0 {
             return Err(FormatError::Invalid("mounting hole diameter".into()));
@@ -1551,7 +1574,27 @@ pub fn decode_pcb(doc: &NativeDocument) -> Result<Pcb, FormatError> {
             diameter,
         });
     }
+    let mut fixed_copper = Vec::new();
+    for row in boards.iter().filter(|row| row.tag == 49) {
+        fixed_copper.push(FixedCopper {
+            id: row.id,
+            kind: match read_small(row, 1)? {
+                1 => CopperKind::Fill,
+                2 => CopperKind::Region,
+                _ => return Err(FormatError::Invalid("fixed copper kind".into())),
+            },
+            layer: layer_from_code(read_small(row, 2)?)?,
+            vertices: read_points(row, 3)?,
+            locked: read_bool(row, 4)?,
+            net_id: if row.fields.iter().any(|f| f.id == 5) {
+                Some(read_uuid(row, 5)?)
+            } else {
+                None
+            },
+        });
+    }
     let board = Board {
+        fixed_copper,
         via_tenting: decode_faces(board_rows[0])?,
         graphics: optional(board_rows[0], 7, 5)?
             .map(serde_json::from_slice)
@@ -1711,7 +1754,7 @@ pub fn decode_pcb(doc: &NativeDocument) -> Result<Pcb, FormatError> {
     if !board.pours.valid(&nets) {
         return Err(FormatError::Invalid("invalid polygon settings".into()));
     }
-    Ok(Pcb {
+    let pcb = Pcb {
         id: doc.id,
         revision: doc.revision,
         board,
@@ -1721,5 +1764,9 @@ pub fn decode_pcb(doc: &NativeDocument) -> Result<Pcb, FormatError> {
         tracks,
         vias,
         applied_constraints,
-    })
+    };
+    if !pcb.valid_fixed_copper() {
+        return Err(FormatError::Invalid("invalid fixed copper".into()));
+    }
+    Ok(pcb)
 }
