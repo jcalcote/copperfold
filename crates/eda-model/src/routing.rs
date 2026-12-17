@@ -46,6 +46,12 @@ pub struct Profile {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Policy {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub import_notes: Vec<String>,
+    #[serde(skip_serializing_if = "crate::planning::Plan::empty")]
+    pub planning: crate::planning::Plan,
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub generated: std::collections::BTreeMap<Id, Id>,
     pub classes: Vec<NetClass>,
     pub rules: Vec<Rule>,
     pub profiles: Vec<Profile>,
@@ -60,6 +66,7 @@ impl Policy {
         self.profiles.iter().find(|p| &p.name == name)
     }
     pub fn validate(&self, p: &Pcb) -> Result<(), &'static str> {
+        self.planning.validate(p)?;
         let mut names = HashSet::new();
         let valid = |n: &str| {
             !n.is_empty() && n.trim() == n && !n.chars().any(char::is_control) && n.len() <= 128

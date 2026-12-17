@@ -22,7 +22,7 @@ Reviewed 2026-12-14 using only Altium’s public [PCB rule index](https://www.al
 | PCB12 | Via budget | Partial | DRC_HIGH_SPEED · Traversed vias per path |
 | PCB13 | Parallel run coupling | Partial | DRC_HIGH_SPEED · Longest pairwise parallel segment overlap within a gap, excluding the declared mate |
 | PCB14 | Reference continuity | Partial | DRC_HIGH_SPEED · Projected reference pour and return via checks |
-| PCB15 | Via beneath surface pad | Gap | No dedicated same-net check |
+| PCB15 | Via beneath surface pad | Partial | DRC_ROUTING_PLAN optional overlap prohibition |
 | PCB16 | Sharp internal corner | Gap | Routing gestures constrain some turns only |
 | PCB17 | Distance to perimeter | Partial | DRC_BOARD_EDGE and DRC_OUTSIDE_BOARD. No arbitrary object class scopes |
 | PCB18 | Bore limits | Covered | DRC_MIN_HOLE_SIZE and DRC_MAX_HOLE_SIZE use drill diameter |
@@ -44,10 +44,10 @@ Reviewed 2026-12-14 using only Altium’s public [PCB rule index](https://www.al
 | PCB34 | Coupled traces | Partial | DRC_DIFFERENTIAL_PAIR checks straight runs, gap, track width, mismatch and uncoupled length. Arcs require review |
 | PCB35 | Escape routing | Partial | Explicit grouped pad offsets and via rules. Automatic planning open |
 | PCB36 | Bend style | Partial | Interactive corner modes only |
-| PCB37 | Routing layer permission | Partial | Stack distinguishes signal and plane layers. No per-net layer permission |
-| PCB38 | Local neck width | Gap | Track width check lacks length-limited exceptions |
-| PCB39 | Net routing order | Deferred | No autorouter priority model |
-| PCB40 | Connection order | Partial | DRC_HIGH_SPEED · Explicit series legs and point-to-point branch check |
+| PCB37 | Routing layer permission | Partial | Per-net allowlist on signal layers. No class inheritance |
+| PCB38 | Local neck width | Partial | Threshold and narrow run length. No subminimum width waiver |
+| PCB39 | Net routing order | Partial | Preflight sorted by net priority. Scheduling deferred |
+| PCB40 | Connection order | Partial | Airwire topology and explicit From-Tos. No routed daisy branch measurement |
 | PCB41 | Via dimensions | Partial | Scoped routing diameter and drill limits, profile, hole and rim checks. Templates remain open |
 | PCB42 | Trace dimensions | Partial | DRC_TRACK_WIDTH and DRC_TRACK_WIDTH_MAX with scoped widths. Preferred width guides routing |
 | PCB43 | Wire bonds | Deferred | No die bonding editor |
@@ -67,9 +67,9 @@ Reviewed 2026-12-14 using only Altium’s public [PCB rule index](https://www.al
 | PCB57 | Rail classification for SI | Deferred | No board SI solver |
 | PCB58 | Falling transition undershoot | Deferred | No board SI solver |
 | PCB59 | Rising transition undershoot | Deferred | No board SI solver |
-| PCB60 | Approach angle at SMD pad | Gap | No entry angle rule |
-| PCB61 | Narrowing near SMD pad | Gap | No SMD-specific exception |
-| PCB62 | First bend at SMD pad | Gap | No exit distance rule |
+| PCB60 | Approach angle at SMD pad | Partial | Optional axial entry on track endpoints |
+| PCB61 | Narrowing near SMD pad | Partial | Narrow run limit. No pad width ratio exception |
+| PCB62 | First bend at SMD pad | Partial | First bend edge distance on endpoint tracks |
 | PCB63 | SMD escape to plane | Gap | No fanout distance rule |
 | PCB64 | Probe geometry and access | Partial | DRC_TESTPOINT_ACCESS for assigned pads and vias |
 | PCB65 | Probe requirements | Partial | DRC_TESTPOINT_USAGE by stage and net |
@@ -166,6 +166,7 @@ Run `cargo test --workspace --locked` and `python3 scripts/verify_rule_coverage.
 | `DRC_ANNULAR_RING` | `rule_coverage::slot_end_controls_annular_ring` |
 | `DRC_BOARD_EDGE` | `reference_board::board_graphics_persist_plot_on_the_selected_layer_and_check_clearance` |
 | `DRC_HIGH_SPEED` | `timing::timing_and_tuning` |
+| `DRC_ROUTING_PLAN` | `planning::planning_constraints` |
 | `DRC_DIFFERENTIAL_PAIR` | `signals::limits_and_skew` |
 | `DRC_PLACEMENT` | `placement::room_limits` |
 | `DRC_CLEARANCE` | `fabrication_rules::zero_spacing_does_not_permit_a_short` |
@@ -252,7 +253,7 @@ Linux CI compares the reference row sets, registry, engine literals, live scenar
 | --- | --- |
 | `Board` | `timing signals placement primitives fixed_copper graphics legend id outline routing stack copper_layers pours via_tenting mounting_holes` |
 | `NetClass` | `name nets` |
-| `Policy` | `classes rules profiles active` |
+| `Policy` | `import_notes planning generated classes rules profiles active` |
 | `Rule` | `name disabled class net component layer width diameter drill clearance` |
 | `Profile` | `name width clearance drill ring build` |
 | `Build` | `Review Standard Reversed ThroughOnly` |

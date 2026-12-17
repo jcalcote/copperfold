@@ -16,6 +16,7 @@ use std::path::Path;
 #[derive(Clone)]
 struct EdaMcp {
     client: Client,
+    routing: std::sync::Arc<std::sync::Mutex<Option<(Id, eda_engine::planning::Job)>>>,
 }
 
 fn coordinate_schema(description: &str) -> Value {
@@ -74,6 +75,33 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
         properties.insert("spec".into(),json!({"type":"object","description":"Complete preset from package_preview, with edits. Dimensions in µm.","additionalProperties":false,
  "required":["name","family","rows","columns","width_um","length_um","pitch_um","span_um","drill_um","slot_um","exposed_um","windows","web_um"],
  "properties":{"name":{"type":"string"},"family":{"enum":["sot","dpak","qfp","qfn","dfn","bga","pga","lga"]},"rows":dim,"columns":dim,"width_um":dim,"length_um":dim,"pitch_um":dim,"span_um":dim,"drill_um":dim,"slot_um":dim,"exposed_um":dim,"windows":dim,"web_um":dim,"omit":{"type":"array","items":{"type":"string"}}}}));
+    }
+    if matches!(
+        tool,
+        "eda.routing_start" | "eda.routing_set_plan" | "eda.routing_apply"
+    ) {
+        let id = json!({"type":"string","format":"uuid"});
+        let ids = json!({"type":"array","items":id});
+        let flag = json!({"type":"boolean"});
+        let uint = json!({"type":"integer","minimum":0});
+        let layers = json!({"type":"array","items":layer});
+        let pair = json!({"type":"array","items":id,"minItems":2,"maxItems":2});
+        let scope = json!({"type":"object","additionalProperties":false,"properties":{"nets":ids,"components":ids,"between":flag,"connection":pair,"class":{"type":"string"},"room":{"type":"string"},"guided":flag,"area":{"type":"array","items":{"type":"object","required":["x","y"],"properties":{"x":{"type":"integer"},"y":{"type":"integer"}}}}}});
+        let intent = json!({"type":"object","additionalProperties":false,"properties":{"order":ids,"branches":uint,"from_to":{"type":"array","items":pair},"priority":{"type":"integer","minimum":0,"maximum":100},"protect":flag,"allowed":layers,"topology":{"enum":["shortest","star","daisy","mid_driven","balanced"]}}});
+        let kind = json!({"enum":["any","track","via","pad"]});
+        let plan = json!({"type":"object","additionalProperties":false,"properties":{"nets":{"type":"object","additionalProperties":intent},"matrix":{"type":"array","items":{"type":"object","required":["gap_um"],"properties":{"first":kind,"second":kind,"room":{"type":["string","null"]},"layer":{"type":["string","null"]},"net":{"type":["string","null"]},"same_net":flag,"gap_um":uint}}},"directions":{"type":"array","items":{"type":"array","minItems":2,"maxItems":2,"description":"[layer, undirected angle in degrees]","items":{"type":["integer","string"]}}},"costs":{"type":"object","properties":{"length":uint,"bend":uint,"via":uint,"wrong_way":uint,"congestion":uint,"timing":uint}},"escape":{"type":"object","properties":{"axial":flag,"first_bend_um":uint,"via_distance_um":uint,"no_via_under_smd":flag,"neck_below_um":uint,"max_neck_um":uint}}}});
+        let mut legs =
+            schema("eda.pcb_commit_route_with_vias", &["legs"])["properties"]["legs"].clone();
+        legs["minItems"] = json!(1);
+        let proposal = json!({"type":"object","additionalProperties":false,"required":["net_id","width","width_unit","legs"],"properties":{"net_id":id,"width":{"type":"string"},"width_unit":{"enum":["millimeter","mil","native"]},"legs":legs,"replace":ids,"guided":flag}});
+        let value = match tool {
+            "eda.routing_set_plan" => plan,
+            "eda.routing_apply" => proposal,
+            _ => {
+                json!({"type":"object","additionalProperties":false,"properties":{"scope":scope,"proposal":proposal,"alternatives":{"type":"array","items":proposal,"maxItems":64}}})
+            }
+        };
+        properties.insert("spec".into(), value);
     }
     if matches!(tool, "eda.copper_tools" | "eda.copper_preview") {
         let id = json!({"type":"string","format":"uuid"});
@@ -196,8 +224,9 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
         let profile = json!({"type":"object","additionalProperties":false,"required":["name","width","clearance","drill","ring","build"],"properties":{
             "name":text,"width":dim,"clearance":dim,"drill":dim,"ring":dim,"build":{"enum":["review","standard","reversed","through_only"]}
         }});
+        let planning = schema("eda.routing_set_plan", &["spec"])["properties"]["spec"].clone();
         properties.insert("policy".into(),json!({"type":"object","additionalProperties":false,"properties":{
-            "classes":{"type":"array","items":class},"rules":{"type":"array","items":rule},"profiles":{"type":"array","items":profile},"active":{"type":["string","null"]}
+            "import_notes":{"type":"array","items":{"type":"string"},"readOnly":true},"planning":planning,"generated":{"type":"object","readOnly":true},"classes":{"type":"array","items":class},"rules":{"type":"array","items":rule},"profiles":{"type":"array","items":profile},"active":{"type":["string","null"]}
         }}));
     }
     if tool == "eda.pcb_set_stack" {
@@ -542,7 +571,12 @@ fn definitions() -> Vec<Tool> {
         ("eda.pcb_set_fixed_copper","Place or replace a fixed copper fill (opposite corners) or solid region (simple open vertex list). Use native integer coordinates. Omitted net and lock default to No Net and unlocked.",vec!["expected_revision","kind","layer","vertices"]),
         ("eda.pcb_remove_fixed_copper","Remove one unlocked fill or solid region.",vec!["expected_revision","object_id"]),
         ("eda.package_create","Generate a new editable custom part from a complete package_preview preset with user dimensions.",vec!["expected_revision","spec"]),
-        ("eda.copper_report","Retained islands, contact counts and paths to pads. Indices valid only at this revision.",vec![]),
+        ("eda.routing_start","Start a read-only background preflight with optional proposed geometry. Pass {} as spec for all nets.",vec!["spec"]),
+ ("eda.routing_status","Read revision-bound preflight results, protected IDs and optional trial score.",vec!["job_id"]),
+ ("eda.routing_cancel","Cancel this client's active routing analysis.",vec!["job_id"]),
+ ("eda.routing_set_plan","Replace board planning rules and intent. Dimensions in µm. See docs/specs/routing-planning.md.",vec!["expected_revision","spec"]),
+ ("eda.routing_apply","Revalidate and apply proposed geometry at the reviewed revision as one undoable transaction.",vec!["expected_revision","spec"]),
+ ("eda.copper_report","Retained islands, contact counts and paths to pads. Indices valid only at this revision.",vec![]),
 ("eda.copper_preview","Preview polygon, island or via field change. New IDs are provisional. Pitch and offset in µm.",vec!["spec"]),
 ("eda.copper_tools","Apply polygon, island or via field operation. See docs/specs/polygon-pours.md.",vec!["expected_revision","spec"]),
 ("eda.signal_report","Read pair rules, candidates, schematic anchors and routed geometry in mm.",vec![]),
@@ -673,6 +707,80 @@ fn response_result(response: Response) -> CallToolResult {
 }
 
 impl EdaMcp {
+    fn routing_job(
+        &self,
+        name: &str,
+        mut args: Map<String, Value>,
+    ) -> Result<CallToolResult, String> {
+        match name {
+            "eda.routing_start" => {
+                #[derive(serde::Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Start {
+                    #[serde(default)]
+                    scope: eda_engine::planning::Scope,
+                    proposal: Option<eda_engine::planning::Proposal>,
+                    #[serde(default)]
+                    alternatives: Vec<eda_engine::planning::Proposal>,
+                }
+                let spec: Start =
+                    serde_json::from_value(args.remove("spec").ok_or("Missing spec")?)
+                        .map_err(|e| e.to_string())?;
+                let mut slot = self
+                    .routing
+                    .lock()
+                    .map_err(|_| "Routing worker unavailable")?;
+                if slot
+                    .as_ref()
+                    .is_some_and(|(_, j)| j.status.lock().is_ok_and(|s| !s.finished))
+                {
+                    return Err("Cancel or wait for the current routing job".into());
+                }
+                let resp = self
+                    .client
+                    .request(Operation::Snapshot)
+                    .map_err(|e| e.to_string())?;
+                let rev = resp.project_revision;
+                let s: eda_model::ProjectState =
+                    serde_json::from_value(resp.result.ok_or("No project")?)
+                        .map_err(|e| e.to_string())?;
+                let id = Id::new_v4();
+                if spec.alternatives.len() > 64 {
+                    return Err("Up to 64 routing alternatives per analysis".into());
+                }
+                *slot = Some((
+                    id,
+                    eda_engine::planning::Job::compare(
+                        s,
+                        rev,
+                        spec.scope,
+                        spec.proposal,
+                        spec.alternatives,
+                    ),
+                ));
+                Ok(CallToolResult::structured(
+                    json!({"job_id":id,"project_revision":rev}),
+                ))
+            }
+            "eda.routing_status" | "eda.routing_cancel" => {
+                let id = arg_id(&args, "job_id")?;
+                let slot = self
+                    .routing
+                    .lock()
+                    .map_err(|_| "Routing worker unavailable")?;
+                let (_, job) = slot
+                    .as_ref()
+                    .filter(|(key, _)| *key == id)
+                    .ok_or("Unknown or superseded job")?;
+                if name == "eda.routing_cancel" {
+                    job.cancel()
+                }
+                let status = job.status.lock().map_err(|_| "Routing worker stopped")?;
+                Ok(CallToolResult::structured(json!(&*status)))
+            }
+            _ => Err("Unknown routing operation".into()),
+        }
+    }
     fn call(&self, name: &str, mut args: Map<String, Value>) -> Result<CallToolResult, String> {
         if name == "eda.pcb_edit_primitive" && !args.contains_key("item") {
             return Err("Missing item (explicit null required for deletion)".into());
@@ -752,6 +860,7 @@ impl EdaMcp {
                 let action=if name=="eda.project_git_status"{eda_engine::vcs::Action::Status}else{eda_engine::vcs::Action::Compare(args.get("commit").and_then(Value::as_str).ok_or("missing commit")?.into())};
                 self.client.request(Operation::VersionControl{action,stamp:String::new(),expected_revision:self.client.request(Operation::DocumentStatus).map_err(|e|e.to_string())?.project_revision})
             }
+            "eda.routing_start"|"eda.routing_status"|"eda.routing_cancel"=>return self.routing_job(name,args),
             "eda.copper_report"=>{
  let s=self.client.snapshot().map_err(|e|e.to_string())?;
  return Ok(CallToolResult::structured(json!({"islands":eda_engine::pours::report(&s)})));
@@ -862,7 +971,7 @@ impl EdaMcp {
                     "eda.pcb_move_board_edge" => "move_board_edge",
                     "eda.pcb_edit_primitive"=>"edit_primitive","eda.pcb_set_fixed_copper"=>"set_fixed_copper",
                     "eda.pcb_remove_fixed_copper"=>"remove_fixed_copper",
-                    "eda.copper_tools"=>"copper_tools","eda.signal_tools"=>"signal_tools","eda.pcb_board_tools"=>"board_tools","eda.pcb_set_routing_policy"=>"set_routing_policy","eda.pcb_set_stack"=>"set_stack","eda.pcb_set_polygons"=>"set_polygons",
+                    "eda.routing_set_plan"=>"set_routing_plan","eda.routing_apply"=>"apply_route_trial","eda.copper_tools"=>"copper_tools","eda.signal_tools"=>"signal_tools","eda.pcb_board_tools"=>"board_tools","eda.pcb_set_routing_policy"=>"set_routing_policy","eda.pcb_set_stack"=>"set_stack","eda.pcb_set_polygons"=>"set_polygons",
                     "eda.pcb_set_board_outline" => "set_board_outline",
                     "eda.pcb_move_board" => "move_board",
                     "eda.pcb_set_via_drills" => "set_via_drills",
@@ -979,7 +1088,10 @@ pub async fn run(path: &Path, mode: &str) -> Result<()> {
     if mode == "visible" && client.record.mode != SessionMode::Visible {
         anyhow::bail!("background owner active; save and close it before opening visibly");
     }
-    let server = EdaMcp { client };
+    let server = EdaMcp {
+        client,
+        routing: Default::default(),
+    };
     if mode == "visible" {
         let task = tokio::spawn(async move {
             if let Ok(service) = server.serve(rmcp::transport::stdio()).await {

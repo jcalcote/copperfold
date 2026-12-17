@@ -340,6 +340,12 @@ pub enum Command {
     BoardTools {
         spec: crate::placement::Action,
     },
+    ApplyRouteTrial {
+        spec: crate::planning::Proposal,
+    },
+    SetRoutingPlan {
+        spec: eda_model::planning::Plan,
+    },
     SetRoutingPolicy {
         policy: eda_model::routing::Policy,
     },
@@ -1061,6 +1067,7 @@ impl Engine {
         }
         let mut next = self.state.clone();
         let label = command.history_label();
+        let trial = matches!(&command, Command::ApplyRouteTrial { .. });
         // Only an explicit, revision-checked Un-Route choice can remove locks.
         let remove_locked = matches!(
             &command,
@@ -1117,6 +1124,19 @@ impl Engine {
             } else {
                 apply_with_options(&mut next, command, optimize_wires)?
             };
+        if documents.contains(&next.pcb.id) {
+            let p = &mut next.pcb;
+            if !trial && !p.board.routing.generated.is_empty() {
+                p.board.routing.generated.retain(|id, _| {
+                    p.tracks
+                        .iter()
+                        .any(|t| t.id == *id && self.state.pcb.tracks.contains(t))
+                        || p.vias
+                            .iter()
+                            .any(|v| v.id == *id && self.state.pcb.vias.contains(v))
+                });
+            }
+        }
         if !remove_locked && documents.contains(&next.pcb.id) {
             crate::copper_lock::check(&self.state.pcb, &next.pcb)?;
         }
@@ -2186,7 +2206,7 @@ pub(crate) fn apply(
     apply_with_options(state, command, true)
 }
 
-fn apply_with_options(
+pub(crate) fn apply_with_options(
     state: &mut ProjectState,
     command: Command,
     optimize_wires: bool,
@@ -2864,7 +2884,24 @@ fn apply_with_options(
             let ids = crate::placement::apply(state, &spec)?;
             Ok((ids, vec![state.pcb.id], vec![]))
         }
-        Command::SetRoutingPolicy { policy } => {
+        Command::ApplyRouteTrial { spec } => Ok((
+            crate::planning::apply(state, spec)?,
+            vec![state.pcb.id],
+            vec![],
+        )),
+        Command::SetRoutingPlan { spec } => {
+            spec.validate(&state.pcb)
+                .map_err(|m| EngineError::Signal(m.into()))?;
+            state.pcb.board.routing.planning = spec;
+            Ok((vec![state.pcb.board.id], vec![state.pcb.id], vec![]))
+        }
+        Command::SetRoutingPolicy { mut policy } => {
+            policy
+                .import_notes
+                .clone_from(&state.pcb.board.routing.import_notes);
+            policy
+                .generated
+                .clone_from(&state.pcb.board.routing.generated);
             policy
                 .validate(&state.pcb)
                 .map_err(EngineError::SlideBlocked)?;

@@ -1,6 +1,7 @@
 pub mod ids;
 pub mod pcb;
 pub mod placement;
+pub mod planning;
 pub mod primitive;
 pub mod project;
 pub mod routing;

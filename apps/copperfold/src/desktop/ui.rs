@@ -59,6 +59,7 @@ mod documents;
 mod layer_sets;
 mod layout_tools;
 mod panes;
+mod planning;
 mod route_display;
 mod route_edit;
 mod signal_tools;
@@ -457,6 +458,7 @@ pub struct DesktopApp {
     routing_mode: ConflictMode,
     unwind: route_edit::Front,
     copper_edit: Option<copper::Editor>,
+    preflight: Option<planning::Editor>,
     speed: Option<timing::Editor>,
     signal_edit: Option<signal_tools::Edit>,
     layout_tools: Option<layout_tools::Layout>,
@@ -717,6 +719,7 @@ impl DesktopApp {
             routing_mode: ConflictMode::Push,
             unwind: Default::default(),
             copper_edit: None,
+            preflight: None,
             speed: None,
             signal_edit: None,
             layout_tools: None,
@@ -1054,6 +1057,7 @@ impl DesktopApp {
 
     fn reset_editor_interaction(&mut self) {
         self.copper_edit = None;
+        self.preflight = None;
         self.speed = None;
         self.signal_edit = None;
         self.primitive = Default::default();
@@ -1689,6 +1693,7 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
             });
             if active && self.tab == Tab::Pcb {
                 ui.menu_button("Route", |ui| {
+ self.setup_button(ui);
  self.tune_buttons(ui,None);self.signal_button(ui,signal_tools::Page::PairRoute,"Interactive Differential Pair Routing");
  self.signal_button(ui,signal_tools::Page::Bus,"Interactive Multi-Routing");
  self.layout_button(ui,layout_tools::Mode::Fanout,"Fanout…",None);
@@ -5568,6 +5573,7 @@ impl DesktopApp {
     fn editor_keys(&mut self, ui: &mut egui::Ui) {
         if self.size_picker.is_some()
             || self.copper_edit.is_some()
+            || self.preflight.is_some()
             || self.speed.is_some()
             || self.signal_edit.is_some()
             || self.layout_tools.is_some()
@@ -6074,6 +6080,7 @@ impl eframe::App for DesktopApp {
         self.close_dialog(ui.ctx());
         self.save_layout_dialog(ui.ctx());
         self.copper_dialog(ui.ctx());
+        self.planning_dialog(ui.ctx());
         self.timing_dialog(ui.ctx());
         self.signal_dialog(ui.ctx());
         self.layout_dialog(ui.ctx());
@@ -8125,58 +8132,7 @@ fn pcb_copper_color(layer: Layer) -> Color32 {
     }
 }
 
-fn ratsnest(state: &ProjectState) -> Vec<(Id, Point, Point)> {
-    use eda_engine::geometry::{copper, fixed_terminals};
-    let mut shapes = copper(state);
-    let fixed: HashSet<_> = state
-        .pcb
-        .board
-        .fixed_copper
-        .iter()
-        .map(|f| f.id)
-        .chain(state.pcb.board.primitives.iter().map(|o| o.id))
-        .collect();
-    shapes.extend(fixed_terminals(state));
-    let mut lines = Vec::new();
-    for net in &state.pcb.nets {
-        let members: Vec<_> = shapes.iter().filter(|s| s.net_id == Some(net.id)).collect();
-        let groups = eda_engine::pours::groups(state, &members);
-        let mut pads = Vec::new();
-        for (shape, group) in members.into_iter().zip(groups) {
-            if !net.member_pad_ids.contains(&shape.object_id)
-                && !(fixed.contains(&shape.object_id) && !pads.iter().any(|&(_, g)| g == group))
-            {
-                continue;
-            }
-            pads.push((shape.shape.center(), group));
-        }
-        // Include one anchor for each fixed island without a pad.
-        loop {
-            let mut best = None;
-            for (i, &(a, g)) in pads.iter().enumerate() {
-                for &(b, h) in &pads[i + 1..] {
-                    if g == h {
-                        continue;
-                    }
-                    let dist = (a.x as f64 - b.x as f64).hypot(a.y as f64 - b.y as f64);
-                    if best.is_none_or(|(d, _, _, _, _)| dist < d) {
-                        best = Some((dist, a, b, g, h));
-                    }
-                }
-            }
-            let Some((_, a, b, g, h)) = best else {
-                break;
-            };
-            lines.push((net.id, a, b));
-            for (_, group) in &mut pads {
-                if *group == h {
-                    *group = g;
-                }
-            }
-        }
-    }
-    lines
-}
+use eda_engine::planning::ratsnest;
 
 #[cfg(test)]
 mod workspace_tests {

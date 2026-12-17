@@ -2,6 +2,7 @@ use super::*;
 use eda_model::routing::{Build, NetClass, Policy, Profile, Rule};
 #[derive(Default)]
 pub(super) struct Editor {
+    planning: super::planning::Controls,
     draft: Option<Policy>,
     revision: Option<ProjectRevision>,
     pub(super) tab: usize,
@@ -32,6 +33,9 @@ impl DesktopApp {
                     "Fabrication",
                     "Applicable Rules",
                     "Source Rules",
+                    "Routing Topology",
+                    "Clearance & Escape",
+                    "Routing Costs",
                 ]
                 .into_iter()
                 .enumerate()
@@ -53,6 +57,9 @@ impl DesktopApp {
                             state.pcb.board.routing = p.clone();
                             ed.inspect(ui, &state)
                         }
+                        5 => ed.planning.intent(ui, &state, &mut p.planning),
+                        6 => super::planning::escape(ui, &state, &mut p.planning),
+                        7 => super::planning::weights(ui, &state, &mut p.planning),
                         _ => self.constraint_editor(ui, &state),
                     }
                 });
@@ -101,7 +108,7 @@ impl DesktopApp {
 fn field(ui: &mut egui::Ui, v: &mut u32) {
     ui.add(egui::DragValue::new(v).range(1..=100000));
 }
-fn pick<T: PartialEq + Clone>(
+pub(super) fn pick<T: PartialEq + Clone>(
     ui: &mut egui::Ui,
     name: &str,
     value: &mut Option<T>,

@@ -391,6 +391,27 @@ The supported junction and via drags reshape nearby connected track segments. A 
 - **Design result.** A 0.089 mm² idle +5V island remained after via placement. Removing it left four pad-connected islands, 69 vias, three authored outlines and zero DRC findings. PCB snapshots before close and after reopen matched. Engine tests reconnected a separate isolated island by stitching, rejected removal of connected copper, checked a reference crossing adjacent same-net pours versus a split and rejected a nearby via isolated by a cutout.
 - **Interaction.** Used Tools → Polygon Pours → Islands and Pour Order, chose the inner_2 plane, selected the zero-contact row, checked removal, applied and used Save All. Repeated save after allowing the preview transaction to finish and verified the cutout on disk. Context-menu review, reconnecting through the desktop and keyboard undo remain unverified. The preview is Copperfold-specific. Connectivity evidence does not measure return impedance.
 
+### W08-45
+
+**Review open PCB connections** · Linux X11 (Xvfb), 2026-12-17. [Situs setup](https://www.altium.com/documentation/altium-designer/pcb/routing/situs-topological-autorouter) and [connectivity](https://www.altium.com/documentation/altium-designer/pcb/understanding-connectivity).
+
+- **Design result.** On a disposable four-layer planning_reference project the desktop showed four eligible open connections. The D2 trial from J1-C1 to J2-C1 showed two groups becoming one with 40 mm of 0.25 mm track, no bends and no via. The attached session still had revision zero and no track. Engine tests checked explicit pad order, star source and connection filtering. A converted Dual KiCad board retained policy review notes and protected imported tracks and vias after native reopen.
+- **Interaction.** Used Route → Auto Route → Setup… and clicked Try on Top Layer. Observed the connection list and trial summary. Straight trials are a Copperfold extension. Filters, imported note expansion, Stop, alternate menus and keyboard dismissal remain unverified in the desktop. No path finder or strategy passes.
+
+### W08-46
+
+**Apply and protect reviewed copper** · Linux X11 (Xvfb), 2026-12-17. [ActiveRoute](https://www.altium.com/documentation/altium-designer/pcb/routing/activeroute) and [pre-route protection](https://www.altium.com/documentation/altium-designer/pcb/routing/situs-topological-autorouter).
+
+- **Design result.** Applying D2 reduced four opens to three. Save and reopen retained the track identity and generation record. The separate stdio fixture compared a forbidden and a legal proposal, rejected stale application and independently decoded a 40 mm top Gerber stroke. Engine tests exercised generated replacement, rejection of manual replacement and undo.
+- **Interaction.** Clicked Apply reviewed route and Save All, then reopened Setup and saw Connected and one replaceable track. Verified disk state through a fresh session. Desktop retry after rejection, alternate entry, hotkeys and cancellation during a trial remain unverified. No coupled or guided path generation.
+
+### W08-47
+
+**Set routing restrictions and recover** · Linux X11 (Xvfb), 2026-12-17. [Routing rules](https://www.altium.com/documentation/altium-designer/pcb/design-rule-types/routing), [clearance](https://www.altium.com/documentation/altium-designer/pcb/design-rule-types/electrical) and [SMT](https://www.altium.com/documentation/altium-designer/pcb/design-rule-types/smt).
+
+- **Design result.** Restricting D2 to Bottom Layer produced DRC_ROUTING_PLAN on the existing top track. Undo removed the restriction finding and left three unrelated opens. Engine tests checked track-to-pad spacing, SMD exits, via overlap and narrow length across separate records.
+- **Interaction.** From Setup used Routing rules… → Routing Topology, selected Bottom Layer only, Add From To and Starburst, clicked Apply PCB Rules and used toolbar Undo. Checked findings through the attached session. Direct Design menu, shortcuts, context menus and the Clearance & Escape and Routing Costs controls remain unverified in this run. See [9A limits](routing-planning.md).
+
 ### W09-01
 
 **Find open-ended PCB stubs** · Linux, 2026-12-16. [Manufacturing rules](https://www.altium.com/documentation/altium-designer/pcb/design-rule-types/manufacturing) and [board verification](https://www.altium.com/documentation/altium-designer/tutorial/verifying-board-design), public documentation.

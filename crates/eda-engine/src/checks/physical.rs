@@ -218,6 +218,11 @@ pub(crate) fn guard(s: &ProjectState, ids: &[Id]) -> Result<(), crate::EngineErr
     };
     let p = &s.pcb;
     let policy = &p.board.routing;
+    if !policy.planning.empty()
+        && let Some(f) = super::planning::inspect(s, Some(&ids.iter().copied().collect())).first()
+    {
+        return Err(crate::EngineError::Signal(f.explanation.clone()));
+    }
     if policy.rules.is_empty() && policy.active.is_none() {
         return Ok(());
     }

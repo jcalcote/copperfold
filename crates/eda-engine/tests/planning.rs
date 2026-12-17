@@ -1,0 +1,214 @@
+#[allow(dead_code)]
+#[path = "support/signals.rs"]
+mod fixture;
+use eda_engine::{Command, Coordinate, Engine, RouteLeg, checks, planning::*};
+use eda_model::{planning::*, stack::native_um as u, *};
+fn straight(s: &ProjectState) -> Proposal {
+    let n = &s.pcb.nets[0];
+    let c = Graph::build(s, n).connections.remove(0);
+    let vertices = [c.start.position, c.end.position]
+        .map(|p| Coordinate {
+            x: p.x.to_string(),
+            y: p.y.to_string(),
+            unit: Unit::Native,
+        })
+        .to_vec();
+    Proposal {
+        net_id: n.id,
+        width: "0.25".into(),
+        width_unit: Unit::Millimeter,
+        legs: vec![RouteLeg {
+            layer: Layer::TopCopper,
+            width: None,
+            via: None,
+            vertices,
+        }],
+        replace: vec![],
+        guided: true,
+    }
+}
+#[test]
+fn review_commit_and_undo() {
+    let mut s = fixture::build(4, false);
+    let proposal = straight(&s);
+    let first = evaluate(&s, proposal.clone()).unwrap();
+    assert_eq!(first.before, 2);
+    assert_eq!(first.after, 1);
+    assert_eq!(first.checked_nets, [proposal.net_id]);
+    s.pcb
+        .board
+        .routing
+        .planning
+        .directions
+        .push((Layer::TopCopper, 90));
+    assert!(evaluate(&s, proposal.clone()).unwrap().score.total > first.score.total);
+    let mut e = Engine::new(s.clone());
+    let rev = e.revision();
+    let apply = |spec| Command::ApplyRouteTrial { spec };
+    e.execute(rev, apply(proposal.clone())).unwrap();
+    assert!(e.execute(rev, apply(proposal.clone())).is_err());
+    let mut retry = proposal;
+    let id = e.snapshot().pcb.tracks[0].id;
+    retry.replace.push(id);
+    let mut manual = e.snapshot().clone();
+    manual.pcb.board.routing.generated.clear();
+    assert!(evaluate(&manual, retry.clone()).is_err());
+    e.execute(e.revision(), apply(retry)).unwrap();
+    assert_eq!(e.snapshot().pcb.tracks.len(), 1);
+    assert_eq!(e.snapshot().pcb.board.routing.generated.len(), 1);
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("Test.edaproj");
+    eda_format::project_io::save_all(&file, e.snapshot()).unwrap();
+    let loaded = eda_format::project_io::load_project(&file).unwrap();
+    assert_eq!(loaded.pcb, e.snapshot().pcb);
+    for _ in 0..2 {
+        e.execute(
+            e.revision(),
+            Command::Undo {
+                transaction_id: e.undo_tip().unwrap(),
+            },
+        )
+        .unwrap();
+    }
+    assert_eq!(e.snapshot().pcb.tracks, s.pcb.tracks);
+    assert!(e.snapshot().pcb.board.routing.generated.is_empty());
+}
+#[test]
+fn planning_constraints() {
+    let mut s = fixture::build(4, false);
+    let spec = straight(&s);
+    let rule = Intent {
+        priority: 90,
+        allowed: vec![Layer::BottomCopper],
+        ..Default::default()
+    };
+    s.pcb.board.routing.planning.nets.insert(spec.net_id, rule);
+    assert!(evaluate(&s, spec.clone()).is_err());
+    let n = &s.pcb.nets[0];
+    let c = Graph::build(&s, n).connections.remove(0);
+    let t = Track {
+        id: Id::new_v4(),
+        locked: false,
+        net_id: n.id,
+        layer: Layer::TopCopper,
+        width: u(250),
+        vertices: vec![c.start.position, c.end.position],
+    };
+    s.pcb.tracks.push(t);
+    let violations = |s: &ProjectState| {
+        checks::drc(s)
+            .into_iter()
+            .any(|f| f.rule_id == "DRC_ROUTING_PLAN")
+    };
+    assert!(violations(&s));
+    s.pcb.board.routing.planning.nets.clear();
+    assert!(!violations(&s));
+    s.pcb.board.routing.planning.matrix.push(Matrix {
+        first: Kind::Track,
+        second: Kind::Pad,
+        gap_um: 1600,
+        ..Default::default()
+    });
+    assert!(violations(&s));
+    s.pcb.board.routing.planning.matrix[0].gap_um = 300;
+    assert!(!violations(&s));
+    let esc = &mut s.pcb.board.routing.planning.escape;
+    esc.neck_below_um = 260;
+    esc.max_neck_um = 25000;
+    let mut other = s.pcb.tracks[0].clone();
+    other.id = Id::new_v4();
+    let mid = Point::new(
+        (c.start.position.x + c.end.position.x) / 2,
+        c.start.position.y,
+    );
+    s.pcb.tracks[0].vertices[1] = mid;
+    other.vertices[0] = mid;
+    s.pcb.tracks.push(other);
+    assert!(violations(&s));
+}
+#[test]
+fn topology_and_scope() {
+    let mut s = fixture::build(4, false);
+    let mut n = s.pcb.nets.remove(0);
+    for other in s.pcb.nets.drain(..) {
+        n.member_pad_ids.extend(other.member_pad_ids)
+    }
+    for pad in &mut s.pcb.pads {
+        pad.net_id = Some(n.id)
+    }
+    let source = n.member_pad_ids[4];
+    let to = n.member_pad_ids[2];
+    let plan = &mut s.pcb.board.routing.planning;
+    plan.nets.insert(
+        n.id,
+        Intent {
+            topology: Topology::Star,
+            order: vec![source],
+            ..Default::default()
+        },
+    );
+    s.pcb.nets.push(n.clone());
+    let g = Graph::build(&s, &n);
+    assert_eq!(g.connections.len(), 7);
+    assert!(g.connections.iter().all(|c| c.start.id == source));
+    for topology in [
+        Topology::Daisy,
+        Topology::MidDriven,
+        Topology::Balanced,
+        Topology::Shortest,
+    ] {
+        let i = s.pcb.board.routing.planning.nets.get_mut(&n.id).unwrap();
+        i.topology = topology;
+        i.from_to = vec![[to, source]];
+        let r = preflight(
+            &s,
+            &Scope {
+                connection: Some([source, to]),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(r.rows[0].selected, [0]);
+        assert_eq!(r.rows[0].graph.connections.len(), 7);
+    }
+}
+#[test]
+fn smd_exit_and_drills() {
+    let mut s = fixture::build(2, false);
+    for f in &mut s.footprints.footprints {
+        for p in &mut f.pads {
+            p.layer_mask = 1;
+            p.drill = 0;
+        }
+    }
+    let n = &s.pcb.nets[0];
+    let c = Graph::build(&s, n).connections.remove(0);
+    let q = c.start.position;
+    let esc = &mut s.pcb.board.routing.planning.escape;
+    esc.no_via_under_smd = true;
+    esc.first_bend_um = 500;
+    esc.axial = true;
+    s.pcb.vias.push(Via {
+        id: Id::new_v4(),
+        net_id: n.id,
+        position: q,
+        layer_mask: 3,
+        drill: u(300),
+        diameter: u(600),
+        locked: false,
+        tented: [false; 2],
+        testpoints: [false; 4],
+    });
+    s.pcb.tracks.push(Track {
+        id: Id::new_v4(),
+        net_id: n.id,
+        layer: Layer::TopCopper,
+        width: u(250),
+        locked: false,
+        vertices: vec![q, Point::new(q.x + u(400), q.y + u(400)), c.end.position],
+    });
+    let r = checks::planning::inspect(&s, None);
+    for msg in ["Via", "axial", "bend"] {
+        assert!(r.iter().any(|f| f.explanation.contains(msg)), "{r:?}")
+    }
+}

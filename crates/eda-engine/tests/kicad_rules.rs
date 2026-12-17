@@ -230,3 +230,25 @@ fn nearby_label_is_not_a_direct_pin_attachment() {
         assert_eq!(report.matching_groups, 0);
     }
 }
+
+#[test]
+fn preflight_preserves_import_warnings_and_protects_existing_copper() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (s, _) = convert_project(&copy(tmp.path())).unwrap();
+    let file = tmp.path().join("Review.edaproj");
+    save_all(&file, &s).unwrap();
+    let reopened = load_project(&file).unwrap();
+    let r = eda_engine::planning::preflight(&reopened, &Default::default()).unwrap();
+    assert!(!r.import_notes.is_empty());
+    assert_eq!(r.import_notes, s.pcb.board.routing.import_notes);
+    assert!(r.rows.iter().all(|r| r.replaceable.is_empty()));
+    for id in s
+        .pcb
+        .vias
+        .iter()
+        .map(|v| v.id)
+        .chain(s.pcb.tracks.iter().map(|t| t.id))
+    {
+        assert!(r.rows.iter().any(|r| r.protected.contains(&id)));
+    }
+}

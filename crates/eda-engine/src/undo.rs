@@ -75,6 +75,8 @@ impl Command {
             Self::CopperTools { .. } => "Manage copper",
             Self::SignalTools { .. } => "Edit related signals",
             Self::BoardTools { .. } => "Edit board layout",
+            Self::ApplyRouteTrial { .. } => "Apply reviewed route",
+            Self::SetRoutingPlan { .. } => "Edit routing plan",
             Self::SetRoutingPolicy { .. } => "Edit physical constraints",
             Self::SetStack { .. } => "Edit layer stack",
             Self::SetPolygons { .. } => "Edit polygons",

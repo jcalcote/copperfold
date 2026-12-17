@@ -293,6 +293,7 @@ pub(super) fn read(
 ) -> Result<()> {
     let settings = &project["net_settings"];
     let minima = &project["board"]["design_settings"]["rules"];
+    let previous = notes.clone();
     let mut p = Policy::default();
     let mut classes: Vec<_> = settings["classes"]
         .as_array()
@@ -425,6 +426,7 @@ pub(super) fn read(
             r.name = format!("{base} ({i})")
         }
     }
+    p.import_notes = notes.difference(&previous).cloned().collect();
     p.validate(pcb).map_err(anyhow::Error::msg)?;
     pcb.board.routing = p;
     Ok(())
