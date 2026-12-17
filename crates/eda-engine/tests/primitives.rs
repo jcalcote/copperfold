@@ -122,3 +122,44 @@ fn free_lands_connect_pours_without_a_component() {
     );
     assert_eq!(e.revision(), rev);
 }
+#[test]
+fn arcs_preserve_radius_direction_and_net() {
+    let mut e = board();
+    let net_id = Some(e.snapshot().pcb.nets[0].id);
+    let line = Primitive {
+        kind: Kind::Line,
+        net_id,
+        width: 120000,
+        points: vec![at(4, 24), at(10, 24)],
+        ..Default::default()
+    };
+    let l = place(&mut e, line);
+    let mut arc = Primitive {
+        kind: Kind::Arc,
+        net_id,
+        width: 120000,
+        points: vec![at(10, 22), at(12, 22), at(10, 26), at(8, 22)],
+        ..Default::default()
+    };
+    let path = arc.path();
+    assert_eq!(path[0], at(10, 24));
+    assert_eq!(path.last(), Some(&at(8, 22)));
+    let id = place(&mut e, arc.clone());
+    assert!(geometry::connected_copper(e.snapshot(), l).contains(&id));
+    arc.clockwise = true;
+    assert!(arc.path().len() > 2 * path.len());
+    arc.face = Face::BottomOverlay;
+    arc.net_id = None;
+    let id = place(&mut e, arc);
+    assert!(
+        eda_engine::legend::strokes(e.snapshot(), true)
+            .iter()
+            .any(|s| s.owner == id)
+    );
+    assert!(
+        !geometry::copper(e.snapshot())
+            .iter()
+            .any(|s| s.object_id == id)
+    );
+    reopen(&e);
+}

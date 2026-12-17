@@ -58,6 +58,29 @@ pub(crate) fn glyph(character: char) -> [u8; 7] {
 
 pub fn strokes(state: &ProjectState, bottom: bool) -> Vec<LegendStroke> {
     let mut items = Vec::new();
+    use eda_model::primitive::Face;
+    let face = if bottom {
+        Face::BottomOverlay
+    } else {
+        Face::TopOverlay
+    };
+    for o in state
+        .pcb
+        .board
+        .primitives
+        .iter()
+        .filter(|o| o.face == face && o.stroke())
+    {
+        for w in o.path().windows(2) {
+            items.push(LegendStroke {
+                owner: o.id,
+                text: false,
+                width: o.width as f64,
+                from: w[0].into(),
+                to: w[1].into(),
+            });
+        }
+    }
     for line in state
         .pcb
         .board

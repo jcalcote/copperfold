@@ -15,3 +15,9 @@ Use eda.pcb_edit_primitive with expected_revision and item. Omit object_id to cr
 ```
 
 Use face bottom or multi as needed. For kind via specify multi, width (diameter), drill and net_id. For pads, drill applies only to multi. Optional mask_expansion and paste_expansion override rules. The pair tented is ordered top, bottom. Board-only primitives never add a component. See [ADR 0044](../adr/0044-board-primitives.md).
+
+## Lines and arcs
+
+[Altium tracks and arcs](https://www.altium.com/documentation/altium-designer/pcb/tracks-arcs), 2026-12-16. Place → Line chains two-point free-angle strokes. Place → Arc (Center) takes four clicks for center, radius, start ray and end ray. Coincident rays close a circle. Space reverses the sweep. Backspace corrects an anchor. Select a stroke to drag a handle or change coordinates. These objects permit conflicts for subsequent DRC and do not invoke interactive routing. Choose a net for electrical connections. Overlay strokes join the legend. Mechanical 1 is a drawing layer.
+
+MCP kinds line and arc use the same point order and optional clockwise flag. Faces are top, bottom, top_overlay, bottom_overlay and mechanical. Native center geometry survives editing. Display, checks and CAM sample the circular path to 1 μm nominal sagitta, capped at 4096 chords. True Gerber arc commands, alternative arc entry modes and corner cycling remain open.

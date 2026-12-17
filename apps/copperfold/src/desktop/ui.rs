@@ -7406,6 +7406,7 @@ fn draw_pcb(
             Stroke::new(2.0, Color32::WHITE),
         );
     }
+    primitive::draw(painter, state, view, options);
     for layer in [other_layer(options.active), options.active] {
         if (layer == Layer::TopCopper && !options.top)
             || (layer == Layer::BottomCopper && !options.bottom)

@@ -994,7 +994,22 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
             z.outline.as_slice(),
         ))
     });
-    for (id, net, width, vertices) in widths.chain(patterns) {
+    for (id, net, width, vertices) in widths.chain(patterns).chain(
+        state
+            .pcb
+            .board
+            .primitives
+            .iter()
+            .filter(|p| p.stroke() && p.layers() != 0)
+            .map(|p| {
+                (
+                    p.id,
+                    p.net_id.unwrap_or_default(),
+                    p.width,
+                    p.points.as_slice(),
+                )
+            }),
+    ) {
         let required = if let Some(r) = &state.pcb.board.pours.imported_rules
             && !state.pcb.applied_constraints.iter().any(|c| {
                 c.rule_id == "DRC_TRACK_WIDTH" && (c.scope_kind == "project" || c.scope_id == net)

@@ -203,6 +203,13 @@ The supported junction and via drags reshape nearby connected track segments. A 
 - **Design result.** Saved and reopened a GND via, surface pad and plated pad with unchanged PCB data. Gerbonara counted 21 plated holes, up from 19. DRC reported the isolated GND via. Engine tests connect two pours with a free via, check mask/paste, reject a collapsed annulus and confirm empty ECO. MCP placed and removed a pad.
 - **Interaction.** Place → Via, click, right-click, P then P, repeated placement with Tab and Properties → Multi-Layer, Escape, pad drag and Save All exercised. Active Bar, context entry, Enter and other platforms unverified. Free vias require a net.
 
+### W08-19
+
+**Direct line and center arc** · Linux X11, routed Power IO copy, 2026-12-16. [Altium tracks and arcs](https://www.altium.com/documentation/altium-designer/pcb/tracks-arcs) and [scope](pcb-primitives.md).
+
+- **Design result.** Saved an unassigned top line and a 270° arc crossing existing copper. DRC reported clearance conflicts. Gerbonara parsed 180 top copper objects. Tests check net contact, sweep reversal, bottom overlay separation and native round trip.
+- **Interaction.** Used Place → Line, two clicks and right-click, then Place → Arc (Center), four clicks, Esc and Save All. The cursor preview completed the chosen sweep. Context, alternate keys, handles and other platforms unverified.
+
 ### W09-01
 
 **Find open-ended PCB stubs** · Linux, 2026-12-16. [Manufacturing rules](https://www.altium.com/documentation/altium-designer/pcb/design-rule-types/manufacturing) and [board verification](https://www.altium.com/documentation/altium-designer/tutorial/verifying-board-design), public documentation.

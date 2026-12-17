@@ -20,6 +20,8 @@ fn label(k: Kind) -> &'static str {
     match k {
         Kind::Pad => "Pad",
         Kind::Via => "Via",
+        Kind::Line => "Line",
+        Kind::Arc => "Arc (Center)",
     }
 }
 fn length(ui: &mut egui::Ui, name: &str, v: &mut i64) {
@@ -57,16 +59,36 @@ fn fields(ui: &mut egui::Ui, s: &ProjectState, o: &mut Primitive) {
             optional(ui, "Override paste expansion", &mut o.paste_expansion);
         }
     }
-    egui::ComboBox::from_id_salt("primitive-net")
-        .selected_text(fixed::label(s, o.net_id))
-        .show_ui(ui, |ui| {
-            if o.kind != Kind::Via {
-                ui.selectable_value(&mut o.net_id, None, "No Net");
-            }
-            for n in &s.pcb.nets {
-                ui.selectable_value(&mut o.net_id, Some(n.id), &n.name);
+    if o.stroke() {
+        ui.horizontal_wrapped(|ui| {
+            for (f, l) in [
+                (Face::Top, "Top Layer"),
+                (Face::Bottom, "Bottom Layer"),
+                (Face::TopOverlay, "Top Overlay"),
+                (Face::BottomOverlay, "Bottom Overlay"),
+                (Face::Mechanical, "Mechanical 1"),
+            ] {
+                ui.selectable_value(&mut o.face, f, l);
             }
         });
+        if o.kind == Kind::Arc {
+            ui.checkbox(&mut o.clockwise, "Clockwise");
+        }
+    }
+    if o.layers() == 0 {
+        o.net_id = None;
+    } else {
+        egui::ComboBox::from_id_salt("primitive-net")
+            .selected_text(fixed::label(s, o.net_id))
+            .show_ui(ui, |ui| {
+                if o.kind != Kind::Via {
+                    ui.selectable_value(&mut o.net_id, None, "No Net");
+                }
+                for n in &s.pcb.nets {
+                    ui.selectable_value(&mut o.net_id, Some(n.id), &n.name);
+                }
+            });
+    }
     length(
         ui,
         if o.kind == Kind::Via {
@@ -94,6 +116,13 @@ fn fields(ui: &mut egui::Ui, s: &ProjectState, o: &mut Primitive) {
 }
 fn preview(p: &egui::Painter, v: &View, o: &Primitive) {
     let Some(&a) = o.points.first() else { return };
+    if o.stroke() {
+        paint(p, v, o, Color32::YELLOW);
+        for pt in &o.points {
+            p.circle_filled(v.screen(*pt), 3., Color32::YELLOW);
+        }
+        return;
+    }
     let pos = v.screen(a);
     let scale = v.camera.scale / NATIVE_PER_MM;
     let size = Vec2::new(
@@ -122,15 +151,46 @@ fn preview(p: &egui::Painter, v: &View, o: &Primitive) {
         );
     }
 }
+fn paint(p: &egui::Painter, v: &View, o: &Primitive, color: Color32) {
+    let pts = o.path().iter().map(|pt| v.screen(*pt)).collect::<Vec<_>>();
+    if pts.len() > 1 {
+        p.add(egui::Shape::line(
+            pts,
+            Stroke::new(
+                (o.width as f32 / NATIVE_PER_MM * v.camera.scale).max(1.),
+                color,
+            ),
+        ));
+    }
+}
 fn hit(o: &Primitive, v: &View, pos: Pos2) -> bool {
+    if o.stroke() {
+        return o.path().windows(2).any(|w| {
+            segment_distance([v.screen(w[0]), v.screen(w[1])], pos)
+                < 4. + o.width as f32 / NATIVE_PER_MM * v.camera.scale / 2.
+        });
+    }
     let size = Vec2::new(o.width as f32, o.height as f32) * v.camera.scale / NATIVE_PER_MM;
     Rect::from_center_size(v.screen(o.points[0]), size)
         .expand(3.)
         .contains(pos)
 }
+pub(super) fn draw(p: &egui::Painter, s: &ProjectState, v: &View, options: PcbViewOptions) {
+    for o in s.pcb.board.primitives.iter().filter(|o| o.stroke()) {
+        let color = match o.face {
+            Face::Top if options.top => options.net_color(Layer::TopCopper, o.net_id),
+            Face::Bottom if options.bottom => options.net_color(Layer::BottomCopper, o.net_id),
+            Face::Mechanical => Color32::from_rgb(210, 130, 255),
+            Face::TopOverlay => Color32::LIGHT_YELLOW,
+            Face::BottomOverlay => Color32::LIGHT_BLUE,
+            _ => continue,
+        };
+        paint(p, v, o, color);
+    }
+}
 impl DesktopApp {
     pub(super) fn primitive_menu(&mut self, ui: &mut egui::Ui) {
-        for k in [Kind::Pad, Kind::Via] {
+        for k in [Kind::Pad, Kind::Via, Kind::Line, Kind::Arc] {
             if ui.button(label(k)).clicked() {
                 self.start_primitive(k);
                 ui.close();
@@ -146,6 +206,9 @@ impl DesktopApp {
             face: face(self.layer),
             ..Default::default()
         };
+        if item.stroke() {
+            item.width = 118110;
+        }
         if k == Kind::Via {
             let Some(s) = &self.state else { return };
             item.face = Face::Multi;
@@ -246,6 +309,17 @@ impl DesktopApp {
             return true;
         }
         if self.primitive.placing {
+            if key(egui::Key::Backspace) {
+                self.primitive.draft.as_mut().unwrap().points.pop();
+            }
+            if key(egui::Key::Space) {
+                let o = self.primitive.draft.as_mut().unwrap();
+                if o.kind == Kind::Arc {
+                    o.clockwise = !o.clockwise;
+                } else if o.kind == Kind::Pad {
+                    std::mem::swap(&mut o.width, &mut o.height);
+                }
+            }
             if key(egui::Key::Tab) {
                 self.placement_paused = !self.placement_paused;
                 self.reveal(PanelTab::Properties);
@@ -295,7 +369,22 @@ impl DesktopApp {
                     || ui.input(|i| i.key_pressed(egui::Key::Enter))
                         && !ui.ctx().text_edit_focused()
                 {
-                    self.commit_primitive(None, Some(item));
+                    if item.points.len() < item.anchors() {
+                        self.status = match (item.kind, item.points.len()) {
+                            (Kind::Arc, 1) => "Set radius",
+                            (Kind::Arc, 2) => "Set start angle",
+                            (Kind::Arc, 3) => "Set end angle · Space reverses direction",
+                            _ => "Click endpoint",
+                        }
+                        .into();
+                        self.primitive.draft = Some(item);
+                    } else {
+                        let chain = item.kind == Kind::Line;
+                        if self.commit_primitive(None, Some(item)) {
+                            self.primitive.draft.as_mut().unwrap().points =
+                                if chain { vec![at] } else { vec![] };
+                        }
+                    }
                 }
             }
             return true;
@@ -314,10 +403,24 @@ impl DesktopApp {
             } else {
                 r.hover_pos()
             };
+            let handle = pos.and_then(|q| {
+                self.primitive.original.as_ref().and_then(|o| {
+                    o.stroke()
+                        .then(|| {
+                            o.points
+                                .iter()
+                                .position(|pt| q.distance(v.screen(*pt)) < 6.)
+                                .map(|i| (o.id, i))
+                        })
+                        .flatten()
+                })
+            });
             self.primitive = Editor::default();
             if let Some(pos) = pos
                 && let Some(o) = s.pcb.board.primitives.iter().rev().find(|o| {
-                    (o.face == Face::Multi || o.face == face(self.layer)) && hit(o, v, pos)
+                    handle.is_some_and(|h| h.0 == o.id)
+                        || (o.layers() == 0 || o.face == Face::Multi || o.face == face(self.layer))
+                            && hit(o, v, pos)
                 })
             {
                 self.selection.replace(None);
@@ -330,7 +433,7 @@ impl DesktopApp {
                     self.primitive.drag = Some((
                         v.native(pos, self.grid),
                         ui.input(|i| i.modifiers.ctrl),
-                        None,
+                        handle.filter(|h| h.0 == o.id).map(|h| h.1),
                     ));
                 }
                 self.status = "Drag to move · Ctrl+drag to copy · Delete to remove".into();
@@ -358,4 +461,8 @@ impl DesktopApp {
         }
         false
     }
+}
+fn segment_distance([a, b]: [Pos2; 2], pos: Pos2) -> f32 {
+    let d = b - a;
+    pos.distance(a + d * ((pos - a).dot(d) / d.length_sq().max(f32::EPSILON)).clamp(0., 1.))
 }

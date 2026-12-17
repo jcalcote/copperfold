@@ -155,7 +155,26 @@ pub(crate) fn footprint_bores(
 }
 
 pub fn copper(state: &ProjectState) -> Vec<Copper> {
-    build_copper(state, &state.pcb.tracks)
+    let mut out = build_copper(state, &state.pcb.tracks);
+    for o in state
+        .pcb
+        .board
+        .primitives
+        .iter()
+        .filter(|o| o.stroke() && o.layers() != 0)
+    {
+        for w in o.path().windows(2) {
+            out.push(Copper {
+                object_id: o.id,
+                net_id: o.net_id,
+                layers: o.layers(),
+                clearance: 0,
+                shape: Shape::Capsule(w[0].into(), w[1].into(), o.width as f64 / 2.),
+                drill: None,
+            });
+        }
+    }
+    out
 }
 /// One addressable point per assigned boundary for the connection graph.
 /// The full copper area participates through fixed_copper::contacts. Never
