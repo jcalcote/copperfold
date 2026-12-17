@@ -115,12 +115,14 @@ impl Panel {
         egui::ComboBox::from_label("Strategy")
             .selected_text(match self.spec.strategy {
                 Strategy::Default => "Default",
+                Strategy::GloballyOptimizedMain => "Globally Optimized Main",
                 Strategy::Orthogonal => "General Orthogonal",
                 Strategy::ViaMiser => "Via Miser",
             })
             .show_ui(ui, |ui| {
                 for (v, title) in [
                     (Strategy::Default, "Default"),
+                    (Strategy::GloballyOptimizedMain, "Globally Optimized Main"),
                     (Strategy::ViaMiser, "Via Miser"),
                     (Strategy::Orthogonal, "General Orthogonal"),
                 ] {
@@ -148,6 +150,13 @@ impl Panel {
                     .suffix(" nodes"),
             );
         });
+        if self.spec.strategy == Strategy::GloballyOptimizedMain {
+            ui.small(if self.spec.passes == 1 {
+                "One pass only. Increase Passes to negotiate conflicts."
+            } else {
+                "Later passes may move routes created during this run."
+            });
+        }
         ui.checkbox(&mut self.spec.cleanup, "Cleanup routes");
         ui.small("All pre-routes protected. Route differential pairs separately.");
         egui::CollapsingHeader::new(format!(
@@ -257,9 +266,20 @@ impl Panel {
             r.vias.len(),
             r.bends
         ));
+        if let Some(m) = &r.optimization {
+            ui.small(format!(
+                "{} recovered · {} displaced · {} optimized · {} vias saved",
+                m.recovered, m.displaced, m.optimized, m.vias_saved
+            ))
+            .on_hover_text(format!(
+                "{} estimated bottlenecks · {} conflicts · {} rollbacks",
+                m.bottlenecks, m.conflicts, m.rollbacks
+            ));
+        }
         ui.small(format!(
-            "{} passes · {:.2} s · {} initial board findings",
+            "{} {} · {:.2} s · {} initial board findings",
             r.passes,
+            if r.passes == 1 { "pass" } else { "passes" },
             r.elapsed_ms as f64 / 1000.,
             r.baseline_findings
         ));

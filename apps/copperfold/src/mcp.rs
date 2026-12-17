@@ -102,7 +102,7 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
         "connections":{"type":"array","minItems":1,"maxItems":64,"items":{"type":"array","minItems":3,"maxItems":3,"description":"[net UUID, native start point, native end point]","prefixItems":[id,point,point]}},
         "layers":{"type":"array","minItems":1,"maxItems":64,"uniqueItems":true,"items":layer},
         "guide":{"type":"array","maxItems":64,"items":point},"width_um":{"type":"integer","minimum":0,"maximum":100000}}});
-        let batch = json!({"type":"object","additionalProperties":false,"properties":{"scope":scope,"layers":layers,"strategy":{"enum":["default","via_miser","orthogonal"]},"grid_um":{"type":"integer","minimum":50,"maximum":2000},"max_nodes":{"type":"integer","minimum":1,"maximum":250000},"max_vias":{"type":"integer","minimum":0,"maximum":8},"passes":{"type":"integer","minimum":1,"maximum":8},"cleanup":flag}});
+        let batch = json!({"type":"object","additionalProperties":false,"properties":{"scope":scope,"layers":layers,"strategy":{"enum":["default","via_miser","orthogonal","globally_optimized_main"]},"grid_um":{"type":"integer","minimum":50,"maximum":2000},"max_nodes":{"type":"integer","minimum":1,"maximum":250000},"max_vias":{"type":"integer","minimum":0,"maximum":8},"passes":{"type":"integer","minimum":1,"maximum":8},"cleanup":flag}});
         let value = match tool {
             "eda.routing_apply_guided" => guided,
             "eda.routing_set_plan" => plan,

@@ -9,7 +9,7 @@ import time
 from gerbonara import GerberFile
 
 
-def verify(root, batch=False):
+def verify(root, batch=False, strategy="default"):
     subprocess.run(["cargo", "run", "--locked", "-q", "-p", "eda-engine",
                     "--example", "batch_reference" if batch else "planning_reference",
                     "--", root, *(["--via"] if batch else [])], check=True)
@@ -58,6 +58,7 @@ def verify(root, batch=False):
                 options = dict(layers=["top_copper", "bottom_copper"], passes=1, max_nodes=50000)
                 denied = run(batch=dict(options, max_vias=0))["batch"]
                 assert denied["completed"] == 0 and len(denied["remaining"]) == 2
+                options.update(strategy=strategy, passes=2 if strategy != "default" else 1)
                 job = call("routing_start", spec=dict(batch=options))
                 key = job["job_id"]
                 for _ in range(1500):
@@ -68,6 +69,8 @@ def verify(root, batch=False):
                 assert out["finished"] and not out["error"], out["error"]
                 result = out["batch"]
                 assert result["completed"] == 2 and len(result["vias"]) == 4, result["remaining"]
+                if strategy == "globally_optimized_main":
+                    assert result["optimization"]["sampled_cells"] > 0
                 before = call("document_get", document_id=doc["id"])
                 assert before["result"] == board
                 apply = dict(expected_revision=job["project_revision"], job_id=key)
@@ -84,7 +87,7 @@ def verify(root, batch=False):
                     for hole in holes:
                         assert any(abs(x-hole.x) < .002 and abs(y-hole.y) < .002
                                    for o in lines for x,y in [(o.x1,o.y1),(o.x2,o.y2)])
-                print("Batch preview, via limits, stale replay, four drill hits and both copper layers passed.")
+                print(f"Batch {strategy} preview, via limits, stale replay, four drill hits and both copper layers passed.")
                 return
 
             tools = {t["name"]: t["inputSchema"] for t in request("tools/list", {})["tools"]}
@@ -154,3 +157,4 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
         verify(Path(tmp) / "routing")
         verify(Path(tmp) / "batch-demo", batch=True)
+        verify(Path(tmp) / "global-demo", batch=True, strategy="globally_optimized_main")

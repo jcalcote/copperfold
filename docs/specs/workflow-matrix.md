@@ -447,6 +447,20 @@ The supported junction and via drags reshape nearby connected track segments. A 
 - **Design result.** The surface-pad barrier blocked routing with zero vias. With two vias allowed per connection, both connections completed with four through vias and no DRC findings. Gerbonara independently located four NC drill hits meeting tracks on both copper layers. Engine tests also exercised area filtering, priority, protection, insufficient via budget and exhausted retries.
 - **Interaction.** Used MCP start, status and reviewed batch application in scripts/verify_planning.py. Replay with a stale revision was rejected. Desktop via budget controls and other platforms remain unverified.
 
+### W08-53
+
+**Globally Optimized Main** · Linux X11 (Xvfb), 2026-12-17. [Altium Situs routing strategies](https://www.altium.com/documentation/altium-designer/pcb/routing/situs-topological-autorouter).
+
+- **Design result.** On a disposable six-lane board, Top alone connected six of six in one pass, previewing 345.84 mm, 60 bends, no vias and six optimized paths. DRC after Apply and Save All was clear. Ctrl+Z restored six opens, Ctrl+Y cleared them, and a fresh project owner reopened the saved board with no findings. See the [release comparison](../benchmarks/batch-routing.md#global-strategy-comparison).
+- **Interaction.** Double-clicked PCB1.edapcb, used Route → Auto Route → All… → Strategy → Globally Optimized Main, disabled both inner layers and Bottom under Signal layers, left two passes and cleanup enabled, clicked Route All in Scope and reviewed counts before Apply reviewed routes. Other scopes, context entries, alternate shortcuts, escape during optimization, other platforms and a live Altium comparison remain unverified.
+
+### W08-54
+
+**Selective rerouting and recovery** · Linux, 2026-12-17. [Altium conflict costs and cleanup passes](https://www.altium.com/documentation/altium-designer/pcb/routing/situs-topological-autorouter).
+
+- **Design result.** Engine tests verified priority and a successful forced displacement, rollback of an impossible displacement, retention of an earlier generated route after a subsequent batch and Undo, stop before negotiation, 2–6 lane density samples and cleanup enabled versus disabled. Unit tests checked historical and layer-local costs, crowd-dependent spacing, blocked miters and removal of two unnecessary vias while retaining locked tracks.
+- **Interaction.** scripts/verify_planning.py used MCP to preview and apply the two-connection surface-pad barrier with each strategy (Default and Globally Optimized Main). It checked global analysis counters, stale replay rejection, clean DRC and four plated drill hits coinciding with traces on both layers via Gerbonara. The desktop exposes combined cleanup and a review step. Separate Altium pass editing remains open. The forced displacement and stop cases were exercised through the engine only.
+
 ### W09-01
 
 **Find open-ended PCB stubs** · Linux, 2026-12-16. [Manufacturing rules](https://www.altium.com/documentation/altium-designer/pcb/design-rule-types/manufacturing) and [board verification](https://www.altium.com/documentation/altium-designer/tutorial/verifying-board-design), public documentation.

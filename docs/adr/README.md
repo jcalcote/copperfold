@@ -60,3 +60,4 @@ Each dated ADR records a decision, its reason, consequences, and the specificati
 | [0054](0054-routing-planning.md) | Share connection planning and validate revision-bound routing trials. |
 | [0055](0055-guided-routing.md) | Review and commit via-free guided selections as one edit. |
 | [0056](0056-batch-routing.md) | Run speculative routing passes and replay reviewed additions atomically. |
+| [0057](0057-global-routing.md) | Negotiate congestion and optimize only the current job’s routes on private branches. |

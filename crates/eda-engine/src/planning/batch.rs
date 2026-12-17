@@ -1,9 +1,11 @@
 //! A batch is a revision-bound set of additions. Retry passes can discard
 //! their own speculative work, never a pre-route from the project.
+mod global;
 mod maze;
 use super::{Graph, Proposal, Scope, Terminal, graph, job, trial};
 use crate::EngineError;
 use eda_model::{Id, Layer, ProjectState, Track, Via};
+pub use global::Metrics;
 use serde::{Deserialize, Serialize};
 use std::{cmp::Reverse, collections::HashSet, time::Instant};
 
@@ -14,6 +16,7 @@ pub enum Strategy {
     Default,
     ViaMiser,
     Orthogonal,
+    GloballyOptimizedMain,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
@@ -55,6 +58,8 @@ pub struct Item {
 }
 #[derive(Debug, Default, Serialize)]
 pub struct Review {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub optimization: Option<Metrics>,
     pub requested: usize,
     pub completed: usize,
     pub remaining: Vec<Item>,
@@ -86,14 +91,7 @@ fn connected(g: &Graph, item: &Item) -> bool {
     };
     group(item.start).is_some_and(|i| group(item.end) == Some(i))
 }
-fn route(
-    s: &mut ProjectState,
-    item: &Item,
-    reserve: usize,
-    req: &Request,
-    live: &mut impl FnMut() -> bool,
-    findings: &mut Vec<eda_model::Finding>,
-) -> Result<Option<Proposal>, String> {
+fn endpoints(s: &ProjectState, item: &Item) -> Result<Option<(Graph, [Terminal; 2])>, String> {
     let n = s
         .pcb
         .nets
@@ -123,8 +121,25 @@ fn route(
     };
     let start = access(item.start, item.end).ok_or("No enabled start layer")?;
     let end = access(item.end, start).ok_or("No enabled destination layer")?;
+    Ok(Some((g, [start, end])))
+}
+fn route(
+    s: &mut ProjectState,
+    item: &Item,
+    reserve: usize,
+    req: &Request,
+    live: &mut impl FnMut() -> bool,
+    findings: &mut Vec<eda_model::Finding>,
+    bias: global::Bias,
+) -> Result<Option<Proposal>, String> {
+    let Some((g, [start, end])) = endpoints(s, item)? else {
+        return Ok(None);
+    };
+    let n = s.pcb.nets.iter().find(|n| n.id == item.net).unwrap();
     let search = |reserve, live: &mut _| {
-        maze::search(s, item.net, &item.layers, [start, end], reserve, req, live)
+        let mut map = maze::Map::new(s, item.net, &item.layers);
+        map.bias = bias;
+        map.search([start, end], reserve, req, live)
     };
     let p = match search(reserve, live) {
         Err(_) if reserve > 0 && live() => search(0, live)?,
@@ -189,6 +204,40 @@ fn check_findings(
         return Err(format!("{} · {}", f.rule_id, f.explanation));
     }
     Ok(())
+}
+fn summarize(
+    s: &ProjectState,
+    state: &ProjectState,
+    tasks: &[Item],
+    reasons: &[Option<String>],
+    result: &mut Review,
+) {
+    let shapes = graph::shapes(state);
+    let mut graphs = std::collections::HashMap::new();
+    for (i, item) in tasks.iter().enumerate() {
+        let g = graphs.entry(item.net).or_insert_with(|| {
+            Graph::from_shapes(
+                state,
+                state.pcb.nets.iter().find(|n| n.id == item.net).unwrap(),
+                &shapes,
+            )
+        });
+        if !connected(g, item) {
+            let mut missed = item.clone();
+            missed.reason = reasons[i].clone().or_else(|| Some("Not attempted".into()));
+            result.remaining.push(missed);
+        }
+    }
+    result.completed = tasks.len() - result.remaining.len();
+    result.tracks = state.pcb.tracks[s.pcb.tracks.len()..].to_vec();
+    result.vias = state.pcb.vias[s.pcb.vias.len()..].to_vec();
+    for t in &result.tracks {
+        result.bends += t.vertices.len().saturating_sub(2);
+        for w in t.vertices.windows(2) {
+            result.length_mm +=
+                ((w[1].x - w[0].x) as f64).hypot((w[1].y - w[0].y) as f64) * 0.00000254
+        }
+    }
 }
 fn better(a: &Review, b: &Review, strategy: Strategy) -> bool {
     let key = |r: &Review| {
@@ -261,6 +310,21 @@ pub fn review(
             },
         )
     });
+    if req.strategy == Strategy::GloballyOptimizedMain {
+        let mut result = global::solve(
+            s,
+            req,
+            &tasks,
+            order,
+            &report.findings,
+            &mut live,
+            &mut publish,
+        )?;
+        result.elapsed_ms = now.elapsed().as_millis();
+        result.import_notes = report.import_notes;
+        result.baseline_findings = report.findings.len();
+        return Ok(result);
+    }
     let mut blocked = HashSet::new();
     let mut stopped = false;
     let mut passes = 0;
@@ -303,7 +367,15 @@ pub fn review(
             } else {
                 0
             };
-            match route(&mut state, item, reserve, req, &mut live, &mut findings) {
+            match route(
+                &mut state,
+                item,
+                reserve,
+                req,
+                &mut live,
+                &mut findings,
+                Default::default(),
+            ) {
                 Ok(p) => {
                     result.proposals.extend(p);
                     done += 1
@@ -314,32 +386,7 @@ pub fn review(
                 }
             }
         }
-        let shapes = graph::shapes(&state);
-        let mut graphs = std::collections::HashMap::new();
-        for (i, item) in tasks.iter().enumerate() {
-            let g = graphs.entry(item.net).or_insert_with(|| {
-                Graph::from_shapes(
-                    &state,
-                    state.pcb.nets.iter().find(|n| n.id == item.net).unwrap(),
-                    &shapes,
-                )
-            });
-            if !connected(g, item) {
-                let mut missed = item.clone();
-                missed.reason = reasons[i].take().or_else(|| Some("Not attempted".into()));
-                result.remaining.push(missed);
-            }
-        }
-        result.completed = tasks.len() - result.remaining.len();
-        result.tracks = state.pcb.tracks[s.pcb.tracks.len()..].to_vec();
-        result.vias = state.pcb.vias[s.pcb.vias.len()..].to_vec();
-        for t in &result.tracks {
-            result.bends += t.vertices.len().saturating_sub(2);
-            for w in t.vertices.windows(2) {
-                result.length_mm +=
-                    ((w[1].x - w[0].x) as f64).hypot((w[1].y - w[0].y) as f64) * 0.00000254
-            }
-        }
+        summarize(s, &state, &tasks, &reasons, &mut result);
         if best
             .as_ref()
             .is_none_or(|r| better(&result, r, req.strategy))

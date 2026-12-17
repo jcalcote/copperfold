@@ -49,7 +49,8 @@ fn main() -> anyhow::Result<()> {
         );
     }
     let mut req = batch::Request::default();
-    let whole = mode.is_some_and(|arg| arg == "--board");
+    let global = mode.as_ref().is_some_and(|arg| arg == "--global");
+    let whole = mode.is_some_and(|arg| arg == "--board") || external && global;
     if external && !whole {
         let mut nets: Vec<_> = s
             .pcb
@@ -70,6 +71,15 @@ fn main() -> anyhow::Result<()> {
     if whole {
         req.passes = 1;
         req.max_nodes = 8000;
+    }
+    if global {
+        req.strategy = batch::Strategy::GloballyOptimizedMain;
+        req.passes = args
+            .next()
+            .map_or(3, |v| v.to_str().unwrap().parse().unwrap());
+    }
+    if let Some(nodes) = args.next() {
+        req.max_nodes = nodes.to_str().unwrap().parse()?;
     }
     let r = batch::review(
         &s,
@@ -96,6 +106,21 @@ fn main() -> anyhow::Result<()> {
         r.bends,
         r.vias.len()
     );
+    if let Some(stats) = r.optimization {
+        println!("{stats:?} stopped {}", r.stopped);
+    }
+    let mut reasons = std::collections::BTreeMap::new();
+    for item in &r.remaining {
+        let key = item
+            .reason
+            .as_deref()
+            .unwrap_or_default()
+            .split('·')
+            .next()
+            .unwrap();
+        *reasons.entry(key).or_insert(0) += 1;
+    }
+    println!("Remaining {reasons:?}");
     if !external {
         for item in r.remaining {
             println!("{:?}", item.reason)

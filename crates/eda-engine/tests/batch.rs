@@ -167,3 +167,154 @@ fn retry_passes_improve_the_slalom() {
     assert_eq!(rev, engine.revision());
     assert_eq!(engine.snapshot().pcb, s.pcb);
 }
+
+fn global() -> Request {
+    Request {
+        strategy: Strategy::GloballyOptimizedMain,
+        passes: 3,
+        ..top()
+    }
+}
+fn choke() -> eda_model::ProjectState {
+    let mut s = maze::build(2, false);
+    s.pcb.board.fixed_copper.clear();
+    maze::wall(&mut s, Layer::TopCopper, 24500, 350, 14560);
+    maze::wall(&mut s, Layer::TopCopper, 24500, 15440, 29650);
+    let plan = &mut s.pcb.board.routing.planning.nets;
+    plan.entry(s.pcb.nets[0].id).or_default().priority = 90;
+    plan.entry(s.pcb.nets[1].id).or_default().allowed = vec![Layer::TopCopper];
+    s
+}
+
+#[test]
+fn selective_displacement_keeps_priority_and_opens_a_lane() {
+    let s = choke();
+    let mut req = global();
+    req.layers.push(Layer::BottomCopper);
+    req.max_vias = 0;
+    req.passes = 1;
+    let one = review(&s, &req, || true, |_| {}).unwrap();
+    assert_eq!(one.proposals[0].net_id, s.pcb.nets[0].id);
+    assert_eq!(one.completed, 1, "{one:?}");
+    req.passes = 3;
+    let r = review(&s, &req, || true, |_| {}).unwrap();
+    let m = r.optimization.as_ref().unwrap();
+    assert_eq!(r.completed, 2, "{m:?} {:?}", r.remaining);
+    assert!(
+        m.displaced > 0 && m.history_cells > 0 && m.recovered == 1,
+        "{m:?}"
+    );
+    assert!(
+        r.tracks
+            .iter()
+            .any(|t| t.net_id == s.pcb.nets[0].id && t.layer == Layer::BottomCopper)
+    );
+    let mut engine = Engine::new(s);
+    engine
+        .execute(
+            engine.revision(),
+            Command::ApplyRouteBatch {
+                proposals: r.proposals,
+            },
+        )
+        .unwrap();
+    assert!(checks::drc(engine.snapshot()).is_empty());
+}
+#[test]
+fn impossible_channel_rolls_back_and_stop_preserves_initial_route() {
+    let s = choke();
+    let req = Request {
+        cleanup: false,
+        ..global()
+    };
+    let r = review(&s, &req, || true, |_| {}).unwrap();
+    let m = r.optimization.as_ref().unwrap();
+    assert_eq!(r.completed, 1, "{m:?}");
+    assert!(m.rollbacks > 0 && m.displaced == 0, "{m:?}");
+    let stop = std::cell::Cell::new(false);
+    let partial = review(&s, &req, || !stop.get(), |u| stop.set(u.pass > 1)).unwrap();
+    assert!(partial.stopped);
+    assert_eq!(partial.proposals, r.proposals);
+    assert!(s.pcb.tracks.is_empty());
+}
+#[test]
+fn global_density_sweep() {
+    for n in [2, 3, 4, 6] {
+        let s = maze::build(n, false);
+        let r = review(&s, &global(), || true, |_| {}).unwrap();
+        let stats = r.optimization.as_ref().unwrap();
+        assert!(stats.sampled_cells > 0 && stats.bottlenecks > 0);
+        assert_eq!(r.completed, n as usize, "{stats:?} {:?}", r.remaining);
+        let mut engine = Engine::new(s);
+        engine
+            .execute(
+                engine.revision(),
+                Command::ApplyRouteBatch {
+                    proposals: r.proposals,
+                },
+            )
+            .unwrap();
+        assert!(checks::drc(engine.snapshot()).is_empty());
+    }
+}
+
+#[test]
+fn global_optimization_preserves_existing_generated_copper() {
+    let mut s = maze::build(3, false);
+    s.pcb.board.fixed_copper.clear();
+    let mut req = global();
+    req.scope.nets = vec![s.pcb.nets[0].id];
+    let mut engine = Engine::new(s);
+    let r = review(engine.snapshot(), &req, || true, |_| {}).unwrap();
+    engine
+        .execute(
+            engine.revision(),
+            Command::ApplyRouteBatch {
+                proposals: r.proposals,
+            },
+        )
+        .unwrap();
+    let initial = engine.snapshot().pcb.tracks.clone();
+    assert_eq!(initial.len(), 1);
+    let r = review(engine.snapshot(), &global(), || true, |_| {}).unwrap();
+    assert_eq!(r.completed, 2);
+    engine
+        .execute(
+            engine.revision(),
+            Command::ApplyRouteBatch {
+                proposals: r.proposals,
+            },
+        )
+        .unwrap();
+    assert!(engine.snapshot().pcb.tracks.starts_with(&initial));
+    assert!(checks::drc(engine.snapshot()).is_empty());
+    engine
+        .execute(
+            engine.revision(),
+            Command::Undo {
+                transaction_id: engine.undo_tip().unwrap(),
+            },
+        )
+        .unwrap();
+    assert_eq!(engine.snapshot().pcb.tracks, initial);
+}
+
+#[test]
+fn optimization_shortens_the_dense_bank_and_respects_cleanup_switch() {
+    let s = maze::build(6, false);
+    let plain = review(
+        &s,
+        &Request {
+            cleanup: false,
+            ..global()
+        },
+        || true,
+        |_| {},
+    )
+    .unwrap();
+    let polished = review(&s, &global(), || true, |_| {}).unwrap();
+    assert_eq!(plain.optimization.unwrap().optimized, 0);
+    assert_eq!((plain.completed, polished.completed), (6, 6));
+    assert!(polished.optimization.unwrap().optimized > 0);
+    assert!(polished.length_mm < plain.length_mm);
+}
