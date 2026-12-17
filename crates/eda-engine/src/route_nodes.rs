@@ -408,7 +408,7 @@ pub(crate) fn move_via(
             s.object_id != id
                 && s.layers & via.layer_mask != 0
                 && separation(Shape::Circle(via.position.into(), 0.), s.shape) == 0.
-                && state.pcb.pads.iter().any(|pad| pad.id == s.object_id)
+                && state.pcb.terminal_pad_ids().any(|id| id == s.object_id)
         })
     {
         return Err(blocked("Via in pad must stay connected"));

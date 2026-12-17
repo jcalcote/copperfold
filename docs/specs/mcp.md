@@ -131,3 +131,7 @@ Read `board.fixed_copper` in the PCB returned by `eda.document_get`. An omitted 
 ## Patterned polygon editing · 2026-12-16
 
 Read the PCB with `eda.document_get`. Preserve all polygons and IDs when calling `eda.pcb_set_polygons` with `expected_revision` and the complete `polygons` array. Each copper pour accepts an optional `pattern` object. Omission selects solid. For example, use `{"mode":"hatched","hatch":"grid45","track_width":118110,"grid_size":393701,"min_length":0}` in native units. Other modes are `outline` and `solid`. Other hatch values are `grid90`, `horizontal` and `vertical`. The existing polygon `width` controls thermal conductors. See [polygon pours](polygon-pours.md).
+
+### Direct PCB placement · 2026-12-16
+
+Use [eda.pcb_edit_primitive](pcb-primitives.md#shared-commands-and-storage) to create, replace or explicitly delete one board primitive. Read assigned IDs back from board.primitives or, for vias, pcb.vias. Omit object_id only for creation. Replacing an item supplies its complete settings. Edits use expected_revision and the standard transaction history.

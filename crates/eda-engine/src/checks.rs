@@ -1231,6 +1231,8 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
     for hole in crate::geometry::nonplated_holes(state) {
         let bore = Shape::Circle(hole.position.into(), hole.diameter as f64 / 2.0);
         let (inside, edge_gap) = board_distance(bore, &outline);
+        let edge_gap = edge_gap.min(crate::board_shape::cut_gap(state, bore));
+        let inside = inside && edge_gap > 0.;
         if !inside || edge_gap < rules.board_edge_clearance as f64 {
             findings.push(located(
                 measured_finding(

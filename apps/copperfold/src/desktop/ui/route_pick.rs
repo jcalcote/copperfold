@@ -316,9 +316,7 @@ fn completion_target(
     let start_group = groups[start_index];
     let pads: HashSet<_> = state
         .pcb
-        .pads
-        .iter()
-        .map(|p| p.id)
+        .terminal_pad_ids()
         .chain(state.pcb.board.fixed_copper.iter().map(|f| f.id))
         .collect();
     members
@@ -433,7 +431,7 @@ impl DesktopApp {
                 nearest = Some((target, gap, inactive));
             }
         };
-        let pad_ids: HashSet<_> = state.pcb.pads.iter().map(|p| p.id).collect();
+        let pad_ids: HashSet<_> = state.pcb.terminal_pad_ids().collect();
         let via_ids: HashSet<_> = state.pcb.vias.iter().map(|v| v.id).collect();
         for shape in eda_engine::geometry::copper(state) {
             let Some(net) = shape.net_id else {
@@ -511,6 +509,38 @@ impl DesktopApp {
             .or_else(|| {
                 if self.tool != Tool::Route {
                     return None;
+                }
+                let bit = if self.layer == Layer::TopCopper { 1 } else { 2 };
+                if self.pick_layer(self.layer)
+                    && let Some((_, target)) = state
+                        .pcb
+                        .board
+                        .primitives
+                        .iter()
+                        .filter(|o| o.stroke() && o.layers() == bit)
+                        .filter_map(|o| {
+                            let net = o.net_id.filter(|n| eligible_net(*n))?;
+                            o.path()
+                                .windows(2)
+                                .filter_map(|w| segment_snap(view, pointer, self.grid, w))
+                                .min_by(|a, b| a.0.total_cmp(&b.0))
+                                .map(|(gap, position)| {
+                                    (
+                                        gap,
+                                        RouteTarget {
+                                            object: o.id,
+                                            net,
+                                            position,
+                                            layer: self.layer,
+                                            kind: "Fixed copper",
+                                            connection: None,
+                                        },
+                                    )
+                                })
+                        })
+                        .min_by(|a, b| a.0.total_cmp(&b.0))
+                {
+                    return Some(target);
                 }
                 let position = view.native(pointer, self.grid);
                 state.pcb.board.fixed_copper.iter().rev().find_map(|f| {
@@ -637,6 +667,58 @@ mod tests {
         assert_eq!(app.route_line, None);
         assert!(app.path.is_empty());
         assert_eq!(app.state.as_ref().unwrap().pcb.tracks, state.pcb.tracks);
+    }
+
+    #[test]
+    fn pickup_matches_free_pad_and_fixed_stroke_geometry() {
+        use eda_model::primitive::{Kind, Primitive};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("power_io.edaproj");
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/power_io_routed/power_io.edaproj");
+        let mut s = eda_format::project_io::load_project(&fixture).unwrap();
+        let net = s.pcb.nets[0].id;
+        let at = |x: i64| Point::new(393701 * x, 393701 * 26);
+        let pad = Primitive {
+            id: Id::new_v4(),
+            points: vec![at(7)],
+            width: 400000,
+            height: 400000,
+            net_id: Some(net),
+            ..Default::default()
+        };
+        let stroke = Primitive {
+            id: Id::new_v4(),
+            kind: Kind::Line,
+            points: vec![at(10), at(14)],
+            width: 120000,
+            net_id: Some(net),
+            ..Default::default()
+        };
+        s.pcb.board.primitives = vec![pad.clone(), stroke.clone()];
+        eda_format::project_io::save_all(&path, &s).unwrap();
+        let host = Host::start(&path, SessionMode::Visible).unwrap();
+        let mut app = DesktopApp::new(Client::attach(&path).unwrap(), Some(host));
+        app.tab = Tab::Pcb;
+        app.tool = Tool::Route;
+        app.view_top_copper = true;
+        app.layer = Layer::TopCopper;
+        let view = View {
+            rect: Rect::from_min_size(Pos2::ZERO, Vec2::splat(800.)),
+            camera: Camera {
+                center: Vec2::new(10., 26.),
+                scale: 25.,
+                vertical: -1.,
+            },
+        };
+        for (id, point) in [(pad.id, at(7)), (stroke.id, at(12))] {
+            let hit = app.route_target(&s, &view, view.screen(point)).unwrap();
+            assert_eq!((hit.object, hit.net), (id, net));
+        }
+        assert_eq!(
+            completion_target(&s, net, at(10), app.layer, app.layer, at(7)),
+            Some(at(7))
+        );
     }
 
     #[test]

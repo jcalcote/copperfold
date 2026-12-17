@@ -156,6 +156,16 @@ impl Primitive {
     }
 }
 impl crate::Pcb {
+    /// Terminal identities include free pads without adding logical component pins.
+    pub fn terminal_pad_ids(&self) -> impl Iterator<Item = Id> + '_ {
+        self.pads.iter().map(|p| p.id).chain(
+            self.board
+                .primitives
+                .iter()
+                .filter(|o| o.kind == Kind::Pad)
+                .map(|p| p.id),
+        )
+    }
     pub fn valid_primitives(&self) -> bool {
         let mut ids = std::collections::HashSet::new();
         self.board.primitives.iter().all(|p| {

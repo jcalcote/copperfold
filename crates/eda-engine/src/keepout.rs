@@ -63,9 +63,23 @@ pub fn violations(state: &ProjectState, copper: &[Copper]) -> Vec<(Id, Id, Point
     if areas.is_empty() {
         return manual;
     }
-    let tracks: HashSet<_> = state.pcb.tracks.iter().map(|t| t.id).collect();
+    let tracks: HashSet<_> = state
+        .pcb
+        .tracks
+        .iter()
+        .map(|t| t.id)
+        .chain(
+            state
+                .pcb
+                .board
+                .primitives
+                .iter()
+                .filter(|o| o.stroke())
+                .map(|o| o.id),
+        )
+        .collect();
     let vias: HashSet<_> = state.pcb.vias.iter().map(|v| v.id).collect();
-    let pads: HashSet<_> = state.pcb.pads.iter().map(|p| p.id).collect();
+    let pads: HashSet<_> = state.pcb.terminal_pad_ids().collect();
     let definitions: HashMap<_, _> = state
         .footprints
         .footprints
@@ -114,7 +128,7 @@ pub fn violations(state: &ProjectState, copper: &[Copper]) -> Vec<(Id, Id, Point
     manual
 }
 
-use eda_model::primitive::{Kind, Primitive};
+use eda_model::primitive::Primitive;
 pub(crate) fn areas(o: &Primitive) -> Vec<Vec<[f64; 2]>> {
     let path = o.path();
     if o.region() {
@@ -149,19 +163,18 @@ pub(crate) fn blocks_track(s: &ProjectState, shape: Shape, mask: u64) -> bool {
 fn board_violations(s: &ProjectState, copper: &[Copper]) -> Vec<(Id, Id, Point)> {
     let mut hits = vec![];
     let mut seen = HashSet::new();
+    if !s.pcb.board.primitives.iter().any(|o| o.keepout()) {
+        return hits;
+    }
+    let pad_ids: HashSet<_> = s.pcb.terminal_pad_ids().collect();
+    let via_ids: HashSet<_> = s.pcb.vias.iter().map(|v| v.id).collect();
     for o in s.pcb.board.primitives.iter().filter(|o| o.keepout()) {
         let paths = rings(o).collect::<Vec<_>>();
         for c in copper.iter().filter(|c| c.layers & o.layers() != 0) {
             let id = c.object_id;
-            let category = if s.pcb.vias.iter().any(|v| v.id == id) {
+            let category = if via_ids.contains(&id) {
                 1
-            } else if s.pcb.pads.iter().any(|p| p.id == id)
-                || s.pcb
-                    .board
-                    .primitives
-                    .iter()
-                    .any(|p| p.id == id && p.kind == Kind::Pad)
-            {
+            } else if pad_ids.contains(&id) {
                 if c.drill.is_some() { 3 } else { 2 }
             } else {
                 0

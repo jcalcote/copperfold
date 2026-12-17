@@ -231,6 +231,13 @@ The supported junction and via drags reshape nearby connected track segments. A 
 - **Design result.** Saved and reopened the same PCB with all five manual object groups. Gerbonara parsed ten plots. A mask flash at (18, 2.5) mm and paste flash at (21.5, 2.5) mm appeared on the correct top plots. Mechanical 1 had 121 strokes. Tests check mirrored bottom text, aperture side isolation, undo/redo and no new copper. The intentionally conflicting arc on the accumulated fixture reports three object pairs after eliminating duplicate chord reports.
 - **Interaction.** Place → String, Linear Dimension, Solder Mask Opening and Paste Mask Opening, repeated click placement, right-click and Esc. The dimension read 50.00 MM across the board and both apertures were visible in distinct colors. Selected output layers via MCP. Context menu, rotation keys and other platforms unverified here.
 
+### W08-23
+
+**Route to free objects** · Linux X11 on routed Power IO copy, 2026-12-16. [Interactive routing](https://www.altium.com/documentation/altium-designer/pcb/routing/interactive) and [scope](pcb-primitives.md).
+
+- **Design result.** The desktop placed a free pad and assigned GND in Properties. MCP added a second pad. Routing added one top track, 35 to 36. Saved and reopened PCB data matched. Gerbonara measured the new path from (40, 4) to (34, 4) mm. The accumulated copy retained deliberate keepout, unconnected and clearance violations. This is a geometry check, not a production board. Separate MCP readback tested lock/unlock on all placed board primitive kinds and creation/removal of a via and keepout track, arc and region.
+- **Interaction.** Used Active Bar Pad, Esc, click, Properties net dropdown and Apply. Active Bar Interactive Routing picked up the first free pad at its center and completed at the other on click. Save All and reopen preserved it. Desktop test pickup_matches_free_pad_and_fixed_stroke_geometry covers a free terminal and direct stroke. Other platforms, alternate routing entries and arc pickup by hand unverified.
+
 ### W09-01
 
 **Find open-ended PCB stubs** · Linux, 2026-12-16. [Manufacturing rules](https://www.altium.com/documentation/altium-designer/pcb/design-rule-types/manufacturing) and [board verification](https://www.altium.com/documentation/altium-designer/tutorial/verifying-board-design), public documentation.

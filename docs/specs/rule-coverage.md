@@ -170,6 +170,7 @@ Run `cargo test --workspace --locked` and `python3 scripts/verify_rule_coverage.
 | `DRC_CLEARANCE` | `rule_coverage::all_copper_and_mechanical_pairs_detect_overlap_and_repair` |
 | `DRC_DRILL_COPPER` | `reference_board::mounting_hole_checks_copper_and_failed_drill_leaves_no_output_set` |
 | `DRC_DRILL_COPPER` | `rule_coverage::all_copper_and_mechanical_pairs_detect_overlap_and_repair` |
+| `DRC_BOARD_KEEPOUT` | `primitives::selective_keepout_uses_layer_and_object_type` and [W08-20](workflow-matrix.md#w08-20) |
 | `DRC_FOOTPRINT_KEEPOUT` | `library_import::footprint_rules_and_process_artwork_follow_the_placed_component` |
 | `DRC_HOLE_CLEARANCE` | `fabrication_rules::hole_spacing_threshold_and_repair` |
 | `DRC_HOLE_CLEARANCE` | `rule_coverage::all_copper_and_mechanical_pairs_detect_overlap_and_repair` |
@@ -244,7 +245,7 @@ Linux CI compares the reference row sets, registry, engine literals, live scenar
 
 | Declaration | Reviewed members |
 | --- | --- |
-| `Board` | `graphics legend id outline copper_layers pours via_tenting mounting_holes` |
+| `Board` | `primitives fixed_copper graphics legend id outline copper_layers pours via_tenting mounting_holes` |
 | `Pcb` | `id revision board components pads nets tracks vias applied_constraints` |
 | `BoardGraphic` | `material id bottom triangles` |
 | `GraphicMaterial` | `Overlay Copper SolderMask` |

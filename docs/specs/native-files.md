@@ -214,3 +214,7 @@ Footprint details field 7 also stores optional closed native point lists `assemb
 ### PCB fills and solid regions · 2026-12-16
 
 Each [fixed copper object](fixed-copper.md) adds a required record with tag 49 in `Board/Data`. The record ID is the shape ID. Fields 1 and 2 are u16 kind (1 fill, 2 solid region) and existing layer code (1 top, 2 bottom). Field 3 stores ordered native points without a repeated closing point. Fills have four vertices starting with a horizontal edge. Field 4 is the lock boolean. Optional field 5 holds the assigned net UUID. Absence means No Net. Files without these records retain their original representation. Older builds may reject boards containing these records.
+
+### Direct PCB geometry · 2026-12-16
+
+Board/Data record 40 uses field 8 for plans containing patterned pours instead of field 3, and field 9 for nonempty board primitive lists. Both use required JSON payloads (wire 5). See [patterned pours](../adr/0043-patterned-pours.md) and [board primitives](../adr/0044-board-primitives.md). Omission preserves the earlier default. Free vias remain regular via records. Older builds lacking these required fields cannot safely edit these boards.

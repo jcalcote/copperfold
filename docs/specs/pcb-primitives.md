@@ -43,3 +43,7 @@ Reviewed 2026-12-16. Altium [text objects](https://www.altium.com/documentation/
 - Place → Solder Mask Opening or Paste Mask Opening. Copperfold provides explicit commands for these positive apertures. Choose face, width, height and rectangle or round/oval. Placement reveals the relevant process layer. No electrical net or hole is created. Check the corresponding mask and paste layers in the output job.
 
 MCP uses kinds text, dimension, mask and paste. Text has one anchor, text, rotation in degrees and mirror_x and mirror_y flags. Dimension has three points on the mechanical face. Width sets stroke thickness on annotations. Apertures use a single center point, top or bottom face, width, height and rectangular flag. See the schema in tools/list.
+
+## Interactive route pickup
+
+Reviewed 2026-12-16 against [Altium interactive routing](https://www.altium.com/documentation/altium-designer/pcb/routing/interactive). Assigned free pads participate in pad-center pickup, completion, route selection boundaries and via-in-pad protection. Assigned fixed line and arc strokes accept route pickup on their centerlines. They remain independent of routed-track cleanup. Deliberately unassigned primitives do not supply a routing net. Do not assume that moving a free object drags attached routes. Review connectivity after changes.

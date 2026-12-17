@@ -111,3 +111,7 @@ Clipping applies to the printed area of strokes, dots, designators and filled ar
 [Altium pads and vias](https://www.altium.com/documentation/altium-designer/pcb/pads-vias), reviewed 2026-12-13, describes face-specific tenting and separate mask and paste controls. Copperfold takes new routing via defaults from the board and retains each placed via's flags. Tenting suppresses that via's own flash. Other overlapping openings remain.
 
 In **Design → Mounting Holes…**, select a hole, choose **Top** and **Bottom** under **Solder mask openings**, then **Apply Changes**. New holes in this dialog start open on both sides. A checked face creates a circular opening at drill diameter plus twice the face expansion. The same openings enter sliver checks. They add no copper or paste. The dedicated dialog is a Copperfold shortcut for this mechanical case. For compatibility, omitting the optional top/bottom pair `mask_open` in `eda.pcb_set_mounting_hole` preserves an existing hole or creates a closed one.
+
+### Board primitives · 2026-12-16
+
+See [direct PCB placement](pcb-primitives.md). Enable mechanical_1 explicitly to plot mechanical strokes, annotations and dimensions independently. Board outlines include internal routed profiles. Free plated pads share the plated drill file. Surface paste, mask windows and overlay strings use their respective side-specific job outputs. Recheck board profile closure and polarity after adding physical voids.

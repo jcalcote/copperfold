@@ -12,7 +12,7 @@ pub fn routed_connection(
     single_layer: Option<u64>,
 ) -> Vec<Id> {
     let shapes = copper(state);
-    let pads: HashSet<_> = state.pcb.pads.iter().map(|p| p.id).collect();
+    let pads: HashSet<_> = state.pcb.terminal_pad_ids().collect();
     let vias: HashSet<_> = state.pcb.vias.iter().map(|v| v.id).collect();
     let selected: Vec<_> = shapes
         .iter()
