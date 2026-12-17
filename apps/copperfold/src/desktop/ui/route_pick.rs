@@ -7,6 +7,7 @@ pub(super) struct RouteTarget {
     pub position: Point,
     pub layer: Layer,
     pub kind: &'static str,
+    connection: Option<Connection>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -15,6 +16,197 @@ pub(super) enum WidthMode {
     Preferred,
     Maximum,
     User,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) struct Connection {
+    net: Id,
+    start: Point,
+    end: Point,
+}
+
+impl Connection {
+    fn reversed(self) -> Self {
+        Self {
+            start: self.end,
+            end: self.start,
+            ..self
+        }
+    }
+
+    fn next(self, lines: &[(Id, Point, Point)]) -> Option<Self> {
+        let mut outbound = lines.iter().filter_map(|&(net, a, b)| {
+            if net != self.net {
+                return None;
+            }
+            let end = if a == self.start {
+                b
+            } else if b == self.start {
+                a
+            } else {
+                return None;
+            };
+            Some(Self {
+                net,
+                start: self.start,
+                end,
+            })
+        });
+        let first = outbound.next()?;
+        if first == self {
+            return outbound.next();
+        }
+        let after_current = outbound
+            .find(|line| *line == self)
+            .and_then(|_| outbound.next());
+        after_current.or(Some(first))
+    }
+}
+
+fn nearest_line(
+    lines: &[(Id, Point, Point)],
+    hidden: &HashSet<Id>,
+    pointer: Pos2,
+    screen: impl Fn(Point) -> Pos2,
+) -> Option<Connection> {
+    lines
+        .iter()
+        .filter(|(net, _, _)| !hidden.contains(net))
+        .filter_map(|&(net, start, end)| {
+            let (a, b) = (screen(start), screen(end));
+            let line = b - a;
+            let t = ((pointer - a).dot(line) / line.length_sq().max(f32::EPSILON)).clamp(0., 1.);
+            let distance = (a + t * line).distance_sq(pointer);
+            let conn = Connection { net, start, end };
+            (distance <= 5.0f32.powi(2))
+                .then_some((distance, if t > 0.5 { conn.reversed() } else { conn }))
+        })
+        .min_by(|(d, _), (e, _)| d.total_cmp(e))
+        .map(|(_, line)| line)
+}
+
+impl DesktopApp {
+    fn line_anchor(&self, state: &ProjectState, line: Connection) -> Option<RouteTarget> {
+        let net = state.pcb.nets.iter().find(|n| n.id == line.net)?;
+        let pad = eda_engine::geometry::lands(state).into_iter().find(|s| {
+            s.net_id == Some(line.net)
+                && s.shape.center() == line.start
+                && net.member_pad_ids.contains(&s.object_id)
+        })?;
+        let layer = [self.layer, pcb_workspace::other_layer(self.layer)]
+            .into_iter()
+            .find(|&l| {
+                self.pick_layer(l) && pad.layers & if l == Layer::TopCopper { 1 } else { 2 } != 0
+            })?;
+        Some(RouteTarget {
+            object: pad.object_id,
+            net: line.net,
+            position: line.start,
+            layer,
+            kind: "Connection",
+            connection: Some(line),
+        })
+    }
+
+    pub(super) fn start_route_at(&mut self, target: RouteTarget) {
+        self.layer = target.layer;
+        self.net = Some(target.net);
+        self.selection.replace(None);
+        self.route_line = target.connection;
+        self.set_width_mode(self.width_mode);
+        if self.pickup_width
+            && let Some(track) = self
+                .state
+                .as_ref()
+                .and_then(|s| s.pcb.tracks.iter().find(|t| t.id == target.object))
+        {
+            self.width = selection::width_mm(track.width);
+            self.picked_width = true;
+            self.status = format!(
+                "Picked up {} mm from track · 3 changes width source",
+                self.width
+            );
+        }
+        self.path.push(target.position);
+        if self.route_line.is_some() {
+            self.status =
+                "Connection selected · 9 swap ends · 7 next connection · Ctrl+click complete"
+                    .into();
+        }
+    }
+
+    pub(super) fn change_connection(&mut self, swap: bool) {
+        if self.path.len() != 1 || !self.route_legs.is_empty() {
+            self.status = "Choose a connection before placing the first segment".into();
+            return;
+        }
+        let (Some(state), Some(net)) = (&self.state, self.net) else {
+            return;
+        };
+        if !self.view_connections || self.hidden_connections.contains(&net) {
+            self.status = "Connections are hidden".into();
+            return;
+        }
+        let start = self.path[0];
+        let selected = self.route_line.filter(|l| l.start == start && l.net == net);
+        let line = match (selected, swap) {
+            (Some(line), true) => Some(line.reversed()),
+            (Some(line), false) => line.next(&self.ratsnest),
+            (None, _) => Connection {
+                net,
+                start,
+                end: start,
+            }
+            .next(&self.ratsnest)
+            .map(|line| if swap { line.reversed() } else { line }),
+        };
+        let Some(line) = line else {
+            self.status = "No other connection leaves this pad".into();
+            return;
+        };
+        let Some(anchor) = self.line_anchor(state, line) else {
+            self.status = "Connection start is on a hidden layer".into();
+            return;
+        };
+        self.layer = anchor.layer;
+        self.path[0] = anchor.position;
+        self.route_line = Some(line);
+        self.status = if swap {
+            "Routing from the other end"
+        } else {
+            "Next connection selected"
+        }
+        .into();
+    }
+
+    pub(super) fn show_connection(
+        &self,
+        painter: &egui::Painter,
+        view: &View,
+        pointer: Option<Pos2>,
+    ) {
+        if let Some(line) = self.route_line
+            && self.tool == Tool::Route
+            && !self.path.is_empty()
+            && self.view_connections
+            && !self.hidden_connections.contains(&line.net)
+        {
+            let to = view.screen(line.end);
+            let from = pointer
+                .filter(|p| view.rect.contains(*p))
+                .unwrap_or_else(|| view.screen(*self.path.last().unwrap()));
+            painter.line_segment(
+                [from, to],
+                Stroke::new(1.0, Color32::from_rgb(177, 227, 223)),
+            );
+            painter.circle_stroke(to, 9., Stroke::new(1.5, Color32::LIGHT_GREEN));
+            painter.circle_stroke(
+                view.screen(line.start),
+                6.,
+                Stroke::new(1.5, Color32::YELLOW),
+            );
+        }
+    }
 }
 
 impl WidthMode {
@@ -72,6 +264,7 @@ fn completion_target(
 impl DesktopApp {
     pub(super) fn set_width_mode(&mut self, mode: WidthMode) {
         let previous = self.width.clone();
+        self.picked_width = false;
         self.width_mode = mode;
         if mode == WidthMode::User {
             self.width.clone_from(&self.user_width);
@@ -112,7 +305,14 @@ impl DesktopApp {
             ),
             None => (self.path[0], self.layer),
         };
-        let Some(target) = completion_target(state, net, start, first, self.layer, cursor) else {
+        let goal = self
+            .route_line
+            .filter(|line| line.net == net && line.start == start)
+            .map(|line| line.end);
+        let Some(target) =
+            completion_target(state, net, start, first, self.layer, goal.unwrap_or(cursor))
+                .filter(|p| goal.is_none_or(|end| end == *p))
+        else {
             self.status = "No unconnected destination pad on this layer".into();
             return;
         };
@@ -124,8 +324,7 @@ impl DesktopApp {
             };
             if eda_engine::commands::legal_route_completion(state, &cmd) {
                 if self.execute_result(cmd) {
-                    self.path.clear();
-                    self.route_legs.clear();
+                    self.clear_draft();
                     self.status = "Connection completed".into();
                 }
                 return;
@@ -190,6 +389,7 @@ impl DesktopApp {
                             position,
                             layer,
                             kind,
+                            connection: None,
                         },
                         gap,
                     );
@@ -220,6 +420,7 @@ impl DesktopApp {
                                 position,
                                 layer: t.layer,
                                 kind: "Track",
+                                connection: None,
                             },
                             gap,
                         )
@@ -233,12 +434,113 @@ impl DesktopApp {
                     .then((a.layer != self.layer).cmp(&(b.layer != self.layer)))
             })
             .map(|(target, _)| target)
+            .or_else(|| {
+                if !starting || self.tool != Tool::Route || !self.view_connections {
+                    return None;
+                }
+                let line = nearest_line(&self.ratsnest, &self.hidden_connections, pointer, |p| {
+                    view.screen(p)
+                })?;
+                self.line_anchor(state, line)
+            })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn connection_hit_tracks_zoom_visibility_and_nearest_end() {
+        let net = Id::new_v4();
+        let other = Id::new_v4();
+        let start = Point::new(0, 0);
+        let end = Point::new(100, 0);
+        let third = Point::new(0, 100);
+        let lines = [
+            (net, start, end),
+            (other, start, third),
+            (net, third, start),
+        ];
+        let first = Connection { net, start, end };
+        let next = Connection {
+            net,
+            start,
+            end: third,
+        };
+        for scale in [0.5, 1., 3.] {
+            let at = |x, y, hidden: &HashSet<Id>| {
+                nearest_line(&lines, hidden, Pos2::new(x * scale, y), |p| {
+                    Pos2::new(p.x as f32 * scale, p.y as f32 * scale)
+                })
+            };
+            let all = HashSet::new();
+            assert_eq!(at(24., 4., &all), Some(first));
+            assert_eq!(at(70., 0., &all), Some(first.reversed()));
+            assert_eq!(at(24., 7., &all), None);
+            assert_eq!(at(24., 1., &HashSet::from([net])), None);
+        }
+        assert_eq!(first.next(&lines), Some(next));
+        assert_eq!(next.next(&lines), Some(first));
+        assert_eq!(first.reversed().next(&lines), None);
+    }
+
+    #[test]
+    fn connection_pickup_reverses_before_a_waypoint_and_restores_width_after_cancel() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("power_io.edaproj");
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/power_io_routed/power_io.edaproj");
+        let mut state = eda_format::project_io::load_project(&fixture).unwrap();
+        let net = state
+            .pcb
+            .nets
+            .iter()
+            .find(|n| n.name == "VIN12")
+            .unwrap()
+            .id;
+        state.pcb.tracks.retain(|t| t.net_id != net);
+        eda_format::project_io::save_all(&path, &state).unwrap();
+        let host = Host::start(&path, SessionMode::Visible).unwrap();
+        let mut app = DesktopApp::new(Client::attach(&path).unwrap(), Some(host));
+        app.tab = Tab::Pcb;
+        app.tool = Tool::Route;
+        app.view_connections = true;
+        app.view_top_copper = true;
+        app.layer = Layer::TopCopper;
+        let (_, start, end) = app.ratsnest[0];
+        let line = Connection { net, start, end };
+        let target = app.line_anchor(&state, line).unwrap();
+        let track = &state.pcb.tracks[0];
+        app.pickup_width = true;
+        app.user_width = "0.75".into();
+        app.width_mode = WidthMode::User;
+        app.start_route_at(RouteTarget {
+            net: track.net_id,
+            object: track.id,
+            kind: "Track",
+            position: track.vertices[0],
+            layer: track.layer,
+            connection: None,
+        });
+        assert_eq!(app.width, selection::width_mm(track.width));
+        assert!(app.picked_width);
+        assert!(app.finish_connection_stage());
+        app.start_route_at(target);
+        assert_eq!(app.width, "0.75");
+        assert!(!app.picked_width);
+        assert_eq!(app.path, [start]);
+        app.change_connection(true);
+        assert_eq!(app.path, [end]);
+        assert_eq!(app.route_line, Some(line.reversed()));
+        app.path.push(Point::new(4, 5));
+        app.change_connection(true);
+        assert_eq!(app.path, [end, Point::new(4, 5)]);
+        assert!(app.finish_connection_stage());
+        assert_eq!(app.route_line, None);
+        assert!(app.path.is_empty());
+        assert_eq!(app.state.as_ref().unwrap().pcb.tracks, state.pcb.tracks);
+    }
 
     #[test]
     fn completion_excludes_connected_copper_and_other_nets() {

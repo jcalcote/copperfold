@@ -432,6 +432,9 @@ pub struct DesktopApp {
     via_drill: String,
     size_picker: Option<route_sizes::Picker>,
     snap_to_copper: bool,
+    route_line: Option<route_pick::Connection>,
+    pickup_width: bool,
+    picked_width: bool,
     constraint_net: Option<Id>,
     constraint_rule: String,
     constraint_value: String,
@@ -671,6 +674,9 @@ impl DesktopApp {
             via_drill: "0.3".into(),
             size_picker: None,
             snap_to_copper: true,
+            route_line: None,
+            pickup_width: false,
+            picked_width: false,
             constraint_net: None,
             constraint_rule: "DRC_CLEARANCE".into(),
             constraint_value: "0.20".into(),
@@ -1012,8 +1018,7 @@ impl DesktopApp {
         self.command_help = false;
         self.panes.probe = None;
         self.selection.replace(None);
-        self.path.clear();
-        self.route_legs.clear();
+        self.clear_draft();
         self.tool = Tool::Select;
         self.dragging = false;
         self.wire_segment_drag = None;
@@ -1171,10 +1176,16 @@ impl DesktopApp {
         }
     }
 
+    fn clear_draft(&mut self) {
+        self.path.clear();
+        self.route_legs.clear();
+        self.route_line = None;
+        self.picked_width = false;
+    }
+
     fn commit_path(&mut self) {
         if self.path.len() < 2 {
-            self.path.clear();
-            self.route_legs.clear();
+            self.clear_draft();
             return;
         }
         let vertices = self.path.iter().copied().map(coordinate).collect();
@@ -1195,8 +1206,7 @@ impl DesktopApp {
         {
             return;
         }
-        self.path.clear();
-        self.route_legs.clear();
+        self.clear_draft();
     }
 
     fn conflict_mode(&self) -> ConflictMode {
@@ -1302,7 +1312,7 @@ impl DesktopApp {
                 return;
             }
         } else {
-            self.status = "Click a pad, via or track to begin routing".into();
+            self.status = "Click copper or a connection line to begin routing".into();
             return;
         }
         self.layer = if self.layer == Layer::TopCopper {
@@ -2847,9 +2857,14 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                     ui.checkbox(&mut self.zero_miter, "Allow 90° slide corners").on_hover_text("Let the two adjoining legs meet when a sliding segment runs out of length.");
                     if self.tool == Tool::Route {
                         ui.checkbox(&mut self.snap_to_copper, "Snap to routed copper and pads");
+                        ui.checkbox(&mut self.pickup_width,"Pickup From Existing Routes").on_hover_text("Start with the width of the track you click. The next pad start uses the selected source.");
                         let mut mode = self.width_mode;
                         egui::ComboBox::from_label("Width source (3)")
-                            .selected_text(mode.label())
+                            .selected_text(if self.picked_width {
+                                "Picked up"
+                            } else {
+                                mode.label()
+                            })
                             .show_ui(ui, |ui| {
                                 for choice in route_pick::WidthMode::ALL {
                                     ui.selectable_value(&mut mode, choice, choice.label());
@@ -2862,6 +2877,7 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                         let previous = self.width.clone();
                         if ui.text_edit_singleline(&mut self.width).changed() {
                             self.freeze_width(previous);
+                            self.picked_width = false;
                             self.width_mode = route_pick::WidthMode::User;
                             self.user_width.clone_from(&self.width);
                         }
@@ -4324,6 +4340,7 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
             if self.graphic_canvas(ui, &response, &painter, &view, &state) {
                 return;
             }
+            self.show_connection(&painter, &view, preview_pointer);
             if let Some(target) = copper_target {
                 let center = view.screen(target.position);
                 let color = if self.path.is_empty() || Some(target.net) == self.net {
@@ -4933,12 +4950,7 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                         if let Some(target) = copper_target {
                             let (target_net, target_point) = (target.net, target.position);
                             if self.path.is_empty() {
-                                self.layer = target.layer;
-                                self.net = Some(target_net);
-                                self.selection.replace(None);
-                                self.status = format!("Routing · {}", self.conflict_mode().label());
-                                self.set_width_mode(self.width_mode);
-                                self.path.push(target_point);
+                                self.start_route_at(target);
                             } else if self.net == Some(target_net)
                                 && self.path.first() != Some(&target_point)
                             {
@@ -4948,7 +4960,8 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                                 self.status = "Copper belongs to a different net".into();
                             }
                         } else if self.path.is_empty() {
-                            self.status = "Click a pad, via or track to begin routing".into();
+                            self.status =
+                                "Click copper or a connection line to begin routing".into();
                         } else {
                             self.append_path(point);
                         }
@@ -5170,8 +5183,7 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                 if self.tool != Tool::Select {
                     self.tool = Tool::Select;
                     self.placement_paused = false;
-                    self.path.clear();
-                    self.route_legs.clear();
+                    self.clear_draft();
                 }
             }
         }
@@ -5283,8 +5295,7 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
         self.placement_catalog = None;
         self.sourcing = Default::default();
         self.preview_pin = None;
-        self.path.clear();
-        self.route_legs.clear();
+        self.clear_draft();
         self.tab = Tab::Schematic;
         self.documents = Documents::default();
         self.panes = Default::default();
@@ -5359,6 +5370,10 @@ impl DesktopApp {
                 .collect();
         } else {
             self.path.pop();
+            if self.path.is_empty() {
+                self.route_line = None;
+                self.picked_width = false;
+            }
         }
     }
     fn pause_properties(&mut self) {
@@ -5397,8 +5412,7 @@ impl DesktopApp {
         if self.tool == Tool::Wire {
             self.commit_path();
         } else {
-            self.path.clear();
-            self.route_legs.clear();
+            self.clear_draft();
             self.status = "Connection dropped · choose another start point".into();
         }
         true
@@ -5519,8 +5533,7 @@ impl DesktopApp {
             self.jump_marker = None;
             self.diagnostics.marker = None;
             self.pcb_ui.clear_gesture();
-            self.path.clear();
-            self.route_legs.clear();
+            self.clear_draft();
             self.dragging = false;
             self.wire_vertex_drag = None;
             self.wire_segment_drag = None;
@@ -7881,7 +7894,7 @@ fn pcb_copper_color(layer: Layer) -> Color32 {
 }
 
 fn ratsnest(state: &ProjectState) -> Vec<(Id, Point, Point)> {
-    use eda_engine::geometry::{Shape, copper};
+    use eda_engine::geometry::copper;
     let shapes = copper(state);
     let mut lines = Vec::new();
     for net in &state.pcb.nets {
@@ -7892,14 +7905,7 @@ fn ratsnest(state: &ProjectState) -> Vec<(Id, Point, Point)> {
             if !net.member_pad_ids.contains(&shape.object_id) {
                 continue;
             }
-            let (x, y) = match shape.shape {
-                Shape::Circle(p, _) => (p.x, p.y),
-                Shape::Rect(a, b) | Shape::RoundedRect(a, b, _) => {
-                    ((a.x + b.x) * 0.5, (a.y + b.y) * 0.5)
-                }
-                Shape::Capsule(..) => continue,
-            };
-            pads.push((Point::new(x.round() as i64, y.round() as i64), group));
+            pads.push((shape.shape.center(), group));
         }
         // Join the closest pair of still-disconnected pad islands.
         loop {

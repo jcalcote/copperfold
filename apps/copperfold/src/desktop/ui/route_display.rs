@@ -164,7 +164,7 @@ impl DesktopApp {
             match self.tool {
                 Tool::Probe => "Cross Probe · click a pin or pad".into(),
                 Tool::Wire => self.wire_status(),
-                Tool::Route => "Interactive Routing · choose a pad, via or track".into(),
+                Tool::Route => "Interactive Routing · choose copper or a connection line".into(),
                 Tool::Component => {
                     "Place Component · Space rotates · X/Y mirror · Tab edits properties".into()
                 }
@@ -231,7 +231,7 @@ impl DesktopApp {
                         ]
                     } else if self.path.is_empty() {
                         &[
-                            ("Click", "Choose start copper"),
+                            ("Click", "Choose copper or connection line"),
                             ("Shift+R", "Change conflict mode"),
                             ("Esc", "Leave routing"),
                         ]
@@ -239,6 +239,8 @@ impl DesktopApp {
                         &[
                             ("Click", "Place route"),
                             ("Ctrl+click", "Complete connection"),
+                            ("9", "Swap connection ends"),
+                            ("7", "Next connection at start"),
                             ("3", "Cycle track width"),
                             ("4", "Cycle via size"),
                             ("Shift+W", "Choose width"),
@@ -300,7 +302,9 @@ impl DesktopApp {
                             "Space" => routing || moving || self.tool == Tool::Wire,
                             "Backspace" => routing || self.tool == Tool::Wire,
                             "Shift+Space" | "Shift+E" if self.tool == Tool::Wire => true,
-                            "3"
+                            "9"
+                            | "7"
+                            | "3"
                             | "4"
                             | "Shift+W"
                             | "Shift+V"
@@ -324,6 +328,8 @@ impl DesktopApp {
         if let Some(key) = chosen {
             self.command_help = false;
             match key {
+                "9" => self.change_connection(true),
+                "7" => self.change_connection(false),
                 "3" => self.set_width_mode(self.width_mode.next()),
                 "4" => self.cycle_via_mode(),
                 "Shift+W" => self.choose_width(),

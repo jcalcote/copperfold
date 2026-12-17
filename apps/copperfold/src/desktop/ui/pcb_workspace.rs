@@ -266,6 +266,12 @@ impl DesktopApp {
                 self.choose_via();
                 return;
             }
+            for (binding, swap) in [(egui::Key::Num9, true), (egui::Key::Num7, false)] {
+                if key(egui::Modifiers::NONE, binding) {
+                    self.change_connection(swap);
+                    return;
+                }
+            }
             if key(egui::Modifiers::NONE, egui::Key::Num4) {
                 self.cycle_via_mode();
                 return;
