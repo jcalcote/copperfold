@@ -10,6 +10,8 @@ fn cell(l: Layer, q: Point) -> Cell {
 }
 #[derive(Default, Debug, Serialize)]
 pub struct Metrics {
+    /// Layer mask, x and y in mm, estimated lanes, demand, conflict history.
+    pub hotspots: Vec<(u64, i64, i64, u8, usize, usize)>,
     pub sampled_cells: usize,
     pub scarce_escapes: usize,
     pub bottlenecks: usize,
@@ -74,7 +76,7 @@ impl Pressure {
                 continue;
             }
             let mut cells = HashMap::<Cell, u8>::new();
-            let exits = maze::Map::new(s, t.net, &t.layers).survey(
+            let exits = maze::Map::new(s, t.net, &t.layers, req).survey(
                 [t.start, t.end],
                 u(req.grid_um),
                 |l, q, n| {
@@ -237,10 +239,30 @@ impl Solver<'_> {
             let Some((_, mut ends)) = endpoints(&trial.state, t)? else {
                 continue;
             };
-            let owners = trial.owners(self.tasks, &frozen, pass);
-            let mut map = maze::Map::new(&trial.state, t.net, &t.layers);
+            let custom = self.req.retries.get(pass - 1);
+            let owners = if custom.is_some_and(|r| !r.displace) {
+                HashMap::new()
+            } else {
+                trial.owners(self.tasks, &frozen, pass)
+            };
+            let mut map = maze::Map::with_fallback(
+                &trial.state,
+                t.net,
+                &t.layers,
+                self.req,
+                custom.and_then(|r| r.fallback_um),
+            );
             let mut req = self.req.clone();
-            if i == first {
+            if let Some(r) = custom {
+                req.grid_um = r.grid_um;
+                req.max_nodes = r.max_nodes;
+                if r.reverse {
+                    ends.reverse()
+                }
+                if r.via_miser {
+                    req.strategy = Strategy::ViaMiser
+                }
+            } else if i == first {
                 // Reverse to try the other terminal's lattice. Subsequent
                 // negotiations alternate endpoints and refine the pitch.
                 if pass % 2 == 1 {
@@ -301,7 +323,7 @@ impl Solver<'_> {
                 let Ok(Some((_, ends))) = endpoints(&candidate.state, t) else {
                     continue;
                 };
-                let mut map = maze::Map::new(&candidate.state, t.net, &t.layers);
+                let mut map = maze::Map::new(&candidate.state, t.net, &t.layers, self.req);
                 map.bias = Bias {
                     field: Some(&self.pressure),
                     polish: true,
@@ -380,6 +402,10 @@ pub(super) fn solve(
         passes: 1,
         ..Default::default()
     };
+    if req.analysis_only {
+        order.clear();
+        result.passes = 0;
+    }
     for (k, &i) in order.iter().enumerate() {
         let t = &tasks[i];
         publish(Update {
@@ -434,7 +460,12 @@ pub(super) fn solve(
         }
     }
     let mut joined = connectivity(&current.state, tasks);
-    'rounds: for pass in 1..req.passes as usize {
+    let passes = if req.retries.is_empty() {
+        req.passes as usize
+    } else {
+        req.retries.len() + 1
+    };
+    'rounds: for pass in 1..passes {
         let pending: Vec<_> = order
             .iter()
             .copied()
@@ -501,6 +532,14 @@ pub(super) fn solve(
         .values()
         .filter(|v| v.history > 0)
         .count();
+    solver.stats.hotspots = solver
+        .pressure
+        .cells
+        .iter()
+        .filter(|(_, v)| v.history > 0 || v.demand > v.lanes as usize)
+        .map(|(&(l, x, y), v)| (l, x, y, v.lanes, v.demand, v.history))
+        .collect();
+    solver.stats.hotspots.sort_unstable();
     result.optimization = Some(solver.stats);
     result.proposals = current.proposals();
     summarize(base, &current.state, tasks, &reasons, &mut result);
@@ -603,6 +642,7 @@ fn polish_removes_obsolete_layer_changes() {
         priority: 0,
         layers: vec![Layer::TopCopper, Layer::BottomCopper],
         reason: None,
+        nearby: vec![],
     };
     let mut blocked = base.clone();
     blocked.pcb.board.fixed_copper.push(FixedCopper {
@@ -616,7 +656,7 @@ fn polish_removes_obsolete_layer_changes() {
             Point::new(u(25000), u(29650)),
         ),
     });
-    let p = maze::Map::new(&blocked, net, &t.layers)
+    let p = maze::Map::new(&blocked, net, &t.layers, &req)
         .search(ends, 0, &req, &mut || true)
         .unwrap();
     let mut layout = Layout {

@@ -18,11 +18,19 @@ struct Region {
     track: bool,
     via: bool,
 }
+struct Transition {
+    mask: u64,
+    diameter: i64,
+    returns: Option<(i64, Vec<Point>)>,
+}
 struct Plane {
     layer: Layer,
     rules: RuleSettings,
     width: i64,
     angle: Option<u16>,
+    valid: bool,
+    references: Vec<(Layer, Id)>,
+    isolation: i64,
 }
 pub(super) struct Map<'a> {
     s: &'a ProjectState,
@@ -32,7 +40,7 @@ pub(super) struct Map<'a> {
     outline: Vec<P>,
     regions: Vec<Region>,
     planes: Vec<Plane>,
-    transitions: HashMap<(usize, usize), (u64, i64)>,
+    transitions: HashMap<(usize, usize), Transition>,
     radius: i64,
     pub(super) bias: super::global::Bias<'a>,
 }
@@ -40,7 +48,16 @@ fn ring(v: &[Point]) -> Vec<P> {
     v.iter().copied().map(P::from).collect()
 }
 impl<'a> Map<'a> {
-    pub(super) fn new(s: &'a ProjectState, net: Id, layers: &[Layer]) -> Self {
+    pub(super) fn new(s: &'a ProjectState, net: Id, layers: &[Layer], req: &Request) -> Self {
+        Self::with_fallback(s, net, layers, req, None)
+    }
+    pub(super) fn with_fallback(
+        s: &'a ProjectState,
+        net: Id,
+        layers: &[Layer],
+        req: &Request,
+        fallback: Option<u32>,
+    ) -> Self {
         let b = &s.pcb.board;
         let mut copper = geometry::copper(s);
         for h in geometry::nonplated_holes(s) {
@@ -92,13 +109,64 @@ impl<'a> Map<'a> {
                 })
             }
         }
+        let power = req.power.iter().find(|r| r.net == net);
+        let timed: Vec<_> = b
+            .timing
+            .paths
+            .iter()
+            .filter(|t| super::electrical::includes(s, t, net))
+            .collect();
         let planes: Vec<_> = layers
             .iter()
             .map(|&layer| {
                 let rules = checks::physical::settings(s, net, layer.bit());
+                let mut valid = true;
+                let mut references = vec![];
+                let mut specified = None;
+                let mut isolation = 0;
+                for path in &timed {
+                    if path.parallel_um.is_some() {
+                        isolation = isolation.max(path.proximity_um.map(u).unwrap_or_default());
+                    }
+                    if path.profile.is_empty() {
+                        continue;
+                    }
+                    let Some(profile) = b
+                        .timing
+                        .profiles
+                        .iter()
+                        .find(|p| p.name == path.profile && p.layer == layer)
+                    else {
+                        valid = false;
+                        continue;
+                    };
+                    if let Some(w) = profile.width_um {
+                        valid &= specified.is_none_or(|v| v == u(w));
+                        specified = Some(u(w));
+                    }
+                    if let Some(r) = profile.reference.zip(profile.reference_net) {
+                        references.push(r)
+                    }
+                }
+                let minimum = rules
+                    .default_track_width
+                    .max(power.map_or(0, |v| u(v.width_um)));
+                let implicit = rules.default_track_width == 0
+                    && rules.preferred_track_width.unwrap_or_default() == 0;
+                let width = specified.unwrap_or_else(|| {
+                    if implicit && let Some(w) = fallback {
+                        u(w).max(minimum)
+                    } else {
+                        crate::planning::route_width(&rules).max(minimum)
+                    }
+                });
+                valid &= width >= minimum && rules.maximum_track_width.is_none_or(|v| width <= v);
                 Plane {
                     layer,
-                    width: crate::planning::route_width(&rules),
+                    width,
+                    valid,
+                    references,
+                    isolation,
                     rules,
                     angle: b
                         .routing
@@ -113,16 +181,54 @@ impl<'a> Map<'a> {
         let mut transitions = HashMap::new();
         for (i, p) in planes.iter().enumerate() {
             for (j, q) in planes.iter().enumerate() {
-                if i == j {
+                if i == j || !p.valid || !q.valid || timed.iter().any(|p| p.max_vias == Some(0)) {
                     continue;
                 }
                 let mask = b.expand(b.transition(p.layer, q.layer));
-                if let Ok((diameter, _)) = checks::via::size(
+                if let Ok((diameter, drill)) = checks::via::size(
                     &checks::physical::settings(s, net, mask),
                     p.width,
                     checks::via::SizeMode::Preferred,
                 ) {
-                    transitions.insert((i, j), (mask, diameter));
+                    if power.is_some_and(|v| v.via_ma < v.load_ma || drill < u(v.min_drill_um)) {
+                        continue;
+                    }
+                    let returns = timed
+                        .iter()
+                        .filter_map(|t| t.return_um)
+                        .min()
+                        .map(|radius| {
+                            let fill = crate::pours::fill(s);
+                            let contacts = s
+                                .pcb
+                                .vias
+                                .iter()
+                                .filter(|via| {
+                                    !p.references.is_empty()
+                                        && !q.references.is_empty()
+                                        && p.references.iter().chain(&q.references).all(
+                                            |&(l, n)| {
+                                                via.net_id == n
+                                                    && fill.iter().any(|island| {
+                                                        island.net == n
+                                                            && island.bit == l.bit()
+                                                            && island.contacts.contains(&via.id)
+                                                    })
+                                            },
+                                        )
+                                })
+                                .map(|via| via.position)
+                                .collect();
+                            (u(radius), contacts)
+                        });
+                    transitions.insert(
+                        (i, j),
+                        Transition {
+                            mask,
+                            diameter,
+                            returns,
+                        },
+                    );
                 }
             }
         }
@@ -159,16 +265,33 @@ impl<'a> Map<'a> {
         mut hit: impl FnMut(usize),
     ) -> Option<f64> {
         let p = &self.planes[i];
+        if !p.valid {
+            return None;
+        }
         let via = target.is_some();
         let (mask, shape) = if let Some(j) = target {
-            let &(mask, d) = self.transitions.get(&(i, j))?;
-            (mask, Shape::Circle(a.into(), d as f64 / 2.))
+            let tr = self.transitions.get(&(i, j))?;
+            if let Some((radius, contacts)) = &tr.returns
+                && !contacts
+                    .iter()
+                    .any(|q| ((a.x - q.x) as f64).hypot((a.y - q.y) as f64) <= *radius as f64)
+            {
+                return None;
+            }
+            (tr.mask, Shape::Circle(a.into(), tr.diameter as f64 / 2.))
         } else {
             (
                 p.layer.bit(),
                 Shape::Capsule(a.into(), b.into(), p.width as f64 / 2.),
             )
         };
+        if !via
+            && p.references
+                .iter()
+                .any(|&(l, n)| n == self.net || !crate::pours::covers(self.s, l.bit(), n, shape))
+        {
+            return None;
+        }
         let gap = p.rules.copper_clearance;
         let (inside, edge) = geometry::board_distance(shape, &self.outline);
         if !inside || edge < p.rules.board_edge_clearance as f64 {
@@ -196,6 +319,7 @@ impl<'a> Map<'a> {
         for k in self.index.query(
             &c,
             self.radius
+                .max(p.isolation)
                 .max(gap + if self.bias.polish { u(750) } else { 0 })
                 .max(p.rules.drill_copper_clearance),
         ) {
@@ -216,6 +340,11 @@ impl<'a> Map<'a> {
                 return None;
             }
             nearest = nearest.min(d - limit as f64);
+        }
+        // Proximity is a soft preference. The measured parallel length,
+        // not an arbitrary all-direction keepout, determines final legality.
+        if p.isolation > 0 && nearest < p.isolation as f64 {
+            cost += f64::from(self.s.pcb.board.routing.planning.costs.congestion) * 5.
         }
         Some(cost + self.bias.price(p.layer, b, nearest))
     }
@@ -367,6 +496,15 @@ impl Map<'_> {
         let [start, end] = ends;
         let a = start.position;
         let b = end.position;
+        let max_vias = s
+            .pcb
+            .board
+            .timing
+            .paths
+            .iter()
+            .filter(|t| super::electrical::includes(s, t, map.net))
+            .filter_map(|p| p.max_vias)
+            .fold(u32::from(req.max_vias), u32::min) as u8;
         let step = u(req.grid_um);
         let at = |n: Node| Point::new(a.x + i64::from(n.x) * step, a.y + i64::from(n.y) * step);
         let cost = &s.pcb.board.routing.planning.costs;
@@ -488,7 +626,7 @@ impl Map<'_> {
                         + extra,
                 );
             }
-            if n.dir < 8 && n.vias < req.max_vias {
+            if n.dir < 8 && n.vias < max_vias {
                 for j in 0..layers.len() {
                     if j != i
                         && let Some(extra) = map.edge(i, pos, pos, Some(j), |_| {})

@@ -1,5 +1,6 @@
 //! A batch is a revision-bound set of additions. Retry passes can discard
 //! their own speculative work, never a pre-route from the project.
+mod electrical;
 mod global;
 mod maze;
 use super::{Graph, Proposal, Scope, Terminal, graph, job, trial};
@@ -8,6 +9,30 @@ use eda_model::{Id, Layer, ProjectState, Track, Via};
 pub use global::Metrics;
 use serde::{Deserialize, Serialize};
 use std::{cmp::Reverse, collections::HashSet, time::Instant};
+
+/// Explicit retries after the initial main pass.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Retry {
+    #[serde(default)]
+    pub fallback_um: Option<u32>,
+    pub grid_um: u32,
+    pub max_nodes: usize,
+    pub reverse: bool,
+    pub displace: bool,
+    pub via_miser: bool,
+}
+/// Optional job-local capacity limits supplied by the board designer.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Power {
+    pub net: Id,
+    pub load_ma: u32,
+    pub width_um: u32,
+    pub rated_ma: u32,
+    pub via_ma: u32,
+    pub min_drill_um: u32,
+}
 
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -29,6 +54,10 @@ pub struct Request {
     pub max_vias: u8,
     pub passes: u8,
     pub cleanup: bool,
+    pub reverse_order: bool,
+    pub retries: Vec<Retry>,
+    pub analysis_only: bool,
+    pub power: Vec<Power>,
 }
 impl Default for Request {
     fn default() -> Self {
@@ -41,16 +70,22 @@ impl Default for Request {
             max_vias: 2,
             passes: 2,
             cleanup: true,
+            reverse_order: false,
+            retries: vec![],
+            analysis_only: false,
+            power: vec![],
         }
     }
 }
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Item {
     pub net: Id,
     pub name: String,
     pub start: Terminal,
     pub end: Terminal,
     pub reason: Option<String>,
+    #[serde(default)]
+    pub nearby: Vec<String>,
     #[serde(skip)]
     layers: Vec<Layer>,
     #[serde(skip)]
@@ -60,6 +95,8 @@ pub struct Item {
 pub struct Review {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub optimization: Option<Metrics>,
+    pub pairs: usize,
+    pub timed: usize,
     pub requested: usize,
     pub completed: usize,
     pub remaining: Vec<Item>,
@@ -137,7 +174,7 @@ fn route(
     };
     let n = s.pcb.nets.iter().find(|n| n.id == item.net).unwrap();
     let search = |reserve, live: &mut _| {
-        let mut map = maze::Map::new(s, item.net, &item.layers);
+        let mut map = maze::Map::new(s, item.net, &item.layers, req);
         map.bias = bias;
         map.search([start, end], reserve, req, live)
     };
@@ -212,19 +249,77 @@ fn summarize(
     reasons: &[Option<String>],
     result: &mut Review,
 ) {
-    let shapes = graph::shapes(state);
+    let index = super::Index::new(graph::shapes(state));
+    let shapes = &index.copper;
     let mut graphs = std::collections::HashMap::new();
     for (i, item) in tasks.iter().enumerate() {
         let g = graphs.entry(item.net).or_insert_with(|| {
             Graph::from_shapes(
                 state,
                 state.pcb.nets.iter().find(|n| n.id == item.net).unwrap(),
-                &shapes,
+                shapes,
             )
         });
         if !connected(g, item) {
             let mut missed = item.clone();
             missed.reason = reasons[i].clone().or_else(|| Some("Not attempted".into()));
+            let mut near = std::collections::BTreeSet::new();
+            for t in [item.start, item.end] {
+                use crate::geometry::{Copper, Shape, separation};
+                use eda_model::stack::native_um;
+                let layers = item.layers.iter().fold(0, |m, l| m | l.bit()) & t.layers;
+                let center = Shape::Circle(t.position.into(), 0.);
+                let nominal = crate::checks::physical::settings(state, item.net, layers);
+                let width = super::route_width(&nominal);
+                let probe = Copper {
+                    object_id: Id::nil(),
+                    layers,
+                    net_id: Some(item.net),
+                    shape: Shape::Circle(t.position.into(), width as f64 / 2.),
+                    drill: None,
+                    clearance: nominal.copper_clearance,
+                };
+                for k in index.query(&probe, native_um(1000)) {
+                    let c = &shapes[k];
+                    if c.net_id == Some(item.net)
+                        || separation(c.shape, center) > native_um(1000) as f64
+                    {
+                        continue;
+                    }
+                    let label = if let Some(pad) =
+                        state.pcb.pads.iter().find(|p| p.id == c.object_id)
+                        && let Some(part) = state
+                            .pcb
+                            .components
+                            .iter()
+                            .find(|p| p.id == pad.component_id)
+                    {
+                        format!("{}.{}", part.designator, pad.number)
+                    } else if let Some(n) = state.pcb.nets.iter().find(|n| Some(n.id) == c.net_id) {
+                        n.name.clone()
+                    } else {
+                        "Fixed copper".into()
+                    };
+                    let actual = separation(c.shape, probe.shape);
+                    let gap = crate::checks::physical::between(
+                        &state.pcb,
+                        &probe,
+                        c,
+                        c.clearance.max(probe.clearance),
+                    );
+                    if layers.count_ones() == 1 && actual < gap as f64 {
+                        near.insert(format!(
+                            "! {label} · nominal {:.0} µm track leaves {:.1} µm, needs {:.1} µm",
+                            width as f64 * 0.00254,
+                            actual * 0.00254,
+                            gap as f64 * 0.00254
+                        ));
+                    } else {
+                        near.insert(label);
+                    }
+                }
+            }
+            missed.nearby = near.into_iter().take(8).collect();
             result.remaining.push(missed);
         }
     }
@@ -261,6 +356,17 @@ pub fn review(
 ) -> Result<Review, String> {
     let now = Instant::now();
     let b = &s.pcb.board;
+    if req.retries.len() > 7
+        || req.retries.iter().any(|v| {
+            v.fallback_um.is_some_and(|w| !(1..=100000).contains(&w))
+                || !(50..=2000).contains(&v.grid_um)
+                || !(1..=250000).contains(&v.max_nodes)
+        })
+        || (!req.retries.is_empty() || req.analysis_only)
+            && req.strategy != Strategy::GloballyOptimizedMain
+    {
+        return Err("Use up to seven valid retry passes with Globally Optimized Main".into());
+    }
     if req.scope.guided
         || !(50..=2000).contains(&req.grid_um)
         || !(1..=8).contains(&req.passes)
@@ -270,7 +376,20 @@ pub fn review(
     {
         return Err("Check batch scope, signal layers and search limits".into());
     }
-    let report = job::scan(s, &req.scope, |_| live())?;
+    let mut power_ids = HashSet::new();
+    for v in &req.power {
+        if !power_ids.insert(v.net)
+            || !s.pcb.nets.iter().any(|n| n.id == v.net)
+            || v.load_ma == 0
+            || v.load_ma > v.rated_ma
+            || !(1..=100000).contains(&v.width_um)
+            || v.min_drill_um > 100000
+            || b.signals.pairs.iter().any(|p| p.nets().contains(&v.net))
+        {
+            return Err("Check power net, unique ratings, current and qualified width".into());
+        }
+    }
+    let mut report = job::scan(s, &req.scope, |_| live())?;
     let mut tasks = vec![];
     for row in report.rows {
         let layers: Vec<_> = row
@@ -287,6 +406,7 @@ pub fn review(
                 start: c.start,
                 end: c.end,
                 layers: layers.clone(),
+                nearby: vec![],
                 reason: match row.status.as_str() {
                     "Protected" | "Needs pair routing" => Some(row.status.clone()),
                     _ if layers.is_empty() => Some("No permitted layer".into()),
@@ -294,6 +414,18 @@ pub fn review(
                 },
             });
         }
+    }
+    let original = s;
+    let mut stage = s.clone();
+    let baseline = report.findings.len();
+    let prefix = if req.analysis_only {
+        Default::default()
+    } else {
+        electrical::prepare(&mut stage, &mut tasks, req, &mut live)
+    };
+    let s = &stage;
+    if !prefix.paths.is_empty() {
+        report.findings = crate::checks::drc(s)
     }
     let mut best = None;
     let mut order: Vec<_> = (0..tasks.len()).collect();
@@ -310,6 +442,10 @@ pub fn review(
             },
         )
     });
+    if req.reverse_order {
+        order.reverse();
+        order.sort_by_key(|&i| Reverse(tasks[i].priority));
+    }
     if req.strategy == Strategy::GloballyOptimizedMain {
         let mut result = global::solve(
             s,
@@ -322,7 +458,8 @@ pub fn review(
         )?;
         result.elapsed_ms = now.elapsed().as_millis();
         result.import_notes = report.import_notes;
-        result.baseline_findings = report.findings.len();
+        result.baseline_findings = baseline;
+        prefix.finish(original, s, &mut result);
         return Ok(result);
     }
     let mut blocked = HashSet::new();
@@ -402,8 +539,53 @@ pub fn review(
     r.passes = passes;
     r.stopped = stopped;
     r.import_notes = report.import_notes;
-    r.baseline_findings = report.findings.len();
+    r.baseline_findings = baseline;
+    prefix.finish(original, s, &mut r);
     Ok(r)
+}
+
+/// Independently attempt one original connection without committing it.
+pub fn probe(s: &ProjectState, item: &Item, req: &Request) -> Result<(), String> {
+    if !(50..=2000).contains(&req.grid_um)
+        || !(1..=250000).contains(&req.max_nodes)
+        || req.max_vias > 8
+    {
+        return Err("Invalid probe settings".into());
+    }
+    let net = s
+        .pcb
+        .nets
+        .iter()
+        .find(|n| n.id == item.net)
+        .ok_or("Unknown net")?;
+    let graph = Graph::build(s, net);
+    if connected(&graph, item) {
+        return Err("Already connected".into());
+    }
+    let plan = s.pcb.board.routing.planning.nets.get(&item.net);
+    let mut task = item.clone();
+    task.layers = s
+        .pcb
+        .board
+        .layers()
+        .into_iter()
+        .filter(|&l| {
+            s.pcb.board.signal(l)
+                && (req.layers.is_empty() || req.layers.contains(&l))
+                && plan.is_none_or(|p| p.allowed.is_empty() || p.allowed.contains(&l))
+        })
+        .collect();
+    let mut state = s.clone();
+    route(
+        &mut state,
+        &task,
+        0,
+        req,
+        &mut || true,
+        &mut crate::checks::drc(s),
+        Default::default(),
+    )
+    .map(|_| ())
 }
 
 pub(crate) fn apply(
@@ -416,12 +598,8 @@ pub(crate) fn apply(
     // Replay the reviewed geometry once. Revalidating the full board for
     // every prefix would stall the owner for minutes on a large selection.
     let original = s.clone();
-    let mut ids = vec![];
-    let mut affected = HashSet::new();
-    for p in proposals {
-        affected.insert(p.net_id);
-        ids.extend(trial::install(s, p)?);
-    }
+    let affected: HashSet<_> = proposals.iter().map(|p| p.net_id).collect();
+    let ids = electrical::replay(s, proposals)?;
     crate::route_nodes::validate(&original, s, &ids)?;
     let before = graph::shapes(&original);
     let after = graph::shapes(s);

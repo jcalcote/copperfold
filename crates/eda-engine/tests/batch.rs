@@ -318,3 +318,274 @@ fn optimization_shortens_the_dense_bank_and_respects_cleanup_switch() {
     assert!(polished.optimization.unwrap().optimized > 0);
     assert!(polished.length_mm < plain.length_mm);
 }
+
+use maze::signals as high_speed;
+
+#[test]
+fn automatic_pairs_require_both_lanes_and_replay_as_one() {
+    let s = high_speed::build(2, true);
+    let mut req = global();
+    req.scope.nets = vec![s.pcb.nets[0].id];
+    let single = review(&s, &req, || true, |_| {}).unwrap();
+    assert!(single.proposals.is_empty());
+    req.scope.nets.clear();
+    let r = review(&s, &req, || true, |_| {}).unwrap();
+    assert_eq!(
+        (r.completed, r.pairs, r.tracks.len()),
+        (2, 1, 2),
+        "{:?}",
+        r.remaining
+    );
+    let mut e = Engine::new(s);
+    let mut bad = r.proposals.clone();
+    bad.pop();
+    assert!(
+        e.execute(e.revision(), Command::ApplyRouteBatch { proposals: bad })
+            .is_err()
+    );
+    e.execute(
+        e.revision(),
+        Command::ApplyRouteBatch {
+            proposals: r.proposals,
+        },
+    )
+    .unwrap();
+    assert!(checks::drc(e.snapshot()).is_empty());
+    e.execute(
+        e.revision(),
+        Command::Undo {
+            transaction_id: e.undo_tip().unwrap(),
+        },
+    )
+    .unwrap();
+    assert!(e.snapshot().pcb.tracks.is_empty());
+}
+#[test]
+fn automatic_length_match_and_impedance() {
+    use eda_model::timing::{Leg, Path, Profile};
+    let mut s = high_speed::build(2, false);
+    let lanes = high_speed::bundle(&s).lanes;
+    let plan = &mut s.pcb.board.timing;
+    for (i, l) in lanes.iter().enumerate() {
+        plan.paths.push(Path {
+            name: format!("D{i}"),
+            legs: vec![Leg {
+                start: l.start,
+                end: l.end,
+            }],
+            profile: "fab".into(),
+            group: "Data".into(),
+            skew_um: Some(10),
+            min_um: Some(if i == 0 { 42000 } else { 40000 }),
+            max_um: Some(42100),
+            max_vias: Some(0),
+            ..Default::default()
+        });
+    }
+    plan.profiles.push(Profile {
+        name: "fab".into(),
+        layer: Layer::TopCopper,
+        reference: None,
+        reference_net: None,
+        fs_mm: Some(6000),
+        ohms: Some(50),
+        width_um: Some(350),
+        gap_um: None,
+    });
+    let r = review(&s, &global(), || true, |_| {}).unwrap();
+    assert_eq!((r.completed, r.timed), (2, 2), "{:?}", r.remaining);
+    assert!(r.tracks.iter().all(|t| t.width == u(350)));
+    let mut e = Engine::new(s.clone());
+    e.execute(
+        e.revision(),
+        Command::ApplyRouteBatch {
+            proposals: r.proposals,
+        },
+    )
+    .unwrap();
+    for m in eda_engine::signals::timing::reports(e.snapshot()) {
+        assert!(
+            (m.signal_mm.unwrap() - 42.).abs() < 0.01 && m.issues.is_empty(),
+            "{m:?}"
+        );
+    }
+    let p = &mut s.pcb.board.timing.profiles[0];
+    p.reference = Some(Layer::BottomCopper);
+    p.reference_net = Some(s.pcb.nets[1].id);
+    assert_eq!(review(&s, &global(), || true, |_| {}).unwrap().completed, 0);
+}
+#[test]
+fn power_limits_apply_to_each_attempt() {
+    let s = maze::via_board();
+    let net = s.pcb.nets[0].id;
+    let mut req = global();
+    req.scope.nets = vec![net];
+    req.layers.push(Layer::BottomCopper);
+    req.power = vec![Power {
+        net,
+        load_ma: 600,
+        width_um: 450,
+        rated_ma: 500,
+        via_ma: 0,
+        min_drill_um: 100,
+    }];
+    assert!(review(&s, &req, || true, |_| {}).is_err());
+    req.power[0].rated_ma = 800;
+    assert_eq!(review(&s, &req, || true, |_| {}).unwrap().completed, 0);
+    req.power[0].via_ma = 700;
+    let r = review(&s, &req, || true, |_| {}).unwrap();
+    assert_eq!(r.completed, 1, "{:?}", r.remaining);
+    assert_eq!(r.vias.len(), 2);
+    assert!(r.tracks.iter().all(|t| t.width >= u(450)));
+}
+
+#[test]
+fn custom_retries_and_analysis_are_revision_free() {
+    let s = choke();
+    let mut req = global();
+    req.layers.push(Layer::BottomCopper);
+    req.max_vias = 0;
+    req.analysis_only = true;
+    let r = review(&s, &req, || true, |_| {}).unwrap();
+    assert_eq!(r.passes, 0);
+    assert!(r.proposals.is_empty() && r.optimization.unwrap().sampled_cells > 0);
+    req.analysis_only = false;
+    req.retries.push(Retry {
+        fallback_um: None,
+        grid_um: 500,
+        max_nodes: 25000,
+        reverse: true,
+        displace: false,
+        via_miser: true,
+    });
+    let r = review(&s, &req, || true, |_| {}).unwrap();
+    assert_eq!((r.passes, r.completed), (2, 1));
+    req.retries.push(Retry {
+        displace: true,
+        reverse: false,
+        max_nodes: 100000,
+        ..req.retries[0].clone()
+    });
+    let r = review(&s, &req, || true, |_| {}).unwrap();
+    assert_eq!(
+        (r.passes, r.completed),
+        (3, 2),
+        "{:?} {:?}",
+        r.remaining,
+        r.optimization
+    );
+    req.retries[0].grid_um = 0;
+    assert!(review(&s, &req, || true, |_| {}).is_err());
+}
+
+#[test]
+fn ball_grid_center_escape_on_two_four_and_six_layers() {
+    use eda_engine::library::packages::Family;
+    let mut spec = Family::Bga.preset();
+    spec.rows = 3;
+    spec.columns = 3;
+    spec.pitch_um = 1500;
+    for layers in [2, 4, 6] {
+        let mut s = high_speed::grid(spec.clone(), false);
+        s.pcb.board.stack = eda_model::stack::preset(layers);
+        s.pcb.board.copper_layers = layers;
+        let center = s
+            .pcb
+            .pads
+            .iter()
+            .find(|p| p.number == "B2")
+            .unwrap()
+            .net_id
+            .unwrap();
+        maze::wall(&mut s, Layer::TopCopper, 24500, 350, 29650);
+        let mut req = global();
+        req.scope.nets = vec![center];
+        req.layers.push(if layers == 2 {
+            Layer::BottomCopper
+        } else {
+            Layer::Inner(layers - 2)
+        });
+        req.grid_um = 500;
+        req.max_nodes = 50000;
+        let r = review(&s, &req, || true, |_| {}).unwrap();
+        assert_eq!(
+            (r.completed, r.vias.len()),
+            (1, 2),
+            "{layers} {:?}",
+            r.remaining
+        );
+        assert!(r.tracks.iter().any(|t| t.layer == req.layers[1]));
+        let mut e = Engine::new(s);
+        e.execute(
+            e.revision(),
+            Command::ApplyRouteBatch {
+                proposals: r.proposals,
+            },
+        )
+        .unwrap();
+        assert!(
+            checks::drc(e.snapshot())
+                .iter()
+                .all(|f| f.rule_id == "DRC_UNROUTED")
+        );
+    }
+}
+
+#[test]
+fn explicit_retry_width_only_for_missing_rules() {
+    let mut s = maze::via_board();
+    s.pcb.board.fixed_copper.clear();
+    let footprint = s.pcb.components[0].footprint_id;
+    let f = s
+        .footprints
+        .footprints
+        .iter_mut()
+        .find(|f| f.id == footprint)
+        .unwrap();
+    for (i, p) in f.pads.iter_mut().enumerate() {
+        p.width = u(200);
+        p.height = u(200);
+        p.position = Point::new(0, if i == 0 { -u(200) } else { u(200) });
+    }
+    s.pcb.board.pours.imported_rules = Some(eda_model::pcb::BoardRules {
+        internal: Default::default(),
+        clearance: u(200),
+        edge: u(250),
+        hole: u(250),
+        min_track: 0,
+    });
+    let mut req = global();
+    req.scope.nets = vec![s.pcb.nets[0].id];
+    assert_eq!(review(&s, &req, || true, |_| {}).unwrap().completed, 0);
+    let analysis = review(
+        &s,
+        &Request {
+            analysis_only: true,
+            ..req.clone()
+        },
+        || true,
+        |_| {},
+    )
+    .unwrap();
+    assert!(
+        analysis.remaining[0]
+            .nearby
+            .iter()
+            .any(|label| label.contains("nominal 250") && label.contains("175.")),
+        "{:?}",
+        analysis.remaining
+    );
+    req.retries = vec![Retry {
+        grid_um: 500,
+        max_nodes: 8000,
+        reverse: false,
+        displace: false,
+        via_miser: false,
+        fallback_um: Some(180),
+    }];
+    let r = review(&s, &req, || true, |_| {}).unwrap();
+    assert_eq!(r.completed, 1, "{:?}", r.remaining);
+    assert_eq!(r.tracks[0].width, u(180));
+    s.pcb.board.pours.imported_rules.as_mut().unwrap().min_track = u(250);
+    assert_eq!(review(&s, &req, || true, |_| {}).unwrap().completed, 0);
+}

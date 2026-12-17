@@ -271,7 +271,7 @@ fn single(
     }
     Err(last)
 }
-fn pair(
+pub(super) fn pair(
     s: &ProjectState,
     req: &Request,
     l: Layer,

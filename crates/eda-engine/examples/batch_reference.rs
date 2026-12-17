@@ -23,6 +23,50 @@ fn main() -> anyhow::Result<()> {
     if mode.as_deref() == Some(std::ffi::OsStr::new("--via")) {
         return Ok(());
     }
+    if mode.as_deref() == Some(std::ffi::OsStr::new("--probe")) {
+        let data = std::fs::read_to_string(args.next().expect("diagnostic report"))?;
+        let field = |prefix: &str| {
+            data.lines()
+                .find_map(|l| l.strip_prefix(prefix))
+                .expect("missing diagnostic data")
+        };
+        let remaining: Vec<batch::Item> = serde_json::from_str(field("Remaining connections "))?;
+        let mut engine = eda_engine::Engine::new(s.clone());
+        engine.execute(
+            engine.revision(),
+            eda_engine::Command::ApplyRouteBatch {
+                proposals: serde_json::from_str(field("Proposals "))?,
+            },
+        )?;
+        for mut item in remaining {
+            for term in [item.start, item.end] {
+                if let Some(pad) = s.pcb.pads.iter().find(|p| p.id == term.id)
+                    && let Some(c) = s.pcb.components.iter().find(|c| c.id == pad.component_id)
+                {
+                    item.nearby.push(format!("{}.{}", c.designator, pad.number));
+                }
+            }
+            let mut outcomes = vec![];
+            for (state, grid_um, max_nodes) in [
+                (engine.snapshot(), 500, 25000),
+                (engine.snapshot(), 250, 50000),
+                (&s, 500, 25000),
+            ] {
+                let req = batch::Request {
+                    grid_um,
+                    max_nodes,
+                    ..Default::default()
+                };
+                outcomes.push(
+                    batch::probe(state, &item, &req)
+                        .err()
+                        .unwrap_or_else(|| "joined".into()),
+                );
+            }
+            println!("{}", serde_json::to_string(&(item, outcomes))?);
+        }
+        return Ok(());
+    }
     let now = std::time::Instant::now();
     let connections = ratsnest(&s);
     println!(
@@ -81,6 +125,13 @@ fn main() -> anyhow::Result<()> {
     if let Some(nodes) = args.next() {
         req.max_nodes = nodes.to_str().unwrap().parse()?;
     }
+    if let Some(grid) = args.next() {
+        req.grid_um = grid.to_str().unwrap().parse()?;
+    }
+    req.reverse_order = args.next().is_some_and(|v| v == "reverse");
+    if let Some(file) = args.next() {
+        req.retries = serde_json::from_slice(&std::fs::read(file)?)?;
+    }
     let r = batch::review(
         &s,
         &req,
@@ -121,6 +172,13 @@ fn main() -> anyhow::Result<()> {
         *reasons.entry(key).or_insert(0) += 1;
     }
     println!("Remaining {reasons:?}");
+    if external && std::env::var_os("COPPERFOLD_ROUTE_DIAGNOSTICS").is_some() {
+        println!(
+            "Remaining connections {}",
+            serde_json::to_string(&r.remaining)?
+        );
+        println!("Proposals {}", serde_json::to_string(&r.proposals)?);
+    }
     if !external {
         for item in r.remaining {
             println!("{:?}", item.reason)

@@ -6,7 +6,7 @@ use eda_model::{Id, Net, Point, ProjectState, planning::Topology};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 
-#[derive(Clone, Copy, Debug, Serialize)]
+#[derive(Clone, Copy, Debug, Serialize, serde::Deserialize)]
 pub struct Terminal {
     pub id: Id,
     pub position: Point,

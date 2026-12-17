@@ -461,6 +461,20 @@ The supported junction and via drags reshape nearby connected track segments. A 
 - **Design result.** Engine tests verified priority and a successful forced displacement, rollback of an impossible displacement, retention of an earlier generated route after a subsequent batch and Undo, stop before negotiation, 2–6 lane density samples and cleanup enabled versus disabled. Unit tests checked historical and layer-local costs, crowd-dependent spacing, blocked miters and removal of two unnecessary vias while retaining locked tracks.
 - **Interaction.** scripts/verify_planning.py used MCP to preview and apply the two-connection surface-pad barrier with each strategy (Default and Globally Optimized Main). It checked global analysis counters, stale replay rejection, clean DRC and four plated drill hits coinciding with traces on both layers via Gerbonara. The desktop exposes combined cleanup and a review step. Separate Altium pass editing remains open. The forced displacement and stop cases were exercised through the engine only.
 
+### W08-55
+
+**Electrical groups in Auto Route** · Linux, 2026-12-17. [Altium differential routing](https://www.altium.com/documentation/altium-designer/pcb/high-speed-design/interactively-routing-differential-pairs), [matching](https://www.altium.com/documentation/altium-designer/pcb/high-speed-design/length-tuning) and [reference planes](https://www.altium.com/documentation/altium-designer/pcb/high-speed-design).
+
+- **Design result.** The generated pair joined and undid both lanes together. A missing or out-of-scope mate could not commit. Both timed lanes reached 42 mm within tolerance, respected profile width and failed closed with the reference missing. A rating below load failed validation. A zero via rating blocked the barrier. A sufficient rating permitted two vias. See [electrical benchmark scope](../benchmarks/batch-routing.md#electrical-and-recovery-suite).
+- **Interaction.** Tested these board results via the shared engine. The desktop All command and the Power ratings section were opened on an isolated X11 fixture. Entering ratings, paired and timed scope selection through the GUI, other entry points and other platforms remain unverified. The rating fields are Copperfold inputs. No licensed comparison.
+
+### W08-56
+
+**Strategy editing and congestion analysis** · Linux X11 (Xvfb), 2026-12-17. [Altium Situs strategies](https://www.altium.com/documentation/altium-designer/pcb/routing/situs-topological-autorouter).
+
+- **Design result.** On a fresh six-lane copy, Analyze showed 24 pressure cells without adding tracks. Routing connected six of six with 345.84 mm and 60 bends. Apply reviewed routes and Save All produced a clean DRC, confirmed on reopen. In a second process the saved strategy loaded with the retry intact. Updating it reordered the saved retries and retained the explicit width only on the selected pass. The preference file contained no selected nets, layers or power ratings. MCP analysis returned zero proposals. The custom retry test recovered a blocked channel after an earlier attempt without displacement.
+- **Interaction.** Used Route → Auto Route → All… → Globally Optimized Main → Strategy Editor, typed a name, added a retry, saved, chose Top alone and clicked Analyze. Clicking an open row highlighted the direct line and endpoints over the heat map. Used Route All in Scope, inspected counts and applied. Exercised Load, Unspecified width, Via Miser, Up and Update strategy after restart. Delete, context menus, shortcuts, other platforms and live Altium comparison remain unverified. [Differences and limits](batch-routing.md#strategy-editor-and-diagnosis).
+
 ### W09-01
 
 **Find open-ended PCB stubs** · Linux, 2026-12-16. [Manufacturing rules](https://www.altium.com/documentation/altium-designer/pcb/design-rule-types/manufacturing) and [board verification](https://www.altium.com/documentation/altium-designer/tutorial/verifying-board-design), public documentation.

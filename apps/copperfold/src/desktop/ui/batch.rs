@@ -1,7 +1,7 @@
 use super::*;
 use eda_engine::planning::{
     Graph, Job, Scope,
-    batch::{Request, Strategy},
+    batch::{Power, Request, Retry, Strategy},
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -33,6 +33,10 @@ pub(super) struct Panel {
     target: Target,
     job: Option<Job>,
     first: Option<Point>,
+    name: String,
+    note: String,
+    heat: bool,
+    focus: Option<usize>,
 }
 impl Panel {
     fn ready(&self) -> bool {
@@ -49,7 +53,199 @@ impl Panel {
                 Target::Between => s.components.len() >= 2,
             }
     }
-    fn settings(&mut self, ui: &mut egui::Ui, s: &ProjectState) {
+    fn strategy_editor(
+        &mut self,
+        ui: &mut egui::Ui,
+        s: &ProjectState,
+        prefs: &mut preferences::Preferences,
+    ) {
+        let spec = &mut self.spec;
+        let saved = &mut prefs.routing_strategies;
+        ui.horizontal(|ui| {
+            ui.label("Name");
+            ui.add(
+                egui::TextEdit::singleline(&mut self.name)
+                    .desired_width(130.)
+                    .char_limit(64),
+            );
+            ui.menu_button("Load", |ui| {
+                if saved.is_empty() {
+                    ui.label("No saved strategies");
+                }
+                for (name, r) in saved.iter() {
+                    if ui.button(name).clicked() {
+                        self.name = name.clone();
+                        *spec = Request {
+                            layers: spec.layers.clone(),
+                            scope: spec.scope.clone(),
+                            power: spec.power.clone(),
+                            ..r.clone()
+                        };
+                        ui.close()
+                    }
+                }
+            });
+        });
+        let name = self.name.trim();
+        let exists = saved.contains_key(name);
+        let mut copy = prefs.clone();
+        ui.horizontal(|ui| {
+            let save = ui
+                .add_enabled(
+                    !name.is_empty(),
+                    egui::Button::new(if exists {
+                        "Update strategy"
+                    } else {
+                        "Save strategy"
+                    }),
+                )
+                .clicked();
+            let delete = ui
+                .add_enabled(exists, egui::Button::new("Delete"))
+                .clicked();
+            if save || delete {
+                if save {
+                    copy.routing_strategies.insert(
+                        name.to_string(),
+                        Request {
+                            layers: vec![],
+                            power: vec![],
+                            scope: Default::default(),
+                            analysis_only: false,
+                            ..spec.clone()
+                        },
+                    );
+                } else {
+                    copy.routing_strategies.remove(name);
+                }
+                self.note = match copy.save() {
+                    Ok(()) => {
+                        *prefs = copy;
+                        "Saved".into()
+                    }
+                    Err(e) => e.to_string(),
+                };
+            }
+            ui.small(&self.note);
+        });
+        ui.small("Scope, layers and ratings stay with this job.");
+        ui.checkbox(&mut spec.reverse_order, "Reverse equal-priority lane order");
+        if spec.strategy == Strategy::GloballyOptimizedMain {
+            ui.label("Pass 1 · Main");
+            let mut change = None;
+            for (i, r) in spec.retries.iter_mut().enumerate() {
+                ui.push_id(i, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(format!("{}", i + 2));
+                        ui.add(
+                            egui::DragValue::new(&mut r.grid_um)
+                                .range(50..=2000)
+                                .suffix(" µm"),
+                        );
+                        ui.add(
+                            egui::DragValue::new(&mut r.max_nodes)
+                                .range(1..=250000)
+                                .speed(500)
+                                .suffix(" nodes"),
+                        );
+                        if ui.add_enabled(i > 0, egui::Button::new("Up")).clicked() {
+                            change = Some((i, true))
+                        }
+                        if ui.button("Remove").clicked() {
+                            change = Some((i, false))
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        ui.checkbox(&mut r.reverse, "Reverse");
+                        ui.checkbox(&mut r.displace, "Rip-up");
+                        ui.checkbox(&mut r.via_miser, "Via Miser");
+                    });
+                    ui.horizontal(|ui|{
+                        let mut active=r.fallback_um.is_some();
+                        if ui.checkbox(&mut active,"Unspecified width").on_hover_text("Only when minimum and preferred widths are both missing or zero. Confirm fabrication limits first.").changed(){r.fallback_um=active.then_some(250)}
+                        if let Some(w)=&mut r.fallback_um{ui.add(egui::DragValue::new(w).range(1..=100000).suffix(" µm"));}
+                    });
+                });
+            }
+            if let Some((i, up)) = change {
+                if up {
+                    spec.retries.swap(i - 1, i)
+                } else {
+                    spec.retries.remove(i);
+                }
+            }
+            if ui
+                .add_enabled(spec.retries.len() < 7, egui::Button::new("Add retry pass"))
+                .clicked()
+            {
+                spec.retries.push(Retry {
+                    fallback_um: None,
+                    grid_um: spec.grid_um,
+                    max_nodes: spec.max_nodes,
+                    reverse: true,
+                    displace: true,
+                    via_miser: false,
+                });
+            }
+            if !spec.retries.is_empty() {
+                ui.small("Listed retries replace automatic passes.");
+            }
+        }
+        ui.collapsing("Power ratings", |ui| Self::ratings(ui, s, spec));
+    }
+    fn ratings(ui: &mut egui::Ui, s: &ProjectState, spec: &mut Request) {
+        ui.small("Use qualified limits for this stack and via type. Zero via rating prevents layer changes.");
+        ui.menu_button("Add net", |ui| {
+            egui::ScrollArea::vertical()
+                .max_height(155.)
+                .show(ui, |ui| {
+                    for n in &s.pcb.nets {
+                        if !spec.power.iter().any(|v| v.net == n.id) && ui.button(&n.name).clicked()
+                        {
+                            spec.power.push(Power {
+                                net: n.id,
+                                ..Default::default()
+                            });
+                            ui.close()
+                        }
+                    }
+                });
+        });
+        spec.power.retain_mut(|p| {
+            let mut keep = true;
+            ui.push_id(p.net, |ui| {
+                ui.horizontal(|ui| {
+                    ui.strong(
+                        s.pcb
+                            .nets
+                            .iter()
+                            .find(|n| n.id == p.net)
+                            .map_or("Unknown", |n| n.name.as_str()),
+                    );
+                    keep = !ui.button("Remove").clicked();
+                });
+                for (name, v) in [
+                    ("Load (mA)", &mut p.load_ma),
+                    ("Qualified width (µm)", &mut p.width_um),
+                    ("Track rating (mA)", &mut p.rated_ma),
+                    ("Via rating (mA)", &mut p.via_ma),
+                    ("Min drill (µm)", &mut p.min_drill_um),
+                ] {
+                    ui.horizontal(|ui| {
+                        ui.label(name);
+                        ui.add(egui::DragValue::new(v));
+                    });
+                }
+            });
+            keep
+        });
+    }
+    fn settings(
+        &mut self,
+        ui: &mut egui::Ui,
+        s: &ProjectState,
+        prefs: &mut preferences::Preferences,
+    ) {
         let old = self.spec.clone();
         let p = &s.pcb;
         let scope = &mut self.spec.scope;
@@ -129,6 +325,10 @@ impl Panel {
                     ui.selectable_value(&mut self.spec.strategy, v, title);
                 }
             });
+        if self.spec.strategy != Strategy::GloballyOptimizedMain {
+            self.spec.retries.clear();
+        }
+        ui.collapsing("Strategy Editor", |ui| self.strategy_editor(ui, s, prefs));
         ui.horizontal(|ui| {
             ui.label("Search grid");
             ui.add(
@@ -141,7 +341,11 @@ impl Panel {
         });
         ui.horizontal(|ui| {
             ui.label("Passes");
-            ui.add(egui::DragValue::new(&mut self.spec.passes).range(1..=8));
+            if self.spec.retries.is_empty() {
+                ui.add(egui::DragValue::new(&mut self.spec.passes).range(1..=8));
+            } else {
+                ui.label((self.spec.retries.len() + 1).to_string());
+            }
             ui.label("Search limit");
             ui.add(
                 egui::DragValue::new(&mut self.spec.max_nodes)
@@ -151,14 +355,14 @@ impl Panel {
             );
         });
         if self.spec.strategy == Strategy::GloballyOptimizedMain {
-            ui.small(if self.spec.passes == 1 {
+            ui.small(if self.spec.passes == 1 && self.spec.retries.is_empty() {
                 "One pass only. Increase Passes to negotiate conflicts."
             } else {
                 "Later passes may move routes created during this run."
             });
         }
         ui.checkbox(&mut self.spec.cleanup, "Cleanup routes");
-        ui.small("All pre-routes protected. Route differential pairs separately.");
+        ui.small("Pre-routes protected. Select both lanes of a pair.");
         egui::CollapsingHeader::new(format!(
             "Signal layers · {} enabled",
             self.spec.layers.len()
@@ -192,12 +396,17 @@ impl Panel {
             self.job = None
         }
     }
-    fn controls(&mut self, ui: &mut egui::Ui, s: &ProjectState) -> bool {
+    fn controls(
+        &mut self,
+        ui: &mut egui::Ui,
+        s: &ProjectState,
+        prefs: &mut preferences::Preferences,
+    ) -> bool {
         let busy = self
             .job
             .as_ref()
             .is_some_and(|j| !j.status.lock().unwrap().finished);
-        ui.add_enabled_ui(!busy, |ui| self.settings(ui, s));
+        ui.add_enabled_ui(!busy, |ui| self.settings(ui, s, prefs));
         ui.horizontal(|ui| {
             if ui
                 .add_enabled(
@@ -206,7 +415,24 @@ impl Panel {
                 )
                 .clicked()
             {
+                self.focus = None;
                 self.job = Some(Job::batch(s.clone(), self.rev, self.spec.clone()))
+            }
+            if self.spec.strategy == Strategy::GloballyOptimizedMain
+                && ui
+                    .add_enabled(!busy && self.ready(), egui::Button::new("Analyze"))
+                    .clicked()
+            {
+                self.heat = true;
+                self.focus = None;
+                self.job = Some(Job::batch(
+                    s.clone(),
+                    self.rev,
+                    Request {
+                        analysis_only: true,
+                        ..self.spec.clone()
+                    },
+                ))
             }
             if ui.button("Reset").clicked() {
                 self.job = None
@@ -256,7 +482,13 @@ impl Panel {
         ui.separator();
         ui.strong(format!(
             "{} · {} of {} connected",
-            if r.stopped { "Stopped" } else { "Preview" },
+            if r.stopped {
+                "Stopped"
+            } else if r.passes == 0 {
+                "Analysis"
+            } else {
+                "Preview"
+            },
             r.completed,
             r.requested
         ));
@@ -266,7 +498,16 @@ impl Panel {
             r.vias.len(),
             r.bends
         ));
+        if r.pairs + r.timed > 0 {
+            ui.small(format!("{} pairs · {} timed connections", r.pairs, r.timed));
+        }
         if let Some(m) = &r.optimization {
+            ui.checkbox(
+                &mut self.heat,
+                format!("Congestion · {} cells", m.hotspots.len()),
+            )
+            .on_hover_text("Amber = estimated shortage, red = contested. Enabled layers combined.");
+
             ui.small(format!(
                 "{} recovered · {} displaced · {} optimized · {} vias saved",
                 m.recovered, m.displaced, m.optimized, m.vias_saved
@@ -288,17 +529,37 @@ impl Panel {
                 .id_salt("batch_left")
                 .max_height(135.)
                 .show(ui, |ui| {
-                    for item in &r.remaining {
-                        ui.colored_label(
-                            Color32::YELLOW,
-                            format!(
-                                "{} · {}",
-                                item.name,
+                    for (i, item) in r.remaining.iter().enumerate() {
+                        let reason =
+                            if r.passes == 0 && item.reason.as_deref() == Some("Not attempted") {
+                                "Unrouted"
+                            } else {
                                 item.reason.as_deref().unwrap_or("Open")
-                            ),
-                        );
+                            };
+                        if ui
+                            .selectable_label(
+                                self.focus == Some(i),
+                                format!("{} · {}", item.name, reason),
+                            )
+                            .clicked()
+                        {
+                            self.focus = if self.focus == Some(i) { None } else { Some(i) };
+                        }
+                        if self.focus == Some(i) {
+                            if !item.nearby.is_empty() {
+                                ui.small(format!("Near endpoints · {}", item.nearby.join(", ")));
+                            }
+                            ui.small(if reason.contains("budget") {
+                                "Try a different order or raise the search limit."
+                            } else {
+                                "Review access layers, pitch and clearances."
+                            });
+                        }
                     }
                 });
+        }
+        if r.passes == 0 {
+            return false;
         }
         ui.add_enabled(
             !r.proposals.is_empty(),
@@ -349,6 +610,10 @@ impl DesktopApp {
                     job: None,
                     target,
                     first: None,
+                    name: String::new(),
+                    note: String::new(),
+                    heat: false,
+                    focus: None,
                 });
             }
         }
@@ -383,11 +648,17 @@ impl DesktopApp {
         let mut apply = false;
         egui::Window::new("Auto Route · Routing Strategies")
             .default_pos([22., 98.])
+            .default_height((ctx.content_rect().height() - 150.).clamp(260., 760.))
             .open(&mut open)
             .resizable(false)
             .show(ctx, |ui| {
                 ui.set_width(328.);
-                apply = e.controls(ui, s);
+                egui::ScrollArea::vertical()
+                    .id_salt("batch_controls")
+                    .max_height((ctx.content_rect().height() - 140.).max(230.))
+                    .show(ui, |ui| {
+                        apply = e.controls(ui, s, &mut self.preferences);
+                    });
             });
         if apply {
             let proposals = e
@@ -493,6 +764,36 @@ impl DesktopApp {
         if let Some(job) = &e.job
             && let Some(r) = &job.status.lock().unwrap().batch
         {
+            if e.heat
+                && let Some(m) = &r.optimization
+            {
+                let mm = |x: i64| (x as f64 * 1_000_000. / 2.54).round() as i64;
+                for &(_, x, y, _, _, history) in &m.hotspots {
+                    let rect = Rect::from_two_pos(
+                        v.screen(Point::new(mm(x), mm(y))),
+                        v.screen(Point::new(mm(x + 1), mm(y + 1))),
+                    );
+                    p.rect_filled(
+                        rect,
+                        0.,
+                        Color32::from_rgba_unmultiplied(
+                            255,
+                            if history > 0 { 36 } else { 165 },
+                            0,
+                            99,
+                        ),
+                    );
+                }
+            }
+            if let Some(i) = e.focus
+                && let Some(t) = r.remaining.get(i)
+            {
+                let ends = [v.screen(t.start.position), v.screen(t.end.position)];
+                p.line_segment(ends, Stroke::new(2., Color32::YELLOW));
+                for q in ends {
+                    p.circle_stroke(q, 9., Stroke::new(2., Color32::YELLOW));
+                }
+            }
             for t in &r.tracks {
                 for w in t.vertices.windows(2) {
                     p.line_segment(

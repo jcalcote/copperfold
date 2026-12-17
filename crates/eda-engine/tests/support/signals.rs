@@ -35,8 +35,6 @@ pub fn update(e: &mut Engine) {
     .unwrap();
 }
 pub fn build(count: u8, pairs: bool) -> ProjectState {
-    let mut s = eda_engine::fixture::empty_project("Signals");
-    let sheet = s.schematic.sheets[0].id;
     let mut spec = Family::Pga.preset();
     spec.columns = 1;
     spec.rows = count;
@@ -44,12 +42,18 @@ pub fn build(count: u8, pairs: bool) -> ProjectState {
     spec.width_um = 1100;
     spec.length_um = 1100;
     spec.drill_um = 500;
+    grid(spec, pairs)
+}
+pub fn grid(spec: packages::Package, pairs: bool) -> ProjectState {
+    let mut s = eda_engine::fixture::empty_project("Signals");
+    let sheet = s.schematic.sheets[0].id;
     let mut part = packages::generate(&spec).unwrap();
+    let count = part.symbol.pins.len() as i64;
     for (i, p) in part.symbol.pins.iter_mut().enumerate() {
-        p.position = Point::new(3000000, (i as i64 - count as i64 / 2) * 2000000);
+        p.position = Point::new(3000000, (i as i64 - count / 2) * 2000000);
     }
     for p in &mut part.symbol.artwork[0].vertices {
-        p.y = p.y.signum() * i64::from(count) * 1100000
+        p.y = p.y.signum() * count * 1100000
     }
     for j in 0..2 {
         let c = Component {

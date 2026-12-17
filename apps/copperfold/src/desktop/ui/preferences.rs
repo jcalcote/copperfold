@@ -6,6 +6,8 @@ use std::{io::Write, path::PathBuf};
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub(super) struct Preferences {
+    pub routing_strategies:
+        std::collections::BTreeMap<String, eda_engine::planning::batch::Request>,
     pub route_favorites: Vec<[String; 3]>,
     pub palette: Palette,
     pub reset_designators_on_paste: bool,
@@ -22,6 +24,7 @@ pub(super) struct Preferences {
 impl Default for Preferences {
     fn default() -> Self {
         Self {
+            routing_strategies: Default::default(),
             route_favorites: vec![],
             palette: Palette::default(),
             reset_designators_on_paste: true,

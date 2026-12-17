@@ -156,4 +156,4 @@ See [routing planning](routing-planning.md#mcp) for the revision-bound analysis,
 
 [Guided routing](guided-routing.md#mcp) uses the same job controls and a separate atomic application command for selected connections.
 
-[Batch routing](batch-routing.md#mcp) accepts a batch request on routing_start and exposes pause, resume, stop and reviewed application by job ID.
+[Batch routing](batch-routing.md#mcp) accepts a batch request on routing_start and exposes pause, resume, stop and reviewed application by job ID. The [electrical strategy fields](batch-routing.md#mcp) support congestion-only analysis, custom retries and per-job ratings.

@@ -59,6 +59,13 @@ def verify(root, batch=False, strategy="default"):
                 denied = run(batch=dict(options, max_vias=0))["batch"]
                 assert denied["completed"] == 0 and len(denied["remaining"]) == 2
                 options.update(strategy=strategy, passes=2 if strategy != "default" else 1)
+                if strategy == "globally_optimized_main":
+                    options.update(reverse_order=True, retries=[
+                        dict(grid_um=500, max_nodes=50000, reverse=True, displace=True, via_miser=False)
+                    ])
+                    analysis = run(batch=dict(options, analysis_only=True))["batch"]
+                    assert not analysis["proposals"] and analysis["passes"] == 0
+                    assert analysis["optimization"]["sampled_cells"] > 0
                 job = call("routing_start", spec=dict(batch=options))
                 key = job["job_id"]
                 for _ in range(1500):

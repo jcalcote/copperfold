@@ -1,7 +1,7 @@
 //! Existing four-layer coupon with an alternating slalom or a top-layer barrier.
 #[allow(dead_code)]
 #[path = "signals.rs"]
-mod signals;
+pub mod signals;
 use eda_model::{
     pcb::{CopperKind, FixedCopper},
     stack::native_um as u,
