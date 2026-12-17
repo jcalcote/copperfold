@@ -16,6 +16,7 @@ These specifications turn the Altium Designer clone goal into observable behavio
 | [Mechanical integration](mechanical.md) | Implemented subset | Attach STEP bodies, inspect PCB geometry, screen clearance and export assemblies. |
 | [PCB fills and solid regions](fixed-copper.md) | Implemented subset | Draw, edit, connect, check and plot fixed copper on either signal layer. |
 | [Polygon pours](polygon-pours.md) | Two-layer desktop slice | Solid, hatched and outline modes, connection styles, order, editing, derived connectivity and output. |
+| [Direct PCB placement](pcb-primitives.md) | Two-layer desktop slice | Free objects, direct placement and editing |
 | [Circuit simulation](simulation.md) | Scoped ngspice analyses | Models, sources, probes and results. |
 | [Workflow matrix](workflow-matrix.md) | Draft evidence baseline | Supported first-slice workflow, evidence, and verification status. |
 | [Power ports and flags](power-ports.md) | Implemented subset | Schematic-only global supplies, grounds and ERC drive annotations. |

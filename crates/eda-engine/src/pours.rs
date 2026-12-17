@@ -186,6 +186,13 @@ fn build(s: &ProjectState) -> Vec<Island> {
                 },
             )
         })
+        .chain(
+            pcb.board
+                .primitives
+                .iter()
+                .filter(|p| p.kind == eda_model::primitive::Kind::Pad)
+                .map(|p| (p.id, None)),
+        )
         .collect();
     let rotations = pcb
         .components

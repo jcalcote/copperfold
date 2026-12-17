@@ -234,7 +234,7 @@ fn known_fields(kind: u8, stream: &str, tag: u16) -> Option<&'static [u16]> {
         (1, "Main", 4) => Some(&[1, 2, 3]),
         (1, "Main", 5) => Some(&[1, 2, 3, 4, 5, 6, 7]),
         (1, "Main", 6) => Some(&[1, 2, 3]),
-        (2, "Board/Data", 40) => Some(&[1, 2, 3, 4, 5, 6, 7, 8]),
+        (2, "Board/Data", 40) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9]),
         (2, "Board/Data", 49) => Some(&[1, 2, 3, 4, 5]),
         (2, "Board/Data", 48) => Some(&[1, 2, 3, 4, 5]),
         (2, "Components/Data", 41) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]),
@@ -1365,6 +1365,17 @@ pub fn encode_pcb(model: &Pcb) -> Result<NativeDocument, FormatError> {
     }
     stream_mut(&mut doc, "Board/Data").push(record(40, model.board.id, {
         let mut fields = vec![points(1, &model.board.outline)?, small(2, 1)];
+        if !model.valid_primitives() {
+            return Err(FormatError::Invalid("Invalid PCB primitive".into()));
+        }
+        if !model.board.primitives.is_empty() {
+            fields.push(field(
+                9,
+                5,
+                serde_json::to_vec(&model.board.primitives)
+                    .map_err(|e| FormatError::Invalid(e.to_string()))?,
+            ));
+        }
         if model.board.pours != Default::default() {
             // Older readers ignore extra JSON keys and would fabricate solid copper.
             let patterned = model
@@ -1601,6 +1612,11 @@ pub fn decode_pcb(doc: &NativeDocument) -> Result<Pcb, FormatError> {
         });
     }
     let board = Board {
+        primitives: optional(board_rows[0], 9, 5)?
+            .map(serde_json::from_slice)
+            .transpose()
+            .map_err(|e| FormatError::Invalid(e.to_string()))?
+            .unwrap_or_default(),
         fixed_copper,
         via_tenting: decode_faces(board_rows[0])?,
         graphics: optional(board_rows[0], 7, 5)?
@@ -1780,6 +1796,9 @@ pub fn decode_pcb(doc: &NativeDocument) -> Result<Pcb, FormatError> {
         vias,
         applied_constraints,
     };
+    if !pcb.valid_primitives() {
+        return Err(FormatError::Invalid("Invalid PCB primitive".into()));
+    }
     if !pcb.valid_fixed_copper() {
         return Err(FormatError::Invalid("invalid fixed copper".into()));
     }

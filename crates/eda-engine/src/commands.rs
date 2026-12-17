@@ -236,6 +236,10 @@ pub enum Command {
         drill: String,
         unit: Unit,
     },
+    EditPrimitive {
+        object_id: Option<Id>,
+        item: Option<eda_model::primitive::Primitive>,
+    },
     SetFixedCopper {
         object_id: Option<Id>,
         kind: eda_model::pcb::CopperKind,
@@ -1081,7 +1085,8 @@ impl Engine {
                 "Place all parts of a repeated package on its source sheet".into(),
             ));
         }
-        if !next.pcb.board.pours.valid(&next.pcb.nets)
+        if !next.pcb.valid_primitives()
+            || !next.pcb.board.pours.valid(&next.pcb.nets)
             || next.pcb.board.fixed_copper.iter().any(|item| {
                 item.net_id
                     .is_some_and(|n| !next.pcb.nets.iter().any(|net| net.id == n))
@@ -2343,6 +2348,10 @@ fn apply_with_options(
             via.diameter = diameter;
             via.drill = drill;
             Ok((vec![via_id], vec![state.pcb.id], vec![]))
+        }
+        Command::EditPrimitive { object_id, item } => {
+            let id = crate::primitive::edit(state, object_id, item)?;
+            Ok((vec![id], vec![state.pcb.id], vec![]))
         }
         Command::SetFixedCopper {
             object_id,

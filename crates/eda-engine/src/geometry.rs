@@ -265,6 +265,15 @@ fn build_copper(state: &ProjectState, tracks: &[eda_model::Track]) -> Vec<Copper
             drill: (pad.drill > 0).then_some((center, pad.drill as f64 / 2.0)),
         });
     }
+    shapes.extend(
+        state
+            .pcb
+            .board
+            .primitives
+            .iter()
+            .filter(|p| p.kind == eda_model::primitive::Kind::Pad)
+            .map(crate::primitive::pad),
+    );
     for track in tracks {
         let layer = match track.layer {
             Layer::TopCopper => 1,

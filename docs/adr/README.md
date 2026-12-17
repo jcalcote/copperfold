@@ -47,3 +47,4 @@ Each dated ADR records a decision, its reason, consequences, and the specificati
 | [0041](0041-pcb-net-antennae.md) | Measure open and via-ended stubs independently of automatic cleanup. |
 | [0042](0042-fixed-copper.md) | Preserve fixed fills and solid regions across repours and join same-net contacts. |
 | [0043](0043-patterned-pours.md) | Share patterned copper across connectivity, display and manufacturing. |
+| [0044](0044-board-primitives.md) | Preserve free PCB objects without creating library or schematic parts. |

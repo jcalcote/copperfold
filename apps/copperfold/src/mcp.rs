@@ -52,6 +52,10 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
         };
         properties.insert((*name).into(), json!({"type": kind}));
     }
+    if tool == "eda.pcb_edit_primitive" {
+        properties.insert("object_id".into(), json!({"type":"string","format":"uuid"}));
+        properties.insert("item".into(),json!({"type":["object","null"],"description":"Native PCB primitive. Null deletes an existing object."}));
+    }
     if tool == "eda.pcb_set_fixed_copper" {
         properties.insert(
             "kind".into(),
@@ -354,6 +358,7 @@ fn definitions() -> Vec<Tool> {
         ("eda.schematic_annotate","Assign available references to unannotated components and optionally duplicate designators in one transaction.",vec!["expected_revision","reset_duplicates"]),
         ("eda.schematic_break_wire","Open an interior gap in a wire segment using the specified center and positive half-gap in native units.",vec!["expected_revision","wire_id","segment_index","position","half_gap_native"]),
         ("eda.pcb_move_board_edge","Slide one edge of a rectangular board.",vec!["expected_revision","edge_index","position"]),
+        ("eda.pcb_edit_primitive","Place or replace a PCB object in native integer units. Supply object_id for edit/delete. item contains kind (pad or via), face (top, bottom or multi), points [{x,y}], width, height, drill, optional net_id, rectangular, locked, tented [top,bottom], mask_expansion, paste_expansion. Via requires multi and net_id. Use null item to delete.",vec!["expected_revision","item"]),
         ("eda.pcb_set_fixed_copper","Place or replace a fixed copper fill (opposite corners) or solid region (simple open vertex list). Use native integer coordinates. Omitted net and lock default to No Net and unlocked.",vec!["expected_revision","kind","layer","vertices"]),
         ("eda.pcb_remove_fixed_copper","Remove one unlocked fill or solid region.",vec!["expected_revision","object_id"]),
         ("eda.pcb_set_polygons","Replace all polygon definitions in board.pours.polygons using native units. Optional pattern uses mode solid/hatched/outline, hatch grid45/grid90/horizontal/vertical, track_width, grid_size and min_length. Derived copper rebuilds automatically.",vec!["expected_revision","polygons"]),
@@ -633,7 +638,7 @@ impl EdaMcp {
                     "eda.schematic_annotate" => "annotate_schematic",
                     "eda.schematic_break_wire" => "break_wire",
                     "eda.pcb_move_board_edge" => "move_board_edge",
-                    "eda.pcb_set_fixed_copper"=>"set_fixed_copper",
+                    "eda.pcb_edit_primitive"=>"edit_primitive","eda.pcb_set_fixed_copper"=>"set_fixed_copper",
                     "eda.pcb_remove_fixed_copper"=>"remove_fixed_copper",
                     "eda.pcb_set_polygons"=>"set_polygons",
                     "eda.pcb_set_board_outline" => "set_board_outline",

@@ -1,5 +1,6 @@
 pub mod ids;
 pub mod pcb;
+pub mod primitive;
 pub mod project;
 pub mod rules;
 pub mod schematic;

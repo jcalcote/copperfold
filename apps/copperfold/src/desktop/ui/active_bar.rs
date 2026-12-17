@@ -237,6 +237,14 @@ impl DesktopApp {
                     }
                 });
             if self.tab == Tab::Pcb {
+                for (name, k) in [
+                    ("Pad", eda_model::primitive::Kind::Pad),
+                    ("Via", eda_model::primitive::Kind::Via),
+                ] {
+                    if ui.small_button(name).clicked() {
+                        self.start_primitive(k);
+                    }
+                }
                 if icon(
                     ui,
                     Icon::Fill,

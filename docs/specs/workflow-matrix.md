@@ -196,6 +196,13 @@ The supported junction and via drags reshape nearby connected track segments. A 
 - **Design result.** On a routed Power IO copy, placed a top GND 45° mesh in unused space with dead removal off. DRC returned no findings for mesh or outline. Gerbonara decoded one dark region with 143 clear openings, then one dark and one clear region for Outline Only. Both plots contained the perimeter. Only the mesh had metal at (10, 24.142) mm. Both were clear at (10, 24.7) mm. The plated file retained 19 holes. Undo, Save All and native reopen reproduced the original mesh PCB including 35 tracks. MCP switched through all four patterns and read each back. Engine tests exercise contact loss, cutouts, board mesh triangles, width rules and rejection of an over-dense grid.
 - **Interaction.** Place → Polygon Pour, Hatched, Start Placement, four clicks and right-click produced visible diamonds. Right-click on perimeter → Polygon Actions → Properties → Outline Only → Apply cleared the interior. Tested toolbar Undo/Redo, cancellation with Escape after one corner and the empty-copper status with Use Board Outline. Tools menu, Active Bar, keyboard entry, numeric edits and other OSes unverified here. Copperfold uses a manager dialog and reports island count. No live Altium comparison.
 
+### W08-18
+
+**Place free pads and vias** · Linux X11, disposable routed Power IO, 2026-12-16. [Altium pads and vias](https://www.altium.com/documentation/altium-designer/pcb/pads-vias) and [local choices](pcb-primitives.md).
+
+- **Design result.** Saved and reopened a GND via, surface pad and plated pad with unchanged PCB data. Gerbonara counted 21 plated holes, up from 19. DRC reported the isolated GND via. Engine tests connect two pours with a free via, check mask/paste, reject a collapsed annulus and confirm empty ECO. MCP placed and removed a pad.
+- **Interaction.** Place → Via, click, right-click, P then P, repeated placement with Tab and Properties → Multi-Layer, Escape, pad drag and Save All exercised. Active Bar, context entry, Enter and other platforms unverified. Free vias require a net.
+
 ### W09-01
 
 **Find open-ended PCB stubs** · Linux, 2026-12-16. [Manufacturing rules](https://www.altium.com/documentation/altium-designer/pcb/design-rule-types/manufacturing) and [board verification](https://www.altium.com/documentation/altium-designer/tutorial/verifying-board-design), public documentation.

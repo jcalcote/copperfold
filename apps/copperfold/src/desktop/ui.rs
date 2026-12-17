@@ -32,6 +32,7 @@ mod offline;
 mod pad_arrays;
 mod placement;
 mod polygons;
+mod primitive;
 mod render3d;
 mod route_pick;
 mod route_rounding;
@@ -371,6 +372,7 @@ pub struct DesktopApp {
     plotted_legend: bool,
     assembly_overlay: bool,
     graphics: graphics::Graphics,
+    primitive: primitive::Editor,
     fixed: fixed::Editor,
     holes: holes::HoleEditor,
     measurement: measure::Measurement,
@@ -619,6 +621,7 @@ impl DesktopApp {
             plotted_legend: false,
             assembly_overlay: false,
             graphics: Default::default(),
+            primitive: Default::default(),
             fixed: Default::default(),
             holes: Default::default(),
             measurement: Default::default(),
@@ -1005,6 +1008,7 @@ impl DesktopApp {
     }
 
     fn reset_editor_interaction(&mut self) {
+        self.primitive = Default::default();
         self.fixed = Default::default();
         self.graphics = Default::default();
         self.simulation.cancel_probe();
@@ -2290,7 +2294,9 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
         let Some(state) = self.state.clone() else {
             return;
         };
-        if self.tab == Tab::Pcb && self.fixed_properties(ui, &state) {
+        if self.tab == Tab::Pcb
+            && (self.primitive_properties(ui, &state) || self.fixed_properties(ui, &state))
+        {
             return;
         }
         if self.tab.is_schematic() && self.tool == Tool::Label {
@@ -4132,7 +4138,8 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                 self.grid,
                 self.dragging,
             );
-            if !self.placing_fixed()
+            if !self.primitive.placing
+                && !self.placing_fixed()
                 && !self.graphics.busy()
                 && self.polygon_canvas(ui, &response, &painter, &view, &state)
             {
@@ -4406,6 +4413,9 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
         }
         if self.tab == Tab::Pcb {
             draw_pcb_components(&painter, &state, &view, &self.selection, self.pcb_options());
+            if self.primitive_canvas(ui, &response, &painter, &view, &state) {
+                return;
+            }
             if self.fixed_canvas(ui, &response, &painter, &view, &state) {
                 return;
             }
@@ -5441,7 +5451,7 @@ impl DesktopApp {
             .into();
             return;
         }
-        if self.fixed_keys(ui) {
+        if self.primitive_keys(ui) || self.fixed_keys(ui) {
             return;
         }
         if self.wire_edit_keys(ui) {
@@ -7434,7 +7444,22 @@ fn draw_pcb_components(
         .copied()
         .map(|shape| (shape.object_id, shape))
         .collect();
-    let pads = || state.pcb.pads.iter().filter_map(|pad| by_id.get(&pad.id));
+    let pads = || {
+        state
+            .pcb
+            .pads
+            .iter()
+            .filter_map(|pad| by_id.get(&pad.id))
+            .chain(
+                state
+                    .pcb
+                    .board
+                    .primitives
+                    .iter()
+                    .filter(|p| p.kind == eda_model::primitive::Kind::Pad)
+                    .filter_map(|p| by_id.get(&p.id)),
+            )
+    };
     draw_pcb_pads(painter, view, options, pads().filter(|pad| pad.layers != 3));
     draw_footprint_details(painter, state, view, options, false);
     draw_pcb_overlay(painter, state, view, selected, &by_id, options);
@@ -7898,7 +7923,14 @@ fn pcb_copper_color(layer: Layer) -> Color32 {
 fn ratsnest(state: &ProjectState) -> Vec<(Id, Point, Point)> {
     use eda_engine::geometry::{copper, fixed_terminals};
     let mut shapes = copper(state);
-    let fixed: HashSet<_> = state.pcb.board.fixed_copper.iter().map(|f| f.id).collect();
+    let fixed: HashSet<_> = state
+        .pcb
+        .board
+        .fixed_copper
+        .iter()
+        .map(|f| f.id)
+        .chain(state.pcb.board.primitives.iter().map(|o| o.id))
+        .collect();
     shapes.extend(fixed_terminals(state));
     let mut lines = Vec::new();
     for net in &state.pcb.nets {

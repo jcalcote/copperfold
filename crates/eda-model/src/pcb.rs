@@ -34,6 +34,8 @@ pub struct BoardGraphic {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Board {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub primitives: Vec<crate::primitive::Primitive>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fixed_copper: Vec<FixedCopper>,
     #[serde(default, alias = "legend_fills", skip_serializing_if = "Vec::is_empty")]
     pub graphics: Vec<BoardGraphic>,

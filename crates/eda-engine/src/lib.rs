@@ -58,6 +58,7 @@ pub mod sourcing;
 mod artwork;
 pub mod generic;
 pub mod pours;
+pub mod primitive;
 pub mod simulation;
 pub mod vcs;
 mod wire_cleanup;

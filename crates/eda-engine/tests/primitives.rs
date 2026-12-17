@@ -1,0 +1,124 @@
+use eda_engine::{Command, Engine, eco, geometry, pours, solder_mask};
+use eda_model::{
+    Id, Layer, Point,
+    pcb::{Polygon, Zone},
+    primitive::{Face, Kind, Primitive},
+};
+fn at(x: i64, y: i64) -> Point {
+    Point::new(x * 393701, y * 393701)
+}
+fn board() -> Engine {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/power_io_routed/power_io.edaproj");
+    Engine::new(eda_format::project_io::load_project(&path).unwrap())
+}
+fn place(e: &mut Engine, p: Primitive) -> Id {
+    e.execute(
+        e.revision(),
+        Command::EditPrimitive {
+            object_id: None,
+            item: Some(p),
+        },
+    )
+    .unwrap()
+    .changed_object_ids[0]
+}
+fn reopen(e: &Engine) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Power.edaproj");
+    eda_format::project_io::save_all(&path, e.snapshot()).unwrap();
+    let s = eda_format::project_io::load_project(&path).unwrap();
+    assert_eq!(s.pcb.board, e.snapshot().pcb.board);
+    assert_eq!(s.pcb.vias, e.snapshot().pcb.vias);
+}
+#[test]
+fn free_lands_connect_pours_without_a_component() {
+    let mut e = board();
+    let net = e
+        .snapshot()
+        .pcb
+        .nets
+        .iter()
+        .find(|n| n.name == "GND")
+        .unwrap()
+        .id;
+    let polygons = [Layer::TopCopper, Layer::BottomCopper]
+        .map(|l| {
+            Polygon::new(
+                l,
+                Zone::Pour(net),
+                vec![at(2, 22), at(20, 22), at(20, 28), at(2, 28)],
+            )
+        })
+        .to_vec();
+    e.execute(e.revision(), Command::SetPolygons { polygons })
+        .unwrap();
+    let via = Primitive {
+        kind: Kind::Via,
+        face: Face::Multi,
+        points: vec![at(6, 25)],
+        net_id: Some(net),
+        width: 320000,
+        drill: 120000,
+        ..Default::default()
+    };
+    let v = place(&mut e, via.clone());
+    assert_eq!(
+        pours::fill(e.snapshot())
+            .iter()
+            .filter(|i| i.contacts.contains(&v))
+            .count(),
+        2
+    );
+    let pad = Primitive {
+        kind: Kind::Pad,
+        points: vec![at(11, 25)],
+        height: 630000,
+        width: 630000,
+        drill: 310000,
+        ..via
+    };
+    let hole = place(&mut e, pad.clone());
+    let smd = place(
+        &mut e,
+        Primitive {
+            face: Face::Top,
+            points: vec![at(16, 25)],
+            drill: 0,
+            rectangular: true,
+            ..pad.clone()
+        },
+    );
+    let s = e.snapshot();
+    let copper = geometry::copper(s);
+    assert!(geometry::connected_copper(s, v).contains(&hole));
+    assert!(
+        copper
+            .iter()
+            .any(|p| p.object_id == hole && p.drill.is_some())
+    );
+    for layer in [1, 2] {
+        let mask = solder_mask::openings(s, &copper, layer, 0);
+        assert!(mask.iter().any(|p| p.object_id == hole));
+        let paste = solder_mask::paste_openings(s, &copper, layer, 0);
+        assert_eq!(paste.iter().any(|p| p.object_id == smd), layer == 1);
+        assert!(!paste.iter().any(|p| p.object_id == hole));
+    }
+    assert!(eco::propose(s, e.revision()).rows.is_empty());
+    reopen(&e);
+    let rev = e.revision();
+    assert!(
+        e.execute(
+            rev,
+            Command::EditPrimitive {
+                object_id: Some(hole),
+                item: Some(Primitive {
+                    drill: pad.width,
+                    ..pad
+                })
+            }
+        )
+        .is_err()
+    );
+    assert_eq!(e.revision(), rev);
+}

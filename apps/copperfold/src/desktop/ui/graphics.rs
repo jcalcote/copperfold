@@ -471,6 +471,14 @@ impl DesktopApp {
             }
         }
         if self.place_accelerator {
+            if key(egui::Key::P) {
+                self.start_primitive(eda_model::primitive::Kind::Pad);
+                return true;
+            }
+            if key(egui::Key::V) {
+                self.start_primitive(eda_model::primitive::Kind::Via);
+                return true;
+            }
             if key(egui::Key::F) {
                 self.start_fixed(eda_model::pcb::CopperKind::Fill);
                 return true;
@@ -497,7 +505,7 @@ impl DesktopApp {
         }
         if key(egui::Key::P) {
             self.place_accelerator = true;
-            self.status = "Place · F Fill · R Solid Region · H Graphics".into();
+            self.status = "Place · P Pad · V Via · F Fill · R Solid Region · H Graphics".into();
             return true;
         }
         false

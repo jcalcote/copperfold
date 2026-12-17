@@ -18,6 +18,17 @@ pub fn openings(
         .chain(
             state
                 .pcb
+                .board
+                .primitives
+                .iter()
+                .filter(|p| {
+                    p.kind == eda_model::primitive::Kind::Pad && !p.tented[usize::from(layer == 2)]
+                })
+                .map(|p| (p.id, p.mask_expansion.unwrap_or(expansion))),
+        )
+        .chain(
+            state
+                .pcb
                 .vias
                 .iter()
                 .filter(|v| !v.tented[side])
@@ -94,6 +105,17 @@ pub fn variant_paste_openings(
         .iter()
         .filter(|p| !omitted.contains(&p.component_id))
         .map(|p| (p.id, p.paste_expansion.unwrap_or(expansion)))
+        .chain(
+            state
+                .pcb
+                .board
+                .primitives
+                .iter()
+                .filter(|p| {
+                    p.kind == eda_model::primitive::Kind::Pad && !p.tented[usize::from(layer == 2)]
+                })
+                .map(|p| (p.id, p.paste_expansion.unwrap_or(expansion))),
+        )
         .collect();
     let process = process_windows(state, true);
     let mut apertures = offset_lands(shapes, layer, &process, false, |s| {

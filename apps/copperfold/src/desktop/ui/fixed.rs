@@ -86,7 +86,7 @@ fn name(kind: CopperKind) -> &'static str {
         CopperKind::Region => "Solid Region",
     }
 }
-fn label(s: &ProjectState, n: Option<Id>) -> &str {
+pub(super) fn label(s: &ProjectState, n: Option<Id>) -> &str {
     s.pcb
         .nets
         .iter()
@@ -122,7 +122,7 @@ fn outline(p: &egui::Painter, pts: Vec<Pos2>, color: Color32) {
         p.add(egui::Shape::closed_line(pts, Stroke::new(1.6, color)));
     }
 }
-fn dimension(ui: &mut egui::Ui, n: &mut i64) {
+pub(super) fn dimension(ui: &mut egui::Ui, n: &mut i64) {
     let mut mm = *n as f64 / NATIVE_PER_MM as f64;
     if ui
         .add(
@@ -188,6 +188,7 @@ impl DesktopApp {
         }
     }
     pub(super) fn fixed_menu(&mut self, ui: &mut egui::Ui) {
+        self.primitive_menu(ui);
         for kind in [CopperKind::Fill, CopperKind::Region] {
             if ui.button(name(kind)).clicked() {
                 self.start_fixed(kind);
