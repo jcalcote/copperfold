@@ -126,6 +126,18 @@ fn describe(
         EcoOperation::UpsertConstraint { constraint } => {
             ("Update rule", constraint.rule_id.clone())
         }
+        EcoOperation::DifferentialPairs { pairs } => (
+            "Update differential pairs",
+            if pairs.is_empty() {
+                "Remove schematic pair assignments".into()
+            } else {
+                pairs
+                    .iter()
+                    .map(|p| p.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            },
+        ),
         EcoOperation::RemoveConstraint { constraint_id } => (
             "Remove rule",
             state

@@ -185,9 +185,9 @@ impl<'a> Solver<'a> {
         {
             return Err(SEARCH_LIMIT);
         }
-        let Some(driver) = drivers.first() else {
+        if drivers.is_empty() {
             return Ok(());
-        };
+        }
         if self.push_vias {
             self.clear_vias(state, drivers, motion)?;
         }
@@ -197,14 +197,13 @@ impl<'a> Solver<'a> {
                 if ancestors.contains(&track.id) {
                     continue;
                 }
-                if driver.net_id == Some(track.net_id) {
-                    continue;
-                }
+
                 for (seg, pair) in track.vertices.windows(2).enumerate() {
                     let hits: Vec<_> = drivers
                         .iter()
                         .filter(|d| {
-                            d.layers & layer(track) != 0
+                            d.net_id != Some(track.net_id)
+                                && d.layers & layer(track) != 0
                                 && self.conflicts(
                                     d,
                                     segment(pair, track.width),
@@ -220,8 +219,20 @@ impl<'a> Solver<'a> {
                         })
                         .collect();
                     if !hits.is_empty() {
-                        collision = Some((index, seg, hits));
-                        break 'tracks;
+                        // A diagonal entry and its parallel run may both touch a new
+                        // bank. Slide the run first so the entry can shorten with it.
+                        let parallel = hits.iter().any(|hit| match hit.shape {
+                            Shape::Capsule(a, b, _) => {
+                                (b.x - a.x) * (pair[1].y - pair[0].y) as f64
+                                    == (b.y - a.y) * (pair[1].x - pair[0].x) as f64
+                            }
+                            _ => false,
+                        });
+                        if parallel {
+                            collision = Some((index, seg, hits));
+                            break 'tracks;
+                        }
+                        collision.get_or_insert((index, seg, hits));
                     }
                 }
             }

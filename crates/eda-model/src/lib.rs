@@ -6,6 +6,7 @@ pub mod project;
 pub mod routing;
 pub mod rules;
 pub mod schematic;
+pub mod signals;
 pub mod stack;
 pub mod units;
 

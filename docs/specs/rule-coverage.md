@@ -41,7 +41,7 @@ Reviewed 2026-12-14 using only Altium’s public [PCB rule index](https://www.al
 | PCB31 | Placement net exclusions | Deferred | No placement optimizer |
 | PCB32 | Placement side restrictions | Gap | No component-side constraint |
 | PCB33 | Placement rooms | Partial | DRC_PLACEMENT checks member containment and exclusive rooms |
-| PCB34 | Coupled traces | Deferred | No differential routing |
+| PCB34 | Coupled traces | Partial | DRC_DIFFERENTIAL_PAIR checks straight runs, gap, track width, mismatch and uncoupled length. Arcs require review |
 | PCB35 | Escape routing | Partial | Explicit grouped pad offsets and via rules. Automatic planning open |
 | PCB36 | Bend style | Partial | Interactive corner modes only |
 | PCB37 | Routing layer permission | Partial | Two copper layers. No per-net restriction |
@@ -165,6 +165,7 @@ Run `cargo test --workspace --locked` and `python3 scripts/verify_rule_coverage.
 | `DRC_ANNULAR_RING` | `fabrication_rules::annular_ring_equality_passes_and_smaller_rings_identify_the_vias` |
 | `DRC_ANNULAR_RING` | `rule_coverage::slot_end_controls_annular_ring` |
 | `DRC_BOARD_EDGE` | `reference_board::board_graphics_persist_plot_on_the_selected_layer_and_check_clearance` |
+| `DRC_DIFFERENTIAL_PAIR` | `signals::limits_and_skew` |
 | `DRC_PLACEMENT` | `placement::room_limits` |
 | `DRC_CLEARANCE` | `fabrication_rules::zero_spacing_does_not_permit_a_short` |
 | `DRC_CLEARANCE` | `net_change_eco::unnamed_identity_choice_is_reviewed_and_stale_or_skipped_rows_cannot_change_copper` |
@@ -248,7 +249,7 @@ Linux CI compares the reference row sets, registry, engine literals, live scenar
 
 | Declaration | Reviewed members |
 | --- | --- |
-| `Board` | `placement primitives fixed_copper graphics legend id outline routing stack copper_layers pours via_tenting mounting_holes` |
+| `Board` | `signals placement primitives fixed_copper graphics legend id outline routing stack copper_layers pours via_tenting mounting_holes` |
 | `NetClass` | `name nets` |
 | `Policy` | `classes rules profiles active` |
 | `Rule` | `name disabled class net component layer width diameter drill clearance` |

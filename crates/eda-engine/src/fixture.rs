@@ -497,6 +497,7 @@ fn build_power_io(starter_library: bool) -> ProjectState {
         id: Id::new_v4(),
         revision: 0,
         sheets: vec![Sheet {
+            pairs: vec![],
             net_colors: Default::default(),
             auto_net_names: false,
             file: None,
@@ -528,6 +529,7 @@ fn build_power_io(starter_library: bool) -> ProjectState {
             pours: Default::default(),
             id: Id::new_v4(),
             outline: vec![at("0", "0"), at("50", "0"), at("50", "30"), at("0", "30")],
+            signals: Default::default(),
             placement: Default::default(),
             routing: Default::default(),
             stack: vec![],

@@ -264,6 +264,17 @@ pub(super) fn read(
             row.class = Some(name.into());
         }
         let preferred = |v| [None, Some(v), None];
+        let width_um = value(c, "diff_pair_width")?;
+        let gap_um = value(c, "diff_pair_gap")?;
+        if width_um.is_some() || gap_um.is_some() {
+            pcb.board.signals.rules.push(eda_model::signals::Rule {
+                name: format!("KiCad · {name}"),
+                net_class: row.class.clone().unwrap_or_default(),
+                width_um,
+                gap_um,
+                ..Default::default()
+            });
+        }
         row.width = value(c, "track_width")?.map(preferred);
         row.diameter = value(c, "via_diameter")?.map(preferred);
         row.drill = value(c, "via_drill")?.map(preferred);
@@ -335,7 +346,7 @@ pub(super) fn read(
         notes.insert("KiCad class membership resolved for existing PCB nets. Check unmatched nets and assign future nets manually.".into());
     }
     if classes_have_special_sizes(settings) {
-        notes.insert("Differential pair and laser-specific dimensions need manual review.".into());
+        notes.insert("Review imported differential pair sizes, confirm pair identities and check laser-specific dimensions.".into());
     }
     let mut used = BTreeSet::new();
     for r in &mut p.rules {

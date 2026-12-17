@@ -1,0 +1,391 @@
+#[path = "support/signals.rs"]
+mod fixture;
+use eda_engine::{Command, Engine, checks, eco, signals::*};
+use eda_model::{signals::Rule, stack::native_um as u, *};
+use fixture::*;
+fn reopen(s: &ProjectState) -> ProjectState {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("Signals.edaproj");
+    eda_format::project_io::save_all(&path, s).unwrap();
+    let r = eda_format::project_io::load_project(&path).unwrap();
+    assert_eq!(s.pcb, r.pcb);
+    assert_eq!(s.schematic, r.schematic);
+    r
+}
+#[test]
+fn intent_and_rename() {
+    let mut s = build(2, true);
+    assert_eq!(s.pcb.board.signals.pairs.len(), 1);
+    let pair = s.pcb.board.signals.pairs[0].clone();
+    assert_eq!(pair.name, "USB0");
+    s.schematic.labels[0].name = "USB_DP_CONN".into();
+    let mut e = Engine::new(s);
+    update(&mut e);
+    let s = reopen(e.snapshot());
+    assert_eq!(s.pcb.board.signals.pairs[0], pair);
+    assert_eq!(
+        s.pcb
+            .nets
+            .iter()
+            .find(|n| n.id == pair.positive)
+            .unwrap()
+            .name,
+        "USB_DP_CONN"
+    );
+    run(
+        &mut e,
+        Action::Directives {
+            sheet: s.schematic.sheets[0].id,
+            pairs: vec![],
+        },
+    );
+    update(&mut e);
+    assert!(e.snapshot().pcb.board.signals.pairs.is_empty());
+}
+#[test]
+fn route_pair_and_bus() {
+    for (n, paired) in [(2, true), (8, false)] {
+        let s = build(n, paired);
+        let mut route = bundle(&s);
+        route.offset_um = 1500;
+        route.exit = Some(Layer::Inner(1));
+        let mut e = Engine::new(s);
+        run(
+            &mut e,
+            Action::Route {
+                bundle: route.clone(),
+            },
+        );
+        let s = reopen(e.snapshot());
+        assert_eq!(s.pcb.vias.len(), n as usize);
+        assert_eq!(s.pcb.tracks.len(), n as usize * 2);
+        let drc = checks::drc(&s);
+        assert!(drc.is_empty(), "{:?}", drc.first());
+        assert!(eco::propose(&s, e.revision()).rows.is_empty());
+        if paired {
+            let r = &reports(&s)[0];
+            assert!(r.coupled_mm[0] > 25.);
+            assert!(r.skew_mm < 0.001, "{r:?}");
+        }
+        route.replace = true;
+        route.offset_um = -1200;
+        run(
+            &mut e,
+            Action::Route {
+                bundle: route.clone(),
+            },
+        );
+        assert_ne!(s.pcb.tracks, e.snapshot().pcb.tracks);
+        e.execute(
+            e.revision(),
+            Command::Undo {
+                transaction_id: e.undo_tip().unwrap(),
+            },
+        )
+        .unwrap();
+        assert_eq!(e.snapshot().pcb.tracks, s.pcb.tracks);
+        let rev = e.revision();
+        route.lanes[0].end = route.lanes[1].end;
+        assert!(
+            e.execute(
+                rev,
+                Command::SignalTools {
+                    spec: Action::Route { bundle: route }
+                }
+            )
+            .is_err()
+        );
+        assert_eq!(rev, e.revision());
+    }
+}
+#[test]
+fn limits_and_skew() {
+    let mut s = build(2, true);
+    let r = Rule {
+        name: "USB".into(),
+        class: "USB".into(),
+        gap_um: Some(350),
+        min_gap_um: Some(300),
+        max_gap_um: Some(400),
+        skew_um: Some(50),
+        ..Default::default()
+    };
+    s.pcb.board.signals.rules = vec![r];
+    let mut route = bundle(&s);
+    route.gap_um = Some(50);
+    assert!(
+        preview(
+            &s,
+            &Action::Route {
+                bundle: route.clone()
+            }
+        )
+        .is_err()
+    );
+    route.gap_um = None;
+    let mut s = preview(&s, &Action::Route { bundle: route }).unwrap();
+    let bad = |s: &ProjectState| {
+        checks::drc(s)
+            .iter()
+            .any(|f| f.rule_id == "DRC_DIFFERENTIAL_PAIR")
+    };
+    assert!(!bad(&s), "{:?}", reports(&s));
+    s.pcb.tracks[0].vertices.last_mut().unwrap().x += u(300);
+    assert!(bad(&s));
+}
+#[test]
+fn reviewed_exchange() {
+    let s = build(4, true);
+    let groups: Vec<Vec<_>> = s
+        .pcb
+        .board
+        .signals
+        .pairs
+        .iter()
+        .map(|p| {
+            p.nets()
+                .into_iter()
+                .map(|n| terminals(&s, n, None).unwrap().start)
+                .collect()
+        })
+        .collect();
+    let swap = |reviewed| Action::Swap {
+        first: groups[0].clone(),
+        second: groups[1].clone(),
+        reviewed,
+    };
+    assert!(preview(&s, &swap(false)).is_err());
+    let mut e = Engine::new(s);
+    run(&mut e, swap(true));
+    let s = reopen(e.snapshot());
+    assert!(eco::propose(&s, e.revision()).rows.is_empty());
+}
+#[test]
+fn imported_rules() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/kicad_rules");
+    let tmp = tempfile::tempdir().unwrap();
+    for p in std::fs::read_dir(root).unwrap() {
+        let path = p.unwrap().path();
+        if path.is_file() {
+            std::fs::copy(&path, tmp.path().join(path.file_name().unwrap())).unwrap();
+        }
+    }
+    let file = tmp.path().join("Dual.kicad_pro");
+    let mut j: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    let class = &mut j["net_settings"]["classes"][1];
+    class["diff_pair_width"] = 0.265.into();
+    class["diff_pair_gap"] = 0.338.into();
+    std::fs::write(&file, j.to_string()).unwrap();
+    let (s, _) = eda_engine::kicad_project::convert_project(&file).unwrap();
+    let plan = reopen(&s).pcb.board.signals;
+    assert!(plan.pairs.is_empty());
+    let r = &plan.rules[0];
+    assert_eq!(
+        (&*r.net_class, r.width_um, r.gap_um),
+        ("Supplies", Some(265), Some(338))
+    );
+}
+#[test]
+fn walk_and_lock() {
+    let mut s = build(4, true);
+    let mut b = bundle(&s);
+    let foreign = s.pcb.board.signals.pairs[1].positive;
+    s.pcb.tracks.push(Track {
+        id: Id::new_v4(),
+        net_id: foreign,
+        locked: true,
+        width: u(250),
+        layer: Layer::TopCopper,
+        vertices: vec![
+            Point::new(u(24000), u(17000)),
+            Point::new(u(26000), u(17000)),
+        ],
+    });
+    let route = |b: &Bundle| Action::Route { bundle: b.clone() };
+    assert!(preview(&s, &route(&b)).is_err());
+    b.mode = Mode::Walk;
+    let mut next = preview(&s, &route(&b)).unwrap();
+    assert_eq!(s.pcb.tracks[0], next.pcb.tracks[0]);
+    next.pcb.tracks[1].locked = true;
+    b.replace = true;
+    assert!(preview(&next, &route(&b)).is_err());
+}
+#[test]
+fn discover_and_validate() {
+    let mut s = build(2, true);
+    let d = s.schematic.sheets[0].pairs[0].clone();
+    s.pcb.board.signals.pairs.clear();
+    assert_eq!(discover(&s.pcb, "_P", "_N").len(), 1);
+    s.schematic.sheets[0].pairs[0].positive = d.negative;
+    let e = Engine::new(s);
+    assert!(
+        eco::propose(e.snapshot(), e.revision())
+            .rows
+            .iter()
+            .any(|r| !r.valid)
+    );
+    let s = build(8, false);
+    let mut b = bundle(&s);
+    b.gap_um = None;
+    b.offset_um = 1500;
+    let next = preview(&s, &Action::Route { bundle: b.clone() }).unwrap();
+    assert!(checks::drc(&next).is_empty());
+    let l = &mut b.lanes[0];
+    std::mem::swap(&mut l.start, &mut l.end);
+    assert!(preview(&s, &Action::Route { bundle: b }).is_err());
+}
+#[test]
+fn repeated_pair() {
+    let mut s = build(2, true);
+    let mut root = s.schematic.sheets[0].clone();
+    let child = root.id;
+    s.schematic.sheets[0].file = Some((Id::new_v4(), 0));
+    root.name = "Root".into();
+    root.id = Id::new_v4();
+    root.pairs.clear();
+    for channel in [None, Some("B".into())] {
+        root.symbols.push(eda_model::schematic::SheetSymbol {
+            id: Id::new_v4(),
+            child,
+            channel,
+            entries: vec![],
+            annotations: Default::default(),
+            position: Point::default(),
+            size: None,
+        });
+    }
+    s.schematic.sheets.insert(0, root);
+    let mut e = Engine::new(s);
+    update(&mut e);
+    let pairs = &e.snapshot().pcb.board.signals.pairs;
+    assert_eq!(pairs.len(), 2);
+    assert_eq!(pairs[1].name, "USB0_B");
+    assert!(
+        pairs[0]
+            .nets()
+            .iter()
+            .all(|id| !pairs[1].nets().contains(id))
+    );
+    assert!(eco::propose(e.snapshot(), e.revision()).rows.is_empty());
+}
+#[test]
+fn via_bank_and_single_lane_review() {
+    let s = build(2, true);
+    let mut b = bundle(&s);
+    b.exit = Some(Layer::BottomCopper);
+    b.via_offset_um = 2000;
+    let mut next = preview(&s, &Action::Route { bundle: b.clone() }).unwrap();
+    assert!(
+        next.pcb
+            .vias
+            .iter()
+            .all(|v| v.position.x.abs_diff(u(27000)) <= 1)
+    );
+    b.via_offset_um = -2000;
+    b.replace = true;
+    next = preview(&next, &Action::Route { bundle: b }).unwrap();
+    assert!(
+        next.pcb
+            .vias
+            .iter()
+            .all(|v| v.position.x.abs_diff(u(23000)) <= 1)
+    );
+    next.pcb.vias.remove(0);
+    assert!(
+        reports(&next)[0]
+            .problems
+            .iter()
+            .any(|x| x.contains("via counts"))
+    );
+    let s = build(2, false);
+    let pads: Vec<_> = s
+        .pcb
+        .pads
+        .iter()
+        .filter(|p| p.component_id == s.pcb.components[0].id)
+        .map(|p| p.id)
+        .collect();
+    let mut e = Engine::new(s);
+    run(
+        &mut e,
+        Action::Swap {
+            first: vec![pads[0]],
+            second: vec![pads[1]],
+            reviewed: true,
+        },
+    );
+    assert!(eco::propose(e.snapshot(), e.revision()).rows.is_empty());
+}
+#[test]
+fn ordered_bounds() {
+    let mut s = build(2, true);
+    let plan = &mut s.pcb.board.signals;
+    plan.rules.insert(
+        0,
+        Rule {
+            name: "Upper".into(),
+            layer: Some(Layer::TopCopper),
+            pair: "USB0".into(),
+            min_width_um: Some(220),
+            max_width_um: Some(310),
+            width_um: Some(275),
+            ..Default::default()
+        },
+    );
+    let mut b = bundle(&s);
+    b.exit = Some(Layer::Inner(1));
+    let s2 = preview(&s, &Action::Route { bundle: b.clone() }).unwrap();
+    assert_eq!(s2.pcb.tracks[0].width, u(275));
+    assert_eq!(s2.pcb.tracks[1].width, u(250));
+    b.width_um = Some(330);
+    assert!(preview(&s, &Action::Route { bundle: b }).is_err());
+    s.pcb.board.signals.rules[0].uncoupled_um = Some(5);
+    assert!(preview(&s, &Action::Route { bundle: bundle(&s) }).is_err());
+}
+#[test]
+fn shove_neighbor() {
+    let mut s = build(4, false);
+    let mut b = bundle(&s);
+    b.lanes = (0..2)
+        .map(|i| {
+            terminals(
+                &s,
+                s.pcb
+                    .nets
+                    .iter()
+                    .find(|n| n.name == format!("D{i}"))
+                    .unwrap()
+                    .id,
+                None,
+            )
+            .unwrap()
+        })
+        .collect();
+    b.gap_um = Some(350);
+    let foreign = s.pcb.nets.iter().find(|n| n.name == "D2").unwrap().id;
+    s.pcb.tracks.push(Track {
+        id: Id::new_v4(),
+        net_id: foreign,
+        locked: false,
+        width: u(250),
+        layer: Layer::TopCopper,
+        vertices: vec![
+            Point::new(u(5000), u(14000)),
+            Point::new(u(10000), u(14000)),
+            Point::new(u(10000) + u(2310), u(14000) + u(2310)),
+            Point::new(u(40000) - u(2310), u(14000) + u(2310)),
+            Point::new(u(40000), u(14000)),
+            Point::new(u(45000), u(14000)),
+        ],
+    });
+    let route = |b: &Bundle| Action::Route { bundle: b.clone() };
+    assert!(preview(&s, &route(&b)).is_err());
+    b.mode = Mode::Push;
+    let next = preview(&s, &route(&b)).unwrap();
+    assert_ne!(s.pcb.tracks[0], next.pcb.tracks[0]);
+    assert!(
+        !checks::drc(&next)
+            .iter()
+            .any(|f| f.rule_id == "DRC_CLEARANCE")
+    );
+}

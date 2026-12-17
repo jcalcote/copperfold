@@ -11,6 +11,7 @@ pub mod legend;
 pub mod mechanical;
 mod package_routes;
 pub mod placement;
+pub mod signals;
 pub use component_drag::drag_component;
 pub mod connectivity;
 pub mod eco;

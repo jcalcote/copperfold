@@ -57,6 +57,7 @@ impl DesktopApp {
     }
     pub(super) fn route_actions(&mut self, ui: &mut egui::Ui, hit: Option<(Id, usize)>) {
         let ids = hit.map_or_else(|| self.selected_routes(), |(id, _)| vec![id]);
+        self.pair_action(ui, &ids);
         let segment = hit.map(|(_, j)| j);
         for (label, action) in [
             (

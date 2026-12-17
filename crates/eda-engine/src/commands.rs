@@ -331,6 +331,9 @@ pub enum Command {
         edge_index: usize,
         position: Coordinate,
     },
+    SignalTools {
+        spec: crate::signals::Action,
+    },
     BoardTools {
         spec: crate::placement::Action,
     },
@@ -739,6 +742,8 @@ pub enum EngineError {
     #[error("library import: {0}")]
     LibraryImport(String),
     #[error("{0}")]
+    Signal(String),
+    #[error("{0}")]
     RouteEdit(String),
     #[error("stale project revision")]
     StaleRevision { actual: ProjectRevision },
@@ -783,6 +788,7 @@ impl EngineError {
             Self::Hierarchy(_) => "Hierarchy",
             Self::InvalidVariant(_) => "InvalidVariant",
             Self::RouteEdit(_) => "RouteEdit",
+            Self::Signal(_) => "Signal",
             Self::LibraryImport(_) => "LibraryImport",
             Self::StaleRevision { .. } => "StaleRevision",
             Self::InvalidCopperSelection => "InvalidCopperSelection",
@@ -1127,6 +1133,7 @@ impl Engine {
             ));
         }
         crate::placement::guard(&self.state, &mut next)?;
+        crate::signals::validate(&next.pcb, &next.pcb.board.signals)?;
         next.pcb
             .board
             .routing
@@ -2845,6 +2852,7 @@ fn apply_with_options(
             .ok_or(EngineError::InvalidGeometry)?;
             Ok((vec![state.pcb.board.id], vec![state.pcb.id], vec![]))
         }
+        Command::SignalTools { spec } => crate::signals::apply(state, &spec),
         Command::BoardTools { spec } => {
             let ids = crate::placement::apply(state, &spec)?;
             Ok((ids, vec![state.pcb.id], vec![]))
@@ -4542,6 +4550,19 @@ fn apply_with_options(
                 return Err(EngineError::StaleEco);
             }
             let result = crate::eco::execute(state, &proposal, &enabled_row_ids);
+            if proposal.rows.iter().any(|r| {
+                result.executed.contains(&r.id)
+                    && matches!(
+                        r.operation,
+                        crate::eco::EcoOperation::DifferentialPairs { .. }
+                    )
+            }) && crate::signals::resolve(&crate::channels::expanded(state))?
+                != state.pcb.board.signals.pairs
+            {
+                return Err(EngineError::Signal(
+                    "Net assignments changed. Refresh the pair comparison".into(),
+                ));
+            }
             let documents = if result.executed.is_empty() {
                 vec![]
             } else {

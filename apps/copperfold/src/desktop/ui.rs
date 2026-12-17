@@ -60,6 +60,7 @@ mod layout_tools;
 mod panes;
 mod route_display;
 mod route_edit;
+mod signal_tools;
 use documents::{CloseTarget, Documents};
 mod alignment;
 mod drill_plots;
@@ -453,6 +454,7 @@ pub struct DesktopApp {
     slide_mode: ConflictMode,
     routing_mode: ConflictMode,
     unwind: route_edit::Front,
+    signal_edit: Option<signal_tools::Edit>,
     layout_tools: Option<layout_tools::Layout>,
     package_wizard: Option<layout_tools::Wizard>,
     route_edit: Option<route_edit::Edit>,
@@ -710,6 +712,7 @@ impl DesktopApp {
             slide_mode: ConflictMode::Push,
             routing_mode: ConflictMode::Push,
             unwind: Default::default(),
+            signal_edit: None,
             layout_tools: None,
             package_wizard: None,
             route_edit: None,
@@ -1044,6 +1047,7 @@ impl DesktopApp {
     }
 
     fn reset_editor_interaction(&mut self) {
+        self.signal_edit = None;
         self.primitive = Default::default();
         self.fixed = Default::default();
         self.graphics = Default::default();
@@ -1562,6 +1566,7 @@ impl DesktopApp {
             }
             if self.tab.is_schematic() && self.documents.focus.is_some() {
                 ui.menu_button("Place", |ui| {
+                    ui.menu_button("Directives", |ui|self.signal_button(ui,signal_tools::Page::Sheet,"Differential Pair…"));
                     if ui.button("Wire    Ctrl+W").clicked() {
                         self.bar_tool(Tool::Wire);
                         ui.close();
@@ -1613,7 +1618,7 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                 }
             });
             ui.menu_button("Design", |ui| {
- if active&&self.tab==Tab::Pcb{self.layout_button(ui,layout_tools::Mode::Lands,"Pad Stacks…",None);}
+ if active&&self.tab==Tab::Pcb{self.signal_button(ui,signal_tools::Page::Pairs,"Differential Pairs Editor…");self.layout_button(ui,layout_tools::Mode::Lands,"Pad Stacks…",None);}
  if active && self.tab==Tab::Pcb {ui.menu_button("Rooms",|ui|{
  self.layout_button(ui,layout_tools::Mode::Rooms,"Define Rooms…",None);
  self.layout_button(ui,layout_tools::Mode::Move,"Move Room or Selection…",None);
@@ -1676,6 +1681,8 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
             });
             if active && self.tab == Tab::Pcb {
                 ui.menu_button("Route", |ui| {
+ self.signal_button(ui,signal_tools::Page::PairRoute,"Interactive Differential Pair Routing");
+ self.signal_button(ui,signal_tools::Page::Bus,"Interactive Multi-Routing");
  self.layout_button(ui,layout_tools::Mode::Fanout,"Fanout…",None);
  self.layout_button(ui,layout_tools::Mode::Thermal,"Thermal Via Array…",None);
                     ui.menu_button("Un-Route", |ui| {
@@ -1739,7 +1746,7 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
             }
             ui.menu_button("Tools", |ui| {
  if active && self.component_editor.is_none() && ui.button("Footprint Wizard…").clicked(){self.package_wizard=Some(layout_tools::Wizard(eda_engine::library::packages::Family::Bga.preset(),String::new()));ui.close();}
- if active&&self.tab==Tab::Pcb{self.layout_button(ui,layout_tools::Mode::Shield,"Via Stitching / Shielding…",None);}
+ if active&&self.tab==Tab::Pcb{self.signal_button(ui,signal_tools::Page::Swap,"Configure Pin Swapping…");self.layout_button(ui,layout_tools::Mode::Shield,"Via Stitching / Shielding…",None);}
  if active && self.tab.is_schematic() && self.documents.hierarchy.compiled.is_none(){if ui.button("Normalize Symbol Fills…").clicked(){self.edit_styles(None);ui.close();} self.recover_menu(ui);}
                 if active&&self.tab==Tab::Pcb{self.teardrop_menu(ui);ui.menu_button("Polygon Pours",|ui|self.polygon_tools(ui));}
                 if self.tab.is_schematic() && active {
@@ -4102,6 +4109,7 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                 }
             }
             sheet_hits = self.paint_sheet(&painter, &state, &view, &self.selection);
+            signal_tools::markers(&painter, &state, &view);
             self.paint_caption_selection(&painter, &sheet_hits.captions);
             if let Some((position, error)) = rejected_wire_drag {
                 let cursor = view.screen(position);
@@ -4213,6 +4221,9 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                 self.dragging,
             );
             self.paint_rooms(&painter, &state, &view);
+            if self.signal_canvas(ui, &response, &painter, &state, &view) {
+                return;
+            }
             self.paint_unwind(&painter, &state, &view);
             if !self.primitive.placing
                 && !self.placing_fixed()
@@ -5542,6 +5553,7 @@ impl DesktopApp {
 
     fn editor_keys(&mut self, ui: &mut egui::Ui) {
         if self.size_picker.is_some()
+            || self.signal_edit.is_some()
             || self.layout_tools.is_some()
             || self.package_wizard.is_some()
             || self.route_edit.is_some()
@@ -6045,6 +6057,7 @@ impl eframe::App for DesktopApp {
         self.simulation_window(ui.ctx());
         self.close_dialog(ui.ctx());
         self.save_layout_dialog(ui.ctx());
+        self.signal_dialog(ui.ctx());
         self.layout_dialog(ui.ctx());
         self.package_dialog(ui.ctx());
         self.route_edit_dialog(ui.ctx());

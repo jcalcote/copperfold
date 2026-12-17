@@ -64,6 +64,11 @@ pub(crate) fn expanded(state: &ProjectState) -> Cow<'_, ProjectState> {
             entry.name = physical_name(&entry.name, &name);
         }
         for sheet in &mut copy.sheets {
+            for pair in &mut sheet.pairs {
+                pair.name = physical_name(&pair.name, &name);
+                pair.positive = id(pair.positive);
+                pair.negative = id(pair.negative);
+            }
             sheet.id = sym.child;
             sheet.name = name.clone();
             for t in &mut sheet.ports {

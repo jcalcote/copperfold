@@ -151,6 +151,13 @@ def main():
         assert "layer" in schemas["eda.pcb_resolve_rules"]["required"]
         pcb_id = next(doc["id"] for doc in project_result["result"]["documents"] if doc["kind"] == "pcb")
         board = call("eda.document_get", {"document_id": pcb_id})["result"]
+        assert len(schemas["eda.signal_tools"]["properties"]["spec"]["oneOf"]) == 4
+        initial = call("eda.signal_report", {})["plan"]
+        for plan in [dict(initial, rules=[dict(name="Pairs", gap_um=350)]), initial]:
+            change = call("eda.signal_tools", dict(expected_revision=revision, spec=dict(action="configure", plan=plan)))
+            assert change["error_code"] is None, change
+            revision = change["project_revision"]
+            assert len(call("eda.signal_report", {})["plan"]["rules"]) == len(plan["rules"])
         presets = call("eda.package_preview", {})["presets"]
         assert len(presets) == 8
         bga = next(item for item in presets if item["family"] == "bga")

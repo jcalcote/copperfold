@@ -225,7 +225,7 @@ fn point(record: &Record, x: u16, y: u16) -> Result<Point, FormatError> {
 fn known_fields(kind: u8, stream: &str, tag: u16) -> Option<&'static [u16]> {
     match (kind, stream, tag) {
         (1, "Main", 1) => Some(&[
-            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21,
+            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22,
         ]),
         (1, "Main", 7) => Some(&[1, 2, 3, 4, 5, 6, 7, 8]),
         (1, "Main", 8 | 9) => Some(&[1, 2, 3, 4, 5, 6]),
@@ -234,7 +234,7 @@ fn known_fields(kind: u8, stream: &str, tag: u16) -> Option<&'static [u16]> {
         (1, "Main", 4) => Some(&[1, 2, 3]),
         (1, "Main", 5) => Some(&[1, 2, 3, 4, 5, 6, 7]),
         (1, "Main", 6) => Some(&[1, 2, 3]),
-        (2, "Board/Data", 40) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]),
+        (2, "Board/Data", 40) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]),
         (2, "Board/Data", 49) => Some(&[1, 2, 3, 4, 5]),
         (2, "Board/Data", 48) => Some(&[1, 2, 3, 4, 5]),
         (2, "Components/Data", 41) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]),
@@ -407,6 +407,9 @@ pub fn encode_schematic(model: &Schematic) -> Result<NativeDocument, FormatError
             let mut visible = boolean(5, sheet.visible_grid);
             visible.required = false;
             fields.push(visible);
+        }
+        if !sheet.pairs.is_empty() {
+            appearance(&mut fields, 22, &sheet.pairs)?;
         }
         if !sheet.net_colors.is_empty() {
             appearance(&mut fields, 21, &sheet.net_colors)?;
@@ -619,6 +622,7 @@ pub fn decode_schematic(doc: &NativeDocument) -> Result<Schematic, FormatError> 
                     return Err(FormatError::Invalid("sheet page options".into()));
                 }
                 model.sheets.push(Sheet {
+                    pairs: read_appearance(row, 22)?,
                     net_colors: read_appearance(row, 21)?,
                     auto_net_names: read_optional_bool(row, 20)?.unwrap_or(false),
                     file: read_optional_uuid(row, 19)?.map(|id| (id, doc.revision)),
@@ -1372,6 +1376,9 @@ pub fn encode_pcb(model: &Pcb) -> Result<NativeDocument, FormatError> {
             .routing
             .validate(model)
             .map_err(|e| FormatError::Invalid(e.into()))?;
+        if !model.board.signals.empty() {
+            appearance(&mut fields, 13, &model.board.signals)?;
+        }
         if !model.board.placement.empty() {
             fields.push(field(
                 12,
@@ -1650,6 +1657,7 @@ pub fn decode_pcb(doc: &NativeDocument) -> Result<Pcb, FormatError> {
         .map_err(|e| FormatError::Invalid(e.to_string()))?
         .unwrap_or_default();
     let board = Board {
+        signals: read_appearance(board_rows[0], 13)?,
         placement: optional(board_rows[0], 12, 5)?
             .map(serde_json::from_slice)
             .transpose()

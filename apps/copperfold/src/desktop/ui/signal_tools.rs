@@ -1,0 +1,831 @@
+use super::*;
+use eda_engine::signals::{self, Action, Bundle, Mode};
+use eda_model::{
+    Layer,
+    signals::{Directive, Pair, Plan, Rule},
+};
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Page {
+    Sheet,
+    Pairs,
+    PairRoute,
+    Bus,
+    Swap,
+}
+use Page::*;
+pub(super) struct Edit {
+    revision: Option<eda_model::ProjectRevision>,
+    page: Page,
+    plan: Plan,
+    sheet: Id,
+    dirs: Vec<Directive>,
+    suffix: [String; 2],
+    bundle: Bundle,
+    swap: [Id; 4],
+    double: bool,
+    reviewed: bool,
+    width_cycle: usize,
+    user_width: Option<u32>,
+    live: bool,
+    trial: Option<(Action, Result<ProjectState, String>)>,
+}
+fn choice(ui: &mut egui::Ui, label: &str, id: &mut Id, items: &[(Id, String)]) {
+    ui.label(label);
+    egui::ComboBox::from_id_salt(label)
+        .width(132.)
+        .selected_text(
+            items
+                .iter()
+                .find(|x| x.0 == *id)
+                .map_or("Choose…", |x| x.1.as_str()),
+        )
+        .show_ui(ui, |ui| {
+            for (i, name) in items {
+                ui.selectable_value(id, *i, name);
+            }
+        });
+}
+fn name(ui: &mut egui::Ui, label: &str, s: &mut String) {
+    ui.label(label);
+    ui.add(egui::TextEdit::singleline(s).desired_width(88.));
+}
+fn dimension(ui: &mut egui::Ui, label: &str, n: &mut Option<u32>, value: u32) {
+    let mut enabled = n.is_some();
+    if ui.checkbox(&mut enabled, label).changed() {
+        *n = enabled.then_some(value)
+    }
+    if let Some(x) = n {
+        ui.add(egui::DragValue::new(x).suffix(" µm"));
+    }
+}
+fn layer(ui: &mut egui::Ui, s: &ProjectState, label: &str, l: &mut Option<Layer>, empty: &str) {
+    ui.label(label);
+    egui::ComboBox::from_id_salt(label)
+        .selected_text(l.map_or_else(|| empty.into(), |x| format!("{x:?}")))
+        .show_ui(ui, |ui| {
+            if !empty.is_empty() {
+                ui.selectable_value(l, None, empty);
+            }
+            for x in s
+                .pcb
+                .board
+                .layers()
+                .into_iter()
+                .filter(|x| s.pcb.board.signal(*x))
+            {
+                ui.selectable_value(l, Some(x), format!("{x:?}"));
+            }
+        });
+}
+fn pair_row(
+    ui: &mut egui::Ui,
+    items: &[(Id, String)],
+    title: &mut String,
+    class: &mut String,
+    p: &mut Id,
+    n: &mut Id,
+) -> bool {
+    ui.horizontal(|ui| {
+        name(ui, "Pair", title);
+        name(ui, "Class", class);
+        choice(ui, "+", p, items);
+        choice(ui, "−", n, items);
+        ui.button("Remove").clicked()
+    })
+    .inner
+}
+fn stats(r: &signals::Report) -> String {
+    format!(
+        "{}   P {:.3} / N {:.3} mm   skew {:.3}   min gap {}   vias {} / {}",
+        r.name,
+        r.length_mm[0],
+        r.length_mm[1],
+        r.skew_mm,
+        r.minimum_gap_mm.map_or("—".into(), |v| format!("{v:.3}")),
+        r.vias[0],
+        r.vias[1]
+    )
+}
+impl Edit {
+    fn setup(
+        &mut self,
+        ui: &mut egui::Ui,
+        s: &ProjectState,
+        highlight: &mut Option<[Id; 2]>,
+    ) -> Action {
+        let items = if self.page == Sheet {
+            signals::drawings(s, self.sheet)
+        } else {
+            s.pcb.nets.iter().map(|n| (n.id, n.name.clone())).collect()
+        };
+        let mut add = false;
+        ui.horizontal(|ui| {
+            add = ui.button("Add Pair").clicked();
+            if self.page == Pairs {
+                name(ui, "Positive suffix", &mut self.suffix[0]);
+                name(ui, "Negative", &mut self.suffix[1]);
+                if ui.button("Create from Nets").clicked() {
+                    let mut pcb = s.pcb.clone();
+                    pcb.board.signals = self.plan.clone();
+                    self.plan.pairs.extend(signals::discover(
+                        &pcb,
+                        &self.suffix[0],
+                        &self.suffix[1],
+                    ));
+                }
+            }
+        });
+        let mut free = items
+            .iter()
+            .filter(|(id, _)| {
+                if self.page == Sheet {
+                    !self
+                        .dirs
+                        .iter()
+                        .any(|d| [d.positive, d.negative].contains(id))
+                } else {
+                    !self.plan.pairs.iter().any(|d| d.nets().contains(id))
+                }
+            })
+            .map(|x| x.0);
+        let positive = free.next().unwrap_or_default();
+        let negative = free.next().unwrap_or_default();
+        if self.page == Sheet {
+            ui.label("Choose the positive and negative nets on this sheet. Run Design → Update PCB to transfer.");
+            if add {
+                self.dirs.push(Directive {
+                    name: String::new(),
+                    class: String::new(),
+                    positive,
+                    negative,
+                })
+            }
+            let mut i = 0;
+            self.dirs.retain_mut(|d| {
+                i += 1;
+                !ui.push_id(i, |ui| {
+                    pair_row(
+                        ui,
+                        &items,
+                        &mut d.name,
+                        &mut d.class,
+                        &mut d.positive,
+                        &mut d.negative,
+                    )
+                })
+                .inner
+            });
+            return Action::Directives {
+                sheet: self.sheet,
+                pairs: self.dirs.clone(),
+            };
+        }
+        if add {
+            self.plan.pairs.push(Pair {
+                name: String::new(),
+                class: String::new(),
+                positive,
+                negative,
+                schematic: false,
+            })
+        }
+        let mut i = 0;
+        let reports = signals::reports(s);
+        self.plan.pairs.retain_mut(|d| {
+            i += 1;
+            ui.push_id(i, |ui| {
+                let remove = ui
+                    .add_enabled_ui(!d.schematic, |ui| {
+                        pair_row(
+                            ui,
+                            &items,
+                            &mut d.name,
+                            &mut d.class,
+                            &mut d.positive,
+                            &mut d.negative,
+                        )
+                    })
+                    .inner;
+                if let Some(r) = reports.iter().find(|r| r.name == d.name) {
+                    ui.horizontal(|ui| {
+                        if ui.button("Highlight").clicked() {
+                            *highlight = Some(d.nets())
+                        }
+                        ui.label(stats(r));
+                    });
+                    ui.small(format!(
+                        "{}   Coupled {:.3} / {:.3} mm   Uncoupled {:.3} / {:.3} mm",
+                        if d.schematic {
+                            "Schematic directive"
+                        } else {
+                            "PCB"
+                        },
+                        r.coupled_mm[0],
+                        r.coupled_mm[1],
+                        r.uncoupled_mm[0],
+                        r.uncoupled_mm[1]
+                    ));
+                    for p in &r.problems {
+                        ui.colored_label(Color32::YELLOW, p);
+                    }
+                }
+                ui.separator();
+                !remove
+            })
+            .inner
+        });
+        ui.horizontal(|ui| {
+            ui.strong("Differential Pairs Routing");
+            if ui.button("Add Rule").clicked() {
+                self.plan.rules.push(Rule {
+                    name: format!("Rule {}", self.plan.rules.len() + 1),
+                    ..Default::default()
+                })
+            }
+        });
+        ui.small("First matching value wins. Blank scope matches all. Measurements above reflect the current board.");
+        let mut up = None;
+        let mut remove = None;
+        for (j, r) in self.plan.rules.iter_mut().enumerate() {
+            ui.push_id(("rule", j), |ui| {
+                ui.horizontal(|ui| {
+                    name(ui, "Name", &mut r.name);
+                    name(ui, "Pair", &mut r.pair);
+                    name(ui, "Class", &mut r.class);
+                    name(ui, "Net class", &mut r.net_class);
+                });
+                ui.horizontal(|ui| {
+                    layer(ui, s, "Layer", &mut r.layer, "Any");
+                    dimension(ui, "Width", &mut r.width_um, 250);
+                    dimension(ui, "Gap", &mut r.gap_um, 350);
+                    if j > 0 && ui.button("Raise").clicked() {
+                        up = Some(j)
+                    }
+                    if ui.button("Remove").clicked() {
+                        remove = Some(j)
+                    }
+                });
+                ui.horizontal_wrapped(|ui| {
+                    dimension(ui, "Min width", &mut r.min_width_um, 200);
+                    dimension(ui, "Max width", &mut r.max_width_um, 350);
+                    dimension(ui, "Min gap", &mut r.min_gap_um, 250);
+                    dimension(ui, "Max gap", &mut r.max_gap_um, 450);
+                    dimension(ui, "Uncoupled", &mut r.uncoupled_um, 5000);
+                    dimension(ui, "Skew", &mut r.skew_um, 200);
+                });
+                ui.separator();
+            });
+        }
+        if let Some(j) = up {
+            self.plan.rules.swap(j, j - 1)
+        }
+        if let Some(j) = remove {
+            self.plan.rules.remove(j);
+        }
+        Action::Configure {
+            plan: self.plan.clone(),
+        }
+    }
+    fn controls(
+        &mut self,
+        ui: &mut egui::Ui,
+        s: &ProjectState,
+        highlight: &mut Option<[Id; 2]>,
+    ) -> Action {
+        if matches!(self.page, Sheet | Pairs) {
+            return self.setup(ui, s, highlight);
+        }
+        let pads: Vec<_> = s
+            .pcb
+            .pads
+            .iter()
+            .filter_map(|p| {
+                let c = s.pcb.components.iter().find(|c| c.id == p.component_id)?;
+                let n = s.pcb.nets.iter().find(|n| Some(n.id) == p.net_id)?;
+                Some((p.id, format!("{}-{}  {}", c.designator, p.number, n.name)))
+            })
+            .collect();
+        if self.page == Swap {
+            let old = (self.double, self.swap);
+            ui.checkbox(&mut self.double, "Exchange differential pairs in P/N order");
+            for j in 0..=usize::from(self.double) {
+                ui.horizontal(|ui| {
+                    choice(ui, ["First pin", "First N"][j], &mut self.swap[j], &pads);
+                    choice(
+                        ui,
+                        ["Exchange with", "Second N"][j],
+                        &mut self.swap[j + 2],
+                        &pads,
+                    );
+                });
+            }
+            if old != (self.double, self.swap) {
+                self.reviewed = false
+            }
+            ui.label("Verify interchangeable functions in the datasheet. Apply changes both the PCB pad assignments and the schematic pin map.");
+            ui.checkbox(&mut self.reviewed, "I reviewed and approve this mapping");
+            let n = if self.double { 2 } else { 1 };
+            return Action::Swap {
+                first: self.swap[..n].to_vec(),
+                second: self.swap[2..2 + n].to_vec(),
+                reviewed: self.reviewed,
+            };
+        }
+        let b = &mut self.bundle;
+        if self.page == PairRoute {
+            ui.label("Pick either pad on the board or choose a pair below.");
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .selectable_label(b.pair.is_none(), "Pick on PCB")
+                    .clicked()
+                {
+                    b.replace = false;
+                    b.pair = None;
+                    b.lanes.clear()
+                }
+                for d in &self.plan.pairs {
+                    if ui
+                        .selectable_label(b.pair.as_ref() == Some(&d.name), &d.name)
+                        .clicked()
+                    {
+                        if b.pair.as_ref() != Some(&d.name) {
+                            b.replace = false;
+                        }
+                        b.pair = Some(d.name.clone());
+                        b.lanes = signals::pair_lanes(s, d, None).unwrap_or_default();
+                    }
+                }
+            });
+            if self.plan.pairs.is_empty() {
+                ui.label("Define pairs in Design → Differential Pairs Editor first.");
+            }
+        } else {
+            ui.label(
+                "Select 2–32 two-pad connections. Reverse individual lanes to align the pad banks.",
+            );
+            ui.horizontal(|ui| {
+                if ui.button("All").clicked() {
+                    b.lanes = s
+                        .pcb
+                        .nets
+                        .iter()
+                        .filter_map(|n| signals::terminals(s, n.id, None))
+                        .collect()
+                }
+                if ui.button("Clear").clicked() {
+                    b.lanes.clear()
+                }
+            });
+            egui::ScrollArea::vertical()
+                .id_salt("lanes")
+                .max_height(230.)
+                .show(ui, |ui| {
+                    for n in &s.pcb.nets {
+                        let Some(lane) = signals::terminals(s, n.id, None) else {
+                            continue;
+                        };
+                        ui.horizontal(|ui| {
+                            let index = b
+                                .lanes
+                                .iter()
+                                .position(|l| l.start == lane.start || l.start == lane.end);
+                            let mut on = index.is_some();
+                            if ui.checkbox(&mut on, &n.name).changed() {
+                                if let Some(i) = index {
+                                    b.lanes.remove(i);
+                                } else {
+                                    b.lanes.push(lane)
+                                }
+                                return;
+                            }
+                            if let Some(i) = index {
+                                let l = &mut b.lanes[i];
+                                for id in [l.start, l.end] {
+                                    if let Some(p) = pads.iter().find(|x| x.0 == id) {
+                                        ui.label(&p.1);
+                                    }
+                                }
+                                if ui.button("Reverse").clicked() {
+                                    std::mem::swap(&mut l.start, &mut l.end)
+                                }
+                            }
+                        });
+                    }
+                });
+        }
+        ui.separator();
+        ui.horizontal(|ui| {
+            let mut start = Some(b.layer);
+            layer(ui, s, "Start", &mut start, "");
+            b.layer = start.unwrap();
+            layer(ui, s, "Via to", &mut b.exit, "Same layer");
+            if b.exit.is_some() {
+                ui.label("Via offset");
+                ui.add(egui::DragValue::new(&mut b.via_offset_um).suffix(" µm"));
+            }
+        });
+        ui.horizontal(|ui| {
+            dimension(ui, "Width", &mut b.width_um, 250);
+            dimension(ui, "Gap", &mut b.gap_um, 350);
+            ui.label("Offset");
+            ui.add(egui::DragValue::new(&mut b.offset_um).suffix(" µm"));
+        });
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut b.mode, Mode::Stop, "Stop");
+            ui.selectable_value(&mut b.mode, Mode::Walk, "Walk around");
+            ui.selectable_value(&mut b.mode, Mode::Push, "Push");
+            ui.checkbox(&mut b.replace, "Replace complete unlocked routes");
+        });
+        if b.replace {
+            ui.colored_label(Color32::YELLOW,"Replacement rebuilds both paths using the displayed settings. Previous bends and via positions will be lost.");
+        }
+        Action::Route { bundle: b.clone() }
+    }
+    fn test(&mut self, s: &ProjectState, spec: &Action) -> &Result<ProjectState, String> {
+        if self.trial.as_ref().is_none_or(|x| &x.0 != spec) {
+            self.trial = Some((
+                spec.clone(),
+                signals::preview(s, spec).map_err(|e| e.to_string()),
+            ))
+        }
+        &self.trial.as_ref().unwrap().1
+    }
+}
+impl DesktopApp {
+    pub(super) fn signal_button(&mut self, ui: &mut egui::Ui, page: Page, title: &str) {
+        if !ui.button(title).clicked() {
+            return;
+        }
+        ui.close();
+        self.open_signal_tool(page, None);
+    }
+    pub(super) fn pair_action(&mut self, ui: &mut egui::Ui, ids: &[Id]) {
+        let Some(s) = &self.state else { return };
+        let mut matching = s.pcb.board.signals.pairs.iter().filter(|d| {
+            s.pcb
+                .tracks
+                .iter()
+                .any(|t| ids.contains(&t.id) && d.nets().contains(&t.net_id))
+        });
+        if let Some(pair) = matching.next()
+            && matching.next().is_none()
+            && ui.button(format!("Re-route Pair {}…", pair.name)).clicked()
+        {
+            let pair = pair.clone();
+            ui.close();
+            self.open_signal_tool(PairRoute, Some(pair))
+        }
+    }
+    fn open_signal_tool(&mut self, page: Page, source: Option<Pair>) {
+        let selected = self.selection.ids.clone();
+        self.reset_editor_interaction();
+        let Some(s) = &self.state else { return };
+        let Some(sh) = s.schematic.sheets.first() else {
+            return;
+        };
+        let mut bundle = Bundle {
+            layer: self.layer,
+            ..Default::default()
+        };
+        if let Some(pair) = source {
+            bundle.lanes = signals::pair_lanes(s, &pair, None).unwrap_or_default();
+            let mut run = s.pcb.tracks.iter().filter(|t| t.net_id == pair.positive);
+            if let Some(t) = run.next() {
+                bundle.layer = t.layer;
+                bundle.exit = run.find(|other| other.layer != t.layer).map(|t| t.layer);
+            }
+            bundle.pair = Some(pair.name);
+            bundle.replace = true;
+        }
+        if page == Bus {
+            for n in &s.pcb.nets {
+                if let Some(l) = signals::terminals(s, n.id, None)
+                    && (selected.contains(&l.start)
+                        || selected.contains(&l.end)
+                        || s.pcb
+                            .tracks
+                            .iter()
+                            .any(|t| t.net_id == n.id && selected.contains(&t.id)))
+                {
+                    bundle.lanes.push(l)
+                }
+            }
+        }
+        self.signal_edit = Some(Edit {
+            revision: self.revision,
+            page,
+            plan: s.pcb.board.signals.clone(),
+            sheet: sh.id,
+            dirs: sh.pairs.clone(),
+            suffix: ["_P".into(), "_N".into()],
+            bundle,
+            swap: [Id::nil(); 4],
+            reviewed: false,
+            double: false,
+            width_cycle: 0,
+            user_width: None,
+            live: false,
+            trial: None,
+        });
+    }
+    pub(super) fn signal_dialog(&mut self, ctx: &egui::Context) {
+        if self.signal_edit.as_ref().is_none_or(|e| e.live) {
+            return;
+        }
+        let mut edit = self.signal_edit.take().unwrap();
+        if edit.revision != self.revision {
+            self.status = "Project changed · reopen editor".into();
+            return;
+        }
+        let Some(s) = &self.state else { return };
+        let mut apply = None;
+        let mut cancel = false;
+        let mut highlight = None;
+        let modal = egui::Modal::new(egui::Id::unique("signals")).show(ctx, |ui| {
+            ui.set_width(715.);
+            ui.heading(match edit.page {
+                Sheet => "Differential Pair Directives",
+                Pairs => "Differential Pairs Editor",
+                PairRoute => "Interactive Differential Pair Routing",
+                Bus => "Interactive Multi-Routing",
+                Swap => "Configure Pin Swapping",
+            });
+            ui.separator();
+            let spec = egui::ScrollArea::vertical()
+                .max_height((ctx.content_rect().height() - 215.).max(180.))
+                .show(ui, |ui| edit.controls(ui, s, &mut highlight))
+                .inner;
+            let pick = edit.page == PairRoute && edit.bundle.pair.is_none();
+            let route = matches!(edit.page, PairRoute | Bus);
+            let valid = if pick {
+                false
+            } else {
+                match edit.test(s, &spec) {
+                    Err(err) => {
+                        ui.colored_label(Color32::YELLOW, err);
+                        false
+                    }
+                    Ok(next) => {
+                        if let Action::Route { bundle } = &spec {
+                            ui.label(format!(
+                                "{} lanes · {} tracks · {} vias on board",
+                                bundle.lanes.len(),
+                                next.pcb.tracks.len(),
+                                next.pcb.vias.len()
+                            ));
+                            if let Some(r) = signals::reports(next)
+                                .iter()
+                                .find(|r| Some(&r.name) == bundle.pair.as_ref())
+                            {
+                                ui.label(stats(r));
+                            }
+                        }
+                        true
+                    }
+                }
+            };
+            ui.separator();
+            ui.horizontal(|ui| {
+                if route
+                    && ui
+                        .add_enabled(
+                            (pick && !edit.plan.pairs.is_empty()) || edit.bundle.lanes.len() >= 2,
+                            egui::Button::new("Route on PCB"),
+                        )
+                        .clicked()
+                {
+                    edit.live = true;
+                }
+                if ui
+                    .add_enabled(
+                        valid,
+                        egui::Button::new(if route { "Commit at Offset" } else { "Apply" }),
+                    )
+                    .clicked()
+                {
+                    apply = Some(spec)
+                }
+                cancel = ui.button("Cancel").clicked();
+            });
+        });
+        if let Some(ids) = highlight {
+            self.select_net_ids(ids.into_iter().collect());
+        } else if let Some(spec) = apply {
+            if self.execute_result(Command::SignalTools { spec }) {
+                self.status = "Signals updated · Ctrl+Z to undo".into()
+            }
+        } else if !cancel && !modal.should_close() {
+            self.signal_edit = Some(edit)
+        }
+    }
+    pub(super) fn signal_canvas(
+        &mut self,
+        ui: &mut egui::Ui,
+        response: &egui::Response,
+        p: &egui::Painter,
+        s: &ProjectState,
+        v: &View,
+    ) -> bool {
+        if self.signal_edit.as_ref().is_none_or(|e| !e.live) {
+            return false;
+        }
+        let mut edit = self.signal_edit.take().unwrap();
+        if edit.revision != self.revision
+            || response.secondary_clicked()
+            || ui.input(|i| i.key_pressed(egui::Key::Escape))
+        {
+            self.status = "Group routing cancelled".into();
+            return true;
+        }
+        if ui.input(|i| i.key_pressed(egui::Key::Tab)) {
+            edit.live = false;
+            self.signal_edit = Some(edit);
+            return true;
+        }
+        let Some(pos) = response.hover_pos() else {
+            self.signal_edit = Some(edit);
+            return true;
+        };
+        let lands = eda_engine::geometry::lands(s);
+        let at = |id| {
+            lands
+                .iter()
+                .find(|l| l.object_id == id)
+                .map(|l| l.shape.center())
+        };
+        let click = response.clicked();
+        let b = &mut edit.bundle;
+        if ui.input(|i| i.key_pressed(egui::Key::Num3))
+            && let Some(pair) = edit
+                .plan
+                .pairs
+                .iter()
+                .find(|p| Some(&p.name) == b.pair.as_ref())
+        {
+            let rule = signals::effective(&s.pcb, &edit.plan, pair, b.layer);
+            if edit.width_cycle == 0 {
+                edit.user_width = b.width_um
+            }
+            b.width_um = [
+                rule.min_width_um,
+                rule.width_um,
+                rule.max_width_um,
+                edit.user_width,
+            ][edit.width_cycle];
+            edit.width_cycle = (edit.width_cycle + 1) % 4;
+        }
+        let mut msg = "Click a paired pad · Tab options · Esc cancel".to_string();
+        let mut color = Color32::LIGHT_GREEN;
+        if b.lanes.is_empty() {
+            let pad = s
+                .pcb
+                .pads
+                .iter()
+                .filter_map(|pad| {
+                    let center = v.screen(at(pad.id)?);
+                    let net = pad.net_id?;
+                    let pair = edit.plan.pairs.iter().find(|d| d.nets().contains(&net))?;
+                    Some((pos.distance(center), center, pad.id, pair))
+                })
+                .min_by(|a, b| a.0.total_cmp(&b.0));
+            if let Some((distance, center, id, pair)) = pad.filter(|x| x.0 < 18.) {
+                p.circle_stroke(center, distance.max(9.), egui::Stroke::new(2., color));
+                msg = format!("{} · click to start", pair.name);
+                if click {
+                    if let Some(lanes) = signals::pair_lanes(s, pair, Some(id)) {
+                        b.lanes = lanes;
+                        b.pair = Some(pair.name.clone())
+                    } else {
+                        self.status = "Choose a pair with two pads per member".into();
+                        return true;
+                    }
+                }
+            }
+        } else {
+            let points: Vec<_> = b
+                .lanes
+                .iter()
+                .flat_map(|l| [l.start, l.end])
+                .filter_map(at)
+                .collect();
+            if points.len() != 2 * b.lanes.len() {
+                self.status = "Missing pad geometry".into();
+                return true;
+            }
+            let vertical = points[0].y.abs_diff(points[1].y) > points[0].x.abs_diff(points[1].x);
+            let axis = |p: Point| if vertical { p.x } else { p.y };
+            let mut starts: Vec<_> = points
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|w| axis(w[0]))
+                .collect();
+            starts.sort();
+            let mut ends: Vec<_> = points
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|w| axis(w[1]))
+                .collect();
+            ends.sort();
+            let center = (starts[0] + ends[0] + starts.last().unwrap() + ends.last().unwrap()) / 4;
+            b.offset_um =
+                ((axis(v.native(pos, self.grid)) - center) as f64 * 0.00254).round() as i32;
+            let spec = Action::Route { bundle: b.clone() };
+            let caption = format!(
+                "{} µm · click to commit · Tab options · Esc cancel",
+                b.offset_um
+            );
+            let pair = b.pair.clone();
+            match edit.test(s, &spec) {
+                Err(e) => {
+                    color = Color32::YELLOW;
+                    msg = format!("{e} · Tab options · Esc cancel")
+                }
+                Ok(next) => {
+                    for t in &next.pcb.tracks {
+                        if !s.pcb.tracks.contains(t) {
+                            p.add(egui::Shape::line(
+                                t.vertices.iter().map(|x| v.screen(*x)).collect(),
+                                egui::Stroke::new(
+                                    3.,
+                                    if t.layer == self.layer {
+                                        color
+                                    } else {
+                                        Color32::LIGHT_BLUE
+                                    },
+                                ),
+                            ));
+                        }
+                    }
+                    for via in &next.pcb.vias {
+                        if !s.pcb.vias.contains(via) {
+                            p.circle_stroke(
+                                v.screen(via.position),
+                                5.,
+                                egui::Stroke::new(2., Color32::WHITE),
+                            );
+                        }
+                    }
+                    msg = signals::reports(next)
+                        .iter()
+                        .find(|r| Some(&r.name) == pair.as_ref())
+                        .map_or_else(|| caption.clone(), |r| format!("{}\n{caption}", stats(r)));
+                    if click {
+                        if self.execute_result(Command::SignalTools { spec }) {
+                            self.status = "Group routed · Ctrl+Z to undo".into()
+                        }
+                        return true;
+                    }
+                }
+            }
+        }
+        if let Some(width) = edit.bundle.width_um {
+            msg.push_str(&format!(" · {width} µm wide"))
+        }
+        let loc = response.rect.left_top() + egui::vec2(10., 54.);
+        let text = p.layout(
+            msg,
+            egui::FontId::proportional(14.),
+            color,
+            response.rect.width() - 25.,
+        );
+        p.rect_filled(
+            egui::Rect::from_min_size(loc, text.size()).expand(4.),
+            3.,
+            Color32::BLACK,
+        );
+        p.galley(loc, text, color);
+        self.signal_edit = Some(edit);
+        true
+    }
+}
+pub(super) fn markers(p: &egui::Painter, s: &ProjectState, v: &View) {
+    let sch = &s.schematic;
+    for d in sch.sheets.iter().flat_map(|sh| &sh.pairs) {
+        for (id, sign) in [(d.positive, "+"), (d.negative, "−")] {
+            if let Some(pos) = sch
+                .labels
+                .iter()
+                .find(|l| l.id == id)
+                .map(|l| l.position)
+                .or_else(|| {
+                    sch.wires
+                        .iter()
+                        .find(|w| w.id == id)?
+                        .vertices
+                        .first()
+                        .copied()
+                })
+            {
+                p.text(
+                    v.screen(pos),
+                    egui::Align2::RIGHT_TOP,
+                    format!("Δ{}{sign}", d.name),
+                    egui::FontId::proportional(11.),
+                    Color32::from_rgb(134, 40, 115),
+                );
+            }
+        }
+    }
+}

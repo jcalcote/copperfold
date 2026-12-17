@@ -75,6 +75,21 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
  "required":["name","family","rows","columns","width_um","length_um","pitch_um","span_um","drill_um","slot_um","exposed_um","windows","web_um"],
  "properties":{"name":{"type":"string"},"family":{"enum":["sot","dpak","qfp","qfn","dfn","bga","pga","lga"]},"rows":dim,"columns":dim,"width_um":dim,"length_um":dim,"pitch_um":dim,"span_um":dim,"drill_um":dim,"slot_um":dim,"exposed_um":dim,"windows":dim,"web_um":dim,"omit":{"type":"array","items":{"type":"string"}}}}));
     }
+    if tool == "eda.signal_tools" {
+        let id = json!({"type":"string","format":"uuid"});
+        let group = json!({"type":"array","items":id,"minItems":1,"maxItems":2});
+        let pairs = json!({"type":"array","items":{"type":"object","required":["name","positive","negative"],"properties":{"positive":id,"negative":id,"name":{"type":"string"},"class":{"type":"string"},"schematic":{"type":"boolean"}}}});
+        let dim = json!({"type":["integer","null"],"minimum":0});
+        let optional = json!({"anyOf":[layer,{"type":"null"}]});
+        let rule = json!({"type":"object","required":["name"],"properties":{"name":{"type":"string"},"pair":{"type":"string"},"class":{"type":"string"},"net_class":{"type":"string"},"layer":optional,"min_width_um":dim,"max_width_um":dim,"width_um":dim,"gap_um":dim,"min_gap_um":dim,"max_gap_um":dim,"uncoupled_um":dim,"skew_um":dim}});
+        let bundle = json!({"type":"object","required":["lanes"],"properties":{"lanes":{"type":"array","minItems":2,"maxItems":32,"items":{"type":"object","required":["start","end"],"properties":{"start":id,"end":id}}},"pair":{"type":["null","string"]},"layer":layer,"exit":optional,"width_um":dim,"gap_um":dim,"mode":{"enum":["stop","walk","push"]},"offset_um":{"type":"integer"},"via_offset_um":{"type":"integer"},"replace":{"type":"boolean"}}});
+        properties.insert("spec".into(),json!({"type":"object","oneOf":[
+ {"required":["action","sheet","pairs"],"properties":{"action":{"const":"directives"},"sheet":id,"pairs":pairs}},
+ {"required":["action","plan"],"properties":{"action":{"const":"configure"},"plan":{"type":"object","properties":{"pairs":pairs,"rules":{"type":"array","items":rule}}}}},
+ {"required":["action","bundle"],"properties":{"action":{"const":"route"},"bundle":bundle}},
+ {"required":["action","first","second","reviewed"],"properties":{"action":{"const":"swap"},"first":group,"second":group,"reviewed":{"const":true}}}
+ ]}));
+    }
     if tool == "eda.pcb_board_tools" {
         let id = json!({"type":"string","format":"uuid"});
         let ids = json!({"type":"array","uniqueItems":true,"items":id});
@@ -477,7 +492,9 @@ fn definitions() -> Vec<Tool> {
         ("eda.pcb_set_fixed_copper","Place or replace a fixed copper fill (opposite corners) or solid region (simple open vertex list). Use native integer coordinates. Omitted net and lock default to No Net and unlocked.",vec!["expected_revision","kind","layer","vertices"]),
         ("eda.pcb_remove_fixed_copper","Remove one unlocked fill or solid region.",vec!["expected_revision","object_id"]),
         ("eda.package_create","Generate a new editable custom part from a complete package_preview preset with user dimensions.",vec!["expected_revision","spec"]),
-        ("eda.package_preview","List footprint wizard presets or generate a custom library part by supplying a preset as spec.",vec![]),("eda.pcb_board_tools","Placement and package routing. spec uses action tag, UUID members, native x/y coordinates and µm dimensions. See docs/specs/pcb-placement.md.",vec!["expected_revision","spec"]),
+        ("eda.signal_report","Read pair rules, candidates, schematic anchors and routed geometry in mm.",vec![]),
+ ("eda.signal_tools","Replace pair plan or sheet directives, route pad lanes, or swap reviewed pin assignments. Dimensions in µm. See docs/specs/pcb-signals.md.",vec!["expected_revision","spec"]),
+ ("eda.package_preview","List footprint wizard presets or generate a custom library part by supplying a preset as spec.",vec![]),("eda.pcb_board_tools","Placement and package routing. spec uses action tag, UUID members, native x/y coordinates and µm dimensions. See docs/specs/pcb-placement.md.",vec!["expected_revision","spec"]),
         ("eda.pcb_set_routing_policy","Replace board.routing from document_get. Whole µm, ranges [min,preferred,max]. First matching row per cell, null inherits. Omitted collections cleared.",vec!["expected_revision","policy"]),
         ("eda.pcb_resolve_rules","Read effective constraints in native units, matching rule names and profile for one PCB net and layer.",vec!["net_id","layer"]),
         ("eda.pcb_set_stack","Set ordered stack from top to bottom. Rows: layer (top_copper, inner_1 through inner_62, bottom_copper), name, copper_um, dielectric_um (below, zero on bottom), material, dk_milli, optional plane net UUID.",vec!["expected_revision","stack"]),
@@ -682,7 +699,13 @@ impl EdaMcp {
                 let action=if name=="eda.project_git_status"{eda_engine::vcs::Action::Status}else{eda_engine::vcs::Action::Compare(args.get("commit").and_then(Value::as_str).ok_or("missing commit")?.into())};
                 self.client.request(Operation::VersionControl{action,stamp:String::new(),expected_revision:self.client.request(Operation::DocumentStatus).map_err(|e|e.to_string())?.project_revision})
             }
-            "eda.project_get" => self.client.request(Operation::ProjectGet),
+            "eda.signal_report"=>{
+ use eda_engine::signals;
+ let s=self.client.snapshot().map_err(|e|e.to_string())?;
+ let sheets=s.schematic.sheets.iter().map(|sh|json!({"sheet":sh.id,"pairs":sh.pairs,"choices":signals::drawings(&s,sh.id)})).collect::<Vec<_>>();
+ return Ok(CallToolResult::structured(json!({"plan":s.pcb.board.signals,"reports":signals::reports(&s),"candidates":signals::discover(&s.pcb,"_P","_N"),"sheets":sheets})));
+ }
+ "eda.project_get" => self.client.request(Operation::ProjectGet),
             "eda.document_status" => self.client.request(Operation::DocumentStatus),
             "eda.pcb_resolve_rules"=>self.client.request(Operation::ResolveRules{net_id:arg_id(&args,"net_id")?,layer:serde_json::from_value(args.remove("layer").ok_or("missing layer")?).map_err(|e|e.to_string())?}),
             "eda.document_get" => self.client.request(Operation::DocumentGet { document_id: arg_id(&args, "document_id")? }),
@@ -776,7 +799,7 @@ impl EdaMcp {
                     "eda.pcb_move_board_edge" => "move_board_edge",
                     "eda.pcb_edit_primitive"=>"edit_primitive","eda.pcb_set_fixed_copper"=>"set_fixed_copper",
                     "eda.pcb_remove_fixed_copper"=>"remove_fixed_copper",
-                    "eda.pcb_board_tools"=>"board_tools","eda.pcb_set_routing_policy"=>"set_routing_policy","eda.pcb_set_stack"=>"set_stack","eda.pcb_set_polygons"=>"set_polygons",
+                    "eda.signal_tools"=>"signal_tools","eda.pcb_board_tools"=>"board_tools","eda.pcb_set_routing_policy"=>"set_routing_policy","eda.pcb_set_stack"=>"set_stack","eda.pcb_set_polygons"=>"set_polygons",
                     "eda.pcb_set_board_outline" => "set_board_outline",
                     "eda.pcb_move_board" => "move_board",
                     "eda.pcb_set_via_drills" => "set_via_drills",

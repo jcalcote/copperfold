@@ -42,6 +42,8 @@ pub struct Schematic {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Sheet {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pairs: Vec<crate::signals::Directive>,
     /// Physical wire IDs on the root sheet, including scoped channel IDs.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub net_colors: std::collections::BTreeMap<Id, Rgb>,

@@ -61,6 +61,9 @@ pub enum EcoOperation {
     RemoveNet {
         net_id: Id,
     },
+    DifferentialPairs {
+        pairs: Vec<eda_model::signals::Pair>,
+    },
     UpsertConstraint {
         constraint: Constraint,
     },
@@ -668,7 +671,7 @@ pub fn propose(state: &ProjectState, revision: ProjectRevision) -> EcoProposal {
             });
         }
     }
-    EcoProposal {
+    let mut proposal = EcoProposal {
         id: Id::new_v4(),
         project_revision: revision,
         schematic_revision: state.schematic.revision,
@@ -677,7 +680,9 @@ pub fn propose(state: &ProjectState, revision: ProjectRevision) -> EcoProposal {
         constraint_revision: state.manifest.revision,
         pcb_revision: state.pcb.revision,
         rows,
-    }
+    };
+    crate::signals::propose(state, &mut proposal);
+    proposal
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -836,6 +841,9 @@ pub fn execute(state: &mut ProjectState, proposal: &EcoProposal, enabled: &[Id])
                     .pcb
                     .applied_constraints
                     .retain(|rule| rule.scope_kind != "net" || rule.scope_id != *net_id);
+            }
+            EcoOperation::DifferentialPairs { pairs } => {
+                state.pcb.board.signals.pairs = pairs.clone();
             }
             EcoOperation::UpsertConstraint { constraint } => {
                 if let Some(existing) = state
