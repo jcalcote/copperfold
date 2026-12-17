@@ -238,8 +238,8 @@ fn known_fields(kind: u8, stream: &str, tag: u16) -> Option<&'static [u16]> {
         (2, "Components/Data", 41) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]),
         (2, "Pads/Data", 42) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]),
         (2, "Nets/Data", 43) => Some(&[1, 2, 3, 4]),
-        (2, "Tracks/Data", 44) => Some(&[1, 2, 3, 4]),
-        (2, "Vias/Data", 45) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]),
+        (2, "Tracks/Data", 44) => Some(&[1, 2, 3, 4, 5]),
+        (2, "Vias/Data", 45) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]),
         (2, "Rules/Data", 47) => Some(&[1, 2, 3, 4, 5]),
         (3, "Symbols/Data", 23) => Some(&[1]),
         (3, "Symbols/Data", 20) => Some(&[
@@ -1477,16 +1477,16 @@ pub fn encode_pcb(model: &Pcb) -> Result<NativeDocument, FormatError> {
         }));
     }
     for track in &model.tracks {
-        stream_mut(&mut doc, "Tracks/Data").push(record(
-            44,
-            track.id,
-            vec![
-                uuid(1, track.net_id),
-                small(2, layer_code(track.layer)),
-                number(3, track.width),
-                points(4, &track.vertices)?,
-            ],
-        ));
+        let mut fields = vec![
+            uuid(1, track.net_id),
+            small(2, layer_code(track.layer)),
+            number(3, track.width),
+            points(4, &track.vertices)?,
+        ];
+        if track.locked {
+            fields.push(boolean(5, true));
+        }
+        stream_mut(&mut doc, "Tracks/Data").push(record(44, track.id, fields));
     }
     for via in &model.vias {
         let mut fields = vec![
@@ -1506,6 +1506,9 @@ pub fn encode_pcb(model: &Pcb) -> Result<NativeDocument, FormatError> {
             if *assigned {
                 fields.push(boolean(9 + i as u16, true));
             }
+        }
+        if via.locked {
+            fields.push(boolean(13, true));
         }
         stream_mut(&mut doc, "Vias/Data").push(record(45, via.id, fields));
     }
@@ -1659,6 +1662,7 @@ pub fn decode_pcb(doc: &NativeDocument) -> Result<Pcb, FormatError> {
             continue;
         }
         tracks.push(Track {
+            locked: read_optional_bool(row, 5)?.unwrap_or(false),
             id: row.id,
             net_id: read_uuid(row, 1)?,
             layer: layer_from_code(read_small(row, 2)?)?,
@@ -1672,6 +1676,7 @@ pub fn decode_pcb(doc: &NativeDocument) -> Result<Pcb, FormatError> {
             continue;
         }
         vias.push(Via {
+            locked: read_optional_bool(row, 13)?.unwrap_or(false),
             testpoints: [
                 read_optional_bool(row, 9)?.unwrap_or(false),
                 read_optional_bool(row, 10)?.unwrap_or(false),

@@ -255,6 +255,7 @@ fn put(s: &mut ProjectState, kind: Primitive, x: i64) -> Id {
     };
     match kind {
         Primitive::Track => s.pcb.tracks.push(eda_model::Track {
+            locked: false,
             id,
             net_id,
             layer: eda_model::Layer::TopCopper,
@@ -262,6 +263,7 @@ fn put(s: &mut ProjectState, kind: Primitive, x: i64) -> Id {
             vertices: vec![at, Point::new(x + 100_000, at.y)],
         }),
         Primitive::Via => s.pcb.vias.push(eda_model::Via {
+            locked: false,
             layer_mask: 3,
             id,
             net_id,

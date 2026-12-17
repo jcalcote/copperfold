@@ -606,7 +606,9 @@ impl DesktopApp {
                 }
             }
             ui.label(label);
-            let response = ui.add(
+            let locked = track_width && tracks.iter().any(|t| t.locked);
+            let response = ui.add_enabled(
+                !locked,
                 egui::TextEdit::singleline(&mut draft.text).hint_text(if mixed {
                     "Multiple values"
                 } else {
@@ -628,7 +630,7 @@ impl DesktopApp {
                 });
             if ui
                 .add_enabled(
-                    changed && valid && !draft.conflicted,
+                    !locked && changed && valid && !draft.conflicted,
                     egui::Button::new(if track_width || legend_width {
                         "Apply Width"
                     } else {
@@ -667,7 +669,7 @@ impl DesktopApp {
                 .collect();
             if vias.len() == ids.len() {
                 self.via_tenting(ui, &vias);
-            } else {
+            } else if tracks.len() + vias.len() != ids.len() {
                 ui.label("These objects have no shared editable property.");
             }
         }

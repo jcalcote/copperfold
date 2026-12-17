@@ -326,6 +326,14 @@ fn trace(
         }
     }
     let touched: HashSet<_> = intervals.iter().map(|p| p.track).collect();
+    if state
+        .pcb
+        .tracks
+        .iter()
+        .any(|t| t.locked && touched.contains(&t.id))
+    {
+        return None;
+    }
     let mut remaining = HashMap::new();
     for id in touched {
         let mut runs = Vec::new();
@@ -347,7 +355,7 @@ fn trace(
         }
         remaining.insert(id, runs);
     }
-    let vias = vias
+    let vias: Vec<_> = vias
         .iter()
         .filter(|v| !terminals.is_some_and(|ends| ends.iter().any(|e| e.0 == v.position)))
         .filter(|v| {
@@ -357,6 +365,14 @@ fn trace(
         })
         .map(|v| v.id)
         .collect();
+    if state
+        .pcb
+        .vias
+        .iter()
+        .any(|v| v.locked && vias.contains(&v.id))
+    {
+        return None;
+    }
     Some(Connection {
         intervals,
         vias,

@@ -3,6 +3,23 @@ use super::*;
 use crate::{eco, geometry::rotate};
 use eda_model::{Layer, Point, ProjectState, Track, Via, pcb::MountingHole};
 
+fn copper_locked(n: &Node) -> Result<bool> {
+    if n.items()
+        .iter()
+        .any(|item| matches!(item,Node::Atom(v) if v=="locked"))
+    {
+        return Ok(true);
+    }
+    if n.children("locked").next().is_none() {
+        return Ok(false);
+    }
+    match n.value("locked")? {
+        "yes" | "true" | "1" => Ok(true),
+        "no" | "false" | "0" => Ok(false),
+        _ => bail!("Unsupported copper lock state"),
+    }
+}
+
 fn mm(v: f64) -> Result<i64> {
     ensure!(
         v.is_finite() && v.abs() < 100_000.,
@@ -227,6 +244,7 @@ pub fn convert_project(path: &Path) -> Result<(ProjectState, Conversion)> {
             _ => bail!("Unsupported track layer"),
         };
         board.tracks.push(Track {
+            locked: copper_locked(n)?,
             id: Id::new_v4(),
             layer,
             net_id: net(n)?,
@@ -240,12 +258,17 @@ pub fn convert_project(path: &Path) -> Result<(ProjectState, Conversion)> {
             span.atom(1)? == "F.Cu" && span.atom(2)? == "B.Cu",
             "Unsupported via span"
         );
-        match n.atom(1).ok() {
-            Some("micro") => report.microvias += 1,
-            None => (),
-            _ => bail!("Unsupported via type"),
+        for item in n.items().iter().skip(1) {
+            if let Node::Atom(token) = item {
+                match token.as_str() {
+                    "micro" => report.microvias += 1,
+                    "locked" => (),
+                    _ => bail!("Unsupported via type"),
+                }
+            }
         }
         board.vias.push(Via {
+            locked: copper_locked(n)?,
             id: Id::new_v4(),
             net_id: net(n)?,
             position: world(n.one("at")?)?,
@@ -597,6 +620,7 @@ pub fn suggested_link(s: &ProjectState) -> Option<(String, Track)> {
         let mut vertices = vec![start, mid, end];
         vertices.dedup();
         let t = Track {
+            locked: false,
             id: Id::new_v4(),
             net_id,
             layer,

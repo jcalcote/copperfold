@@ -1,0 +1,81 @@
+//! Enforce geometric locks across both direct and indirect PCB edits.
+use crate::EngineError;
+use eda_model::{Id, Pcb};
+use std::collections::{HashMap, HashSet};
+
+pub(crate) const LOCKED: EngineError = EngineError::SlideBlocked(
+    "Locked copper · unlock the track or via in Properties before editing",
+);
+
+pub(crate) fn set(board: &mut Pcb, ids: Vec<Id>, locked: bool) -> Result<Vec<Id>, EngineError> {
+    let wanted: HashSet<Id> = ids.iter().copied().collect();
+    let members = board
+        .tracks
+        .iter_mut()
+        .map(|t| (t.id, &mut t.locked))
+        .chain(board.vias.iter_mut().map(|v| (v.id, &mut v.locked)))
+        .filter(|(id, _)| wanted.contains(id))
+        .collect::<Vec<_>>();
+    if wanted.is_empty() || wanted.len() != ids.len() || members.len() != wanted.len() {
+        return Err(EngineError::UnknownId);
+    }
+    Ok(members
+        .into_iter()
+        .filter_map(|(id, value)| {
+            if *value == locked {
+                return None;
+            }
+            *value = locked;
+            Some(id)
+        })
+        .collect())
+}
+
+/// An ECO can rename or reassign the net. Geometry and identity must survive.
+pub(crate) fn check(before: &Pcb, after: &Pcb) -> Result<(), EngineError> {
+    if before.tracks.iter().any(|t| t.locked) {
+        let tracks: HashMap<_, _> = after.tracks.iter().map(|t| (t.id, t)).collect();
+        for old in before.tracks.iter().filter(|t| t.locked) {
+            let t = tracks.get(&old.id).ok_or(LOCKED)?;
+            if (t.layer, t.width, &t.vertices) != (old.layer, old.width, &old.vertices) {
+                return Err(LOCKED);
+            }
+        }
+    }
+    if before.vias.iter().any(|v| v.locked) {
+        let vias: HashMap<_, _> = after.vias.iter().map(|v| (v.id, v)).collect();
+        for old in before.vias.iter().filter(|v| v.locked) {
+            let v = vias.get(&old.id).ok_or(LOCKED)?;
+            if (v.position, v.layer_mask, v.diameter, v.drill)
+                != (old.position, old.layer_mask, old.diameter, old.drill)
+            {
+                return Err(LOCKED);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Preserve the blocking object's identity and canvas marker in drag previews.
+pub(crate) fn describe(board: &Pcb, error: EngineError) -> EngineError {
+    let EngineError::SlideObstruction {
+        object_id,
+        position,
+        ..
+    } = error
+    else {
+        return error;
+    };
+    let reason = if board.vias.iter().any(|v| v.id == object_id && v.locked) {
+        "Clearance to locked via"
+    } else if board.tracks.iter().any(|t| t.id == object_id && t.locked) {
+        "Clearance to locked track"
+    } else {
+        return error;
+    };
+    EngineError::SlideObstruction {
+        object_id,
+        position,
+        reason,
+    }
+}

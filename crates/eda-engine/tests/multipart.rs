@@ -719,6 +719,7 @@ fn board_gate_swap_reassigns_attached_copper_and_survives_reopen_before_back_ann
     let out_a = land.net_id.unwrap();
     let out_b = s.pcb.nets.iter().find(|p| p.name == "OUT_B").unwrap().id;
     s.pcb.tracks.push(eda_model::Track {
+        locked: false,
         id: eda_model::Id::new_v4(),
         net_id: out_a,
         layer: eda_model::Layer::TopCopper,

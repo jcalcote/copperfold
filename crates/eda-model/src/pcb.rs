@@ -139,6 +139,8 @@ pub struct Net {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Track {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub locked: bool,
     pub id: Id,
     pub net_id: Id,
     pub layer: Layer,
@@ -148,6 +150,8 @@ pub struct Track {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Via {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub locked: bool,
     #[serde(default)]
     pub testpoints: [bool; 4],
     #[serde(default)]

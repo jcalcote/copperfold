@@ -43,3 +43,4 @@ Each dated ADR records a decision, its reason, consequences, and the specificati
 | [0037](0037-route-legs.md) | Keep track width and exit via dimensions with each draft leg. |
 | [0038](0038-via-shove.md) | Settle displaced through vias and tracks in one routing transaction. |
 | [0039](0039-pcb-loop-removal.md) | Replace only an unambiguous route span and save per-net loop protection. |
+| [0040](0040-copper-locks.md) | Protect track and via geometry through routing, cleanup and ordinary edits. |

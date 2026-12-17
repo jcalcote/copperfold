@@ -200,6 +200,7 @@ fn dragging_either_way_past_a_fixed_via_restores_the_line_in_all_eight_orientati
             track.vertices = vec![point(-2_000_000, 0), point(2_000_000, 0)];
             state.pcb.tracks = vec![track.clone()];
             state.pcb.vias = vec![eda_model::Via {
+                locked: false,
                 id: eda_model::Id::new_v4(),
                 net_id: net,
                 position: point(0, side * 640_000),
@@ -425,6 +426,7 @@ fn via_push_respects_a_bottom_layer_obstacle_and_leaves_no_partial_motion() {
         hug_at: None,
     };
     s.pcb.tracks.push(Track {
+        locked: false,
         id: eda_model::Id::new_v4(),
         net_id: led.net_id,
         layer: eda_model::Layer::BottomCopper,

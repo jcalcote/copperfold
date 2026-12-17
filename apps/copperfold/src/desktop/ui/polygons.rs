@@ -10,6 +10,7 @@ pub(super) struct Manager {
     vertex: Option<usize>,
     original: Option<Polygon>,
     context: Option<Id>,
+    copper_context: Option<Id>,
 }
 fn length(ui: &mut egui::Ui, n: &mut i64, name: &str) {
     let mut v = *n as f64 / NATIVE_PER_MM as f64;
@@ -331,6 +332,23 @@ impl DesktopApp {
         if !self.polygon_active() {
             if self.tool == Tool::Select && !self.polygons.open {
                 if r.secondary_clicked() {
+                    self.polygons.copper_context = r
+                        .hover_pos()
+                        .and_then(|at| {
+                            route_handle_at(
+                                s,
+                                v,
+                                at,
+                                self.pick_layer(Layer::TopCopper),
+                                self.pick_layer(Layer::BottomCopper),
+                                PcbPick {
+                                    active: self.layer,
+                                    filter: self.pcb_ui.filter,
+                                    selected: self.selection.single(),
+                                },
+                            )
+                        })
+                        .map(RouteHandle::id);
                     self.polygons.context = r.hover_pos().and_then(|at| {
                         let point = v.native(at, 0.001);
                         s.pcb
@@ -355,6 +373,9 @@ impl DesktopApp {
                     });
                 }
                 r.context_menu(|ui| {
+                    if let Some(id) = self.polygons.copper_context {
+                        self.copper_lock_menu(ui, s, id);
+                    }
                     ui.menu_button("Place", |ui| self.graphic_menu(ui));
                     if let Some(z) = s
                         .pcb

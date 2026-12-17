@@ -8,6 +8,7 @@ fn p(x: i64, y: i64) -> Point {
 }
 fn track(net: Id, layer: Layer, vertices: &[(i64, i64)]) -> Track {
     Track {
+        locked: false,
         id: Id::new_v4(),
         net_id: net,
         layer,
@@ -86,6 +87,7 @@ fn via_drag_moves_both_layer_ends_and_rejects_a_blocked_drill() {
         track(net, Layer::BottomCopper, &[(12, 10), (12, 20)]),
     ];
     let via = Via {
+        locked: false,
         testpoints: [false; 4],
         tented: [false; 2],
         id: Id::new_v4(),
@@ -143,6 +145,7 @@ fn physical_selection_stops_at_a_pad_and_only_crosses_layers_through_vias() {
     let mut add = |a, b, layer, n| {
         let id = eda_model::Id::new_v4();
         s.pcb.tracks.push(eda_model::Track {
+            locked: false,
             id,
             net_id: n,
             layer,
@@ -158,6 +161,7 @@ fn physical_selection_stops_at_a_pad_and_only_crosses_layers_through_vias() {
     add(1, 2, eda_model::Layer::TopCopper, eda_model::Id::new_v4());
     let via = eda_model::Id::new_v4();
     s.pcb.vias.push(eda_model::Via {
+        locked: false,
         id: via,
         position: pt(1),
         net_id: net,

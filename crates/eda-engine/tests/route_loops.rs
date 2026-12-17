@@ -11,6 +11,7 @@ fn point(x: i64, y: i64) -> Point {
 }
 fn track(s: &ProjectState, layer: Layer, from: i64, to: i64) -> Track {
     Track {
+        locked: false,
         id: Id::new_v4(),
         net_id: s.pcb.nets[0].id,
         layer,
@@ -119,6 +120,7 @@ fn remove_old_layer_transitions_only_with_permission_and_never_testpoints() {
     ];
     for x in [12, 18] {
         s.pcb.vias.push(Via {
+            locked: false,
             id: Id::new_v4(),
             net_id: s.pcb.nets[0].id,
             position: point(x, 10),
@@ -167,4 +169,13 @@ fn saved_net_protection_takes_precedence_over_a_route_request() {
     e.execute(e.revision(), Command::Undo { transaction_id: tx })
         .unwrap();
     assert_eq!(e.snapshot().pcb.nets, original.pcb.nets);
+}
+
+#[test]
+fn automatic_loop_cleanup_leaves_a_locked_span_intact() {
+    let mut s = board();
+    s.pcb.tracks[0].locked = true;
+    let after = routed(&s, LoopRemoval::Tracks);
+    assert_eq!(after.pcb.tracks.len(), 2);
+    assert_eq!(after.pcb.tracks[0], s.pcb.tracks[0]);
 }

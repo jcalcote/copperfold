@@ -45,6 +45,7 @@ A successful query returns `request_id`, `project_revision`, `document_revisions
 | `pcb.move_component` | component ID, position, rotation, side | Placement update, not footprint-library mutation. |
 | `pcb.commit_route` | Net ID, layer/width, ordered vertices | One single-layer route transaction; preview points are never committed commands. |
 | `pcb.commit_route_with_vias` | Net ID, width, ordered legs with optional widths and exit via sizes | Creates tracks and through vias at layer changes as one undoable transaction. Both route commands support [loop removal](mcp.md#loop-removal). |
+| `pcb.set_copper_locked` | Unique track and via IDs and enabled boolean | Protect or release geometry as one board edit. Unknown or repeated IDs reject the entire request. |
 | `pcb.set_preserve_loops` | Net ID and enabled boolean | Change the saved automatic removal policy without modifying existing copper. |
 | `checks.run_erc` | schematic scope | Read-only findings from one snapshot. |
 | `checks.run_drc` | PCB ID, ruleset ID | Read-only findings from one snapshot. |

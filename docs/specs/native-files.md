@@ -74,8 +74,8 @@ The authoritative meaning of each tag is in [domain.md](domain.md). Field IDs be
 | 41 PCB component | PCB `Components/Data` | `1: source_component UUID`, `2: footprint UUID`, `3: x i64`, `4: y i64`, `5: rotation u16`, `6: side enum`, `7: designator text`; optional `8: parent_path raw bytes` |
 | 42 PCB pad | PCB `Pads/Data` | `1: pcb_component UUID`, `2: footprint_pad UUID`, `3: number text`; optional `4: net UUID` for a connected pad |
 | 43 PCB net | PCB `Nets/Data` | `1: name text`, `2: member_pads UUID list`, optional `3: RGB`, optional `4: preserve loops boolean` (absent means false, [ADR 0039](../adr/0039-pcb-loop-removal.md)) |
-| 44 Track | PCB `Tracks/Data` | `1: net UUID`, `2: layer enum`, `3: width i64`, `4: vertices point list` |
-| 45 Via | PCB `Vias/Data` | `1: net UUID`, `2: x i64`, `3: y i64`, `4: diameter i64`, `5: drill i64`, `6: layer_mask u64` |
+| 44 Track | PCB `Tracks/Data` | `1: net UUID`, `2: layer enum`, `3: width i64`, `4: vertices point list`, `5: locked bool (omit false)` |
+| 45 Via | PCB `Vias/Data` | `1: net UUID`, `2: x i64`, `3: y i64`, `4: diameter i64`, `5: drill i64`, `6: layer_mask u64`, `7–8: tenting`, `9–12: testpoint flags`, `13: locked bool (omit false)` |
 | 46 PCB graphic | PCB `Graphics/Data` | `1: layer enum`, `2: primitive enum`, `3: geometry raw bytes` |
 | 47 Applied PCB constraint | PCB `Rules/Data` | `1: rule ID text`, `2: scope kind text`, `3: scope UUID`, `4: value text`, `5: unit text` |
 

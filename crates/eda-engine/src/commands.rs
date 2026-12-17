@@ -332,6 +332,10 @@ pub enum Command {
         position: Coordinate,
         layer: Layer,
     },
+    SetCopperLocked {
+        object_ids: Vec<Id>,
+        enabled: bool,
+    },
     SetPreserveLoops {
         net_id: Id,
         enabled: bool,
@@ -1015,6 +1019,9 @@ impl Engine {
             } else {
                 apply_with_options(&mut next, command, optimize_wires)?
             };
+        if documents.contains(&next.pcb.id) {
+            crate::copper_lock::check(&self.state.pcb, &next.pcb)?;
+        }
         if optimize_wires && cleanup && inverse.is_none() {
             crate::wire_cleanup::normalize(&self.state, &mut next, &mut objects);
         }
@@ -1243,6 +1250,7 @@ pub fn edit_routed_copper(
         }
         _ => Err(EngineError::InvalidGeometry),
     }
+    .map_err(|err| crate::copper_lock::describe(&state.pcb, err))
 }
 
 fn valid_rotation(rotation: u16) -> Result<(), EngineError> {
@@ -1865,6 +1873,7 @@ pub fn preview_route_copper(
     };
     let mut trial = state.clone();
     apply(&mut trial, command)?;
+    crate::copper_lock::check(&state.pcb, &trial.pcb)?;
     let new = trial.pcb.tracks.split_off(trial.pcb.tracks.len() - count);
     let edits = if cleanup == LoopRemoval::Off {
         crate::shove::Displaced::between(state, &trial)
@@ -1886,6 +1895,9 @@ pub fn legal_route_completion(state: &ProjectState, command: &Command) -> bool {
     let Ok((changed, _, _)) = apply(&mut trial, command.clone()) else {
         return false;
     };
+    if crate::copper_lock::check(&state.pcb, &trial.pcb).is_err() {
+        return false;
+    }
     let changed: std::collections::HashSet<_> = changed.into_iter().collect();
     !crate::checks::drc(&trial)
         .iter()
@@ -1940,7 +1952,7 @@ fn finish_route(
             Err(_) => {}
         }
     }
-    Err(last)
+    Err(crate::copper_lock::describe(&state.pcb, last))
 }
 
 fn edit_members<T>(
@@ -2638,6 +2650,18 @@ fn apply_with_options(
                 .ok_or(EngineError::InvalidCopperSelection)?;
             let changed = plan.apply(state);
             Ok((changed, vec![state.pcb.id], vec![]))
+        }
+        Command::SetCopperLocked {
+            object_ids,
+            enabled,
+        } => {
+            let changed = crate::copper_lock::set(&mut state.pcb, object_ids, enabled)?;
+            let docs = if changed.is_empty() {
+                vec![]
+            } else {
+                vec![state.pcb.id]
+            };
+            Ok((changed, docs, vec![]))
         }
         Command::SetPreserveLoops { net_id, enabled } => {
             let net = state
@@ -3975,6 +3999,7 @@ fn apply_with_options(
             .unwrap_or_default();
             let id = Id::new_v4();
             state.pcb.tracks.push(Track {
+                locked: false,
                 id,
                 net_id,
                 layer,
@@ -4068,6 +4093,7 @@ fn apply_with_options(
             for (index, (layer, vertices, leg_width)) in parsed.iter().enumerate() {
                 let id = Id::new_v4();
                 state.pcb.tracks.push(Track {
+                    locked: false,
                     id,
                     net_id,
                     layer: *layer,
@@ -4095,6 +4121,7 @@ fn apply_with_options(
                     };
                     let id = Id::new_v4();
                     state.pcb.vias.push(Via {
+                        locked: false,
                         testpoints: [false; 4],
                         tented: state.pcb.board.via_tenting,
                         id,

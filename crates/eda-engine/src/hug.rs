@@ -156,6 +156,7 @@ impl Scene {
             .pcb
             .tracks
             .iter()
+            .filter(|t| !t.locked)
             .map(|t| t.id)
             .chain(
                 state

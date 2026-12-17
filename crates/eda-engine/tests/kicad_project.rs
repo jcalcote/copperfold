@@ -216,6 +216,7 @@ fn two_instances_use_their_saved_annotations_and_board_land_patterns() {
             .replace("50 50 90", "60 50 90");
         let y = 51;
         let layer = if bottom { "B.Cu" } else { "F.Cu" };
+        let lock = if bottom { "locked" } else { "(locked yes)" };
         let text = format!(
             r#"(kicad_pcb(layers (0 F.Cu signal)(31 B.Cu signal))(setup(tenting front back))
           (net 1 VCC) {fp} {other}
@@ -228,8 +229,8 @@ fn two_instances_use_their_saved_annotations_and_board_land_patterns() {
             (fp_poly(pts(xy 0 0)(xy 1 0)(xy 0 1))(layer B.Mask)(stroke(width 0))(fill yes)))
           (gr_poly(pts(xy 41 41)(xy 42 41)(xy 41 42))(layer F.SilkS)(stroke(width 0))(fill yes))
           (gr_line(start 41 42)(end 42 42)(layer B.SilkS)(stroke(width 0.15)))
-          (segment(start 50 {y})(end 60 {y})(layer {layer})(width 0.2)(net 1))
-          (via micro(at 55 {y})(size 0.4)(drill 0.1)(layers F.Cu B.Cu)(net 1)))"#
+          (segment {lock} (start 50 {y})(end 60 {y})(layer {layer})(width 0.2)(net 1))
+          (via micro {lock} (at 55 {y})(size 0.4)(drill 0.1)(layers F.Cu B.Cu)(net 1)))"#
         );
         fs::write(at("Dual.kicad_pcb"), &text).unwrap();
         let (s, r) = kicad_project::convert_project(&project).unwrap();
@@ -241,6 +242,7 @@ fn two_instances_use_their_saved_annotations_and_board_land_patterns() {
                 .all(|c| c.bottom == bottom && c.rotation == 90)
         );
         assert_eq!(s.pcb.tracks[0].net_id, s.pcb.nets[0].id);
+        assert!(s.pcb.vias[0].locked && s.pcb.tracks[0].locked);
         assert_eq!(s.pcb.vias[0].tented, [true, true]);
         assert_eq!(s.pcb.board.legend.len(), 1);
         assert_eq!(s.pcb.components.len(), 2);

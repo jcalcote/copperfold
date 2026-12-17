@@ -246,8 +246,8 @@ Linux CI compares the reference row sets, registry, engine literals, live scenar
 | `BoardGraphic` | `material id bottom triangles` |
 | `GraphicMaterial` | `Overlay Copper SolderMask` |
 | `PcbPad` | `assembly_accessible testpoints mask_expansion paste_expansion id component_id footprint_pad_id number net_id` |
-| `Track` | `id net_id layer width vertices` |
-| `Via` | `testpoints tented id net_id position diameter drill layer_mask` |
+| `Track` | `locked id net_id layer width vertices` |
+| `Via` | `locked testpoints tented id net_id position diameter drill layer_mask` |
 | `Zone` | `Pour Cutout Keepout` |
 | `Layer` | `TopCopper BottomCopper TopSilkscreen BottomSilkscreen Outline` |
 | `MountingHole` | `mask_open id position diameter` |
@@ -271,3 +271,5 @@ Linux CI compares the reference row sets, registry, engine literals, live scenar
 2026-12-16 · Generic pad arrays are construction metadata. ERC, DRC, ECO and CAM use the materialized pins, electrical lands, slots and non-plated holes. Array generation rejects touching or overlapping bounding boxes and inadequate drill margins before placement. Board rules still apply independently. See `generic::composed_pad_arrays_and_invalid_inputs` and `generic::array_slot_and_mounting_hole_reach_separate_drill_outputs`.
 
 2026-12-16 · Assembly and courtyard paths are mechanical references. The wizard clips body silk to pad and hole envelopes. Board-level courtyard DRC is open. `array_mechanical_artwork_isolated_in_cam` checks separation from electrical and drill outputs.
+
+2026-12-16 · Track and via locks restrict editing. Locked copper participates in the same DRC, connectivity checks and manufacturing outputs as unlocked copper. See [W08-12](workflow-matrix.md#w08-12) and `copper_locks`.

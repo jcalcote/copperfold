@@ -7,6 +7,7 @@ mod board_shape;
 mod captions;
 mod colors;
 mod component_editor;
+mod copper_lock;
 mod cross_select;
 mod diagnostics;
 mod eco_dialog;
@@ -431,6 +432,7 @@ pub struct DesktopApp {
     via_mode: route_pick::WidthMode,
     via_diameter: String,
     via_drill: String,
+    unlock_copper: Option<(Id, &'static str)>,
     size_picker: Option<route_sizes::Picker>,
     snap_to_copper: bool,
     route_line: Option<route_pick::Connection>,
@@ -675,6 +677,7 @@ impl DesktopApp {
             via_mode: route_pick::WidthMode::Preferred,
             via_diameter: "0.6".into(),
             via_drill: "0.3".into(),
+            unlock_copper: None,
             size_picker: None,
             snap_to_copper: true,
             route_line: None,
@@ -1444,6 +1447,9 @@ impl DesktopApp {
                         return;
                     }
                     ui.menu_button("Select", |ui| {
+                        if ui.button("All Locked").clicked(){
+                            self.select_locked();ui.close();
+                        }
                         for (label, tool) in [
                             ("Net", Tool::SelectNet),
                             ("Component Nets", Tool::SelectComponentNets),
@@ -2320,6 +2326,7 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
         if self.tab.is_schematic() && self.hierarchy_properties(ui, &state) {
             return;
         }
+        self.copper_lock_properties(ui, &state);
         if self.selection_properties(ui, &state) {
             return;
         }
@@ -4816,6 +4823,9 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                     )
                 {
                     self.selection.replace(Some(handle.id()));
+                    if self.confirm_locked_drag(&state, handle.id()) {
+                        return;
+                    }
                     self.dragging = true;
                     self.last_legal_slide = None;
                     self.route_drag = Some((handle, view.native(origin, self.grid)));
@@ -5443,7 +5453,7 @@ impl DesktopApp {
     }
 
     fn editor_keys(&mut self, ui: &mut egui::Ui) {
-        if self.size_picker.is_some() {
+        if self.size_picker.is_some() || self.unlock_copper.is_some() {
             return;
         }
         if self.tool == Tool::Wire
@@ -5934,6 +5944,7 @@ impl eframe::App for DesktopApp {
         self.close_dialog(ui.ctx());
         self.save_layout_dialog(ui.ctx());
         self.size_dialog(ui.ctx());
+        self.unlock_dialog(ui.ctx());
         self.drill_group_dialog(ui.ctx());
         self.graphic_dialog(ui.ctx());
         self.hole_dialog(ui.ctx());

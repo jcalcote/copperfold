@@ -3,7 +3,7 @@ use super::*;
 use eda_model::Via;
 
 pub(crate) fn eligible(via: &Via) -> bool {
-    via.layer_mask == 3 && !via.testpoints.iter().any(|&used| used)
+    !via.locked && via.layer_mask == 3 && !via.testpoints.iter().any(|&used| used)
 }
 
 impl Solver<'_> {

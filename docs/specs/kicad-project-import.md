@@ -83,3 +83,5 @@ Direct image placement remains open. The reference interaction is Place → Grap
 ### Editable graphic materials · 2026-12-14
 
 [PCB graphics](board-graphics.md) supersedes the earlier placement backlog. Import filled, straight-edged gr_poly and padless unlinked fp_poly on F/B.SilkS, F/B.Cu and F/B.Mask. Group filled islands of each unlinked footprint by face and material for editing. Earlier imported objects stay independent until reimport. Positive-width silk strokes remain separate. Stroked mask and copper polygons or assigned copper nets require review and halt conversion.
+
+2026-12-16 · Preserve segment and via locks in PCB conversion. Recognize the bare `locked` token and explicit `(locked yes)` / `(locked no)` fields. An absent flag means unlocked. An unrecognized explicit state stops conversion. See [copper locks](pcb-routing.md#lock-routed-copper).

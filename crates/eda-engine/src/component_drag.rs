@@ -330,6 +330,7 @@ pub fn drag_component(
             {
                 let mut changed = vec![component_id];
                 changed.extend(routes.iter().map(|(i, _)| state.pcb.tracks[*i].id));
+                crate::copper_lock::check(&state.pcb, &trial.pcb)?;
                 *state = trial;
                 return Ok(changed);
             }

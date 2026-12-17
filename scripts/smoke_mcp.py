@@ -93,6 +93,10 @@ def main():
             removal = schemas[f"eda.pcb_{op}"]["properties"]["loop_removal"]
             assert removal["default"] == "off" and set(removal["enum"]) == {"off", "tracks", "with_vias"}
         assert schemas["eda.pcb_set_preserve_loops"]["properties"]["enabled"]["type"] == "boolean"
+        locks = schemas["eda.pcb_set_copper_locked"]
+        assert set(locks["required"]) == {"expected_revision", "object_ids", "enabled"}
+        assert locks["properties"]["enabled"]["type"] == "boolean"
+        assert locks["properties"]["object_ids"]["type"] == "array"
         leg = schemas["eda.pcb_commit_route_with_vias"]["properties"]["legs"]["items"]
         assert set(leg["required"]) == {"layer", "vertices"}
         assert leg["properties"]["width"]["type"] == "string"

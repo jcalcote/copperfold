@@ -146,6 +146,7 @@ fn contacts(shapes: &[Copper], changed: &HashSet<Id>) -> HashSet<(Id, Id)> {
 }
 
 pub(super) fn validate(original: &ProjectState, trial: &ProjectState, ids: &[Id]) -> Result<()> {
+    crate::copper_lock::check(&original.pcb, &trial.pcb)?;
     let changed: HashSet<_> = ids.iter().copied().collect();
     let shapes = copper(trial);
     let rules = checks::constraints(trial);
@@ -576,6 +577,9 @@ pub(crate) fn slide_tracks_with_miter(
         })
     };
     if moves.is_empty() {
+        if trunk.locked {
+            return Err(crate::copper_lock::LOCKED);
+        }
         let edits = slide(state)?;
         let ids = edits.ids();
         edits.install(state);

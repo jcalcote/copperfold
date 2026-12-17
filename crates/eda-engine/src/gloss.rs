@@ -122,7 +122,7 @@ pub(crate) fn board(state: &mut ProjectState) -> Vec<Id> {
     loop {
         let mut progress = false;
         for index in 0..state.pcb.tracks.len() {
-            if state.pcb.tracks[index].vertices.len() < 3 {
+            if state.pcb.tracks[index].locked || state.pcb.tracks[index].vertices.len() < 3 {
                 continue;
             }
             let shapes = copper(state);

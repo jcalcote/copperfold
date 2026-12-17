@@ -150,6 +150,7 @@ impl<'a> Solver<'a> {
                 .pcb
                 .tracks
                 .iter()
+                .filter(|t| !t.locked)
                 .map(|t| t.id)
                 .chain(
                     state
@@ -417,6 +418,9 @@ pub(super) fn push_slide_with_miter(
         .iter()
         .position(|t| t.id == id)
         .ok_or(EngineError::UnknownId)?;
+    if state.pcb.tracks[index].locked {
+        return Err(crate::copper_lock::LOCKED);
+    }
     let mut trial = state.clone();
     let mut solver = Solver::new(state, &[id], push_vias);
     solver.zero_miter = zero_miter;
