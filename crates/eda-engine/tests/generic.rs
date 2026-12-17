@@ -1505,3 +1505,44 @@ fn passive_guides_retain_selected_land_dimensions() {
         }
     }
 }
+
+#[test]
+fn triac_has_opposed_solid_triangles_and_gate_on_mt1() {
+    let f = generic::family("triac").unwrap();
+    let s = f.part("TO220").unwrap().symbol;
+    let p = |x: i64, y: i64| Point::new(x * 100_000, y * 100_000);
+    for iec in [false, true] {
+        let d = generic::display_symbol(&s, iec);
+        assert_eq!(
+            d.pins
+                .iter()
+                .map(|pin| (pin.number.as_str(), pin.name.as_str(), pin.position))
+                .collect::<Vec<_>>(),
+            [
+                ("1", "MT1", p(20, 0)),
+                ("2", "MT2", p(-20, 0)),
+                ("3", "G", p(10, 20))
+            ]
+        );
+        let solid: Vec<_> = d
+            .artwork
+            .iter()
+            .filter(|a| a.filled && !a.ink.background)
+            .collect();
+        assert_eq!(solid.len(), 2);
+        for sign in [-1, 1] {
+            let x = sign * 5;
+            assert!(
+                solid
+                    .iter()
+                    .any(|a| a.vertices == [p(x, 0), p(x, sign * 10), p(-x, sign * 5), p(x, 0)])
+            );
+            assert!(
+                d.artwork
+                    .iter()
+                    .any(|a| a.vertices == [p(x, -10), p(x, 10)])
+            );
+        }
+        assert!(d.artwork.iter().any(|a| a.vertices == [p(5, 5), p(10, 10)]));
+    }
+}

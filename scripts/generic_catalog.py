@@ -28,8 +28,9 @@ def text(x, y, label, size, color="#193960", anchor="middle"):
 def symbol(d):
     scale = 1/100000
     bounds = [(x*scale, y*scale) for _, _, pts in d["paths"] for x, y in pts]
-    shapes = "".join(path(pts, w, scale, "#fff6ae" if filled else "none")
-                     for filled, w, pts in d["paths"])
+    shapes = "".join(path(pts, w, scale, "#1e4277" if i in d["solid"] else
+                          "#fff6ae" if filled else "none")
+                     for i, (filled, w, pts) in enumerate(d["paths"]))
     for label, x, y, h in d["labels"]:
         shapes += text(x*scale, y*scale, label, h*scale)
     for number, name, x, y in d["pins"]:

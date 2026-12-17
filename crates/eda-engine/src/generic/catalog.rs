@@ -70,7 +70,7 @@ families! {
 "njfet","N-channel JFET","Q","NJFET","G S D","SOT23 Inline3","njfet";
 "pjfet","P-channel JFET","Q","PJFET","G S D","SOT23 Inline3","pjfet";
 "scr","Thyristor SCR","Q","SCR","K A G","TO220","box";
-"triac","TRIAC","Q","TRIAC","MT1 MT2 G","TO220","box";
+"triac","TRIAC","Q","TRIAC","MT1 MT2 G","TO220","triac";
 "phototransistor","Phototransistor","Q","Phototransistor","E C","Radial2.54","photo";
 "opto","Optocoupler transistor","U","Opto","A K E C","DIP4","opto";
 "optotriac","Optotriac","U","Optotriac","A K NC NC MT1 MT2","DIP6","box";

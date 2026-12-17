@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 
 fn drawing(s: &Symbol) -> Value {
     json!({"leads":s.pin_name_offset.is_some(),"pins":s.pins.iter().map(|p|json!([p.number,p.name,p.position.x,p.position.y])).collect::<Vec<_>>(),
+ "solid":s.artwork.iter().enumerate().filter_map(|(i,l)|(l.filled && !l.ink.background).then_some(i)).collect::<Vec<_>>(),
  "paths":s.artwork.iter().map(|l|json!([l.filled,l.width,l.vertices.iter().map(|p|[p.x,p.y]).collect::<Vec<_>>()])).collect::<Vec<_>>(),
  "labels":s.annotations.iter().map(|t|json!([t.value,t.position.x,t.position.y,t.height])).collect::<Vec<_>>()})
 }

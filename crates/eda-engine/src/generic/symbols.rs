@@ -339,6 +339,19 @@ impl Drawing<'_> {
                     self.line(&[(x - 3, 11), (x, 10), (x, 13)])
                 }
             }
+            "triac" => {
+                // Pin order MT1, MT2, G. The gate branches from the MT1 bar.
+                self.pair(5);
+                self.ends.reverse();
+                self.ends.push(((10, 20), (10, 10)));
+                for sign in [-1, 1] {
+                    let x = sign * 5;
+                    self.line(&[(x, -10), (x, 10)]);
+                    self.line(&[(x, 0), (x, sign * 10), (-x, sign * 5), (x, 0)]);
+                    self.lines.last_mut().unwrap().filled = true;
+                }
+                self.line(&[(5, 5), (10, 10)]);
+            }
             "diode" | "led" | "photo" | "schottky" | "tunnel" | "zener" | "varactor" => {
                 self.pair(5);
                 self.ends.reverse();

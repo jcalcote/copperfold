@@ -80,6 +80,12 @@ MCP search returns `alternate_modes`. Use `spec.mode` on placement or edit, or c
 
 Public sources reviewed 2026-12-16 include [Altium display modes](https://www.altium.com/documentation/altium-designer/components-libraries/creating-schematic-symbol), [TI rectangular logic example](https://www.ti.com/lit/ds/symlink/sn74as832b.pdf) and [symbol convention examples](https://utilitiesbunker.com/kb/schematic-symbols-chart). The local grouping is a drawing convention. Rectangular logic symbols occur in both IEEE and IEC references.
 
+### TRIAC drawing · 2026-12-17
+
+The generic TRIAC shares one drawing across ANSI and IEC. Two opposing solid triangles span the terminal bars. Pin 1 is MT1 on the right, pin 2 is MT2 on the left and pin 3 is the gate below the MT1 bar. The Atlas renders foreground fills in the stroke color. Existing project definitions retain their saved artwork and anchors.
+
+[IEEE 315 §8.6.15](https://standards.ieee.org/ieee/315/515/) informs the geometry. Copperfold omits the enclosure and draws the gate downward per project convention. [Altium symbol documentation](https://www.altium.com/documentation/altium-designer/components-libraries/creating-schematic-symbol) describes alternate display modes without prescribing this drawing. Verified the generated SVG in Chrome on Linux and tested the two modes and terminal mapping.
+
 ## Visual and dimensional review
 
 The [0.4.0 atlas](../verification/0.4.0/generic-atlas.pdf) pairs alternate drawings and shows each footprint from above. Run `python scripts/generic_catalog.py catalog.html` for the searchable version. The engine supplies the paths, pin anchors and pad geometry. The atlas fits each drawing separately and uses simplified labels. Variable-pin families show the default pin map. Consult the [dimension table](../verification/0.4.0/footprints.md) for scale.
