@@ -76,6 +76,8 @@ impl Command {
             Self::UnrouteConnection { .. } => "Unroute connection",
             Self::SetCopperLocked { .. } => "Change copper lock",
             Self::SetPreserveLoops { .. } => "Change loop protection",
+            Self::CleanNets { .. } => "Clean duplicate tracks",
+            Self::UnrouteAll { .. } => "Unroute all",
             Self::UnrouteNet { .. } => "Unroute net",
             Self::DeleteRoutedCopper { .. } => "Delete routed copper",
             Self::SetTrackWidths { .. } => "Set track widths",

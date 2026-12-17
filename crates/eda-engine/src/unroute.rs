@@ -512,3 +512,83 @@ impl Connection {
         changed
     }
 }
+
+/// Exact stacked segments are redundant even when their containing records
+/// differ, or the two records were drawn in opposite directions. Give locked
+/// tracks priority, then keep the earliest occurrence in document order.
+pub fn duplicates(pcb: &eda_model::Pcb, net: Option<Id>) -> Connection {
+    let mut seen = HashSet::new();
+    let mut removal = Connection {
+        intervals: vec![],
+        vias: vec![],
+        remaining: HashMap::new(),
+    };
+    for locked in [true, false] {
+        for t in pcb
+            .tracks
+            .iter()
+            .filter(|t| t.locked == locked && net.is_none_or(|n| t.net_id == n))
+        {
+            let mut runs = vec![];
+            let mut start = 0;
+            for (i, pair) in t.vertices.windows(2).enumerate() {
+                let a = (pair[0].x, pair[0].y);
+                let b = (pair[1].x, pair[1].y);
+                if seen.insert((t.net_id, layer_bit(t.layer), t.width, a.min(b), a.max(b)))
+                    || locked
+                {
+                    continue;
+                }
+                removal.intervals.push(Interval {
+                    track: t.id,
+                    layer: t.layer,
+                    ends: [pair[0], pair[1]],
+                });
+                if i > start {
+                    runs.push(t.vertices[start..=i].to_vec());
+                }
+                start = i + 1;
+            }
+            if start != 0 {
+                if start + 1 < t.vertices.len() {
+                    runs.push(t.vertices[start..].to_vec());
+                }
+                removal.remaining.insert(t.id, runs);
+            }
+        }
+    }
+    removal
+}
+
+pub struct Routing {
+    pub ids: Vec<Id>,
+    pub tracks: usize,
+    pub locked: usize,
+}
+
+pub fn routing(pcb: &eda_model::Pcb, net: Option<Id>, include_locked: bool) -> Routing {
+    let mut result = Routing {
+        ids: vec![],
+        tracks: 0,
+        locked: 0,
+    };
+    let items = pcb
+        .tracks
+        .iter()
+        .map(|t| (t.id, t.net_id, t.locked, true))
+        .chain(pcb.vias.iter().map(|v| (v.id, v.net_id, v.locked, false)));
+    for (id, n, locked, track) in items {
+        if net.is_some_and(|x| x != n) {
+            continue;
+        }
+        if locked {
+            result.locked += 1;
+            if !include_locked {
+                continue;
+            }
+        }
+        result.tracks += usize::from(track);
+        result.ids.push(id);
+    }
+    result
+}

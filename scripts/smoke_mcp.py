@@ -95,6 +95,11 @@ def main():
             removal = schemas[f"eda.pcb_{op}"]["properties"]["loop_removal"]
             assert removal["default"] == "off" and set(removal["enum"]) == {"off", "tracks", "with_vias"}
         assert schemas["eda.pcb_set_preserve_loops"]["properties"]["enabled"]["type"] == "boolean"
+        for op in ("net", "all"):
+            unroute = schemas[f"eda.pcb_unroute_{op}"]
+            assert unroute["properties"]["include_locked"]["type"] == "boolean"
+            assert "include_locked" not in unroute["required"]
+        assert schemas["eda.pcb_clean_nets"]["properties"]["net_id"]["type"] == "string"
         locks = schemas["eda.pcb_set_copper_locked"]
         assert set(locks["required"]) == {"expected_revision", "object_ids", "enabled"}
         assert locks["properties"]["enabled"]["type"] == "boolean"

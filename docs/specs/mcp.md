@@ -55,7 +55,9 @@ External component libraries expose read-only search and preview, plus a revisio
 
 `eda.schematic_set_net_label(expected_revision, label_id, name?, position?)` updates spelling and/or electrical anchor in one reversible edit. The position uses explicit units. `eda.schematic_delete_net_label(expected_revision, label_id)` removes the specified label.
 
-`eda.pcb_unroute_net(expected_revision, net_id)` removes all tracks and vias on the specified logical net as one undoable edit. It preserves pads, net membership and other routing. Repeating it on an empty net makes no edit.
+`eda.pcb_unroute_net(expected_revision, net_id)` clears one net. `eda.pcb_unroute_all(expected_revision)` clears board routing. Both accept optional boolean `include_locked`. True explicitly includes locked copper. False retains it. Omission preserves strict rejection of locked net edits for existing callers and skips locked copper in the new board-wide tool. Pads, net membership and pours survive. Repeating a command without eligible copper makes no edit.
+
+`eda.pcb_clean_nets(expected_revision)` removes exact stacked segments. Supply optional `net_id` to limit the operation to one net. See [scope and lock behavior](pcb-routing.md#clean-and-un-route-nets).
 
 `eda.constraints_remove(expected_revision, constraint_id)` removes the source override. The PCB continues using its applied value until the removal ECO executes.
 

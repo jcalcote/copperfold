@@ -201,7 +201,11 @@ impl DesktopApp {
         });
         if let Some(id) = pick {
             self.net_name_query = None;
-            self.select_net_ids(HashSet::from([id]));
+            match self.tool {
+                Tool::Unroute => self.request_unroute(Some(id)),
+                Tool::CleanNet => self.clean_tracks(Some(id)),
+                _ => self.select_net_ids(HashSet::from([id])),
+            }
         } else if dialog.should_close() {
             self.net_name_query = None;
             self.tool = Tool::Select;

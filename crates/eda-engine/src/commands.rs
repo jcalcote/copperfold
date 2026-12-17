@@ -340,8 +340,18 @@ pub enum Command {
         net_id: Id,
         enabled: bool,
     },
+    CleanNets {
+        #[serde(default)]
+        net_id: Option<Id>,
+    },
+    UnrouteAll {
+        #[serde(default)]
+        include_locked: bool,
+    },
     UnrouteNet {
         net_id: Id,
+        #[serde(default)]
+        include_locked: Option<bool>,
     },
     DeleteRoutedCopper {
         object_ids: Vec<Id>,
@@ -983,6 +993,16 @@ impl Engine {
         }
         let mut next = self.state.clone();
         let label = command.history_label();
+        // Only an explicit, revision-checked Un-Route choice can remove locks.
+        let remove_locked = matches!(
+            &command,
+            Command::UnrouteAll {
+                include_locked: true
+            } | Command::UnrouteNet {
+                include_locked: Some(true),
+                ..
+            }
+        );
         let translation = match &command {
             Command::RepositionSchematicSelection {
                 object_ids,
@@ -1023,7 +1043,7 @@ impl Engine {
             } else {
                 apply_with_options(&mut next, command, optimize_wires)?
             };
-        if documents.contains(&next.pcb.id) {
+        if !remove_locked && documents.contains(&next.pcb.id) {
             crate::copper_lock::check(&self.state.pcb, &next.pcb)?;
         }
         if optimize_wires && cleanup && inverse.is_none() {
@@ -2680,29 +2700,51 @@ fn apply_with_options(
             net.preserve_loops = enabled;
             Ok((vec![net_id], vec![state.pcb.id], vec![]))
         }
-        Command::UnrouteNet { net_id } => {
+        Command::CleanNets { net_id } => {
+            if net_id.is_some_and(|id| !state.pcb.nets.iter().any(|n| n.id == id)) {
+                return Err(EngineError::UnknownId);
+            }
+            let plan = crate::unroute::duplicates(&state.pcb, net_id);
+            if plan.intervals.is_empty() {
+                return Ok((vec![], vec![], vec![]));
+            }
+            let changed = plan.apply(state);
+            Ok((changed, vec![state.pcb.id], vec![]))
+        }
+        Command::UnrouteNet {
+            net_id,
+            include_locked,
+        } => {
             if !state.pcb.nets.iter().any(|net| net.id == net_id) {
                 return Err(EngineError::UnknownId);
             }
-            let object_ids: Vec<_> = state
-                .pcb
-                .tracks
-                .iter()
-                .filter(|t| t.net_id == net_id)
-                .map(|t| t.id)
-                .chain(
-                    state
-                        .pcb
-                        .vias
-                        .iter()
-                        .filter(|v| v.net_id == net_id)
-                        .map(|v| v.id),
-                )
-                .collect();
-            if object_ids.is_empty() {
+            // Preserve the strict behavior of clients that do not specify a policy.
+            let routing =
+                crate::unroute::routing(&state.pcb, Some(net_id), include_locked.unwrap_or(false));
+            if include_locked.is_none() && routing.locked != 0 {
+                return Err(crate::copper_lock::LOCKED);
+            }
+            if routing.ids.is_empty() {
                 return Ok((vec![], vec![], vec![]));
             }
-            apply(state, Command::DeleteRoutedCopper { object_ids })
+            apply(
+                state,
+                Command::DeleteRoutedCopper {
+                    object_ids: routing.ids,
+                },
+            )
+        }
+        Command::UnrouteAll { include_locked } => {
+            let routing = crate::unroute::routing(&state.pcb, None, include_locked);
+            if routing.ids.is_empty() {
+                return Ok((vec![], vec![], vec![]));
+            }
+            apply(
+                state,
+                Command::DeleteRoutedCopper {
+                    object_ids: routing.ids,
+                },
+            )
         }
         Command::DeleteRoutedCopper { object_ids } => {
             let ids: std::collections::HashSet<_> = object_ids.iter().copied().collect();

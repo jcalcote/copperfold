@@ -25,6 +25,7 @@ mod mechanical;
 mod mouser_key;
 mod multipart;
 mod net_labels;
+mod net_tools;
 mod object_list;
 mod offline;
 mod pad_arrays;
@@ -208,6 +209,7 @@ enum Tool {
     Route,
     Unroute,
     UnrouteConnection,
+    CleanNet,
     Measure,
     MeasurePrimitives,
     ConnectedCopper,
@@ -503,6 +505,7 @@ pub struct DesktopApp {
     sch_nets: schematic_nets::NetNavigator,
     board_net_search: String,
     net_name_query: Option<String>,
+    unroute_pending: Option<(ProjectRevision, Option<Id>)>,
     styles: Option<symbol_styles::Styles>,
     colors: colors::Colors,
     highlight_net: Option<Id>,
@@ -749,6 +752,7 @@ impl DesktopApp {
             sch_nets: Default::default(),
             board_net_search: String::new(),
             net_name_query: None,
+            unroute_pending: None,
             styles: None,
             colors: Default::default(),
             highlight_net: None,
@@ -1023,6 +1027,7 @@ impl DesktopApp {
         self.designator_editor = None;
         self.pad_masks = None;
         self.net_name_query = None;
+        self.unroute_pending = None;
         self.jump.open = false;
         self.pcb_ui.clear_gesture();
         self.command_help = false;
@@ -1576,6 +1581,21 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                     self.holes = holes::HoleEditor::new();
                     ui.close();
                 }
+                if active && self.tab==Tab::Pcb {
+                    ui.menu_button("Netlist",|ui|{
+                        if ui.button("Clean Single Nets").clicked(){
+                            self.reset_editor_interaction();
+                            self.tool=Tool::CleanNet;
+                            self.status="Pick copper to clean stacked tracks · click empty space for net names · Esc to finish".into();
+                            ui.close();
+                        }
+                        if ui.button("Clean All Nets").clicked(){
+                            self.reset_editor_interaction();
+                            self.clean_tracks(None);
+                            ui.close();
+                        }
+                    });
+                }
                 if ui.button("Constraint Manager").clicked() {
                     self.show_constraints = true;
                     ui.close();
@@ -1584,6 +1604,11 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
             if active && self.tab == Tab::Pcb {
                 ui.menu_button("Route", |ui| {
                     ui.menu_button("Un-Route", |ui| {
+                        if ui.button("All").clicked(){
+                            self.reset_editor_interaction();
+                            self.request_unroute(None);
+                            ui.close();
+                        }
                         if ui.button("Connection").clicked() {
                             self.reset_editor_interaction();
                             self.tool=Tool::UnrouteConnection;
@@ -1594,7 +1619,7 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                             self.reset_editor_interaction();
                             self.tool = Tool::Unroute;
                             self.status =
-                                "Click routed copper or a pad to un-route its net · Esc to finish"
+                                "Pick copper or a pad · click empty space for net names · Esc to finish"
                                     .into();
                             ui.close();
                         }
@@ -4625,7 +4650,11 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
             self.measure_canvas(&response, &painter, &view, &state);
             return;
         }
-        if matches!(self.tool, Tool::Unroute | Tool::UnrouteConnection) {
+        if matches!(self.tool, Tool::Unroute | Tool::CleanNet) {
+            self.net_tool_canvas(&response, &painter, &view, &state);
+            return;
+        }
+        if self.tool == Tool::UnrouteConnection {
             if response.secondary_clicked() {
                 self.tool = Tool::Select;
                 return;
@@ -4633,84 +4662,42 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
             if let Some(pointer) = response.hover_pos()
                 && let Some(hit) = self.route_target(&state, &view, pointer)
             {
-                if self.tool == Tool::UnrouteConnection {
-                    if let Some(plan) = eda_engine::unroute::connection(
-                        &state,
-                        hit.object,
-                        hit.position,
-                        self.layer,
-                    ) {
-                        for piece in &plan.intervals {
-                            painter.line_segment(
-                                piece.ends.map(|p| view.screen(p)),
-                                Stroke::new(3., Color32::YELLOW),
-                            );
-                        }
-                        for via in state.pcb.vias.iter().filter(|v| plan.vias.contains(&v.id)) {
-                            painter.circle_stroke(
-                                view.screen(via.position),
-                                6.,
-                                Stroke::new(2., Color32::YELLOW),
-                            );
-                        }
-                        let message = format!(
-                            "Un-route connection · tracks: {} · vias: {}",
-                            plan.track_count(),
-                            plan.vias.len()
-                        );
-                        connection_hint(&painter, rect, pointer, &message);
-                        if response.clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                            self.execute(Command::UnrouteConnection {
-                                object_id: hit.object,
-                                position: coordinate(hit.position),
-                                layer: self.layer,
-                            });
-                        }
-                    } else {
-                        connection_hint(
-                            &painter,
-                            rect,
-                            pointer,
-                            "No unambiguous routed connection here",
+                if let Some(plan) =
+                    eda_engine::unroute::connection(&state, hit.object, hit.position, self.layer)
+                {
+                    for piece in &plan.intervals {
+                        painter.line_segment(
+                            piece.ends.map(|p| view.screen(p)),
+                            Stroke::new(3., Color32::YELLOW),
                         );
                     }
-                    return;
-                }
-                let net = state
-                    .pcb
-                    .nets
-                    .iter()
-                    .find(|n| n.id == hit.net)
-                    .map_or("?", |n| n.name.as_str());
-                let tracks = state
-                    .pcb
-                    .tracks
-                    .iter()
-                    .filter(|t| t.net_id == hit.net)
-                    .count();
-                let vias = state
-                    .pcb
-                    .vias
-                    .iter()
-                    .filter(|v| v.net_id == hit.net)
-                    .count();
-                painter.circle_stroke(
-                    view.screen(hit.position),
-                    9.,
-                    Stroke::new(2., Color32::YELLOW),
-                );
-                painter.text(
-                    pointer + Vec2::new(12., 12.),
-                    egui::Align2::LEFT_TOP,
-                    format!("Un-route {net} · {tracks} tracks · {vias} vias"),
-                    egui::FontId::proportional(14.),
-                    Color32::YELLOW,
-                );
-                if response.clicked()
-                    && self.execute_result(Command::UnrouteNet { net_id: hit.net })
-                {
-                    self.status =
-                        format!("Un-routed {net} · {tracks} tracks · {vias} vias · Esc to finish");
+                    for via in state.pcb.vias.iter().filter(|v| plan.vias.contains(&v.id)) {
+                        painter.circle_stroke(
+                            view.screen(via.position),
+                            6.,
+                            Stroke::new(2., Color32::YELLOW),
+                        );
+                    }
+                    let message = format!(
+                        "Un-route connection · tracks: {} · vias: {}",
+                        plan.track_count(),
+                        plan.vias.len()
+                    );
+                    connection_hint(&painter, rect, pointer, &message);
+                    if response.clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        self.execute(Command::UnrouteConnection {
+                            object_id: hit.object,
+                            position: coordinate(hit.position),
+                            layer: self.layer,
+                        });
+                    }
+                } else {
+                    connection_hint(
+                        &painter,
+                        rect,
+                        pointer,
+                        "No unambiguous routed connection here",
+                    );
                 }
             }
             return;
@@ -5458,7 +5445,11 @@ impl DesktopApp {
     }
 
     fn editor_keys(&mut self, ui: &mut egui::Ui) {
-        if self.size_picker.is_some() || self.unlock_copper.is_some() {
+        if self.size_picker.is_some()
+            || self.unlock_copper.is_some()
+            || self.unroute_pending.is_some()
+            || self.net_name_query.is_some()
+        {
             return;
         }
         if self.tool == Tool::Wire
@@ -5974,6 +5965,7 @@ impl eframe::App for DesktopApp {
         self.drill_preview_window(ui.ctx());
         self.designator_dialog(ui.ctx());
         self.net_name_dialog(ui.ctx());
+        self.unroute_dialog(ui.ctx());
     }
 }
 

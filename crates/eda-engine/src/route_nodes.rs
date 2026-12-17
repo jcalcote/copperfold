@@ -607,11 +607,13 @@ pub(crate) fn slide_tracks_with_miter(
     Ok(changed)
 }
 
-/// Preserve the first persisted via at each identical physical and electrical definition.
+/// Preserve all locked vias, otherwise the first persisted instance of each definition.
 pub fn duplicate_vias(pcb: &eda_model::Pcb) -> Vec<&eda_model::Via> {
     let mut seen = HashSet::new();
     pcb.vias
         .iter()
+        .filter(|v| v.locked)
+        .chain(pcb.vias.iter().filter(|v| !v.locked))
         .filter(|v| {
             !seen.insert((
                 v.net_id,
@@ -621,7 +623,7 @@ pub fn duplicate_vias(pcb: &eda_model::Pcb) -> Vec<&eda_model::Via> {
                 v.layer_mask,
                 v.tented,
                 v.testpoints,
-            ))
+            )) && !v.locked
         })
         .collect()
 }
