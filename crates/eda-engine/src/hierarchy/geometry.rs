@@ -93,6 +93,12 @@ pub fn set_geometry_with_options(
             crate::commands::DragOptions::on_sheet(optimize_wires),
         );
     }
+    let source = s
+        .schematic
+        .sheets
+        .iter()
+        .any(|p| !p.buses.is_empty())
+        .then(|| (s.schematic.clone(), crate::bus::analyze(s).taps));
     let mut moves = Vec::new();
     let mut sheet_id = None;
     let physical = compile_islands(s, false);
@@ -228,5 +234,16 @@ pub fn set_geometry_with_options(
     if signature != islands(s, &bridges) {
         return Err(invalid("Position would change schematic connectivity"));
     }
-    Ok(vec![id])
+    let mut changed = vec![id];
+    if let Some((original, taps)) = source {
+        changed.extend(crate::bus::extend_interfaces(
+            &original,
+            &mut s.schematic,
+            sheet,
+        )?);
+        if !taps.is_subset(&crate::bus::analyze(s).taps) {
+            return Err(invalid("Position would detach a bus connection"));
+        }
+    }
+    Ok(changed)
 }

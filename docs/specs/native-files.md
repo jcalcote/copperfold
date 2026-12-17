@@ -230,3 +230,7 @@ Board/Data record 40 field 11 (wire 5) stores the [routing policy](physical-rule
 ## Routed arcs and teardrops · 2026-12-17
 
 [ADR 0049](../adr/0049-local-routing-edits.md). A routed arc uses the existing primitive JSON with optional `routed: true`, a net, copper face, width, direction and four points (center, radius reference, start, end). Absent or false keeps the ordinary drawing semantics of old arcs. PCB fixed copper kind 3 encodes teardrops with the same simple polygon payload as kind 2. Older builds may reject files with these new values. The changes share the in-development 0.5 format.
+
+### Indexed schematic buses
+
+The Main sheet record (tag 1) carries [buses and entries](schematic-buses.md) in field 23, a required JSON array when present. Omit it for empty sheets. The reader validates object identity, sheet ownership, width and geometry. The array contains no compiled nets. Range and scalar labels remain ordinary label records.

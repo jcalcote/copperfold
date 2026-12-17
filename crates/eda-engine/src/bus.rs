@@ -1,0 +1,431 @@
+//! Bus lines carry named channels. Never put a trunk or the common end
+//! of an entry into the scalar wire union-find.
+use crate::connectivity::{DisjointSet, compile_islands, on_segment};
+use eda_model::{Id, Point, ProjectState, schematic::Bus};
+use std::collections::{HashMap, HashSet};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Range {
+    pub base: String,
+    pub first: u32,
+    pub last: u32,
+}
+pub fn indexed(name: &str) -> bool {
+    name.split_once('[')
+        .is_some_and(|(_, tail)| tail.contains("..") || tail.contains(':'))
+}
+pub fn parse(name: &str) -> Option<Range> {
+    let (base, range) = name.strip_suffix(']')?.rsplit_once('[')?;
+    let (a, b) = range.split_once("..")?;
+    let number = |s: &str| {
+        s.bytes()
+            .all(|c| c.is_ascii_digit())
+            .then(|| s.parse::<u32>().ok())
+            .flatten()
+    };
+    let (first, last) = (number(a)?, number(b)?);
+    if base.is_empty()
+        || base.contains(['[', ']'])
+        || base.trim() != base
+        || first.abs_diff(last) >= 65536
+    {
+        return None;
+    }
+    Some(Range {
+        base: base.to_owned(),
+        first,
+        last,
+    })
+}
+impl Range {
+    pub fn contains(&self, name: &str) -> bool {
+        name.to_lowercase()
+            .strip_prefix(&self.base.to_lowercase())
+            .is_some_and(|n| {
+                n.parse::<u32>().is_ok_and(|i| {
+                    i.to_string() == n
+                        && (self.first.min(self.last)..=self.first.max(self.last)).contains(&i)
+                })
+            })
+    }
+    fn same(&self, other: &Range) -> bool {
+        self.base.eq_ignore_ascii_case(&other.base)
+            && ((self.first, self.last) == (other.first, other.last)
+                || (self.first, self.last) == (other.last, other.first))
+    }
+}
+pub fn hit(b: &Bus, p: Point) -> bool {
+    b.vertices.windows(2).any(|w| on_segment(p, w[0], w[1]))
+}
+pub fn touches(a: &Bus, b: &Bus) -> bool {
+    a.sheet_id == b.sheet_id
+        && (a.vertices.iter().any(|&p| hit(b, p)) || b.vertices.iter().any(|&p| hit(a, p)))
+}
+#[derive(Default)]
+pub(crate) struct Analysis {
+    pub joins: Vec<(Id, Id)>,
+    pub errors: Vec<(Id, Id, Point, bool, String)>,
+    pub taps: HashSet<(Id, Id)>,
+}
+pub(crate) fn analyze(state: &ProjectState) -> Analysis {
+    let sch = &state.schematic;
+    let mut out = Analysis::default();
+    if !sch.sheets.iter().any(|s| {
+        !s.buses.is_empty()
+            || s.ports.iter().any(|p| indexed(&p.name))
+            || s.symbols
+                .iter()
+                .flat_map(|v| &v.entries)
+                .any(|p| indexed(&p.name))
+    }) && !sch.labels.iter().any(|l| indexed(&l.name))
+    {
+        return out;
+    }
+    let physical = compile_islands(state, false);
+    let mut names = HashMap::new();
+    // Physical channel expansion can decorate a compiled net name. Bus
+    // membership always follows the spelling on the source drawing.
+    let labels: HashMap<_, _> = sch
+        .labels
+        .iter()
+        .filter(|l| !l.is_power_flag() && !indexed(&l.name))
+        .map(|l| (l.id, l.name.as_str()))
+        .collect();
+    let exact = crate::connectivity::power_names(state);
+    let mut island = HashMap::new();
+    for (index, net) in physical.iter().enumerate() {
+        let mut attached = net
+            .drawing_ids
+            .iter()
+            .filter_map(|id| labels.get(id).map(|name| (*id, *name)));
+        let unique = attached.next().filter(|(_, name)| {
+            attached.all(|(_, other)| {
+                crate::connectivity::name_key(name, &exact)
+                    == crate::connectivity::name_key(other, &exact)
+            })
+        });
+        for &obj in &net.drawing_ids {
+            island.insert(obj, index);
+            if let Some((id, name)) = unique {
+                names.insert(obj, (name, id));
+            }
+        }
+    }
+    let lines: Vec<_> = sch
+        .sheets
+        .iter()
+        .flat_map(|s| &s.buses)
+        .filter(|b| !b.entry)
+        .collect();
+    let mut graph = DisjointSet::new(lines.len());
+    for (i, b) in lines.iter().enumerate() {
+        for (j, a) in lines[..i].iter().enumerate() {
+            if touches(a, b) {
+                graph.join(j, i)
+            }
+        }
+    }
+    let roots: Vec<_> = (0..lines.len()).map(|i| graph.root(i)).collect();
+    let root_at = |sheet: Id, p: Point| {
+        let mut hits = lines
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| b.sheet_id == sheet && hit(b, p))
+            .map(|(i, _)| roots[i]);
+        let first = hits.next()?;
+        hits.all(|i| i == first).then_some(first)
+    };
+    let mut ranges = HashMap::<usize, Range>::new();
+    let mut invalid = HashSet::new();
+    let mut globals = HashMap::new();
+    for l in sch.labels.iter().filter(|l| indexed(&l.name)) {
+        let Some(i) = root_at(l.sheet_id, l.position) else {
+            out.errors.push((
+                l.sheet_id,
+                l.id,
+                l.position,
+                false,
+                "Bus label needs one unambiguous bus line".into(),
+            ));
+            continue;
+        };
+        let Some(range) = parse(&l.name) else {
+            invalid.insert(i);
+            out.errors.push((
+                l.sheet_id,
+                l.id,
+                l.position,
+                false,
+                format!("Invalid bus range {}", l.name),
+            ));
+            continue;
+        };
+        if let Some(other) = ranges.get(&i) {
+            if !range.same(other) {
+                invalid.insert(i);
+                out.errors.push((
+                    l.sheet_id,
+                    l.id,
+                    l.position,
+                    false,
+                    "Conflicting bus ranges".into(),
+                ));
+            } else if range.first != other.first {
+                out.errors.push((
+                    l.sheet_id,
+                    l.id,
+                    l.position,
+                    true,
+                    "Mismatched bus label ordering".into(),
+                ));
+            }
+        } else {
+            ranges.insert(i, range);
+        }
+        if l.global
+            && let Some(j) = globals.insert(l.name.to_lowercase(), i)
+        {
+            graph.join(i, j)
+        }
+        out.taps.insert((lines[i].id, l.id));
+    }
+    for i in 0..lines.len() {
+        let b = lines[i];
+        if roots[i] == i && !ranges.contains_key(&i) {
+            out.errors.push((
+                b.sheet_id,
+                b.id,
+                b.vertices[0],
+                false,
+                "Bus needs a range label such as D[0..7]".into(),
+            ));
+        }
+    }
+    let mut ports = HashMap::new();
+    for page in &sch.sheets {
+        for t in page
+            .ports
+            .iter()
+            .chain(page.symbols.iter().flat_map(|v| &v.entries))
+            .filter(|t| indexed(&t.name))
+        {
+            if let Some(i) = root_at(page.id, t.position)
+                && !invalid.contains(&i)
+                && let Some(r) = ranges.get(&i)
+                && parse(&t.name).is_some_and(|v| v.same(r) && v.first == r.first)
+            {
+                ports.insert(t.id, i);
+                out.taps.insert((lines[i].id, t.id));
+            } else {
+                out.errors.push((
+                    page.id,
+                    t.id,
+                    t.position,
+                    false,
+                    format!("{} requires a bus with matching label and order", t.name),
+                ));
+            }
+        }
+    }
+    for sym in sch.sheets.iter().flat_map(|s| &s.symbols) {
+        if let Some(child) = sch.sheets.iter().find(|s| s.id == sym.child) {
+            for t in &sym.entries {
+                if let Some(&i) = ports.get(&t.id)
+                    && let Some(port) = child
+                        .ports
+                        .iter()
+                        .find(|p| p.name.eq_ignore_ascii_case(&t.name))
+                    && let Some(&j) = ports.get(&port.id)
+                {
+                    graph.join(i, j);
+                }
+            }
+        }
+    }
+    let mut links = HashMap::new();
+
+    for page in &sch.sheets {
+        let wires: Vec<_> = sch.wires.iter().filter(|w| w.sheet_id == page.id).collect();
+        let mut taps = vec![];
+        for entry in page.buses.iter().filter(|b| b.entry) {
+            let [a, b] = [entry.vertices[0], entry.vertices[1]];
+            let mut ends = wires
+                .iter()
+                .filter(|w| w.vertices.windows(2).any(|e| on_segment(b, e[0], e[1])));
+            if let (Some(i), Some(w)) = (root_at(page.id, a), ends.next())
+                && ends.all(|other| island.get(&w.id) == island.get(&other.id))
+            {
+                taps.push((i, w.id, entry.id, b));
+                out.taps.insert((lines[i].id, entry.id));
+            } else {
+                out.errors.push((
+                    page.id,
+                    entry.id,
+                    a,
+                    false,
+                    "Connect the entry from a bus to a labeled wire".into(),
+                ));
+            }
+        }
+        for w in wires {
+            for &p in w.vertices.first().into_iter().chain(w.vertices.last()) {
+                if let Some(i) = root_at(page.id, p) {
+                    taps.push((i, w.id, w.id, p))
+                } else if lines.iter().any(|b| b.sheet_id == page.id && hit(b, p)) {
+                    out.errors.push((
+                        page.id,
+                        w.id,
+                        p,
+                        false,
+                        "Ambiguous bus crossing at wire end".into(),
+                    ));
+                }
+            }
+        }
+        for (i, wire, obj, p) in taps {
+            if invalid.contains(&i) {
+                continue;
+            }
+            let Some(r) = ranges.get(&i) else { continue };
+            let Some(&(name, label)) = names.get(&wire) else {
+                out.errors.push((
+                    page.id,
+                    obj,
+                    p,
+                    false,
+                    "Bus member requires one unambiguous net label".into(),
+                ));
+                continue;
+            };
+            if !r.contains(name) {
+                out.errors.push((
+                    page.id,
+                    obj,
+                    p,
+                    false,
+                    format!("{name} is outside {}[{}..{}]", r.base, r.first, r.last),
+                ));
+                continue;
+            }
+            out.taps.insert((lines[i].id, wire));
+            if let Some(prev) = links.insert(
+                (graph.root(i), crate::connectivity::name_key(name, &exact)),
+                label,
+            ) {
+                out.joins.push((prev, label));
+            }
+        }
+    }
+    out
+}
+
+/// A connected drag of a trunk includes its branches, entries and range labels.
+pub(crate) fn drag_group(state: &ProjectState, ids: &[Id]) -> Vec<Id> {
+    let mut group = ids.to_vec();
+    for page in &state.schematic.sheets {
+        let on_line = |ids: &[Id], p| {
+            page.buses
+                .iter()
+                .any(|b| !b.entry && ids.contains(&b.id) && hit(b, p))
+        };
+        loop {
+            let n = group.len();
+            for b in &page.buses {
+                if !group.contains(&b.id)
+                    && if b.entry {
+                        on_line(&group, b.vertices[0])
+                    } else {
+                        page.buses
+                            .iter()
+                            .any(|a| !a.entry && group.contains(&a.id) && touches(a, b))
+                    }
+                {
+                    group.push(b.id)
+                }
+            }
+            if n == group.len() {
+                break;
+            }
+        }
+        for l in &state.schematic.labels {
+            if l.sheet_id == page.id
+                && indexed(&l.name)
+                && !group.contains(&l.id)
+                && on_line(&group, l.position)
+            {
+                group.push(l.id)
+            }
+        }
+    }
+    group
+}
+
+/// Stretch the bus side of a moved sheet interface. Only append geometry
+/// when the terminal has actually left the trunk. Never bridge with a wire.
+pub(crate) fn extend_interfaces(
+    old: &eda_model::Schematic,
+    new: &mut eda_model::Schematic,
+    sheet: Id,
+) -> Result<Vec<Id>, crate::EngineError> {
+    let mut changed = vec![];
+    let Some(page) = old
+        .sheets
+        .iter()
+        .find(|p| p.id == sheet && !p.buses.is_empty())
+    else {
+        return Ok(changed);
+    };
+    let target = new
+        .sheets
+        .iter_mut()
+        .find(|p| p.id == sheet)
+        .ok_or(crate::EngineError::UnknownId)?;
+    for t in page
+        .ports
+        .iter()
+        .chain(page.symbols.iter().flat_map(|s| &s.entries))
+        .filter(|t| indexed(&t.name))
+    {
+        let Some(point) = target
+            .ports
+            .iter()
+            .chain(target.symbols.iter().flat_map(|s| &s.entries))
+            .find(|n| n.id == t.id)
+            .map(|n| n.position)
+        else {
+            continue;
+        };
+        let Some(b) = page.buses.iter().find(|b| !b.entry && hit(b, t.position)) else {
+            continue;
+        };
+        let Some(line) = target.buses.iter().find(|a| a.id == b.id) else {
+            continue;
+        };
+        if hit(line, point) {
+            continue;
+        }
+        let at = if line.vertices == b.vertices {
+            t.position
+        } else {
+            let idx = b
+                .vertices
+                .iter()
+                .position(|&p| p == t.position)
+                .ok_or(crate::EngineError::ConnectivityChanged)?;
+            line.vertices[idx]
+        };
+        let mut vertices = vec![at, Point::new(point.x, at.y), point];
+        vertices.dedup();
+        let link = Bus {
+            id: Id::new_v4(),
+            vertices,
+            ..line.clone()
+        };
+        if !link.valid() {
+            return Err(crate::EngineError::InvalidGeometry);
+        }
+        changed.push(link.id);
+        target.buses.push(link);
+    }
+    Ok(changed)
+}

@@ -43,6 +43,8 @@ pub struct Schematic {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Sheet {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub buses: Vec<Bus>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pairs: Vec<crate::signals::Directive>,
     /// Physical wire IDs on the root sheet, including scoped channel IDs.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
@@ -1284,5 +1286,31 @@ impl NetLabel {
                 && !self.name.chars().any(char::is_control)
                 && (!self.is_power_flag() || self.name == PowerStyle::Flag.default_name())
         })
+    }
+}
+
+/// Entries are directed from the bus to the isolated scalar end.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Bus {
+    pub id: Id,
+    pub sheet_id: Id,
+    pub vertices: Vec<Point>,
+    pub entry: bool,
+    pub width_um: u32,
+    pub color: Option<Rgb>,
+}
+impl Bus {
+    pub fn valid(&self) -> bool {
+        let p = &self.vertices;
+        (10..=5000).contains(&self.width_um)
+            && p.len() >= 2
+            && p.windows(2).all(|w| w[0] != w[1])
+            && p.iter()
+                .all(|v| v.x.unsigned_abs() < 1 << 45 && v.y.unsigned_abs() < 1 << 45)
+            && (!self.entry
+                || (p.len() == 2
+                    && p[0].x != p[1].x
+                    && p[0].y != p[1].y
+                    && p[0].x.abs_diff(p[1].x).abs_diff(p[0].y.abs_diff(p[1].y)) <= 1))
     }
 }

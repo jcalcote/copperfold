@@ -7,6 +7,7 @@ These specifications turn the Altium Designer clone goal into observable behavio
 | [Reference sources and comparison boundary](reference-provenance.md) | Project research boundary | Public-document provenance and gate before any live Altium product/output use. |
 | [Desktop design environment](design-environment.md) | Chapter reviewed 2026-12-02 | Cross-editor gestures, document and panel lifecycle, selection, acceptance checks and later topic inventory. |
 | [Desktop workflow and interaction](ui.md) | Draft evidence baseline | Altium-documented first-board journey and first-slice desktop obligations. |
+| [Schematic buses](schematic-buses.md) | Implemented subset | Range labels, entries, hierarchy, member validation and scalar ECO. |
 | [Schematic wiring](schematic-wiring.md) | Implemented subset | Wire modes, segment selection, anchored edits, cleanup and recovery. |
 | [Layer stack](layer-stack.md) | Implemented subset | Multilayer editing, planes, via types, drill programs and transmission line estimates. |
 | [PCB physical rules](physical-rules.md) | Implemented subset | Net classes, routing priorities, fabrication profiles and applicable constraints. |

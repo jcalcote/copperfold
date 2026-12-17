@@ -64,3 +64,4 @@ Each dated ADR records a decision, its reason, consequences, and the specificati
 | [0058](0058-electrical-routing.md) | Validate coupled and timed groups together and separate reusable strategies from board-specific limits. |
 | [0059](0059-placement-routing.md) | Bound placement search by designer intent and compare layouts before committing geometry. |
 | [0060](0060-swap-permissions.md) | Declare interchangeability separately from placement, routing and reviewed changes. |
+| [0061](0061-schematic-buses.md) | Resolve schematic buses as separate named signals across sheet boundaries. |

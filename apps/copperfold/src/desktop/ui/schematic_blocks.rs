@@ -355,7 +355,8 @@ impl DesktopApp {
             && let Some(at) = ui.input(|i| i.pointer.press_origin())
             && self.single_wire_handle(s, view, at).is_none()
             && let Some(id) = wire_at(s, view, at)
-            && !self.selection.contains(id)
+            && (!self.selection.contains(id)
+                || (self.selection.single() == Some(id) && buses::lines(s).any(|b| b.id == id)))
             && schematic_component_at(s, view, at, 8.).is_none()
             && !s
                 .schematic
@@ -570,6 +571,7 @@ fn sheet_ids(s: &eda_model::Schematic) -> HashSet<Id> {
     s.components
         .iter()
         .map(|x| x.id)
+        .chain(s.sheets.iter().flat_map(|p| &p.buses).map(|b| b.id))
         .chain(s.wires.iter().map(|x| x.id))
         .chain(s.labels.iter().map(|x| x.id))
         .chain(s.junctions.iter().map(|x| x.id))

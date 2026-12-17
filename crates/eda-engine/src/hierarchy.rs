@@ -54,6 +54,7 @@ pub(crate) fn add_child(
     child.page.title = name.into();
     child.symbols.clear();
     child.ports.clear();
+    child.buses.clear();
     let id = child.id;
     source.symbols.push(SheetSymbol {
         annotations: Default::default(),
@@ -424,6 +425,11 @@ pub(crate) fn refactor(
         .collect();
     let expected = membership(&before, &originals);
     let mut block = Block::capture(s, objects)?;
+    if !block.buses.is_empty() || block.labels.iter().any(|l| crate::bus::indexed(&l.name)) {
+        return Err(invalid(
+            "Place a matching bus on the destination sheet before transferring scalar objects",
+        ));
+    }
     let anchor = block.anchor().ok_or(EngineError::UnknownId)?;
     block.transform(
         Transform {

@@ -4,6 +4,7 @@ mod assembly;
 mod board_nets;
 mod board_reports;
 mod board_shape;
+mod buses;
 mod captions;
 mod colors;
 mod component_editor;
@@ -497,6 +498,7 @@ pub struct DesktopApp {
     route_legs: Vec<RouteLeg>,
     corner_style: CornerStyle,
     wire_forward: bool,
+    bus: Option<buses::Draft>,
     wire_mode: wiring::Mode,
     wire_snap: bool,
     avoid_crossings: bool,
@@ -760,6 +762,7 @@ impl DesktopApp {
             route_legs: Vec::new(),
             corner_style: CornerStyle::Track45,
             wire_forward: true,
+            bus: None,
             wire_mode: Default::default(),
             wire_snap: true,
             avoid_crossings: true,
@@ -1062,6 +1065,7 @@ impl DesktopApp {
     }
 
     fn reset_editor_interaction(&mut self) {
+        self.bus = None;
         self.copper_edit = None;
         self.guided = None;
         self.batch = None;
@@ -1277,9 +1281,15 @@ impl DesktopApp {
                 .state
                 .as_ref()
                 .and_then(|state| state.schematic.sheets.first())
-                .map(|sheet| Command::PlaceWire {
-                    sheet_id: sheet.id,
-                    vertices: self.path.iter().copied().map(coordinate).collect(),
+                .map(|sheet| {
+                    if let Some(bus) = self.bus {
+                        bus.command(sheet.id, &self.path)
+                    } else {
+                        Command::PlaceWire {
+                            sheet_id: sheet.id,
+                            vertices: self.path.iter().copied().map(coordinate).collect(),
+                        }
+                    }
                 }),
             Tab::Pcb => self.route_command(&self.path),
             Tab::OutputJob => None,
@@ -1591,6 +1601,7 @@ impl DesktopApp {
                         self.bar_tool(Tool::Wire);
                         ui.close();
                     }
+                    self.bus_menu(ui);
                     self.terminal_menu(ui);
                     self.power_menu(ui);
                     if ui.button("Net Label").clicked() {
@@ -2385,6 +2396,13 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
     }
 
     fn properties(&mut self, ui: &mut egui::Ui) {
+        if self.tab.is_schematic()
+            && self.tool == Tool::Select
+            && let Some(s) = self.state.clone()
+            && self.bus_properties(ui, &s)
+        {
+            return;
+        }
         if self.documents.tabs.is_empty() {
             ui.label("No active document");
             return;
@@ -2439,7 +2457,12 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
             return;
         }
         if self.tab.is_schematic() && self.tool == Tool::Wire {
-            self.wire_options(ui);
+            if let Some(b) = &mut self.bus {
+                b.options(ui);
+            }
+            if self.bus.is_none_or(|b| !b.entry) {
+                self.wire_options(ui);
+            }
             if self.placement_paused && ui.button("Resume").clicked() {
                 self.resume_interaction();
             }
@@ -3779,6 +3802,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                             self.bar_tool(Tool::Wire);
                             ui.close();
                         }
+                        self.bus_menu(ui);
                         self.power_menu(ui);
                         if ui.button("Net Label").clicked() {
                             self.bar_tool(Tool::Label);
@@ -4584,6 +4608,17 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
             response
                 .clone()
                 .on_hover_cursor(egui::CursorIcon::Crosshair);
+            if self.tool == Tool::Wire
+                && let Some(d) = self.bus.filter(|b| b.entry)
+            {
+                let q = self
+                    .wire_hotspot(&state, &view, pos)
+                    .unwrap_or_else(|| view.native(pos, self.grid));
+                painter.line_segment(
+                    [view.screen(q), view.screen(d.end(q, self.grid))],
+                    Stroke::new(2., Color32::from_rgb(201, 88, 0)),
+                );
+            }
             if matches!(self.tool, Tool::Wire | Tool::Label)
                 && let Some(p) = self.wire_hotspot(&state, &view, pos)
             {
@@ -5072,6 +5107,14 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                         }
                     }
                     (Tab::Schematic | Tab::Child(_), Tool::Wire) => {
+                        if let Some(d) = self.bus.filter(|d| d.entry) {
+                            if let Some(sheet) = state.schematic.sheets.first() {
+                                self.execute(
+                                    d.command(sheet.id, &[point, d.end(point, self.grid)]),
+                                );
+                            }
+                            return;
+                        }
                         let finish = !self.path.is_empty()
                             && self.path.last() != Some(&point)
                             && self.wire_hotspot(&state, &view, pointer).is_some();
@@ -5623,6 +5666,9 @@ impl DesktopApp {
             .into();
             return;
         }
+        if self.tool == Tool::Wire && !ui.ctx().egui_wants_keyboard_input() && self.entry_keys(ui) {
+            return;
+        }
         if self.unwind_keys(ui) {
             return;
         }
@@ -5921,6 +5967,9 @@ impl DesktopApp {
         {
             if self.tool == Tool::Wire && ui.input(|i| i.modifiers.shift) {
                 self.wire_mode = self.wire_mode.next();
+                if self.bus.is_some() && self.wire_mode == wiring::Mode::Auto {
+                    self.wire_mode = wiring::Mode::Square;
+                }
                 self.status = "Wire mode changed · Tab opens Properties".into();
             } else if self.tool == Tool::Wire {
                 if self.wire_mode.lookahead() {
@@ -6304,6 +6353,7 @@ fn schematic_object_bounds(state: &ProjectState) -> Option<(Point, Point)> {
             .flat_map(|w| w.vertices.iter().copied()),
     );
     for sheet in &state.schematic.sheets {
+        points.extend(sheet.buses.iter().flat_map(|b| b.vertices.iter().copied()));
         points.extend(sheet.ports.iter().map(|t| t.position));
         for sym in &sheet.symbols {
             points.push(sym.position);
@@ -6390,6 +6440,11 @@ fn object_position(state: &ProjectState, tab: Tab, id: Id) -> Option<Point> {
             .iter()
             .find(|item| item.id == id)
             .map(|item| item.position)
+            .or_else(|| {
+                buses::lines(state)
+                    .find(|b| b.id == id)
+                    .and_then(|b| b.vertices.first().copied())
+            })
             .or_else(|| {
                 state
                     .schematic
@@ -6631,6 +6686,16 @@ fn track_hits<'a>(
 }
 
 fn wire_at(state: &ProjectState, view: &View, pointer: Pos2) -> Option<Id> {
+    if let Some((id, _)) = buses::lines(state)
+        .flat_map(|b| {
+            b.vertices
+                .windows(2)
+                .filter_map(move |w| segment_snap(view, pointer, 0., w).map(|(d, _)| (b.id, d)))
+        })
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+    {
+        return Some(id);
+    }
     state
         .schematic
         .wires
@@ -6835,17 +6900,28 @@ fn schematic_hotspot_except(
             }
         }
     }
-    nearest.map(|(_, position)| position).or_else(|| {
-        state
-            .schematic
-            .wires
-            .iter()
-            .filter(|w| Some(w.id) != exclude)
-            .flat_map(|wire| wire.vertices.windows(2))
-            .filter_map(|edge| segment_snap(view, pointer, grid, edge))
-            .min_by(|a, b| a.0.total_cmp(&b.0))
-            .map(|(_, point)| point)
-    })
+    for b in buses::lines(state) {
+        for &q in &b.vertices {
+            let gap = view.screen(q).distance_sq(pointer);
+            if gap <= 36. && nearest.is_none_or(|(d, _)| gap < d) {
+                nearest = Some((gap, q));
+            }
+        }
+    }
+    nearest
+        .map(|(_, position)| position)
+        .or_else(|| buses::snap(state, view, pointer, grid))
+        .or_else(|| {
+            state
+                .schematic
+                .wires
+                .iter()
+                .filter(|w| Some(w.id) != exclude)
+                .flat_map(|wire| wire.vertices.windows(2))
+                .filter_map(|edge| segment_snap(view, pointer, grid, edge))
+                .min_by(|a, b| a.0.total_cmp(&b.0))
+                .map(|(_, point)| point)
+        })
 }
 
 /// Anchor the body-side end of the text just outside the shoulder. All vertical
@@ -7356,6 +7432,7 @@ fn draw_schematic(
 ) -> captions::SheetHits {
     let mut captions = Vec::new();
     let palette = Palette::get(painter);
+    buses::paint(painter, state, view, selected);
     let mut tinted = HashMap::new();
     for wire in &state.schematic.wires {
         let tint = net_color(wire.id);

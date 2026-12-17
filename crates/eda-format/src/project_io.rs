@@ -293,6 +293,12 @@ pub fn validate_project(state: &ProjectState) -> Result<(), FormatError> {
                 unique(entry.id)?;
             }
         }
+        for bus in &item.buses {
+            unique(bus.id)?;
+            if !bus.valid() || bus.sheet_id != item.id {
+                return Err(FormatError::Invalid("bus geometry or owner".into()));
+            }
+        }
         for port in &item.ports {
             unique(port.id)?;
         }

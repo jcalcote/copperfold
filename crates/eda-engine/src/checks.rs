@@ -241,6 +241,9 @@ pub fn erc(state: &ProjectState) -> Vec<Finding> {
             }
             continue;
         }
+        if crate::bus::indexed(&label.name) {
+            continue;
+        }
         let attached = pins.contains(&(label.sheet_id, label.position))
             || state.schematic.wires.iter().any(|wire| {
                 wire.sheet_id == label.sheet_id
@@ -532,6 +535,23 @@ pub fn erc(state: &ProjectState) -> Vec<Finding> {
         }
     }
     findings.extend(crate::hierarchy::interface_findings(state));
+    for (sheet, id, p, order, msg) in crate::bus::analyze(state).errors {
+        let doc = state
+            .schematic
+            .sheets
+            .iter()
+            .find(|v| v.id == sheet)
+            .map_or(document_id, |v| state.schematic.file_id(v));
+        findings.push(located(
+            finding(
+                if order { "ERC_BUS_ORDER" } else { "ERC_BUS" },
+                doc,
+                vec![id],
+                msg,
+            ),
+            p,
+        ));
+    }
     findings.retain_mut(|f| {
         if let Some(severity) = crate::reporting::mode(&state.manifest, &f.rule_id).severity() {
             f.severity = severity;

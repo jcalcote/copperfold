@@ -20,23 +20,23 @@ pub struct CompiledNet {
     pub drawing_ids: Vec<Id>,
 }
 
-struct DisjointSet {
+pub(crate) struct DisjointSet {
     parent: Vec<usize>,
 }
 
 impl DisjointSet {
-    fn new(n: usize) -> Self {
+    pub(crate) fn new(n: usize) -> Self {
         Self {
             parent: (0..n).collect(),
         }
     }
-    fn root(&mut self, n: usize) -> usize {
+    pub(crate) fn root(&mut self, n: usize) -> usize {
         if self.parent[n] != n {
             self.parent[n] = self.root(self.parent[n]);
         }
         self.parent[n]
     }
-    fn join(&mut self, a: usize, b: usize) {
+    pub(crate) fn join(&mut self, a: usize, b: usize) {
         let root_a = self.root(a);
         let root_b = self.root(b);
         self.parent[root_b] = root_a;
@@ -242,7 +242,7 @@ pub(crate) fn compile_islands(state: &ProjectState, join_labels: bool) -> Vec<Co
     // ERC flags must never create a junction, even on a wire crossing.
     let exact = power_names(state);
     for label in &state.schematic.labels {
-        if label.is_power_flag() {
+        if label.is_power_flag() || crate::bus::indexed(&label.name) {
             continue;
         }
         if label.global {
@@ -259,11 +259,17 @@ pub(crate) fn compile_islands(state: &ProjectState, join_labels: bool) -> Vec<Co
     let mut terminals = Vec::new();
     for sheet in &state.schematic.sheets {
         for port in &sheet.ports {
+            if crate::bus::indexed(&port.name) {
+                continue;
+            }
             terminals.push((add(sheet.id, port.position), port));
         }
         for symbol in &sheet.symbols {
             let child = state.schematic.sheets.iter().find(|s| s.id == symbol.child);
             for entry in &symbol.entries {
+                if crate::bus::indexed(&entry.name) {
+                    continue;
+                }
                 let node = add(sheet.id, entry.position);
                 terminals.push((node, entry));
                 if let Some((child, port)) = child.and_then(|c| {
@@ -334,6 +340,13 @@ pub(crate) fn compile_islands(state: &ProjectState, join_labels: bool) -> Vec<Co
         for (node, _, name, _) in &labels {
             if let Some(&supply) = supplies.get(&key(name)) {
                 groups.join(*node, supply);
+            }
+        }
+        let bus = crate::bus::analyze(state);
+        if !bus.joins.is_empty() {
+            let by_id: HashMap<_, _> = labels.iter().map(|(n, _, _, id)| (*id, *n)).collect();
+            for (a, b) in bus.joins {
+                groups.join(by_id[&a], by_id[&b]);
             }
         }
         for (entry, port) in terminal_pairs {

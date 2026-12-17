@@ -559,6 +559,14 @@ pub enum Command {
     DeleteSchematicComponent {
         component_id: Id,
     },
+    SetSchematicBus {
+        sheet_id: Id,
+        bus_id: Option<Id>,
+        entry: bool,
+        width_um: u32,
+        color: Option<[u8; 3]>,
+        vertices: Vec<Coordinate>,
+    },
     PlaceWire {
         sheet_id: Id,
         vertices: Vec<Coordinate>,
@@ -1130,6 +1138,7 @@ impl Engine {
                 | Command::DeleteWireSegments { .. }
                 | Command::DeleteSchematicWire { .. }
                 | Command::DeleteJunction { .. }
+                | Command::SetSchematicBus { .. }
                 | Command::PlaceWire { .. }
                 | Command::SetWireVertices { .. }
         );
@@ -3952,6 +3961,9 @@ pub(crate) fn apply_with_options(
             }
             let sch = &mut state.schematic;
             sch.components.retain(|c| !selected.contains(&c.id));
+            for p in &mut sch.sheets {
+                p.buses.retain(|b| !selected.contains(&b.id));
+            }
             sch.wires.retain(|w| !selected.contains(&w.id));
             sch.labels.retain(|l| !selected.contains(&l.id));
             sch.junctions.retain(|j| !selected.contains(&j.id));
@@ -3982,6 +3994,47 @@ pub(crate) fn apply_with_options(
                 .bindings
                 .retain(|binding| binding.component_id != component_id);
             Ok((changed, vec![state.schematic.id], vec![]))
+        }
+        Command::SetSchematicBus {
+            sheet_id,
+            bus_id,
+            entry,
+            width_um,
+            color,
+            vertices,
+        } => {
+            let page = state
+                .schematic
+                .sheets
+                .iter_mut()
+                .find(|p| p.id == sheet_id)
+                .ok_or(EngineError::UnknownId)?;
+            let id = bus_id.unwrap_or_else(Id::new_v4);
+            let bus = eda_model::schematic::Bus {
+                id,
+                sheet_id,
+                entry,
+                width_um,
+                color,
+                vertices: vertices
+                    .iter()
+                    .map(Coordinate::to_native)
+                    .collect::<Result<_, _>>()?,
+            };
+            if !bus.valid() {
+                return Err(EngineError::InvalidGeometry);
+            }
+            if bus_id.is_some() {
+                let old = page
+                    .buses
+                    .iter_mut()
+                    .find(|b| b.id == id && b.entry == entry)
+                    .ok_or(EngineError::UnknownId)?;
+                *old = bus;
+            } else {
+                page.buses.push(bus);
+            }
+            Ok((vec![id], vec![state.schematic.id], vec![]))
         }
         Command::PlaceWire { sheet_id, vertices } => {
             if !state.schematic.sheets.iter().any(|s| s.id == sheet_id) {

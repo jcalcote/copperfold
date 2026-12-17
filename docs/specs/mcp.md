@@ -14,6 +14,7 @@ The server advertises a stable `eda.*` tool namespace. Each tool description sta
 | --- | --- |
 | `eda.project_open` | Session attach/open with project path and requested visible/background mode; returns owner/session metadata. |
 | `eda.project_get`, `eda.document_get`, `eda.object_get`, `eda.object_find` | Corresponding read queries. |
+| `eda.schematic_set_bus` | Create a trunk or diagonal entry using `expected_revision`, `sheet_id`, explicit-unit `vertices` (bus end first), boolean `entry`, integer `width_um` and optional RGB `color`. Include `bus_id` to replace geometry and style of the same kind. Use ordinary labels, sheet terminals and selection commands for [bus connections](schematic-buses.md). |
 | `eda.schematic_add_component`, `eda.schematic_set_component`, `eda.schematic_move_component`, `eda.schematic_set_grid`, `eda.schematic_delete_component`, `eda.schematic_place_wire`, `eda.schematic_set_wire_vertices`, `eda.schematic_move_wire_segment`, `eda.schematic_delete_wire`, `eda.schematic_place_junction`, `eda.schematic_place_net_label` | Schematic mutations. |
 | `eda.constraints_set` | Supported constraint mutation. |
 | `eda.eco_propose`, `eda.eco_validate`, `eda.eco_execute` | ECO review and application. |

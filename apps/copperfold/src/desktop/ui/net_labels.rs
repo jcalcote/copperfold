@@ -257,13 +257,17 @@ impl DesktopApp {
         } else {
             return false;
         };
-        let attached = schematic_hotspot_except(
-            state,
-            view,
-            anchor,
-            self.grid,
-            self.label_drag.as_ref().map(|(l, _)| l.id),
-        );
+        let attached = if eda_engine::bus::indexed(name) {
+            buses::snap(state, view, anchor, self.grid)
+        } else {
+            schematic_hotspot_except(
+                state,
+                view,
+                anchor,
+                self.grid,
+                self.label_drag.as_ref().map(|(l, _)| l.id),
+            )
+        };
         let point = attached.unwrap_or_else(|| view.native(anchor, self.grid));
         let at = view.screen(point);
         let color = if attached.is_some() {

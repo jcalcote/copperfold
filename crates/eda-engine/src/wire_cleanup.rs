@@ -113,6 +113,19 @@ pub(crate) fn normalize(old: &ProjectState, state: &mut ProjectState, changed: &
             .map(|j| (j.sheet_id, j.position)),
     );
     for page in &state.schematic.sheets {
+        for b in &page.buses {
+            if b.entry {
+                fixed.insert((page.id, b.vertices[1]));
+            } else {
+                for w in wires.iter().filter(|w| w.sheet_id == page.id) {
+                    for &p in w.vertices.first().into_iter().chain(w.vertices.last()) {
+                        if crate::bus::hit(b, p) {
+                            fixed.insert((page.id, p));
+                        }
+                    }
+                }
+            }
+        }
         fixed.extend(
             page.ports
                 .iter()

@@ -78,13 +78,13 @@ Reviewed 2026-12-14 using only Altium’s public [PCB rule index](https://www.al
 
 | ID | Validation intent | Status | Engine coverage or missing behavior |
 | --- | --- | --- | --- |
-| SCH01 | Bus member outside range | Deferred | Bus |
-| SCH02 | Bus notation syntax | Deferred | Bus |
-| SCH03 | Invalid index limits | Deferred | Bus |
-| SCH04 | Conflicting index direction | Deferred | Bus |
-| SCH05 | Bus size disagreement | Deferred | Bus |
-| SCH06 | Scalar placed on vector or inverse | Deferred | Bus |
-| SCH07 | Mixed bus naming conventions | Deferred | Bus |
+| SCH01 | Bus member outside range | Partial | ERC_BUS checks labeled direct and diagonal taps |
+| SCH02 | Bus notation syntax | Partial | ERC_BUS checks indexed ranges using double dots |
+| SCH03 | Invalid index limits | Partial | ERC_BUS bounds unsigned spans |
+| SCH04 | Conflicting index direction | Partial | ERC_BUS_ORDER on reversed declarations |
+| SCH05 | Bus size disagreement | Partial | ERC_BUS checks conflicting declarations and interface extents |
+| SCH06 | Scalar placed on vector or inverse | Partial | ERC_BUS checks detached ranges and unlabeled members |
+| SCH07 | Mixed bus naming conventions | Partial | ERC_BUS rejects colon ranges. Other notation remains open |
 | SCH08 | Removed managed part | Deferred | Workspace catalog |
 | SCH09 | Model terminal mapping | Partial | ERC_UNMAPPED_PIN for footprint bindings. Simulation has separate preflight |
 | SCH10 | Disallowed component state | Deferred | Managed lifecycle |
@@ -211,6 +211,8 @@ Run `cargo test --workspace --locked` and `python3 scripts/verify_rule_coverage.
 | `ERC_DUPLICATE_DESIGNATOR` | `rule_coverage::annotation_mapping_package_and_interface_defects_are_located` |
 | `ERC_DUPLICATE_TERMINAL` | `rule_coverage::annotation_mapping_package_and_interface_defects_are_located` |
 | `ERC_FLOATING_INPUT` | `rule_coverage::pin_wire_and_mode_recovery` |
+| `ERC_BUS` | `buses::bus_diagnostics` |
+| `ERC_BUS_ORDER` | `buses::bus_diagnostics` |
 | `ERC_FLOATING_NET_LABEL` | `rule_coverage::power_flags_drive_only_the_attached_net_without_joining_crossings` |
 | `ERC_FLOATING_NET_LABEL` | `reference_board::editing_net_labels_preserves_identity_and_checks_the_local_anchor` |
 | `ERC_FLOATING_WIRE` | `reference_board::editing_net_labels_preserves_identity_and_checks_the_local_anchor` |

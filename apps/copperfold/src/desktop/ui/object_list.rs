@@ -214,6 +214,36 @@ fn schematic_rows(s: &ProjectState) -> Vec<Row> {
             .references([Some(c.symbol_id), None, c.footprint_id]),
         );
     }
+    for b in s.schematic.sheets.iter().flat_map(|p| &p.buses) {
+        let kind = if b.entry { "Bus Entry" } else { "Bus" };
+        let name = s
+            .schematic
+            .labels
+            .iter()
+            .find(|l| {
+                !b.entry
+                    && l.sheet_id == b.sheet_id
+                    && eda_engine::bus::indexed(&l.name)
+                    && eda_engine::bus::hit(b, l.position)
+            })
+            .map_or(kind, |l| l.name.as_str());
+        rows.push(
+            Row::new(
+                b.id,
+                kind,
+                name.into(),
+                b.vertices[0],
+                0,
+                ["Sheet", "Vertices", "Width (µm)"],
+                [
+                    sheet(b.sheet_id),
+                    b.vertices.len().to_string(),
+                    b.width_um.to_string(),
+                ],
+            )
+            .references([Some(b.sheet_id), None, None]),
+        );
+    }
     for w in &s.schematic.wires {
         if let Some(&p) = w.vertices.first() {
             let length: f64 = w
@@ -335,7 +365,7 @@ impl Row {
             (Tab::Pcb, "Via") => pcb.vias,
             (Tab::Pcb, "Track") => pcb.tracks,
             (Tab::Schematic | Tab::Child(_), "Component") => sch.components,
-            (Tab::Schematic | Tab::Child(_), "Wire") => sch.wires,
+            (Tab::Schematic | Tab::Child(_), "Wire" | "Bus" | "Bus Entry") => sch.wires,
             (Tab::Schematic | Tab::Child(_), "Net Label" | "Power Port" | "Power Flag") => {
                 sch.labels
             }

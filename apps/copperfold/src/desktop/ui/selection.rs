@@ -38,6 +38,7 @@ pub(super) fn retain_present(ids: &mut Vec<Id>, state: &ProjectState, tab: Tab) 
             include!(state.schematic.labels);
             include!(state.schematic.junctions);
             for p in &state.schematic.sheets {
+                include!(p.buses);
                 include!(p.ports);
                 include!(p.symbols);
                 for s in &p.symbols {
@@ -266,6 +267,14 @@ impl DesktopApp {
                 }
             }
             if f.wires {
+                for b in buses::lines(state) {
+                    for w in b.vertices.windows(2) {
+                        geom.add(
+                            b.id,
+                            Shape::Capsule(p(view.screen(w[0])), p(view.screen(w[1])), 2.),
+                        );
+                    }
+                }
                 for wire in &state.schematic.wires {
                     for edge in wire.vertices.windows(2) {
                         geom.add(

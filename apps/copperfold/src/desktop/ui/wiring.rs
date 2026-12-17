@@ -60,6 +60,9 @@ impl Mode {
 }
 impl DesktopApp {
     pub(super) fn wire_status(&self) -> String {
+        if self.bus.is_some_and(|b| b.entry) {
+            return "Bus Entry · click bus end · Space rotate · X/Y mirror · Esc exit".into();
+        }
         let sub = match (self.wire_mode, self.wire_forward) {
             (Square, true) => " · horizontal first",
             (Square, false) => " · vertical first",
@@ -68,7 +71,8 @@ impl DesktopApp {
             _ => "",
         };
         format!(
-            "Wire · {}{} · {} · Shift+Space mode · Shift+E snap {} · Tab settings",
+            "{} · {}{} · {} · Shift+Space mode · Shift+E snap {} · Tab settings",
+            if self.bus.is_some() { "Bus" } else { "Wire" },
             self.wire_mode.name(),
             sub,
             if self.path.is_empty() {
@@ -80,8 +84,13 @@ impl DesktopApp {
         )
     }
     pub(super) fn wire_options(&mut self, ui: &mut egui::Ui) {
-        ui.strong("Wire");
+        if self.bus.is_none() {
+            ui.strong("Wire");
+        }
         for mode in Mode::ALL {
+            if self.bus.is_some() && mode == Auto {
+                continue;
+            }
             ui.radio_value(&mut self.wire_mode, mode, mode.name());
         }
         ui.separator();
@@ -130,6 +139,11 @@ impl DesktopApp {
     pub(super) fn wire_hotspot(&self, s: &ProjectState, v: &View, p: Pos2) -> Option<Point> {
         if self.tool == Tool::Wire && !self.wire_snap {
             return None;
+        }
+        if (self.tool == Tool::Label && eda_engine::bus::indexed(&self.label))
+            || self.bus.is_some_and(|b| b.entry)
+        {
+            return buses::snap(s, v, p, self.grid);
         }
         schematic_hotspot_at(s, v, p, self.grid)
     }

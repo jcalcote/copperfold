@@ -97,6 +97,13 @@ impl DesktopApp {
             .iter()
             .find(|c| c.id == id)
             .map(|c| c.sheet_id)
+            .or_else(|| {
+                s.sheets
+                    .iter()
+                    .flat_map(|p| &p.buses)
+                    .find(|b| b.id == id)
+                    .map(|b| b.sheet_id)
+            })
             .or_else(|| s.wires.iter().find(|w| w.id == id).map(|w| w.sheet_id))
             .or_else(|| s.labels.iter().find(|l| l.id == id).map(|l| l.sheet_id))
             .or_else(|| s.junctions.iter().find(|j| j.id == id).map(|j| j.sheet_id))

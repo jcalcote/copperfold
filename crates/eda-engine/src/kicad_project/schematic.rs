@@ -141,7 +141,7 @@ fn drawing(
     doc: &Node,
     notices: &mut BTreeSet<String>,
 ) -> Result<()> {
-    for kind in ["bus", "bus_entry", "bus_alias", "netclass_flag"] {
+    for kind in ["bus_alias", "netclass_flag"] {
         ensure!(
             doc.children(kind).next().is_none(),
             "Unsupported schematic object {kind}"
@@ -208,15 +208,83 @@ fn drawing(
             vertices,
         });
     }
+    use eda_model::schematic::Bus;
+    for w in doc.children("bus") {
+        let vertices = w
+            .one("pts")?
+            .children("xy")
+            .map(xy)
+            .collect::<Result<Vec<_>>>()?;
+        let line = Bus {
+            id: Id::new_v4(),
+            sheet_id: id,
+            vertices,
+            width_um: 400,
+            color: None,
+            entry: false,
+        };
+        ensure!(line.valid(), "Invalid bus geometry");
+        page.buses.push(line);
+    }
     for j in doc.children("junction") {
+        let p = at(j)?;
+        let mut on_bus = false;
+        for line in &mut page.buses {
+            if let Some(i) = line
+                .vertices
+                .windows(2)
+                .position(|v| connectivity::on_segment(p, v[0], v[1]))
+            {
+                on_bus = true;
+                if !line.vertices.contains(&p) {
+                    line.vertices.insert(i + 1, p);
+                }
+            }
+        }
+        if on_bus {
+            continue;
+        }
         s.junctions.push(Junction {
             id: Id::new_v4(),
             sheet_id: id,
             position: at(j)?,
         });
     }
+    for w in doc.children("bus_entry") {
+        let a = at(w)?;
+        // Sum KiCad coordinates before rounding to the native lattice.
+        let end = |i| -> Result<i64> {
+            let value =
+                w.one("at")?.atom(i)?.parse::<f64>()? + w.one("size")?.atom(i)?.parse::<f64>()?;
+            parse_length(&format!("{value:.6}"), Unit::Millimeter)
+                .map_err(|e| anyhow::anyhow!("{e}"))
+        };
+        let b = Point::new(end(1)?, end(2)?);
+        let mut vertices = vec![a, b];
+        if !page
+            .buses
+            .iter()
+            .any(|line| !line.entry && crate::bus::hit(line, a))
+        {
+            vertices.reverse()
+        }
+        let line = Bus {
+            id: Id::new_v4(),
+            sheet_id: id,
+            vertices,
+            width_um: 200,
+            color: None,
+            entry: true,
+        };
+        ensure!(line.valid(), "Invalid bus entry geometry");
+        page.buses.push(line);
+    }
     for tag in ["label", "global_label"] {
         for label in doc.children(tag) {
+            ensure!(
+                !label.atom(1)?.contains('{'),
+                "Unsupported grouped KiCad bus"
+            );
             s.labels.push(NetLabel {
                 color: Default::default(),
                 id: Id::new_v4(),
@@ -727,6 +795,33 @@ mod paper_tests {
         }
     }
 
+    #[test]
+    fn vector_bus_with_reversed_entry_and_junction() {
+        let mut s = fixture::empty_project("Bus");
+        let id = s.schematic.sheets[0].id;
+        let doc = Node::parse(
+            r#"(kicad_sch
+ (bus (pts (xy 5 2)(xy 5 12)))
+ (bus (pts (xy 5 3)(xy 7 3)))
+ (junction (at 5 3))
+ (label "D[0..7]" (at 5 2))
+ (bus_entry (at 4 5)(size 1 -1))
+ (wire (pts (xy 2 5)(xy 4 5)))
+ (label "D1" (at 2 5)))"#,
+        )
+        .unwrap();
+        drawing(&mut s, id, &doc, &mut BTreeSet::new()).unwrap();
+        let buses = &s.schematic.sheets[0].buses;
+        assert_eq!(buses.len(), 3);
+        assert_eq!(buses[0].vertices.len(), 3);
+        assert!(s.schematic.junctions.is_empty());
+        assert_eq!(buses[2].vertices[1], s.schematic.wires[0].vertices[1]);
+        assert!(crate::bus::analyze(&s).errors.is_empty());
+        for obj in ["(bus_alias A)", "(label \"{A B}\" (at 1 1))"] {
+            let doc = Node::parse(&format!("(kicad_sch {obj})")).unwrap();
+            assert!(drawing(&mut s, id, &doc, &mut BTreeSet::new()).is_err());
+        }
+    }
     #[test]
     fn unknown_size_warns_and_invalid_dimensions_fail() {
         let mut state = fixture::empty_project("Paper");

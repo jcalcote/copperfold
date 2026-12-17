@@ -61,7 +61,9 @@ pub(crate) fn expanded(state: &ProjectState) -> Cow<'_, ProjectState> {
         let id = |i| scoped(sym.id, i);
         sym.child = id(child.id);
         for entry in &mut sym.entries {
-            entry.name = physical_name(&entry.name, &name);
+            if !crate::bus::indexed(&entry.name) {
+                entry.name = physical_name(&entry.name, &name);
+            }
         }
         for sheet in &mut copy.sheets {
             for pair in &mut sheet.pairs {
@@ -69,11 +71,17 @@ pub(crate) fn expanded(state: &ProjectState) -> Cow<'_, ProjectState> {
                 pair.positive = id(pair.positive);
                 pair.negative = id(pair.negative);
             }
+            for bus in &mut sheet.buses {
+                bus.sheet_id = sym.child;
+                bus.id = id(bus.id);
+            }
             sheet.id = sym.child;
             sheet.name = name.clone();
             for t in &mut sheet.ports {
                 t.id = id(t.id);
-                t.name = physical_name(&t.name, &name);
+                if !crate::bus::indexed(&t.name) {
+                    t.name = physical_name(&t.name, &name);
+                }
             }
         }
         for c in &mut copy.components {

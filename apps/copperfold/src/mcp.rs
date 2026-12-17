@@ -529,6 +529,19 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
         properties.insert("name".into(), json!({"type":"string"}));
         properties.insert("position".into(), json!({"type":"object"}));
     }
+    if tool == "eda.schematic_set_bus" {
+        properties.insert(
+            "vertices".into(),
+            json!({"type":"array","minItems":2,"items":coordinate_schema("Bus vertex")}),
+        );
+        properties.insert("entry".into(), json!({"type":"boolean"}));
+        properties.insert("bus_id".into(), json!({"type":"string"}));
+        properties.insert(
+            "width_um".into(),
+            json!({"type":"integer","minimum":10,"maximum":5000}),
+        );
+        properties.insert("color".into(),json!({"type":"array","items":{"type":"integer","minimum":0,"maximum":255},"minItems":3,"maxItems":3}));
+    }
     if tool == "eda.schematic_set_component" {
         for name in ["designator", "value", "footprint_id"] {
             properties.insert(name.into(), json!({"type":["string","null"]}));
@@ -656,6 +669,7 @@ fn definitions() -> Vec<Tool> {
         ("eda.schematic_set_page", "Set a sheet’s physical size in native units and its page style. Read the sheet with document_get and edit its page object.", vec!["expected_revision","sheet_id","width_native","height_native","page"]),
         ("eda.schematic_set_grid", "Set a schematic sheet's snap interval and visible grid; persists with the document.", vec!["expected_revision", "sheet_id", "snap_grid_native", "visible_grid"]),
         ("eda.schematic_delete_component", "Delete a placed schematic component and its pin bindings.", vec!["expected_revision", "component_id"]),
+        ("eda.schematic_set_bus","Create or replace a bus or diagonal entry (trunk end first). Place a separate range label such as D[0..7].",vec!["expected_revision","sheet_id","vertices","entry","width_um"]),
         ("eda.schematic_place_wire", "Place a wire with explicit-unit vertices and expected_revision.", vec!["expected_revision", "sheet_id", "vertices"]),
         ("eda.schematic_set_wire_vertices", "Reshape a schematic wire with ordered explicit-unit vertices.", vec!["expected_revision", "wire_id", "vertices"]),
         ("eda.schematic_move_wire_segment", "Slide a schematic wire span while retaining its endpoints. Axis-aligned runs follow the perpendicular coordinate. Angled runs use vertical offset.", vec!["expected_revision", "wire_id", "segment_index", "target"]),
@@ -1073,6 +1087,7 @@ impl EdaMcp {
                     "eda.schematic_set_page" => "set_schematic_page",
                     "eda.schematic_set_grid" => "set_schematic_grid",
                     "eda.schematic_delete_component" => "delete_schematic_component",
+                    "eda.schematic_set_bus" => "set_schematic_bus",
                     "eda.schematic_place_wire" => "place_wire",
                     "eda.schematic_set_wire_vertices" => "set_wire_vertices",
                     "eda.schematic_move_wire_segment" => "move_schematic_wire_segment",

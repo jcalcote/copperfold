@@ -100,6 +100,15 @@ pub(super) fn object_name(state: &ProjectState, id: Id) -> String {
     if let Some(n) = state.pcb.nets.iter().find(|n| n.id == id) {
         return format!("Net {}", n.name);
     }
+    if let Some(b) = state
+        .schematic
+        .sheets
+        .iter()
+        .flat_map(|p| &p.buses)
+        .find(|b| b.id == id)
+    {
+        return if b.entry { "Bus Entry" } else { "Bus" }.into();
+    }
     if state.schematic.wires.iter().any(|w| w.id == id) {
         return "Wire".into();
     }

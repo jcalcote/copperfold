@@ -11,6 +11,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Block {
     pub components: Vec<Component>,
+    #[serde(default)]
+    pub buses: Vec<eda_model::schematic::Bus>,
     pub wires: Vec<Wire>,
     pub junctions: Vec<Junction>,
     pub labels: Vec<NetLabel>,
@@ -105,6 +107,13 @@ impl Block {
                 .filter(|x| selected.contains(&x.id))
                 .cloned()
                 .collect(),
+            buses: sch
+                .sheets
+                .iter()
+                .flat_map(|p| &p.buses)
+                .filter(|b| selected.contains(&b.id))
+                .cloned()
+                .collect(),
             wires: sch
                 .wires
                 .iter()
@@ -132,6 +141,7 @@ impl Block {
         };
         if selected.len()
             != b.components.len()
+                + b.buses.len()
                 + b.wires.len()
                 + b.labels.len()
                 + b.junctions.len()
@@ -144,6 +154,7 @@ impl Block {
             .components
             .iter()
             .map(|x| x.sheet_id)
+            .chain(b.buses.iter().map(|b| b.sheet_id))
             .chain(b.wires.iter().map(|x| x.sheet_id))
             .chain(b.junctions.iter().map(|x| x.sheet_id))
             .chain(b.labels.iter().map(|x| x.sheet_id))
@@ -173,6 +184,7 @@ impl Block {
         self.components
             .iter()
             .map(|c| c.position)
+            .chain(self.buses.iter().flat_map(|w| w.vertices.iter().copied()))
             .chain(self.wires.iter().flat_map(|w| w.vertices.iter().copied()))
             .chain(self.labels.iter().map(|l| l.position))
             .chain(self.junctions.iter().map(|j| j.position))
@@ -201,6 +213,7 @@ impl Block {
             .wires
             .iter_mut()
             .flat_map(|w| &mut w.vertices)
+            .chain(self.buses.iter_mut().flat_map(|w| &mut w.vertices))
             .chain(self.labels.iter_mut().map(|x| &mut x.position))
             .chain(self.junctions.iter_mut().map(|x| &mut x.position))
         {
@@ -222,6 +235,7 @@ impl Block {
             .components
             .iter()
             .any(|c| !matches!(c.rotation, 0 | 90 | 180 | 270))
+            || self.buses.iter().any(|b| !b.valid())
             || self.wires.iter().any(|w| !valid_wire(&w.vertices))
         {
             return Err(EngineError::InvalidGeometry);
@@ -258,6 +272,7 @@ impl Block {
             .wires
             .iter_mut()
             .map(|x| (&mut x.id, &mut x.sheet_id))
+            .chain(self.buses.iter_mut().map(|x| (&mut x.id, &mut x.sheet_id)))
             .chain(self.labels.iter_mut().map(|x| (&mut x.id, &mut x.sheet_id)))
             .chain(
                 self.junctions
@@ -271,6 +286,13 @@ impl Block {
         }
         let old = s.schematic.clone();
         s.schematic.components.extend(self.components);
+        s.schematic
+            .sheets
+            .iter_mut()
+            .find(|x| x.id == sheet)
+            .ok_or(EngineError::UnknownId)?
+            .buses
+            .extend(self.buses);
         s.schematic.wires.extend(self.wires);
         s.schematic.labels.extend(self.labels);
         s.schematic.junctions.extend(self.junctions);
@@ -356,15 +378,38 @@ fn anchors(state: &ProjectState, sch: &eda_model::Schematic, sheet: Id) -> Vec<(
         }
     }
     for page in sch.sheets.iter().filter(|p| p.id == sheet) {
-        points.extend(page.ports.iter().map(|p| (p.position, p.id)));
+        for b in &page.buses {
+            if b.entry {
+                points.push((b.vertices[1], b.id));
+            } else {
+                for w in sch.wires.iter().filter(|w| w.sheet_id == sheet) {
+                    for &p in w.vertices.first().into_iter().chain(w.vertices.last()) {
+                        if crate::bus::hit(b, p) {
+                            points.push((p, b.id))
+                        }
+                    }
+                }
+            }
+        }
+        points.extend(
+            page.ports
+                .iter()
+                .filter(|p| !crate::bus::indexed(&p.name))
+                .map(|p| (p.position, p.id)),
+        );
         for sym in &page.symbols {
-            points.extend(sym.entries.iter().map(|e| (e.position, sym.id)));
+            points.extend(
+                sym.entries
+                    .iter()
+                    .filter(|p| !crate::bus::indexed(&p.name))
+                    .map(|e| (e.position, sym.id)),
+            );
         }
     }
     points.extend(
         sch.labels
             .iter()
-            .filter(|l| l.sheet_id == sheet && !l.is_power_flag())
+            .filter(|l| l.sheet_id == sheet && !l.is_power_flag() && !crate::bus::indexed(&l.name))
             .map(|l| (l.position, l.id)),
     );
     points.extend(
@@ -494,6 +539,13 @@ fn plan(
     options: DragOptions,
     feedback: Option<&mut HashSet<Id>>,
 ) -> Result<Vec<Id>, EngineError> {
+    let expanded;
+    let ids = if keep {
+        expanded = crate::bus::drag_group(s, ids);
+        expanded.as_slice()
+    } else {
+        ids
+    };
     let (mut block, sheet, _) = Block::capture_on_sheet(s, ids, true)?;
     let selected: HashSet<_> = ids.iter().copied().collect();
     block.transform(t, s)?;
@@ -526,6 +578,14 @@ fn plan(
         .iter_mut()
         .find(|p| p.id == sheet)
         .ok_or(EngineError::UnknownId)?;
+    for bus in block.buses {
+        let id = bus.id;
+        *page
+            .buses
+            .iter_mut()
+            .find(|b| b.id == id)
+            .ok_or(EngineError::UnknownId)? = bus;
+    }
     for port in page.ports.iter_mut().filter(|p| selected.contains(&p.id)) {
         port.position = t.point(port.position)?;
         port.facing = port.facing.rotated(t.rotation);
@@ -544,13 +604,24 @@ fn plan(
             changed.push(entry.id);
         }
     }
+    if keep {
+        changed.extend(crate::bus::extend_interfaces(
+            &s.schematic,
+            &mut target,
+            sheet,
+        )?);
+    }
     let (bridges, retired) =
         routing::reflow(s, &mut target, sheet, &boundary, t, &mut changed, options)?;
     let before = keep.then(|| islands(s, &retired));
+    let taps = keep.then(|| crate::bus::analyze(s).taps);
     let old = std::mem::replace(&mut s.schematic, target);
     if let Some(before) = before {
         let after = islands(s, &bridges);
-        if before != after {
+        if before != after
+            || taps
+                .is_some_and(|old| !old.is_empty() && !old.is_subset(&crate::bus::analyze(s).taps))
+        {
             if let Some(conflicts) = feedback {
                 for (objects, pins) in after
                     .iter()

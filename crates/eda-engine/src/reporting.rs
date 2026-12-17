@@ -2,6 +2,8 @@ use eda_model::{Manifest, Severity};
 use serde::{Deserialize, Serialize};
 
 pub const ERC_RULES: &[(&str, &str)] = &[
+    ("ERC_BUS", "Bus ranges, entries and member labels"),
+    ("ERC_BUS_ORDER", "Mismatched bus label ordering"),
     ("ERC_FLOATING_WIRE", "Wires without a pin or terminal"),
     ("ERC_SINGLE_PIN_NET", "Wired nets with only one pin"),
     ("ERC_FLOATING_INPUT", "Floating input pins"),
@@ -50,7 +52,9 @@ impl ReportMode {
 fn default_mode(rule: &str) -> ReportMode {
     match rule {
         "ERC_UNUSED_SUBPART" | "ERC_UNDRIVEN_NET" => ReportMode::NoReport,
-        "ERC_FLOATING_INPUT" | "ERC_SINGLE_PIN_NET" | "ERC_FLOATING_WIRE" => ReportMode::Warning,
+        "ERC_BUS_ORDER" | "ERC_FLOATING_INPUT" | "ERC_SINGLE_PIN_NET" | "ERC_FLOATING_WIRE" => {
+            ReportMode::Warning
+        }
         _ => ReportMode::Error,
     }
 }

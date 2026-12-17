@@ -228,6 +228,9 @@ impl DesktopApp {
                 .id(id)
                 .open_memory(None)
                 .show(|ui| {
+                    if sheet {
+                        self.bus_menu(ui);
+                    }
                     for (i, &(tool, _, label)) in tools.iter().enumerate() {
                         if ui.selectable_label(i == index, label).clicked() {
                             self.bar_choice[group] = i;

@@ -67,6 +67,8 @@ def main():
         assert info["serverInfo"]["name"] == "copperfold", info["serverInfo"]
         request("notifications/initialized", notification=True)
         tools = request("tools/list")["tools"]
+        schema = next(t["inputSchema"] for t in tools if t["name"] == "eda.schematic_set_bus")
+        assert schema["properties"]["vertices"]["items"]["required"] == ["x", "y", "unit"]
         names = {tool["name"] for tool in tools}
         assert {
             "eda.project_get", "eda.constraints_set", "eda.document_save",
@@ -385,6 +387,17 @@ def main():
         updated = variant_call("eda.schematic_put_generic", placed["project_revision"], spec=connector,
                                target=dict(action="edit", component_id=placed["result"]["changed_object_ids"][0]))
         assert updated["error_code"] is None, updated
+        trunk = dict(sheet_id=part["sheet_id"], vertices=[anchor, dict(anchor, y="80")],
+                     entry=False, width_um=450)
+        bus = variant_call("eda.schematic_set_bus", updated["project_revision"], **trunk)
+        assert bus["error_code"] is None, bus
+        bus_id = bus["result"]["changed_object_ids"][0]
+        edited = variant_call("eda.schematic_set_bus", bus["project_revision"],
+                              bus_id=bus_id, color=[20, 80, 120], **trunk)
+        assert edited["error_code"] is None, edited
+        label = variant_call("eda.schematic_place_net_label", edited["project_revision"],
+                             position=anchor, sheet_id=part["sheet_id"], name="BUS[3..0]")
+        assert label["error_code"] is None, label
         saved = request("tools/call", {"name": "eda.project_save_all", "arguments": {}})["structuredContent"]
         assert saved["error_code"] is None, saved
         process.stdin.close()
