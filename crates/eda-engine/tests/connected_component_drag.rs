@@ -149,7 +149,11 @@ fn drag_cannot_silently_drop_a_mid_trace_pad_connection() {
         .unwrap();
     let end = *track.vertices.last().unwrap();
     track.vertices.last_mut().unwrap().x = end.x + 400_000;
-    assert!(checks::drc(&state).is_empty());
+    let tip = *track.vertices.last().unwrap();
+    let findings = checks::drc(&state);
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert_eq!(findings[0].rule_id, "DRC_NET_ANTENNAE");
+    assert_eq!(findings[0].position, Some(tip));
     let mut engine = Engine::new(state);
     let before = engine.snapshot().clone();
     assert!(matches!(

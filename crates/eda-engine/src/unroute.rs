@@ -205,6 +205,80 @@ fn antennas(
     trim
 }
 
+pub(crate) struct Network {
+    pub pieces: Vec<Interval>,
+    pub neighbors: HashMap<Site, Vec<usize>>,
+    via_sites: HashSet<Point>,
+}
+impl Network {
+    // A through via joins both sides. Opposing tracks otherwise stay independent.
+    pub fn site(&self, p: Point, layer: Layer) -> Site {
+        (
+            p,
+            if self.via_sites.contains(&p) {
+                3
+            } else {
+                layer_bit(layer)
+            },
+        )
+    }
+
+    pub fn build<'a>(
+        tracks: &[&eda_model::Track],
+        lands: impl Iterator<Item = &'a crate::geometry::Copper>,
+        via_sites: HashSet<Point>,
+        terminals: Option<Terminals>,
+    ) -> Self {
+        // Sort sites by X so a segment tests only contacts within its X extent.
+        let mut sites = [BTreeSet::new(), BTreeSet::new()];
+        for (p, l) in terminals.into_iter().flatten() {
+            sites[usize::from(l == Layer::BottomCopper)].insert((p.x, p.y));
+        }
+        for t in tracks {
+            sites[usize::from(t.layer == Layer::BottomCopper)]
+                .extend(t.vertices.iter().map(|p| (p.x, p.y)));
+        }
+        for land in lands {
+            let p = land.shape.center();
+            for (i, sites) in sites.iter_mut().enumerate() {
+                if land.layers & (1 << i) != 0 {
+                    sites.insert((p.x, p.y));
+                }
+            }
+        }
+        let mut graph = Self {
+            pieces: Vec::new(),
+            neighbors: HashMap::new(),
+            via_sites,
+        };
+        for t in tracks {
+            for edge in t.vertices.windows(2) {
+                let mut stops: Vec<_> = sites[usize::from(t.layer == Layer::BottomCopper)]
+                    .range(
+                        (edge[0].x.min(edge[1].x), i64::MIN)..=(edge[0].x.max(edge[1].x), i64::MAX),
+                    )
+                    .map(|&(x, y)| Point::new(x, y))
+                    .filter(|&p| on_segment(p, edge[0], edge[1]))
+                    .collect();
+                stops.sort_unstable_by_key(|p| (p.x.abs_diff(edge[0].x), p.y.abs_diff(edge[0].y)));
+                for pair in stops.windows(2) {
+                    let index = graph.pieces.len();
+                    for &p in pair {
+                        let site = graph.site(p, t.layer);
+                        graph.neighbors.entry(site).or_default().push(index);
+                    }
+                    graph.pieces.push(Interval {
+                        track: t.id,
+                        layer: t.layer,
+                        ends: [pair[0], pair[1]],
+                    });
+                }
+            }
+        }
+        graph
+    }
+}
+
 fn trace(
     state: &ProjectState,
     track: &eda_model::Track,
@@ -230,63 +304,18 @@ fn trace(
         .iter()
         .filter(|t| t.net_id == track.net_id)
         .collect();
-    // Sort sites by X so a segment tests only contacts within its X extent.
-    let mut sites = [BTreeSet::new(), BTreeSet::new()];
-    for (p, l) in terminals.into_iter().flatten() {
-        sites[usize::from(l == Layer::BottomCopper)].insert((p.x, p.y));
-    }
-    for t in &tracks {
-        sites[usize::from(t.layer == Layer::BottomCopper)]
-            .extend(t.vertices.iter().map(|p| (p.x, p.y)));
-    }
-    for land in &lands {
-        let p = land.shape.center();
-        for (i, sites) in sites.iter_mut().enumerate() {
-            if land.layers & (1 << i) != 0 {
-                sites.insert((p.x, p.y));
-            }
-        }
-    }
-    let mut pieces = Vec::new();
-    let mut neighbors = HashMap::<(Point, u64), Vec<usize>>::new();
-    let via_sites: HashSet<_> = vias
-        .iter()
-        .filter(|v| v.layer_mask & 3 == 3)
-        .map(|v| v.position)
-        .collect();
-    // Both sides of a through via share one node. Other coincident traces
-    // on opposite layers stay independent.
-    let node = |p, layer| {
-        (
-            p,
-            if via_sites.contains(&p) {
-                3
-            } else {
-                layer_bit(layer)
-            },
-        )
-    };
-    for t in tracks {
-        for edge in t.vertices.windows(2) {
-            let mut stops: Vec<_> = sites[usize::from(t.layer == Layer::BottomCopper)]
-                .range((edge[0].x.min(edge[1].x), i64::MIN)..=(edge[0].x.max(edge[1].x), i64::MAX))
-                .map(|&(x, y)| Point::new(x, y))
-                .filter(|&p| on_segment(p, edge[0], edge[1]))
-                .collect();
-            stops.sort_unstable_by_key(|p| (p.x.abs_diff(edge[0].x), p.y.abs_diff(edge[0].y)));
-            for pair in stops.windows(2) {
-                let index = pieces.len();
-                for &p in pair {
-                    neighbors.entry(node(p, t.layer)).or_default().push(index);
-                }
-                pieces.push(Interval {
-                    track: t.id,
-                    layer: t.layer,
-                    ends: [pair[0], pair[1]],
-                });
-            }
-        }
-    }
+    let graph = Network::build(
+        &tracks,
+        lands.iter(),
+        vias.iter()
+            .filter(|v| v.layer_mask & 3 == 3)
+            .map(|v| v.position)
+            .collect(),
+        terminals,
+    );
+    let pieces = &graph.pieces;
+    let neighbors = &graph.neighbors;
+    let node = |p, layer| graph.site(p, layer);
     let is_pad = |key: Site| {
         pads.iter()
             .any(|pad| pad.layers & key.1 != 0 && separation(pad.shape, point_shape(key.0)) == 0.)
@@ -294,7 +323,7 @@ fn trace(
     let removed = if let Some([(a, first), (b, last)]) = terminals {
         let ends = [node(a, first), node(b, last)];
         let mut remove =
-            span(ends[0], ends[1], &pieces, &neighbors, node, is_pad).unwrap_or_default();
+            span(ends[0], ends[1], pieces, neighbors, node, is_pad).unwrap_or_default();
         if trim {
             let fixed: HashSet<_> = state
                 .pcb
@@ -315,8 +344,8 @@ fn trace(
                 .fold(0, |mask, p| mask | layer_bit(p.layer));
             remove.extend(antennas(
                 ends,
-                &pieces,
-                &neighbors,
+                pieces,
+                neighbors,
                 node,
                 |key| {
                     lands.iter().any(|land| {

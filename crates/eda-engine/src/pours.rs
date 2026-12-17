@@ -119,7 +119,7 @@ pub(crate) fn envelope(shape: Shape, gap: f64) -> Ring {
     }
     path
 }
-fn touches(shape: Shape, outline: &[Vec<P>]) -> bool {
+pub(crate) fn touches(shape: Shape, outline: &[Vec<P>]) -> bool {
     let p = shape.center().into();
     if geometry::inside_polygon(p, &outline[0])
         && !outline[1..].iter().any(|h| geometry::inside_polygon(p, h))

@@ -3840,6 +3840,7 @@ fn apply_with_options(
                     | "DRC_SILK_TEXT_WIDTH"
                     | "DRC_MASK_SLIVER"
                     | "DRC_HOLE_CLEARANCE"
+                    | "DRC_NET_ANTENNAE"
             );
             let supported = supported || crate::checks::via::RULES.contains(&rule_id.as_str());
             let scoped = (scope_kind == "project" && scope_id == state.manifest.id)
@@ -3850,6 +3851,9 @@ fn apply_with_options(
                 || !scoped
                 || !matches!(unit, Unit::Millimeter | Unit::Mil)
                 || parse_length(&value, unit).map_or(true, |number| {
+                    if rule_id == "DRC_NET_ANTENNAE" {
+                        return number < 0;
+                    }
                     number <= 0
                         && !matches!(
                             rule_id.as_str(),

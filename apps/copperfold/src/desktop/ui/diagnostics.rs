@@ -220,9 +220,14 @@ impl DesktopApp {
                     })
                 };
                 self.status = format!(
-                    "{} · {} findings at revision {}",
+                    "{} · {} {} at revision {}",
                     check.name(),
                     findings.len(),
+                    if findings.len() == 1 {
+                        "finding"
+                    } else {
+                        "findings"
+                    },
                     response.project_revision.sequence
                 );
                 if omitted > 0 {

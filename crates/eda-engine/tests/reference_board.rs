@@ -2110,7 +2110,14 @@ fn routed_power_io_reports_exact_faults_and_clears_after_repair() {
         serde_json::from_value::<Vec<eda_model::Finding>>(report["findings"].clone()).unwrap()
     };
     let clearance = report("clearance", &state, "validation_failed");
-    assert_eq!(clearance.len(), 1, "{clearance:?}");
+    // The clearance fault extends the track past its intended pad.
+    assert_eq!(clearance.len(), 2, "{clearance:?}");
+    assert_eq!(clearance[1].rule_id, "DRC_NET_ANTENNAE");
+    assert_eq!(clearance[1].object_ids, [track_id]);
+    assert_eq!(
+        clearance[1].position,
+        Some(Point::new(mm("29.625"), mm("11.75")))
+    );
     assert_eq!(clearance[0].rule_id, "DRC_CLEARANCE");
     assert_eq!(clearance[0].object_ids, [r1_pad, track_id]);
     state.pcb.tracks[led].vertices = original_vertices;
@@ -2442,7 +2449,15 @@ fn catalog_shove_propagates_and_undo_restores_every_track() {
         );
     }
     assert_eq!(engine.snapshot().pcb.tracks.last(), Some(&bottom));
-    assert_eq!(checks::drc(engine.snapshot()), expected_findings);
+    // Only the displaced free-ended track gets longer. No new violation.
+    let mut after = checks::drc(engine.snapshot());
+    let index = expected_findings
+        .iter()
+        .position(|f| f.rule_id == "DRC_NET_ANTENNAE" && f.object_ids == [third.id])
+        .unwrap();
+    assert!(after[index].measured > expected_findings[index].measured);
+    after[index].measured = expected_findings[index].measured;
+    assert_eq!(after, expected_findings);
     engine
         .execute(
             engine.revision(),
@@ -2452,6 +2467,7 @@ fn catalog_shove_propagates_and_undo_restores_every_track() {
         )
         .unwrap();
     assert_eq!(engine.snapshot().pcb.tracks, baseline);
+    assert_eq!(checks::drc(engine.snapshot()), expected_findings);
     // Reverse the gesture: the supply rail would pass fixed LED and resistor pads.
     let revision = engine.revision();
     let blocked = Command::SlideTrackSegment {

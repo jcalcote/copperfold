@@ -3313,6 +3313,7 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                     "DRC_SILK_TEXT_WIDTH",
                     "DRC_MASK_SLIVER",
                     "DRC_HOLE_CLEARANCE",
+                    "DRC_NET_ANTENNAE",
                     "DRC_BOARD_EDGE",
                 ]
                 .into_iter()

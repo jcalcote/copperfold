@@ -311,3 +311,28 @@ fn round_pad_uses_diagonal_thermal_unless_an_explicit_angle_is_present() {
     land(&mut s, Some("0".into()));
     assert!(!contains(&s, diagonal) && contains(&s, horizontal));
 }
+
+#[test]
+fn net_antennae_follow_actual_pour_contacts_on_the_other_layer() {
+    let mut s = board();
+    s.pcb.tracks.push(eda_model::Track {
+        id: Id::new_v4(),
+        locked: false,
+        net_id: s.pcb.nets[0].id,
+        layer: Layer::TopCopper,
+        width: 120_000,
+        vertices: vec![at(5, 10), at(5, 4), at(25, 4), at(25, 10)],
+    });
+    let stubs = |s: &ProjectState| {
+        eda_engine::checks::drc(s)
+            .into_iter()
+            .filter(|f| f.rule_id == "DRC_NET_ANTENNAE")
+            .collect::<Vec<_>>()
+    };
+    assert!(stubs(&s).is_empty());
+    s.pcb.board.pours.polygons[0].shelved = true;
+    let findings = stubs(&s);
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert_eq!(findings[0].position, Some(at(5, 10)));
+    assert_eq!(findings[0].measured, Some(32 * 400000));
+}

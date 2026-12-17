@@ -30,7 +30,7 @@ Reviewed 2026-12-14 using only Altium’s public [PCB rule index](https://www.al
 | PCB20 | Allowed drill spans | Deferred | No multilayer stack |
 | PCB21 | Mask web | Partial | DRC_MASK_SLIVER across openings. No internal neck analysis |
 | PCB22 | Plated rim | Partial | DRC_ANNULAR_RING includes slot endpoints. Composite pad outline not measured |
-| PCB23 | Dangling copper | Gap | A connected stub can pass continuity |
+| PCB23 | Dangling copper | Partial | DRC_NET_ANTENNAE for free and via-ended track stubs. Arcs and arbitrary near contacts remain open |
 | PCB24 | Legend spacing | Partial | DRC_SILK_CLEARANCE across owners |
 | PCB25 | Legend versus exposed areas | Partial | DRC_SILK_MASK includes filled artwork. No alternative reference modes |
 | PCB26 | Stencil sizing | Partial | Plot and preview offsets. No standalone paste check |
@@ -193,6 +193,9 @@ Run `cargo test --workspace --locked` and `python3 scripts/verify_rule_coverage.
 | `DRC_TRACK_WIDTH` | `reference_board::schematic_constraint_reaches_pcb_only_through_eco` |
 | `DRC_TRACK_WIDTH` | `reference_board::track_width_rule_distinguishes_below_and_at_threshold` |
 | `DRC_TRACK_WIDTH_MAX` | `fabrication_rules::maximum_track_width_reports_wide_copper_and_preferred_width_is_advisory` |
+| `DRC_NET_ANTENNAE` | `polygons::net_antennae_follow_actual_pour_contacts_on_the_other_layer` |
+| `DRC_NET_ANTENNAE` | `routing_styles::net_antennae_measure_an_open_branch_through_bends_and_a_terminal_via` |
+| `DRC_NET_ANTENNAE` | `reference_board::routed_power_io_reports_exact_faults_and_clears_after_repair` |
 | `DRC_UNROUTED` | `kicad_project::two_instances_use_their_saved_annotations_and_board_land_patterns` |
 | `DRC_UNROUTED` | `polygons::same_net_neighbors_share_their_edge_and_clip_at_the_board` |
 | `DRC_UNROUTED` | `reference_board::routed_power_io_reports_exact_faults_and_clears_after_repair` |
@@ -261,7 +264,7 @@ Linux CI compares the reference row sets, registry, engine literals, live scenar
 | `FootprintKeepout` | `polygon layers tracks vias pads pours footprints` |
 | `ElectricalType` | `Bidirectional Input Output Passive PowerInput PowerOutput NoConnect OpenCollector OpenEmitter TriState Free Unspecified` |
 | `PortDirection` | `Unspecified Input Output Bidirectional` |
-| `RuleSettings` | `default_track_width via_diameter via_drill preferred_track_width maximum_track_width power_track_width copper_clearance drill_copper_clearance annular_ring minimum_hole maximum_hole top_mask_expansion bottom_mask_expansion top_paste_expansion bottom_paste_expansion silk_mask_clearance silk_clearance silk_text_width mask_sliver hole_clearance board_edge_clearance` |
+| `RuleSettings` | `antenna_tolerance default_track_width via_diameter via_drill preferred_track_width maximum_track_width power_track_width copper_clearance drill_copper_clearance annular_ring minimum_hole maximum_hole top_mask_expansion bottom_mask_expansion top_paste_expansion bottom_paste_expansion silk_mask_clearance silk_clearance silk_text_width mask_sliver hole_clearance board_edge_clearance` |
 | `Shape` | `Circle Rect RoundedRect Capsule` |
 | `Copper` | `clearance object_id net_id layers shape drill` |
 | `Item` | `Region Clear Flash RoundedFlash Draw` |

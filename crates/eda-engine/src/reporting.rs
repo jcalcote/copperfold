@@ -102,6 +102,7 @@ pub const DRC_RULES: &[&str] = &[
     "DRC_BOARD_EDGE",
     "DRC_OUTSIDE_BOARD",
     "DRC_UNROUTED",
+    "DRC_NET_ANTENNAE",
     "DRC_ANNULAR_RING",
     "DRC_MIN_HOLE_SIZE",
     "DRC_MAX_HOLE_SIZE",

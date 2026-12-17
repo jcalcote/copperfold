@@ -46,6 +46,8 @@ pub struct RuleSettings {
     pub silk_text_width: Option<i64>,
     pub mask_sliver: Option<i64>,
     pub hole_clearance: Option<i64>,
+    #[serde(default)]
+    pub antenna_tolerance: i64,
     pub board_edge_clearance: i64,
 }
 
@@ -74,6 +76,7 @@ impl Default for RuleSettings {
             silk_text_width: None,
             mask_sliver: None,
             hole_clearance: None,
+            antenna_tolerance: 0,
             board_edge_clearance: mm("0.25"),
         }
     }

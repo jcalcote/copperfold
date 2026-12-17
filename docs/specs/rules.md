@@ -26,10 +26,11 @@ The first-slice pin electrical types are `input`, `output`, `passive`, `power_in
 
 ## Board design rule checks (DRC)
 
-The reference two-layer board uses millimeter values below. These are **fixture constraints** chosen by the implementation team for repeatable software checks, not universal manufacturer limits. Geometry uses native fixed-point coordinates; comparisons are exact integer/rational comparisons until the final Euclidean distance step. Pads are closed rectangles or circles, tracks are closed capsules of their stated width, vias are closed annuli, and board outline is a simple closed polygon. A zero or negative required dimension is rejected when setting the rule.
+The reference two-layer board uses millimeter values below. These are **fixture constraints** chosen by the implementation team for repeatable software checks, not universal manufacturer limits. Geometry uses native fixed-point coordinates; comparisons are exact integer/rational comparisons until the final Euclidean distance step. Pads are closed rectangles or circles, tracks are closed capsules of their stated width, vias are closed annuli, and board outline is a simple closed polygon. Minimum feature dimensions must be positive. Net antennae tolerance can be zero.
 
 | ID | Predicate | Fixture threshold | Default severity |
 | --- | --- | --- | --- |
+| `DRC_NET_ANTENNAE` | Free or via-ended stub length exceeds the applied tolerance. | 0 mm | error |
 | `DRC_UNROUTED` | For each net, conductive pads/tracks/vias on its allowed layers form more than one connected copper component. Report the shortest remaining connection between components. | Fully connected | error |
 | `DRC_CLEARANCE` | Minimum edge-to-edge distance between copper belonging to different nets on the same copper layer is below threshold. | 0.20 mm | error |
 | `DRC_TRACK_WIDTH` | A track's stored width is below the effective rule for its net/layer. | 0.25 mm default; 0.50 mm for `VIN12`, `VIN_FUSED`, and `+5V` | error |
@@ -110,3 +111,11 @@ A shared net exemption requires an actual net identity. Two unassigned pads stil
 ## Routing via style
 
 Project constraints `VIA_DIAMETER_MIN`, `VIA_DIAMETER_PREFERRED`, `VIA_DIAMETER_MAX` and equivalent `VIA_DRILL_*` lengths reach the board via ECO. The [interactive router](pcb-routing.md) uses applied settings. Missing limits default to the preferred size for cycling. In the absence of an explicit preference, use the previous diameter of twice the incoming width or 0.60 mm, whichever is larger, and a 0.30 mm drill, clamped to explicit limits. New vias must also pass hole and annular ring limits. An unusable size blocks the transition. DRC_ROUTING_VIA_STYLE flags existing vias outside explicit inclusive limits. A preference alone does not fail DRC. Via templates and net-specific styles remain open.
+
+## Net Antennae
+
+[Altium manufacturing rules](https://www.altium.com/documentation/altium-designer/pcb/design-rule-types/manufacturing) reviewed 2026-12-16 specify a required, net-level check for unterminated copper including stubs ending at a via. Copperfold uses zero tolerance by default, including for existing projects. Set a nonnegative project limit in mm or mil with `DRC_NET_ANTENNAE` and transfer it by ECO. The desktop rule editor uses mm. Only a measured length above the limit fails. The rule applies even when the track is locked or the net has Preserve Loops enabled. [Automatic cleanup](pcb-routing.md#remove-net-antennas) has a narrower scope and always preserves via-ended stubs.
+
+Trace from an exposed end to the next pad, via, branch or connected end using native centerline length through bends and width changes. Round once to native units. Check actual same-net endpoint contacts and filled polygons on the relevant layers. Report an isolated chain once. The diagnostic includes the free tip, participating tracks, terminal via if present, measured length and limit. Probe it in Messages using Locate violation. Batch filtering only affects the interactive report. MCP and the fabrication check still use all applied rules.
+
+The check covers straight segments. It does not infer an exact interior junction for every grazing overlap, measure through a filled face to a pad, or handle arc primitives. Online rule checking while routing and per-net overrides remain open. See [W09-01](workflow-matrix.md#w09-01).

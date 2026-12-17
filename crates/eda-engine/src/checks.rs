@@ -608,6 +608,7 @@ pub fn constraints(state: &ProjectState) -> RuleSettings {
             "DRC_SILK_CLEARANCE" => settings.silk_clearance = Some(value),
             "DRC_SILK_TEXT_WIDTH" => settings.silk_text_width = Some(value),
             "DRC_MASK_SLIVER" => settings.mask_sliver = Some(value),
+            "DRC_NET_ANTENNAE" if value >= 0 => settings.antenna_tolerance = value,
             "DRC_HOLE_CLEARANCE" => settings.hole_clearance = Some(value),
             _ => {}
         }
@@ -691,6 +692,7 @@ pub fn route_preview_warning(
     None
 }
 
+mod antennas;
 mod surface;
 
 pub fn drc(state: &ProjectState) -> Vec<Finding> {
@@ -1259,6 +1261,14 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
             .iter()
             .filter(|shape| shape.net_id == Some(net.id))
             .collect();
+        antennas::check(
+            state,
+            net,
+            &members,
+            &via_ids,
+            rules.antenna_tolerance,
+            &mut findings,
+        );
         let groups = crate::pours::groups(state, &members);
         let group_count = groups.iter().collect::<HashSet<_>>().len();
         if group_count <= 1 {

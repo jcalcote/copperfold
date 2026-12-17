@@ -201,3 +201,106 @@ fn same_layer_neck_downs_keep_widths_without_extra_holes() {
     legs[1].width = Some("-1".into());
     assert!(preview_route_tracks(engine.snapshot(), cmd).is_err());
 }
+
+#[test]
+fn net_antennae_measure_an_open_branch_through_bends_and_a_terminal_via() {
+    use eda_model::{Point, Via};
+    let mut s = board();
+    assert!(checks::drc(&s).is_empty());
+    let mut stub = s.pcb.tracks[0].clone();
+    let root = stub.vertices[0];
+    let bend = Point::new(root.x - mm("1.5"), root.y);
+    let tip = Point::new(bend.x, root.y - mm("1"));
+    stub.id = Id::new_v4();
+    stub.locked = true;
+    stub.vertices = vec![root, bend];
+    let mut end = stub.clone();
+    end.width = mm("0.25");
+    stub.width = mm("0.5");
+    end.id = Id::new_v4();
+    end.vertices = vec![tip, bend];
+    s.pcb.tracks.extend([stub.clone(), end.clone()]);
+    let rule_id = "DRC_NET_ANTENNAE";
+    let findings = |s: &ProjectState| {
+        checks::drc(s)
+            .into_iter()
+            .filter(|f| f.rule_id == rule_id)
+            .collect::<Vec<_>>()
+    };
+    let first = findings(&s);
+    assert_eq!(first.len(), 1, "{first:?}");
+    assert_eq!(first[0].object_ids, [end.id, stub.id]);
+    assert_eq!(first[0].position, Some(tip));
+    let length = mm("1.5") + mm("1");
+    assert_eq!(first[0].measured, Some(length));
+    let via = Via {
+        id: Id::new_v4(),
+        locked: false,
+        net_id: stub.net_id,
+        position: tip,
+        diameter: mm("0.6"),
+        drill: mm("0.3"),
+        layer_mask: 3,
+        tented: [false; 2],
+        testpoints: [false; 4],
+    };
+    s.pcb.vias.push(via.clone());
+    let terminated = findings(&s);
+    assert_eq!(terminated.len(), 1);
+    assert_eq!(terminated[0].object_ids, [via.id, end.id, stub.id]);
+    assert!(terminated[0].explanation.contains("via-ended"));
+    rule(&mut s, rule_id, "2.49");
+    assert_eq!(findings(&s)[0].required, Some(mm("2.49")));
+    s.pcb.applied_constraints.pop();
+    rule(&mut s, rule_id, "2.50");
+    assert!(findings(&s).is_empty());
+    s.pcb.applied_constraints.pop();
+    let mut bottom = end;
+    bottom.id = Id::new_v4();
+    bottom.layer = Layer::BottomCopper;
+    let other = Point::new(tip.x + mm("0.8"), tip.y);
+    bottom.vertices = vec![tip, other];
+    s.pcb.tracks.push(bottom);
+    let continued = findings(&s);
+    assert_eq!(continued.len(), 1);
+    assert_eq!(continued[0].position, Some(other));
+    assert_eq!(continued[0].measured, Some(mm("0.8")));
+}
+
+#[test]
+fn antenna_limit_is_nonnegative_and_changes_only_through_eco() {
+    let mut e = Engine::new(board());
+    let project = e.snapshot().manifest.id;
+    let tolerance = |value: &str| Command::SetConstraint {
+        scope_kind: "project".into(),
+        scope_id: project,
+        rule_id: "DRC_NET_ANTENNAE".into(),
+        value: value.into(),
+        unit: Unit::Millimeter,
+    };
+    assert!(e.execute(e.revision(), tolerance("-0.25")).is_err());
+    for value in ["1.5", "0"] {
+        let old = checks::constraints(e.snapshot()).antenna_tolerance;
+        e.execute(e.revision(), tolerance(value)).unwrap();
+        assert_eq!(checks::constraints(e.snapshot()).antenna_tolerance, old);
+        let proposal = eda_engine::eco::propose(e.snapshot(), e.revision());
+        let enabled_row_ids = proposal.rows.iter().map(|r| r.id).collect();
+        e.execute(
+            e.revision(),
+            Command::ApplyEco {
+                proposal,
+                enabled_row_ids,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            checks::constraints(e.snapshot()).antenna_tolerance,
+            mm(value)
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("checked.edaproj");
+        eda_format::project_io::save_all(&file, e.snapshot()).unwrap();
+        let reopened = eda_format::project_io::load_project(&file).unwrap();
+        assert_eq!(checks::constraints(&reopened).antenna_tolerance, mm(value));
+    }
+}
