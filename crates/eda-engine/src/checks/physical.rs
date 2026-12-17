@@ -8,6 +8,7 @@ use eda_model::{
 };
 
 pub struct Effective {
+    pub sources: [[Option<usize>; 3]; 3],
     pub settings: RuleSettings,
     pub width: Option<usize>,
     pub clearance: Option<usize>,
@@ -83,36 +84,43 @@ pub fn resolve(s: &ProjectState, net: Id, mask: u64, base: &RuleSettings) -> Eff
     } else {
         super::route_width(s, net, base)
     };
-    let (mut width, mut diameter, mut drill) = (None, None, None);
+    let mut sizes = [
+        [
+            Some(r.default_track_width),
+            r.preferred_track_width,
+            r.maximum_track_width,
+        ],
+        r.via_diameter,
+        r.via_drill,
+    ];
+    let mut sources = [[None; 3]; 3];
     for (i, row) in p
         .board
         .routing
         .rules
         .iter()
         .enumerate()
-        .filter(|(_, a)| matches(p, a, Some(net), mask))
+        .filter(|(_, row)| matches(p, row, Some(net), mask))
     {
-        if width.is_none()
-            && let Some([lo, pref, hi]) = row.width
-        {
-            width = Some(i);
-            r.default_track_width = native_um(lo);
-            r.preferred_track_width = Some(native_um(pref));
-            r.maximum_track_width = Some(native_um(hi));
-        }
-        if diameter.is_none()
-            && let Some(range) = row.diameter
-        {
-            diameter = Some(i);
-            r.via_diameter = range.map(|v| Some(native_um(v)));
-        }
-        if drill.is_none()
-            && let Some(range) = row.drill
-        {
-            drill = Some(i);
-            r.via_drill = range.map(|v| Some(native_um(v)));
+        for (property, range) in [row.width, row.diameter, row.drill].into_iter().enumerate() {
+            if let Some(range) = range {
+                for (cell, value) in range.into_iter().enumerate() {
+                    if let Some(value) = value
+                        && sources[property][cell].is_none()
+                    {
+                        sizes[property][cell] = Some(native_um(value));
+                        sources[property][cell] = Some(i);
+                    }
+                }
+            }
         }
     }
+    let [width, diameter, drill] = sources.map(|s| s.into_iter().flatten().min());
+    r.default_track_width = sizes[0][0].unwrap();
+    r.preferred_track_width = sizes[0][1];
+    r.maximum_track_width = sizes[0][2];
+    r.via_diameter = sizes[1];
+    r.via_drill = sizes[2];
     let (clear, clearance) = floor(p, Some(net), mask);
     r.copper_clearance = r.copper_clearance.max(clear);
     if let Some(profile) = p.board.routing.profile() {
@@ -120,6 +128,7 @@ pub fn resolve(s: &ProjectState, net: Id, mask: u64, base: &RuleSettings) -> Eff
         r.via_drill[0] = Some(r.minimum_hole.unwrap_or(0).max(r.via_drill[0].unwrap_or(0)));
     }
     Effective {
+        sources,
         settings: r,
         width,
         clearance,

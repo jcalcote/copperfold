@@ -19,10 +19,10 @@ pub struct Rule {
     pub net: Option<Id>,
     pub component: Option<Id>,
     pub layer: Option<Layer>,
-    pub width: Option<[u32; 3]>,
+    pub width: Option<[Option<u32>; 3]>,
     pub clearance: Option<u32>,
-    pub diameter: Option<[u32; 3]>,
-    pub drill: Option<[u32; 3]>,
+    pub diameter: Option<[Option<u32>; 3]>,
+    pub drill: Option<[Option<u32>; 3]>,
 }
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -96,14 +96,20 @@ impl Policy {
                 || [r.width, r.diameter, r.drill]
                     .into_iter()
                     .flatten()
-                    .any(|[a, b, c]| a == 0 || a > b || b > c || c > 100000)
+                    .any(|range| {
+                        range.iter().all(Option::is_none)
+                            || range.iter().flatten().any(|v| !(1..=100000).contains(v))
+                            || !range.into_iter().flatten().is_sorted()
+                    })
             {
                 return Err(
                     "Use positive dimensions with minimum ≤ preferred ≤ maximum, up to 100000 µm",
                 );
             }
             if let (Some(d), Some(h)) = (r.diameter, r.drill)
-                && d.iter().zip(h).any(|(&a, b)| a <= b)
+                && d.into_iter()
+                    .zip(h)
+                    .any(|(a, b)| a.zip(b).is_some_and(|(a, b)| a <= b))
             {
                 return Err("Via diameter must exceed drill size in each mode");
             }
@@ -132,8 +138,11 @@ impl Policy {
         self.rules.iter().any(|r| {
             !r.disabled
                 && match id {
-                    "DRC_ROUTING_VIA_STYLE" => r.diameter.is_some() || r.drill.is_some(),
-                    "DRC_TRACK_WIDTH_MAX" => r.width.is_some(),
+                    "DRC_ROUTING_VIA_STYLE" => [r.diameter, r.drill]
+                        .into_iter()
+                        .flatten()
+                        .any(|v| v[0].is_some() || v[2].is_some()),
+                    "DRC_TRACK_WIDTH_MAX" => r.width.is_some_and(|v| v[2].is_some()),
                     _ => false,
                 }
         })

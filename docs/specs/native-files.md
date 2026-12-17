@@ -222,3 +222,5 @@ Board/Data record 40 uses field 8 for plans containing patterned pours instead o
 ### PCB physical rules · 2026-12-17
 
 Board/Data record 40 field 11 (wire 5) stores the [routing policy](physical-rules.md) as UTF-8 JSON when nonempty. An absent field gives empty lists and no active profile. Validate references, names and dimensions on encode and decode. Rule order is significant. Store board UUIDs and stable layer keys, never display row numbers.
+
+2026-12-17 · Each size triple in PCB routing field 11 can contain null cells for inherited bounds or preferences. Existing all-integer triples still decode. A pre-change development build cannot read a triple containing null. See [ADR 0048](../adr/0048-kicad-physical-import.md).

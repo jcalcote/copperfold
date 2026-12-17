@@ -4,6 +4,8 @@ The goal is for a designer to carry a board from schematic changes through routi
 
 ## How to close a gap
 
+**Standing KiCad import check.** Every phase identifies equivalent KiCad objects, settings and units. Exercise a source fixture through the wizard, reopen the new project, compare design intent and read back affected fabrication layers independently. Record unsupported cases and features with no equivalent. Track regressions in the workflow matrix. [Phase 3.5](../specs/workflow-matrix.md#w08-31) covers the first three phases.
+
 Use [W07–W10](../specs/workflow-matrix.md), the [rule inventory](../specs/rule-coverage.md) and the public references below. Split each row into named tasks as it starts. Exercise both creation and modification. Record every unsupported combination, including imported objects that can only be viewed. Cross out a gap only after checking both the saved design and the human interaction.
 
 1. On disposable copies, check resulting geometry, net groups, unaffected objects, undo/redo, interrupted operations, native reopen and the relevant independent CAM/STEP readback. Test desktop and MCP against the shared engine. Include an intentionally blocked case for each successful operation.

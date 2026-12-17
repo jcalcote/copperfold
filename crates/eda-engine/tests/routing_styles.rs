@@ -421,9 +421,9 @@ fn scoped_route_limits_control_preview_and_via_defaults_atomically() {
         name: "Bottom".into(),
         net: Some(n),
         layer: Some(Layer::BottomCopper),
-        width: Some([550, 600, 750]),
-        diameter: Some([600, 800, 900]),
-        drill: Some([200, 350, 400]),
+        width: Some([550, 600, 750].map(Some)),
+        diameter: Some([600, 800, 900].map(Some)),
+        drill: Some([200, 350, 400].map(Some)),
         ..Default::default()
     });
     assert!(preview_route_tracks(&s, cmd.clone()).is_err());
@@ -432,7 +432,7 @@ fn scoped_route_limits_control_preview_and_via_defaults_atomically() {
     assert!(e.execute(rev, cmd.clone()).is_err());
     assert_eq!(rev, e.revision());
     assert!(e.snapshot().pcb.tracks.is_empty());
-    s.pcb.board.routing.rules[0].width = Some([300, 400, 500]);
+    s.pcb.board.routing.rules[0].width = Some([300, 400, 500].map(Some));
     let mut e = Engine::new(s);
     e.execute(e.revision(), cmd).unwrap();
     assert_eq!(e.snapshot().pcb.vias.len(), 2);

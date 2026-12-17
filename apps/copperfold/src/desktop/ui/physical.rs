@@ -195,11 +195,11 @@ impl Editor {
                 self.row = p.rules.len();
                 p.rules.push(Rule {
                     name: unique("Rule", p.rules.iter().map(|r| r.name.clone())),
-                    width: Some([150, 250, 500]),
+                    width: Some([150, 250, 500].map(Some)),
                     ..Default::default()
                 });
             }
-            ui.label("Highest priority first. Each property uses its first enabled match.");
+            ui.label("Highest priority first. Each size cell uses its first enabled match. A dash means inherit.");
         });
         self.row = self.row.min(p.rules.len().saturating_sub(1));
         egui::Grid::new("priority").striped(true).show(ui, |ui| {
@@ -228,8 +228,11 @@ impl Editor {
                 if ui.selectable_label(self.row == i, &r.name).clicked() {
                     self.row = i
                 }
-                let range = |v: Option<[u32; 3]>| {
-                    v.map_or("—".into(), |[a, b, c]| format!("{a} / {b} / {c}"))
+                let range = |v: Option<[Option<u32>; 3]>| {
+                    v.map_or("—".into(), |r| {
+                        r.map(|v| v.map_or("—".into(), |n| n.to_string()))
+                            .join(" / ")
+                    })
                 };
                 ui.label(range(r.width));
                 ui.label(r.clearance.map_or("—".into(), |v| v.to_string()));
@@ -316,11 +319,23 @@ impl Editor {
             ] {
                 let mut enabled = limits.is_some();
                 if ui.checkbox(&mut enabled, label).changed() {
-                    *limits = enabled.then_some(init);
+                    *limits = enabled.then_some(init.map(Some));
                 }
                 if let Some(values) = limits {
-                    for v in values {
-                        field(ui, v)
+                    for (v, start) in values.iter_mut().zip(init) {
+                        ui.horizontal(|ui| {
+                            let mut set = v.is_some();
+                            if ui
+                                .checkbox(&mut set, "")
+                                .on_hover_text("Unchecked values inherit from lower priority rows")
+                                .changed()
+                            {
+                                *v = set.then_some(start);
+                            }
+                            if let Some(n) = v {
+                                field(ui, n);
+                            }
+                        });
                     }
                 }
                 ui.end_row();
@@ -388,7 +403,7 @@ impl Editor {
                 ui.strong(h);
             }
             ui.end_row();
-            for (label, values, idx) in [
+            for (label, values, sources) in [
                 (
                     "Width",
                     [
@@ -396,23 +411,37 @@ impl Editor {
                         v.preferred_track_width,
                         v.maximum_track_width,
                     ],
-                    r.width,
+                    r.sources[0],
                 ),
                 (
                     "Clearance",
                     [Some(v.copper_clearance), None, None],
-                    r.clearance,
+                    [r.clearance, None, None],
                 ),
-                ("Via diameter", v.via_diameter, r.diameter),
-                ("Drill", v.via_drill, r.drill),
+                ("Via diameter", v.via_diameter, r.sources[1]),
+                ("Drill", v.via_drill, r.sources[2]),
             ] {
                 ui.label(label);
-                for x in values {
-                    ui.label(x.map_or("—".into(), |x| format!("{} mm", selection::width_mm(x))));
+                let mut seen = vec![];
+                for (x, source) in values.into_iter().zip(sources) {
+                    let mut display =
+                        x.map_or("—".into(), |n| format!("{} mm", selection::width_mm(n)));
+                    if let Some(i) = source {
+                        display.push_str(&format!("  #{}", i + 1));
+                        if !seen.contains(&i) {
+                            seen.push(i);
+                        }
+                    }
+                    ui.label(display);
                 }
-                ui.label(idx.map_or("Inherited".into(), |i| {
-                    format!("#{} {}", i + 1, p.rules[i].name)
-                }));
+                ui.label(if seen.is_empty() {
+                    "Inherited".to_string()
+                } else {
+                    seen.iter()
+                        .map(|&i| format!("#{} {}", i + 1, p.rules[i].name))
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                });
                 ui.end_row();
             }
         });

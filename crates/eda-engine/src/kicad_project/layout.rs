@@ -3,7 +3,7 @@ use super::*;
 use crate::{eco, geometry::rotate};
 use eda_model::{Layer, Point, ProjectState, Track, Via, pcb::MountingHole};
 
-fn copper_locked(n: &Node) -> Result<bool> {
+pub(super) fn copper_locked(n: &Node) -> Result<bool> {
     if n.items()
         .iter()
         .any(|item| matches!(item,Node::Atom(v) if v=="locked"))
@@ -95,10 +95,6 @@ fn microns(l: &Node, key: &str) -> Result<u32> {
 pub fn convert_project(path: &Path) -> Result<(ProjectState, Conversion)> {
     let (mut state, mut report) = convert_schematic(path)?;
     let doc = document(&path.with_extension("kicad_pcb"), "kicad_pcb")?;
-    ensure!(
-        doc.children("arc").next().is_none(),
-        "Curved copper tracks require review"
-    );
     let count = doc
         .one("layers")?
         .items()
@@ -304,6 +300,44 @@ pub fn convert_project(path: &Path) -> Result<(ProjectState, Conversion)> {
             vertices: vec![world(n.one("start")?)?, world(n.one("end")?)?],
         });
     }
+    for n in doc.children("arc") {
+        let layer = copper_layer(n.value("layer")?).context("Unsupported arc layer")?;
+        let [start, mid, end] = [
+            world(n.one("start")?)?,
+            world(n.one("mid")?)?,
+            world(n.one("end")?)?,
+        ];
+        let u = (mid.x - start.x, mid.y - start.y);
+        let v = (end.x - start.x, end.y - start.y);
+        let cross = i128::from(u.0) * i128::from(v.1) - i128::from(u.1) * i128::from(v.0);
+        ensure!(cross != 0, "Degenerate curved copper track");
+        let (x, y) = (u.0 as f64, u.1 as f64);
+        let (a, b) = (v.0 as f64, v.1 as f64);
+        let d = 2. * cross as f64;
+        let cx = start.x as f64 + ((x * x + y * y) * b - (a * a + b * b) * y) / d;
+        let cy = start.y as f64 + ((a * a + b * b) * x - (x * x + y * y) * a) / d;
+        let center = Point::new(cx.round() as i64, cy.round() as i64);
+        let arc = eda_model::primitive::Primitive {
+            id: Id::new_v4(),
+            kind: eda_model::primitive::Kind::Arc,
+            face: zones::face(layer),
+            points: vec![center, start, start, end],
+            width: length(n, "width")?,
+            clockwise: cross < 0,
+            net_id: Some(net(n)?),
+            locked: copper_locked(n)?,
+            ..Default::default()
+        };
+        ensure!(
+            arc.valid()
+                && arc
+                    .path()
+                    .last()
+                    .is_some_and(|p| p.x.abs_diff(end.x) <= 2 && p.y.abs_diff(end.y) <= 2),
+            "Cannot preserve copper arc endpoints"
+        );
+        board.board.primitives.push(arc);
+    }
     let mut spans = std::collections::BTreeMap::new();
     for n in doc.children("via") {
         let mut micro = false;
@@ -380,7 +414,19 @@ pub fn convert_project(path: &Path) -> Result<(ProjectState, Conversion)> {
         report.notices.insert(format!("{} microvias use a separate drill program. Review drill process and stack dimensions before fabrication.",report.microvias));
     }
     ensure!(state.pcb.valid_stack(), "Invalid layer stack");
-    read_pours(&mut state, path, &doc, false)?;
+    let table = doc
+        .children("net")
+        .map(|n| Ok((n.atom(1)?, n.atom(2)?)))
+        .collect::<Result<BTreeMap<_, _>>>()?;
+    let mut names = BTreeMap::new();
+    for (&key, &id) in &nets {
+        let name = table.get(key).copied().unwrap_or(key);
+        ensure!(
+            names.insert(name.to_owned(), id).is_none(),
+            "Ambiguous KiCad net {name}"
+        );
+    }
+    read_pours(&mut state, path, &doc, Some((&names, &mut report.notices)))?;
     read_masks(&mut state, &doc)?;
     state.output_job.gerber_layers = [
         "top_copper",
@@ -419,11 +465,16 @@ pub fn convert_project(path: &Path) -> Result<(ProjectState, Conversion)> {
             .insert(format!("{} · {}", f.rule_id, f.explanation));
     }
     report.board_summary = Some(format!(
-        "{} tracks · {} vias · {} polygons · {} mounting holes · DRC findings · {}",
+        "Tracks {} · Vias {} · Polygons {} · Holes {} · Arcs {} · Keepouts {}\nClasses {} · Rules {} · Profiles {} · DRC findings {}",
         b.tracks.len(),
         b.vias.len(),
         b.board.pours.polygons.len(),
         b.board.mounting_holes.len(),
+        b.board.primitives.iter().filter(|p| p.arc()).count(),
+        b.board.primitives.iter().filter(|p| p.keepout()).count(),
+        b.board.routing.classes.len(),
+        b.board.routing.rules.len(),
+        b.board.routing.profiles.len(),
         findings.len()
     ));
     Ok((state, report))

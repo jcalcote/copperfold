@@ -63,7 +63,7 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
         let text = json!({"type":"string","minLength":1,"maxLength":128});
         let id = json!({"type":"string","format":"uuid"});
         let dim = json!({"type":"integer","minimum":1,"maximum":100000});
-        let triple = json!({"type":["array","null"],"minItems":3,"maxItems":3,"items":dim});
+        let triple = json!({"type":["array","null"],"minItems":3,"maxItems":3,"items":{"anyOf":[dim,{"type":"null"}]}});
         let class = json!({"type":"object","additionalProperties":false,"required":["name","nets"],"properties":{"name":text,"nets":{"type":"array","uniqueItems":true,"items":id}}});
         let rule = json!({"type":"object","additionalProperties":false,"required":["name"],"properties":{
             "name":text,"disabled":{"type":"boolean"},"class":{"type":["string","null"]},"net":{"type":["string","null"],"format":"uuid"},"component":{"type":["string","null"],"format":"uuid"},
@@ -414,7 +414,7 @@ fn definitions() -> Vec<Tool> {
         ("eda.pcb_edit_primitive","Place or replace a PCB object in native integer units. Supply object_id for edit/delete. item contains kind (pad, via, line, arc, keepout_track, keepout_arc, keepout_fill, keepout_region, cutout, slot, text, dimension, mask, paste), face (top, bottom, multi, top_overlay, bottom_overlay, mechanical), points [{x,y}], width, height, drill, optional net_id, rectangular, locked, tented [top,bottom], mask_expansion, paste_expansion. Via requires multi and net_id. Line takes 2 points. Arc takes center, radius handle, start and end rays, optional clockwise. Text takes text, rotation, mirror_x, mirror_y. Dimension takes 2 references and offset point. Mechanical cutout takes polygon vertices, slot takes endpoints and width. Keepout restrictions [tracks,vias,smd,through,copper] flags. Use null item to delete.",vec!["expected_revision","item"]),
         ("eda.pcb_set_fixed_copper","Place or replace a fixed copper fill (opposite corners) or solid region (simple open vertex list). Use native integer coordinates. Omitted net and lock default to No Net and unlocked.",vec!["expected_revision","kind","layer","vertices"]),
         ("eda.pcb_remove_fixed_copper","Remove one unlocked fill or solid region.",vec!["expected_revision","object_id"]),
-        ("eda.pcb_set_routing_policy","Replace board.routing from document_get. Whole µm, ranges [min,preferred,max]. First matching row per property. Omitted collections cleared.",vec!["expected_revision","policy"]),
+        ("eda.pcb_set_routing_policy","Replace board.routing from document_get. Whole µm, ranges [min,preferred,max]. First matching row per cell, null inherits. Omitted collections cleared.",vec!["expected_revision","policy"]),
         ("eda.pcb_resolve_rules","Read effective constraints in native units, matching rule names and profile for one PCB net and layer.",vec!["net_id","layer"]),
         ("eda.pcb_set_stack","Set ordered stack from top to bottom. Rows: layer (top_copper, inner_1 through inner_62, bottom_copper), name, copper_um, dielectric_um (below, zero on bottom), material, dk_milli, optional plane net UUID.",vec!["expected_revision","stack"]),
         ("eda.pcb_set_polygons","Replace all polygon definitions in board.pours.polygons using native units. Optional pattern uses mode solid/hatched/outline, hatch grid45/grid90/horizontal/vertical, track_width, grid_size and min_length. Derived copper rebuilds automatically.",vec!["expected_revision","polygons"]),

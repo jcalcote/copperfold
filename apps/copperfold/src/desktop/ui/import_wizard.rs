@@ -23,6 +23,19 @@ pub(super) struct ImportWizard {
     error: String,
 }
 
+fn needs_review(notice: &str) -> bool {
+    [
+        "Review custom rule ",
+        "Rule area ",
+        "Skipped a rule area",
+        "Review unsupported class pattern",
+        "Incomplete fabrication minima",
+        "Review individual blind",
+        "Class ",
+    ]
+    .iter()
+    .any(|prefix| notice.starts_with(prefix))
+}
 impl ImportWizard {
     pub fn menu(&mut self, ui: &mut egui::Ui) {
         if ui.button("Import Wizard…").clicked() {
@@ -103,6 +116,13 @@ impl ImportWizard {
             }
             if let Some(summary) = &report.board_summary {
                 ui.strong(summary);
+                let review = report.notices.iter().filter(|s| needs_review(s)).count();
+                if review > 0 {
+                    ui.colored_label(
+                        ui.visuals().warn_fg_color,
+                        format!("Constraint messages requiring manual review · {review}"),
+                    );
+                }
                 if let Some((label, _)) = &self.link {
                     ui.checkbox(&mut self.repair, label);
                 }
@@ -146,8 +166,14 @@ impl ImportWizard {
                     }
                     ui.separator();
                     ui.strong(format!("Import messages ({})", report.notices.len()));
-                    for notice in &report.notices {
-                        ui.label(notice);
+                    let mut notices: Vec<_> = report.notices.iter().collect();
+                    notices.sort_by_key(|n| !needs_review(n));
+                    for notice in notices {
+                        if needs_review(notice) {
+                            ui.colored_label(ui.visuals().warn_fg_color, notice);
+                        } else {
+                            ui.label(notice);
+                        }
                     }
                 });
             let mut back = false;

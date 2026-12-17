@@ -57,8 +57,58 @@ def build_verifiers():
     subprocess.run(["cargo", "build", "-q", "-p", "copperfold"], cwd=ROOT, check=True)
 
 
+def verify_kicad_rules(folder):
+    """Import a synthetic KiCad project and sample actual manufactured copper."""
+    from gerbonara.graphic_objects import Line, Region
+
+    source = folder / "ki-source"
+    shutil.copytree(ROOT / "fixtures" / "kicad_rules", source)
+    native = folder / "ki-native"
+    subprocess.run([ROOT / "target/debug/copperfold", "project", "import-kicad",
+                    source / "Dual.kicad_pro", native], check=True, capture_output=True)
+    output = native / "cam"
+    assert cli("cli", native / "Dual.edaproj", "export", output)["validation_status"] == "passed"
+    top = GerberFile.open(output / "top_copper.gbr").objects
+    inner = GerberFile.open(output / "inner_1_copper.gbr").objects
+    # Read the arc back as physical chords. Check both endpoints, direction,
+    # diameter of the stroke and every intermediate point against the circle.
+    chords = [o for o in top if isinstance(o, Line) and 13 <= o.x1 < 17]
+    assert len(chords) >= 24
+    assert (chords[0].x1, chords[0].y1, chords[-1].x2, chords[-1].y2) == (13, 9, 17, 9)
+    assert close(max(c.y2 for c in chords), 11)
+    for c in chords:
+        assert close(c.aperture.diameter, 0.2)
+        assert close(math.hypot(c.x2 - 15, c.y2 - 9), 2) and c.y2 >= 9
+
+    def copper(objects, x, y):
+        # Apply dark and clear Gerber regions in plot order at hatch samples.
+        dark = False
+        for obj in objects:
+            if not isinstance(obj, Region):
+                continue
+            points = obj.outline
+            crossings = sum((a[1] > y) != (b[1] > y) and
+                            x < a[0] + (b[0] - a[0]) * (y - a[1]) / (b[1] - a[1])
+                            for a, b in zip(points, points[1:] + points[:1]))
+            if crossings % 2:
+                dark = obj.polarity_dark
+        return dark
+
+    # A 45 degree stripe crosses the top-only exclusion and an inner plane.
+    assert copper(inner, 14, 4.1) and not copper(top, 14, 4.1)
+    for layer in (top, inner):
+        assert copper(layer, 8, 8 - 3 * math.sqrt(2))
+        assert not copper(layer, 8, 4.2)
+    drill = ExcellonFile.open(output / "plated-L1-L2.drl")
+    assert len(drill.objects) == 1
+    via = drill.objects[0]
+    assert (via.x, via.y) == (18, 9) and close(via.aperture.diameter, 0.3)
+    print("KiCad import: verified routed arc, hatch, layer-selective keepout and L1–L2 drill")
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix="eda-output-check-") as folder:
+        verify_kicad_rules(pathlib.Path(folder))
         project = pathlib.Path(folder) / "project"
         shutil.copytree(
             ROOT / "fixtures" / "power_io",

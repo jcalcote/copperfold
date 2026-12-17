@@ -287,6 +287,14 @@ The supported junction and via drags reshape nearby connected track segments. A 
 - **Design result.** Enabled a review profile on the W08-28 copy. The drill minimum increased from 200 to 300 µm in Applicable Rules, while the saved class retained 200 µm. Profile and activation persisted. Engine tests exercise L1–L2 on a four-layer stack with review, through only, standard and reversed builds. A through-only profile rejects a routed blind/buried proposal without leaving holes. The default unprofiled case still emits span-specific drill programs.
 - **Interaction.** Used Design → Constraint Manager → Fabrication → Add Profile, selected its radio button, applied and inspected VIN12. Reopened and checked active profile. Construction menu alternatives, Edit Profile from Messages, context entry and shortcut behavior are unverified on desktop. No manufacturing approval is implied.
 
+### W08-31
+
+**Bring KiCad copper and constraints into a native project** · Linux X11 (Xvfb), 2026-12-17. [Altium Import Wizard](https://www.altium.com/documentation/altium-designer/design-tools-interfacing/kicad-import) and [KiCad PCB Editor](https://docs.kicad.org/9.0/en/pcbnew/pcbnew.html). See [translation limits](kicad-project-import.md).
+
+- **Design result.** Imported a disposable copy of fixtures/kicad_rules/Dual.kicad_pro. The four-layer board matched VCC across both sheets, passed DRC and returned identical PCB data after reopening. Source files stayed unchanged. Independent Gerber and drill parsing checked the 0.2 mm curved connection, 1 mm hatch pitch on two layers, selective keepout and 0.3 mm L1–L2 drill. KiCad CLI 10.0.6 confirmed VCC and the class order, zero opens and two missing library warnings for embedded test footprints. Removing the arc in an engine test breaks connectivity.
+- **Interaction.** File → Import Wizard, typed the project path, Next, inspected the named unsupported pair rule warning, Back, Next, Finish. Double-clicked PCB1.edapcb to inspect the arc, via and hatching. Design → Constraint Manager → Applicable Rules showed VCC top width 0.15/0.4/0.65 mm from Route envelope, Local and Route envelope respectively, and 0.305 mm clearance. Browse, keyboard and context alternatives, other platforms and live Altium comparison remain unverified.
+- **Open gaps.** Disposable KiCad demo imports stopped at P102 pad teardrops (complex_hierarchy), missing U1 footprint (both ecc83-pp versions), buses (interf_u) and off-board or multi-unit IC1 (multichannel_mixer). No complete import claimed for those designs.
+
 ### W09-01
 
 **Find open-ended PCB stubs** · Linux, 2026-12-16. [Manufacturing rules](https://www.altium.com/documentation/altium-designer/pcb/design-rule-types/manufacturing) and [board verification](https://www.altium.com/documentation/altium-designer/tutorial/verifying-board-design), public documentation.

@@ -145,13 +145,15 @@ def main():
         assert "layer" in schemas["eda.pcb_resolve_rules"]["required"]
         pcb_id = next(doc["id"] for doc in project_result["result"]["documents"] if doc["kind"] == "pcb")
         board = call("eda.document_get", {"document_id": pcb_id})["result"]
-        test_policy = dict(rules=[dict(name="Local", width=[180, 230, 500])])
+        test_policy = dict(rules=[dict(name="Local", width=[None, 230, None]),
+                                  dict(name="Bounds", width=[180, None, 500])])
         changed = call(setter, dict(expected_revision=revision, policy=test_policy))
         assert changed["error_code"] is None, changed
         assert call(setter, dict(expected_revision=revision, policy={}))["error_code"]
         if board["nets"]:
             effective = call("eda.pcb_resolve_rules", dict(net_id=board["nets"][0]["id"], layer="top_copper"))
             assert effective["result"]["overrides"]["width"] == "Local", effective
+            assert effective["result"]["size_sources"]["width"] == ["Bounds", "Local", "Bounds"]
         cleared = call(setter, dict(expected_revision=changed["project_revision"], policy={}))
         assert cleared["error_code"] is None, cleared
         revision = cleared["project_revision"]

@@ -1083,7 +1083,7 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
                 maximum,
                 "track exceeds its maximum width",
             );
-            physical::explain(&mut hit, &state.pcb, resolved.width);
+            physical::explain(&mut hit, &state.pcb, resolved.sources[0][2]);
             hit.position = vertices.first().copied();
             findings.push(hit);
         }
@@ -1108,7 +1108,7 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
                 {
                     None
                 } else {
-                    resolved.width
+                    resolved.sources[0][0]
                 },
             );
             hit.position = vertices
@@ -1352,18 +1352,20 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
                 .max(a.clearance)
                 .max(b.clearance);
             let clearance = clearance.max(fab_gap);
-            let (clearance, rule) =
-                if largest_override > clearance && gap.round() < largest_override as f64 {
-                    physical::gap(
-                        &state.pcb,
-                        a.net_id,
-                        b.net_id,
-                        a.layers & b.layers,
-                        clearance,
-                    )
-                } else {
-                    (clearance, None)
-                };
+            let (clearance, rule) = if internal.is_none()
+                && largest_override > clearance
+                && gap.round() < largest_override as f64
+            {
+                physical::gap(
+                    &state.pcb,
+                    a.net_id,
+                    b.net_id,
+                    a.layers & b.layers,
+                    clearance,
+                )
+            } else {
+                (clearance, None)
+            };
             if gap.round() < clearance as f64 || (gap <= 0. && clearance == 0) {
                 findings.push(located(
                     measured_finding(

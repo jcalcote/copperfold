@@ -445,18 +445,15 @@ pub use schematic::{Conversion, convert_schematic};
 /// Transfer positive copper into a routed, origin-normalized board copy.
 pub fn import_pours(state: &mut eda_model::ProjectState, path: &Path) -> Result<()> {
     let pcb = document(&path.with_extension("kicad_pcb"), "kicad_pcb")?;
-    read_pours(state, path, &pcb, true)
+    read_pours(state, path, &pcb, None)
 }
 fn read_pours(
     state: &mut eda_model::ProjectState,
     path: &Path,
     pcb: &Node,
-    require_pour: bool,
+    source: Option<(&BTreeMap<String, Id>, &mut BTreeSet<String>)>,
 ) -> Result<()> {
-    use eda_model::{
-        Point,
-        pcb::{BoardRules, Connect, Polygon, Zone},
-    };
+    use eda_model::pcb::BoardRules;
     let project: serde_json::Value = serde_json::from_slice(&fs::read(path)?)?;
     let mm = |v: f64| (v / 0.00000254).round() as i64;
     let (left, bottom) = board_origin(state, pcb)?;
@@ -476,19 +473,36 @@ fn read_pours(
         .context("no Default net class")?;
     let mut internal = BTreeMap::new();
     let dru = path.with_extension("kicad_dru");
-    if dru.exists() {
+    let doc = if dru.exists() {
         let text = fs::read_to_string(dru)?;
-        let doc = Node::parse(&format!("(rules {text}\n)"))?;
+        let text = text
+            .lines()
+            .filter(|l| !l.trim_start().starts_with('#'))
+            .collect::<Vec<_>>()
+            .join("\n");
+        Node::parse(&format!("(rules {text}\n)"))?
+    } else {
+        Node::List(vec![])
+    };
+    {
         for rule in doc.children("rule") {
-            let cond = rule.value("condition")?;
+            let Ok(cond) = rule.value("condition") else {
+                continue;
+            };
             let Some(name) = cond.split('\'').nth(1) else {
                 continue;
             };
             if cond != format!("A.memberOfFootprint('{name}') && B.memberOfFootprint('{name}')") {
                 continue;
             }
-            let c = rule.one("constraint")?;
-            if c.atom(1)? == "clearance"
+            let Some(c) = rule
+                .children("constraint")
+                .find(|c| c.atom(1).ok() == Some("clearance"))
+            else {
+                continue;
+            };
+            if rule.children("layer").next().is_none()
+                && rule.children("severity").next().is_none()
                 && let Some(v) = c.value("min")?.strip_suffix("mm")
                 && let Some(part) = state.pcb.components.iter().find(|p| p.designator == name)
             {
@@ -499,87 +513,62 @@ fn read_pours(
     let mut plan = eda_model::pcb::PourPlan {
         imported_rules: Some(BoardRules {
             internal,
-            clearance: value(&default["clearance"])?.max(value(&rules["min_clearance"])?),
+            // The full importer creates an editable Default fallback row. The
+            // pour-only command retains the old project-wide default.
+            clearance: if source.is_some() {
+                value(&rules["min_clearance"])?
+            } else {
+                value(&default["clearance"])?.max(value(&rules["min_clearance"])?)
+            },
             edge: value(&rules["min_copper_edge_clearance"])?,
             hole: value(&rules["min_hole_clearance"])?,
             min_track: value(&rules["min_track_width"])?,
         }),
         polygons: vec![],
     };
+    let mut keepouts = vec![];
+    let mut ignored = BTreeSet::new();
+    let mut existing = BTreeMap::new();
+    if source.is_none() {
+        existing.extend(state.pcb.nets.iter().map(|n| (n.name.clone(), n.id)));
+    }
+    let standalone = source.is_none();
+    let (names, notices) = source.unwrap_or((&existing, &mut ignored));
+    let table = pcb
+        .children("net")
+        .map(|n| Ok((n.atom(1)?, n.atom(2)?)))
+        .collect::<Result<BTreeMap<_, _>>>()?;
     for z in pcb.children("zone") {
-        let zone = if let Some(k) = z.children("keepout").next() {
-            if k.value("copperpour")? != "not_allowed" {
-                continue;
-            }
-            Zone::Keepout
-        } else {
-            let name = z.value("net_name").or_else(|_| z.value("net"))?;
-            Zone::Pour(
-                state
-                    .pcb
-                    .nets
-                    .iter()
-                    .find(|n| n.name == name)
-                    .with_context(|| format!("Unknown zone net {name}"))?
-                    .id,
-            )
-        };
-        let layer = copper_layer(z.value("layer")?).context("Unsupported zone layer")?;
-        let pts = z.one("polygon")?.one("pts")?;
-        let mut vertices = Vec::new();
-        ensure!(pts.children("arc").next().is_none(), "Curved zone boundary");
-        for xy in pts.children("xy") {
-            vertices.push(Point::new(
-                mm(xy.atom(1)?.parse::<f64>()? - left),
-                mm(bottom - xy.atom(2)?.parse::<f64>()?),
-            ));
-        }
-        ensure!(
-            crate::board_shape::valid_outline(&vertices),
-            "Invalid zone outline"
-        );
-        let mut p = Polygon::new(layer, zone, vertices);
-        p.name = z
-            .value("name")
-            .or_else(|_| z.value("net_name"))
-            .unwrap_or("Polygon")
-            .to_owned();
-        p.priority = z.value("priority").unwrap_or("0").parse()?;
-        if matches!(zone, Zone::Pour(_)) {
-            let cp = z.one("connect_pads")?;
-            p.pads = match cp.atom(1).ok() {
-                Some("yes") => Connect::Direct,
-                Some("no") => Connect::None,
-                None => Connect::Thermal,
-                _ => bail!("Unsupported pad connection"),
-            };
-            p.clearance = mm(cp.value("clearance")?.parse()?);
-            p.neck = mm(z.value("min_thickness")?.parse()?);
-            let fill = z.one("fill")?;
-            ensure!(
-                fill.children("mode").next().is_none(),
-                "Hatched fill is unsupported"
-            );
-            p.gap = mm(fill.value("thermal_gap")?.parse()?);
-            p.width = mm(fill.value("thermal_bridge_width")?.parse()?);
-            match fill.value("island_removal_mode").unwrap_or("0") {
-                "0" => (),
-                "1" => p.remove_dead = false,
-                "2" => {
-                    p.remove_dead = false;
-                    p.min_area = (fill.value("island_area_min")?.parse::<f64>()?
-                        / 0.00000254f64.powi(2))
-                    .round() as i64;
-                }
-                _ => bail!("Unsupported island setting"),
-            }
-        }
-        plan.polygons.push(p);
+        zones::read(
+            z,
+            (left, bottom),
+            &state.pcb.board,
+            (names, &table),
+            &mut plan,
+            &mut keepouts,
+            notices,
+        )?;
     }
     ensure!(
-        plan.valid(&state.pcb.nets) && (!require_pour || !plan.polygons.is_empty()),
+        plan.valid(&state.pcb.nets)
+            && (!standalone || !plan.polygons.is_empty() || !keepouts.is_empty()),
         "Invalid or missing polygons"
     );
+    if standalone {
+        ensure!(
+            !keepouts.iter().any(|k| state
+                .pcb
+                .board
+                .primitives
+                .iter()
+                .any(|p| p.keepout() && p.face == k.face && p.points == k.points)),
+            "Destination already contains this rule area"
+        );
+    }
+    if !standalone {
+        policy::read(&mut state.pcb, &project, &doc, names, notices)?;
+    }
+    state.pcb.board.primitives.extend(keepouts);
     state.pcb.board.pours = plan;
     Ok(())
 }
@@ -730,6 +719,8 @@ fn read_masks(state: &mut eda_model::ProjectState, pcb: &Node) -> Result<()> {
 }
 
 mod layout;
+mod policy;
+mod zones;
 use eda_model::Layer;
 pub use layout::{convert_project, suggested_link};
 fn copper_layer(s: &str) -> Option<Layer> {

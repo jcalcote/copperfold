@@ -21,6 +21,47 @@ pub struct Conversion {
     pub notices: BTreeSet<String>,
 }
 
+// KiCad also embeds global power symbols under project-specific library
+// names. An ordinary part named GND is insufficient evidence of a power port.
+fn power_stock<'a>(part: &'a PlacedSymbol, doc: &Node) -> Result<Option<&'a str>> {
+    let stock = part.lib_id.strip_prefix("power:");
+    if stock.is_none() && (!part.reference.starts_with('#') || !part.footprint.is_empty()) {
+        return Ok(None);
+    }
+    let Some(def) = doc
+        .children("lib_symbols")
+        .flat_map(|l| l.children("symbol"))
+        .find(|n| n.atom(1).ok() == Some(part.embedded_symbol.as_str()))
+    else {
+        return Ok(stock);
+    };
+    let Some(power) = def.children("power").next() else {
+        return Ok(stock);
+    };
+    ensure!(
+        power.items().len() == 1 || power.atom(1)? == "global",
+        "Local power symbol {} needs sheet-specific scope",
+        part.lib_id
+    );
+    if stock.is_some() {
+        return Ok(stock);
+    }
+    let pins: Vec<_> = def
+        .children("symbol")
+        .flat_map(|s| s.children("pin"))
+        .collect();
+    ensure!(
+        pins.len() == 1 && xy(pins[0].one("at")?)? == Point::default(),
+        "Expected one power pin at origin for {}",
+        part.lib_id
+    );
+    match pins[0].atom(1)? {
+        "power_in" => Ok(part.lib_id.rsplit(':').next()),
+        "power_out" if part.lib_id.rsplit(':').next() == Some("PWR_FLAG") => Ok(Some("PWR_FLAG")),
+        _ => bail!("Review custom power pin {}", part.lib_id),
+    }
+}
+
 fn power_style(stock: &str, value: &str) -> eda_model::schematic::PowerStyle {
     use eda_model::schematic::PowerStyle::*;
     let upper = stock.to_ascii_uppercase();
@@ -190,6 +231,68 @@ fn drawing(
     Ok(())
 }
 
+// The sum of two rounded native positions can differ from the rounded
+// absolute position by one grid unit. Match source coordinates before
+// rounding, never the nearest native pin or the PCB's net assignment.
+fn source_nm(node: &Node) -> Result<Point> {
+    let at = node.one("at")?;
+    let nm = |i| -> Result<i64> {
+        let v = at.atom(i)?.parse::<f64>()? * 1e6;
+        ensure!(v.is_finite() && v.abs() < 1e12, "Invalid KiCad coordinate");
+        Ok(v.round() as i64)
+    };
+    Ok(Point::new(nm(1)?, nm(2)?))
+}
+#[derive(Default)]
+struct PinAnchors(std::collections::HashMap<Point, Option<Point>>);
+impl PinAnchors {
+    fn record(
+        &mut self,
+        doc: &Node,
+        part: &PlacedSymbol,
+        node: &Node,
+        c: &eda_model::schematic::Component,
+        symbol: &eda_model::Symbol,
+    ) -> Result<()> {
+        let Some(def) = doc
+            .children("lib_symbols")
+            .flat_map(|l| l.children("symbol"))
+            .find(|n| n.atom(1).ok() == Some(part.embedded_symbol.as_str()))
+        else {
+            return Ok(());
+        };
+        let origin = source_nm(node)?;
+        for pin in def.children("symbol").flat_map(|s| s.children("pin")) {
+            let Some(native) = symbol
+                .pins
+                .iter()
+                .find(|p| !p.hidden && Some(p.number.as_str()) == pin.value("number").ok())
+            else {
+                continue;
+            };
+            let local = source_nm(pin)?;
+            let d = crate::geometry::rotate(Point::new(local.x, -local.y), c.rotation, c.mirrored);
+            let key = Point::new(origin.x + d.x, origin.y + d.y);
+            let position = connectivity::pin_position(c, native.position);
+            let entry = self.0.entry(key).or_insert(Some(position));
+            if *entry != Some(position) {
+                *entry = None
+            }
+        }
+        Ok(())
+    }
+    fn marker(&self, node: &Node) -> Result<Point> {
+        let pt = at(node)?;
+        Ok(self
+            .0
+            .get(&source_nm(node)?)
+            .copied()
+            .flatten()
+            .filter(|q| q.x.abs_diff(pt.x) <= 1 && q.y.abs_diff(pt.y) <= 1)
+            .unwrap_or(pt))
+    }
+}
+
 impl Source {
     fn populate(
         &self,
@@ -199,6 +302,12 @@ impl Source {
         notices: &mut BTreeSet<String>,
     ) -> Result<BTreeMap<Id, Id>> {
         let doc = &self.sheets[&sheet.file];
+        let label_start = state.schematic.labels.len();
+        let mut markers = doc
+            .children("label")
+            .chain(doc.children("global_label"))
+            .collect::<Vec<_>>();
+        let mut anchors = PinAnchors::default();
         drawing(state, id, doc, notices)?;
         let page = state
             .schematic
@@ -242,7 +351,7 @@ impl Source {
                 .get(&path)
                 .context("missing symbol instance")?;
             let position = at(node)?;
-            if let Some(stock) = part.lib_id.strip_prefix("power:") {
+            if let Some(stock) = power_stock(part, doc)? {
                 use eda_model::schematic::{PowerPort, PowerStyle};
                 let style = power_style(stock, &part.value);
                 let angle = node
@@ -264,6 +373,7 @@ impl Source {
                     _ => bail!("Unknown power port mirror"),
                 }
                 .rem_euclid(360) as u16;
+                markers.push(node);
                 let flag = style == PowerStyle::Flag;
                 state.schematic.labels.push(NetLabel {
                     color: Default::default(),
@@ -346,18 +456,39 @@ impl Source {
                 },
             )?;
             apply(state, add).with_context(|| format!("Placing {}", part.reference))?;
-            packages.insert(
-                uuid,
-                state
-                    .schematic
-                    .components
-                    .last()
-                    .context("missing placed component")?
-                    .physical_id(),
-            );
+            let c = state
+                .schematic
+                .components
+                .last()
+                .context("missing placed component")?;
+            let symbol = state
+                .symbols
+                .symbols
+                .iter()
+                .find(|s| s.id == c.symbol_id)
+                .context("missing symbol")?;
+            anchors.record(doc, part, node, c, symbol)?;
+            packages.insert(uuid, c.physical_id());
+        }
+        let schematic = &mut state.schematic;
+        for (label, node) in schematic.labels[label_start..].iter_mut().zip(markers) {
+            let adjusted = anchors.marker(node)?;
+            if label.position != adjusted
+                && !schematic
+                    .wires
+                    .iter()
+                    .filter(|w| w.sheet_id == id)
+                    .any(|w| {
+                        w.vertices
+                            .windows(2)
+                            .any(|v| connectivity::on_segment(label.position, v[0], v[1]))
+                    })
+            {
+                label.position = adjusted;
+            }
         }
         for marker in doc.children("no_connect") {
-            let point = at(marker)?;
+            let point = anchors.marker(marker)?;
             let matches: Vec<_> = state
                 .schematic
                 .components

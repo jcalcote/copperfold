@@ -111,11 +111,8 @@ pub(super) fn inspect(state: &ProjectState, rules: &RuleSettings, findings: &mut
             super::physical::explain(
                 &mut hit,
                 &state.pcb,
-                if why.contains("drill") {
-                    effective.drill
-                } else {
-                    effective.diameter
-                },
+                effective.sources[if why.contains("drill") { 2 } else { 1 }]
+                    [if actual < required { 0 } else { 2 }],
             );
             hit.position = Some(via.position);
             findings.push(hit);

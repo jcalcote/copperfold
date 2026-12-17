@@ -217,7 +217,7 @@ struct Row<'a> {
     hole: Option<i64>,
     test: [bool; 4],
 }
-fn like(value: &str, pattern: &str) -> bool {
+pub(crate) fn like(value: &str, pattern: &str) -> bool {
     let value: Vec<_> = value.to_lowercase().chars().collect();
     let pattern: Vec<_> = pattern.to_lowercase().chars().collect();
     let (mut a, mut b, mut star, mut retry) = (0, 0, None, 0);

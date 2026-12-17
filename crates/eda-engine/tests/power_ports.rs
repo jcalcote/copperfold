@@ -129,8 +129,15 @@ fn kicad_stock_names_are_graphics_and_values_are_net_names() {
     {
         sheet.push_str(&format!(r##"(symbol (lib_id "power:{stock}")(at {} 10 90)(uuid {})(property Value "{value}")(property Footprint "")(instances (project Power (path "/{root}"(reference "#PWR{i}")(unit 1)))))"##,10+i*10,Id::new_v4()));
     }
-    sheet.push(')');
-    std::fs::write(project.with_extension("kicad_sch"), sheet).unwrap();
+    sheet.push_str(
+        r#"(lib_symbols
+ (symbol "Local:GND" (power) (symbol "GND_1_1" (pin power_in line (at 0 0 90))))
+ (symbol "Local:PWR_FLAG" (power) (symbol "PWR_FLAG_0_0" (pin power_out line (at 0 0 90))))))"#,
+    );
+    let sheet = sheet
+        .replace("power:GND", "Local:GND")
+        .replace("power:PWR_FLAG", "Local:PWR_FLAG");
+    std::fs::write(project.with_extension("kicad_sch"), &sheet).unwrap();
     let (s, _) = kicad_project::convert_schematic(&project).unwrap();
     assert!(s.schematic.components.is_empty());
     assert_eq!(s.schematic.labels.len(), 3);
@@ -139,6 +146,14 @@ fn kicad_stock_names_are_graphics_and_values_are_net_names() {
         assert_eq!(l.power.unwrap().rotation, 90);
         assert_eq!(l.name, ["CUSTOM_5V", "RETURN", "PWR_FLAG"][i]);
         assert_eq!(l.global, i != 2);
+    }
+    for bad in [
+        sheet.replace("(power)", "(power local)"),
+        sheet.replace("(power)", ""),
+        sheet.replace("(pin power_in line (at 0 0", "(pin power_in line (at 1 0"),
+    ] {
+        std::fs::write(project.with_extension("kicad_sch"), bad).unwrap();
+        assert!(kicad_project::convert_schematic(&project).is_err());
     }
 }
 

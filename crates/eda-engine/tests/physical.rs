@@ -41,12 +41,12 @@ fn scopes_and_order_are_per_property_and_survive_reopen() {
                 net: Some(net),
                 component: Some(component),
                 layer: Some(layer),
-                width: Some([1200, 1300, 1400]),
+                width: Some([1200, 1300, 1400].map(Some)),
                 ..Rule::default()
             },
             Rule {
                 name: "General".into(),
-                width: Some([100, 200, 300]),
+                width: Some([100, 200, 300].map(Some)),
                 clearance: Some(1100),
                 ..Rule::default()
             },
@@ -105,7 +105,7 @@ fn scopes_and_order_are_per_property_and_survive_reopen() {
         Some(native_um(1300))
     );
     let before = e.revision();
-    p.rules[0].width = Some([300, 100, 200]);
+    p.rules[0].width = Some([300, 100, 200].map(Some));
     assert!(e.execute(before, set(&p)).is_err());
     p.rules[0].width = None;
     p.classes[0].nets.push(net);

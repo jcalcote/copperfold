@@ -314,6 +314,16 @@ impl Primitive {
                 )
             })
             .collect();
+        // A three-point import rounds its centre to the native grid. Keep
+        // coincident route anchors exact when projection differs by rounding.
+        for (i, anchor) in [(0, 2), (n, 3)] {
+            if let Some(q) = self.points.get(anchor)
+                && out[i].x.abs_diff(q.x) <= 2
+                && out[i].y.abs_diff(q.y) <= 2
+            {
+                out[i] = *q;
+            }
+        }
         out.dedup();
         out
     }

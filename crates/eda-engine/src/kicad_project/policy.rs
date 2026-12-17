@@ -1,0 +1,368 @@
+//! Compile KiCad assignments against the board net table. Never widen an
+//! unsupported condition to all nets.
+use super::*;
+use eda_model::{
+    Pcb,
+    routing::{Build, NetClass, Policy, Profile, Rule},
+};
+use serde_json::Value;
+
+type Size = [Option<u32>; 3];
+
+fn um(v: f64) -> Result<u32> {
+    let n = (v * 1000.).round();
+    ensure!(
+        (1.0..=100000.).contains(&n),
+        "Rule dimension {v} mm outside native range"
+    );
+    Ok(n as u32)
+}
+fn value(src: &Value, key: &str) -> Result<Option<u32>> {
+    if src[key].is_null() {
+        return Ok(None);
+    }
+    let n = src[key]
+        .as_f64()
+        .with_context(|| format!("Invalid rule parameter {key}"))?;
+    if n == 0. { Ok(None) } else { um(n).map(Some) }
+}
+fn assign(
+    settings: &Value,
+    names: &BTreeMap<String, Id>,
+    p: &mut Policy,
+    notes: &mut BTreeSet<String>,
+) -> Result<()> {
+    let mut add = |name: &str, pattern: &str, wild: bool| -> Result<()> {
+        if name == "Default" {
+            return Ok(());
+        }
+        let class = p
+            .classes
+            .iter_mut()
+            .find(|c| c.name == name)
+            .with_context(|| format!("Unknown KiCad class {name}"))?;
+        if wild && (pattern.starts_with("regex:") || pattern.starts_with("^")) {
+            notes.insert(format!(
+                "Review unsupported class pattern {pattern} for {name}."
+            ));
+            return Ok(());
+        }
+        let mut found = false;
+        for (key, id) in names {
+            let matched = if wild {
+                crate::filter::like(key, pattern)
+            } else {
+                key == pattern
+            };
+            if matched {
+                found = true;
+                if !class.nets.contains(id) {
+                    class.nets.push(*id)
+                }
+            }
+        }
+        if !found {
+            notes.insert(format!(
+                "Class {name} · no connected PCB net matches {pattern}."
+            ));
+        }
+        Ok(())
+    };
+    for c in settings["classes"]
+        .as_array()
+        .context("Missing KiCad classes")?
+    {
+        for n in c["nets"].as_array().into_iter().flatten() {
+            add(
+                c["name"].as_str().context("Missing class")?,
+                n.as_str().context("Invalid class net")?,
+                false,
+            )?;
+        }
+    }
+    for (key, v) in settings["netclass_assignments"]
+        .as_object()
+        .into_iter()
+        .flatten()
+    {
+        if let Some(name) = v.as_str() {
+            add(name, key, false)?
+        } else {
+            for n in v.as_array().context("Invalid netclass assignment")? {
+                add(n.as_str().context("Invalid class name")?, key, false)?
+            }
+        }
+    }
+    for entry in settings["netclass_patterns"]
+        .as_array()
+        .into_iter()
+        .flatten()
+    {
+        add(
+            entry["netclass"].as_str().context("Missing netclass")?,
+            entry["pattern"]
+                .as_str()
+                .context("Missing netclass pattern")?,
+            true,
+        )?;
+    }
+    Ok(())
+}
+
+fn dimension(raw: &str) -> Result<u32> {
+    if let Some(s) = raw.strip_suffix("mm") {
+        um(s.trim().parse()?)
+    } else if let Some(s) = raw.strip_suffix("mil") {
+        um(s.trim().parse::<f64>()? * 0.0254)
+    } else {
+        bail!("unsupported dimension {raw}")
+    }
+}
+fn limits(c: &Node) -> Result<Size> {
+    let mut limits = [None; 3];
+    for (i, k) in ["min", "opt", "max"].into_iter().enumerate() {
+        if c.children(k).next().is_some() {
+            limits[i] = Some(dimension(c.value(k)?)?)
+        }
+    }
+    ensure!(limits.iter().any(Option::is_some), "missing size bounds");
+    Ok(limits)
+}
+fn quoted(s: &str) -> Result<&str> {
+    let text = s
+        .trim()
+        .strip_prefix('\'')
+        .and_then(|s| s.strip_suffix('\''))
+        .context("expected quoted name")?;
+    ensure!(!text.contains('\''), "compound expression");
+    Ok(text)
+}
+fn custom(
+    n: &Node,
+    p: &Policy,
+    names: &BTreeMap<String, Id>,
+    layers: &[Layer],
+    notes: &mut BTreeSet<String>,
+) -> Result<Vec<Rule>> {
+    let mut row = Rule {
+        name: n.atom(1)?.into(),
+        ..Default::default()
+    };
+    if n.children("severity").next().is_some() {
+        ensure!(n.value("severity")? == "error", "unsupported severity")
+    }
+    let mut via_only = false;
+    if n.children("condition").next().is_some() {
+        for term in n.value("condition")?.split("&&").map(str::trim) {
+            let class = if let Some(v) = term
+                .strip_prefix("A.inNetClass(")
+                .and_then(|s| s.strip_suffix(')'))
+            {
+                quoted(v)?
+            } else {
+                let (attr, rhs) = term.split_once("==").context("unsupported scope")?;
+                let v = quoted(rhs)?;
+                match attr.trim() {
+                    "A.NetName" => {
+                        ensure!(row.net.is_none(), "repeated net");
+                        row.net = Some(*names.get(v).context("unmatched net")?);
+                        continue;
+                    }
+                    "A.Type" if v == "Via" => {
+                        via_only = true;
+                        continue;
+                    }
+                    "A.NetClass" => v,
+                    _ => bail!("unsupported scope"),
+                }
+            };
+            ensure!(
+                row.class.is_none() && p.classes.iter().any(|c| c.name == class),
+                "unresolved class"
+            );
+            row.class = Some(class.into());
+        }
+    }
+    for c in n.children("constraint") {
+        let kind = c.atom(1)?;
+        match kind {
+            "track_width" if !via_only => row.width = Some(limits(c)?),
+            "via_diameter" => row.diameter = Some(limits(c)?),
+            "hole_size" if via_only => row.drill = Some(limits(c)?),
+            "clearance" if !via_only => row.clearance = Some(dimension(c.value("min")?)?),
+            _ => {
+                notes.insert(format!(
+                    "Review custom rule {} · unsupported {kind} constraint.",
+                    row.name
+                ));
+            }
+        }
+    }
+    if row.width.is_none()
+        && row.clearance.is_none()
+        && row.diameter.is_none()
+        && row.drill.is_none()
+    {
+        return Ok(vec![]);
+    }
+    if n.children("layer").next().is_none() {
+        return Ok(vec![row]);
+    }
+    let key = n.value("layer")?;
+    let selected: Vec<_> = layers
+        .iter()
+        .copied()
+        .filter(|l| match key {
+            "inner" => l.bit() > 2,
+            "outer" => l.bit() <= 2,
+            _ => copper_layer(key) == Some(*l),
+        })
+        .collect();
+    ensure!(!selected.is_empty(), "unmatched layer {key}");
+    Ok(selected
+        .into_iter()
+        .map(|layer| Rule {
+            layer: Some(layer),
+            name: format!("{} · {}", row.name, layer.key()),
+            ..row.clone()
+        })
+        .collect())
+}
+pub(super) fn read(
+    pcb: &mut Pcb,
+    project: &Value,
+    doc: &Node,
+    names: &BTreeMap<String, Id>,
+    notes: &mut BTreeSet<String>,
+) -> Result<()> {
+    let settings = &project["net_settings"];
+    let minima = &project["board"]["design_settings"]["rules"];
+    let mut p = Policy::default();
+    let mut classes: Vec<_> = settings["classes"]
+        .as_array()
+        .context("No KiCad classes")?
+        .iter()
+        .collect();
+    classes.sort_by_key(|c| {
+        (
+            c["name"] == "Default",
+            c["priority"].as_i64().unwrap_or(i64::MAX),
+        )
+    });
+    let mut defaults = vec![];
+    for c in classes {
+        let name = c["name"].as_str().context("Unnamed class")?;
+        let mut row = Rule {
+            name: format!("KiCad · {name}"),
+            ..Default::default()
+        };
+        if name != "Default" {
+            p.classes.push(NetClass {
+                name: name.into(),
+                nets: vec![],
+            });
+            row.class = Some(name.into());
+        }
+        let preferred = |v| [None, Some(v), None];
+        row.width = value(c, "track_width")?.map(preferred);
+        row.diameter = value(c, "via_diameter")?.map(preferred);
+        row.drill = value(c, "via_drill")?.map(preferred);
+        row.clearance = value(c, "clearance")?;
+        if row.width.is_some()
+            || row.diameter.is_some()
+            || row.drill.is_some()
+            || row.clearance.is_some()
+        {
+            defaults.push(row)
+        }
+    }
+    assign(settings, names, &mut p, notes)?;
+    {
+        for n in doc.children("rule").collect::<Vec<_>>().into_iter().rev() {
+            match custom(n, &p, names, &pcb.board.layers(), notes) {
+                Ok(rows) => p.rules.extend(rows),
+                Err(e) => {
+                    notes.insert(format!(
+                        "Review custom rule {} · {e}. No broader routing override applied.",
+                        n.atom(1).unwrap_or("(unnamed)")
+                    ));
+                }
+            }
+        }
+    }
+    p.rules.extend(defaults);
+    let width = value(minima, "min_track_width")?;
+    let clearance = value(minima, "min_clearance")?;
+    let drill = value(minima, "min_through_hole_diameter")?;
+    let ring = value(minima, "min_via_annular_width")?;
+    if let [Some(width), Some(clearance), Some(drill), Some(ring)] = [width, clearance, drill, ring]
+    {
+        let name = "KiCad board limits".to_owned();
+        p.active = Some(name.clone());
+        let build = match (
+            minima["allow_blind_buried_vias"].as_bool(),
+            minima["allow_microvias"].as_bool(),
+        ) {
+            (Some(false), Some(false)) => Build::ThroughOnly,
+            (Some(false), _) | (_, Some(false)) => {
+                notes.insert("Review individual blind or laser drill restrictions. The profile supports combined through-only limits.".into());
+                Build::Review
+            }
+            _ => Build::Review,
+        };
+        p.profiles.push(Profile {
+            name,
+            width,
+            clearance,
+            drill,
+            ring,
+            build,
+        });
+        notes.insert("KiCad board limits active. Check drill and annular limits on microvias, pads and mounting holes. Confirm lamination separately.".into());
+    } else if drill.is_some() || ring.is_some() {
+        notes.insert("Incomplete fabrication minima. Review drill and annular limits in Fabrication before manufacture.".into());
+    }
+    let diameter = value(minima, "min_via_diameter")?;
+    if diameter.is_some() || drill.is_some() {
+        p.rules.push(Rule {
+            name: "KiCad via minima".into(),
+            diameter: diameter.map(|v| [Some(v), None, None]),
+            drill: drill.map(|v| [Some(v), None, None]),
+            ..Default::default()
+        });
+    }
+    if !p.classes.is_empty() {
+        notes.insert("KiCad class membership resolved for existing PCB nets. Check unmatched nets and assign future nets manually.".into());
+    }
+    if classes_have_special_sizes(settings) {
+        notes.insert("Differential pair and laser-specific dimensions need manual review.".into());
+    }
+    let mut used = BTreeSet::new();
+    for r in &mut p.rules {
+        let base = r.name.clone();
+        let mut i = 1;
+        while !used.insert(r.name.to_lowercase()) {
+            i += 1;
+            r.name = format!("{base} ({i})")
+        }
+    }
+    p.validate(pcb).map_err(anyhow::Error::msg)?;
+    pcb.board.routing = p;
+    Ok(())
+}
+fn classes_have_special_sizes(settings: &Value) -> bool {
+    settings["classes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|c| {
+            [
+                "diff_pair_width",
+                "diff_pair_gap",
+                "microvia_diameter",
+                "microvia_drill",
+            ]
+            .iter()
+            .any(|k| c[*k].is_number())
+        })
+}
