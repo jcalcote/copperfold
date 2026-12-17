@@ -224,6 +224,13 @@ The supported junction and via drags reshape nearby connected track segments. A 
 - **Design result.** Saved a rectangular opening, a 1 mm round-ended slot and a rounded upper-left board corner. Gerbonara parsed 85 segments with degree two at every endpoint. Tests verify an empty point in the slot in the 3D substrate mesh, rejection of overlapping openings, pour exclusion and save/reopen.
 - **Interaction.** Design → Board Shape → Define Board Cutout, four clicks and right-click, Routed Slot with two clicks, Escape, Edit Board Shape and Shift+drag, right-click and Save All. The 2D preview showed both openings and the rounded profile. Corner gesture is Copperfold-specific. Alternate entries and other platforms unverified.
 
+### W08-22
+
+**Place process apertures and drawing details** · Linux X11 on routed Power IO copy, 2026-12-16. [Altium text](https://www.altium.com/documentation/altium-designer/pcb/text-objects), [drawing details](https://www.altium.com/documentation/altium-designer/pcb/including-design-details) and [scope](pcb-primitives.md).
+
+- **Design result.** Saved and reopened the same PCB with all five manual object groups. Gerbonara parsed ten plots. A mask flash at (18, 2.5) mm and paste flash at (21.5, 2.5) mm appeared on the correct top plots. Mechanical 1 had 121 strokes. Tests check mirrored bottom text, aperture side isolation, undo/redo and no new copper. The intentionally conflicting arc on the accumulated fixture reports three object pairs after eliminating duplicate chord reports.
+- **Interaction.** Place → String, Linear Dimension, Solder Mask Opening and Paste Mask Opening, repeated click placement, right-click and Esc. The dimension read 50.00 MM across the board and both apertures were visible in distinct colors. Selected output layers via MCP. Context menu, rotation keys and other platforms unverified here.
+
 ### W09-01
 
 **Find open-ended PCB stubs** · Linux, 2026-12-16. [Manufacturing rules](https://www.altium.com/documentation/altium-designer/pcb/design-rule-types/manufacturing) and [board verification](https://www.altium.com/documentation/altium-designer/tutorial/verifying-board-design), public documentation.

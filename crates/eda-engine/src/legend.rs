@@ -46,6 +46,7 @@ pub(crate) fn glyph(character: char) -> [u8; 7] {
         'X' => [17, 17, 10, 4, 10, 17, 17],
         'Y' => [17, 17, 10, 4, 4, 4, 4],
         'Z' => [31, 1, 2, 4, 8, 16, 31],
+        ' ' => [0; 7],
         '+' => [0, 4, 4, 31, 4, 4, 0],
         '/' => [1, 1, 2, 4, 8, 16, 16],
         '.' => [0, 0, 0, 0, 0, 6, 6],
@@ -58,29 +59,12 @@ pub(crate) fn glyph(character: char) -> [u8; 7] {
 
 pub fn strokes(state: &ProjectState, bottom: bool) -> Vec<LegendStroke> {
     let mut items = Vec::new();
-    use eda_model::primitive::Face;
     let face = if bottom {
         Face::BottomOverlay
     } else {
         Face::TopOverlay
     };
-    for o in state
-        .pcb
-        .board
-        .primitives
-        .iter()
-        .filter(|o| o.face == face && o.stroke())
-    {
-        for w in o.path().windows(2) {
-            items.push(LegendStroke {
-                owner: o.id,
-                text: false,
-                width: o.width as f64,
-                from: w[0].into(),
-                to: w[1].into(),
-            });
-        }
-    }
+    items.extend(drawing(state, face));
     for line in state
         .pcb
         .board
@@ -213,4 +197,106 @@ pub fn designator(component: &eda_model::BoardComponent) -> Vec<LegendStroke> {
         }
     }
     items
+}
+
+use eda_model::primitive::{Face, Kind, Primitive};
+pub fn drawing(s: &ProjectState, face: Face) -> Vec<LegendStroke> {
+    s.pcb
+        .board
+        .primitives
+        .iter()
+        .filter(|o| o.face == face && (o.annotation() || o.stroke()))
+        .flat_map(marks)
+        .collect()
+}
+/// One stroke list for the interactive preview, the physical overlay and the plots.
+pub fn marks(o: &Primitive) -> Vec<LegendStroke> {
+    let mut out = Vec::new();
+    let mut line = |from: P, to: P| {
+        out.push(LegendStroke {
+            owner: o.id,
+            text: o.annotation(),
+            width: o.width as f64,
+            from,
+            to,
+        })
+    };
+    if o.stroke() {
+        for w in o.path().windows(2) {
+            line(w[0].into(), w[1].into());
+        }
+        return out;
+    }
+    let Some(start) = o.points.first() else {
+        return out;
+    };
+    let mut origin = P::from(*start);
+    let pitch = (o.height - o.width) as f64 / 6.;
+    let mut text = o.text.clone();
+    if o.kind == Kind::Dimension {
+        let Some(end) = o.points.get(1) else {
+            return out;
+        };
+        let a = origin;
+        let b = P::from(*end);
+        let (dx, dy) = (b.x - a.x, b.y - a.y);
+        let len = dx.hypot(dy);
+        if len < 1. {
+            return out;
+        }
+        let (u, v) = (dx / len, dy / len);
+        let q = P::from(*o.points.get(2).unwrap_or(end));
+        let offset = (q.y - a.y) * u - (q.x - a.x) * v;
+        let shift = |p: P| P {
+            x: p.x - v * offset,
+            y: p.y + u * offset,
+        };
+        let (c, d) = (shift(a), shift(b));
+        line(a, c);
+        line(b, d);
+        line(c, d);
+        let arrow = (o.height as f64 * 0.85).min(len / 4.);
+        for (at, k) in [(c, arrow), (d, -arrow)] {
+            for side in [-0.34, 0.34] {
+                line(
+                    at,
+                    P {
+                        x: at.x + k * (u - side * v),
+                        y: at.y + k * (v + side * u),
+                    },
+                );
+            }
+        }
+        text = format!("{:.2} MM", len * 0.00000254);
+        origin = P {
+            x: (c.x + d.x) / 2. - text.len() as f64 * 3. * pitch,
+            y: (c.y + d.y) / 2. + 2. * pitch,
+        };
+        if v.abs() > u.abs() {
+            origin.x = (c.x + d.x) / 2. + 2. * pitch;
+        }
+    }
+    let point = |x: f64, y: f64| {
+        let (x, y) = turn(
+            if o.mirror_x { -x } else { x },
+            if o.mirror_y { -y } else { y },
+            o.rotation,
+        );
+        P {
+            x: origin.x + x,
+            y: origin.y + y,
+        }
+    };
+    for (i, ch) in text.chars().enumerate() {
+        for (j, row) in glyph(ch).into_iter().enumerate() {
+            for col in 0..5 {
+                if row & (1 << (4 - col)) != 0 {
+                    let x = (i * 6 + col) as f64 * pitch;
+                    let y = (6 - j) as f64 * pitch;
+                    line(point(x, y), point(x + pitch * 0.75, y));
+                }
+            }
+        }
+    }
+    out
 }

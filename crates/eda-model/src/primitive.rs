@@ -15,6 +15,10 @@ pub enum Kind {
     KeepoutRegion,
     Cutout,
     Slot,
+    Mask,
+    Paste,
+    Text,
+    Dimension,
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -41,6 +45,10 @@ pub struct Primitive {
     pub drill: i64,
     /// Tracks, vias, SMD pads, plated pads, copper areas.
     pub restrictions: [bool; 5],
+    pub text: String,
+    pub rotation: u16,
+    pub mirror_x: bool,
+    pub mirror_y: bool,
     pub clockwise: bool,
     pub rectangular: bool,
     pub mask_expansion: Option<i64>,
@@ -48,6 +56,12 @@ pub struct Primitive {
     pub tented: [bool; 2],
 }
 impl Primitive {
+    pub fn annotation(&self) -> bool {
+        matches!(self.kind, Kind::Text | Kind::Dimension)
+    }
+    pub fn aperture(&self) -> bool {
+        matches!(self.kind, Kind::Mask | Kind::Paste)
+    }
     pub fn layers(&self) -> u64 {
         match self.face {
             Face::Top => 1,
@@ -67,6 +81,31 @@ impl Primitive {
             return false;
         }
         match self.kind {
+            Kind::Mask | Kind::Paste => {
+                self.points.len() == 1
+                    && matches!(self.face, Face::Top | Face::Bottom)
+                    && self.net_id.is_none()
+                    && self.drill == 0
+                    && size.contains(&self.height)
+            }
+            Kind::Text | Kind::Dimension => {
+                self.layers() == 0
+                    && self.net_id.is_none()
+                    && self.points.len() == self.anchors()
+                    && size.contains(&self.height)
+                    && self.height > self.width
+                    && matches!(self.rotation, 0 | 90 | 180 | 270)
+                    && if self.kind == Kind::Text {
+                        !self.text.trim().is_empty()
+                            && self.text.len() <= 256
+                            && self
+                                .text
+                                .chars()
+                                .all(|c| c.is_ascii_alphanumeric() || " +-*/._?".contains(c))
+                    } else {
+                        self.face == Face::Mechanical && self.points[0] != self.points[1]
+                    }
+            }
             Kind::KeepoutTrack | Kind::KeepoutArc | Kind::KeepoutFill | Kind::KeepoutRegion => {
                 (self.kind != Kind::KeepoutFill || self.points.len() == 2)
                     && self.layers() != 0
@@ -166,6 +205,7 @@ impl Primitive {
     }
     pub fn anchors(&self) -> usize {
         match self.kind {
+            Kind::Dimension => 3,
             Kind::Slot | Kind::KeepoutFill | Kind::KeepoutTrack | Kind::Line => 2,
             Kind::Cutout | Kind::KeepoutRegion => usize::MAX,
             Kind::Arc | Kind::KeepoutArc => 4,

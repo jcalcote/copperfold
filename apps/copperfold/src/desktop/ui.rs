@@ -7465,6 +7465,7 @@ fn draw_pcb_components(
     draw_pcb_pads(painter, view, options, pads().filter(|pad| pad.layers != 3));
     draw_footprint_details(painter, state, view, options, false);
     draw_pcb_overlay(painter, state, view, selected, &by_id, options);
+    primitive::drawings(painter, state, view);
     draw_pcb_pads(painter, view, options, pads().filter(|pad| pad.layers == 3));
     draw_footprint_details(painter, state, view, options, true);
     if options.top || options.bottom {

@@ -54,7 +54,26 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
     }
     if tool == "eda.pcb_edit_primitive" {
         properties.insert("object_id".into(), json!({"type":"string","format":"uuid"}));
-        properties.insert("item".into(),json!({"type":["object","null"],"description":"Native PCB primitive. Null deletes an existing object."}));
+        let coord = json!({"type":"object","required":["x","y"],"properties":{"x":{"type":"integer"},"y":{"type":"integer"}}});
+        let mut fields = json!({
+         "kind":{"enum":["via","pad","line","arc","keepout_track","keepout_arc","keepout_fill","keepout_region","slot","cutout","dimension","text","mask","paste"]},
+         "face":{"enum":["top","bottom","multi","mechanical","top_overlay","bottom_overlay"]},
+         "points":{"type":"array","minItems":1,"items":coord},
+         "text":{"type":"string"},"rotation":{"enum":[0,90,180,270]},
+         "restrictions":{"type":"array","items":{"type":"boolean"},"minItems":5,"maxItems":5},
+         "tented":{"type":"array","items":{"type":"boolean"},"minItems":2,"maxItems":2},
+         "net_id":{"type":["string","null"]},"id":{"type":"string"}
+        });
+        for name in ["width", "height", "drill"] {
+            fields[name] = json!({"type":"integer"});
+        }
+        for name in ["mask_expansion", "paste_expansion"] {
+            fields[name] = json!({"type":["integer","null"]});
+        }
+        for name in ["rectangular", "locked", "clockwise", "mirror_x", "mirror_y"] {
+            fields[name] = json!({"type":"boolean"});
+        }
+        properties.insert("item".into(),json!({"oneOf":[{"type":"null"},{"type":"object","properties":fields,"required":["kind","face","points","width"],"additionalProperties":false}]}));
     }
     if tool == "eda.pcb_set_fixed_copper" {
         properties.insert(
@@ -358,7 +377,7 @@ fn definitions() -> Vec<Tool> {
         ("eda.schematic_annotate","Assign available references to unannotated components and optionally duplicate designators in one transaction.",vec!["expected_revision","reset_duplicates"]),
         ("eda.schematic_break_wire","Open an interior gap in a wire segment using the specified center and positive half-gap in native units.",vec!["expected_revision","wire_id","segment_index","position","half_gap_native"]),
         ("eda.pcb_move_board_edge","Slide one edge of a rectangular board.",vec!["expected_revision","edge_index","position"]),
-        ("eda.pcb_edit_primitive","Place or replace a PCB object in native integer units. Supply object_id for edit/delete. item contains kind (pad, via, line, arc, keepout_track, keepout_arc, keepout_fill, keepout_region, cutout, slot), face (top, bottom, multi, top_overlay, bottom_overlay, mechanical), points [{x,y}], width, height, drill, optional net_id, rectangular, locked, tented [top,bottom], mask_expansion, paste_expansion. Via requires multi and net_id. Line takes 2 points. Arc takes center, radius handle, start and end rays, optional clockwise. Mechanical cutout takes polygon vertices, slot takes endpoints and width. Keepout restrictions [tracks,vias,smd,through,copper] flags. Use null item to delete.",vec!["expected_revision","item"]),
+        ("eda.pcb_edit_primitive","Place or replace a PCB object in native integer units. Supply object_id for edit/delete. item contains kind (pad, via, line, arc, keepout_track, keepout_arc, keepout_fill, keepout_region, cutout, slot, text, dimension, mask, paste), face (top, bottom, multi, top_overlay, bottom_overlay, mechanical), points [{x,y}], width, height, drill, optional net_id, rectangular, locked, tented [top,bottom], mask_expansion, paste_expansion. Via requires multi and net_id. Line takes 2 points. Arc takes center, radius handle, start and end rays, optional clockwise. Text takes text, rotation, mirror_x, mirror_y. Dimension takes 2 references and offset point. Mechanical cutout takes polygon vertices, slot takes endpoints and width. Keepout restrictions [tracks,vias,smd,through,copper] flags. Use null item to delete.",vec!["expected_revision","item"]),
         ("eda.pcb_set_fixed_copper","Place or replace a fixed copper fill (opposite corners) or solid region (simple open vertex list). Use native integer coordinates. Omitted net and lock default to No Net and unlocked.",vec!["expected_revision","kind","layer","vertices"]),
         ("eda.pcb_remove_fixed_copper","Remove one unlocked fill or solid region.",vec!["expected_revision","object_id"]),
         ("eda.pcb_set_polygons","Replace all polygon definitions in board.pours.polygons using native units. Optional pattern uses mode solid/hatched/outline, hatch grid45/grid90/horizontal/vertical, track_width, grid_size and min_length. Derived copper rebuilds automatically.",vec!["expected_revision","polygons"]),
@@ -482,6 +501,9 @@ fn response_result(response: Response) -> CallToolResult {
 
 impl EdaMcp {
     fn call(&self, name: &str, mut args: Map<String, Value>) -> Result<CallToolResult, String> {
+        if name == "eda.pcb_edit_primitive" && !args.contains_key("item") {
+            return Err("Missing item (explicit null required for deletion)".into());
+        }
         let response = match name {
  "eda.generic_preview"=>{
     let spec:eda_engine::generic::Spec=serde_json::from_value(args.remove("spec").ok_or("missing spec")?).map_err(|e|e.to_string())?;

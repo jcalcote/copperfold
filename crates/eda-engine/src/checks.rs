@@ -1431,6 +1431,40 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
             findings.push(open);
         }
     }
+    // Chords are a derived representation. Report the nearest conflict once
+    // for each authored object pair, independent of tessellation density.
+    let arcs: HashSet<_> = state
+        .pcb
+        .board
+        .primitives
+        .iter()
+        .filter(|o| o.kind == eda_model::primitive::Kind::Arc)
+        .map(|o| o.id)
+        .collect();
+    if !arcs.is_empty() {
+        let mut closest: HashMap<_, Finding> = HashMap::new();
+        let mut other = Vec::new();
+        for mut f in findings {
+            if f.object_ids.iter().any(|id| arcs.contains(id))
+                && matches!(
+                    f.rule_id.as_str(),
+                    "DRC_CLEARANCE" | "DRC_DRILL_COPPER" | "DRC_BOARD_EDGE"
+                )
+            {
+                f.object_ids.sort_unstable();
+                let entry = closest
+                    .entry((f.rule_id.clone(), f.object_ids.clone()))
+                    .or_insert_with(|| f.clone());
+                if f.measured < entry.measured {
+                    *entry = f;
+                }
+            } else {
+                other.push(f);
+            }
+        }
+        other.extend(closest.into_values());
+        findings = other;
+    }
     findings.sort_by(|a, b| {
         a.rule_id
             .cmp(&b.rule_id)

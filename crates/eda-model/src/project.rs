@@ -141,7 +141,7 @@ impl AssemblyOutput {
     }
 }
 impl OutputJob {
-    pub const GERBER_LAYERS: [&'static str; 9] = [
+    pub const GERBER_LAYERS: [&'static str; 10] = [
         "top_copper",
         "bottom_copper",
         "top_mask",
@@ -151,6 +151,7 @@ impl OutputJob {
         "bottom_silkscreen",
         "top_silkscreen",
         "board_outline",
+        "mechanical_1",
     ];
 
     pub fn valid_layers(layers: &[String]) -> bool {

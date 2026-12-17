@@ -64,6 +64,7 @@ pub fn openings(
         }
     }
     append_drawn_windows(state, layer, false, &Default::default(), &mut apertures);
+    apertures.extend(free_windows(state, layer, false));
     apertures
 }
 
@@ -126,9 +127,25 @@ pub fn variant_paste_openings(
         }
     });
     append_drawn_windows(state, layer, true, &omitted, &mut apertures);
+    apertures.extend(free_windows(state, layer, true));
     apertures
 }
 
+fn free_windows(
+    state: &ProjectState,
+    layer: u64,
+    paste: bool,
+) -> impl Iterator<Item = Copper> + '_ {
+    use eda_model::primitive::Kind;
+    let kind = if paste { Kind::Paste } else { Kind::Mask };
+    state
+        .pcb
+        .board
+        .primitives
+        .iter()
+        .filter(move |p| p.kind == kind && p.layers() == layer)
+        .map(crate::primitive::pad)
+}
 pub fn process_artwork(
     state: &ProjectState,
     layer: u64,

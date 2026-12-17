@@ -514,7 +514,16 @@ pub fn generate(
         };
         let art = crate::artwork::placed(state);
         for layer in &state.output_job.gerber_layers {
-            let mut items = if layer == "board_outline" {
+            let mut items = if layer == "mechanical_1" {
+                crate::legend::drawing(state, eda_model::primitive::Face::Mechanical)
+                    .into_iter()
+                    .map(|s| Item::Draw {
+                        width: s.width,
+                        from: s.from,
+                        to: s.to,
+                    })
+                    .collect()
+            } else if layer == "board_outline" {
                 outline_items(state)
             } else if matches!(layer.as_str(), "top_silkscreen" | "bottom_silkscreen") {
                 crate::legend::strokes(state, layer == "bottom_silkscreen")

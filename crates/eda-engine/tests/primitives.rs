@@ -302,3 +302,117 @@ fn physical_voids_and_rounded_outline() {
     }));
     reopen(&e);
 }
+#[test]
+fn layer_marks_are_independent_of_copper_and_survive_undo() {
+    let mut e = board();
+    let old = geometry::copper(e.snapshot()).len();
+    let mask = Primitive {
+        kind: Kind::Mask,
+        face: Face::Bottom,
+        points: vec![at(6, 24)],
+        width: 800000,
+        height: 400000,
+        rectangular: true,
+        ..Default::default()
+    };
+    let m = place(&mut e, mask.clone());
+    let p = place(
+        &mut e,
+        Primitive {
+            kind: Kind::Paste,
+            face: Face::Top,
+            ..mask
+        },
+    );
+    let text = Primitive {
+        kind: Kind::Text,
+        face: Face::BottomOverlay,
+        points: vec![at(9, 26)],
+        width: 55000,
+        height: 390000,
+        text: "REV 2".into(),
+        mirror_x: true,
+        ..Default::default()
+    };
+    let t = place(&mut e, text);
+    let dim = place(
+        &mut e,
+        Primitive {
+            kind: Kind::Dimension,
+            face: Face::Mechanical,
+            points: vec![at(0, 0), at(50, 0), at(20, -3)],
+            height: 393701,
+            width: 50000,
+            ..Default::default()
+        },
+    );
+    let s = e.snapshot();
+    let copper = geometry::copper(s);
+    assert_eq!(copper.len(), old);
+    for bit in [1, 2] {
+        let mask = solder_mask::openings(s, &copper, bit, 0);
+        assert_eq!(mask.iter().any(|c| c.object_id == m), bit == 2);
+        let paste = solder_mask::paste_openings(s, &copper, bit, 0);
+        assert_eq!(paste.iter().any(|c| c.object_id == p), bit == 1);
+        assert!(!paste.iter().any(|c| c.object_id == m));
+    }
+    let ink = eda_engine::legend::strokes(s, true)
+        .into_iter()
+        .filter(|l| l.owner == t)
+        .collect::<Vec<_>>();
+    assert!(!ink.is_empty() && ink.iter().all(|l| l.to.x < l.from.x));
+    let lines = eda_engine::legend::drawing(s, Face::Mechanical);
+    assert!(lines.iter().all(|l| l.owner == dim));
+    assert!(lines.len() > 20);
+    reopen(&e);
+    e.execute(
+        e.revision(),
+        Command::Undo {
+            transaction_id: e.undo_tip().unwrap(),
+        },
+    )
+    .unwrap();
+    assert!(eda_engine::legend::drawing(e.snapshot(), Face::Mechanical).is_empty());
+    e.execute(
+        e.revision(),
+        Command::Redo {
+            transaction_id: e.redo_tip().unwrap(),
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        eda_engine::legend::drawing(e.snapshot(), Face::Mechanical).len(),
+        lines.len()
+    );
+}
+#[test]
+fn arc_clearance_is_one_finding_per_object_pair() {
+    let mut e = board();
+    let a = place(
+        &mut e,
+        Primitive {
+            kind: Kind::Arc,
+            points: vec![at(10, 25), at(12, 25), at(12, 25), at(12, 25)],
+            width: 120000,
+            ..Default::default()
+        },
+    );
+    let b = place(
+        &mut e,
+        Primitive {
+            kind: Kind::Line,
+            points: vec![at(7, 25), at(13, 25)],
+            width: 120000,
+            ..Default::default()
+        },
+    );
+    let findings = eda_engine::checks::drc(e.snapshot());
+    let hits: Vec<_> = findings
+        .iter()
+        .filter(|f| {
+            f.rule_id == "DRC_CLEARANCE" && f.object_ids.contains(&a) && f.object_ids.contains(&b)
+        })
+        .collect();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].measured, Some(0));
+}

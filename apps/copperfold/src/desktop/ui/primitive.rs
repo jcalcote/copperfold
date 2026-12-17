@@ -21,6 +21,10 @@ fn label(k: Kind) -> &'static str {
         Kind::Pad => "Pad",
         Kind::Cutout => "Define Board Cutout",
         Kind::Slot => "Routed Slot",
+        Kind::Mask => "Solder Mask Opening",
+        Kind::Paste => "Paste Mask Opening",
+        Kind::Dimension => "Linear Dimension",
+        Kind::Text => "String",
         Kind::Via => "Via",
         Kind::KeepoutArc => "Arc",
         Kind::KeepoutTrack => "Track",
@@ -47,6 +51,46 @@ fn optional(ui: &mut egui::Ui, name: &str, v: &mut Option<i64>) {
 }
 fn fields(ui: &mut egui::Ui, s: &ProjectState, o: &mut Primitive) {
     ui.strong(label(o.kind));
+    if o.annotation() || o.aperture() {
+        if o.kind == Kind::Text {
+            ui.text_edit_singleline(&mut o.text);
+            ui.horizontal_wrapped(|ui| {
+                for (side, name) in [
+                    (Face::TopOverlay, "Top Overlay"),
+                    (Face::BottomOverlay, "Bottom Overlay"),
+                    (Face::Mechanical, "Mechanical 1"),
+                ] {
+                    if ui.selectable_value(&mut o.face, side, name).changed() {
+                        o.mirror_x = side == Face::BottomOverlay;
+                    }
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut o.mirror_x, "Mirror X");
+                ui.checkbox(&mut o.mirror_y, "Mirror Y");
+            });
+            if ui.button(format!("Rotate · {}°", o.rotation)).clicked() {
+                o.rotation = (o.rotation + 90) % 360;
+            }
+            ui.small("A–Z, numbers, space and + - * / . _ ?");
+        } else if o.aperture() {
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut o.face, Face::Top, "Top");
+                ui.selectable_value(&mut o.face, Face::Bottom, "Bottom");
+            });
+            ui.checkbox(&mut o.rectangular, "Rectangular");
+        } else {
+            ui.label("Mechanical 1 · aligned distance in mm");
+        }
+        length(ui, "Height", &mut o.height);
+        length(
+            ui,
+            if o.aperture() { "Width" } else { "Stroke" },
+            &mut o.width,
+        );
+        ui.checkbox(&mut o.locked, "Locked");
+        return;
+    }
     if o.cut() {
         if o.kind == Kind::Slot {
             length(ui, "Slot width", &mut o.width);
@@ -156,6 +200,13 @@ fn fields(ui: &mut egui::Ui, s: &ProjectState, o: &mut Primitive) {
 }
 fn preview(p: &egui::Painter, v: &View, o: &Primitive) {
     let Some(&a) = o.points.first() else { return };
+    if o.annotation() {
+        paint_annotation(p, v, o, Color32::YELLOW);
+        for q in &o.points {
+            p.circle_filled(v.screen(*q), 3., Color32::YELLOW);
+        }
+        return;
+    }
     if o.stroke() || o.keepout() || o.cut() {
         paint(p, v, o, Color32::YELLOW);
         for pt in &o.points {
@@ -217,6 +268,12 @@ fn paint(p: &egui::Painter, v: &View, o: &Primitive, color: Color32) {
     }
 }
 fn hit(o: &Primitive, v: &View, pos: Pos2) -> bool {
+    if o.annotation() {
+        return eda_engine::legend::marks(o).into_iter().any(|l| {
+            segment_distance([screen_pt(v, l.from), screen_pt(v, l.to)], pos)
+                < 4. + l.width as f32 / NATIVE_PER_MM * v.camera.scale / 2.
+        });
+    }
     if o.stroke() || o.keepout() || o.cut() {
         if o.region() {
             let path = o.path();
@@ -236,6 +293,39 @@ fn hit(o: &Primitive, v: &View, pos: Pos2) -> bool {
     Rect::from_center_size(v.screen(o.points[0]), size)
         .expand(3.)
         .contains(pos)
+}
+fn screen_pt(v: &View, q: eda_engine::geometry::P) -> Pos2 {
+    v.screen(Point::new(q.x.round() as i64, q.y.round() as i64))
+}
+fn paint_annotation(p: &egui::Painter, v: &View, o: &Primitive, color: Color32) {
+    for l in eda_engine::legend::marks(o) {
+        draw_track_segment(
+            p,
+            [screen_pt(v, l.from), screen_pt(v, l.to)],
+            (l.width as f32 / NATIVE_PER_MM * v.camera.scale).max(1.),
+            color,
+        );
+    }
+}
+pub(super) fn drawings(p: &egui::Painter, s: &ProjectState, v: &View) {
+    for o in s
+        .pcb
+        .board
+        .primitives
+        .iter()
+        .filter(|o| o.layers() == 0 && !o.cut())
+    {
+        let color = match o.face {
+            Face::Mechanical => Color32::from_rgb(210, 130, 255),
+            Face::BottomOverlay => Color32::LIGHT_BLUE,
+            _ => Color32::LIGHT_YELLOW,
+        };
+        if o.annotation() {
+            paint_annotation(p, v, o, color);
+        } else if o.stroke() {
+            paint(p, v, o, color);
+        }
+    }
 }
 pub(super) fn draw(p: &egui::Painter, s: &ProjectState, v: &View, options: PcbViewOptions) {
     for o in s
@@ -270,9 +360,7 @@ pub(super) fn draw(p: &egui::Painter, s: &ProjectState, v: &View, options: PcbVi
         let color = match o.face {
             Face::Top if options.top => options.net_color(Layer::TopCopper, o.net_id),
             Face::Bottom if options.bottom => options.net_color(Layer::BottomCopper, o.net_id),
-            Face::Mechanical => Color32::from_rgb(210, 130, 255),
-            Face::TopOverlay => Color32::LIGHT_YELLOW,
-            Face::BottomOverlay => Color32::LIGHT_BLUE,
+
             _ => continue,
         };
         paint(p, v, o, color);
@@ -301,7 +389,16 @@ impl DesktopApp {
                 }
             }
         });
-        for k in [Kind::Pad, Kind::Via, Kind::Line, Kind::Arc] {
+        for k in [
+            Kind::Pad,
+            Kind::Via,
+            Kind::Line,
+            Kind::Arc,
+            Kind::Text,
+            Kind::Dimension,
+            Kind::Mask,
+            Kind::Paste,
+        ] {
             if ui.button(label(k)).clicked() {
                 self.start_primitive(k);
                 ui.close();
@@ -317,6 +414,28 @@ impl DesktopApp {
             face: face(self.layer),
             ..Default::default()
         };
+        if item.aperture() {
+            item.rectangular = true;
+            let side = usize::from(item.face == Face::Bottom);
+            if k == Kind::Mask {
+                self.mask_visible[side] = true;
+            } else {
+                self.paste_visible[side] = true;
+            }
+        }
+        if item.annotation() {
+            item.width = 59055;
+            item.height = 393701;
+            item.face = if k == Kind::Dimension {
+                Face::Mechanical
+            } else if self.layer == Layer::TopCopper {
+                Face::TopOverlay
+            } else {
+                Face::BottomOverlay
+            };
+            item.mirror_x = item.face == Face::BottomOverlay;
+            item.text = "TEXT".into();
+        }
         if item.cut() {
             item.face = Face::Mechanical;
             item.width = 393701;
@@ -367,6 +486,14 @@ impl DesktopApp {
             return false;
         }
         fields(ui, s, o);
+        if o.aperture() {
+            let side = usize::from(o.face == Face::Bottom);
+            if o.kind == Kind::Mask {
+                self.mask_visible[side] = true;
+            } else {
+                self.paste_visible[side] = true;
+            }
+        }
         if self.primitive.placing {
             if self.placement_paused && ui.button("Resume placement").clicked() {
                 self.placement_paused = false;
@@ -395,7 +522,22 @@ impl DesktopApp {
         true
     }
     fn commit_primitive(&mut self, object_id: Option<Id>, item: Option<Primitive>) -> bool {
-        if item.as_ref().is_some_and(|p| !p.valid()) {
+        if let Some(o) = &item
+            && !o.valid()
+        {
+            if o.keepout() && !o.restrictions.contains(&true) {
+                self.status = "Select at least one keepout restriction".into();
+                return false;
+            }
+            if o.kind == Kind::Text {
+                self.status =
+                    "Check text characters and make height larger than stroke width".into();
+                return false;
+            }
+            if o.region() {
+                self.status="Invalid profile · avoid crossings and repeats · Backspace removes the last point".into();
+                return false;
+            }
             self.status = "Invalid geometry · check dimensions, hole and layer".into();
             return false;
         }
@@ -431,11 +573,30 @@ impl DesktopApp {
             if key(egui::Key::Backspace) {
                 self.primitive.draft.as_mut().unwrap().points.pop();
             }
+            if let Some(o) = self.primitive.draft.as_mut()
+                && o.kind == Kind::Text
+            {
+                if key(egui::Key::X) {
+                    o.mirror_x = !o.mirror_x;
+                }
+                if key(egui::Key::Y) {
+                    o.mirror_y = !o.mirror_y;
+                }
+                if key(egui::Key::Space) {
+                    o.rotation = (o.rotation
+                        + if ui.input(|i| i.modifiers.shift) {
+                            270
+                        } else {
+                            90
+                        })
+                        % 360;
+                }
+            }
             if key(egui::Key::Space) {
                 let o = self.primitive.draft.as_mut().unwrap();
                 if o.arc() {
                     o.clockwise = !o.clockwise;
-                } else if o.kind == Kind::Pad {
+                } else if o.kind == Kind::Pad || o.aperture() {
                     std::mem::swap(&mut o.width, &mut o.height);
                 }
             }
@@ -501,6 +662,8 @@ impl DesktopApp {
                     }
                     if item.points.len() < item.anchors() {
                         self.status = match (item.kind, item.points.len()) {
+                            (Kind::Dimension, 1) => "Choose second reference",
+                            (Kind::Dimension, 2) => "Set dimension line offset",
                             (Kind::Arc, 1) => "Set radius",
                             (Kind::Arc, 2) => "Set start angle",
                             (Kind::Arc, 3) => "Set end angle · Space reverses direction",
@@ -533,9 +696,21 @@ impl DesktopApp {
             } else {
                 r.hover_pos()
             };
+            let visible = |o: &Primitive| {
+                let side = usize::from(o.face == Face::Bottom);
+                match o.kind {
+                    Kind::Mask => self.mask_visible[side],
+                    Kind::Paste => self.paste_visible[side],
+                    _ => {
+                        o.layers() == 0
+                            || o.face == Face::Multi
+                            || (o.face == face(self.layer) && self.pick_layer(self.layer))
+                    }
+                }
+            };
             let handle = pos.and_then(|q| {
                 self.primitive.original.as_ref().and_then(|o| {
-                    (o.stroke() || o.keepout() || o.cut())
+                    (o.stroke() || o.keepout() || o.cut() || o.annotation())
                         .then(|| {
                             o.points
                                 .iter()
@@ -545,13 +720,24 @@ impl DesktopApp {
                         .flatten()
                 })
             });
+            let picked = pos.and_then(|q| {
+                s.pcb
+                    .board
+                    .primitives
+                    .iter()
+                    .find(|o| handle.is_some_and(|h| h.0 == o.id))
+                    .or_else(|| {
+                        s.pcb
+                            .board
+                            .primitives
+                            .iter()
+                            .rev()
+                            .find(|o| visible(o) && hit(o, v, q))
+                    })
+            });
             self.primitive = Editor::default();
             if let Some(pos) = pos
-                && let Some(o) = s.pcb.board.primitives.iter().rev().find(|o| {
-                    handle.is_some_and(|h| h.0 == o.id)
-                        || (o.layers() == 0 || o.face == Face::Multi || o.face == face(self.layer))
-                            && hit(o, v, pos)
-                })
+                && let Some(o) = picked
             {
                 self.selection.replace(None);
                 self.fixed = Default::default();
