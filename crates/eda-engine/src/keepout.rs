@@ -59,8 +59,9 @@ fn intersects(shape: Shape, polygon: &[P]) -> bool {
 /// envelope uses the same local bounds as native placement and selection.
 pub fn violations(state: &ProjectState, copper: &[Copper]) -> Vec<(Id, Id, Point)> {
     let areas = placed(state);
+    let mut manual = board_violations(state, copper);
     if areas.is_empty() {
-        return Vec::new();
+        return manual;
     }
     let tracks: HashSet<_> = state.pcb.tracks.iter().map(|t| t.id).collect();
     let vias: HashSet<_> = state.pcb.vias.iter().map(|v| v.id).collect();
@@ -106,6 +107,88 @@ pub fn violations(state: &ProjectState, copper: &[Copper]) -> Vec<(Id, Id, Point
                         Point::new(a.x.max(b.x), a.y.max(b.y)).into(),
                     ),
                 );
+            }
+        }
+    }
+    manual.extend(hits);
+    manual
+}
+
+use eda_model::primitive::{Kind, Primitive};
+pub(crate) fn areas(o: &Primitive) -> Vec<Vec<[f64; 2]>> {
+    let path = o.path();
+    if o.region() {
+        let mut ring: Vec<_> = path.iter().map(|p| [p.x as f64, p.y as f64]).collect();
+        if crate::pours::area(&ring) < 0. {
+            ring.reverse()
+        }
+        return vec![ring];
+    }
+    path.windows(2)
+        .map(|w| {
+            crate::pours::envelope(
+                Shape::Capsule(w[0].into(), w[1].into(), o.width as f64 / 2.),
+                0.,
+            )
+        })
+        .collect()
+}
+fn rings(o: &Primitive) -> impl Iterator<Item = Vec<P>> {
+    areas(o)
+        .into_iter()
+        .map(|r| r.into_iter().map(|[x, y]| P { x, y }).collect())
+}
+pub(crate) fn blocks_track(s: &ProjectState, shape: Shape, mask: u64) -> bool {
+    s.pcb
+        .board
+        .primitives
+        .iter()
+        .filter(|o| o.keepout() && o.restrictions[0] && o.layers() & mask != 0)
+        .any(|o| rings(o).any(|r| intersects(shape, &r)))
+}
+fn board_violations(s: &ProjectState, copper: &[Copper]) -> Vec<(Id, Id, Point)> {
+    let mut hits = vec![];
+    let mut seen = HashSet::new();
+    for o in s.pcb.board.primitives.iter().filter(|o| o.keepout()) {
+        let paths = rings(o).collect::<Vec<_>>();
+        for c in copper.iter().filter(|c| c.layers & o.layers() != 0) {
+            let id = c.object_id;
+            let category = if s.pcb.vias.iter().any(|v| v.id == id) {
+                1
+            } else if s.pcb.pads.iter().any(|p| p.id == id)
+                || s.pcb
+                    .board
+                    .primitives
+                    .iter()
+                    .any(|p| p.id == id && p.kind == Kind::Pad)
+            {
+                if c.drill.is_some() { 3 } else { 2 }
+            } else {
+                0
+            };
+            if o.restrictions[category]
+                && paths.iter().any(|r| intersects(c.shape, r))
+                && seen.insert((o.id, id))
+            {
+                hits.push((o.id, id, c.shape.center()));
+            }
+        }
+        if o.restrictions[4] {
+            for f in s
+                .pcb
+                .board
+                .fixed_copper
+                .iter()
+                .filter(|f| f.bit() & o.layers() != 0)
+            {
+                if paths.iter().any(|r| {
+                    crate::fixed_copper::meets(
+                        &crate::fixed_copper::outline(f),
+                        std::slice::from_ref(r),
+                    )
+                }) {
+                    hits.push((o.id, f.id, f.vertices[0]));
+                }
             }
         }
     }

@@ -452,7 +452,7 @@ pub(crate) fn settle_route(
         .iter()
         .any(|(_, id, _)| new_ids.contains(id))
     {
-        return Err(EngineError::SlideBlocked("Footprint keepout"));
+        return Err(EngineError::SlideBlocked("PCB keepout"));
     }
     let holes = crate::geometry::nonplated_holes(state);
     for part in all.iter().filter(|s| new_ids.contains(&s.object_id)) {

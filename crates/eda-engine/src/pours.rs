@@ -260,6 +260,18 @@ fn build(s: &ProjectState) -> Vec<Island> {
             };
             cuts.extend(offset(&vec![island.contours.clone()], distance));
         }
+        for k in pcb
+            .board
+            .primitives
+            .iter()
+            .filter(|o| o.keepout() && o.restrictions[4] && o.layers() & bit != 0)
+        {
+            let areas = crate::keepout::areas(k)
+                .into_iter()
+                .map(|r| vec![r])
+                .collect();
+            cuts.extend(offset(&areas, clearance));
+        }
         for k in crate::keepout::placed(s) {
             if k.layers & bit != 0 && k.rules.pours {
                 cuts.push(vec![ring(&k.contour)]);

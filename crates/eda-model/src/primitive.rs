@@ -9,6 +9,10 @@ pub enum Kind {
     Via,
     Line,
     Arc,
+    KeepoutTrack,
+    KeepoutArc,
+    KeepoutFill,
+    KeepoutRegion,
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -33,6 +37,8 @@ pub struct Primitive {
     pub width: i64,
     pub height: i64,
     pub drill: i64,
+    /// Tracks, vias, SMD pads, plated pads, copper areas.
+    pub restrictions: [bool; 5],
     pub clockwise: bool,
     pub rectangular: bool,
     pub mask_expansion: Option<i64>,
@@ -59,6 +65,17 @@ impl Primitive {
             return false;
         }
         match self.kind {
+            Kind::KeepoutTrack | Kind::KeepoutArc | Kind::KeepoutFill | Kind::KeepoutRegion => {
+                (self.kind != Kind::KeepoutFill || self.points.len() == 2)
+                    && self.layers() != 0
+                    && self.net_id.is_none()
+                    && self.restrictions.contains(&true)
+                    && if self.region() {
+                        self.simple_region()
+                    } else {
+                        self.valid_path()
+                    }
+            }
             Kind::Via => {
                 self.points.len() == 1
                     && self.net_id.is_some()
@@ -103,13 +120,41 @@ impl crate::Pcb {
 }
 
 impl Primitive {
+    pub fn keepout(&self) -> bool {
+        matches!(
+            self.kind,
+            Kind::KeepoutTrack | Kind::KeepoutArc | Kind::KeepoutFill | Kind::KeepoutRegion
+        )
+    }
+    pub fn region(&self) -> bool {
+        matches!(self.kind, Kind::KeepoutRegion | Kind::KeepoutFill)
+    }
+    pub fn polygon(&self) -> bool {
+        self.kind == Kind::KeepoutRegion
+    }
+    fn simple_region(&self) -> bool {
+        let vertices = self.path();
+        crate::pcb::FixedCopper {
+            id: self.id,
+            layer: crate::Layer::TopCopper,
+            vertices,
+            locked: false,
+            kind: crate::pcb::CopperKind::Region,
+            net_id: None,
+        }
+        .valid_geometry()
+    }
+    pub fn arc(&self) -> bool {
+        matches!(self.kind, Kind::Arc | Kind::KeepoutArc)
+    }
     pub fn stroke(&self) -> bool {
         matches!(self.kind, Kind::Line | Kind::Arc)
     }
     pub fn anchors(&self) -> usize {
         match self.kind {
-            Kind::Line => 2,
-            Kind::Arc => 4,
+            Kind::KeepoutFill | Kind::KeepoutTrack | Kind::Line => 2,
+            Kind::KeepoutRegion => usize::MAX,
+            Kind::Arc | Kind::KeepoutArc => 4,
             _ => 1,
         }
     }
@@ -123,7 +168,10 @@ impl Primitive {
     /// Center, radius handle, start ray, end ray. Coincident rays describe a circle.
     pub fn path(&self) -> Vec<Point> {
         use std::f64::consts::TAU;
-        if self.kind != Kind::Arc || self.points.len() < 2 {
+        if self.kind == Kind::KeepoutFill && self.points.len() == 2 {
+            return crate::pcb::FixedCopper::rectangle(self.points[0], self.points[1]);
+        }
+        if !self.arc() || self.points.len() < 2 {
             return self.points.clone();
         }
         let c = self.points[0];

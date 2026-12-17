@@ -162,7 +162,7 @@ pub(super) fn validate(original: &ProjectState, trial: &ProjectState, ids: &[Id]
         .iter()
         .any(|(_, id, _)| changed.contains(id))
     {
-        return Err(blocked("Footprint keepout"));
+        return Err(blocked("PCB keepout"));
     }
     let holes = crate::geometry::nonplated_holes(trial);
     if trial.pcb.vias.iter().any(|v| changed.contains(&v.id)) {

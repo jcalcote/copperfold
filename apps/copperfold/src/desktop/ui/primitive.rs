@@ -20,6 +20,10 @@ fn label(k: Kind) -> &'static str {
     match k {
         Kind::Pad => "Pad",
         Kind::Via => "Via",
+        Kind::KeepoutArc => "Arc",
+        Kind::KeepoutTrack => "Track",
+        Kind::KeepoutFill => "Fill",
+        Kind::KeepoutRegion => "Region",
         Kind::Line => "Line",
         Kind::Arc => "Arc (Center)",
     }
@@ -59,6 +63,32 @@ fn fields(ui: &mut egui::Ui, s: &ProjectState, o: &mut Primitive) {
             optional(ui, "Override paste expansion", &mut o.paste_expansion);
         }
     }
+    if o.keepout() {
+        ui.label("Restricted for Layer");
+        ui.horizontal_wrapped(|ui| {
+            ui.selectable_value(&mut o.face, Face::Multi, "All");
+            ui.selectable_value(&mut o.face, Face::Top, "Top");
+            ui.selectable_value(&mut o.face, Face::Bottom, "Bottom");
+        });
+        ui.strong("Keepout Restrictions");
+        for (flag, label) in o.restrictions.iter_mut().zip([
+            "Tracks",
+            "Vias",
+            "SMD pads",
+            "Through-hole pads",
+            "Copper areas",
+        ]) {
+            ui.checkbox(flag, label);
+        }
+        if o.arc() {
+            ui.checkbox(&mut o.clockwise, "Clockwise");
+        }
+        if !o.region() {
+            length(ui, "Width", &mut o.width);
+        }
+        ui.checkbox(&mut o.locked, "Locked");
+        return;
+    }
     if o.stroke() {
         ui.horizontal_wrapped(|ui| {
             for (f, l) in [
@@ -71,7 +101,7 @@ fn fields(ui: &mut egui::Ui, s: &ProjectState, o: &mut Primitive) {
                 ui.selectable_value(&mut o.face, f, l);
             }
         });
-        if o.kind == Kind::Arc {
+        if o.arc() {
             ui.checkbox(&mut o.clockwise, "Clockwise");
         }
     }
@@ -116,7 +146,7 @@ fn fields(ui: &mut egui::Ui, s: &ProjectState, o: &mut Primitive) {
 }
 fn preview(p: &egui::Painter, v: &View, o: &Primitive) {
     let Some(&a) = o.points.first() else { return };
-    if o.stroke() {
+    if o.stroke() || o.keepout() {
         paint(p, v, o, Color32::YELLOW);
         for pt in &o.points {
             p.circle_filled(v.screen(*pt), 3., Color32::YELLOW);
@@ -152,19 +182,41 @@ fn preview(p: &egui::Painter, v: &View, o: &Primitive) {
     }
 }
 fn paint(p: &egui::Painter, v: &View, o: &Primitive, color: Color32) {
-    let pts = o.path().iter().map(|pt| v.screen(*pt)).collect::<Vec<_>>();
+    let mut pts = o.path().iter().map(|pt| v.screen(*pt)).collect::<Vec<_>>();
+    if o.region() && pts.len() >= 3 {
+        if eda_engine::board_shape::valid_outline(&o.path()) {
+            p.add(egui::Shape::mesh(board_fill(
+                &pts,
+                color.gamma_multiply(0.22),
+            )));
+        }
+        pts.push(pts[0]);
+    }
     if pts.len() > 1 {
         p.add(egui::Shape::line(
             pts,
             Stroke::new(
-                (o.width as f32 / NATIVE_PER_MM * v.camera.scale).max(1.),
+                if o.region() {
+                    1.5
+                } else {
+                    (o.width as f32 / NATIVE_PER_MM * v.camera.scale).max(1.)
+                },
                 color,
             ),
         ));
     }
 }
 fn hit(o: &Primitive, v: &View, pos: Pos2) -> bool {
-    if o.stroke() {
+    if o.stroke() || o.keepout() {
+        if o.region() {
+            let path = o.path();
+            if eda_engine::geometry::inside_polygon(
+                v.native(pos, 0.).into(),
+                &path.iter().copied().map(Into::into).collect::<Vec<_>>(),
+            ) {
+                return true;
+            }
+        }
         return o.path().windows(2).any(|w| {
             segment_distance([v.screen(w[0]), v.screen(w[1])], pos)
                 < 4. + o.width as f32 / NATIVE_PER_MM * v.camera.scale / 2.
@@ -176,7 +228,22 @@ fn hit(o: &Primitive, v: &View, pos: Pos2) -> bool {
         .contains(pos)
 }
 pub(super) fn draw(p: &egui::Painter, s: &ProjectState, v: &View, options: PcbViewOptions) {
-    for o in s.pcb.board.primitives.iter().filter(|o| o.stroke()) {
+    for o in s
+        .pcb
+        .board
+        .primitives
+        .iter()
+        .filter(|o| o.stroke() || o.keepout())
+    {
+        if o.keepout() {
+            if o.face == Face::Multi
+                || (options.top && o.face == Face::Top)
+                || (options.bottom && o.face == Face::Bottom)
+            {
+                paint(p, v, o, Color32::from_rgb(245, 90, 215));
+            }
+            continue;
+        }
         let color = match o.face {
             Face::Top if options.top => options.net_color(Layer::TopCopper, o.net_id),
             Face::Bottom if options.bottom => options.net_color(Layer::BottomCopper, o.net_id),
@@ -190,6 +257,19 @@ pub(super) fn draw(p: &egui::Painter, s: &ProjectState, v: &View, options: PcbVi
 }
 impl DesktopApp {
     pub(super) fn primitive_menu(&mut self, ui: &mut egui::Ui) {
+        ui.menu_button("Keepout", |ui| {
+            for k in [
+                Kind::KeepoutTrack,
+                Kind::KeepoutArc,
+                Kind::KeepoutFill,
+                Kind::KeepoutRegion,
+            ] {
+                if ui.button(label(k)).clicked() {
+                    self.start_primitive(k);
+                    ui.close();
+                }
+            }
+        });
         for k in [Kind::Pad, Kind::Via, Kind::Line, Kind::Arc] {
             if ui.button(label(k)).clicked() {
                 self.start_primitive(k);
@@ -206,7 +286,11 @@ impl DesktopApp {
             face: face(self.layer),
             ..Default::default()
         };
-        if item.stroke() {
+        if item.keepout() {
+            item.restrictions = [true; 5];
+            item.face = Face::Multi;
+        }
+        if item.stroke() || item.keepout() {
             item.width = 118110;
         }
         if k == Kind::Via {
@@ -314,7 +398,7 @@ impl DesktopApp {
             }
             if key(egui::Key::Space) {
                 let o = self.primitive.draft.as_mut().unwrap();
-                if o.kind == Kind::Arc {
+                if o.arc() {
                     o.clockwise = !o.clockwise;
                 } else if o.kind == Kind::Pad {
                     std::mem::swap(&mut o.width, &mut o.height);
@@ -356,6 +440,10 @@ impl DesktopApp {
                 return true;
             }
             if r.secondary_clicked() {
+                let o = self.primitive.draft.clone().unwrap();
+                if o.polygon() && o.points.len() >= 3 && !self.commit_primitive(None, Some(o)) {
+                    return true;
+                }
                 self.reset_editor_interaction();
                 self.status = "Select".into();
                 return true;
@@ -369,6 +457,13 @@ impl DesktopApp {
                     || ui.input(|i| i.key_pressed(egui::Key::Enter))
                         && !ui.ctx().text_edit_focused()
                 {
+                    if item.polygon() && item.points.len() >= 4 && item.points[0] == at {
+                        item.points.pop();
+                        if self.commit_primitive(None, Some(item)) {
+                            self.reset_editor_interaction();
+                        }
+                        return true;
+                    }
                     if item.points.len() < item.anchors() {
                         self.status = match (item.kind, item.points.len()) {
                             (Kind::Arc, 1) => "Set radius",
@@ -379,7 +474,7 @@ impl DesktopApp {
                         .into();
                         self.primitive.draft = Some(item);
                     } else {
-                        let chain = item.kind == Kind::Line;
+                        let chain = matches!(item.kind, Kind::Line | Kind::KeepoutTrack);
                         if self.commit_primitive(None, Some(item)) {
                             self.primitive.draft.as_mut().unwrap().points =
                                 if chain { vec![at] } else { vec![] };
@@ -405,7 +500,7 @@ impl DesktopApp {
             };
             let handle = pos.and_then(|q| {
                 self.primitive.original.as_ref().and_then(|o| {
-                    o.stroke()
+                    (o.stroke() || o.keepout())
                         .then(|| {
                             o.points
                                 .iter()

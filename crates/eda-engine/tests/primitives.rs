@@ -163,3 +163,82 @@ fn arcs_preserve_radius_direction_and_net() {
     );
     reopen(&e);
 }
+#[test]
+fn selective_keepout_uses_layer_and_object_type() {
+    let mut e = board();
+    let net = e.snapshot().pcb.nets[0].id;
+    let net_id = Some(net);
+    let via = place(
+        &mut e,
+        Primitive {
+            kind: Kind::Via,
+            face: Face::Multi,
+            points: vec![at(5, 25)],
+            net_id,
+            width: 320000,
+            drill: 120000,
+            ..Default::default()
+        },
+    );
+    let line = place(
+        &mut e,
+        Primitive {
+            kind: Kind::Line,
+            points: vec![at(4, 25), at(10, 25)],
+            net_id,
+            width: 120000,
+            ..Default::default()
+        },
+    );
+    let mut area = Primitive {
+        kind: Kind::KeepoutFill,
+        face: Face::Multi,
+        points: vec![at(3, 23), at(12, 27)],
+        restrictions: [false, true, false, false, false],
+        width: 100000,
+        ..Default::default()
+    };
+    let id = place(&mut e, area.clone());
+    let hits = |e: &Engine| {
+        eda_engine::keepout::violations(e.snapshot(), &geometry::copper(e.snapshot()))
+            .into_iter()
+            .map(|(_, id, _)| id)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(hits(&e), vec![via]);
+    area.restrictions = [true, false, false, false, true];
+    for f in [Face::Bottom, Face::Top] {
+        area.face = f;
+        e.execute(
+            e.revision(),
+            Command::EditPrimitive {
+                object_id: Some(id),
+                item: Some(area.clone()),
+            },
+        )
+        .unwrap();
+        assert_eq!(hits(&e), if f == Face::Top { vec![line] } else { vec![] });
+    }
+    assert!(
+        eda_engine::checks::route_preview_warning(
+            e.snapshot(),
+            net,
+            Layer::TopCopper,
+            100000,
+            at(5, 25),
+            &[at(8, 25)]
+        )
+        .unwrap()
+        .contains("keepout")
+    );
+    let mut z = Polygon::new(
+        Layer::TopCopper,
+        Zone::Pour(net),
+        vec![at(4, 24), at(10, 24), at(10, 26), at(4, 26)],
+    );
+    z.remove_dead = false;
+    e.execute(e.revision(), Command::SetPolygons { polygons: vec![z] })
+        .unwrap();
+    assert!(pours::fill(e.snapshot()).is_empty());
+    reopen(&e);
+}

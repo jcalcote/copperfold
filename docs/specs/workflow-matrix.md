@@ -210,6 +210,13 @@ The supported junction and via drags reshape nearby connected track segments. A 
 - **Design result.** Saved an unassigned top line and a 270° arc crossing existing copper. DRC reported clearance conflicts. Gerbonara parsed 180 top copper objects. Tests check net contact, sweep reversal, bottom overlay separation and native round trip.
 - **Interaction.** Used Place → Line, two clicks and right-click, then Place → Arc (Center), four clicks, Esc and Save All. The cursor preview completed the chosen sweep. Context, alternate keys, handles and other platforms unverified.
 
+### W08-20
+
+**Selective keepouts** · Linux X11 on routed Power IO copy, 2026-12-16. [Altium keepouts](https://www.altium.com/documentation/altium-designer/pcb/object-specific-keepouts) and [scope](pcb-primitives.md).
+
+- **Design result.** Placed an all-layer via-only fill around the added via. One board keepout finding, unchanged top Gerber. Engine tests check tracks remain allowed, top vs bottom enforcement, route warning, pour exclusion and native reopen.
+- **Interaction.** Place → Keepout → Fill, Tab, toggled restrictions, Resume, two clicks, Escape and Save All. Magenta area remained visible. Alternate entries, other shapes and platforms unverified in the GUI.
+
 ### W09-01
 
 **Find open-ended PCB stubs** · Linux, 2026-12-16. [Manufacturing rules](https://www.altium.com/documentation/altium-designer/pcb/design-rule-types/manufacturing) and [board verification](https://www.altium.com/documentation/altium-designer/tutorial/verifying-board-design), public documentation.

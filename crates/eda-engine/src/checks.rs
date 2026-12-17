@@ -675,6 +675,9 @@ pub fn route_preview_warning(
     let mut from = start;
     for &to in bends {
         let track = Shape::Capsule(from.into(), to.into(), width as f64 / 2.0);
+        if crate::keepout::blocks_track(state, track, mask) {
+            return Some("Track keepout");
+        }
         let (inside, distance) = board_distance(track, &outline);
         if !inside || distance < rules.board_edge_clearance as f64 {
             return Some("Board edge clearance");
@@ -909,12 +912,21 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
     }
     findings.extend(crate::keepout::violations(state, &shapes).into_iter().map(
         |(owner, id, at)| {
+            let board = state.pcb.board.primitives.iter().any(|o| o.id == owner);
             located(
                 finding(
-                    "DRC_FOOTPRINT_KEEPOUT",
+                    if board {
+                        "DRC_BOARD_KEEPOUT"
+                    } else {
+                        "DRC_FOOTPRINT_KEEPOUT"
+                    },
                     document_id,
                     vec![owner, id],
-                    "Object enters a restricted footprint region".into(),
+                    if board {
+                        "Object enters a restricted board area".into()
+                    } else {
+                        "Object enters a restricted footprint region".into()
+                    },
                 ),
                 at,
             )
