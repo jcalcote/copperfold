@@ -1162,7 +1162,19 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
         let cut = crate::board_shape::cut_gap(state, shape.shape);
         let inside = inside && cut > 0.;
         let gap = gap.min(cut);
-        if let (Some(required), Some((center, radius))) = (rules.annular_ring, shape.drill) {
+        let ring = if via_ids.contains(&shape.object_id) {
+            rules.annular_ring.max(
+                state
+                    .pcb
+                    .board
+                    .routing
+                    .via_ring_um
+                    .map(eda_model::stack::native_um),
+            )
+        } else {
+            rules.annular_ring
+        };
+        if let (Some(required), Some((center, radius))) = (ring, shape.drill) {
             // A plated slot can consume the annulus at either end.
             let (dx, dy) = match art.bore(shape.object_id, center, radius) {
                 Shape::Capsule(a, b, _) => ((a.x - b.x).abs() / 2., (a.y - b.y).abs() / 2.),

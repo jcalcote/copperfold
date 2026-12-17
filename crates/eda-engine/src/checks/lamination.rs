@@ -56,13 +56,22 @@ pub fn review(pcb: &Pcb, rows: &[StackLayer], include_types: bool) -> Review {
     // Resolve each distinct mask once even on a board with thousands of vias.
     let mut used = BTreeMap::new();
     for via in &pcb.vias {
-        if via.layer_mask != 3 {
-            used.entry(via.layer_mask)
+        if via.layer_mask != 3 || via.micro.is_some() || types.get(&Pair(1, n)) == Some(&true) {
+            used.entry((via.layer_mask, via.micro))
                 .or_insert_with(Vec::new)
                 .push(via.id);
         }
     }
-    for (mask, ids) in used {
+    let mut lasers = std::collections::BTreeSet::new();
+    if include_types {
+        for (&pair, &laser) in &types {
+            if laser {
+                lasers.insert(pair);
+                pairs.remove(&pair);
+            }
+        }
+    }
+    for ((mask, process), ids) in used {
         let mut hits = rows
             .iter()
             .enumerate()
@@ -72,7 +81,15 @@ pub fn review(pcb: &Pcb, rows: &[StackLayer], include_types: bool) -> Review {
             result.invalid = true;
             continue;
         };
-        if end - start + 1 != mask.count_ones() as usize {
+        let pair = Pair(start, end);
+        if process.unwrap_or_else(|| types.get(&pair) == Some(&true)) {
+            if end != start + 1 {
+                result.invalid = true;
+            }
+            lasers.insert(pair);
+            continue;
+        }
+        if mask != 3 && end - start + 1 != mask.count_ones() as usize {
             result.invalid = true;
             continue;
         }
@@ -92,11 +109,10 @@ pub fn review(pcb: &Pcb, rows: &[StackLayer], include_types: bool) -> Review {
             .map(|v| v.position);
         result.warnings.push(f);
     };
+    result.micro = lasers.iter().map(ToString::to_string).collect();
     let mut mechanical = Vec::new();
     for &p in pairs.keys() {
-        if types.get(&p) == Some(&true) {
-            result.micro.push(p.to_string());
-        } else if p != Pair(1, n) {
+        if p != Pair(1, n) {
             mechanical.push(p);
         }
     }

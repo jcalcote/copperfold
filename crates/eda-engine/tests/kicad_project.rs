@@ -264,7 +264,7 @@ fn two_instances_use_their_saved_annotations_and_board_land_patterns() {
 
     // Exercise both orientations with a routed, two-instance variant. Pad K
     // is the global supply, A is explicitly no-connect on both occurrences.
-    fs::write(&project,r#"{"net_settings":{"classes":[{"name":"Default","clearance":0.2}]},"board":{"design_settings":{"drc_exclusions":[["old_thermal|123","review"]],"rules":{"min_clearance":0,"min_hole_clearance":0.24,"min_copper_edge_clearance":0.5,"min_via_diameter":0.3,"min_through_hole_diameter":0.3,"min_track_width":0.1}}}}"#).unwrap();
+    fs::write(&project,r#"{"net_settings":{"classes":[{"name":"Default","clearance":0.2}]},"board":{"design_settings":{"drc_exclusions":[["old_thermal|123","review"]],"rules":{"min_clearance":0,"min_hole_to_hole":0.23,"min_via_annular_width":0.1,"min_hole_clearance":0.24,"min_copper_edge_clearance":0.5,"min_via_diameter":0.3,"min_through_hole_diameter":0.3,"min_track_width":0.1}}}}"#).unwrap();
     fs::write(at("Dual.kicad_dru"),r#"(version 1)(rule tight (constraint clearance (min 0.15mm))(condition "A.memberOfFootprint('D1') && B.memberOfFootprint('D1')"))"#).unwrap();
     for bottom in [false, true] {
         let mut fp = placed(p1, a, "D1", 1, 2)
@@ -360,6 +360,22 @@ fn two_instances_use_their_saved_annotations_and_board_land_patterns() {
         let saved = temp.path().join(format!("mixed-{bottom}/Dual.edaproj"));
         eda_format::project_io::save_all(&saved, &mixed_state).unwrap();
         let loaded = eda_format::project_io::load_project(&saved).unwrap();
+        let review =
+            eda_engine::checks::lamination::review(&loaded.pcb, &loaded.pcb.board.stack, false);
+        assert_eq!(review.micro, ["L1–L2"]);
+        assert!(!review.invalid);
+        let limits = eda_engine::checks::constraints(&loaded);
+        assert_eq!(limits.hole_clearance, Some(mm("0.23")));
+        assert_eq!(limits.drill_copper_clearance, mm("0.24"));
+        assert_eq!(loaded.pcb.board.routing.via_ring_um, Some(100));
+        let mut undersized = loaded.clone();
+        undersized.pcb.vias[1].diameter = mm("0.25");
+        assert!(
+            eda_engine::checks::drc(&undersized)
+                .iter()
+                .any(|f| f.rule_id == "DRC_ANNULAR_RING"
+                    && f.object_ids.contains(&loaded.pcb.vias[1].id))
+        );
         assert_eq!(
             loaded
                 .pcb

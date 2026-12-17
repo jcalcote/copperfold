@@ -85,6 +85,9 @@ pub(super) fn resolve_process(
 ) -> Effective {
     let p = &s.pcb;
     let mut r = base.clone();
+    r.annular_ring = r
+        .annular_ring
+        .max(p.board.routing.via_ring_um.map(native_um));
     r.default_track_width = if let Some(imported) = &p.board.pours.imported_rules
         && !p.applied_constraints.iter().any(|c| {
             c.rule_id == "DRC_TRACK_WIDTH" && (c.scope_kind == "project" || c.scope_id == net)

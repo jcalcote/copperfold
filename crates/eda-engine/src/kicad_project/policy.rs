@@ -393,6 +393,10 @@ pub(super) fn read(
     let clearance = value(minima, "min_clearance")?;
     let drill = value(minima, "min_through_hole_diameter")?;
     let ring = value(minima, "min_via_annular_width")?;
+    p.via_ring_um = ring;
+    if let Some(ring) = ring {
+        notes.insert(format!("Minimum via annular ring: {ring} µm."));
+    }
     if let [Some(width), Some(clearance), Some(drill), Some(ring)] = [width, clearance, drill, ring]
     {
         let name = "KiCad board limits".to_owned();

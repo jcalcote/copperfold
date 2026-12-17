@@ -48,6 +48,9 @@ pub struct Profile {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Policy {
+    /// Applies to routed vias only, independently of a general fabrication profile.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub via_ring_um: Option<u32>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub import_notes: Vec<String>,
     #[serde(skip_serializing_if = "crate::planning::Plan::empty")]
@@ -69,6 +72,9 @@ impl Policy {
     }
     pub fn validate(&self, p: &Pcb) -> Result<(), &'static str> {
         self.planning.validate(p)?;
+        if self.via_ring_um.is_some_and(|v| !(1..=100000).contains(&v)) {
+            return Err("Invalid minimum via annular ring");
+        }
         let mut names = HashSet::new();
         let valid = |n: &str| {
             !n.is_empty() && n.trim() == n && !n.chars().any(char::is_control) && n.len() <= 128
@@ -144,6 +150,9 @@ impl Policy {
 }
 impl Policy {
     pub fn has_limit(&self, id: &str) -> bool {
+        if id == "DRC_ANNULAR_RING" {
+            return self.via_ring_um.is_some();
+        }
         self.rules.iter().any(|r| {
             !r.disabled
                 && match id {

@@ -641,6 +641,22 @@ fn read_pours(
         );
     }
     if !standalone {
+        if let Some(spacing) = rules.get("min_hole_to_hole").filter(|v| !v.is_null()) {
+            let gap = spacing.as_f64().context("Invalid minimum hole spacing")?;
+            ensure!((0.0..=100.0).contains(&gap), "Invalid minimum hole spacing");
+            // Replace the empty-project default in both copies so the next ECO is empty.
+            for constraints in [
+                &mut state.manifest.constraints,
+                &mut state.pcb.applied_constraints,
+            ] {
+                let rule = constraints
+                    .iter_mut()
+                    .find(|c| c.scope_kind == "project" && c.rule_id == "DRC_HOLE_CLEARANCE")
+                    .context("Missing project hole clearance")?;
+                rule.value = gap.to_string();
+                rule.unit = "mm".into();
+            }
+        }
         policy::read(&mut state.pcb, &project, &doc, names, notices)?;
     }
     ensure!(

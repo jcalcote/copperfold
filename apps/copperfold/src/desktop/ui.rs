@@ -2900,7 +2900,12 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                             .iter()
                             .find(|n| n.id == via.net_id)
                             .map_or("?", |n| n.name.as_str());
-                        ui.strong(format!("Via · {net}"));
+                        let process = if state.pcb.board.laser(via) {
+                            "Laser microvia"
+                        } else {
+                            "Mechanical via"
+                        };
+                        ui.strong(format!("{process} · {net}"));
                         ui.label(format!(
                             "Diameter {:.3} mm · Drill {:.3} mm",
                             via.diameter as f32 / NATIVE_PER_MM,
