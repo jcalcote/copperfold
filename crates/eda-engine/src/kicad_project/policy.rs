@@ -408,6 +408,7 @@ pub(super) fn read(
     if let Some(diameter) = diameter {
         p.rules.push(Rule {
             name: "KiCad minimum via diameter".into(),
+            laser: Some(false),
             diameter: Some([Some(diameter), None, None]),
             ..Default::default()
         });
@@ -415,9 +416,25 @@ pub(super) fn read(
     if let Some(drill) = drill {
         p.rules.push(Rule {
             name: "KiCad minimum through drill".into(),
+            laser: Some(false),
             drill: Some([Some(drill), None, None]),
             ..Default::default()
         });
+    }
+    for (key, drill) in [
+        ("min_microvia_diameter", false),
+        ("min_microvia_drill", true),
+    ] {
+        if let Some(limit) = value(minima, key)? {
+            let range = [Some(limit), None, None];
+            p.rules.push(Rule {
+                name: format!("KiCad {}", key.replace('_', " ")),
+                laser: Some(true),
+                diameter: (!drill).then_some(range),
+                drill: drill.then_some(range),
+                ..Default::default()
+            });
+        }
     }
     if !p.classes.is_empty() {
         notes.insert("KiCad class membership resolved for existing PCB nets. Check unmatched nets and assign future nets manually.".into());

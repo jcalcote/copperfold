@@ -123,6 +123,7 @@ fn remove_old_layer_transitions_only_with_permission_and_never_testpoints() {
     ];
     for x in [12, 18] {
         s.pcb.vias.push(Via {
+            micro: None,
             locked: false,
             id: Id::new_v4(),
             net_id: s.pcb.nets[0].id,
@@ -226,6 +227,7 @@ fn trim_one_ended_rejoin_but_keep_via_branch_lock_and_possible_pour_contact() {
     s.pcb.tracks[0].vertices[1] = point(12, 10);
     s.pcb.tracks.push(track(&s, TopCopper, 12, 15));
     s.pcb.vias.push(Via {
+        micro: None,
         id: Id::new_v4(),
         locked: false,
         net_id: s.pcb.nets[0].id,

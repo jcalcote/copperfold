@@ -33,6 +33,7 @@ fn board() -> ProjectState {
     pcb.vias = [(5, net), (25, net), (15, pcb.nets[1].id)]
         .into_iter()
         .map(|(x, net_id)| Via {
+            micro: None,
             locked: false,
             layer_mask: 3,
             id: Id::new_v4(),

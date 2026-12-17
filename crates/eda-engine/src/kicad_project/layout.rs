@@ -365,12 +365,7 @@ pub fn convert_project(path: &Path) -> Result<(ProjectState, Conversion)> {
                 }
             }
         }
-        ensure!(
-            spans
-                .insert(layer_mask, micro)
-                .is_none_or(|old| old == micro),
-            "Mixed mechanical and laser drilling on one span requires review"
-        );
+        spans.entry(layer_mask).or_insert([false; 2])[usize::from(micro)] = true;
         if micro {
             ensure!(
                 board.board.expand(layer_mask).count_ones() == 2,
@@ -378,6 +373,7 @@ pub fn convert_project(path: &Path) -> Result<(ProjectState, Conversion)> {
             );
         }
         board.vias.push(Via {
+            micro: Some(micro),
             locked: copper_locked(n)?,
             id: Id::new_v4(),
             net_id: net(n)?,
@@ -390,12 +386,21 @@ pub fn convert_project(path: &Path) -> Result<(ProjectState, Conversion)> {
         });
     }
 
-    for (mask, micro) in spans {
-        if mask == 3 && !micro {
+    for via in &mut board.vias {
+        if spans[&via.layer_mask] != [true, true] {
+            via.micro = None;
+        }
+    }
+    for (mask, [mechanical, laser]) in spans {
+        let micro = laser && !mechanical;
+        if mask == 3 && !laser {
             continue;
         }
         if board.board.stack.is_empty() {
             board.board.stack = eda_model::stack::preset(2);
+        }
+        if mask == 3 && mechanical {
+            continue;
         }
         let mut indices = board
             .board

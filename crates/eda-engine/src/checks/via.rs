@@ -91,11 +91,12 @@ pub fn validate(rules: &RuleSettings, diameter: i64, drill: i64) -> Result<(), E
 
 pub(super) fn inspect(state: &ProjectState, rules: &RuleSettings, findings: &mut Vec<Finding>) {
     for via in &state.pcb.vias {
-        let effective = super::physical::resolve(
+        let effective = super::physical::resolve_process(
             state,
             via.net_id,
             state.pcb.board.expand(via.layer_mask),
             rules,
+            state.pcb.board.laser(via),
         );
         if let Some((actual, required, why)) =
             violation(&effective.settings, via.diameter, via.drill)

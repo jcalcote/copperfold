@@ -117,6 +117,7 @@ fn populate(state: &mut ProjectState, count: usize) -> Vec<Record> {
             });
         }
         state.pcb.vias.push(Via {
+            micro: None,
             locked: false,
             testpoints: [false; 4],
             tented: [false; 2],

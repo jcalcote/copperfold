@@ -278,6 +278,13 @@ impl Editor {
         let Some(r) = p.rules.get_mut(self.row) else {
             return;
         };
+        if let Some(laser) = r.laser {
+            ui.label(if laser {
+                "Laser microvias only"
+            } else {
+                "Mechanical vias only"
+            });
+        }
         ui.label(
             "Match all selected conditions. Component scope includes every net touching its pads.",
         );

@@ -236,6 +236,7 @@ fn net_antennae_measure_an_open_branch_through_bends_and_a_terminal_via() {
     let length = mm("1.5") + mm("1");
     assert_eq!(first[0].measured, Some(length));
     let via = Via {
+        micro: None,
         id: Id::new_v4(),
         locked: false,
         net_id: stub.net_id,

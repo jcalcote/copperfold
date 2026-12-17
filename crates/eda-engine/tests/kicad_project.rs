@@ -271,12 +271,23 @@ fn two_instances_use_their_saved_annotations_and_board_land_patterns() {
             1,
         );
         fs::write(at("Dual.kicad_pcb"), mixed).unwrap();
+        let (mixed_state, _) = kicad_project::convert_project(&project).unwrap();
+        let saved = temp.path().join(format!("mixed-{bottom}/Dual.edaproj"));
+        eda_format::project_io::save_all(&saved, &mixed_state).unwrap();
+        let loaded = eda_format::project_io::load_project(&saved).unwrap();
+        assert_eq!(
+            loaded
+                .pcb
+                .vias
+                .iter()
+                .map(|v| loaded.pcb.board.laser(v))
+                .collect::<Vec<_>>(),
+            [false, true]
+        );
         assert!(
-            kicad_project::convert_project(&project)
-                .err()
-                .unwrap()
-                .to_string()
-                .contains("Mixed mechanical")
+            !eda_engine::checks::drc(&loaded)
+                .iter()
+                .any(|f| f.rule_id == "DRC_ROUTING_VIA_STYLE")
         );
         assert!(
             s.pcb

@@ -153,6 +153,10 @@ impl Board {
             .fold(0, |m, l| m | l.bit());
         Some(if mask & 3 == 3 { 3 } else { mask })
     }
+    pub fn laser(&self, via: &crate::Via) -> bool {
+        via.micro
+            .unwrap_or_else(|| self.via_type(via.layer_mask).is_some_and(|ty| ty.micro))
+    }
     pub fn via_type(&self, mask: u64) -> Option<&ViaType> {
         self.stack.iter().find_map(|r| {
             r.via_types
@@ -259,8 +263,9 @@ impl Pcb {
                     }
             })
             && self.vias.iter().all(|v| {
-                b.via_type(v.layer_mask)
-                    .is_none_or(|ty| ty.lands_um.iter().all(|(_, d)| native_um(*d) > v.drill))
+                (!b.laser(v) || (!b.stack.is_empty() && b.expand(v.layer_mask).count_ones() == 2))
+                    && b.via_type(v.layer_mask)
+                        .is_none_or(|ty| ty.lands_um.iter().all(|(_, d)| native_um(*d) > v.drill))
                     && (v.layer_mask == 3 || {
                         let layers = b.layers();
                         let mut span = layers

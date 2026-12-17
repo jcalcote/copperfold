@@ -241,7 +241,7 @@ fn known_fields(kind: u8, stream: &str, tag: u16) -> Option<&'static [u16]> {
         (2, "Pads/Data", 42) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]),
         (2, "Nets/Data", 43) => Some(&[1, 2, 3, 4]),
         (2, "Tracks/Data", 44) => Some(&[1, 2, 3, 4, 5]),
-        (2, "Vias/Data", 45) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]),
+        (2, "Vias/Data", 45) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]),
         (2, "Rules/Data", 47) => Some(&[1, 2, 3, 4, 5]),
         (3, "Symbols/Data", 23) => Some(&[1]),
         (3, "Symbols/Data", 20) => Some(&[
@@ -1627,6 +1627,9 @@ pub fn encode_pcb(model: &Pcb) -> Result<NativeDocument, FormatError> {
                 fields.push(boolean(9 + i as u16, true));
             }
         }
+        if let Some(micro) = via.micro {
+            fields.push(boolean(14, micro));
+        }
         if via.locked {
             fields.push(boolean(13, true));
         }
@@ -1856,6 +1859,7 @@ pub fn decode_pcb(doc: &NativeDocument) -> Result<Pcb, FormatError> {
             continue;
         }
         vias.push(Via {
+            micro: read_optional_bool(row, 14)?,
             locked: read_optional_bool(row, 13)?.unwrap_or(false),
             testpoints: [
                 read_optional_bool(row, 9)?.unwrap_or(false),

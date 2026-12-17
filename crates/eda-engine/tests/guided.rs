@@ -106,6 +106,7 @@ fn existing_escape_and_obstacle() {
     s.pcb.tracks.push(stub.clone());
     let other = s.pcb.nets.iter().find(|n| n.id != net).unwrap().id;
     s.pcb.vias.push(Via {
+        micro: None,
         id: Id::new_v4(),
         net_id: other,
         locked: true,

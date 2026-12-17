@@ -13,6 +13,8 @@ pub struct NetClass {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Rule {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub laser: Option<bool>,
     pub name: String,
     pub disabled: bool,
     pub class: Option<String>,

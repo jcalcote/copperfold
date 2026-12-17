@@ -100,6 +100,7 @@ pub(crate) fn edit(
     } else if let Some(p) = item {
         if p.kind == Kind::Via {
             pcb.vias.push(eda_model::Via {
+                micro: None,
                 id,
                 net_id: p.net_id.unwrap(),
                 position: p.points[0],

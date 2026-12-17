@@ -45,6 +45,7 @@ fn hole(s: &mut ProjectState, n: Id, p: Point, l: Layer, dest: Layer) -> Result<
     }
     let id = Id::new_v4();
     s.pcb.vias.push(Via {
+        micro: None,
         locked: false,
         id,
         net_id: n,

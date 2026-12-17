@@ -535,6 +535,7 @@ fn generate(s: &mut ProjectState, action: &Action) -> Result<Summary> {
         }
         let id = Id::new_v4();
         s.pcb.vias.push(Via {
+            micro: None,
             id,
             position: pt,
             diameter,

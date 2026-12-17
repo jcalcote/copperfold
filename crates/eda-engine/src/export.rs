@@ -488,11 +488,17 @@ type DrillFiles = Vec<(String, BTreeMap<i64, Vec<P>>)>;
 pub(crate) fn board_drills(state: &ProjectState) -> Result<DrillFiles, ExportError> {
     let mut plated = BTreeMap::<String, Vec<_>>::new();
     let board = &state.pcb.board;
+    let lasers: std::collections::HashSet<_> = state
+        .pcb
+        .vias
+        .iter()
+        .filter(|v| board.laser(v))
+        .map(|v| v.id)
+        .collect();
     for c in crate::geometry::lands(state) {
         let Some((p, r)) = c.drill else { continue };
         let mask = if c.layers & 3 == 3 { 3 } else { c.layers };
-        let micro = board.via_type(mask).is_some_and(|v| v.micro)
-            && state.pcb.vias.iter().any(|v| v.id == c.object_id);
+        let micro = lasers.contains(&c.object_id);
         let name = if mask == 3 && !micro {
             "plated".to_owned()
         } else {

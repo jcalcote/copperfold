@@ -370,6 +370,7 @@ fn attempt(s: &mut ProjectState, b: &Bundle, shift: i64) -> Result<Vec<Id>> {
                 .max(diameter + r.copper_clearance + 2)
                 .max(drill + r.hole_clearance.unwrap_or(0) + 2);
             holes.push(Via {
+                micro: None,
                 id: Id::new_v4(),
                 net_id: p.net,
                 layer_mask: mask,

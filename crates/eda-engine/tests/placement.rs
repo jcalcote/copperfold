@@ -275,6 +275,7 @@ fn replicate_remaps_local_net_and_via() {
     s.pcb.nets.push(local.clone());
     let t = &s.pcb.tracks[0];
     s.pcb.vias.push(Via {
+        micro: None,
         locked: false,
         id: Id::new_v4(),
         net_id: t.net_id,

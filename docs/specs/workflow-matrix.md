@@ -1357,3 +1357,8 @@ Linux X11 under Xvfb with software Vulkan. [Connected drag](connected-drag.md#fi
 | --- | --- | --- |
 | Design result | Dual round trip kept model bytes, transform and datasheet URL after deleting the source model. A moved private diagnostic board with three drill process tags changed for testing reopened with 139 model assignments matching all 16 source files byte for byte. All 69 other components lacked model references. The unchanged board was rejected for mixed drilling on one span. | No mixed-span manufacturing claim. Repeated channels share library geometry. |
 | Interaction | CLI project import, moved-project MCP document read and mechanical inspection exercised. Uses [Altium Embed Model](https://www.altium.com/documentation/altium-designer/pcb/3d-bodies) semantics (consulted 2026-12-17) automatically on conversion. | Desktop import, alternate gestures and platform-specific model discovery outside Linux unverified for this change. |
+
+### I1 · Mixed drill processes · 2026-12-17
+
+- Design result on Linux. Mixed Dual saved and reopened both processes. Unmodified private input succeeded with three 0.100 mm hits in micro-L1-L2, 191 mechanical vias, zero DRC findings and validated CAM. Supersedes the mixed-span rejection above.
+- Interaction. Tested CLI import, reopen and output. See [Altium separate drill output](https://www.altium.com/documentation/altium-designer/pcb/blind-buried-micro-vias), consulted 2026-12-17. Stack editor creation of mixed processes and alternate desktop entries unverified.

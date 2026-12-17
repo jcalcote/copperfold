@@ -4632,6 +4632,7 @@ pub(crate) fn apply_with_options(
                     };
                     let id = Id::new_v4();
                     state.pcb.vias.push(Via {
+                        micro: None,
                         locked: false,
                         testpoints: [false; 4],
                         tented: state.pcb.board.via_tenting,

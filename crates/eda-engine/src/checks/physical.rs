@@ -74,6 +74,15 @@ pub fn apply_profile(p: &Pcb, r: &mut RuleSettings) {
     }
 }
 pub fn resolve(s: &ProjectState, net: Id, mask: u64, base: &RuleSettings) -> Effective {
+    resolve_process(s, net, mask, base, false)
+}
+pub(super) fn resolve_process(
+    s: &ProjectState,
+    net: Id,
+    mask: u64,
+    base: &RuleSettings,
+    laser: bool,
+) -> Effective {
     let p = &s.pcb;
     let mut r = base.clone();
     r.default_track_width = if let Some(imported) = &p.board.pours.imported_rules
@@ -94,13 +103,10 @@ pub fn resolve(s: &ProjectState, net: Id, mask: u64, base: &RuleSettings) -> Eff
         r.via_drill,
     ];
     let mut sources = [[None; 3]; 3];
-    for (i, row) in p
-        .board
-        .routing
-        .rules
-        .iter()
-        .enumerate()
-        .filter(|(_, row)| matches(p, row, Some(net), mask))
+    for (i, row) in
+        p.board.routing.rules.iter().enumerate().filter(|(_, row)| {
+            row.laser.is_none_or(|v| v == laser) && matches(p, row, Some(net), mask)
+        })
     {
         for (property, range) in [row.width, row.diameter, row.drill].into_iter().enumerate() {
             if let Some(range) = range {
@@ -178,7 +184,7 @@ pub(super) fn inspect(s: &ProjectState, findings: &mut Vec<Finding>) {
     for v in &s.pcb.vias {
         let span = b.expand(v.layer_mask);
         let partial = v.layer_mask != 3;
-        let laser = b.via_type(v.layer_mask).is_some_and(|t| t.micro);
+        let laser = b.laser(v);
         let start = b
             .stack
             .iter()

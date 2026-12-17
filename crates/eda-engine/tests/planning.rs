@@ -189,6 +189,7 @@ fn smd_exit_and_drills() {
     esc.first_bend_um = 500;
     esc.axial = true;
     s.pcb.vias.push(Via {
+        micro: None,
         id: Id::new_v4(),
         net_id: n.id,
         position: q,

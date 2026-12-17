@@ -263,6 +263,7 @@ fn put(s: &mut ProjectState, kind: Primitive, x: i64) -> Id {
             vertices: vec![at, Point::new(x + 100_000, at.y)],
         }),
         Primitive::Via => s.pcb.vias.push(eda_model::Via {
+            micro: None,
             locked: false,
             layer_mask: 3,
             id,
