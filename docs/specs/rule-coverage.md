@@ -48,7 +48,7 @@ Reviewed 2026-12-14 using only Altium’s public [PCB rule index](https://www.al
 | PCB38 | Local neck width | Gap | Track width check lacks length-limited exceptions |
 | PCB39 | Net routing order | Deferred | No autorouter priority model |
 | PCB40 | Connection order | Deferred | No routing topology constraints |
-| PCB41 | Via dimensions | Partial | Hole and rim checks. No via template enforcement |
+| PCB41 | Via dimensions | Partial | Project routing diameter and drill limits, hole and rim checks. Templates remain open |
 | PCB42 | Trace dimensions | Partial | DRC_TRACK_WIDTH and DRC_TRACK_WIDTH_MAX. Preferred width advisory |
 | PCB43 | Wire bonds | Deferred | No die bonding editor |
 | PCB44 | Pour attachment | Partial | Direct and thermal generation. No independent spoke count audit |
@@ -159,6 +159,7 @@ Run `cargo test --workspace --locked` and `python3 scripts/verify_rule_coverage.
 
 | Engine identifier | Scenario |
 | --- | --- |
+| `DRC_ROUTING_VIA_STYLE` | `routing_styles::via_size_modes_and_existing_copper_use_the_same_limits` |
 | `DRC_ANNULAR_RING` | `fabrication_rules::annular_ring_equality_passes_and_smaller_rings_identify_the_vias` |
 | `DRC_ANNULAR_RING` | `rule_coverage::slot_end_controls_annular_ring` |
 | `DRC_BOARD_EDGE` | `reference_board::board_graphics_persist_plot_on_the_selected_layer_and_check_clearance` |
@@ -260,7 +261,7 @@ Linux CI compares the reference row sets, registry, engine literals, live scenar
 | `FootprintKeepout` | `polygon layers tracks vias pads pours footprints` |
 | `ElectricalType` | `Bidirectional Input Output Passive PowerInput PowerOutput NoConnect OpenCollector OpenEmitter TriState Free Unspecified` |
 | `PortDirection` | `Unspecified Input Output Bidirectional` |
-| `RuleSettings` | `default_track_width preferred_track_width maximum_track_width power_track_width copper_clearance drill_copper_clearance annular_ring minimum_hole maximum_hole top_mask_expansion bottom_mask_expansion top_paste_expansion bottom_paste_expansion silk_mask_clearance silk_clearance silk_text_width mask_sliver hole_clearance board_edge_clearance` |
+| `RuleSettings` | `default_track_width via_diameter via_drill preferred_track_width maximum_track_width power_track_width copper_clearance drill_copper_clearance annular_ring minimum_hole maximum_hole top_mask_expansion bottom_mask_expansion top_paste_expansion bottom_paste_expansion silk_mask_clearance silk_clearance silk_text_width mask_sliver hole_clearance board_edge_clearance` |
 | `Shape` | `Circle Rect RoundedRect Capsule` |
 | `Copper` | `clearance object_id net_id layers shape drill` |
 | `Item` | `Region Clear Flash RoundedFlash Draw` |

@@ -1,3 +1,4 @@
+pub mod via;
 use crate::connectivity::compile;
 use crate::geometry::{P, Shape, board_distance, copper, gap_position, separation};
 use eda_model::units::parse_length;
@@ -584,6 +585,12 @@ pub fn constraints(state: &ProjectState) -> RuleSettings {
             continue;
         };
         match constraint.rule_id.as_str() {
+            "VIA_DIAMETER_MIN" => settings.via_diameter[0] = Some(value),
+            "VIA_DIAMETER_PREFERRED" => settings.via_diameter[1] = Some(value),
+            "VIA_DIAMETER_MAX" => settings.via_diameter[2] = Some(value),
+            "VIA_DRILL_MIN" => settings.via_drill[0] = Some(value),
+            "VIA_DRILL_PREFERRED" => settings.via_drill[1] = Some(value),
+            "VIA_DRILL_MAX" => settings.via_drill[2] = Some(value),
             "DRC_CLEARANCE" => settings.copper_clearance = value,
             "DRC_TRACK_WIDTH" => settings.default_track_width = value,
             "TRACK_WIDTH_PREFERRED" => settings.preferred_track_width = Some(value),
@@ -957,6 +964,7 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
             }
         }
     }
+    via::inspect(state, &rules, &mut findings);
     for track in &state.pcb.tracks {
         let required = if let Some(r) = &state.pcb.board.pours.imported_rules
             && !state.pcb.applied_constraints.iter().any(|c| {

@@ -106,3 +106,7 @@ Use the [public reference inventory](rule-coverage.md) and [ADR 0025](../adr/002
 | `ERC_DUPLICATE_TERMINAL` | Duplicate port or sheet entry within its scope | Error |
 
 A shared net exemption requires an actual net identity. Two unassigned pads still require separation. Include footprint copper regions, drills and slots in the applicable board checks. Compare filled and stroked overlay and mask graphics on the same face by owner before clipping. See the inventory for exclusions and the pin conflict policy.
+
+## Routing via style
+
+Project constraints `VIA_DIAMETER_MIN`, `VIA_DIAMETER_PREFERRED`, `VIA_DIAMETER_MAX` and equivalent `VIA_DRILL_*` lengths reach the board via ECO. The [interactive router](pcb-routing.md) uses applied settings. Missing limits default to the preferred size for cycling. In the absence of an explicit preference, use the previous diameter of twice the incoming width or 0.60 mm, whichever is larger, and a 0.30 mm drill, clamped to explicit limits. New vias must also pass hole and annular ring limits. An unusable size blocks the transition. DRC_ROUTING_VIA_STYLE flags existing vias outside explicit inclusive limits. A preference alone does not fail DRC. Via templates and net-specific styles remain open.

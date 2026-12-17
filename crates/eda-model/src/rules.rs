@@ -23,6 +23,11 @@ pub struct Finding {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RuleSettings {
+    /// Project routing limits in minimum, preferred, maximum order.
+    #[serde(default)]
+    pub via_diameter: [Option<i64>; 3],
+    #[serde(default)]
+    pub via_drill: [Option<i64>; 3],
     pub default_track_width: i64,
     pub preferred_track_width: Option<i64>,
     pub maximum_track_width: Option<i64>,
@@ -49,6 +54,8 @@ impl Default for RuleSettings {
         use crate::units::{Unit, parse_length};
         let mm = |value| parse_length(value, Unit::Millimeter).expect("fixed rule value");
         Self {
+            via_diameter: [None; 3],
+            via_drill: [None; 3],
             default_track_width: mm("0.25"),
             preferred_track_width: None,
             maximum_track_width: None,

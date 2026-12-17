@@ -1874,10 +1874,14 @@ fn two_layer_route_commits_tracks_and_via_as_one_undo_item() {
         width_unit: Unit::Millimeter,
         legs: vec![
             RouteLeg {
+                width: None,
+                via: None,
                 layer: Layer::TopCopper,
                 vertices: vec![point("10", "10"), point("12", "10")],
             },
             RouteLeg {
+                width: None,
+                via: None,
                 layer: Layer::BottomCopper,
                 vertices: vec![point("12", "10"), point("14", "10")],
             },
@@ -2522,6 +2526,8 @@ fn route_preview_and_commit_displace_the_same_catalog_track() {
     ]
     .into_iter()
     .map(|(layer, pair)| RouteLeg {
+        width: None,
+        via: None,
         layer,
         vertices: pair
             .map(|p| Coordinate {

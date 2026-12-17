@@ -31,6 +31,7 @@ mod placement;
 mod polygons;
 mod render3d;
 mod route_pick;
+mod route_sizes;
 mod schematic_blocks;
 mod schematic_nets;
 mod selection;
@@ -215,6 +216,24 @@ enum Tool {
 enum CornerStyle {
     Orthogonal,
     Track45,
+    AnyAngle,
+}
+impl CornerStyle {
+    const ALL: [Self; 3] = [Self::Track45, Self::Orthogonal, Self::AnyAngle];
+    fn label(self) -> &'static str {
+        match self {
+            Self::Track45 => "Track 45",
+            Self::Orthogonal => "Track 90",
+            Self::AnyAngle => "Any Angle",
+        }
+    }
+    fn next(self) -> Self {
+        match self {
+            Self::Track45 => Self::Orthogonal,
+            Self::Orthogonal => Self::AnyAngle,
+            Self::AnyAngle => Self::Track45,
+        }
+    }
 }
 
 fn corner_path(start: Point, end: Point, style: CornerStyle, forward: bool) -> Vec<Point> {
@@ -227,6 +246,7 @@ fn corner_path(start: Point, end: Point, style: CornerStyle, forward: bool) -> V
         return vec![end];
     }
     let bend = match style {
+        CornerStyle::AnyAngle => return vec![end],
         CornerStyle::Orthogonal => {
             if forward {
                 Point::new(end.x, start.y)
@@ -394,6 +414,10 @@ pub struct DesktopApp {
     zero_miter: bool,
     width_mode: route_pick::WidthMode,
     user_width: String,
+    via_mode: route_pick::WidthMode,
+    via_diameter: String,
+    via_drill: String,
+    size_picker: Option<route_sizes::Picker>,
     snap_to_copper: bool,
     constraint_net: Option<Id>,
     constraint_rule: String,
@@ -628,6 +652,10 @@ impl DesktopApp {
             zero_miter: false,
             width_mode: route_pick::WidthMode::Preferred,
             user_width: "0.25".into(),
+            via_mode: route_pick::WidthMode::Preferred,
+            via_diameter: "0.6".into(),
+            via_drill: "0.3".into(),
+            size_picker: None,
             snap_to_copper: true,
             constraint_net: None,
             constraint_rule: "DRC_CLEARANCE".into(),
@@ -1188,6 +1216,8 @@ impl DesktopApp {
             } else {
                 let mut legs = self.route_legs.clone();
                 legs.push(RouteLeg {
+                    width: None,
+                    via: None,
                     layer: self.layer,
                     vertices,
                 });
@@ -1218,13 +1248,25 @@ impl DesktopApp {
     }
 
     fn switch_route_layer(&mut self) {
-        if self.path.len() >= 2 {
+        let at_width_change = self.path.len() == 1
+            && self
+                .route_legs
+                .last()
+                .is_some_and(|leg| leg.layer == self.layer);
+        if self.path.len() >= 2 || at_width_change {
             let last = *self.path.last().expect("route path");
-            self.route_legs.push(RouteLeg {
-                layer: self.layer,
-                vertices: self.path.iter().copied().map(coordinate).collect(),
-            });
-            self.path = vec![last];
+            let via = match self.freeze_via(last) {
+                Ok(via) => via,
+                Err(message) => {
+                    self.status = message;
+                    return;
+                }
+            };
+            if at_width_change {
+                self.route_legs.last_mut().expect("width change").via = via;
+            } else {
+                self.freeze_route_leg(self.width.clone(), via);
+            }
         } else if self.path.len() == 1 {
             let start = self.path[0];
             let on_multilayer_copper = self.state.as_ref().is_some_and(|state| {
@@ -2793,19 +2835,13 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                             self.set_width_mode(mode);
                         }
                         ui.label("Track width mm");
+                        let previous = self.width.clone();
                         if ui.text_edit_singleline(&mut self.width).changed() {
+                            self.freeze_width(previous);
                             self.width_mode = route_pick::WidthMode::User;
                             self.user_width.clone_from(&self.width);
                         }
-                        ui.label(format!(
-                            "Corner style: {} (Shift+Spacebar)",
-                            if self.corner_style == CornerStyle::Track45 {
-                                "Track 45"
-                            } else {
-                                "Track 90"
-                            }
-                        ));
-                        ui.label("Spacebar reverses corner direction");
+                        self.routing_properties(ui, &state);
                     }
                 }
                 if board {
@@ -3211,7 +3247,10 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                     "DRC_MASK_SLIVER",
                     "DRC_HOLE_CLEARANCE",
                     "DRC_BOARD_EDGE",
-                ] {
+                ]
+                .into_iter()
+                .chain(eda_engine::checks::via::RULES)
+                {
                     ui.selectable_value(&mut self.constraint_rule, rule.into(), rule);
                 }
             });
@@ -4013,7 +4052,7 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                     draw_track_segment(
                         &painter,
                         [view.screen(pair[0]), view.screen(pair[1])],
-                        draft_width,
+                        (track.width as f32 / NATIVE_PER_MM * view.camera.scale).max(1.0),
                         if track.layer == self.layer {
                             Color32::YELLOW
                         } else {
@@ -4050,13 +4089,20 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                     draw_track_segment(
                         &painter,
                         [view.screen(pair[0]), view.screen(pair[1])],
-                        draft_width,
+                        leg.width
+                            .as_deref()
+                            .and_then(|w| w.parse::<f32>().ok())
+                            .map_or(draft_width, |w| (w * view.camera.scale).max(1.0)),
                         color,
                     );
                 }
             }
-            if let Some(via) = points.last() {
-                painter.circle_filled(view.screen(*via), 4.0, Color32::YELLOW);
+            if let (Some(at), Some(via)) = (points.last(), &leg.via)
+                && let Ok((diameter, drill)) = via.dimensions()
+            {
+                let radius = |n: i64| 0.5 * n as f32 / NATIVE_PER_MM * view.camera.scale;
+                painter.circle_filled(view.screen(*at), radius(diameter).max(2.), Color32::YELLOW);
+                painter.circle_filled(view.screen(*at), radius(drill).max(1.), Color32::BLACK);
             }
         }
         let mut route_warning = None;
@@ -5239,17 +5285,21 @@ impl DesktopApp {
         self.status = self.conflict_mode().label().into();
     }
     fn cycle_corner_style(&mut self) {
-        self.corner_style = if self.corner_style == CornerStyle::Track45 {
-            CornerStyle::Orthogonal
-        } else {
-            CornerStyle::Track45
-        };
+        self.corner_style = self.corner_style.next();
+        self.status = self.corner_style.label().into();
     }
     fn retract_route_point(&mut self) {
         if self.path.len() == 1
             && let Some(leg) = self.route_legs.pop()
         {
             self.layer = leg.layer;
+            if let Some(width) = leg.width
+                && width != self.width
+            {
+                self.width = width;
+                self.user_width.clone_from(&self.width);
+                self.width_mode = route_pick::WidthMode::User;
+            }
             self.path = leg
                 .vertices
                 .iter()
@@ -5312,6 +5362,9 @@ impl DesktopApp {
     }
 
     fn editor_keys(&mut self, ui: &mut egui::Ui) {
+        if self.size_picker.is_some() {
+            return;
+        }
         if self.tool == Tool::Wire
             && !ui.ctx().egui_wants_keyboard_input()
             && ui.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::E))
@@ -5800,6 +5853,7 @@ impl eframe::App for DesktopApp {
         self.simulation_window(ui.ctx());
         self.close_dialog(ui.ctx());
         self.save_layout_dialog(ui.ctx());
+        self.size_dialog(ui.ctx());
         self.drill_group_dialog(ui.ctx());
         self.graphic_dialog(ui.ctx());
         self.hole_dialog(ui.ctx());
@@ -7870,6 +7924,10 @@ mod workspace_tests {
         let end = Point::new(7_000, 3_000);
         for direction in [true, false] {
             let mut previous = start;
+            assert_eq!(
+                corner_path(start, end, CornerStyle::AnyAngle, direction),
+                vec![end]
+            );
             for next in corner_path(start, end, CornerStyle::Orthogonal, direction) {
                 assert!(previous.x == next.x || previous.y == next.y);
                 previous = next;

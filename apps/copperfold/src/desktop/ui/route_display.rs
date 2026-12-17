@@ -155,9 +155,9 @@ impl DesktopApp {
                 selection::width_mm(width),
                 self.conflict_mode().label(),
                 if self.route_drag.is_some() {
-                    "Slide"
+                    "Slide".to_string()
                 } else {
-                    "Route"
+                    format!("{} · {}", self.corner_style.label(), self.via_summary(s))
                 }
             )
         } else {
@@ -240,6 +240,9 @@ impl DesktopApp {
                             ("Click", "Place route"),
                             ("Ctrl+click", "Complete connection"),
                             ("3", "Cycle track width"),
+                            ("4", "Cycle via size"),
+                            ("Shift+W", "Choose width"),
+                            ("Shift+V", "Choose via size"),
                             ("Keypad * / Ctrl+Shift+wheel", "Switch layer"),
                             ("Ctrl+W", "Show clearance boundaries"),
                             ("Shift+R", "Change conflict mode"),
@@ -298,6 +301,9 @@ impl DesktopApp {
                             "Backspace" => routing || self.tool == Tool::Wire,
                             "Shift+Space" | "Shift+E" if self.tool == Tool::Wire => true,
                             "3"
+                            | "4"
+                            | "Shift+W"
+                            | "Shift+V"
                             | "Ctrl+W"
                             | "Shift+R"
                             | "Shift+Space"
@@ -319,6 +325,9 @@ impl DesktopApp {
             self.command_help = false;
             match key {
                 "3" => self.set_width_mode(self.width_mode.next()),
+                "4" => self.cycle_via_mode(),
+                "Shift+W" => self.choose_width(),
+                "Shift+V" => self.choose_via(),
                 "Ctrl+W" => self.clearance_visible = !self.clearance_visible,
                 "Shift+R" => self.cycle_conflict_mode(),
                 "Esc" if paused && can_resume => self.resume_interaction(),

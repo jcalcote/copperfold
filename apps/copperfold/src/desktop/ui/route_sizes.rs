@@ -1,0 +1,325 @@
+//! Interactive routing size choices. A via choice belongs to the next transition.
+use super::*;
+use eda_engine::{
+    RouteVia,
+    checks::{constraints, via},
+};
+use eda_model::units::parse_length;
+use route_pick::WidthMode;
+
+#[derive(Clone)]
+pub(super) enum Picker {
+    Width(String),
+    Via(String, String),
+}
+
+fn mm(v: &str) -> Result<i64, String> {
+    parse_length(v, Unit::Millimeter)
+        .ok()
+        .filter(|&v| v > 0)
+        .ok_or_else(|| "Enter a positive size in mm".into())
+}
+
+fn dimensions(
+    diameter: &str,
+    drill: &str,
+    rules: &eda_model::RuleSettings,
+) -> Result<(i64, i64), String> {
+    let (d, h) = (mm(diameter)?, mm(drill)?);
+    via::validate(rules, d, h).map_err(|e| e.to_string())?;
+    Ok((d, h))
+}
+
+impl DesktopApp {
+    pub(super) fn freeze_route_leg(&mut self, width: String, via: Option<RouteVia>) {
+        let last = *self.path.last().expect("started route");
+        self.route_legs.push(RouteLeg {
+            width: Some(width),
+            via,
+            layer: self.layer,
+            vertices: self.path.iter().copied().map(coordinate).collect(),
+        });
+        self.path = vec![last];
+    }
+
+    pub(super) fn freeze_width(&mut self, previous: String) {
+        if self.tab == Tab::Pcb
+            && self.tool == Tool::Route
+            && self.path.len() >= 2
+            && mm(&previous).is_ok()
+            && mm(&previous) != mm(&self.width)
+        {
+            self.freeze_route_leg(previous, None);
+        }
+    }
+
+    pub(super) fn routing_via(&self, state: &ProjectState) -> Result<(i64, i64), String> {
+        let rules = constraints(state);
+        let source = match self.via_mode {
+            WidthMode::Minimum => via::SizeMode::Minimum,
+            WidthMode::Preferred => via::SizeMode::Preferred,
+            WidthMode::Maximum => via::SizeMode::Maximum,
+            WidthMode::User => return dimensions(&self.via_diameter, &self.via_drill, &rules),
+        };
+        via::size(&rules, mm(&self.width)?, source).map_err(|e| e.to_string())
+    }
+
+    pub(super) fn via_summary(&self, state: &ProjectState) -> String {
+        match self.routing_via(state) {
+            Ok((d, h)) => format!(
+                "Via {} / {} mm · {}",
+                selection::width_mm(d),
+                selection::width_mm(h),
+                self.via_mode.label()
+            ),
+            Err(reason) => reason,
+        }
+    }
+
+    pub(super) fn freeze_via(&self, at: Point) -> Result<Option<RouteVia>, String> {
+        let state = self.state.as_ref().ok_or("Open a PCB first")?;
+        if state
+            .pcb
+            .vias
+            .iter()
+            .any(|v| Some(v.net_id) == self.net && v.position == at && v.layer_mask & 3 == 3)
+        {
+            return Ok(None);
+        }
+        let (diameter, drill) = self.routing_via(state)?;
+        Ok(Some(RouteVia {
+            diameter: selection::width_mm(diameter),
+            drill: selection::width_mm(drill),
+            unit: Unit::Millimeter,
+        }))
+    }
+
+    pub(super) fn cycle_via_mode(&mut self) {
+        self.via_mode = self.via_mode.next();
+        if let Some(s) = &self.state {
+            self.status = self.via_summary(s);
+        }
+    }
+
+    pub(super) fn choose_width(&mut self) {
+        self.size_picker = Some(Picker::Width(self.width.clone()));
+    }
+    pub(super) fn choose_via(&mut self) {
+        let (d, h) = self
+            .state
+            .as_ref()
+            .and_then(|s| self.routing_via(s).ok())
+            .map(|(d, h)| (selection::width_mm(d), selection::width_mm(h)))
+            .unwrap_or_else(|| (self.via_diameter.clone(), self.via_drill.clone()));
+        self.size_picker = Some(Picker::Via(d, h));
+    }
+
+    pub(super) fn routing_properties(&mut self, ui: &mut egui::Ui, state: &ProjectState) {
+        if ui.button("Choose Width…  Shift+W").clicked() {
+            self.choose_width();
+        }
+        egui::ComboBox::from_label("Via size (4)")
+            .selected_text(self.via_mode.label())
+            .show_ui(ui, |ui| {
+                for mode in WidthMode::ALL {
+                    ui.selectable_value(&mut self.via_mode, mode, mode.label());
+                }
+            });
+        if self.via_mode == WidthMode::User {
+            egui::Grid::new("via size fields").show(ui, |ui| {
+                for (name, v) in [
+                    ("Diameter mm", &mut self.via_diameter),
+                    ("Drill mm", &mut self.via_drill),
+                ] {
+                    ui.label(name);
+                    ui.add(egui::TextEdit::singleline(v).desired_width(84.));
+                    ui.end_row();
+                }
+            });
+        }
+        match self.routing_via(state) {
+            Ok((d, h)) => {
+                ui.label(format!(
+                    "Next via Ø {} · drill {} mm",
+                    selection::width_mm(d),
+                    selection::width_mm(h)
+                ));
+            }
+            Err(reason) => {
+                ui.colored_label(Color32::LIGHT_RED, reason);
+            }
+        }
+        if ui.button("Choose Via Size…  Shift+V").clicked() {
+            self.choose_via();
+        }
+        egui::ComboBox::from_label("Corner style")
+            .selected_text(self.corner_style.label())
+            .show_ui(ui, |ui| {
+                for mode in CornerStyle::ALL {
+                    ui.selectable_value(&mut self.corner_style, mode, mode.label());
+                }
+            });
+        ui.weak("Shift+Space changes style");
+        if self.corner_style != CornerStyle::AnyAngle {
+            ui.weak("Space reverses the bend");
+        }
+    }
+
+    pub(super) fn size_dialog(&mut self, ctx: &egui::Context) {
+        let Some(mut picker) = self.size_picker.take() else {
+            return;
+        };
+        let Some(s) = &self.state else { return };
+        if self.tab != Tab::Pcb || self.tool != Tool::Route {
+            return;
+        }
+        let rules = constraints(s);
+        let mut apply = false;
+        let mut cancel = false;
+        let dialog = egui::Modal::new(egui::Id::unique("routing size")).show(ctx, |ui| {
+            ui.set_width(320.);
+            let result = match &mut picker {
+                Picker::Width(value) => {
+                    ui.heading("Choose Width");
+                    let min =
+                        eda_engine::checks::route_width(s, self.net.unwrap_or_default(), &rules);
+                    let max = rules.maximum_track_width;
+                    ui.label(format!(
+                        "Minimum {} mm{}",
+                        selection::width_mm(min),
+                        max.map(|x| format!(" · maximum {} mm", selection::width_mm(x)))
+                            .unwrap_or_default()
+                    ));
+                    let mut widths = vec![min];
+                    widths.extend(rules.preferred_track_width);
+                    widths.extend(max);
+                    widths.extend(
+                        [
+                            "0.1", "0.15", "0.2", "0.25", "0.3", "0.5", "0.75", "1", "1.5", "2",
+                        ]
+                        .map(|w| mm(w).unwrap()),
+                    );
+                    widths.extend(s.pcb.tracks.iter().map(|t| t.width));
+                    widths.sort();
+                    widths.dedup();
+                    egui::ScrollArea::vertical()
+                        .max_height(135.)
+                        .show(ui, |ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                for w in widths {
+                                    let text = selection::width_mm(w);
+                                    if ui
+                                        .add_enabled(
+                                            w >= min && max.is_none_or(|m| w <= m),
+                                            egui::Button::new(&text).selected(*value == text),
+                                        )
+                                        .clicked()
+                                    {
+                                        *value = text;
+                                    }
+                                }
+                            });
+                        });
+                    ui.horizontal(|ui| {
+                        ui.label("Width (mm)");
+                        ui.text_edit_singleline(value);
+                    });
+                    mm(value).and_then(|w| {
+                        if w < min || max.is_some_and(|m| w > m) {
+                            Err("Outside the routing width limits".to_string())
+                        } else {
+                            Ok(())
+                        }
+                    })
+                }
+                Picker::Via(d, h) => {
+                    ui.heading("Choose Via Size");
+                    ui.label("Through via · diameter / drill (mm)");
+                    let mut sizes = vec![];
+                    for (a, b) in [
+                        ("0.45", "0.2"),
+                        ("0.6", "0.3"),
+                        ("0.7", "0.3"),
+                        ("0.8", "0.4"),
+                        ("1", "0.5"),
+                    ] {
+                        sizes.push((mm(a).unwrap(), mm(b).unwrap()));
+                    }
+                    sizes.extend(s.pcb.vias.iter().map(|v| (v.diameter, v.drill)));
+                    if let Ok(width) = mm(&self.width) {
+                        sizes.extend(
+                            [
+                                via::SizeMode::Minimum,
+                                via::SizeMode::Preferred,
+                                via::SizeMode::Maximum,
+                            ]
+                            .into_iter()
+                            .filter_map(|mode| via::size(&rules, width, mode).ok()),
+                        );
+                    }
+                    sizes.sort();
+                    sizes.dedup();
+                    egui::ScrollArea::vertical()
+                        .max_height(135.)
+                        .show(ui, |ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                for (outer, inner) in sizes {
+                                    let (a, b) =
+                                        (selection::width_mm(outer), selection::width_mm(inner));
+                                    let valid = via::validate(&rules, outer, inner);
+                                    let button = egui::Button::new(format!("{a} / {b}"))
+                                        .selected(*d == a && *h == b);
+                                    let response = ui.add_enabled(valid.is_ok(), button);
+                                    if let Err(reason) = valid {
+                                        response.on_disabled_hover_text(reason.to_string());
+                                    } else if response.clicked() {
+                                        *d = a;
+                                        *h = b;
+                                    }
+                                }
+                            });
+                        });
+                    egui::Grid::new("via choice").show(ui, |ui| {
+                        ui.label("Diameter");
+                        ui.text_edit_singleline(d);
+                        ui.end_row();
+                        ui.label("Drill");
+                        ui.text_edit_singleline(h);
+                        ui.end_row();
+                    });
+                    dimensions(d, h, &rules).map(|_| ())
+                }
+            };
+            if let Err(err) = &result {
+                ui.colored_label(Color32::LIGHT_RED, err);
+            }
+            ui.separator();
+            ui.horizontal(|ui| {
+                apply = ui
+                    .add_enabled(result.is_ok(), egui::Button::new("OK"))
+                    .clicked()
+                    || (result.is_ok() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
+                cancel = ui.button("Cancel").clicked();
+            });
+        });
+        if cancel || dialog.should_close() {
+            return;
+        }
+        if !apply {
+            self.size_picker = Some(picker);
+            return;
+        }
+        match picker {
+            Picker::Width(w) => {
+                self.user_width = w;
+                self.set_width_mode(WidthMode::User);
+            }
+            Picker::Via(d, h) => {
+                self.via_diameter = d;
+                self.via_drill = h;
+                self.via_mode = WidthMode::User;
+                self.status = self.via_summary(s);
+            }
+        }
+    }
+}

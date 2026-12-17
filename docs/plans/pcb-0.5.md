@@ -1,0 +1,32 @@
+# PCB workflows for 0.5.0
+
+The goal is for a designer to carry a board from schematic changes through routing, revisions, checks and manufacturing without having to switch tools. This is the PCB work programme for 0.5.0. The [footprint wizard work](footprint-wizards.md#050-continuation) continues alongside it. A release number alone does not establish equivalence.
+
+## How to close a gap
+
+Use [W07–W10](../specs/workflow-matrix.md), the [rule inventory](../specs/rule-coverage.md) and the public references below. Split each row into named tasks as it starts. Exercise both creation and modification. Record every unsupported combination, including imported objects that can only be viewed. Cross out a gap only after checking both the saved design and the human interaction.
+
+1. On disposable copies, check resulting geometry, net groups, unaffected objects, undo/redo, interrupted operations, native reopen and the relevant independent CAM/STEP readback. Test desktop and MCP against the shared engine. Include an intentionally blocked case for each successful operation.
+2. Exercise Altium's normal menu, context entry, active bar, shortcut, mouse target, feedback, invalid drop and cancellation on the desktop. Mark untested entries explicitly. Recheck public documentation for each task. Keep reference provenance separate from local implementation decisions.
+3. Start with Power IO, a routed revision and the catalog slide fixture. Add project-owned fixtures for a crowded via field, two coupled lanes, a four-layer board with a split reference plane, a dense package escape and a board with slots and cutouts. Keep private designs out of the suite. A two-layer DRC pass cannot verify a multilayer task.
+
+## Work order and remaining scope
+
+| ID | Designer task | Baseline and work to verify |
+| --- | --- | --- |
+| P01 | Choose a path, track width and transition while routing | [W08-08](../specs/workflow-matrix.md#w08-08) verifies straight Any Angle, manual neck-downs, mixed widths and via selection on two layers. Applied via limits have engine coverage. Cover automatic neck-downs, templates, size pickup from existing copper and persistent favorites. |
+| P02 | Revise a crowded board without ripping up neighboring nets | Existing slide, track push, Walkaround and HugNPush are bounded. Add optional via pushing, drag a connected via or junction through movable traces, locked obstacles, shove chains, explicit blocked feedback and last legal recovery. Check both layers and every attached arm. |
+| P03 | Finish and clean up routes | Cover connection-line pickup and end swapping, other destinations, follow mode, loop removal, trace centering, pad entry, gloss/retrace, changing selected spans, local unroute and connected component moves. Include off-grid starts, repeated reversals and multi-selection. |
+| P04 | Route and edit curves | Preserve true arc centers, tangency, radius and sweep in picking, sliding, clearance, length, native storage, interchange and CAM. Cover both arc corner modes, smooth snake paths, fillets and teardrops. |
+| P05 | Build a stack and choose routing rules | Replace two-layer assumptions across the engine, file format, layer display, MCP, import, checks and outputs. Add stack materials, thickness, signal/plane layers, drill pairs, via spans and stacks, microvias, backdrilling, rule scopes, classes, priorities, query selection and constraint editing. Verify existing two-layer projects. |
+| P06 | Place and escape real packages | Board planning, rooms, alignment, side changes, placement clearance, component locks, fanout, escapes, pad stacks, thermal and exposed pads, guard traces and shields. Exercise repeated-channel placement and routing reuse. |
+| P07 | Route related signals together | Net classes, differential pairs from schematic through ECO, coupled widths and gaps, uncoupled limits, pin entry, pair vias, phase, polarity, editing one lane, bus and multi-route, pin and part swaps. Verify connectivity and skew after every edit. |
+| P08 | Meet high-speed constraints | Routed and signal length, pin/package and via contribution, xSignals, topology, delay, impedance profiles, single and pair tuning, matched groups, return paths, via counts, parallelism and reference continuity. Report assumptions and unsupported calculations. |
+| P09 | Finish board geometry and copper | Outline edits, slots and cutouts, regions and fills, board and layer keepouts, split planes, pour priorities, clearances, thermal connections, islands, stitching, shielding and repour control. Check negative plane polarity and the exported geometry. |
+| P10 | Automate repeated work | Interactive multi-net routing, route guides, selected and whole-board automatic routing, cleanup, reuse, conflict reporting and predictable retry/rollback. Keep manual routes and locks intact. |
+| P11 | Verify and release the board | Close outstanding PCB rows in the rule inventory, online vs batch consistency, waivers and reports. Cover mask, paste, legend, drill/rout, impedance and stack notes, test access, panelization, assembly drawings, variants, 3D clearance, fabrication and exchange formats. |
+| P12 | Check specialist workflows and platform coverage | Audit rigid-flex, multiple board regions, embedded components, multi-board assembly, mechanical exchange and analysis handoffs against current documentation. Run keyboard, mouse, performance and file checks on each desktop platform. Keep additions visible when the reference changes. |
+
+## Public reference map
+
+Reviewed 2026-12-16. [PCB layout](https://www.altium.com/documentation/altium-designer/pcb) and [routing overview](https://www.altium.com/documentation/altium-designer/pcb/routing) define the workflow families. [Interactive routing](https://www.altium.com/documentation/altium-designer/pcb/routing/interactive) and the [PCB shortcut table](https://www.altium.com/documentation/altium-designer/shortcut-keys/pcb-editors) guide P01–P04. [Differential pairs](https://www.altium.com/documentation/altium-designer/pcb/high-speed-design/interactively-routing-differential-pairs), [length tuning](https://www.altium.com/documentation/altium-designer/pcb/high-speed-design/length-tuning) and [ActiveRoute](https://www.altium.com/documentation/altium-designer/pcb/routing/activeroute) guide P07–P10. These categories are an audit starting point. They do not certify an exhaustive inventory or observed parity.

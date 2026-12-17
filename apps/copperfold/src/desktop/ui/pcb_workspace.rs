@@ -257,6 +257,20 @@ impl DesktopApp {
 
     pub(super) fn pcb_shortcuts(&mut self, ui: &mut egui::Ui) {
         let key = |mods, k| ui.input_mut(|i| i.consume_key(mods, k));
+        if self.tool == Tool::Route {
+            if key(egui::Modifiers::SHIFT, egui::Key::W) {
+                self.choose_width();
+                return;
+            }
+            if key(egui::Modifiers::SHIFT, egui::Key::V) {
+                self.choose_via();
+                return;
+            }
+            if key(egui::Modifiers::NONE, egui::Key::Num4) {
+                self.cycle_via_mode();
+                return;
+            }
+        }
         if self.tool == Tool::Route && key(egui::Modifiers::NONE, egui::Key::Num3) {
             self.set_width_mode(self.width_mode.next());
         }

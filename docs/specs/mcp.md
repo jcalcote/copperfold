@@ -107,3 +107,7 @@ Hierarchical editing exposes `eda.schematic_add_child_sheet`, `eda.schematic_tra
 [Generic component operations](generic-library.md#api-and-interactive-atlas) expose array presets, a read-only `eda.generic_preview` and transactional placement and edit through `eda.schematic_put_generic`. Array inputs use integer micrometers. Returned geometry uses native coordinates. An inherited symbol mode previews as ANSI without desktop preferences.
 
 `eda.generic_search` includes `guided_presets` for compatible pin inventories. Use a one-element array containing the chosen preset for `spec.arrays`. [Guided patterns](generic-library.md#guided-patterns) use the same preview, placement, edit and ECO operations. [Manual placement](generic-library.md#extended-array-placement--2026-12-16) includes circular, staggered, omitted and individually named sites.
+
+## Route legs
+
+As of 2026-12-16, each contiguous leg of `eda.pcb_commit_route_with_vias` requires a copper `layer` and at least two `vertices`. The optional decimal string `width` uses the command's `width_unit` and overrides the command width for that leg only. Adjacent same-layer legs require an explicit width on at least one side. A via is valid only at an actual layer change and belongs to the outgoing leg. For example, `"via":{"diameter":"0.8","drill":"0.4","unit":"millimeter"}` requests a through via. Existing vias are reused. Omission selects applied preferred sizes. Invalid geometry rejects the whole edit.

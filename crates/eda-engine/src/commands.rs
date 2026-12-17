@@ -96,7 +96,26 @@ impl Coordinate {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RouteVia {
+    pub diameter: String,
+    pub drill: String,
+    pub unit: Unit,
+}
+impl RouteVia {
+    pub fn dimensions(&self) -> Result<(i64, i64), EngineError> {
+        let parse = |v| parse_length(v, self.unit).map_err(|_| EngineError::InvalidGeometry);
+        Ok((parse(&self.diameter)?, parse(&self.drill)?))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RouteLeg {
+    /// Optional override in the route's width_unit, starting at the first vertex.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<String>,
+    /// Via leaving this layer. Old callers inherit the applied preferred rule.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via: Option<RouteVia>,
     pub layer: Layer,
     pub vertices: Vec<Coordinate>,
 }
@@ -3720,6 +3739,7 @@ fn apply_with_options(
                     | "DRC_MASK_SLIVER"
                     | "DRC_HOLE_CLEARANCE"
             );
+            let supported = supported || crate::checks::via::RULES.contains(&rule_id.as_str());
             let scoped = (scope_kind == "project" && scope_id == state.manifest.id)
                 || (scope_kind == "net"
                     && rule_id == "DRC_TRACK_WIDTH"
@@ -3910,37 +3930,62 @@ fn apply_with_options(
                     if points.len() < 2 || points.windows(2).any(|pair| pair[0] == pair[1]) {
                         return Err(EngineError::InvalidGeometry);
                     }
-                    Ok((leg.layer, points))
+                    let w = leg
+                        .width
+                        .as_deref()
+                        .map(|v| parse_length(v, width_unit))
+                        .transpose()
+                        .map_err(|_| EngineError::InvalidGeometry)?
+                        .unwrap_or(width);
+                    if w <= 0 {
+                        return Err(EngineError::InvalidGeometry);
+                    }
+                    Ok((leg.layer, points, w))
                 })
                 .collect::<Result<Vec<_>, EngineError>>()?;
-            if parsed
-                .windows(2)
-                .any(|pair| pair[0].0 == pair[1].0 || pair[0].1.last() != pair[1].1.first())
-            {
+            for (index, pair) in parsed.windows(2).enumerate() {
+                let same_layer = pair[0].0 == pair[1].0;
+                if pair[0].1.last() != pair[1].1.first()
+                    || (same_layer
+                        && (legs[index].via.is_some()
+                            || (legs[index].width.is_none() && legs[index + 1].width.is_none())))
+                {
+                    return Err(EngineError::InvalidGeometry);
+                }
+            }
+            if legs.last().is_some_and(|leg| leg.via.is_some()) {
                 return Err(EngineError::InvalidGeometry);
             }
-            let drill = parse_length("0.30", Unit::Millimeter).expect("fixed via drill");
-            let diameter = width
-                .checked_mul(2)
-                .ok_or(EngineError::InvalidGeometry)?
-                .max(parse_length("0.60", Unit::Millimeter).expect("fixed via diameter"));
+            let rules = crate::checks::constraints(state);
             let mut changed = Vec::new();
-            for (index, (layer, vertices)) in parsed.iter().enumerate() {
+            for (index, (layer, vertices, leg_width)) in parsed.iter().enumerate() {
                 let id = Id::new_v4();
                 state.pcb.tracks.push(Track {
                     id,
                     net_id,
                     layer: *layer,
-                    width,
+                    width: *leg_width,
                     vertices: vertices.clone(),
                 });
                 changed.push(id);
                 let transition = *vertices.last().expect("validated leg");
-                if index + 1 < parsed.len()
+                if parsed.get(index + 1).is_some_and(|next| next.0 != *layer)
                     && !state.pcb.vias.iter().any(|v| {
                         v.net_id == net_id && v.position == transition && v.layer_mask & 3 == 3
                     })
                 {
+                    let (diameter, drill) = match &legs[index].via {
+                        Some(via) => {
+                            let (d, h) = via.dimensions()?;
+                            crate::checks::via::validate(&rules, d, h)?;
+                            (d, h)
+                        }
+                        None => crate::checks::via::size(
+                            &rules,
+                            *leg_width,
+                            crate::checks::via::SizeMode::Preferred,
+                        )?,
+                    };
                     let id = Id::new_v4();
                     state.pcb.vias.push(Via {
                         testpoints: [false; 4],

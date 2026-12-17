@@ -180,6 +180,18 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
     ) {
         properties.insert("walkaround".into(),json!({"type":"boolean","default":false,"description":"Plan 45-degree detours around obstacles. Combine with push_obstacles for HugNPush."}));
     }
+    if tool == "eda.pcb_commit_route_with_vias" {
+        properties.insert("legs".into(),json!({"type":"array","minItems":2,"items":{
+            "type":"object","required":["layer","vertices"],"properties":{
+                "layer":{"enum":["top_copper","bottom_copper"]},
+                "vertices":{"type":"array","minItems":2,"items":coordinate_schema("Route point")},
+                "width":{"type":"string","description":"Override in width_unit from the first vertex. Specify a width on at least one side of a same-layer width change."},
+                "via":{"type":"object","description":"Through via leaving this layer. Omit on the final leg and at same-layer width changes. Existing vias are reused.","required":["diameter","drill","unit"],"properties":{
+                    "diameter":{"type":"string"},"drill":{"type":"string"},"unit":{"enum":["millimeter","mil","native"]}
+                }}
+            }
+        }}));
+    }
     if tool == "eda.pcb_slide_track_segment" {
         properties.insert(
             "hug_at".into(),
@@ -375,7 +387,7 @@ fn definitions() -> Vec<Tool> {
         ("eda.pcb_slide_track_segment", "Slide an existing track segment by a relative offset, keeping electrical contacts and clearance.", vec!["expected_revision","track_id","segment_index","offset"]),
         ("eda.pcb_gloss_tracks", "Simplify PCB traces with 45-degree bends in one undoable transaction.", vec!["expected_revision"]),
         ("eda.pcb_commit_route", "Commit a manual PCB route with expected_revision.", vec!["expected_revision", "net_id", "layer", "width", "width_unit", "vertices"]),
-        ("eda.pcb_commit_route_with_vias", "Commit one two-layer route with contiguous legs and vias as a single undoable transaction.", vec!["expected_revision", "net_id", "width", "width_unit", "legs"]),
+        ("eda.pcb_commit_route_with_vias", "Commit contiguous legs, optional width changes and through vias as one undoable route.", vec!["expected_revision", "net_id", "width", "width_unit", "legs"]),
         ("eda.eco_propose", "Compare schematic and PCB without modifying the project.", vec![]),
         ("eda.eco_validate", "Inspect ECO row validity and dependencies.", vec!["proposal", "enabled_row_ids"]),
         ("eda.eco_execute", "Apply valid selected ECO rows as one transaction.", vec!["expected_revision", "proposal", "enabled_row_ids"]),

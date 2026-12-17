@@ -97,6 +97,7 @@ pub const DRC_RULES: &[&str] = &[
     "DRC_FOOTPRINT_KEEPOUT",
     "DRC_TRACK_WIDTH",
     "DRC_TRACK_WIDTH_MAX",
+    "DRC_ROUTING_VIA_STYLE",
     "DRC_DRILL_COPPER",
     "DRC_BOARD_EDGE",
     "DRC_OUTSIDE_BOARD",
@@ -116,6 +117,9 @@ pub const DRC_RULES: &[&str] = &[
 /// Optional numeric checks need an applied PCB constraint, even when selected in the dialog.
 pub fn has_limit(s: &eda_model::RuleSettings, rule: &str) -> bool {
     match rule {
+        "DRC_ROUTING_VIA_STYLE" => [s.via_diameter, s.via_drill]
+            .iter()
+            .any(|v| v[0].is_some() || v[2].is_some()),
         "DRC_ANNULAR_RING" => s.annular_ring.is_some(),
         "DRC_TRACK_WIDTH_MAX" => s.maximum_track_width.is_some(),
         "DRC_HOLE_CLEARANCE" => s.hole_clearance.is_some(),

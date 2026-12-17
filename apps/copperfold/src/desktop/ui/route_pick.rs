@@ -71,6 +71,7 @@ fn completion_target(
 
 impl DesktopApp {
     pub(super) fn set_width_mode(&mut self, mode: WidthMode) {
+        let previous = self.width.clone();
         self.width_mode = mode;
         if mode == WidthMode::User {
             self.width.clone_from(&self.user_width);
@@ -95,6 +96,7 @@ impl DesktopApp {
             };
             self.width = selection::width_mm(width);
         }
+        self.freeze_width(previous);
         self.status = format!("{} · {} mm", mode.label(), self.width);
     }
 

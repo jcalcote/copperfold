@@ -40,3 +40,4 @@ Each dated ADR records a decision, its reason, consequences, and the specificati
 | [0034](0034-generic-pad-arrays.md) | Retain editable array parameters alongside generated generic footprint geometry. |
 | [0035](0035-footprint-artwork.md) | Separate assembly, courtyard and printed footprint artwork. |
 | [0036](0036-schematic-lead-routing.md) | Reroute a moved schematic lead up to its first fixed electrical node. |
+| [0037](0037-route-legs.md) | Keep track width and exit via dimensions with each draft leg. |

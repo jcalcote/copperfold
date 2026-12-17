@@ -31,7 +31,7 @@ pub mod solder_mask;
 pub use shove::{install_tracks, push_slide};
 pub mod undo;
 
-pub use commands::{Command, CommandResult, Coordinate, Engine, EngineError, RouteLeg};
+pub use commands::{Command, CommandResult, Coordinate, Engine, EngineError, RouteLeg, RouteVia};
 
 pub mod variants;
 

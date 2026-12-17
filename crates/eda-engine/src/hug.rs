@@ -365,6 +365,25 @@ pub(super) fn route(state: &ProjectState, track: &Track, fixed_only: bool) -> Re
     let scene = Scene::new(state, track);
     let mut path = vec![track.vertices[0]];
     for edge in track.vertices.windows(2) {
+        let (a, b) = (edge[0], edge[1]);
+        if a.x != b.x && a.y != b.y && a.x.abs_diff(b.x) != a.y.abs_diff(b.y) {
+            // The octilinear detour solver cannot change the requested
+            // bearing. Keep a clear direct leg and flag a blocked one.
+            let segment = Shape::Capsule(a.into(), b.into(), 0.);
+            let (inside, gap) = board_distance(segment, &scene.outline);
+            if !inside || gap < scene.edge_gap {
+                return Err(EngineError::SlideBlocked("Board edge clearance"));
+            }
+            if let Some(obstacle) = scene
+                .obstacles
+                .iter()
+                .find(|o| !(fixed_only && o.movable) && separation(segment, o.shape) < o.gap)
+            {
+                return Err(obstacle.error(segment));
+            }
+            path.push(b);
+            continue;
+        }
         let frame = Frame::new(edge[0], edge[1])?;
         let points = Search {
             scene: &scene,

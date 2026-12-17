@@ -84,6 +84,11 @@ def main():
 
         move_span = "eda.schematic_move_wire_segment"
         schemas = {tool["name"]: tool["inputSchema"] for tool in tools}
+        leg = schemas["eda.pcb_commit_route_with_vias"]["properties"]["legs"]["items"]
+        assert set(leg["required"]) == {"layer", "vertices"}
+        assert leg["properties"]["width"]["type"] == "string"
+        assert set(leg["properties"]["via"]["required"]) == {"diameter", "drill", "unit"}
+        assert set(leg["properties"]["vertices"]["items"]["required"]) == {"x", "y", "unit"}
         assert "target" in schemas[move_span]["required"]
         target = schemas[move_span]["properties"]["target"]
         assert target["type"] == "object", target

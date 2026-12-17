@@ -447,6 +447,8 @@ fn commit(
             legs: legs
                 .into_iter()
                 .map(|(level, vertices)| RouteLeg {
+                    width: None,
+                    via: None,
                     layer: if level == 1 {
                         Layer::TopCopper
                     } else {
