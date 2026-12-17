@@ -15,7 +15,7 @@ fn toggle<T: PartialEq>(v: &mut Vec<T>, x: T) {
         v.push(x)
     }
 }
-fn hit(a: Pos2, b: Pos2, pos: Pos2) -> f32 {
+pub(super) fn hit(a: Pos2, b: Pos2, pos: Pos2) -> f32 {
     let d = b - a;
     pos.distance(a + d * ((pos - a).dot(d) / d.length_sq().max(0.001)).clamp(0., 1.))
 }
@@ -51,9 +51,7 @@ impl Panel {
             .iter()
             .map(|(id, ..)| {
                 let r = eda_engine::checks::physical::settings(s, *id, layer.bit());
-                (r.preferred_track_width.unwrap_or(r.default_track_width) + r.copper_clearance)
-                    as f64
-                    * 0.00254
+                (eda_engine::planning::route_width(&r) + r.copper_clearance) as f64 * 0.00254
             })
             .sum::<f64>();
         self.spec.width_um = (total * 1.3 / self.spec.layers.len() as f64)

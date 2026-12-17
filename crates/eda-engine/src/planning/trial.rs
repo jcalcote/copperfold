@@ -124,12 +124,7 @@ pub(super) fn preserve(old: &Graph, new: &Graph, remove: &HashSet<Id>) -> Result
     }
     Ok(())
 }
-fn run(
-    base: &mut Workspace<'_>,
-    s: &mut ProjectState,
-    p: Proposal,
-    complete: bool,
-) -> Result<(Trial, Vec<Id>), EngineError> {
+pub(super) fn install(s: &mut ProjectState, p: Proposal) -> Result<Vec<Id>, EngineError> {
     let net = p.net_id;
     let board = &s.pcb.board;
     if board
@@ -156,7 +151,6 @@ fn run(
     if p.legs.is_empty() || p.legs.last().is_some_and(|l| l.via.is_some()) {
         return Err(bad("Check legs. Guided trials cannot add vias"));
     }
-    let before = base.state;
     let remove: HashSet<_> = p.replace.iter().copied().collect();
     for id in &remove {
         if !board.routing.generated.contains_key(id)
@@ -208,10 +202,22 @@ fn run(
             radius_um: None,
         }
     };
-    let (mut ids, _, _) = crate::commands::apply_with_options(s, cmd, false)?;
+    let (ids, _, _) = crate::commands::apply_with_options(s, cmd, false)?;
     if p.guided && s.pcb.vias.iter().any(|v| ids.contains(&v.id)) {
         return Err(bad("Guided trials cannot insert vias"));
     }
+    Ok(ids)
+}
+fn run(
+    base: &mut Workspace<'_>,
+    s: &mut ProjectState,
+    p: Proposal,
+    complete: bool,
+) -> Result<(Trial, Vec<Id>), EngineError> {
+    let net = p.net_id;
+    let before = base.state;
+    let remove: HashSet<_> = p.replace.iter().copied().collect();
+    let mut ids = install(s, p.clone())?;
     crate::route_nodes::validate(before, s, &ids)?;
     let b = graph::shapes(s);
     let mut checked_nets = vec![];

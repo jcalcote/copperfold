@@ -102,12 +102,13 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
         "connections":{"type":"array","minItems":1,"maxItems":64,"items":{"type":"array","minItems":3,"maxItems":3,"description":"[net UUID, native start point, native end point]","prefixItems":[id,point,point]}},
         "layers":{"type":"array","minItems":1,"maxItems":64,"uniqueItems":true,"items":layer},
         "guide":{"type":"array","maxItems":64,"items":point},"width_um":{"type":"integer","minimum":0,"maximum":100000}}});
+        let batch = json!({"type":"object","additionalProperties":false,"properties":{"scope":scope,"layers":layers,"strategy":{"enum":["default","via_miser","orthogonal"]},"grid_um":{"type":"integer","minimum":50,"maximum":2000},"max_nodes":{"type":"integer","minimum":1,"maximum":250000},"max_vias":{"type":"integer","minimum":0,"maximum":8},"passes":{"type":"integer","minimum":1,"maximum":8},"cleanup":flag}});
         let value = match tool {
             "eda.routing_apply_guided" => guided,
             "eda.routing_set_plan" => plan,
             "eda.routing_apply" => proposal,
             _ => {
-                json!({"type":"object","additionalProperties":false,"properties":{"guided":guided,"scope":scope,"proposal":proposal,"alternatives":{"type":"array","items":proposal,"maxItems":64}}})
+                json!({"type":"object","additionalProperties":false,"properties":{"batch":batch,"guided":guided,"scope":scope,"proposal":proposal,"alternatives":{"type":"array","items":proposal,"maxItems":64}}})
             }
         };
         properties.insert("spec".into(), value);
@@ -580,8 +581,12 @@ fn definitions() -> Vec<Tool> {
         ("eda.pcb_set_fixed_copper","Place or replace a fixed copper fill (opposite corners) or solid region (simple open vertex list). Use native integer coordinates. Omitted net and lock default to No Net and unlocked.",vec!["expected_revision","kind","layer","vertices"]),
         ("eda.pcb_remove_fixed_copper","Remove one unlocked fill or solid region.",vec!["expected_revision","object_id"]),
         ("eda.package_create","Generate a new editable custom part from a complete package_preview preset with user dimensions.",vec!["expected_revision","spec"]),
-        ("eda.routing_start","Start a read-only background preflight with optional proposed geometry. Pass {} as spec for all nets or guided alone for ActiveRoute review.",vec!["spec"]),
+        ("eda.routing_start","Start a read-only background preflight with optional proposed geometry. Pass {} as spec for all nets or guided alone for ActiveRoute review or batch alone for Auto Route.",vec!["spec"]),
  ("eda.routing_status","Read revision-bound preflight results, protected IDs and optional trial score.",vec!["job_id"]),
+ ("eda.routing_pause","Pause a batch job after the current work unit.",vec!["job_id"]),
+ ("eda.routing_resume","Continue the paused batch.",vec!["job_id"]),
+ ("eda.routing_stop","Stop batch search and retain a partial result for review.",vec!["job_id"]),
+ ("eda.routing_apply_batch","Recheck and commit reviewed batch additions at the job revision.",vec!["job_id","expected_revision"]),
  ("eda.routing_cancel","Cancel this client's active routing analysis.",vec!["job_id"]),
  ("eda.routing_set_plan","Replace board planning rules and intent. Dimensions in µm. See docs/specs/routing-planning.md.",vec!["expected_revision","spec"]),
  ("eda.routing_apply_guided","Recheck selected connections and apply the via-free guided selection atomically.",vec!["expected_revision","spec"]),
@@ -729,6 +734,7 @@ impl EdaMcp {
                 struct Start {
                     #[serde(default)]
                     scope: eda_engine::planning::Scope,
+                    batch: Option<eda_engine::planning::batch::Request>,
                     guided: Option<eda_engine::planning::guided::Request>,
                     proposal: Option<eda_engine::planning::Proposal>,
                     #[serde(default)]
@@ -759,7 +765,16 @@ impl EdaMcp {
                 if spec.alternatives.len() > 64 {
                     return Err("Up to 64 routing alternatives per analysis".into());
                 }
-                let worker = if let Some(g) = spec.guided {
+                let worker = if let Some(b) = spec.batch {
+                    if spec.guided.is_some()
+                        || spec.scope != Default::default()
+                        || spec.proposal.is_some()
+                        || !spec.alternatives.is_empty()
+                    {
+                        return Err("Use batch separately from preflight".into());
+                    }
+                    eda_engine::planning::Job::batch(s, rev, b)
+                } else if let Some(g) = spec.guided {
                     if spec.scope != Default::default()
                         || spec.proposal.is_some()
                         || !spec.alternatives.is_empty()
@@ -781,7 +796,12 @@ impl EdaMcp {
                     json!({"job_id":id,"project_revision":rev}),
                 ))
             }
-            "eda.routing_status" | "eda.routing_cancel" => {
+            "eda.routing_status"
+            | "eda.routing_cancel"
+            | "eda.routing_pause"
+            | "eda.routing_resume"
+            | "eda.routing_stop"
+            | "eda.routing_apply_batch" => {
                 let id = arg_id(&args, "job_id")?;
                 let slot = self
                     .routing
@@ -791,6 +811,37 @@ impl EdaMcp {
                     .as_ref()
                     .filter(|(key, _)| *key == id)
                     .ok_or("Unknown or superseded job")?;
+                if !matches!(name, "eda.routing_status" | "eda.routing_cancel")
+                    && job.status.lock().unwrap().routing.is_none()
+                {
+                    return Err("Expected a batch job".into());
+                }
+                if name == "eda.routing_apply_batch" {
+                    let rev = arg_revision(&mut args)?;
+                    let state = job.status.lock().map_err(|_| "Routing worker stopped")?;
+                    if rev != state.revision {
+                        return Err("Expected revision does not match routing job".into());
+                    }
+                    let proposals = state
+                        .batch
+                        .as_ref()
+                        .ok_or("No finished batch")?
+                        .proposals
+                        .clone();
+                    drop(state);
+                    drop(slot);
+                    return self
+                        .client
+                        .execute(rev, Command::ApplyRouteBatch { proposals })
+                        .map(response_result)
+                        .map_err(|e| e.to_string());
+                }
+                if name == "eda.routing_stop" {
+                    job.stop()
+                }
+                if matches!(name, "eda.routing_pause" | "eda.routing_resume") {
+                    job.pause(name == "eda.routing_pause")
+                }
                 if name == "eda.routing_cancel" {
                     job.cancel()
                 }
@@ -879,7 +930,7 @@ impl EdaMcp {
                 let action=if name=="eda.project_git_status"{eda_engine::vcs::Action::Status}else{eda_engine::vcs::Action::Compare(args.get("commit").and_then(Value::as_str).ok_or("missing commit")?.into())};
                 self.client.request(Operation::VersionControl{action,stamp:String::new(),expected_revision:self.client.request(Operation::DocumentStatus).map_err(|e|e.to_string())?.project_revision})
             }
-            "eda.routing_start"|"eda.routing_status"|"eda.routing_cancel"=>return self.routing_job(name,args),
+            "eda.routing_start"|"eda.routing_status"|"eda.routing_cancel"|"eda.routing_pause"|"eda.routing_resume"|"eda.routing_stop"|"eda.routing_apply_batch"=>return self.routing_job(name,args),
             "eda.copper_report"=>{
  let s=self.client.snapshot().map_err(|e|e.to_string())?;
  return Ok(CallToolResult::structured(json!({"islands":eda_engine::pours::report(&s)})));

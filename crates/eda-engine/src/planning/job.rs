@@ -37,7 +37,7 @@ pub struct Report {
     pub rows: Vec<Row>,
     pub findings: Vec<Finding>,
 }
-fn scan(
+pub(super) fn scan(
     s: &ProjectState,
     scope: &Scope,
     mut progress: impl FnMut(usize) -> bool,
@@ -229,6 +229,9 @@ pub fn preflight(s: &ProjectState, scope: &Scope) -> Result<Report, String> {
 }
 #[derive(Debug, Serialize)]
 pub struct Progress {
+    pub batch: Option<super::batch::Review>,
+    pub routing: Option<super::batch::Update>,
+    pub paused: bool,
     pub guided: Option<super::guided::Review>,
     pub revision: ProjectRevision,
     pub done: usize,
@@ -242,10 +245,93 @@ pub struct Progress {
 pub struct Job {
     pub status: Arc<Mutex<Progress>>,
     cancel: Arc<AtomicBool>,
+    stop: Arc<AtomicBool>,
 }
 impl Job {
+    pub fn batch(s: ProjectState, revision: ProjectRevision, r: super::batch::Request) -> Self {
+        let status = Arc::new(Mutex::new(Progress {
+            batch: None,
+            routing: Some(Default::default()),
+            paused: false,
+            revision,
+            done: 0,
+            total: 0,
+            finished: false,
+            error: None,
+            report: None,
+            guided: None,
+            screens: vec![],
+            trial: None,
+        }));
+        let stop = Arc::new(AtomicBool::new(false));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let discard = cancel.clone();
+        let halt = stop.clone();
+        let shared = status.clone();
+        std::thread::spawn(move || {
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                super::batch::review(
+                    &s,
+                    &r,
+                    || {
+                        loop {
+                            if discard.load(Ordering::Relaxed) || halt.load(Ordering::Relaxed) {
+                                return false;
+                            }
+                            if !shared.lock().unwrap().paused {
+                                return true;
+                            }
+                            std::thread::sleep(std::time::Duration::from_millis(40));
+                        }
+                    },
+                    |update| {
+                        let mut out = shared.lock().unwrap();
+                        out.done = update.done;
+                        out.total = update.total;
+                        out.routing = Some(update);
+                    },
+                )
+            }))
+            .unwrap_or_else(|_| Err("Batch routing worker failed".into()));
+            let mut out = shared.lock().unwrap();
+            if discard.load(Ordering::Relaxed) {
+                out.error = Some("Cancelled".into())
+            } else {
+                match result {
+                    Ok(b) => {
+                        if !b.stopped {
+                            out.done = b.requested;
+                        }
+                        out.total = b.requested;
+                        out.batch = Some(b)
+                    }
+                    Err(e) => out.error = Some(e),
+                }
+            }
+            out.paused = false;
+            out.finished = true;
+        });
+        Self {
+            status,
+            cancel,
+            stop,
+        }
+    }
+    pub fn pause(&self, paused: bool) {
+        let mut p = self.status.lock().unwrap();
+        if p.routing.is_some() && !p.finished {
+            p.paused = paused;
+        }
+    }
+    pub fn stop(&self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+
     pub fn guided(s: ProjectState, revision: ProjectRevision, r: super::guided::Request) -> Self {
         let status = Arc::new(Mutex::new(Progress {
+            batch: None,
+            routing: None,
+            paused: false,
             revision,
             total: r.connections.len(),
             done: 0,
@@ -278,7 +364,11 @@ impl Job {
             }
             progress.finished = true;
         });
-        Self { status, cancel }
+        Self {
+            status,
+            cancel,
+            stop: Default::default(),
+        }
     }
     pub fn start(
         s: ProjectState,
@@ -296,6 +386,9 @@ impl Job {
         alternatives: Vec<Proposal>,
     ) -> Self {
         let status = Arc::new(Mutex::new(Progress {
+            batch: None,
+            routing: None,
+            paused: false,
             guided: None,
             screens: vec![],
             revision,
@@ -357,7 +450,11 @@ impl Job {
             }
             out.finished = true;
         });
-        Self { status, cancel }
+        Self {
+            status,
+            cancel,
+            stop: Default::default(),
+        }
     }
     pub fn cancel(&self) {
         self.cancel.store(true, Ordering::Relaxed)

@@ -53,6 +53,7 @@ mod wiring;
 mod zoom;
 use selection::{SchematicFilter, Selection};
 mod active_bar;
+mod batch;
 mod copper;
 mod designators;
 mod documents;
@@ -460,6 +461,7 @@ pub struct DesktopApp {
     unwind: route_edit::Front,
     copper_edit: Option<copper::Editor>,
     guided: Option<guided::Panel>,
+    batch: Option<batch::Panel>,
     preflight: Option<planning::Editor>,
     speed: Option<timing::Editor>,
     signal_edit: Option<signal_tools::Edit>,
@@ -722,6 +724,7 @@ impl DesktopApp {
             unwind: Default::default(),
             copper_edit: None,
             guided: None,
+            batch: None,
             preflight: None,
             speed: None,
             signal_edit: None,
@@ -1061,6 +1064,7 @@ impl DesktopApp {
     fn reset_editor_interaction(&mut self) {
         self.copper_edit = None;
         self.guided = None;
+        self.batch = None;
         self.preflight = None;
         self.speed = None;
         self.signal_edit = None;
@@ -3709,6 +3713,9 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
             rect,
             camera: *camera,
         };
+        if self.tab == Tab::Pcb && self.batch_canvas(ui, &response, &state, &view) {
+            return;
+        }
         if self.tab == Tab::Pcb && self.guided_canvas(ui, &response, &state, &view) {
             return;
         }
@@ -5593,6 +5600,12 @@ impl DesktopApp {
         {
             return;
         }
+        if self.batch.is_some() {
+            if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+                self.batch = None
+            }
+            return;
+        }
         if self.guided_keys(ui) {
             return;
         }
@@ -6093,6 +6106,7 @@ impl eframe::App for DesktopApp {
         self.copper_dialog(ui.ctx());
         self.planning_dialog(ui.ctx());
         self.guided_window(ui.ctx());
+        self.batch_window(ui.ctx());
         self.timing_dialog(ui.ctx());
         self.signal_dialog(ui.ctx());
         self.layout_dialog(ui.ctx());

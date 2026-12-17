@@ -46,7 +46,7 @@ Reviewed 2026-12-14 using only Altium’s public [PCB rule index](https://www.al
 | PCB36 | Bend style | Partial | Interactive corner modes only |
 | PCB37 | Routing layer permission | Partial | Per-net allowlist on signal layers. No class inheritance |
 | PCB38 | Local neck width | Partial | Threshold and narrow run length. No subminimum width waiver |
-| PCB39 | Net routing order | Partial | Preflight sorted by net priority. Scheduling deferred |
+| PCB39 | Net routing order | Partial | Preflight and batch passes respect net priority. No class inheritance |
 | PCB40 | Connection order | Partial | Airwire topology and explicit From-Tos. No routed daisy branch measurement |
 | PCB41 | Via dimensions | Partial | Scoped routing diameter and drill limits, profile, hole and rim checks. Templates remain open |
 | PCB42 | Trace dimensions | Partial | DRC_TRACK_WIDTH and DRC_TRACK_WIDTH_MAX with scoped widths. Preferred width guides routing |

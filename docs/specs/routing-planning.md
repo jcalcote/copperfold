@@ -2,7 +2,7 @@
 
 Phase 9A · 2026-12-17 · [decision](../adr/0054-routing-planning.md) · [acceptance](workflow-matrix.md#w08-45)
 
-The [public reference audit](../plans/routing-readiness.md) distinguishes [Situs setup](https://www.altium.com/documentation/altium-designer/pcb/routing/situs-topological-autorouter) from [ActiveRoute](https://www.altium.com/documentation/altium-designer/pcb/routing/activeroute). Both need the same board interpretation. This phase covers analysis and testing supplied paths. [Phase 9B](guided-routing.md) adds bounded path search and guide drawing. Pass strategies and whole-board routing remain open.
+The [public reference audit](../plans/routing-readiness.md) distinguishes [Situs setup](https://www.altium.com/documentation/altium-designer/pcb/routing/situs-topological-autorouter) from [ActiveRoute](https://www.altium.com/documentation/altium-designer/pcb/routing/activeroute). Both need the same board interpretation. This phase covers analysis and testing supplied paths. [Phase 9B](guided-routing.md) adds bounded path search and guide drawing. [Phase 9C](batch-routing.md) adds scoped and whole-board batch routing.
 
 ## Desktop
 

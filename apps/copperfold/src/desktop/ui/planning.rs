@@ -304,6 +304,7 @@ pub(super) struct Editor {
 impl DesktopApp {
     pub(super) fn setup_button(&mut self, ui: &mut egui::Ui) {
         ui.menu_button("Auto Route", |ui| {
+            self.batch_menu(ui);
             if ui.button("Setup…").clicked() {
                 ui.close();
                 self.reset_editor_interaction();
@@ -516,10 +517,7 @@ fn report_rows(
                                         .to_vec();
                                     review = Some(Proposal {
                                         net_id: row.net,
-                                        width: r
-                                            .preferred_track_width
-                                            .unwrap_or(r.default_track_width)
-                                            .to_string(),
+                                        width: eda_engine::planning::route_width(&r).to_string(),
                                         width_unit: Unit::Native,
                                         guided: true,
                                         replace: vec![],

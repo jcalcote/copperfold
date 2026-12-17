@@ -198,9 +198,7 @@ fn single(
 ) -> Result<ProjectState> {
     let (net, start, end) = edge;
     let rules = checks::physical::settings(s, net, l.bit());
-    let width = rules
-        .preferred_track_width
-        .unwrap_or(rules.default_track_width);
+    let width = crate::planning::route_width(&rules);
     let mut work = super::Workspace::new(s);
     let mut best = None;
     if !req.guide.is_empty() && u(req.width_um) < width {

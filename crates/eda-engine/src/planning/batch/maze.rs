@@ -1,0 +1,452 @@
+//! Bounded, octilinear A* with real stack transitions. Candidate generation
+//! is deliberately conservative. The trial engine remains the final authority.
+use super::{Request, Strategy};
+use crate::{
+    Coordinate, RouteLeg, checks,
+    geometry::{self, Copper, P, Shape},
+    planning::{Index, Proposal},
+};
+use eda_model::{Id, Layer, Point, ProjectState, RuleSettings, Unit, stack::native_um as u};
+use std::{
+    cmp::Reverse,
+    collections::{BinaryHeap, HashMap},
+};
+
+struct Region {
+    mask: u64,
+    ring: Vec<P>,
+    track: bool,
+    via: bool,
+}
+struct Plane {
+    layer: Layer,
+    rules: RuleSettings,
+    width: i64,
+    angle: Option<u16>,
+}
+struct Map<'a> {
+    s: &'a ProjectState,
+    net: Id,
+    reserve: i64,
+    index: Index,
+    outline: Vec<P>,
+    regions: Vec<Region>,
+    planes: Vec<Plane>,
+    transitions: HashMap<(usize, usize), (u64, i64)>,
+    radius: i64,
+}
+fn ring(v: &[Point]) -> Vec<P> {
+    v.iter().copied().map(P::from).collect()
+}
+impl<'a> Map<'a> {
+    fn new(s: &'a ProjectState, net: Id, layers: &[Layer]) -> Self {
+        let b = &s.pcb.board;
+        let mut copper = geometry::copper(s);
+        for h in geometry::nonplated_holes(s) {
+            copper.push(Copper {
+                object_id: h.id,
+                layers: b.mask(),
+                net_id: None,
+                clearance: 0,
+                shape: Shape::Circle(h.position.into(), h.diameter as f64 / 2.),
+                drill: Some((h.position.into(), h.diameter as f64 / 2.)),
+            });
+        }
+        let mut regions = vec![];
+        for f in &b.fixed_copper {
+            if f.net_id != Some(net) {
+                regions.push(Region {
+                    mask: f.bit(),
+                    ring: ring(&f.vertices),
+                    track: true,
+                    via: true,
+                })
+            }
+        }
+        for f in &b.pours.polygons {
+            if f.zone == eda_model::pcb::Zone::Keepout {
+                regions.push(Region {
+                    mask: f.layer.bit(),
+                    ring: ring(&f.outline),
+                    track: true,
+                    via: true,
+                })
+            }
+        }
+        for k in crate::keepout::placed(s) {
+            regions.push(Region {
+                mask: k.layers,
+                ring: ring(&k.contour),
+                track: k.rules.tracks,
+                via: k.rules.vias,
+            })
+        }
+        for o in b.primitives.iter().filter(|o| o.keepout()) {
+            for r in crate::keepout::areas(o) {
+                regions.push(Region {
+                    mask: b.expand(o.layers()),
+                    ring: r.into_iter().map(|[x, y]| P { x, y }).collect(),
+                    track: o.restrictions[0],
+                    via: o.restrictions[1],
+                })
+            }
+        }
+        let planes: Vec<_> = layers
+            .iter()
+            .map(|&layer| {
+                let rules = checks::physical::settings(s, net, layer.bit());
+                Plane {
+                    layer,
+                    width: crate::planning::route_width(&rules),
+                    rules,
+                    angle: b
+                        .routing
+                        .planning
+                        .directions
+                        .iter()
+                        .find(|(l, _)| *l == layer)
+                        .map(|t| t.1),
+                }
+            })
+            .collect();
+        let mut transitions = HashMap::new();
+        for (i, p) in planes.iter().enumerate() {
+            for (j, q) in planes.iter().enumerate() {
+                if i == j {
+                    continue;
+                }
+                let mask = b.expand(b.transition(p.layer, q.layer));
+                if let Ok((diameter, _)) = checks::via::size(
+                    &checks::physical::settings(s, net, mask),
+                    p.width,
+                    checks::via::SizeMode::Preferred,
+                ) {
+                    transitions.insert((i, j), (mask, diameter));
+                }
+            }
+        }
+        let radius = b
+            .routing
+            .rules
+            .iter()
+            .filter_map(|r| r.clearance.map(u))
+            .chain(copper.iter().map(|c| c.clearance))
+            .max()
+            .unwrap_or(0);
+        Self {
+            s,
+            net,
+            reserve: 0,
+            index: Index::new(copper),
+            outline: ring(&b.outline),
+            regions,
+            planes,
+            transitions,
+            radius,
+        }
+    }
+    fn clear(&self, i: usize, a: Point, b: Point, target: Option<usize>) -> bool {
+        let p = &self.planes[i];
+        let via = target.is_some();
+        let (mask, shape) = if let Some(j) = target {
+            let Some(&(mask, d)) = self.transitions.get(&(i, j)) else {
+                return false;
+            };
+            (mask, Shape::Circle(a.into(), d as f64 / 2.))
+        } else {
+            (
+                p.layer.bit(),
+                Shape::Capsule(a.into(), b.into(), p.width as f64 / 2.),
+            )
+        };
+        let gap = p.rules.copper_clearance;
+        let (inside, edge) = geometry::board_distance(shape, &self.outline);
+        if !inside || edge < p.rules.board_edge_clearance as f64 {
+            return false;
+        }
+        for r in &self.regions {
+            if r.mask & mask == 0 || !(if via { r.via } else { r.track }) {
+                continue;
+            }
+            let (inside, d) = geometry::board_distance(shape, &r.ring);
+            if inside || d <= (gap + self.reserve) as f64 {
+                return false;
+            }
+        }
+        let c = Copper {
+            object_id: Id::nil(),
+            net_id: Some(self.net),
+            layers: mask,
+            shape,
+            drill: None,
+            clearance: gap,
+        };
+        for k in self
+            .index
+            .query(&c, self.radius.max(gap).max(p.rules.drill_copper_clearance))
+        {
+            let other = &self.index.copper[k];
+            if c.net_id == other.net_id && !via {
+                continue;
+            }
+            let d = geometry::separation(shape, other.shape);
+            let limit = checks::physical::between(&self.s.pcb, &c, other, gap.max(other.clearance));
+            if d <= 0. || d < limit as f64 {
+                return false;
+            }
+        }
+        true
+    }
+}
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+struct Node {
+    x: i32,
+    y: i32,
+    plane: usize,
+    dir: u8,
+    vias: u8,
+}
+const STEPS: [(i32, i32); 8] = [
+    (1, 0),
+    (1, 1),
+    (0, 1),
+    (-1, 1),
+    (-1, 0),
+    (-1, -1),
+    (0, -1),
+    (1, -1),
+];
+fn tails(a: Point, b: Point, ortho: bool) -> [Vec<Point>; 2] {
+    let (x, y) = (b.x - a.x, b.y - a.y);
+    let d = x.abs().min(y.abs());
+    let (dx, dy) = if ortho {
+        (x, 0)
+    } else {
+        (d * x.signum(), d * y.signum())
+    };
+    [
+        Point::new(a.x + dx, a.y + dy),
+        Point::new(b.x - dx, b.y - dy),
+    ]
+    .map(|m| {
+        let mut v = vec![a, m, b];
+        v.dedup();
+        v
+    })
+}
+fn compact(v: &mut Vec<Point>) {
+    let mut out: Vec<Point> = vec![];
+    for q in v.drain(..) {
+        while out.len() > 1 {
+            let (a, b) = (out[out.len() - 2], out[out.len() - 1]);
+            if ((b.x - a.x).signum(), (b.y - a.y).signum())
+                != ((q.x - b.x).signum(), (q.y - b.y).signum())
+            {
+                break;
+            }
+            out.pop();
+        }
+        if out.last() != Some(&q) {
+            out.push(q)
+        }
+    }
+    *v = out
+}
+fn finish(map: &Map<'_>, mut paths: Vec<(usize, Vec<Point>)>, req: &Request) -> Proposal {
+    let mut legs = vec![];
+    for (i, v) in &mut paths {
+        let p = &map.planes[*i];
+        compact(v);
+        if req.cleanup {
+            let mut a = 0;
+            while a + 2 < v.len() {
+                for j in (a + 2..v.len()).rev() {
+                    let left = v[a];
+                    let right = v[j];
+                    let best = tails(left, right, req.strategy == Strategy::Orthogonal)
+                        .into_iter()
+                        .find(|path| {
+                            path.len() < j - a + 1
+                                && path.windows(2).all(|w| map.clear(*i, w[0], w[1], None))
+                        });
+                    if let Some(best) = best {
+                        v.splice(a..=j, best);
+                        break;
+                    }
+                }
+                a += 1
+            }
+            compact(v);
+        }
+        legs.push(RouteLeg {
+            layer: p.layer,
+            width: Some(p.width.to_string()),
+            via: None,
+            vertices: v
+                .iter()
+                .map(|q| Coordinate {
+                    x: q.x.to_string(),
+                    y: q.y.to_string(),
+                    unit: Unit::Native,
+                })
+                .collect(),
+        })
+    }
+    Proposal {
+        net_id: map.net,
+        width: legs[0].width.clone().unwrap(),
+        width_unit: Unit::Native,
+        legs,
+        guided: false,
+        replace: vec![],
+    }
+}
+pub(super) fn search(
+    s: &ProjectState,
+    net: Id,
+    layers: &[Layer],
+    ends: [super::Terminal; 2],
+    reserve: usize,
+    req: &Request,
+    live: &mut impl FnMut() -> bool,
+) -> Result<Proposal, String> {
+    let mut map = Map::new(s, net, layers);
+    map.reserve = reserve.min(5) as i64 * u(750);
+    let [start, end] = ends;
+    let a = start.position;
+    let b = end.position;
+    let step = u(req.grid_um);
+    let at = |n: Node| Point::new(a.x + i64::from(n.x) * step, a.y + i64::from(n.y) * step);
+    let cost = &s.pcb.board.routing.planning.costs;
+    let ortho = req.strategy == Strategy::Orthogonal;
+    let length = |d: i64| d as f64 * 0.00254 * f64::from(cost.length.max(1));
+    let estimate = |q: Point| {
+        let x = (b.x - q.x).abs();
+        let y = (b.y - q.y).abs();
+        length(x.max(y)) + length(x.min(y)) * if ortho { 1. } else { 0.414214 }
+    };
+    let mut queue = BinaryHeap::new();
+    let mut dist = HashMap::new();
+    let mut prev = HashMap::new();
+    for (plane, l) in layers.iter().enumerate() {
+        if l.bit() & start.layers != 0 {
+            let n = Node {
+                x: 0,
+                y: 0,
+                plane,
+                dir: 9,
+                vias: 0,
+            };
+            queue.push(Reverse((0, 0, n)));
+            dist.insert(n, 0u64);
+        }
+    }
+    let mut visited = 0;
+    let mut edges = HashMap::new();
+    while let Some(Reverse((_, g, n))) = queue.pop() {
+        if dist[&n] != g {
+            continue;
+        }
+        if visited % 128 == 0 && !live() {
+            return Err("Cancelled".into());
+        }
+        visited += 1;
+        if visited > req.max_nodes {
+            return Err("Search budget exhausted".into());
+        }
+        let pos = at(n);
+        let i = n.plane;
+        let p = &map.planes[i];
+        if end.layers & p.layer.bit() != 0
+            && (pos.x - b.x).abs().max((pos.y - b.y).abs()) <= step * 2
+            && let Some(tail) = tails(pos, b, ortho)
+                .into_iter()
+                .find(|t| t.windows(2).all(|w| map.clear(i, w[0], w[1], None)))
+        {
+            let mut nodes = vec![n];
+            while let Some(&prior) = prev.get(nodes.last().unwrap()) {
+                nodes.push(prior)
+            }
+            nodes.reverse();
+            let mut paths: Vec<(usize, Vec<Point>)> = vec![];
+            for k in nodes {
+                if paths.last().is_none_or(|v| v.0 != k.plane) {
+                    paths.push((k.plane, vec![]))
+                }
+                paths.last_mut().unwrap().1.push(at(k));
+            }
+            paths.last_mut().unwrap().1.extend_from_slice(&tail[1..]);
+            if paths.iter().all(|p| p.1.len() >= 2) {
+                return Ok(finish(&map, paths, req));
+            }
+        }
+        let mut push = |next: Node, d: f64| {
+            let value = g.saturating_add((d as u64).max(1));
+            if dist.get(&next).is_none_or(|&v| value < v) {
+                prev.insert(next, n);
+                dist.insert(next, value);
+                queue.push(Reverse((
+                    value.saturating_add((estimate(at(next)) * 1.12) as u64),
+                    value,
+                    next,
+                )))
+            }
+        };
+        for (dir, (dx, dy)) in STEPS.into_iter().enumerate() {
+            if ortho && dir % 2 != 0 {
+                continue;
+            }
+            let turn = dir.abs_diff(n.dir as usize);
+            if n.dir < 8 && turn.min(8 - turn) > if ortho { 2 } else { 1 } {
+                continue;
+            }
+            let next = Node {
+                x: n.x + dx,
+                y: n.y + dy,
+                dir: dir as u8,
+                ..n
+            };
+            if !*edges
+                .entry((n.x, n.y, i, dir))
+                .or_insert_with(|| map.clear(i, pos, at(next), None))
+            {
+                continue;
+            }
+            let angle = (dir % 4) as f64 * 45.;
+            let wrong = p
+                .angle
+                .map_or(0., |h| (angle - f64::from(h)).to_radians().sin().abs());
+            let bend = if n.dir < 8 && turn != 0 { cost.bend } else { 0 };
+            push(
+                next,
+                (if dir % 2 == 0 {
+                    1.
+                } else {
+                    std::f64::consts::SQRT_2
+                }) * (length(step) + f64::from(req.grid_um) * wrong * f64::from(cost.wrong_way))
+                    + f64::from(bend),
+            );
+        }
+        if n.dir < 8 && n.vias < req.max_vias {
+            for j in 0..layers.len() {
+                if j != i && map.clear(i, pos, pos, Some(j)) {
+                    let penalty = if req.strategy == Strategy::ViaMiser {
+                        5.
+                    } else {
+                        1.
+                    };
+                    push(
+                        Node {
+                            plane: j,
+                            dir: 8,
+                            vias: n.vias + 1,
+                            ..n
+                        },
+                        penalty * f64::from(cost.via.max(1)),
+                    )
+                }
+            }
+        }
+    }
+    Err("No accessible path on enabled layers".into())
+}

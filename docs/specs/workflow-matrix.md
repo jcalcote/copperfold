@@ -426,6 +426,27 @@ The supported junction and via drags reshape nearby connected track segments. A 
 - **Design result.** With D0 already routed, three selected airwires produced one top and two bottom tracks. Undo restored three opens. Redo and reopen gave four tracks, identical PCB data and no DRC findings. Stdio review matched committed geometry and Gerbonara read back four 40 mm tracks on two layers on a separate copy. Engine tests exercised a locked escape, obstacle avoidance, off-grid precision, cancelled search, protected late lane, pair inclusion and two-lane rejection without edits. A disposable KiCad Dual source with a shortened track imported through convert_project, gained one bridge and reopened with original tracks, locked arc and blind via intact.
 - **Interaction.** Used Route → ActiveRoute, dragged a crossing box, enabled Bottom alongside Top, inspected color and layer counts, applied, used Ctrl+Z, toolbar Redo and Save All. Pair selection through the desktop, KiCad wizard entry and alternative shortcuts remain unverified. [Supported geometry and limitations](guided-routing.md) include the parallel-bank restriction. No live Altium comparison.
 
+### W08-50
+
+**Auto Route across obstacles** · Linux X11 (Xvfb), 2026-12-17. [Altium Situs](https://www.altium.com/documentation/altium-designer/pcb/routing/situs-topological-autorouter).
+
+- **Design result.** On a fresh [six-lane fixture](../benchmarks/batch-routing.md), the preview completed six of six connections with 390.40 mm of copper, 64 bends and no vias. After application and Save All, attached MCP reported no DRC findings. A fresh session reopened identical PCB data and returned no findings.
+- **Interaction.** Used Route → Auto Route → All…, deselected the two inner layers and Bottom, left the 500 µm grid, 25000 states and two passes unchanged, clicked Route All in Scope, inspected colored paths and counts, then used Apply reviewed routes. Other scope pickers, context entries and alternate shortcuts remain unverified. See [scope differences](batch-routing.md). No live Altium comparison.
+
+### W08-51
+
+**Stop and review partial routing** · Linux X11 (Xvfb), 2026-12-17. [Altium Situs](https://www.altium.com/documentation/altium-designer/pcb/routing/situs-topological-autorouter).
+
+- **Design result.** On another six-lane copy, MCP still counted six opens after stopping. Applying the two completed routes left four opens. One Ctrl+Z restored six.
+- **Interaction.** Used Route → Auto Route → All…, Pause at two of six, Resume and Stop. Inspected the retained preview and reasons for incomplete connections, clicked Apply partial result and used Undo. Stop may interrupt a search before a pass ends. Desktop Reset, Escape, Cancel and alternate entries remain unverified.
+
+### W08-52
+
+**Automatic layer transitions** · Linux, 2026-12-17. [Altium Situs](https://www.altium.com/documentation/altium-designer/pcb/routing/situs-topological-autorouter).
+
+- **Design result.** The surface-pad barrier blocked routing with zero vias. With two vias allowed per connection, both connections completed with four through vias and no DRC findings. Gerbonara independently located four NC drill hits meeting tracks on both copper layers. Engine tests also exercised area filtering, priority, protection, insufficient via budget and exhausted retries.
+- **Interaction.** Used MCP start, status and reviewed batch application in scripts/verify_planning.py. Replay with a stale revision was rejected. Desktop via budget controls and other platforms remain unverified.
+
 ### W09-01
 
 **Find open-ended PCB stubs** · Linux, 2026-12-16. [Manufacturing rules](https://www.altium.com/documentation/altium-designer/pcb/design-rule-types/manufacturing) and [board verification](https://www.altium.com/documentation/altium-designer/tutorial/verifying-board-design), public documentation.
