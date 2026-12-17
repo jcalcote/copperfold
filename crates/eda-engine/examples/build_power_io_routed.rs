@@ -426,6 +426,7 @@ fn commit(
     let command = if legs.len() == 1 {
         Command::CommitRoute {
             walkaround: false,
+            push_vias: false,
             push_obstacles: false,
             net_id,
             layer: if legs[0].0 == 1 {
@@ -440,6 +441,7 @@ fn commit(
     } else {
         Command::CommitRouteWithVias {
             walkaround: false,
+            push_vias: false,
             push_obstacles: false,
             net_id,
             width: format!("{width_mm:.2}"),

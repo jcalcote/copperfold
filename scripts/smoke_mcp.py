@@ -84,6 +84,11 @@ def main():
 
         move_span = "eda.schematic_move_wire_segment"
         schemas = {tool["name"]: tool["inputSchema"] for tool in tools}
+        for op in ("commit_route", "commit_route_with_vias", "drag_via", "drag_route_junction", "slide_track_segment"):
+            route = schemas[f"eda.pcb_{op}"]
+            for flag in ("push_obstacles", "push_vias"):
+                assert route["properties"][flag]["type"] == "boolean"
+                assert route["properties"][flag]["default"] is False and flag not in route["required"]
         leg = schemas["eda.pcb_commit_route_with_vias"]["properties"]["legs"]["items"]
         assert set(leg["required"]) == {"layer", "vertices"}
         assert leg["properties"]["width"]["type"] == "string"

@@ -1,4 +1,4 @@
-//! Bounded same-layer track displacement for interactive sliding and placement.
+//! Bounded track and through-via displacement for interactive sliding and placement.
 use crate::geometry::{Copper, P, Shape, board_distance, copper, separation};
 use crate::{EngineError, checks, gloss::slide_with_movable};
 use eda_model::{Id, Point, ProjectState, RuleSettings, Track};
@@ -36,22 +36,80 @@ fn normal(track: &Track, index: usize) -> Result<(i64, i64)> {
     Ok((-dy.signum() as i64, dx.signum() as i64))
 }
 
-struct Solver {
+pub(crate) mod vias;
+
+#[derive(Default)]
+pub struct Displaced {
+    pub tracks: Vec<Track>,
+    pub vias: Vec<eda_model::Via>,
+}
+
+impl Displaced {
+    pub(crate) fn between(before: &ProjectState, after: &ProjectState) -> Self {
+        Self {
+            tracks: before
+                .pcb
+                .tracks
+                .iter()
+                .zip(&after.pcb.tracks)
+                .filter(|(a, b)| a != b)
+                .map(|(_, b)| b.clone())
+                .collect(),
+            vias: before
+                .pcb
+                .vias
+                .iter()
+                .zip(&after.pcb.vias)
+                .filter(|(a, b)| a != b)
+                .map(|(_, b)| b.clone())
+                .collect(),
+        }
+    }
+    pub(crate) fn ids(&self) -> Vec<Id> {
+        self.tracks
+            .iter()
+            .map(|t| t.id)
+            .chain(self.vias.iter().map(|v| v.id))
+            .collect()
+    }
+    pub fn install(self, state: &mut ProjectState) {
+        install_tracks(state, self.tracks);
+        for edit in self.vias {
+            if let Some(v) = state.pcb.vias.iter_mut().find(|v| v.id == edit.id) {
+                *v = edit;
+            }
+        }
+    }
+}
+
+struct Solver<'a> {
+    original: &'a ProjectState,
+    push_vias: bool,
     rules: RuleSettings,
     movable: HashSet<Id>,
     remaining: usize,
     zero_miter: bool,
 }
 
-impl Solver {
-    fn new(state: &ProjectState, fixed: &[Id]) -> Self {
+impl<'a> Solver<'a> {
+    fn new(state: &'a ProjectState, fixed: &[Id], push_vias: bool) -> Self {
         Self {
+            original: state,
+            push_vias,
             rules: checks::constraints(state),
             movable: state
                 .pcb
                 .tracks
                 .iter()
                 .map(|t| t.id)
+                .chain(
+                    state
+                        .pcb
+                        .vias
+                        .iter()
+                        .filter(|v| push_vias && vias::eligible(v))
+                        .map(|v| v.id),
+                )
                 .filter(|id| !fixed.contains(id))
                 .collect(),
             remaining: 1024,
@@ -84,6 +142,9 @@ impl Solver {
         let Some(driver) = drivers.first() else {
             return Ok(());
         };
+        if self.push_vias {
+            self.clear_vias(state, drivers, motion)?;
+        }
         loop {
             let mut collision = None;
             'tracks: for (index, track) in state.pcb.tracks.iter().enumerate() {
@@ -124,6 +185,7 @@ impl Solver {
             let mut success = false;
             for delta in offsets {
                 let before = state.pcb.tracks.clone();
+                let vias = self.push_vias.then(|| state.pcb.vias.clone());
                 if self
                     .advance(state, index, seg, delta, ancestors, &options)
                     .is_ok()
@@ -132,6 +194,9 @@ impl Solver {
                     break;
                 }
                 state.pcb.tracks = before;
+                if let Some(vias) = vias {
+                    state.pcb.vias = vias;
+                }
                 if self.remaining == 0 {
                     break;
                 }
@@ -286,7 +351,7 @@ fn shove_offsets(
 }
 
 pub fn push_slide(state: &ProjectState, id: Id, seg: usize, offset: Point) -> Result<Vec<Track>> {
-    push_slide_with_miter(state, id, seg, offset, false)
+    Ok(push_slide_with_miter(state, id, seg, offset, false, false)?.tracks)
 }
 
 pub(super) fn push_slide_with_miter(
@@ -295,7 +360,8 @@ pub(super) fn push_slide_with_miter(
     seg: usize,
     offset: Point,
     zero_miter: bool,
-) -> Result<Vec<Track>> {
+    push_vias: bool,
+) -> Result<Displaced> {
     let index = state
         .pcb
         .tracks
@@ -303,22 +369,23 @@ pub(super) fn push_slide_with_miter(
         .position(|t| t.id == id)
         .ok_or(EngineError::UnknownId)?;
     let mut trial = state.clone();
-    let mut solver = Solver::new(state, &[id]);
+    let mut solver = Solver::new(state, &[id], push_vias);
     solver.zero_miter = zero_miter;
     let movable = solver.movable.clone();
     solver.advance(&mut trial, index, seg, offset, &mut Vec::new(), &movable)?;
-    Ok(trial
-        .pcb
-        .tracks
-        .into_iter()
-        .zip(&state.pcb.tracks)
-        .filter_map(|(new, old)| (new != *old).then_some(new))
-        .collect())
+    let edits = Displaced::between(state, &trial);
+    if !edits.vias.is_empty() {
+        crate::route_nodes::validate(state, &trial, &edits.ids())?;
+    }
+    Ok(edits)
 }
 
-pub(crate) fn settle_route(state: &mut ProjectState, new_ids: &[Id]) -> Result<Vec<Id>> {
-    let before = state.pcb.tracks.clone();
-    let mut solver = Solver::new(state, new_ids);
+pub(crate) fn settle_route(
+    state: &mut ProjectState,
+    new_ids: &[Id],
+    push_vias: bool,
+) -> Result<Vec<Id>> {
+    let mut solver = Solver::new(state, new_ids, push_vias);
     let outline: Vec<P> = state
         .pcb
         .board
@@ -363,12 +430,20 @@ pub(crate) fn settle_route(state: &mut ProjectState, new_ids: &[Id]) -> Result<V
         .into_iter()
         .filter(|c| new_ids.contains(&c.object_id))
         .collect();
-    solver.settle(state, &drivers, Point::default(), &mut new_ids.to_vec())?;
-    Ok(before
-        .iter()
-        .zip(&state.pcb.tracks)
-        .filter_map(|(a, b)| (a != b).then_some(a.id))
-        .collect())
+    let mut trial = state.clone();
+    solver.settle(
+        &mut trial,
+        &drivers,
+        Point::default(),
+        &mut new_ids.to_vec(),
+    )?;
+    let edits = Displaced::between(state, &trial);
+    let ids = edits.ids();
+    if !edits.vias.is_empty() {
+        crate::route_nodes::validate(state, &trial, &ids)?;
+    }
+    edits.install(state);
+    Ok(ids)
 }
 
 pub fn install_tracks(state: &mut ProjectState, edits: Vec<Track>) {

@@ -387,6 +387,24 @@ pub fn separation(a: Shape, b: Shape) -> f64 {
     }
 }
 
+fn interpolate(p: P, q: P, t: f64) -> P {
+    P {
+        x: p.x + (q.x - p.x) * t,
+        y: p.y + (q.y - p.y) * t,
+    }
+}
+pub(crate) fn closest(p: P, a: P, b: P) -> P {
+    let length = sq(b.x - a.x) + sq(b.y - a.y);
+    if length == 0. {
+        return a;
+    }
+    interpolate(
+        a,
+        b,
+        (((p.x - a.x) * (b.x - a.x) + (p.y - a.y) * (b.y - a.y)) / length).clamp(0., 1.),
+    )
+}
+
 // For reporting only. Each copper primitive is a point, line or rectangle
 // expanded by a radius. Find the nearest core points, then the facing surfaces.
 pub fn gap_position(a: Shape, b: Shape) -> Point {
@@ -410,23 +428,6 @@ pub fn gap_position(a: Shape, b: Shape) -> Point {
                 r,
             ),
         }
-    }
-    fn interpolate(p: P, q: P, t: f64) -> P {
-        P {
-            x: p.x + (q.x - p.x) * t,
-            y: p.y + (q.y - p.y) * t,
-        }
-    }
-    fn closest(p: P, a: P, b: P) -> P {
-        let length = sq(b.x - a.x) + sq(b.y - a.y);
-        if length == 0. {
-            return a;
-        }
-        interpolate(
-            a,
-            b,
-            (((p.x - a.x) * (b.x - a.x) + (p.y - a.y) * (b.y - a.y)) / length).clamp(0., 1.),
-        )
     }
     let (left, ar) = core(a);
     let (right, br) = core(b);

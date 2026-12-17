@@ -115,6 +115,7 @@ fn adding_a_surface_test_point_keeps_every_original_route_and_placement() {
                 width: "0.25".into(),
                 width_unit: Unit::Millimeter,
                 vertices: vec![location, mm("44", "13.08")],
+                push_vias: false,
                 push_obstacles: true,
             },
         )

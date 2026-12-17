@@ -39,7 +39,7 @@ External component libraries expose read-only search and preview, plus a revisio
 
 `eda.pcb_slide_track_segment(expected_revision, track_id, segment_index, offset)` uses the same constrained slide as the PCB desktop. The index refers to the centerline segment on the supplied revision and the offset has the same coordinate units as component movement. The optional boolean `zero_miter` defaults to false. Set it to true to allow a shrinking segment to disappear where its two legs meet.
 
-`eda.pcb_slide_track_segment`, `eda.pcb_commit_route` and `eda.pcb_commit_route_with_vias` accept `push_obstacles: true` for a revision-checked multi-track edit. The default for clients omitting the field is false.
+`eda.pcb_slide_track_segment`, `eda.pcb_commit_route` and `eda.pcb_commit_route_with_vias` accept `push_obstacles: true` for a revision-checked multi-track edit. The default for clients omitting the field is false. As of 2026-12-16, via and junction drags also accept this flag. All five commands accept an optional boolean `push_vias` to enable through-via displacement in push modes. It defaults to false. Track and via IDs appear in the transaction result.
 
 `eda.pcb_drag_component(expected_revision, component_id, position)` translates a component with attached tracks. Agents can choose `eda.pcb_move_component` for a plain move that leaves all copper in place. Both commands operate on the same PCB owner session.
 

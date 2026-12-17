@@ -93,6 +93,8 @@ From 2026-12-04, supplying a pickup coordinate in `hug_at` selects HugNPush for 
 
 `DragRouteJunction` accepts a track ID, original junction coordinate and destination. The engine identifies at least three incident centerline directions on the same net and layer. `DragVia` accepts a via ID and destination and reshapes centered connections on its layer mask. Both commands preserve persistent track and via identities. A trunk slide also updates eligible branch endpoints on the moved centerline. Connected tracks, via and drill clearances, and board edge checks apply before committing. A blocked candidate leaves data and history intact. [Desktop evidence](../verification/routed-copper-edits/README.md)
 
+From 2026-12-16, `DragRouteJunction` and `DragVia` can also push neighboring tracks. These commands, both route commits and `SlideTrackSegment` support `push_vias` in push modes. It defaults to false. See [via pushing](pcb-routing.md#via-pushing) and [route leg overrides](mcp.md#route-legs).
+
 A `DeformRouteCorner` command addresses an interior square vertex by track ID and vertex index at the expected revision. Dragging into the corner replaces it with a chamfer. The two new points stay on the incident legs, limited by the shorter leg. Existing connections and clearance must survive the edit. An outward drag is a no-op. A successful change is one undo transaction. [Power IO regression](../../crates/eda-engine/tests/slide_corners.rs)
 
 ### Undo and redo attribution

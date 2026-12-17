@@ -170,8 +170,13 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
     }
     if matches!(
         tool,
-        "eda.pcb_slide_track_segment" | "eda.pcb_commit_route" | "eda.pcb_commit_route_with_vias"
+        "eda.pcb_slide_track_segment"
+            | "eda.pcb_commit_route"
+            | "eda.pcb_commit_route_with_vias"
+            | "eda.pcb_drag_via"
+            | "eda.pcb_drag_route_junction"
     ) {
+        properties.insert("push_vias".into(),json!({"type":"boolean","default":false,"description":"Allow Push and HugNPush to move ordinary through vias with attached tracks on both layers."}));
         properties.insert("push_obstacles".into(),json!({"type":"boolean","default":false,"description":"Displace eligible neighboring tracks with clearance checks in the same transaction"}));
     }
     if matches!(

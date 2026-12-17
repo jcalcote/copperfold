@@ -26,6 +26,7 @@ fn slide(t: &Track, i: usize, p: Point, d: Point) -> Command {
         segment_index: i,
         offset: coord(d),
         zero_miter: false,
+        push_vias: false,
         push_obstacles: true,
         hug_at: Some(coord(p)),
     }
@@ -82,6 +83,7 @@ fn power_io() -> ProjectState {
 fn route(track: &Track, vertices: &[Point], push: bool) -> Command {
     Command::CommitRoute {
         walkaround: true,
+        push_vias: false,
         push_obstacles: push,
         net_id: track.net_id,
         layer: track.layer,
@@ -269,4 +271,171 @@ fn routed_power_io_led_track_can_shove_ground_and_undo() {
         )
         .unwrap();
     assert!(checks::drc(engine.snapshot()).is_empty());
+}
+
+#[test]
+fn pushing_led_a_moves_ground_via_and_both_arms_or_rolls_back() {
+    let state = power_io();
+    let led = state
+        .pcb
+        .tracks
+        .iter()
+        .find(|t| {
+            state
+                .pcb
+                .nets
+                .iter()
+                .any(|n| n.id == t.net_id && n.name == "LED_A")
+        })
+        .unwrap();
+    let via = &state.pcb.vias[1];
+    let arms = state
+        .pcb
+        .tracks
+        .iter()
+        .filter(|t| t.vertices.contains(&via.position))
+        .collect::<Vec<_>>();
+    assert_eq!(arms.len(), 2);
+    let slide = |enabled| Command::SlideTrackSegment {
+        track_id: led.id,
+        segment_index: 1,
+        offset: coord(Point::new(0, -393_700)),
+        zero_miter: false,
+        push_obstacles: true,
+        push_vias: enabled,
+        hug_at: None,
+    };
+    let mut engine = Engine::new(state.clone());
+    let rev = engine.revision();
+    assert!(engine.execute(rev, slide(false)).is_err());
+    assert_eq!(engine.snapshot(), &state);
+    let mut preview = state.clone();
+    let ids = edit_routed_copper(&mut preview, &slide(true)).unwrap();
+    let result = engine.execute(rev, slide(true)).unwrap();
+    let pcb = &engine.snapshot().pcb;
+    let at = pcb.vias[1].position;
+    assert!(at.y < via.position.y);
+    assert_eq!(pcb.vias, preview.pcb.vias);
+    assert_eq!(pcb.tracks, preview.pcb.tracks);
+    for id in [led.id, via.id, arms[0].id, arms[1].id] {
+        assert!(ids.contains(&id) && result.changed_object_ids.contains(&id));
+    }
+    for arm in arms {
+        assert!(
+            pcb.tracks
+                .iter()
+                .find(|t| t.id == arm.id)
+                .unwrap()
+                .vertices
+                .contains(&at)
+        );
+    }
+    assert!(checks::drc(engine.snapshot()).is_empty());
+    let transaction_id = result.transaction_id.unwrap();
+    engine
+        .execute(engine.revision(), Command::Undo { transaction_id })
+        .unwrap();
+    assert_eq!(&engine.snapshot().pcb.vias, &state.pcb.vias);
+    assert_eq!(&engine.snapshot().pcb.tracks, &state.pcb.tracks);
+    let mut protected = state.clone();
+    protected.pcb.vias[1].testpoints[0] = true;
+    let mut trial = protected.clone();
+    assert!(edit_routed_copper(&mut trial, &slide(true)).is_err());
+    assert_eq!(trial, protected);
+}
+
+#[test]
+fn new_led_route_can_push_a_via_and_preview_matches_commit() {
+    let mut s = power_io();
+    let led = s.pcb.tracks.remove(5);
+    let mut path = led.vertices.clone();
+    path[1].y -= 320_000;
+    path[2].y -= 320_000;
+    for hug in [false, true] {
+        let mut cmd = route(&led, &path, true);
+        if let Command::CommitRoute {
+            walkaround,
+            push_vias,
+            ..
+        } = &mut cmd
+        {
+            *walkaround = hug;
+            *push_vias = true;
+        }
+        let (edits, tracks) = eda_engine::commands::preview_route_copper(&s, cmd.clone()).unwrap();
+        assert_eq!(edits.vias.len(), 1);
+        assert_eq!(edits.tracks.len(), 2);
+        assert_eq!(tracks[0].vertices, path);
+        let mut engine = Engine::new(s.clone());
+        let result = engine.execute(engine.revision(), cmd).unwrap();
+        assert!(result.changed_object_ids.contains(&edits.vias[0].id));
+        let pcb = &engine.snapshot().pcb;
+        assert_eq!(pcb.vias[1], edits.vias[0]);
+        for arm in edits.tracks {
+            assert!(pcb.tracks.contains(&arm));
+        }
+        assert!(checks::drc(engine.snapshot()).is_empty());
+    }
+}
+
+#[test]
+fn dragging_a_ground_via_can_push_led_a_while_retaining_both_anchors() {
+    let s = power_io();
+    let via = &s.pcb.vias[1];
+    let target = Point::new(via.position.x, via.position.y + 200_000);
+    let cmd = |push| Command::DragVia {
+        via_id: via.id,
+        position: coord(target),
+        push_obstacles: push,
+        push_vias: false,
+    };
+    let mut e = Engine::new(s.clone());
+    let rev = e.revision();
+    assert!(e.execute(rev, cmd(false)).is_err());
+    assert_eq!(e.snapshot(), &s);
+    let changes = e.execute(rev, cmd(true)).unwrap();
+    let pcb = &e.snapshot().pcb;
+    assert_eq!(pcb.vias[1].position, target);
+    assert!(changes.changed_object_ids.contains(&pcb.tracks[5].id));
+    assert!(checks::drc(e.snapshot()).is_empty());
+    for (before, after) in s.pcb.tracks.iter().zip(&pcb.tracks) {
+        if before.vertices.contains(&via.position) {
+            assert!(after.vertices.contains(&target));
+        } else {
+            assert_eq!(before.vertices.first(), after.vertices.first());
+            assert_eq!(before.vertices.last(), after.vertices.last());
+        }
+    }
+}
+
+#[test]
+fn via_push_respects_a_bottom_layer_obstacle_and_leaves_no_partial_motion() {
+    let mut s = power_io();
+    let via = &s.pcb.vias[1];
+    let led = &s.pcb.tracks[5];
+    let at = via.position;
+    let cmd = Command::SlideTrackSegment {
+        track_id: led.id,
+        segment_index: 1,
+        offset: coord(Point::new(0, -393_700)),
+        zero_miter: false,
+        push_obstacles: true,
+        push_vias: true,
+        hug_at: None,
+    };
+    s.pcb.tracks.push(Track {
+        id: eda_model::Id::new_v4(),
+        net_id: led.net_id,
+        layer: eda_model::Layer::BottomCopper,
+        width: led.width,
+        vertices: vec![
+            Point::new(at.x - 400_000, at.y - 360_000),
+            Point::new(at.x + 400_000, at.y - 360_000),
+        ],
+    });
+    let before = s.clone();
+    assert!(
+        matches!(edit_routed_copper(&mut s,&cmd),Err(eda_engine::EngineError::SlideObstruction{object_id,..}) if object_id==before.pcb.vias[1].id)
+    );
+    assert_eq!(before, s);
 }

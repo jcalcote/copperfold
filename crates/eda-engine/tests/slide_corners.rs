@@ -12,6 +12,7 @@ fn slide(id: Id, index: usize, motion: Point, push: bool, square: bool) -> Comma
             y: motion.y.to_string(),
             unit: Unit::Native,
         },
+        push_vias: false,
         push_obstacles: push,
         zero_miter: square,
     }

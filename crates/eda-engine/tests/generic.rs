@@ -464,6 +464,7 @@ fn routed_rc_board_exports_after_reopening() {
                 width: "0.25".into(),
                 width_unit: Unit::Millimeter,
                 walkaround: false,
+                push_vias: false,
                 push_obstacles: false,
             },
         )

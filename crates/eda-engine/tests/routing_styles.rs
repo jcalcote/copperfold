@@ -82,6 +82,7 @@ fn route(net_id: Id) -> Command {
     };
     Command::CommitRouteWithVias {
         walkaround: true,
+        push_vias: false,
         push_obstacles: false,
         net_id,
         width: "0.5".into(),

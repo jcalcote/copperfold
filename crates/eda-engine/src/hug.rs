@@ -144,7 +144,7 @@ struct Scene {
 }
 
 impl Scene {
-    fn new(state: &ProjectState, track: &Track) -> Self {
+    fn new(state: &ProjectState, track: &Track, push_vias: bool) -> Self {
         let rules = checks::constraints(state);
         let rad = track.width as f64 / 2.;
         let layer = if track.layer == Layer::TopCopper {
@@ -152,7 +152,20 @@ impl Scene {
         } else {
             2
         };
-        let tracks: std::collections::HashSet<_> = state.pcb.tracks.iter().map(|t| t.id).collect();
+        let movable: std::collections::HashSet<_> = state
+            .pcb
+            .tracks
+            .iter()
+            .map(|t| t.id)
+            .chain(
+                state
+                    .pcb
+                    .vias
+                    .iter()
+                    .filter(|v| push_vias && crate::shove::vias::eligible(v))
+                    .map(|v| v.id),
+            )
+            .collect();
         let mut obstacles = Vec::new();
         for Copper {
             clearance,
@@ -170,14 +183,14 @@ impl Scene {
                 id: object_id,
                 shape,
                 gap: rad + rules.copper_clearance.max(clearance) as f64,
-                movable: tracks.contains(&object_id),
+                movable: movable.contains(&object_id),
             });
             if let Some((p, r)) = drill {
                 obstacles.push(Obstacle {
                     id: object_id,
                     shape: Shape::Circle(p, r),
                     gap: rad + rules.drill_copper_clearance as f64,
-                    movable: false,
+                    movable: movable.contains(&object_id),
                 });
             }
         }
@@ -361,8 +374,13 @@ impl Search<'_> {
     }
 }
 
-pub(super) fn route(state: &ProjectState, track: &Track, fixed_only: bool) -> Result<Vec<Point>> {
-    let scene = Scene::new(state, track);
+pub(super) fn route(
+    state: &ProjectState,
+    track: &Track,
+    fixed_only: bool,
+    push_vias: bool,
+) -> Result<Vec<Point>> {
+    let scene = Scene::new(state, track, push_vias);
     let mut path = vec![track.vertices[0]];
     for edge in track.vertices.windows(2) {
         let (a, b) = (edge[0], edge[1]);
@@ -407,6 +425,7 @@ pub(super) fn slide(
     offset: Point,
     grab: Point,
     zero: bool,
+    push_vias: bool,
 ) -> Result<Vec<Id>> {
     let track = state
         .pcb
@@ -426,7 +445,7 @@ pub(super) fn slide(
     if delta == 0 {
         return Ok(Vec::new());
     }
-    let scene = Scene::new(state, track);
+    let scene = Scene::new(state, track, push_vias);
     let mut span = index..=index + 1;
     let mut frame = local;
     // Re-grab a previously hugged span only if rebuilding its envelope exactly
@@ -462,9 +481,9 @@ pub(super) fn slide(
     // selected segment can slide freely without displacing anything.
     if frame.a == local.a && frame.len == local.len {
         let mut trial = state.clone();
-        if let Ok(changed) =
-            crate::route_nodes::slide_tracks_with_miter(&mut trial, id, index, offset, true, zero)
-            && changed.iter().all(|&other| other == id)
+        if let Ok(changed) = crate::route_nodes::slide_tracks_with_miter(
+            &mut trial, id, index, offset, true, zero, push_vias,
+        ) && changed.iter().all(|&other| other == id)
         {
             *state = trial;
             return Ok(changed);
@@ -518,16 +537,10 @@ pub(super) fn slide(
                 t.vertices.clone_from(p);
                 t.vertices.splice(span.clone(), vertices);
                 if fixed_only {
-                    crate::shove::settle_route(&mut trial, &[id])?;
+                    crate::shove::settle_route(&mut trial, &[id], push_vias)?;
                 }
             }
-            let changed: Vec<_> = trial
-                .pcb
-                .tracks
-                .iter()
-                .zip(&state.pcb.tracks)
-                .filter_map(|(a, b)| (a != b).then_some(a.id))
-                .collect();
+            let changed = crate::shove::Displaced::between(state, &trial).ids();
             crate::route_nodes::validate(state, &trial, &changed)?;
             Ok((trial, changed))
         })();
@@ -546,6 +559,6 @@ pub(super) fn slide(
         }
     }
     // Preserve existing branch and miter handling for a normal unobstructed slide.
-    crate::route_nodes::slide_tracks_with_miter(state, id, index, offset, true, zero)
+    crate::route_nodes::slide_tracks_with_miter(state, id, index, offset, true, zero, push_vias)
         .map_err(|_| last_error)
 }

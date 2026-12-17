@@ -143,7 +143,14 @@ impl RouteHandle {
         }
     }
 
-    fn command(self, grab: Point, target: Point, mode: ConflictMode, zero_miter: bool) -> Command {
+    fn command(
+        self,
+        grab: Point,
+        target: Point,
+        mode: ConflictMode,
+        zero_miter: bool,
+        push_vias: bool,
+    ) -> Command {
         let delta = Point::new(target.x - grab.x, target.y - grab.y);
         match self {
             Self::Corner(track_id, vertex_index) => Command::DeformRouteCorner {
@@ -158,13 +165,18 @@ impl RouteHandle {
                 zero_miter,
                 hug_at: (mode == ConflictMode::HugNPush).then(|| coordinate(pickup)),
                 push_obstacles: mode.pushes(),
+                push_vias,
             },
             Self::Junction(track_id, origin) => Command::DragRouteJunction {
+                push_obstacles: mode.pushes(),
+                push_vias,
                 track_id,
                 origin: coordinate(origin),
                 position: coordinate(Point::new(origin.x + delta.x, origin.y + delta.y)),
             },
             Self::Via(via_id, origin) => Command::DragVia {
+                push_obstacles: mode.pushes(),
+                push_vias,
                 via_id,
                 position: coordinate(if target == grab { origin } else { target }),
             },
@@ -412,6 +424,7 @@ pub struct DesktopApp {
     routing_mode: ConflictMode,
     last_legal_slide: Option<Point>,
     zero_miter: bool,
+    push_vias: bool,
     width_mode: route_pick::WidthMode,
     user_width: String,
     via_mode: route_pick::WidthMode,
@@ -650,6 +663,7 @@ impl DesktopApp {
             routing_mode: ConflictMode::Push,
             last_legal_slide: None,
             zero_miter: false,
+            push_vias: false,
             width_mode: route_pick::WidthMode::Preferred,
             user_width: "0.25".into(),
             via_mode: route_pick::WidthMode::Preferred,
@@ -1207,6 +1221,7 @@ impl DesktopApp {
                 Command::CommitRoute {
                     walkaround: self.routing_mode.walks(),
                     push_obstacles: self.routing_mode.pushes(),
+                    push_vias: self.push_vias,
                     net_id,
                     layer: self.layer,
                     width: self.width.clone(),
@@ -1224,6 +1239,7 @@ impl DesktopApp {
                 Command::CommitRouteWithVias {
                     walkaround: self.routing_mode.walks(),
                     push_obstacles: self.routing_mode.pushes(),
+                    push_vias: self.push_vias,
                     net_id,
                     width: self.width.clone(),
                     width_unit: Unit::Millimeter,
@@ -2778,6 +2794,11 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                         });
                 }
                 if sliding
+                    || state
+                        .pcb
+                        .vias
+                        .iter()
+                        .any(|v| Some(v.id) == self.selection.single())
                     || self.tool == Tool::Route
                     || state
                         .pcb
@@ -2820,6 +2841,9 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                                 }
                             }
                         });
+                    if self.conflict_mode().pushes() {
+                        ui.checkbox(&mut self.push_vias, "Allow Via Pushing").on_hover_text("Move obstructing through vias and their connected tracks on both layers. Testpoints stay fixed.");
+                    }
                     ui.checkbox(&mut self.zero_miter, "Allow 90° slide corners").on_hover_text("Let the two adjoining legs meet when a sliding segment runs out of length.");
                     if self.tool == Tool::Route {
                         ui.checkbox(&mut self.snap_to_copper, "Snap to routed copper and pads");
@@ -3785,7 +3809,13 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
             } else if let Some((handle, origin)) = self.route_drag {
                 match eda_engine::commands::edit_routed_copper(
                     &mut state,
-                    &handle.command(origin, pointer, self.slide_mode, self.zero_miter),
+                    &handle.command(
+                        origin,
+                        pointer,
+                        self.slide_mode,
+                        self.zero_miter,
+                        self.push_vias,
+                    ),
                 ) {
                     Ok(ids) => {
                         displaced.extend(ids);
@@ -3805,7 +3835,13 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                             && let Some(last) = self.last_legal_slide
                             && let Ok(ids) = eda_engine::commands::edit_routed_copper(
                                 &mut state,
-                                &handle.command(origin, last, self.slide_mode, self.zero_miter),
+                                &handle.command(
+                                    origin,
+                                    last,
+                                    self.slide_mode,
+                                    self.zero_miter,
+                                    self.push_vias,
+                                ),
                             )
                         {
                             displaced.extend(ids);
@@ -3855,11 +3891,12 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                 && let Some(command) =
                     self.route_command(path.into_iter().map(coordinate).collect())
             {
-                match eda_engine::commands::preview_route_tracks(&state, command) {
+                match eda_engine::commands::preview_route_copper(&state, command) {
                     Ok((edits, new_tracks)) => {
                         planned_tracks = new_tracks;
-                        displaced.extend(edits.iter().map(|t| t.id));
-                        eda_engine::install_tracks(&mut state, edits);
+                        displaced.extend(edits.tracks.iter().map(|t| t.id));
+                        displaced.extend(edits.vias.iter().map(|v| v.id));
+                        edits.install(&mut state);
                     }
                     Err(error) => {
                         if let eda_engine::EngineError::SlideObstruction {
@@ -4036,6 +4073,19 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                     );
                 }
             }
+        }
+        for via in state
+            .pcb
+            .vias
+            .iter()
+            .filter(|via| displaced.contains(&via.id))
+        {
+            let radius = via.diameter as f32 * view.camera.scale / (2. * NATIVE_PER_MM);
+            painter.circle_stroke(
+                view.screen(via.position),
+                radius.max(2.) + 2.,
+                Stroke::new(1.5, Color32::from_rgb(255, 180, 80)),
+            );
         }
         let route_width = self
             .width
@@ -5067,6 +5117,7 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                                 last,
                                 self.slide_mode,
                                 self.zero_miter,
+                                self.push_vias,
                             ))
                         {
                             self.status = format!("Placed at last clear position · {reason}");
@@ -5078,6 +5129,7 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                         point,
                         self.slide_mode,
                         self.zero_miter,
+                        self.push_vias,
                     )) {
                         self.status = format!("{} placed", handle.name());
                     }

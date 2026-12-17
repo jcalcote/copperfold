@@ -995,6 +995,7 @@ fn rename_eco_keeps_board_identity_placement_and_route() {
             engine.revision(),
             Command::CommitRoute {
                 walkaround: false,
+                push_vias: false,
                 push_obstacles: false,
                 net_id: net,
                 layer: Layer::TopCopper,
@@ -1170,6 +1171,7 @@ fn footprint_eco_preserves_pad_identity_and_blocks_routed_change() {
             engine.revision(),
             Command::CommitRoute {
                 walkaround: false,
+                push_vias: false,
                 push_obstacles: false,
                 net_id,
                 layer: Layer::TopCopper,
@@ -1224,6 +1226,7 @@ fn footprint_eco_preserves_pad_identity_and_blocks_routed_change() {
             engine.revision(),
             Command::CommitRoute {
                 walkaround: false,
+                push_vias: false,
                 push_obstacles: false,
                 net_id: local_net,
                 layer: Layer::TopCopper,
@@ -1366,6 +1369,7 @@ fn drc_rejects_track_crossing_outline_with_midpoint_inside() {
             engine.revision(),
             Command::CommitRoute {
                 walkaround: false,
+                push_vias: false,
                 push_obstacles: false,
                 net_id,
                 layer: Layer::TopCopper,
@@ -1416,6 +1420,7 @@ fn schematic_constraint_reaches_pcb_only_through_eco() {
             engine.revision(),
             Command::CommitRoute {
                 walkaround: false,
+                push_vias: false,
                 push_obstacles: false,
                 net_id,
                 layer: Layer::TopCopper,
@@ -1507,6 +1512,7 @@ fn track_width_rule_distinguishes_below_and_at_threshold() {
                 engine.revision(),
                 Command::CommitRoute {
                     walkaround: false,
+                    push_vias: false,
                     push_obstacles: false,
                     net_id: net,
                     layer: Layer::TopCopper,
@@ -1868,6 +1874,7 @@ fn two_layer_route_commits_tracks_and_via_as_one_undo_item() {
     };
     let command = Command::CommitRouteWithVias {
         walkaround: false,
+        push_vias: false,
         push_obstacles: false,
         net_id,
         width: "0.5".into(),
@@ -2177,6 +2184,7 @@ fn catalog_track_slide_preserves_contacts_and_rejects_collisions() {
     let slide = |i, y: &str| Command::SlideTrackSegment {
         hug_at: None,
         zero_miter: false,
+        push_vias: false,
         push_obstacles: false,
         track_id: track.id,
         segment_index: i,
@@ -2288,6 +2296,7 @@ fn sliding_led_a_past_its_pad_row_reverses_the_shoulders() {
                         zero_miter: false,
                         track_id: track.id,
                         segment_index: index,
+                        push_vias: false,
                         push_obstacles: push,
                         offset: Coordinate {
                             x: "0".into(),
@@ -2396,6 +2405,7 @@ fn catalog_shove_propagates_and_undo_restores_every_track() {
         zero_miter: false,
         track_id: led.id,
         segment_index: 0,
+        push_vias: false,
         push_obstacles: true,
         offset: Coordinate {
             x: "0".into(),
@@ -2434,6 +2444,7 @@ fn catalog_shove_propagates_and_undo_restores_every_track() {
         zero_miter: false,
         track_id: rail.id,
         segment_index: 0,
+        push_vias: false,
         push_obstacles: true,
         offset: Coordinate {
             x: "0".into(),
@@ -2481,6 +2492,7 @@ fn route_preview_and_commit_displace_the_same_catalog_track() {
         layer: led.layer,
         width: led.width.to_string(),
         width_unit: Unit::Native,
+        push_vias: false,
         push_obstacles: true,
         vertices: points
             .map(|p| Coordinate {
@@ -2540,6 +2552,7 @@ fn route_preview_and_commit_displace_the_same_catalog_track() {
     .collect();
     let layered = Command::CommitRouteWithVias {
         walkaround: false,
+        push_vias: false,
         push_obstacles: true,
         net_id: net,
         width: led.width.to_string(),
@@ -2585,6 +2598,7 @@ fn shrinking_the_j3_u2_diagonal_holds_the_corner_through_overtravel() {
                             hug_at: None,
                             track_id: id,
                             segment_index: 1,
+                            push_vias: false,
                             push_obstacles: push,
                             zero_miter,
                             offset: Coordinate {

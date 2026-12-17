@@ -164,6 +164,25 @@ pub(super) fn validate(original: &ProjectState, trial: &ProjectState, ids: &[Id]
         return Err(blocked("Footprint keepout"));
     }
     let holes = crate::geometry::nonplated_holes(trial);
+    if trial.pcb.vias.iter().any(|v| changed.contains(&v.id)) {
+        let art = crate::artwork::placed(trial);
+        let gap = rules.hole_clearance.unwrap_or(0).max(1) as f64;
+        for via in trial.pcb.vias.iter().filter(|v| changed.contains(&v.id)) {
+            let bore = Shape::Circle(via.position.into(), via.drill as f64 / 2.);
+            if shapes.iter().any(|s| {
+                s.object_id != via.id
+                    && s.drill
+                        .is_some_and(|(p, r)| separation(bore, art.bore(s.object_id, p, r)) < gap)
+            }) || holes.iter().any(|h| {
+                separation(
+                    bore,
+                    Shape::Circle(h.position.into(), h.diameter as f64 / 2.),
+                ) < gap
+            }) {
+                return Err(blocked("Drill-to-drill clearance"));
+            }
+        }
+    }
     for a in shapes.iter().filter(|s| changed.contains(&s.object_id)) {
         let (inside, gap) = board_distance(a.shape, &outline);
         if !inside || gap < rules.board_edge_clearance as f64 {
@@ -256,45 +275,99 @@ fn paths(track: &Track, old: Point, new: Point) -> Result<Vec<Vec<Point>>> {
     Ok(options)
 }
 
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Neighbors {
+    pub push_obstacles: bool,
+    pub push_vias: bool,
+}
+
 fn fit_arms(
     original: &ProjectState,
     trial: &mut ProjectState,
     moves: &[(usize, Point, Point)],
     mut changed: Vec<Id>,
+    neighbors: Neighbors,
 ) -> Result<Vec<Id>> {
     let mut options = Vec::new();
     for &(i, old, new) in moves {
         let track = &trial.pcb.tracks[i];
         let paths = paths(track, old, new)?;
-        if paths.len() == 1 && paths[0] == track.vertices {
+        if paths.len() == 1
+            && paths[0] == original.pcb.tracks[i].vertices
+            && track.vertices == paths[0]
+        {
             continue;
         }
         changed.push(track.id);
         options.push((i, paths));
     }
-    let mut choice = vec![0; options.len()];
     let mut last_error = blocked("No clear route at this position");
-    for _ in 0..256 {
-        for ((i, paths), &k) in options.iter().zip(&choice) {
-            trial.pcb.tracks[*i].vertices.clone_from(&paths[k]);
-        }
-        match validate(original, trial, &changed) {
-            Ok(()) => return Ok(changed),
-            Err(e) => last_error = e,
-        }
-        let Some(k) = (0..choice.len())
-            .rev()
-            .find(|&k| choice[k] + 1 < options[k].1.len())
-        else {
+    // Fit the attached arms first. Only try moving a neighbor if both elbow
+    // orders fail. Limit the second pass because each shove has its own search.
+    for push in [false, true] {
+        if push && !neighbors.push_obstacles {
             break;
-        };
-        choice[k] += 1;
-        choice[k + 1..].fill(0);
+        }
+        let mut choice = vec![0; options.len()];
+        for _ in 0..if push { 16 } else { 256 } {
+            for ((i, paths), &k) in options.iter().zip(&choice) {
+                trial.pcb.tracks[*i].vertices.clone_from(&paths[k]);
+            }
+            if push {
+                let mut attempt = trial.clone();
+                match crate::shove::settle_route(&mut attempt, &changed, neighbors.push_vias) {
+                    Ok(moved) => {
+                        let mut ids = changed.clone();
+                        ids.extend(moved);
+                        match validate(original, &attempt, &ids) {
+                            Ok(()) => {
+                                *trial = attempt;
+                                return Ok(ids);
+                            }
+                            Err(e) => last_error = e,
+                        }
+                    }
+                    Err(e) => last_error = e,
+                }
+            } else {
+                match validate(original, trial, &changed) {
+                    Ok(()) => return Ok(changed),
+                    Err(e) => last_error = e,
+                }
+            }
+            let Some(k) = (0..choice.len())
+                .rev()
+                .find(|&k| choice[k] + 1 < options[k].1.len())
+            else {
+                break;
+            };
+            choice[k] += 1;
+            choice[k + 1..].fill(0);
+        }
     }
     Err(last_error)
 }
 
 pub fn drag_via(state: &mut ProjectState, id: Id, position: Point) -> Result<Vec<Id>> {
+    move_via(state, None, id, position, Neighbors::default())
+}
+
+pub(crate) fn push_via(
+    state: &mut ProjectState,
+    original: &ProjectState,
+    id: Id,
+    position: Point,
+) -> Result<Vec<Id>> {
+    move_via(state, Some(original), id, position, Neighbors::default())
+}
+
+pub(crate) fn move_via(
+    state: &mut ProjectState,
+    original: Option<&ProjectState>,
+    id: Id,
+    position: Point,
+    neighbors: Neighbors,
+) -> Result<Vec<Id>> {
     let i = state
         .pcb
         .vias
@@ -313,7 +386,24 @@ pub fn drag_via(state: &mut ProjectState, id: Id, position: Point) -> Result<Vec
     {
         return Err(blocked("Coincident vias must stay connected"));
     }
-    let moves = state
+    // Sampling a slide must not turn each temporary bend into a fixed
+    // waypoint. Refit from the pre-slide arms, validating against the
+    // current board so other contacts and already pushed copper stay safe.
+    let base = original
+        .filter(|s| s.pcb.vias[i].position != via.position)
+        .unwrap_or(state);
+    let start = base.pcb.vias[i].position;
+    if original.is_some()
+        && crate::geometry::lands(state).iter().any(|s| {
+            s.object_id != id
+                && s.layers & via.layer_mask != 0
+                && separation(Shape::Circle(via.position.into(), 0.), s.shape) == 0.
+                && state.pcb.pads.iter().any(|pad| pad.id == s.object_id)
+        })
+    {
+        return Err(blocked("Via in pad must stay connected"));
+    }
+    let moves = base
         .pcb
         .tracks
         .iter()
@@ -321,13 +411,20 @@ pub fn drag_via(state: &mut ProjectState, id: Id, position: Point) -> Result<Vec
         .filter(|(_, t)| {
             t.net_id == via.net_id
                 && via.layer_mask & layer_mask(t.layer) != 0
-                && contains(t, via.position)
+                && contains(t, start)
         })
-        .map(|(i, _)| (i, via.position, position))
+        .map(|(i, _)| (i, start, position))
         .collect::<Vec<_>>();
     let mut trial = state.clone();
+    if start != via.position {
+        for &(idx, _, _) in &moves {
+            trial.pcb.tracks[idx]
+                .vertices
+                .clone_from(&base.pcb.tracks[idx].vertices);
+        }
+    }
     trial.pcb.vias[i].position = position;
-    let changed = fit_arms(state, &mut trial, &moves, vec![id])?;
+    let changed = fit_arms(state, &mut trial, &moves, vec![id], neighbors)?;
     *state = trial;
     Ok(changed)
 }
@@ -345,6 +442,16 @@ pub fn drag_junction(
     track_id: Id,
     old: Point,
     position: Point,
+) -> Result<Vec<Id>> {
+    move_junction(state, track_id, old, position, Neighbors::default())
+}
+
+pub(crate) fn move_junction(
+    state: &mut ProjectState,
+    track_id: Id,
+    old: Point,
+    position: Point,
+    neighbors: Neighbors,
 ) -> Result<Vec<Id>> {
     let track = state
         .pcb
@@ -367,7 +474,7 @@ pub fn drag_junction(
         .map(|(i, _)| (i, old, position))
         .collect::<Vec<_>>();
     let mut trial = state.clone();
-    let changed = fit_arms(state, &mut trial, &moves, vec![])?;
+    let changed = fit_arms(state, &mut trial, &moves, vec![], neighbors)?;
     if !is_route_junction(&trial, track.net_id, track.layer, position) {
         return Err(blocked("Move would collapse the junction"));
     }
@@ -384,7 +491,7 @@ pub fn slide_tracks(
     offset: Point,
     push: bool,
 ) -> Result<Vec<Id>> {
-    slide_tracks_with_miter(state, id, index, offset, push, false)
+    slide_tracks_with_miter(state, id, index, offset, push, false, false)
 }
 
 pub(crate) fn slide_tracks_with_miter(
@@ -394,6 +501,7 @@ pub(crate) fn slide_tracks_with_miter(
     offset: Point,
     push: bool,
     zero_miter: bool,
+    push_vias: bool,
 ) -> Result<Vec<Id>> {
     let trunk = state
         .pcb
@@ -447,9 +555,11 @@ pub(crate) fn slide_tracks_with_miter(
             }
         }
     }
-    let slide = |state: &ProjectState| -> Result<Vec<Track>> {
+    let slide = |state: &ProjectState| -> Result<crate::shove::Displaced> {
         if push {
-            return crate::shove::push_slide_with_miter(state, id, index, offset, zero_miter);
+            return crate::shove::push_slide_with_miter(
+                state, id, index, offset, zero_miter, push_vias,
+            );
         }
         let mut t = trunk.clone();
         t.vertices = crate::gloss::slide_with_movable(
@@ -460,12 +570,15 @@ pub(crate) fn slide_tracks_with_miter(
             &HashSet::new(),
             zero_miter,
         )?;
-        Ok(if t == *trunk { vec![] } else { vec![t] })
+        Ok(crate::shove::Displaced {
+            tracks: if t == *trunk { vec![] } else { vec![t] },
+            ..Default::default()
+        })
     };
     if moves.is_empty() {
         let edits = slide(state)?;
-        let ids = edits.iter().map(|t| t.id).collect();
-        crate::install_tracks(state, edits);
+        let ids = edits.ids();
+        edits.install(state);
         return Ok(ids);
     }
     let mut trial = state.clone();
@@ -475,16 +588,17 @@ pub(crate) fn slide_tracks_with_miter(
         .collect();
     trial.pcb.tracks.retain(|t| !branch_ids.contains(&t.id));
     let edits = slide(&trial)?;
-    let changed = edits.iter().map(|t| t.id).collect::<Vec<_>>();
+    let changed = edits.ids();
     if !edits
+        .tracks
         .iter()
         .any(|t| t.id == id && moves.iter().all(|(_, _, new)| contains(t, *new)))
     {
         return Err(blocked("Junction would run past the end of the trunk"));
     }
     trial.pcb.tracks.clone_from(&state.pcb.tracks);
-    crate::install_tracks(&mut trial, edits);
-    let changed = fit_arms(state, &mut trial, &moves, changed)?;
+    edits.install(&mut trial);
+    let changed = fit_arms(state, &mut trial, &moves, changed, Neighbors::default())?;
     *state = trial;
     Ok(changed)
 }

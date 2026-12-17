@@ -559,11 +559,19 @@ pub enum Command {
         offset: Coordinate,
     },
     DragRouteJunction {
+        #[serde(default)]
+        push_obstacles: bool,
+        #[serde(default)]
+        push_vias: bool,
         track_id: Id,
         origin: Coordinate,
         position: Coordinate,
     },
     DragVia {
+        #[serde(default)]
+        push_obstacles: bool,
+        #[serde(default)]
+        push_vias: bool,
         via_id: Id,
         position: Coordinate,
     },
@@ -574,6 +582,8 @@ pub enum Command {
         zero_miter: bool,
         #[serde(default)]
         push_obstacles: bool,
+        #[serde(default)]
+        push_vias: bool,
         track_id: Id,
         segment_index: usize,
         offset: Coordinate,
@@ -583,6 +593,8 @@ pub enum Command {
         walkaround: bool,
         #[serde(default)]
         push_obstacles: bool,
+        #[serde(default)]
+        push_vias: bool,
         net_id: Id,
         layer: eda_model::Layer,
         width: String,
@@ -594,6 +606,8 @@ pub enum Command {
         walkaround: bool,
         #[serde(default)]
         push_obstacles: bool,
+        #[serde(default)]
+        push_vias: bool,
         net_id: Id,
         width: String,
         width_unit: Unit,
@@ -1152,20 +1166,39 @@ pub fn edit_routed_copper(
             track_id,
             origin,
             position,
-        } => crate::route_nodes::drag_junction(
+            push_obstacles,
+            push_vias,
+        } => crate::route_nodes::move_junction(
             state,
             *track_id,
             origin.to_native()?,
             position.to_native()?,
+            crate::route_nodes::Neighbors {
+                push_obstacles: *push_obstacles,
+                push_vias: *push_vias,
+            },
         ),
-        Command::DragVia { via_id, position } => {
-            crate::route_nodes::drag_via(state, *via_id, position.to_native()?)
-        }
+        Command::DragVia {
+            via_id,
+            position,
+            push_obstacles,
+            push_vias,
+        } => crate::route_nodes::move_via(
+            state,
+            None,
+            *via_id,
+            position.to_native()?,
+            crate::route_nodes::Neighbors {
+                push_obstacles: *push_obstacles,
+                push_vias: *push_vias,
+            },
+        ),
         Command::SlideTrackSegment {
             track_id,
             segment_index,
             offset,
             push_obstacles,
+            push_vias,
             zero_miter,
             hug_at,
         } => {
@@ -1177,6 +1210,7 @@ pub fn edit_routed_copper(
                     offset.to_native()?,
                     grab.to_native()?,
                     *zero_miter,
+                    *push_vias,
                 )
             } else {
                 crate::route_nodes::slide_tracks_with_miter(
@@ -1186,6 +1220,7 @@ pub fn edit_routed_copper(
                     offset.to_native()?,
                     *push_obstacles,
                     *zero_miter,
+                    *push_vias,
                 )
             }
         }
@@ -1795,6 +1830,15 @@ pub fn preview_route_tracks(
     state: &ProjectState,
     command: Command,
 ) -> Result<(Vec<Track>, Vec<Track>), EngineError> {
+    let (edits, new) = preview_route_copper(state, command)?;
+    Ok((edits.tracks, new))
+}
+
+/// Include through vias displaced by the draft and all affected arms.
+pub fn preview_route_copper(
+    state: &ProjectState,
+    command: Command,
+) -> Result<(crate::shove::Displaced, Vec<Track>), EngineError> {
     if !matches!(
         command,
         Command::CommitRoute { .. } | Command::CommitRouteWithVias { .. }
@@ -1804,14 +1848,7 @@ pub fn preview_route_tracks(
     let mut trial = state.clone();
     apply(&mut trial, command)?;
     let new = trial.pcb.tracks.split_off(state.pcb.tracks.len());
-    let moved = trial
-        .pcb
-        .tracks
-        .into_iter()
-        .zip(&state.pcb.tracks)
-        .filter_map(|(new, old)| (new != *old).then_some(new))
-        .collect();
-    Ok((moved, new))
+    Ok((crate::shove::Displaced::between(state, &trial), new))
 }
 
 /// Check the complete route, including vias and displaced tracks, before a one-click commit.
@@ -1837,10 +1874,11 @@ fn finish_route(
     ids: &mut Vec<Id>,
     walkaround: bool,
     push: bool,
+    push_vias: bool,
 ) -> Result<(), EngineError> {
     if !walkaround {
         if push {
-            ids.extend(crate::shove::settle_route(state, ids)?);
+            ids.extend(crate::shove::settle_route(state, ids, push_vias)?);
         }
         return Ok(());
     }
@@ -1854,9 +1892,9 @@ fn finish_route(
         let mut trial = state.clone();
         let result = (|| {
             for t in trial.pcb.tracks.iter_mut().filter(|t| ids.contains(&t.id)) {
-                t.vertices = crate::hug::route(state, t, fixed_only)?;
+                t.vertices = crate::hug::route(state, t, fixed_only, push_vias)?;
             }
-            let moved = crate::shove::settle_route(&mut trial, ids)?;
+            let moved = crate::shove::settle_route(&mut trial, ids, fixed_only && push_vias)?;
             if !moved.is_empty() && !fixed_only {
                 return Err(EngineError::SlideBlocked(
                     "Clearance requires moving a neighboring track",
@@ -3863,6 +3901,7 @@ fn apply_with_options(
         Command::GlossTracks => Ok((crate::gloss::board(state), vec![state.pcb.id], vec![])),
         Command::CommitRoute {
             push_obstacles,
+            push_vias,
             walkaround,
             net_id,
             layer,
@@ -3897,11 +3936,12 @@ fn apply_with_options(
                 vertices: points,
             });
             let mut changed = vec![id];
-            finish_route(state, &mut changed, walkaround, push_obstacles)?;
+            finish_route(state, &mut changed, walkaround, push_obstacles, push_vias)?;
             Ok((changed, vec![state.pcb.id], vec![]))
         }
         Command::CommitRouteWithVias {
             push_obstacles,
+            push_vias,
             walkaround,
             net_id,
             width,
@@ -4000,7 +4040,7 @@ fn apply_with_options(
                     changed.push(id);
                 }
             }
-            finish_route(state, &mut changed, walkaround, push_obstacles)?;
+            finish_route(state, &mut changed, walkaround, push_obstacles, push_vias)?;
             Ok((changed, vec![state.pcb.id], vec![]))
         }
         Command::ApplyEco {

@@ -187,3 +187,38 @@ fn physical_selection_stops_at_a_pad_and_only_crosses_layers_through_vias() {
         HashSet::from([pad.id, left, right, via, bottom, remote])
     );
 }
+
+#[test]
+fn dragged_tee_pushes_a_neighbor_without_breaking_the_branch() {
+    use eda_engine::{Command, Coordinate, commands::edit_routed_copper};
+    let mut s = branched();
+    s.pcb
+        .tracks
+        .push(track(Id::new_v4(), Layer::TopCopper, &[(4, 8), (20, 8)]));
+    let trunk = s.pcb.tracks[0].clone();
+    let coord = |pt: Point| Coordinate {
+        x: pt.x.to_string(),
+        y: pt.y.to_string(),
+        unit: eda_model::Unit::Native,
+    };
+    let cmd = |push| Command::DragRouteJunction {
+        track_id: trunk.id,
+        origin: coord(p(10, 10)),
+        position: coord(p(10, 8)),
+        push_obstacles: push,
+        push_vias: false,
+    };
+    let before = s.clone();
+    assert!(edit_routed_copper(&mut s, &cmd(false)).is_err());
+    assert_eq!(s, before);
+    let edits = edit_routed_copper(&mut s, &cmd(true)).unwrap();
+    assert!(edits.contains(&s.pcb.tracks.last().unwrap().id));
+    assert!(route_nodes::is_route_junction(
+        &s,
+        trunk.net_id,
+        trunk.layer,
+        p(10, 8)
+    ));
+    assert_eq!(s.pcb.tracks[3], before.pcb.tracks[3]);
+    assert!(checks::drc(&s).is_empty());
+}

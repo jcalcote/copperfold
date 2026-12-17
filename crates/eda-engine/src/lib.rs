@@ -28,7 +28,7 @@ pub mod route_nodes;
 pub mod route_selection;
 mod shove;
 pub mod solder_mask;
-pub use shove::{install_tracks, push_slide};
+pub use shove::{Displaced, install_tracks, push_slide};
 pub mod undo;
 
 pub use commands::{Command, CommandResult, Coordinate, Engine, EngineError, RouteLeg, RouteVia};
