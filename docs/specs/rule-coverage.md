@@ -15,7 +15,7 @@ Reviewed 2026-12-14 using only Altium’s public [PCB rule index](https://www.al
 | PCB05 | Unassigned pad | Gap | No separate no-net pin diagnostic |
 | PCB06 | Disconnected copper | Partial | DRC_UNROUTED by net groups. No independent region connectivity graph |
 | PCB07 | Vertical electrical separation | Deferred | No stack clearance solver |
-| PCB08 | Daisy chain branch distance | Deferred | No high speed topology model |
+| PCB08 | Daisy chain branch distance | Deferred | Explicit timing legs exist. No daisy-chain stub limit |
 | PCB09 | Total signal distance | Partial | DRC_HIGH_SPEED · Endpoint length including traversed barrels and supplied pin lengths |
 | PCB10 | Group length matching | Partial | DRC_HIGH_SPEED · Group range against length and delay budgets |
 | PCB11 | Backdrill stub | Deferred | Partial spans supported, no backdrill analysis |
@@ -44,7 +44,7 @@ Reviewed 2026-12-14 using only Altium’s public [PCB rule index](https://www.al
 | PCB34 | Coupled traces | Partial | DRC_DIFFERENTIAL_PAIR checks straight runs, gap, track width, mismatch and uncoupled length. Arcs require review |
 | PCB35 | Escape routing | Partial | Explicit grouped pad offsets and via rules. Automatic planning open |
 | PCB36 | Bend style | Partial | Interactive corner modes only |
-| PCB37 | Routing layer permission | Partial | Two copper layers. No per-net restriction |
+| PCB37 | Routing layer permission | Partial | Stack distinguishes signal and plane layers. No per-net layer permission |
 | PCB38 | Local neck width | Gap | Track width check lacks length-limited exceptions |
 | PCB39 | Net routing order | Deferred | No autorouter priority model |
 | PCB40 | Connection order | Partial | DRC_HIGH_SPEED · Explicit series legs and point-to-point branch check |
