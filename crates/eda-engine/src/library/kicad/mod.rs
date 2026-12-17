@@ -209,7 +209,7 @@ impl Package {
                 .and_then(|e| e.to_str())
                 .is_some_and(|e| ["step", "stp"].contains(&e.to_lowercase().as_str()));
             step && if reference.is_some() {
-                p.file_name() == Path::new(wanted).file_name()
+                p.file_name() == Path::new(&wanted.replace('\\', "/")).file_name()
             } else {
                 p.file_stem().and_then(|x| x.to_str()) == Some(part)
             }
@@ -589,7 +589,12 @@ fn unflip(node: &mut Node) -> Result<()> {
 }
 /// Reduce a placed footprint to local library coordinates. Board net
 /// and reference assignments belong to the placement, never to a reusable part.
-pub(crate) fn placed_part(symbol: &Node, placed: &Node, key: &str) -> Result<LibraryPart> {
+pub(crate) fn placed_part(
+    symbol: &Node,
+    placed: &Node,
+    key: &str,
+    model: Option<StepModel>,
+) -> Result<LibraryPart> {
     let name = symbol.atom(1)?;
     let fp_name = placed
         .atom(1)?
@@ -655,6 +660,9 @@ pub(crate) fn placed_part(symbol: &Node, placed: &Node, key: &str) -> Result<Lib
         external_owner: Some(format!("placed-kicad/{key}")),
         ..Default::default()
     };
+    if let Some(model) = model {
+        pkg.files.insert(model.name, model.contents);
+    }
     let sym_file = "embedded.kicad_sym".to_owned();
     let fp_file = "placed.kicad_mod".to_owned();
     pkg.files

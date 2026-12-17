@@ -113,3 +113,11 @@ Public references reviewed 2026-12-17 include the [Altium KiCad Import Wizard](h
 ### Zone attachment · 2026-12-17
 
 For supported zones, translate `connect_pads thru_hole_only` into relief for drilled component pads and direct surface-pad attachment. Carry thermal gap and bridge width into the native polygon. Explicit imported pad styles still win over the zone default. Regenerate contours from the authored outline and inspect them after import. Copperfold does not infer a linked stitching or shielding field from ordinary imported vias. See [polygon controls](polygon-pours.md#plane-and-polygon-workflows).
+
+## Project-owned dependencies · 2026-12-17
+
+A converted design must remain usable after moving the native project directory and removing the source. Copy supported design assets into the project at import. A source path may identify provenance but must never be required to reopen, render or manufacture the project. Keep web citations as informational URLs. Import must not fetch a URL or rely on network access.
+
+[Altium 3D Bodies](https://www.altium.com/documentation/altium-designer/pcb/3d-bodies) (consulted 2026-12-17) describes embedding and linking. Copperfold always embeds imported STEP/STP contents, basename and placement in the native project library. The footprint resolves its model through the library identity. No source-side edits are propagated. Repeated channels currently share their first library definition.
+
+Local KiCad projects resolve relative model paths, `KIPRJMOD`, and KiCad model roots (`KISYS3DMOD` or versioned `KICADn_3DMODEL_DIR`, with platform installation defaults). Enforce canonical containment and the existing 16 MiB text STEP reader. Downloads and ZIPs cannot initiate host model lookup. Missing, unsupported or out-of-root models produce notices instead of live external links. Preserve HTTP(S) datasheet properties as source notices. Other datasheet values are reported for review. Local PDF attachment and general KiCad simulation-file conversion remain open.

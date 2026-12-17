@@ -34,15 +34,18 @@ fn two_instances_use_their_saved_annotations_and_board_land_patterns() {
        (label "LOCAL_ALIAS" (at 3 0 0))
        (no_connect (at -3 0))
        (symbol (at 0 0 0)(uuid {symbol})(lib_id Diode:External)(lib_name CF-D2)(on_board yes)
-       (property Reference D1)(property Value LED)(property Footprint Library:Unpublished)
+       (property Reference D1)(property Datasheet "https://example.org/diode.pdf")(property Value LED)(property Footprint Library:Unpublished)
        (instances (project Dual (path "/{root}/{a}"(reference D1)(unit 1)))
                   (project "" (path "/{root}/{b}"(reference D2)(unit 1))))))"#
         ),
     )
     .unwrap();
+    let step = "ISO-10303-21;\r\nEND-ISO-10303-21;\r\n";
+    fs::write(at("Diode.step"), step).unwrap();
     let placed = |id, channel, reference, net, width| {
         format!(
             r#"(footprint "Board:Edited" (layer F.Cu)(uuid {id})(at 50 50 90)
+        (model "${{KIPRJMOD}}/Diode.step" (offset (xyz 1 2 3)))
         (path "/{channel}/{symbol}")(property Reference {reference} (layer F.SilkS))
         (fp_text user "*" (at 0 0 90)(layer F.SilkS)(effects(font(size 1 1)(thickness 0.1))))
         (pad A smd rect(at 1 0 90)(size {width} 1)(layers F.Cu F.Mask F.Paste)(net {net} {reference}))
@@ -88,7 +91,23 @@ fn two_instances_use_their_saved_annotations_and_board_land_patterns() {
     );
     let path = at("import/Dual.edaproj");
     eda_format::project_io::save_all(&path, &converted).unwrap();
+    fs::remove_file(at("Diode.step")).unwrap();
     let restored = eda_format::project_io::load_project(&path).unwrap();
+    let origin = restored
+        .symbols
+        .symbols
+        .iter()
+        .filter_map(|s| s.import.as_ref())
+        .find(|o| o.step_model.is_some())
+        .unwrap();
+    assert_eq!(
+        origin.source_notice.as_deref(),
+        Some("Datasheet: https://example.org/diode.pdf")
+    );
+    let body = origin.step_model.as_ref().unwrap();
+    assert_eq!(body.contents, step);
+    assert_eq!(body.name, "Diode.step");
+    assert_eq!(body.placement, "(offset (xyz 1 2 3))");
     let mm = |s| parse_length(s, Unit::Millimeter).unwrap();
     for state in [&converted, &restored] {
         let sizes = state

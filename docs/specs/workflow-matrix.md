@@ -1350,3 +1350,10 @@ Linux X11 under Xvfb with software Vulkan. [Connected drag](connected-drag.md#fi
 | --- | --- |
 | Design result | Disposable hierarchical board copy. Two fragmented leads each became one three-segment orthogonal wire. Five port drags and two component drags preserved the complete compiled pin map, clean ERC and empty ECO. After undoing the two component moves, save and reopen retained exact port positions and wire geometry. Engine tests in `connected_drag` cover both wire directions, alignment, undo, branch and crossing protection, fixed labels, explicit junctions, color boundaries, disabled joining, a shared terminal and rejection of a short. |
 | Interaction | Opened the child sheet from Projects, zoomed with Page Up, dragged each port body and the attached component with the primary mouse button, and released to commit. Observed the connected right-angle routes. Ctrl+Z and Ctrl+Y restored the previous and subsequent paths. Ctrl+S cleared the dirty state. MCP placement of both existing ports used the same routing engine. Menu and context-menu alternatives, cancellation and other platforms were not exercised in this check. |
+
+### Portable KiCad model import · 2026-12-17
+
+| Acceptance check | Linux evidence | Remaining differences |
+| --- | --- | --- |
+| Design result | Dual round trip kept model bytes, transform and datasheet URL after deleting the source model. A moved private diagnostic board with three drill process tags changed for testing reopened with 139 model assignments matching all 16 source files byte for byte. All 69 other components lacked model references. The unchanged board was rejected for mixed drilling on one span. | No mixed-span manufacturing claim. Repeated channels share library geometry. |
+| Interaction | CLI project import, moved-project MCP document read and mechanical inspection exercised. Uses [Altium Embed Model](https://www.altium.com/documentation/altium-designer/pcb/3d-bodies) semantics (consulted 2026-12-17) automatically on conversion. | Desktop import, alternate gestures and platform-specific model discovery outside Linux unverified for this change. |

@@ -40,6 +40,8 @@ pub struct PlacedSymbol {
     pub value: String,
     pub lib_id: String,
     pub embedded_symbol: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub datasheet: Option<String>,
     pub sheet_file: PathBuf,
     pub footprint: String,
     pub on_board: bool,
@@ -177,6 +179,7 @@ impl Reader<'_> {
                     .unwrap_or(source)
                     .into(),
                 sheet_file: relative.into(),
+                datasheet: property(symbol, "Datasheet").ok().map(str::to_owned),
                 footprint: property(symbol, "Footprint")?.into(),
                 on_board: !reference.starts_with('#') && symbol.value("on_board")? == "yes",
             };
@@ -280,6 +283,7 @@ pub fn inspect(project: &Path) -> Result<Inspection> {
 }
 
 pub(crate) struct Source {
+    root: PathBuf,
     report: Inspection,
     sheets: BTreeMap<PathBuf, Rc<Node>>,
     footprints: BTreeMap<Id, Node>,
@@ -373,6 +377,7 @@ impl Source {
             .map(|(p, n)| Ok((p.strip_prefix(reader.root)?.to_owned(), n)))
             .collect::<Result<_>>()?;
         Ok(Self {
+            root: reader.root.to_owned(),
             report: reader.report,
             sheets,
             footprints,
@@ -435,10 +440,40 @@ impl LibrarySource for Source {
             .footprints
             .get(&id)
             .context("missing board footprint")?;
-        kicad::placed_part(definition, placed, key)
+        let model = placed
+            .children("model")
+            .next()
+            .and_then(|m| m.atom(1).ok())
+            .and_then(|reference| models::step(&self.root, reference));
+        let mut part = kicad::placed_part(definition, placed, key, model)?;
+        let datasheet = [
+            symbol.datasheet.as_deref(),
+            property(placed, "Datasheet").ok(),
+            property(definition, "Datasheet").ok(),
+        ]
+        .into_iter()
+        .flatten()
+        .map(str::trim)
+        .find(|s| !matches!(*s, "" | "~"));
+        if let Some(value) = datasheet {
+            if value.starts_with("https://") || value.starts_with("http://") {
+                for unit in std::iter::once(&mut part.symbol).chain(&mut part.other_units) {
+                    if let Some(origin) = &mut unit.import {
+                        origin.source_notice = Some(format!("Datasheet: {value}"));
+                    }
+                }
+            } else {
+                part.notices.push(format!(
+                    "{}: datasheet field not imported: {value}",
+                    fp.reference
+                ));
+            }
+        }
+        Ok(part)
     }
 }
 
+mod models;
 mod schematic;
 pub use schematic::{Conversion, convert_schematic};
 
