@@ -813,6 +813,7 @@ mod tests {
     #[test]
     fn reference_uses_plotted_angle_and_preserves_center_on_both_sides() {
         let mut component = BoardComponent {
+            swap_enabled: None,
             pending_gate_swap: None,
             id: Id::new_v4(),
             legend: None,

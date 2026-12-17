@@ -335,6 +335,7 @@ fn put(s: &mut ProjectState, kind: Primitive, x: i64) -> Id {
                 bottom: false,
                 designator: "X".into(),
                 legend: None,
+                swap_enabled: None,
                 pending_gate_swap: None,
             });
             s.footprints.footprints.push(fp);

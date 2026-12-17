@@ -457,6 +457,7 @@ pub fn propose(state: &ProjectState, revision: ProjectRevision) -> EcoProposal {
         column_width = column_width.max(hi.x - lo.x);
         next_y += height + GAP;
         let component = BoardComponent {
+            swap_enabled: None,
             pending_gate_swap: None,
             legend: None,
             id: pcb_id,

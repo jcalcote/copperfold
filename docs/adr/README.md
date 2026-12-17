@@ -63,3 +63,4 @@ Each dated ADR records a decision, its reason, consequences, and the specificati
 | [0057](0057-global-routing.md) | Negotiate congestion and optimize only the current job’s routes on private branches. |
 | [0058](0058-electrical-routing.md) | Validate coupled and timed groups together and separate reusable strategies from board-specific limits. |
 | [0059](0059-placement-routing.md) | Bound placement search by designer intent and compare layouts before committing geometry. |
+| [0060](0060-swap-permissions.md) | Declare interchangeability separately from placement, routing and reviewed changes. |

@@ -172,6 +172,9 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
         let timing = json!({"type":"object","properties":{"paths":{"type":"array","items":path},"profiles":{"type":"array","items":profile},"pins":{"type":"object","additionalProperties":{"type":"integer","minimum":0}},"package_fs_mm":dim,"barrel_fs_mm":dim}});
         let tune = json!({"type":"object","required":["track","segment","added_um","lobes","flat_um"],"properties":{"track":id,"segment":{"type":"integer","minimum":0},"added_um":{"type":"integer","minimum":1},"flat_um":{"type":"integer","minimum":1},"lobes":{"type":"integer","minimum":1,"maximum":64},"paired":{"type":"boolean"},"reverse":{"type":"boolean"},"offset_um":{"type":"integer"}}});
         properties.insert("spec".into(),json!({"type":"object","oneOf":[
+ {"required":["action","symbol","groups"],"properties":{"action":{"const":"swap_groups"},"symbol":id,"instance":{"anyOf":[id,{"type":"null"}]},"groups":{"type":["object","null"],"properties":{"part":text,"pins":{"type":"object","additionalProperties":{"type":"object","properties":{"pin":text,"pair":text,"sequence":text}}}}}}},
+ {"required":["action","component","enabled"],"properties":{"action":{"const":"enable_swapping"},"component":id,"enabled":{"type":"boolean"}}},
+ {"required":["action","first","second","reviewed"],"properties":{"action":{"const":"swap_parts"},"first":id,"second":id,"reviewed":{"const":true}}},
  {"required":["action","plan"],"properties":{"action":{"const":"timing"},"plan":timing}},
  {"required":["action","tune"],"properties":{"action":{"const":"tune"},"tune":tune}},
  {"required":["action","sheet","pairs"],"properties":{"action":{"const":"directives"},"sheet":id,"pairs":pairs}},
@@ -596,8 +599,9 @@ fn definitions() -> Vec<Tool> {
  ("eda.copper_report","Retained islands, contact counts and paths to pads. Indices valid only at this revision.",vec![]),
 ("eda.copper_preview","Preview polygon, island or via field change. New IDs are provisional. Pitch and offset in µm.",vec!["spec"]),
 ("eda.copper_tools","Apply polygon, island or via field operation. See docs/specs/polygon-pours.md.",vec!["expected_revision","spec"]),
+("eda.swap_suggestions","Compare enabled PCB component mappings by Manhattan airwire length and crossings. Review changes, firmware and electrical functions with the user before applying one approved action via signal_tools.",vec!["component_id"]),
 ("eda.signal_report","Read pair rules, candidates, schematic anchors and routed geometry in mm.",vec![]),
- ("eda.signal_tools","Replace pair plan or sheet directives, route pad lanes, swap reviewed pins, replace timing plan or tune routed tracks. Dimensions in µm. See docs/specs/pcb-signals.md.",vec!["expected_revision","spec"]),
+ ("eda.signal_tools","Configure swap groups, enable PCB swapping, stage approved gates, replace pair plan or sheet directives, route pad lanes, swap reviewed pins, replace timing plan or tune routed tracks. Dimensions in µm. See docs/specs/pcb-signals.md.",vec!["expected_revision","spec"]),
  ("eda.package_preview","List footprint wizard presets or generate a custom library part by supplying a preset as spec.",vec![]),("eda.pcb_board_tools","Placement and package routing. spec uses action tag, UUID members, native x/y coordinates and µm dimensions. See docs/specs/pcb-placement.md.",vec!["expected_revision","spec"]),
         ("eda.pcb_set_routing_policy","Replace board.routing from document_get. Whole µm, ranges [min,preferred,max]. First matching row per cell, null inherits. Omitted collections cleared.",vec!["expected_revision","policy"]),
         ("eda.pcb_resolve_rules","Read effective constraints in native units, matching rule names and profile for one PCB net and layer.",vec!["net_id","layer"]),
@@ -938,11 +942,17 @@ impl EdaMcp {
  let (next,summary)=eda_engine::pours::preview(&s,&spec).map_err(|e|e.to_string())?;
  return Ok(CallToolResult::structured(json!({"summary":summary,"islands":eda_engine::pours::report(&next),"vias":&next.pcb.vias[s.pcb.vias.len()..]})));
 }
+"eda.swap_suggestions"=>{
+ let snapshot=self.client.request(Operation::Snapshot).map_err(|e|e.to_string())?;
+ let s:eda_model::ProjectState=serde_json::from_value(snapshot.result.ok_or("No project")?).map_err(|e|e.to_string())?;
+ let suggestions=eda_engine::signals::suggestions(&s,arg_id(&args,"component_id")?).map_err(|e|e.to_string())?;
+ return Ok(CallToolResult::structured(json!({"project_revision":snapshot.project_revision,"suggestions":suggestions})));
+}
 "eda.signal_report"=>{
  use eda_engine::signals;
  let s=self.client.snapshot().map_err(|e|e.to_string())?;
  let sheets=s.schematic.sheets.iter().map(|sh|json!({"sheet":sh.id,"pairs":sh.pairs,"choices":signals::drawings(&s,sh.id)})).collect::<Vec<_>>();
- return Ok(CallToolResult::structured(json!({"timing":s.pcb.board.timing,"paths":signals::timing::reports(&s),"plan":s.pcb.board.signals,"reports":signals::reports(&s),"candidates":signals::discover(&s.pcb,"_P","_N"),"sheets":sheets})));
+ return Ok(CallToolResult::structured(json!({"swap_groups":s.symbols.swap_groups,"timing":s.pcb.board.timing,"paths":signals::timing::reports(&s),"plan":s.pcb.board.signals,"reports":signals::reports(&s),"candidates":signals::discover(&s.pcb,"_P","_N"),"sheets":sheets})));
  }
  "eda.project_get" => self.client.request(Operation::ProjectGet),
             "eda.document_status" => self.client.request(Operation::DocumentStatus),

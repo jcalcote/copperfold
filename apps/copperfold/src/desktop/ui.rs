@@ -1768,7 +1768,8 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
             }
             ui.menu_button("Tools", |ui| {
  if active && self.component_editor.is_none() && ui.button("Footprint Wizard…").clicked(){self.package_wizard=Some(layout_tools::Wizard(eda_engine::library::packages::Family::Bga.preset(),String::new()));ui.close();}
- if active&&self.tab==Tab::Pcb{self.signal_button(ui,signal_tools::Page::Swap,"Configure Pin Swapping…");ui.menu_button("Via Stitching / Shielding",|ui|{
+ if active&&(self.tab==Tab::Pcb||self.tab.is_schematic()){self.signal_button(ui,signal_tools::Page::Swap,"Configure Pin Swapping…");}
+ if active&&self.tab==Tab::Pcb{ui.menu_button("Via Stitching / Shielding",|ui|{
 self.copper_button(ui,copper::Mode::Stitch,"Add Stitching to Net…",None);
 self.copper_button(ui,copper::Mode::Shield,"Add Shielding to Net…",None);
 self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
@@ -8321,6 +8322,7 @@ mod workspace_tests {
         let mut placed = eda_model::BoardComponent {
             id: eda_model::Id::new_v4(),
             source_component_id: eda_model::Id::new_v4(),
+            swap_enabled: None,
             pending_gate_swap: None,
             legend: None,
             footprint_id: fp.id,

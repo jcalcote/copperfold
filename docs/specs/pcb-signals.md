@@ -21,7 +21,7 @@ Phase 6 · 2026-12-17 · [Decision 0051](../adr/0051-related-signals.md) · [Acc
 
 The editor shows the current board's track lengths, minimum same-layer edge separation, parallel length, uncoupled remainder, via counts and absolute geometric length mismatch. Coupled length uses the union of parallel projections within the maximum gap, falling back to preferred gap or basic clearance. Short breakouts count toward uncoupled length. With a maximum set, parallel runs entirely outside the limit trigger a finding. Set an uncoupled budget to police local excursions. The tightest skew and uncoupled limits across routed layers apply. DRC_DIFFERENTIAL_PAIR reports these checks, width and minimum gap violations, missing track lanes, unequal via counts and arcs needing manual review. Normal connectivity checks still apply.
 
-The current path is a straight bank with 45° breakouts, coordinated bends and up to one via per lane. Desktop terminals must be unambiguous. Arbitrary waypoint routing, partial route pickup, automatic paired corner dragging, multi-transition escapes, stored swap groups and swap suggestions remain open. Sum-of-track lengths on branched nets need review. [Phase 7](pcb-timing.md) adds explicit endpoint paths, estimated delay, package and barrel lengths and tuning. These measurements cannot certify impedance or timing.
+The current path is a straight bank with 45° breakouts, coordinated bends and up to one via per lane. Desktop terminals must be unambiguous. Arbitrary waypoint routing, partial route pickup, automatic paired corner dragging, multi-transition escapes, multi-device swap search and escape-route reassignment remain open. Sum-of-track lengths on branched nets need review. [Phase 7](pcb-timing.md) adds explicit endpoint paths, estimated delay, package and barrel lengths and tuning. These measurements cannot certify impedance or timing.
 
 ## Automation and verification
 
@@ -35,6 +35,38 @@ Read **eda.signal_report** for the board plan, reports in mm, suffix candidates 
 | swap | first and second pad UUID arrays, each one pin or P then N, and reviewed true |
 
 Generate project copies with `cargo run -p eda-engine --example signals_reference -- /tmp/new-signals`. Each of usb, quad and bus contains an unrouted sample.edaproj, completed project and CAM outputs. Run `cargo test -p eda-engine --test signals`, `python3 scripts/smoke_mcp.py` and `python3 scripts/verify_signals.py` with Gerbonara installed for the final check.
+
+## Swap groups and optimization
+
+Phase 12 · 2026-12-17 · [ADR 0060](../adr/0060-swap-permissions.md) · [Acceptance](workflow-matrix.md#w08-59)
+
+Public reference reviewed 2026-12-17, [Swapping pins, pairs and parts in a design](https://www.altium.com/documentation/altium-designer/sch-pcb/swapping-pins-pairs-parts). Altium documents schematic swap attributes, PCB enablement, corresponding sequence IDs, automatic reassignment and partial-route optimization. Copperfold combines configuration and proposal review in one dialog and limits automatic work to a snapshot of one component.
+
+### Configure and review
+
+Open **Tools → Configure Pin Swapping** on a schematic or PCB. Apply commits the active tab and closes the dialog. Apply before changing tabs or components. Cancel discards the draft.
+
+1. **Library** edits a project symbol's defaults. In **Schematic**, select a component and clear **Inherit library groups** to override the whole definition. An empty override excludes every pin. Re-enable inheritance to remove the override. Group names use exact case. Blank fields give no permission.
+2. For a single-unit part, assign the same **Pin group** to mutually interchangeable pins. For differential pairs, put both polarities of both pairs in the same **Pair group**. PCB pair declarations determine P/N order. A pin cannot be in both categories. Hidden, shared and multiple-land pins are excluded.
+3. For a multipart symbol give equivalent units a common **Part group** and each corresponding pin the same **Sequence ID** across units. IDs within each unit must be unique. **Number by pin position** provides a starting point. Verify the correspondence. Shape, role, position and existing package checks must still agree.
+4. **PCB → Enable in PCB** opts the device into optimization. Explicitly disabling also blocks board swaps. Legacy manual pin swaps on untouched devices retain their review step. Configured mappings must match declared groups.
+5. **Optimize → Find improvements** reads the current saved or unsaved project revision. Inspect the proposed pad and net assignments, estimated Manhattan length of airwires across the board and projected crossing count. Check the datasheet, voltage bank, boot straps, peripheral muxing and firmware before approving. No automatic firmware change occurs. Accept one alternative and recompute before considering another. Dismiss the dialog to leave the project unchanged.
+6. Pin and pair changes update PCB assignments and schematic pin-to-footprint bindings in one edit. For a staged gate exchange complete **Update Schematics** or revert the pending change. Check ERC, ECO and DRC, then route. Ctrl+Z undoes a committed transaction.
+
+The optimizer ranks pin and pair exchanges using two-terminal distance savings and evaluates up to 128 candidates on the full ratsnest. Multipart search considers up to 128 gate exchanges. It returns up to twelve alternatives, ordered by fewer crossings then shorter length. Neither measure may worsen and at least one must improve beyond rounding tolerance. These geometric estimates ignore routing obstacles and layer assignment. No candidate is evidence of electrical equivalence or guaranteed completion. Existing contacts, protected nets and timing endpoints restrict pin exchanges. The optimizer excludes gate proposals that would modify tracks or vias.
+
+### MCP swap workflow
+
+Use `eda.document_get` on the symbol library, schematic and PCB to resolve the corresponding UUIDs. `eda.signal_report` includes library defaults. Use `eda.signal_tools` with expected_revision and one spec per edit.
+
+| Action | Fields |
+| --- | --- |
+| `swap_groups` | `symbol` UUID, optional schematic occurrence `instance`, and `groups` containing optional `part` and `pins` keyed by symbol pin UUID. Pin entries accept strings `pin`, `pair` and `sequence`. Null groups remove the definition or override. |
+| `enable_swapping` | PCB `component` UUID and boolean `enabled`. |
+| `swap` | Ordered pad arrays `first`, `second` and explicit `reviewed: true`. |
+| `swap_parts` | Two schematic occurrence UUIDs `first`, `second` and explicit `reviewed: true`. Stages PCB reassignment. |
+
+Call read-only `eda.swap_suggestions` with the PCB `component_id`. Each returned action has reviewed false. Present the mapping and consequences to the designer. Only after authorization submit the selected action with reviewed true and the report's project_revision as expected_revision. A stale revision requires a new report.
 
 ## Reference boundary
 

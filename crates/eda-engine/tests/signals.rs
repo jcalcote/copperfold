@@ -389,3 +389,173 @@ fn shove_neighbor() {
             .any(|f| f.rule_id == "DRC_CLEARANCE")
     );
 }
+
+fn permission(s: &ProjectState, pairs: bool) -> Action {
+    let sym = s
+        .symbols
+        .symbols
+        .iter()
+        .find(|v| v.id == s.schematic.components[0].symbol_id)
+        .unwrap();
+    let mut g = eda_model::signals::SwapGroups::default();
+    for p in &sym.pins {
+        let row = g.pins.entry(p.id).or_default();
+        if pairs {
+            row.pair = "Links".into()
+        } else {
+            row.pin = "Bus".into()
+        }
+    }
+    Action::SwapGroups {
+        symbol: sym.id,
+        instance: None,
+        groups: Some(g),
+    }
+}
+#[test]
+fn declared_swaps_require_permission_review_and_fresh_revision() {
+    for pairs in [false, true] {
+        let mut s = build(4, pairs);
+        let component = s.pcb.components[0].id;
+        s.pcb.components[0].rotation = 180;
+        let config = permission(&s, pairs);
+        let mut e = Engine::new(s);
+        run(&mut e, config);
+        assert!(suggestions(e.snapshot(), component).is_err());
+        run(
+            &mut e,
+            Action::EnableSwapping {
+                component,
+                enabled: true,
+            },
+        );
+        let s = reopen(e.snapshot());
+        assert_eq!(s.symbols.swap_groups, e.snapshot().symbols.swap_groups);
+        let result = suggestions(&s, component).unwrap();
+        let best = &result[0];
+        assert!(best.after_crossings < best.before_crossings);
+        assert!(best.after_mm < best.before_mm);
+        assert_eq!(best.changes.len(), if pairs { 4 } else { 2 });
+        assert!(preview(&s, &best.action).is_err());
+        let mut approved = best.action.clone();
+        let Action::Swap { reviewed, .. } = &mut approved else {
+            panic!()
+        };
+        *reviewed = true;
+        let rev = e.revision();
+        run(&mut e, approved.clone());
+        assert!(
+            e.execute(
+                rev,
+                Command::SignalTools {
+                    spec: approved.clone()
+                }
+            )
+            .is_err()
+        );
+        let after = reopen(e.snapshot());
+        assert!(eco::propose(&after, e.revision()).rows.is_empty());
+        e.execute(
+            e.revision(),
+            Command::Undo {
+                transaction_id: e.undo_tip().unwrap(),
+            },
+        )
+        .unwrap();
+        assert_eq!(e.snapshot().pcb.pads, s.pcb.pads);
+        assert_eq!(e.snapshot().schematic.bindings, s.schematic.bindings);
+        run(
+            &mut e,
+            Action::EnableSwapping {
+                component,
+                enabled: false,
+            },
+        );
+        assert!(preview(e.snapshot(), &approved).is_err());
+        assert!(suggestions(e.snapshot(), component).is_err());
+    }
+}
+#[test]
+fn instance_can_exclude_pins_without_changing_siblings() {
+    let mut s = build(2, false);
+    let (a, b) = (s.pcb.components[0].clone(), s.pcb.components[1].clone());
+    s.pcb.components[0].rotation = 180;
+    let symbol = s.schematic.components[0].symbol_id;
+    let mut e = Engine::new(s.clone());
+    run(&mut e, permission(&s, false));
+    for c in [&a, &b] {
+        run(
+            &mut e,
+            Action::EnableSwapping {
+                component: c.id,
+                enabled: true,
+            },
+        );
+    }
+    let instance = Some(a.source_component_id);
+    run(
+        &mut e,
+        Action::SwapGroups {
+            symbol,
+            instance,
+            groups: Some(Default::default()),
+        },
+    );
+    let saved = reopen(e.snapshot());
+    assert!(suggestions(&saved, a.id).is_err());
+    assert_eq!(suggestions(&saved, b.id).unwrap().len(), 1);
+    run(
+        &mut e,
+        Action::SwapGroups {
+            symbol,
+            instance,
+            groups: None,
+        },
+    );
+    assert_eq!(suggestions(e.snapshot(), a.id).unwrap().len(), 1);
+}
+
+#[test]
+fn crossed_bank_replans_after_each_review_then_routes() {
+    use eda_engine::planning::batch;
+    let mut s = build(4, false);
+    let component = s.pcb.components[0].id;
+    s.pcb.components[0].rotation = 180;
+    let cfg = permission(&s, false);
+    let mut e = Engine::new(s);
+    run(&mut e, cfg);
+    run(
+        &mut e,
+        Action::EnableSwapping {
+            component,
+            enabled: true,
+        },
+    );
+    for expected in [1, 0] {
+        let candidate = suggestions(e.snapshot(), component).unwrap().remove(0);
+        assert_eq!(candidate.after_crossings, expected);
+        let Action::Swap { first, second, .. } = candidate.action else {
+            panic!()
+        };
+        run(
+            &mut e,
+            Action::Swap {
+                first,
+                second,
+                reviewed: true,
+            },
+        );
+        assert!(eco::propose(e.snapshot(), e.revision()).rows.is_empty());
+    }
+    assert!(suggestions(e.snapshot(), component).unwrap().is_empty());
+    let request = batch::Request {
+        layers: vec![Layer::TopCopper],
+        max_vias: 0,
+        strategy: batch::Strategy::GloballyOptimizedMain,
+        ..Default::default()
+    };
+    let r = batch::review(e.snapshot(), &request, || true, |_| {}).unwrap();
+    assert_eq!((r.completed, r.bends, r.vias.len()), (4, 0, 0));
+    e.execute(e.revision(), r.command()).unwrap();
+    assert!(checks::drc(&reopen(e.snapshot())).is_empty());
+}

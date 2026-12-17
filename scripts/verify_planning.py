@@ -9,11 +9,12 @@ import time
 from gerbonara import GerberFile
 
 
-def verify(root, batch=False, strategy="default"):
+def verify(root, batch=False, strategy="default", swaps=False):
+    example = "signals_reference" if swaps else ("batch_reference" if batch else "planning_reference")
     subprocess.run(["cargo", "run", "--locked", "-q", "-p", "eda-engine",
-                    "--example", "batch_reference" if batch else "planning_reference",
+                    "--example", example,
                     "--", root, *(["--via"] if batch else [])], check=True)
-    project = root / "sample.edaproj"
+    project = root / ("crossed.edaproj" if swaps else "sample.edaproj")
     binary = Path("target/debug") / ("copperfold.exe" if os.name == "nt" else "copperfold")
     with subprocess.Popen([binary, "mcp", project], stdin=subprocess.PIPE,
                           stdout=subprocess.PIPE, text=True) as server:
@@ -52,6 +53,35 @@ def verify(root, batch=False, strategy="default"):
                         return status
                     time.sleep(.02)
                 raise TimeoutError("routing analysis")
+
+            if swaps:
+                docs = {d["kind"]: d["id"] for d in call("project_get")["result"]["documents"]}
+                def read(kind):
+                    return call("document_get", document_id=docs[kind])["result"]
+                part = board["components"][0]
+                logical = next(c for c in read("schematic")["components"] if c["id"] == part["source_component_id"])
+                symbol = next(v for v in read("symbol_library")["symbols"] if v["id"] == logical["symbol_id"])
+                pins = {p["id"]: {"pin": "Bus"} for p in symbol["pins"]}
+                def edit(rev, **spec):
+                    return call("signal_tools", expected_revision=rev, spec=spec)["project_revision"]
+                rev = edit(snap["project_revision"], action="swap_groups", symbol=symbol["id"], groups={"pins": pins})
+                rev = edit(rev, action="enable_swapping", component=part["id"], enabled=True)
+                for expected in [1, 0]:
+                    report = call("swap_suggestions", component_id=part["id"])
+                    assert report["project_revision"] == rev
+                    best = report["suggestions"][0]
+                    assert best["after_crossings"] == expected
+                    spec = best["action"]
+                    assert spec["reviewed"] is False
+                    spec["reviewed"] = True
+                    prior = rev
+                    rev = edit(rev, **spec)
+                    stale = request("tools/call", dict(name="eda.signal_tools", arguments=dict(expected_revision=prior, spec=spec)))
+                    assert stale["structuredContent"]["error_code"]
+                result = run(batch=dict(strategy="globally_optimized_main", layers=["top_copper"], max_vias=0))["batch"]
+                assert result["completed"] == 4 and result["bends"] == 0 and not result["vias"]
+                print("Two reviewed swaps, stale rejection and four straight tracks verified.")
+                return
 
             if batch:
                 from gerbonara.excellon import ExcellonFile
@@ -168,6 +198,7 @@ def verify(root, batch=False, strategy="default"):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
+        verify(Path(tmp) / "swapping", swaps=True)
         verify(Path(tmp) / "routing")
         verify(Path(tmp) / "batch-demo", batch=True)
         verify(Path(tmp) / "global-demo", batch=True, strategy="globally_optimized_main")

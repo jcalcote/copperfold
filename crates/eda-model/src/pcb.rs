@@ -77,6 +77,8 @@ pub struct MountingHole {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BoardComponent {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub swap_enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_gate_swap: Option<GateSwap>,
     pub id: Id,
     #[serde(default, skip_serializing_if = "Option::is_none")]

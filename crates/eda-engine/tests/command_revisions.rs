@@ -79,6 +79,7 @@ fn empty_project() -> (ProjectState, Id, Id) {
         schematic,
         pcb,
         symbols: SymbolLibrary {
+            swap_groups: Default::default(),
             catalog_parts: vec![],
             id: Id::new_v4(),
             revision: 0,

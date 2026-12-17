@@ -14,7 +14,7 @@ These specifications turn the Altium Designer clone goal into observable behavio
 | [Routing preflight and trials](routing-planning.md) | Implemented subset | Shared connection graph, routing constraints, candidate comparison and reviewed commit. |
 | [Guided PCB routing](guided-routing.md) | Implemented subset | ActiveRoute selection, hard guides, layer distribution and coupled review. |
 | [Batch routing](batch-routing.md) | Implemented subset | Placement comparison, automatic paths, coupled and timed groups, congestion analysis, named strategies, partial review and scoped application. |
-| [Related PCB signals](pcb-signals.md) | Implemented subset | Differential pairs, schematic directives, multi-routing, pin swaps and geometric checks. |
+| [Related PCB signals](pcb-signals.md) | Implemented subset | Differential pairs, schematic directives, multi-routing, persistent swap groups, reviewed optimization and geometric checks. |
 | [PCB placement and package escape](pcb-placement.md) | Implemented subset | Placement, room copies, generated parts, pad stacks, thermal vias, fanout and shielding. |
 | [Interactive PCB routing](pcb-routing.md) | Implemented subset | Track and via sizing, pushing, locks, route cleanup, un-routing and the [0.5.0 PCB plan](../plans/pcb-0.5.md). |
 | [PCB graphics](board-graphics.md) | Implemented subset | Place, edit and plot artwork on both faces. |

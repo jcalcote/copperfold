@@ -2,6 +2,8 @@
 mod measure;
 mod route;
 mod swap;
+pub(crate) use swap::check_gates;
+pub use swap::{Suggestion, groups, suggestions};
 pub mod timing;
 mod tune;
 use crate::{
@@ -25,6 +27,20 @@ fn invalid(reason: &str) -> EngineError {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
+    SwapGroups {
+        symbol: Id,
+        instance: Option<Id>,
+        groups: Option<eda_model::signals::SwapGroups>,
+    },
+    EnableSwapping {
+        component: Id,
+        enabled: bool,
+    },
+    SwapParts {
+        first: Id,
+        second: Id,
+        reviewed: bool,
+    },
     Timing {
         plan: eda_model::timing::Plan,
     },
@@ -330,6 +346,34 @@ pub fn preview(s: &ProjectState, spec: &Action) -> Result<ProjectState> {
 }
 pub(crate) fn apply(s: &mut ProjectState, spec: &Action) -> Result<ApplyEffects> {
     let ids = match spec {
+        Action::SwapGroups {
+            symbol,
+            instance,
+            groups,
+        } => return swap::configure(s, *symbol, *instance, groups.clone()),
+        Action::EnableSwapping { component, enabled } => {
+            let c = s
+                .pcb
+                .components
+                .iter_mut()
+                .find(|c| c.id == *component)
+                .ok_or(EngineError::UnknownId)?;
+            if c.pending_gate_swap.is_some() {
+                return Err(invalid("Resolve the pending gate swap first"));
+            }
+            c.swap_enabled = Some(*enabled);
+            vec![*component]
+        }
+        Action::SwapParts {
+            first,
+            second,
+            reviewed,
+        } => {
+            if !reviewed {
+                return Err(invalid("Review the proposed gate mapping"));
+            }
+            crate::multipart::stage_board_swap(s, *first, *second)?
+        }
         Action::Timing { plan } => {
             timing::validate(s, plan)?;
             s.pcb.board.timing = plan.clone();

@@ -66,7 +66,9 @@ After the manual checks above, continue interactive routing and the remaining ta
 
 [Joint placement and routing](../specs/batch-routing.md#placement-and-routing) covers 11A movement permissions, 11B estimation, 11C local search, 11D reservation, 11E escape rescans and conflict recovery, 11F refinement, 11G desktop and MCP review and 11H [benchmarks](../benchmarks/batch-routing.md#placement-comparison). These options are local to a routing job. KiCad import supplies existing geometry and any supported imported constraints. No new source object or movement permission is inferred.
 
-**Follow-up · agent-assisted swaps.** [Altium's swap groups and automatic swapper](https://www.altium.com/documentation/altium-designer/sch-pcb/swapping-pins-pairs-parts), reviewed 2026-12-17, allow reconsideration after partial routing. Build on [manual swap review](../specs/pcb-signals.md). Compare assignments within declared interchangeable pin, pair or part groups. Require evidence for alternate peripheral functions, bank voltage, boot and firmware constraints. Present before/after pin maps, affected schematic nets, ECO and firmware implications, route completion and via cost. Obtain explicit human approval before changing any assignment. Equal electrical types alone are insufficient.
+## Phase 12 · routing cutoff for 0.5.0
+
+[Swap permissions and reviewed suggestions](../specs/pcb-signals.md#swap-groups-and-optimization) complete the planned routing work for this release. See [W08-59 and W08-60](../specs/workflow-matrix.md#w08-59) for checks. Continue subsequent routing work from the [post-0.5 handoff](routing-after-0.5.md). This cutoff applies to PCB routing, not schematic work.
 
 ## Public reference map
 

@@ -55,3 +55,18 @@ impl Plan {
         self.pairs.is_empty() && self.rules.is_empty()
     }
 }
+
+/// Stable symbol-pin IDs. Blank fields confer no permission.
+#[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SwapGroups {
+    pub part: String,
+    pub pins: std::collections::BTreeMap<Id, SwapPin>,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SwapPin {
+    pub pin: String,
+    pub pair: String,
+    pub sequence: String,
+}

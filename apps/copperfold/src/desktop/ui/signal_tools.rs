@@ -13,7 +13,289 @@ pub(super) enum Page {
     Swap,
 }
 use Page::*;
+type Alternatives = Result<Vec<signals::Suggestion>, String>;
+#[derive(Default)]
+struct SwapEditor {
+    tab: usize,
+    target: Id,
+    data: eda_model::signals::SwapGroups,
+    inherit: bool,
+    enabled: bool,
+    result: Option<Alternatives>,
+    worker: Option<std::sync::mpsc::Receiver<Alternatives>>,
+    selected: usize,
+}
+impl SwapEditor {
+    fn controls(
+        &mut self,
+        ui: &mut egui::Ui,
+        s: &ProjectState,
+        reviewed: &mut bool,
+    ) -> Option<Action> {
+        let old = self.tab;
+        ui.horizontal(|ui| {
+            for (i, title) in ["Manual", "Library", "Schematic", "PCB", "Optimize"]
+                .iter()
+                .enumerate()
+            {
+                ui.selectable_value(&mut self.tab, i, *title);
+            }
+        });
+        if self.tab != old {
+            *reviewed = false;
+            self.target = Id::nil();
+            self.worker = None;
+            self.result = None;
+        }
+        if self.tab == 0 {
+            return None;
+        }
+        let items: Vec<_> = match self.tab {
+            1 => s
+                .symbols
+                .symbols
+                .iter()
+                .map(|v| {
+                    (
+                        v.id,
+                        format!(
+                            "{} {}",
+                            v.name,
+                            v.unit.map(|u| u.label()).unwrap_or_default()
+                        ),
+                    )
+                })
+                .collect(),
+            2 => s
+                .schematic
+                .components
+                .iter()
+                .map(|c| {
+                    (
+                        c.id,
+                        format!(
+                            "{} · {}",
+                            c.designator,
+                            s.symbols
+                                .symbols
+                                .iter()
+                                .find(|v| v.id == c.symbol_id)
+                                .map(|v| v
+                                    .unit
+                                    .map(|u| u.label())
+                                    .unwrap_or_else(|| v.name.clone()))
+                                .unwrap_or_default()
+                        ),
+                    )
+                })
+                .collect(),
+            _ => s
+                .pcb
+                .components
+                .iter()
+                .map(|c| (c.id, c.designator.clone()))
+                .collect(),
+        };
+        let old = self.target;
+        if self.target.is_nil()
+            && let Some((id, _)) = items.first()
+        {
+            self.target = *id
+        }
+        ui.horizontal(|ui| {
+            choice(
+                ui,
+                if self.tab == 1 { "Symbol" } else { "Component" },
+                &mut self.target,
+                &items,
+            )
+        });
+        let changed = self.target != old;
+        if changed {
+            self.worker = None;
+            self.result = None;
+            *reviewed = false;
+            self.selected = 0;
+        }
+        if self.tab >= 3 {
+            let c = s.pcb.components.iter().find(|c| c.id == self.target);
+            if changed {
+                self.enabled = c.is_some_and(|c| c.swap_enabled == Some(true));
+            }
+            if self.tab == 3 {
+                ui.checkbox(&mut self.enabled, "Enable in PCB");
+                ui.label("Enable after defining interchangeable functions. Disabling also blocks manual PCB swaps.");
+                return Some(Action::EnableSwapping {
+                    component: self.target,
+                    enabled: self.enabled,
+                });
+            }
+            if let Some(worker) = &self.worker {
+                match worker.try_recv() {
+                    Ok(result) => {
+                        self.result = Some(result);
+                        self.worker = None;
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => {
+                        ui.spinner();
+                        ui.label("Comparing assignments…");
+                    }
+                    Err(_) => {
+                        self.result = Some(Err("Swap analysis stopped".into()));
+                        self.worker = None;
+                    }
+                }
+            }
+            if ui
+                .add_enabled(
+                    self.worker.is_none(),
+                    egui::Button::new("Find improvements"),
+                )
+                .clicked()
+            {
+                let (tx, rx) = std::sync::mpsc::channel();
+                let snapshot = s.clone();
+                let target = self.target;
+                let ctx = ui.ctx().clone();
+                self.worker = Some(rx);
+                self.result = None;
+                std::thread::spawn(move || {
+                    let _ =
+                        tx.send(signals::suggestions(&snapshot, target).map_err(|e| e.to_string()));
+                    ctx.request_repaint();
+                });
+                self.selected = 0;
+                *reviewed = false;
+            }
+            ui.small("Estimates for the current placement. Apply one change, then compare again before routing.");
+            match &self.result {
+                Some(Err(e)) => {
+                    ui.label(e);
+                }
+                Some(Ok(rows)) if rows.is_empty() => {
+                    ui.label("No eligible improvement found within the search limit.");
+                }
+                Some(Ok(rows)) => {
+                    for (i, row) in rows.iter().enumerate() {
+                        if ui
+                            .selectable_value(
+                                &mut self.selected,
+                                i,
+                                format!(
+                                    "Group {} · {} · {:.2} to {:.2} mm · {} to {} crossings",
+                                    row.group,
+                                    row.changes[0].replace("→", "to"),
+                                    row.before_mm,
+                                    row.after_mm,
+                                    row.before_crossings,
+                                    row.after_crossings
+                                ),
+                            )
+                            .changed()
+                        {
+                            *reviewed = false
+                        }
+                    }
+                    let row = &rows[self.selected];
+                    ui.separator();
+                    for text in &row.changes {
+                        ui.monospace(text);
+                    }
+                    let mut action = row.action.clone();
+                    ui.label(if matches!(action, Action::SwapParts { .. }) {
+                        "Stages a gate swap. Use Update Schematics to back-annotate or revert."
+                    } else {
+                        "Changes PCB pad assignments and schematic pin bindings together."
+                    });
+                    ui.checkbox(
+                        reviewed,
+                        "I checked electrical functions, firmware assignments and this mapping",
+                    );
+                    match &mut action {
+                        Action::Swap { reviewed: r, .. }
+                        | Action::SwapParts { reviewed: r, .. } => *r = *reviewed,
+                        _ => unreachable!(),
+                    }
+                    return Some(action);
+                }
+                None => {}
+            }
+            return Some(Action::Swap {
+                first: vec![],
+                second: vec![],
+                reviewed: false,
+            });
+        }
+        let component = s
+            .schematic
+            .components
+            .iter()
+            .find(|c| self.tab == 2 && c.id == self.target);
+        let symbol = component.map_or(self.target, |c| c.symbol_id);
+        if changed {
+            self.inherit = component.is_some_and(|c| c.part_options.swap_groups.is_none());
+            self.data = component
+                .and_then(|c| signals::groups(s, c))
+                .or_else(|| s.symbols.swap_groups.get(&symbol))
+                .cloned()
+                .unwrap_or_default();
+        }
+        if component.is_some() {
+            if ui
+                .checkbox(&mut self.inherit, "Inherit library groups")
+                .changed()
+                && self.inherit
+            {
+                self.data = s
+                    .symbols
+                    .swap_groups
+                    .get(&symbol)
+                    .cloned()
+                    .unwrap_or_default();
+            }
+        } else {
+            ui.small("Library defaults apply to every instance that inherits this symbol.");
+        }
+        if let Some(sym) = s.symbols.symbols.iter().find(|v| v.id == symbol) {
+            ui.add_enabled_ui(!self.inherit,|ui|{
+                let unit=sym.unit.is_some();
+                if unit{
+                    ui.horizontal(|ui|{name(ui,"Part group",&mut self.data.part);
+                        if ui.button("Number by pin position").clicked(){
+                            let mut pins=sym.pins.iter().collect::<Vec<_>>();
+                            pins.sort_by_key(|p|(p.position.y,p.position.x,&p.name));
+                            for (i,p) in pins.into_iter().enumerate(){self.data.pins.entry(p.id).or_default().sequence=(i+1).to_string();}
+                        }
+                    });
+                }else{ui.small("Give interchangeable pins the same group. For pairs, assign both polarities of each pair the same pair group. Blank excludes a pin.");}
+                egui::Grid::new("swap_attributes").striped(true).show(ui,|ui|{
+                    ui.strong("Pin");ui.strong("Name");ui.strong("Type");
+                    if unit{ui.strong("Sequence ID");}else{ui.strong("Pin group");ui.strong("Pair group");}
+                    ui.end_row();
+                    for p in &sym.pins{
+                        ui.label(&p.number);ui.label(&p.name);ui.label(format!("{:?}",p.electrical_type));
+                        let entry=self.data.pins.entry(p.id).or_default();
+                        let field=|ui:&mut egui::Ui,v:&mut String|{ui.add(egui::TextEdit::singleline(v).desired_width(98.).char_limit(48));};
+                        if unit{field(ui,&mut entry.sequence)}
+                        else if p.hidden||p.shared||!p.additional_pad_numbers.is_empty(){ui.label("Unavailable");}
+                        else{field(ui,&mut entry.pin);field(ui,&mut entry.pair)}
+                        ui.end_row();
+                    }
+                });
+                if ui.button("Clear groups").clicked(){self.data=Default::default()}
+            });
+        }
+        self.data.pins.retain(|_, v| *v != Default::default());
+        Some(Action::SwapGroups {
+            symbol,
+            instance: component.map(|c| c.id),
+            groups: (!self.inherit).then(|| self.data.clone()),
+        })
+    }
+}
+
 pub(super) struct Edit {
+    groups: SwapEditor,
     revision: Option<eda_model::ProjectRevision>,
     page: Page,
     plan: Plan,
@@ -301,6 +583,11 @@ impl Edit {
         if matches!(self.page, Sheet | Pairs) {
             return self.setup(ui, s, highlight);
         }
+        if self.page == Swap
+            && let Some(spec) = self.groups.controls(ui, s, &mut self.reviewed)
+        {
+            return spec;
+        }
         let pads: Vec<_> = s
             .pcb
             .pads
@@ -525,6 +812,7 @@ impl DesktopApp {
             dirs: sh.pairs.clone(),
             suffix: ["_P".into(), "_N".into()],
             bundle,
+            groups: SwapEditor::default(),
             swap: [Id::nil(); 4],
             reviewed: false,
             double: false,
@@ -563,7 +851,7 @@ impl DesktopApp {
                 .inner;
             let pick = edit.page == PairRoute && edit.bundle.pair.is_none();
             let route = matches!(edit.page, PairRoute | Bus);
-            let valid = if pick {
+            let valid = if pick || edit.page == Swap && edit.groups.tab == 4 && !edit.reviewed {
                 false
             } else {
                 match edit.test(s, &spec) {

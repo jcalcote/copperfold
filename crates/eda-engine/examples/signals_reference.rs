@@ -10,6 +10,9 @@ use eda_model::Layer;
 fn main() -> anyhow::Result<()> {
     let root = std::path::PathBuf::from(std::env::args_os().nth(1).expect("new folder"));
     std::fs::create_dir(&root)?;
+    let mut crossed = fixture::build(4, false);
+    crossed.pcb.components[0].rotation = 180;
+    save_all(&root.join("crossed.edaproj"), &crossed)?;
     for (case, n) in [("usb", 2), ("quad", 4), ("bus", 8)] {
         let dir = root.join(case);
         std::fs::create_dir(&dir)?;

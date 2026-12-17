@@ -545,6 +545,7 @@ fn build_power_io(starter_library: bool) -> ProjectState {
         applied_constraints: vec![],
     };
     let symbols = SymbolLibrary {
+        swap_groups: Default::default(),
         catalog_parts: vec![],
         id: Id::new_v4(),
         revision: 0,

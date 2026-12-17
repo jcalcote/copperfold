@@ -237,7 +237,7 @@ fn known_fields(kind: u8, stream: &str, tag: u16) -> Option<&'static [u16]> {
         (2, "Board/Data", 40) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]),
         (2, "Board/Data", 49) => Some(&[1, 2, 3, 4, 5]),
         (2, "Board/Data", 48) => Some(&[1, 2, 3, 4, 5]),
-        (2, "Components/Data", 41) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]),
+        (2, "Components/Data", 41) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]),
         (2, "Pads/Data", 42) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]),
         (2, "Nets/Data", 43) => Some(&[1, 2, 3, 4]),
         (2, "Tracks/Data", 44) => Some(&[1, 2, 3, 4, 5]),
@@ -245,7 +245,7 @@ fn known_fields(kind: u8, stream: &str, tag: u16) -> Option<&'static [u16]> {
         (2, "Rules/Data", 47) => Some(&[1, 2, 3, 4, 5]),
         (3, "Symbols/Data", 23) => Some(&[1]),
         (3, "Symbols/Data", 20) => Some(&[
-            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18,
+            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19,
         ]),
         (3, "Graphics/Data", 22) => Some(&[1, 2, 3, 4, 5]),
         (3, "Pins/Data", 21) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]),
@@ -813,6 +813,12 @@ pub fn encode_symbols(model: &SymbolLibrary) -> Result<NativeDocument, FormatErr
     }
     for symbol in &model.symbols {
         let mut fields = vec![text(1, &symbol.name)];
+        if let Some(groups) = model.swap_groups.get(&symbol.id) {
+            fields.push(text(
+                19,
+                &serde_json::to_string(groups).map_err(|e| FormatError::Invalid(e.to_string()))?,
+            ));
+        }
         if let Some(unit) = symbol.unit {
             fields.extend([
                 uuid(10, unit.family),
@@ -946,10 +952,18 @@ pub fn decode_symbols(doc: &NativeDocument) -> Result<SymbolLibrary, FormatError
     if doc.kind != 3 {
         return Err(FormatError::Invalid("symbol library kind".into()));
     }
+    let mut swap_groups = std::collections::BTreeMap::new();
     let mut symbols: Vec<Symbol> = stream(doc, "Symbols/Data")?
         .iter()
         .filter(|row| row.tag == 20)
         .map(|row| {
+            if let Some(bytes) = optional(row, 19, 5)? {
+                swap_groups.insert(
+                    row.id,
+                    serde_json::from_slice(bytes)
+                        .map_err(|e| FormatError::Invalid(e.to_string()))?,
+                );
+            }
             let annotations = match (optional(row, 15, 5)?, optional(row, 16, 5)?) {
                 (Some(_), Some(_)) => {
                     return Err(FormatError::Invalid(
@@ -1086,6 +1100,7 @@ pub fn decode_symbols(doc: &NativeDocument) -> Result<SymbolLibrary, FormatError
         catalog_parts.push(part);
     }
     Ok(SymbolLibrary {
+        swap_groups,
         catalog_parts,
         id: doc.id,
         revision: doc.revision,
@@ -1508,6 +1523,9 @@ pub fn encode_pcb(model: &Pcb) -> Result<NativeDocument, FormatError> {
             small(6, u16::from(component.bottom)),
             text(7, &component.designator),
         ];
+        if let Some(enabled) = component.swap_enabled {
+            fields.push(boolean(15, enabled));
+        }
         if let Some(swap) = component.pending_gate_swap {
             fields.push(uuids(
                 14,
@@ -1749,6 +1767,9 @@ pub fn decode_pcb(doc: &NativeDocument) -> Result<Pcb, FormatError> {
             None
         };
         components.push(BoardComponent {
+            swap_enabled: optional(row, 15, 1)?
+                .map(|_| read_bool(row, 15))
+                .transpose()?,
             pending_gate_swap: if row.fields.iter().any(|f| f.id == 14) {
                 let [first, second, first_symbol, second_symbol] = read_uuids(row, 14)?
                     .try_into()

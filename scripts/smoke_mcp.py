@@ -153,7 +153,12 @@ def main():
         board = call("eda.document_get", {"document_id": pcb_id})["result"]
         assert len(schemas["eda.copper_tools"]["properties"]["spec"]["oneOf"]) == 7
         assert "islands" in call("eda.copper_report", {})
-        assert len(schemas["eda.signal_tools"]["properties"]["spec"]["oneOf"]) == 6
+        actions = schemas["eda.signal_tools"]["properties"]["spec"]["oneOf"]
+        assert {a["properties"]["action"]["const"] for a in actions} == {
+            "timing", "tune", "directives", "configure", "route", "swap",
+            "swap_groups", "enable_swapping", "swap_parts",
+        }
+        assert "component_id" in schemas["eda.swap_suggestions"]["required"]
         initial = call("eda.signal_report", {})["plan"]
         for plan in [dict(initial, rules=[dict(name="Pairs", gap_um=350)]), initial]:
             change = call("eda.signal_tools", dict(expected_revision=revision, spec=dict(action="configure", plan=plan)))

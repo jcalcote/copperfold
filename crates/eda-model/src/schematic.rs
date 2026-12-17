@@ -384,6 +384,8 @@ impl SymbolMode {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PartOptions {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub swap_groups: Option<Box<crate::signals::SwapGroups>>,
     #[serde(default, skip_serializing_if = "SymbolMode::is_default")]
     pub symbol_mode: SymbolMode,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1208,6 +1210,8 @@ pub struct CatalogPart {
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SymbolLibrary {
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub swap_groups: std::collections::BTreeMap<Id, crate::signals::SwapGroups>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub catalog_parts: Vec<CatalogPart>,
     pub id: Id,

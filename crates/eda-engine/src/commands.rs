@@ -3667,6 +3667,7 @@ pub(crate) fn apply_with_options(
                     "Select two interchangeable, unlocked gates in the same package".into(),
                 ));
             }
+            crate::signals::check_gates(state, left, right)?;
             let (sa, sb) = (left.symbol_id, right.symbol_id);
             let mut ids = crate::multipart::rebind(state, a, sb)?;
             ids.extend(crate::multipart::rebind(state, b, sa)?);

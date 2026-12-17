@@ -42,6 +42,27 @@ pub(crate) fn rebind(
             &mut changed,
         )?;
     }
+    if let Some(group) = &mut c.part_options.swap_groups {
+        let old = state
+            .symbols
+            .symbols
+            .iter()
+            .find(|sym| sym.id == c.symbol_id)
+            .ok_or(EngineError::MissingLibraryObject)?;
+        let mut next = std::collections::BTreeMap::new();
+        for (&id, attr) in &group.pins {
+            if let Some(pin) = old.pins.iter().find(|p| p.id == id)
+                && let Some(to) = symbol.pins.iter().find(|p| {
+                    p.position == pin.position
+                        && p.name == pin.name
+                        && p.electrical_type == pin.electrical_type
+                })
+            {
+                next.insert(to.id, attr.clone());
+            }
+        }
+        group.pins = next;
+    }
     c.symbol_id = symbol_id;
     Ok(changed)
 }
@@ -406,6 +427,15 @@ pub(crate) fn stage_board_swap(
         .find(|p| p.source_component_id == a.physical_id())
         .ok_or(EngineError::MissingLibraryObject)?;
     let board_id = board.id;
+    crate::signals::check_gates(state, a, b)?;
+    if board.swap_enabled == Some(true) && crate::signals::groups(state, a).is_none() {
+        return Err(EngineError::Signal(
+            "Declare a part group before swapping".into(),
+        ));
+    }
+    if board.swap_enabled == Some(false) {
+        return Err(EngineError::Signal("Swapping disabled on PCB".into()));
+    }
     if board.pending_gate_swap.is_some() {
         return Err(EngineError::LibraryImport(
             "Resolve the pending swap for this package first".into(),

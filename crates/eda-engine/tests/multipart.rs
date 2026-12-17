@@ -786,3 +786,44 @@ fn board_gate_swap_reassigns_attached_copper_and_survives_reopen_before_back_ann
     );
     assert!(e.snapshot().pcb.components[0].pending_gate_swap.is_none());
 }
+
+#[test]
+fn gate_sequence_must_correspond_before_staging() {
+    use eda_engine::signals::Action;
+    let (mut e, part) = gates();
+    let a = put(&mut e, part.symbol.id, None, "U1");
+    let sb = part
+        .other_units
+        .iter()
+        .find(|s| s.unit.is_some_and(|u| u.number == 2 && u.style == 1))
+        .unwrap();
+    let b = put(&mut e, sb.id, a.package_id, "U1");
+    transfer(&mut e);
+    let config = |sym: &eda_model::Symbol, wrong: bool| {
+        let mut g = eda_model::signals::SwapGroups {
+            part: "Gates".into(),
+            ..Default::default()
+        };
+        for p in &sym.pins {
+            g.pins.entry(p.id).or_default().sequence =
+                format!("{}:{}:{}", p.position.x, p.position.y, wrong);
+        }
+        Command::SignalTools {
+            spec: Action::SwapGroups {
+                symbol: sym.id,
+                instance: None,
+                groups: Some(g),
+            },
+        }
+    };
+    apply(&mut e, config(&part.symbol, false));
+    apply(&mut e, config(sb, true));
+    let swap = || Command::StageBoardGateSwap {
+        first: a.id,
+        second: b.id,
+    };
+    assert!(e.execute(e.revision(), swap()).is_err());
+    apply(&mut e, config(sb, false));
+    apply(&mut e, swap());
+    assert!(e.snapshot().pcb.components[0].pending_gate_swap.is_some());
+}
