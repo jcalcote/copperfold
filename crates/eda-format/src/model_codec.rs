@@ -245,7 +245,7 @@ fn known_fields(kind: u8, stream: &str, tag: u16) -> Option<&'static [u16]> {
         (2, "Rules/Data", 47) => Some(&[1, 2, 3, 4, 5]),
         (3, "Symbols/Data", 23) => Some(&[1]),
         (3, "Symbols/Data", 20) => Some(&[
-            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19,
+            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21,
         ]),
         (3, "Graphics/Data", 22) => Some(&[1, 2, 3, 4, 5]),
         (3, "Pins/Data", 21) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]),
@@ -896,6 +896,12 @@ pub fn encode_symbols(model: &SymbolLibrary) -> Result<NativeDocument, FormatErr
                 field.required = false;
                 fields.push(field);
             }
+            if !origin.parameters.is_empty() {
+                appearance(&mut fields, 20, &origin.parameters)?;
+            }
+            if !origin.datasheet_pdf.is_empty() {
+                fields.push(field(21, 9, origin.datasheet_pdf.clone()));
+            }
             if let Some(notice) = &origin.source_notice {
                 let mut field = text(14, notice);
                 field.required = false;
@@ -1004,6 +1010,8 @@ pub fn decode_symbols(doc: &NativeDocument) -> Result<SymbolLibrary, FormatError
                     .unwrap_or_default(),
                 import: if row.fields.iter().any(|f| (2..=6).contains(&f.id)) {
                     Some(eda_model::schematic::ImportOrigin {
+                        parameters: read_appearance(row, 20)?,
+                        datasheet_pdf: optional(row, 21, 9)?.unwrap_or_default().to_vec(),
                         bodies: optional(row, 18, 5)?
                             .map(serde_json::from_slice)
                             .transpose()

@@ -498,6 +498,8 @@ impl LibrarySource for Package {
             digest.update(serde_json::to_vec(m)?);
         }
         let origin = ImportOrigin {
+            parameters: Default::default(),
+            datasheet_pdf: vec![],
             bodies: vec![],
             spice_models,
             source_notice: None,

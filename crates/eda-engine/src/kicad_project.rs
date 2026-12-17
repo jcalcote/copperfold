@@ -42,6 +42,8 @@ pub struct PlacedSymbol {
     pub embedded_symbol: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub datasheet: Option<String>,
+    #[serde(skip)]
+    parameters: BTreeMap<String, String>,
     pub sheet_file: PathBuf,
     pub footprint: String,
     pub on_board: bool,
@@ -88,6 +90,16 @@ fn property<'a>(node: &'a Node, name: &str) -> Result<&'a str> {
         .find(|p| p.atom(1).is_ok_and(|key| key.eq_ignore_ascii_case(name)))
         .with_context(|| format!("missing property {name}"))?
         .atom(2)
+}
+
+fn parameters(node: &Node) -> BTreeMap<String, String> {
+    node.children("property")
+        .filter_map(|p| {
+            let (key, value) = (p.atom(1).ok()?, p.atom(2).ok()?);
+            (!matches!(key, "Reference" | "Value" | "Footprint") && !matches!(value, "" | "~"))
+                .then(|| (key.into(), value.into()))
+        })
+        .collect()
 }
 
 struct Reader<'a> {
@@ -179,6 +191,7 @@ impl Reader<'_> {
                     .unwrap_or(source)
                     .into(),
                 sheet_file: relative.into(),
+                parameters: parameters(symbol),
                 datasheet: property(symbol, "Datasheet").ok().map(str::to_owned),
                 footprint: property(symbol, "Footprint")?.into(),
                 on_board: !reference.starts_with('#') && symbol.value("on_board")? == "yes",
@@ -446,29 +459,57 @@ impl LibrarySource for Source {
             .and_then(|m| m.atom(1).ok())
             .and_then(|reference| models::step(&self.root, reference));
         let mut part = kicad::placed_part(definition, placed, key, model)?;
-        let datasheet = [
-            symbol.datasheet.as_deref(),
-            property(placed, "Datasheet").ok(),
-            property(definition, "Datasheet").ok(),
-        ]
-        .into_iter()
-        .flatten()
-        .map(str::trim)
-        .find(|s| !matches!(*s, "" | "~"));
-        if let Some(value) = datasheet {
+        let mut fields = parameters(placed);
+        fields.extend(symbol.parameters.clone());
+        let origin = part.symbol.import.as_mut().context("Missing part source")?;
+        if let Some(value) = symbol
+            .datasheet
+            .as_deref()
+            .filter(|v| !matches!(*v, "" | "~"))
+            .or_else(|| fields.get("Datasheet").map(String::as_str))
+            .or_else(|| property(definition, "Datasheet").ok())
+            .map(str::trim)
+            .filter(|v| !matches!(*v, "" | "~"))
+            .map(str::to_owned)
+        {
             if value.starts_with("https://") || value.starts_with("http://") {
-                for unit in std::iter::once(&mut part.symbol).chain(&mut part.other_units) {
-                    if let Some(origin) = &mut unit.import {
-                        origin.source_notice = Some(format!("Datasheet: {value}"));
-                    }
+                origin.source_notice = Some(format!("Datasheet: {value}"));
+                fields.insert("Datasheet".into(), value);
+            } else if value.to_ascii_lowercase().ends_with(".pdf")
+                || value.contains(['/', '\\']) && value.starts_with(['$', '/', '.'])
+            {
+                fields.remove("Datasheet");
+                if let Some(data) = models::pdf(&self.root, &value) {
+                    origin.datasheet_pdf = data;
+                    fields.insert("Datasheet".into(), "Embedded PDF".into());
+                } else {
+                    part.notices.push(format!(
+                        "{}: local datasheet unavailable or unsupported: {value}",
+                        fp.reference
+                    ));
                 }
-            } else {
-                part.notices.push(format!(
-                    "{}: datasheet field not imported: {value}",
-                    fp.reference
-                ));
             }
         }
+        for key in ["Sim.Library", "Spice_Lib_File"] {
+            if let Some(reference) = fields.remove(key) {
+                let assets = models::local(
+                    &self.root,
+                    &reference,
+                    &["lib", "cir", "sp", "spice", "mod", "sub", "model"],
+                )
+                .and_then(|path| crate::simulation::spice::read(&path).ok());
+                if let Some(assets) = assets.filter(|a| !a.is_empty()) {
+                    fields.insert(key.into(), format!("Embedded: {}", assets[0].source));
+                    origin.spice_models.extend(assets);
+                } else {
+                    part.notices.push(format!(
+                        "{}: missing or unsupported simulation library {reference}",
+                        fp.reference
+                    ));
+                }
+            }
+        }
+        origin.parameters = fields;
         Ok(part)
     }
 }

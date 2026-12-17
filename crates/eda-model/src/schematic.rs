@@ -529,6 +529,10 @@ impl Body3d {
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ImportOrigin {
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub parameters: std::collections::BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub datasheet_pdf: Vec<u8>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub bodies: Vec<Body3d>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

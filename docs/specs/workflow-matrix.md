@@ -1372,3 +1372,8 @@ Linux X11 under Xvfb with software Vulkan. [Connected drag](connected-drag.md#fi
 
 - Linux design result. Dual round trip checks text rotation, position, room scope and group mapping including a via. Library regression checks filled silk and its stroke. Private fixture retained placement outlines without five artificial placement violations.
 - Interaction. CLI import and native round trip tested. Desktop group controls and technical preview unverified. [Altium import](https://www.altium.com/documentation/altium-designer/design-tools-interfacing/kicad-import) consulted 2026-12-17. Room enforcement and group expansion are Copperfold mappings.
+
+### I4 · Project-owned component data · 2026-12-17
+
+- Linux design result. Dual round trip verified manufacturer, Sim.Pins, datasheet URL, binary PDF and SPICE bytes after removing local sources. The private example had nine Sim.Pins mappings and 36 populated datasheet properties across logical physical-part definitions.
+- Interaction. CLI project import and MCP readback verified. [Altium parameters](https://www.altium.com/documentation/altium-designer/schematic/parameters) consulted 2026-12-17. Imported parameter display is read-only. Saving a PDF from the desktop remains unverified.

@@ -187,6 +187,31 @@ impl DesktopApp {
         state: &ProjectState,
         c: &eda_model::Component,
     ) {
+        if let Some(origin) = state
+            .symbols
+            .symbols
+            .iter()
+            .find(|s| s.id == c.symbol_id)
+            .and_then(|s| s.import.as_ref())
+            && (!origin.parameters.is_empty() || !origin.datasheet_pdf.is_empty())
+        {
+            ui.collapsing("Imported parameters", |ui| {
+                for (name, value) in &origin.parameters {
+                    ui.label(format!("{name} · {value}"));
+                }
+                if !origin.datasheet_pdf.is_empty()
+                    && ui.button("Save datasheet copy…").clicked()
+                    && let Some(path) = rfd::FileDialog::new()
+                        .set_file_name("datasheet.pdf")
+                        .save_file()
+                {
+                    self.status = match std::fs::write(path, &origin.datasheet_pdf) {
+                        Ok(()) => "Saved datasheet copy".into(),
+                        Err(e) => e.to_string(),
+                    };
+                }
+            });
+        }
         if c.package_id.is_none() {
             if !c.part_options.no_connect.is_empty() {
                 ui.collapsing("Imported no-connect pins", |ui| {

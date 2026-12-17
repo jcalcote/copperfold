@@ -68,6 +68,44 @@ pub(super) fn step(project: &Path, reference: &str) -> Option<eda_model::schemat
     None
 }
 
+/// Project-local documentation and simulation assets only. No model-root or arbitrary environment lookups.
+pub(super) fn local(project: &Path, reference: &str, extensions: &[&str]) -> Option<PathBuf> {
+    let file = reference.replace('\\', "/");
+    let name = file.strip_prefix("${KIPRJMOD}/").unwrap_or(&file);
+    let path = Path::new(name);
+    if name.starts_with("//")
+        || path.is_absolute() && !path.starts_with(project)
+        || path.components().any(|p| p == Component::ParentDir)
+        || !extensions.contains(&path.extension()?.to_str()?.to_ascii_lowercase().as_str())
+    {
+        return None;
+    }
+    let candidate = project.join(path).canonicalize().ok()?;
+    (candidate.starts_with(project)
+        && candidate.is_file()
+        && extensions.contains(
+            &candidate
+                .extension()?
+                .to_str()?
+                .to_ascii_lowercase()
+                .as_str(),
+        ))
+    .then_some(candidate)
+}
+
+pub(super) fn pdf(project: &Path, reference: &str) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let path = local(project, reference, &["pdf"])?;
+    let mut bytes = vec![];
+    const MAX: usize = 16 * 1024 * 1024;
+    std::fs::File::open(path)
+        .ok()?
+        .take((MAX + 1) as u64)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    (bytes.len() <= MAX && bytes.starts_with(b"%PDF-")).then_some(bytes)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

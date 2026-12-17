@@ -35,7 +35,7 @@ fn two_instances_use_their_saved_annotations_and_board_land_patterns() {
        (label "LOCAL_ALIAS" (at 3 0 0))
        (no_connect (at -3 0))
        (symbol (at 0 0 0)(uuid {symbol})(lib_id Diode:External)(lib_name CF-D2)(on_board yes)
-       (property Reference D1)(property Datasheet "https://example.org/diode.pdf")(property Value LED)(property Footprint Library:Unpublished)
+       (property Reference D1)(property Manufacturer "Test Maker")(property Sim.Pins "1=K 2=A")(property Datasheet "https://example.org/diode.pdf")(property Value LED)(property Footprint Library:Unpublished)
        (instances (project Dual (path "/{root}/{a}"(reference D1)(unit 1)))
                   (project "" (path "/{root}/{b}"(reference D2)(unit 1))))))"#
         ),
@@ -92,7 +92,41 @@ fn two_instances_use_their_saved_annotations_and_board_land_patterns() {
     );
     let path = at("import/Dual.edaproj");
     eda_format::project_io::save_all(&path, &converted).unwrap();
+    let sheet = fs::read_to_string(at("Channel.kicad_sch")).unwrap();
+    fs::write(
+        at("Channel.kicad_sch"),
+        sheet
+            .replace("https://example.org/diode.pdf", "${KIPRJMOD}/diode.pdf")
+            .replace(
+                "(property Manufacturer",
+                r#"(property Sim.Library "diode.lib")(property Manufacturer"#,
+            ),
+    )
+    .unwrap();
+    let pdf = b"%PDF-1.7\n%\xff\x80\n%%EOF";
+    fs::write(at("diode.pdf"), pdf).unwrap();
+    fs::write(at("diode.lib"), ".model CF-D2 D(IS=1n N=1.7)").unwrap();
+    let (with_assets, _) = kicad_project::convert_schematic(&project).unwrap();
+    let assets_path = at("embedded/Dual.edaproj");
+    eda_format::project_io::save_all(&assets_path, &with_assets).unwrap();
+    fs::write(at("Channel.kicad_sch"), sheet).unwrap();
+    fs::remove_file(at("diode.lib")).unwrap();
+    fs::remove_file(at("diode.pdf")).unwrap();
     fs::remove_file(at("Diode.step")).unwrap();
+    let copy = eda_format::project_io::load_project(&assets_path).unwrap();
+    let asset = copy
+        .symbols
+        .symbols
+        .iter()
+        .filter_map(|s| s.import.as_ref())
+        .find(|o| !o.datasheet_pdf.is_empty())
+        .unwrap();
+    assert_eq!(asset.datasheet_pdf, pdf);
+    assert_eq!(asset.spice_models[0].source, "diode.lib");
+    assert_eq!(
+        asset.spice_models[0].contents,
+        ".model CF-D2 D(IS=1n N=1.7)"
+    );
     let restored = eda_format::project_io::load_project(&path).unwrap();
     let note = &restored.schematic.sheets[1].notes[0];
     assert_eq!(note.value, "Channel output");
@@ -108,6 +142,8 @@ fn two_instances_use_their_saved_annotations_and_board_land_patterns() {
         .filter_map(|s| s.import.as_ref())
         .find(|o| o.step_model.is_some())
         .unwrap();
+    assert_eq!(origin.parameters["Manufacturer"], "Test Maker");
+    assert_eq!(origin.parameters["Sim.Pins"], "1=K 2=A");
     assert_eq!(
         origin.source_notice.as_deref(),
         Some("Datasheet: https://example.org/diode.pdf")

@@ -178,6 +178,8 @@ fn convert(key: &str, response: &Value) -> Result<LibraryPart> {
             unit: None,
             pin_name_offset: Some(200_000),
             import: Some(ImportOrigin {
+                parameters: Default::default(),
+                datasheet_pdf: vec![],
                 bodies: vec![],
                 spice_models: vec![],
                 source_notice: (!source_notice.is_empty()).then_some(source_notice),

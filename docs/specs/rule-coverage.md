@@ -256,7 +256,7 @@ Linux CI compares the reference row sets, registry, engine literals, live scenar
 | `Board` | `timing signals placement primitives fixed_copper graphics legend id outline routing stack copper_layers pours via_tenting mounting_holes` |
 | `NetClass` | `name nets` |
 | `Policy` | `import_notes planning generated classes rules profiles active` |
-| `Rule` | `name disabled class net component layer width diameter drill clearance` |
+| `Rule` | `laser name disabled class net component layer width diameter drill clearance` |
 | `Profile` | `name width clearance drill ring build` |
 | `Build` | `Review Standard Reversed ThroughOnly` |
 | `StackLayer` | `via_types layer name copper_um dielectric_um material dk_milli plane` |
@@ -266,14 +266,14 @@ Linux CI compares the reference row sets, registry, engine literals, live scenar
 | `GraphicMaterial` | `Overlay Copper SolderMask` |
 | `PcbPad` | `assembly_accessible testpoints mask_expansion paste_expansion id component_id footprint_pad_id number net_id` |
 | `Track` | `locked id net_id layer width vertices` |
-| `Via` | `locked testpoints tented id net_id position diameter drill layer_mask` |
+| `Via` | `micro locked testpoints tented id net_id position diameter drill layer_mask` |
 | `Zone` | `Pour Cutout Keepout` |
 | `Layer` | `Inner TopCopper BottomCopper TopSilkscreen BottomSilkscreen Outline` |
 | `MountingHole` | `mask_open id position diameter` |
 | `Polygon` | `voids thermal_angle relief surface pattern id name zone layer outline priority shelved clearance gap width spokes pads vias neck remove_dead min_area` |
 | `Schematic` | `id revision sheets components wires junctions labels bindings` |
 | `Footprint` | `details paste_artwork mask_artwork keepouts holes process_windows legend id name pads` |
-| `FootprintDetails` | `assembly courtyard pad_arrays step slots copper top_legend` |
+| `FootprintDetails` | `drawings assembly courtyard pad_arrays step slots copper top_legend` |
 | `FootprintPad` | `clearance paste_expansion zone_connect thermal_angle footprint_only corner_radius process mask_expansion id number position width height drill layer_mask shape` |
 | `PadShape` | `Rectangle RoundedRectangle Obround Circle` |
 | `Aperture` | `Land Closed Window` |
