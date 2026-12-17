@@ -217,6 +217,13 @@ The supported junction and via drags reshape nearby connected track segments. A 
 - **Design result.** Placed an all-layer via-only fill around the added via. One board keepout finding, unchanged top Gerber. Engine tests check tracks remain allowed, top vs bottom enforcement, route warning, pour exclusion and native reopen.
 - **Interaction.** Place → Keepout → Fill, Tab, toggled restrictions, Resume, two clicks, Escape and Save All. Magenta area remained visible. Alternate entries, other shapes and platforms unverified in the GUI.
 
+### W08-21
+
+**Physical board profiles** · Linux X11 on routed Power IO copy, 2026-12-16. [Altium board shape](https://www.altium.com/documentation/altium-designer/pcb/defining-board-shape) and [scope](pcb-primitives.md).
+
+- **Design result.** Saved a rectangular opening, a 1 mm round-ended slot and a rounded upper-left board corner. Gerbonara parsed 85 segments with degree two at every endpoint. Tests verify an empty point in the slot in the 3D substrate mesh, rejection of overlapping openings, pour exclusion and save/reopen.
+- **Interaction.** Design → Board Shape → Define Board Cutout, four clicks and right-click, Routed Slot with two clicks, Escape, Edit Board Shape and Shift+drag, right-click and Save All. The 2D preview showed both openings and the rounded profile. Corner gesture is Copperfold-specific. Alternate entries and other platforms unverified.
+
 ### W09-01
 
 **Find open-ended PCB stubs** · Linux, 2026-12-16. [Manufacturing rules](https://www.altium.com/documentation/altium-designer/pcb/design-rule-types/manufacturing) and [board verification](https://www.altium.com/documentation/altium-designer/tutorial/verifying-board-design), public documentation.

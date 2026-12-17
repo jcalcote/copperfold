@@ -19,6 +19,8 @@ fn face(l: Layer) -> Face {
 fn label(k: Kind) -> &'static str {
     match k {
         Kind::Pad => "Pad",
+        Kind::Cutout => "Define Board Cutout",
+        Kind::Slot => "Routed Slot",
         Kind::Via => "Via",
         Kind::KeepoutArc => "Arc",
         Kind::KeepoutTrack => "Track",
@@ -45,6 +47,14 @@ fn optional(ui: &mut egui::Ui, name: &str, v: &mut Option<i64>) {
 }
 fn fields(ui: &mut egui::Ui, s: &ProjectState, o: &mut Primitive) {
     ui.strong(label(o.kind));
+    if o.cut() {
+        if o.kind == Kind::Slot {
+            length(ui, "Slot width", &mut o.width);
+        }
+        ui.label("Through board · non-plated profile");
+        ui.checkbox(&mut o.locked, "Locked");
+        return;
+    }
     if o.kind == Kind::Pad {
         ui.horizontal_wrapped(|ui| {
             ui.selectable_value(&mut o.face, Face::Top, "Top");
@@ -146,7 +156,7 @@ fn fields(ui: &mut egui::Ui, s: &ProjectState, o: &mut Primitive) {
 }
 fn preview(p: &egui::Painter, v: &View, o: &Primitive) {
     let Some(&a) = o.points.first() else { return };
-    if o.stroke() || o.keepout() {
+    if o.stroke() || o.keepout() || o.cut() {
         paint(p, v, o, Color32::YELLOW);
         for pt in &o.points {
             p.circle_filled(v.screen(*pt), 3., Color32::YELLOW);
@@ -207,7 +217,7 @@ fn paint(p: &egui::Painter, v: &View, o: &Primitive, color: Color32) {
     }
 }
 fn hit(o: &Primitive, v: &View, pos: Pos2) -> bool {
-    if o.stroke() || o.keepout() {
+    if o.stroke() || o.keepout() || o.cut() {
         if o.region() {
             let path = o.path();
             if eda_engine::geometry::inside_polygon(
@@ -233,8 +243,21 @@ pub(super) fn draw(p: &egui::Painter, s: &ProjectState, v: &View, options: PcbVi
         .board
         .primitives
         .iter()
-        .filter(|o| o.stroke() || o.keepout())
+        .filter(|o| o.stroke() || o.keepout() || o.cut())
     {
+        if o.cut() {
+            let pts = o
+                .path()
+                .into_iter()
+                .map(|q| v.screen(q))
+                .collect::<Vec<_>>();
+            p.add(egui::Shape::mesh(board_fill(&pts, Color32::from_gray(208))));
+            p.add(egui::Shape::closed_line(
+                pts,
+                Stroke::new(1.5, Color32::WHITE),
+            ));
+            continue;
+        }
         if o.keepout() {
             if o.face == Face::Multi
                 || (options.top && o.face == Face::Top)
@@ -256,6 +279,14 @@ pub(super) fn draw(p: &egui::Painter, s: &ProjectState, v: &View, options: PcbVi
     }
 }
 impl DesktopApp {
+    pub(super) fn cutout_menu(&mut self, ui: &mut egui::Ui) {
+        for k in [Kind::Cutout, Kind::Slot] {
+            if ui.button(label(k)).clicked() {
+                self.start_primitive(k);
+                ui.close();
+            }
+        }
+    }
     pub(super) fn primitive_menu(&mut self, ui: &mut egui::Ui) {
         ui.menu_button("Keepout", |ui| {
             for k in [
@@ -286,6 +317,10 @@ impl DesktopApp {
             face: face(self.layer),
             ..Default::default()
         };
+        if item.cut() {
+            item.face = Face::Mechanical;
+            item.width = 393701;
+        }
         if item.keepout() {
             item.restrictions = [true; 5];
             item.face = Face::Multi;
@@ -500,7 +535,7 @@ impl DesktopApp {
             };
             let handle = pos.and_then(|q| {
                 self.primitive.original.as_ref().and_then(|o| {
-                    (o.stroke() || o.keepout())
+                    (o.stroke() || o.keepout() || o.cut())
                         .then(|| {
                             o.points
                                 .iter()

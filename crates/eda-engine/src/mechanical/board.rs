@@ -57,6 +57,13 @@ pub(super) fn build(s: &ProjectState, t: f64) -> Result<(Vec<Surface>, Vec<Area>
     );
     let path =
         |p: &[eda_model::Point]| p.iter().map(|p| [p.x as f64, p.y as f64]).collect::<Ring>();
+    for o in s.pcb.board.primitives.iter().filter(|o| o.cut()) {
+        let mut ring = path(&o.path());
+        if pours::area(&ring) < 0. {
+            ring.reverse();
+        }
+        holes.push(ring);
+    }
     let board = path(&s.pcb.board.outline).overlay(&holes, Difference, NonZero);
     ensure!(!board.is_empty(), "Draw a board outline first");
     let mut out = Vec::new();

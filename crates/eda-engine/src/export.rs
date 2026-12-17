@@ -275,13 +275,24 @@ fn outline_items(state: &ProjectState) -> Vec<Item> {
     if outline.len() < 2 {
         return Vec::new();
     }
-    (0..outline.len())
+    let mut items: Vec<_> = (0..outline.len())
         .map(|i| Item::Draw {
             width: 39_370.0,
             from: outline[i],
             to: outline[(i + 1) % outline.len()],
         })
-        .collect()
+        .collect();
+    for cut in state.pcb.board.primitives.iter().filter(|o| o.cut()) {
+        let path = cut.path();
+        for (&a, &b) in path.iter().zip(path.iter().cycle().skip(1)) {
+            items.push(Item::Draw {
+                width: 39370.,
+                from: a.into(),
+                to: b.into(),
+            });
+        }
+    }
+    items
 }
 
 fn gerber(items: &[Item], title: &str) -> Result<Vec<u8>, ExportError> {
@@ -561,6 +572,11 @@ pub fn generate(
                     }
                 }
                 items = silkscreen::clip(items, &state.pcb.board.outline)?;
+                for cut in state.pcb.board.primitives.iter().filter(|o| o.cut()) {
+                    let mut path = cut.path();
+                    path.push(path[0]);
+                    items.push(Item::Clear(path.into_iter().map(Into::into).collect()));
+                }
             }
             if layer.ends_with("_copper") {
                 let fills = crate::pours::fill(state);

@@ -13,6 +13,8 @@ pub enum Kind {
     KeepoutArc,
     KeepoutFill,
     KeepoutRegion,
+    Cutout,
+    Slot,
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -76,6 +78,15 @@ impl Primitive {
                         self.valid_path()
                     }
             }
+            Kind::Cutout | Kind::Slot => {
+                self.face == Face::Mechanical
+                    && self.net_id.is_none()
+                    && (self.kind == Kind::Cutout
+                        || (self.points.len() == 2
+                            && self.points[0] != self.points[1]
+                            && self.width >= 787))
+                    && self.simple_region()
+            }
             Kind::Via => {
                 self.points.len() == 1
                     && self.net_id.is_some()
@@ -126,11 +137,14 @@ impl Primitive {
             Kind::KeepoutTrack | Kind::KeepoutArc | Kind::KeepoutFill | Kind::KeepoutRegion
         )
     }
+    pub fn cut(&self) -> bool {
+        matches!(self.kind, Kind::Cutout | Kind::Slot)
+    }
     pub fn region(&self) -> bool {
-        matches!(self.kind, Kind::KeepoutRegion | Kind::KeepoutFill)
+        self.cut() || matches!(self.kind, Kind::KeepoutRegion | Kind::KeepoutFill)
     }
     pub fn polygon(&self) -> bool {
-        self.kind == Kind::KeepoutRegion
+        matches!(self.kind, Kind::KeepoutRegion | Kind::Cutout)
     }
     fn simple_region(&self) -> bool {
         let vertices = self.path();
@@ -152,8 +166,8 @@ impl Primitive {
     }
     pub fn anchors(&self) -> usize {
         match self.kind {
-            Kind::KeepoutFill | Kind::KeepoutTrack | Kind::Line => 2,
-            Kind::KeepoutRegion => usize::MAX,
+            Kind::Slot | Kind::KeepoutFill | Kind::KeepoutTrack | Kind::Line => 2,
+            Kind::Cutout | Kind::KeepoutRegion => usize::MAX,
             Kind::Arc | Kind::KeepoutArc => 4,
             _ => 1,
         }
@@ -168,6 +182,25 @@ impl Primitive {
     /// Center, radius handle, start ray, end ray. Coincident rays describe a circle.
     pub fn path(&self) -> Vec<Point> {
         use std::f64::consts::TAU;
+        if self.kind == Kind::Slot && self.points.len() == 2 {
+            let (a, b) = (self.points[0], self.points[1]);
+            let angle = (b.y as f64 - a.y as f64).atan2(b.x as f64 - a.x as f64);
+            let r = self.width as f64 / 2.;
+            let n = (std::f64::consts::PI / (2. * (1. - (393. / r).min(1.)).acos()))
+                .ceil()
+                .clamp(16., 1024.) as usize;
+            let mut out = Vec::new();
+            for (c, start) in [(b, angle - TAU / 4.), (a, angle + TAU / 4.)] {
+                for i in 0..=n {
+                    let (y, x) = (start + TAU / 2. * i as f64 / n as f64).sin_cos();
+                    out.push(Point::new(
+                        c.x + (r * x).round() as i64,
+                        c.y + (r * y).round() as i64,
+                    ));
+                }
+            }
+            return out;
+        }
         if self.kind == Kind::KeepoutFill && self.points.len() == 2 {
             return crate::pcb::FixedCopper::rectangle(self.points[0], self.points[1]);
         }

@@ -137,7 +137,14 @@ impl DesktopApp {
                 self.status = "Board shape changed during drag".into();
                 return;
             }
-            let preview = handle.preview(outline, view.native(cursor, self.grid));
+            let at = view.native(cursor, self.grid);
+            let preview = if let Handle::Corner(i) = *handle
+                && ui.input(|i| i.modifiers.shift)
+            {
+                eda_engine::board_shape::round_corner(outline, i, at)
+            } else {
+                handle.preview(outline, at)
+            };
             if let Some(points) = &preview {
                 p.add(egui::Shape::closed_line(
                     points.iter().map(|p| view.screen(*p)).collect(),

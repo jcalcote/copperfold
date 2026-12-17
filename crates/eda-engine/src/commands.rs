@@ -1085,6 +1085,13 @@ impl Engine {
                 "Place all parts of a repeated package on its source sheet".into(),
             ));
         }
+        if next.pcb.board != self.state.pcb.board
+            && !crate::board_shape::valid_cuts(&next.pcb.board)
+        {
+            return Err(EngineError::SlideBlocked(
+                "Board cutouts must stay inside the outline and cannot touch each other",
+            ));
+        }
         if !next.pcb.valid_primitives()
             || !next.pcb.board.pours.valid(&next.pcb.nets)
             || next.pcb.board.fixed_copper.iter().any(|item| {

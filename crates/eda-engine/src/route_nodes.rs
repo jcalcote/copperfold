@@ -186,6 +186,8 @@ pub(super) fn validate(original: &ProjectState, trial: &ProjectState, ids: &[Id]
     }
     for a in shapes.iter().filter(|s| changed.contains(&s.object_id)) {
         let (inside, gap) = board_distance(a.shape, &outline);
+        let gap = gap.min(crate::board_shape::cut_gap(trial, a.shape));
+        let inside = inside && gap > 0.;
         if !inside || gap < rules.board_edge_clearance as f64 {
             return Err(blocked("Board edge clearance"));
         }

@@ -679,7 +679,10 @@ pub fn route_preview_warning(
             return Some("Track keepout");
         }
         let (inside, distance) = board_distance(track, &outline);
-        if !inside || distance < rules.board_edge_clearance as f64 {
+        if !inside
+            || distance.min(crate::board_shape::cut_gap(state, track))
+                < rules.board_edge_clearance.max(1) as f64
+        {
             return Some("Board edge clearance");
         }
         if shapes.iter().any(|other| {
@@ -780,10 +783,22 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
         };
         {
             let at = region.points[0];
-            if edges().any(|edge| {
-                let (inside, d) = board_distance(edge, &outline);
-                !inside || d < rules.board_edge_clearance as f64
-            }) && reported.insert((region.id, state.pcb.board.id))
+            let cut_inside = region.filled
+                && state
+                    .pcb
+                    .board
+                    .primitives
+                    .iter()
+                    .filter(|o| o.cut())
+                    .any(|o| crate::geometry::inside_polygon(o.points[0].into(), &poly));
+            if (cut_inside
+                || edges().any(|edge| {
+                    let (inside, d) = board_distance(edge, &outline);
+                    !inside
+                        || d.min(crate::board_shape::cut_gap(state, edge))
+                            < rules.board_edge_clearance.max(1) as f64
+                }))
+                && reported.insert((region.id, state.pcb.board.id))
             {
                 findings.push(located(
                     finding(
@@ -1063,6 +1078,9 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
     }
     for shape in &shapes {
         let (inside, gap) = board_distance(shape.shape, &outline);
+        let cut = crate::board_shape::cut_gap(state, shape.shape);
+        let inside = inside && cut > 0.;
+        let gap = gap.min(cut);
         if let (Some(required), Some((center, radius))) = (rules.annular_ring, shape.drill) {
             // A plated slot can consume the annulus at either end.
             let (dx, dy) = match art.bore(shape.object_id, center, radius) {
@@ -1092,6 +1110,9 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
             }
         }
         let edge_position = || {
+            if gap == cut {
+                return shape.shape.center();
+            }
             outline
                 .iter()
                 .zip(outline.iter().cycle().skip(1))

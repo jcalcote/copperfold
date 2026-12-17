@@ -187,3 +187,80 @@ pub(crate) fn translate_board(
     }
     Ok(changed)
 }
+
+use crate::geometry::{self, P, Shape};
+use eda_model::{ProjectState, pcb::Board};
+
+pub(crate) fn cut_gap(s: &ProjectState, shape: Shape) -> f64 {
+    s.pcb
+        .board
+        .primitives
+        .iter()
+        .filter(|o| o.cut())
+        .map(|o| {
+            let ring = o.path().into_iter().map(P::from).collect::<Vec<_>>();
+            crate::fixed_copper::gap(&ring, shape)
+        })
+        .fold(f64::INFINITY, f64::min)
+}
+pub(crate) fn valid_cuts(board: &Board) -> bool {
+    let mut cuts: Vec<Vec<P>> = vec![];
+    let outline = board
+        .outline
+        .iter()
+        .copied()
+        .map(P::from)
+        .collect::<Vec<_>>();
+    for o in board.primitives.iter().filter(|o| o.cut()) {
+        let ring = o.path().into_iter().map(P::from).collect::<Vec<_>>();
+        if ring.len() < 3
+            || ring
+                .iter()
+                .zip(ring.iter().cycle().skip(1))
+                .any(|(&a, &b)| !geometry::board_distance(Shape::Capsule(a, b, 0.), &outline).0)
+            || cuts
+                .iter()
+                .any(|r| crate::fixed_copper::meets(r, std::slice::from_ref(&ring)))
+        {
+            return false;
+        }
+        cuts.push(ring);
+    }
+    true
+}
+
+/// Replace a right-angle vertex with a tangent quarter circle. Existing outline
+/// editors and manufacturing consumers retain the sampled boundary.
+pub fn round_corner(points: &[Point], i: usize, target: Point) -> Option<Vec<Point>> {
+    let b = *points.get(i)?;
+    let a = points[(i + points.len() - 1) % points.len()];
+    let c = points[(i + 1) % points.len()];
+    let delta = |p: Point| (p.x - b.x, p.y - b.y);
+    let (ax, ay) = delta(a);
+    let (cx, cy) = delta(c);
+    if !(ax == 0 && cy == 0 || ay == 0 && cx == 0) {
+        return None;
+    }
+    let (x, y) = delta(target);
+    let r = x.abs().max(y.abs());
+    if r == 0 || r >= ax.abs().max(ay.abs()).min(cx.abs().max(cy.abs())) {
+        return None;
+    }
+    let (u, v) = (ax.signum() * r, ay.signum() * r);
+    let (w, z) = (cx.signum() * r, cy.signum() * r);
+    let start = Point::new(b.x + u, b.y + v);
+    let arc = eda_model::primitive::Primitive {
+        kind: eda_model::primitive::Kind::Arc,
+        points: vec![
+            Point::new(b.x + u + w, b.y + v + z),
+            start,
+            start,
+            Point::new(b.x + w, b.y + z),
+        ],
+        clockwise: (w as i128) * (v as i128) < (z as i128) * (u as i128),
+        ..Default::default()
+    };
+    let mut out = points.to_vec();
+    out.splice(i..=i, arc.path());
+    valid_outline(&out).then_some(out)
+}

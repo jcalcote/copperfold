@@ -1565,10 +1565,11 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                     self.review_back_annotation = true;
                     ui.close();
                 }
+                if active && self.tab==Tab::Pcb{ui.menu_button("Board Shape",|ui|self.cutout_menu(ui));}
                 if active && self.tab == Tab::Pcb && ui.button("Edit Board Shape").clicked() {
                     self.reset_editor_interaction();
                     self.tool = Tool::EditOutline;
-                    self.status = "Drag a handle · Ctrl+drag an edge to add a corner · hold a corner and press Delete".into();
+                    self.status = "Drag a handle · Shift+drag corner to round · Ctrl+drag an edge to add a corner · hold a corner and press Delete".into();
                     ui.close();
                 }
                 if active && self.tab == Tab::Pcb && ui.button("Redefine Board Shape").clicked() {

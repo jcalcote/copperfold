@@ -242,3 +242,63 @@ fn selective_keepout_uses_layer_and_object_type() {
     assert!(pours::fill(e.snapshot()).is_empty());
     reopen(&e);
 }
+#[test]
+fn physical_voids_and_rounded_outline() {
+    let mut e = board();
+    let pts = vec![at(0, 0), at(50, 0), at(50, 30), at(0, 30)];
+    let rounded = eda_engine::board_shape::round_corner(&pts, 0, at(2, 2)).unwrap();
+    assert_eq!(rounded.first(), Some(&at(0, 2)));
+    assert!(rounded.contains(&at(2, 0)));
+    assert!(rounded.iter().all(|q| q.x >= 0 && q.y >= 0));
+    let cut = Primitive {
+        kind: Kind::Cutout,
+        face: Face::Mechanical,
+        width: 393701,
+        points: vec![at(4, 23), at(9, 23), at(9, 27), at(4, 27)],
+        ..Default::default()
+    };
+    place(&mut e, cut.clone());
+    let slot = Primitive {
+        kind: Kind::Slot,
+        points: vec![at(12, 25), at(18, 25)],
+        ..cut.clone()
+    };
+    let id = place(&mut e, slot.clone());
+    assert!(
+        e.execute(
+            e.revision(),
+            Command::EditPrimitive {
+                object_id: Some(id),
+                item: Some(Primitive {
+                    points: vec![at(6, 25), at(15, 25)],
+                    ..slot
+                })
+            }
+        )
+        .is_err()
+    );
+    let mut z = Polygon::new(
+        Layer::TopCopper,
+        Zone::Pour(e.snapshot().pcb.nets[0].id),
+        cut.points,
+    );
+    z.remove_dead = false;
+    e.execute(e.revision(), Command::SetPolygons { polygons: vec![z] })
+        .unwrap();
+    assert!(pours::fill(e.snapshot()).is_empty());
+    let scene = eda_engine::mechanical::Scene::build(e.snapshot(), None).unwrap();
+    let board = scene
+        .surfaces
+        .iter()
+        .find(|s| s.layer == eda_engine::mechanical::Layer::Board)
+        .unwrap();
+    assert!(!board.triangles.iter().any(|t| {
+        let sides = [0, 1, 2].map(|i| {
+            let [x, y, _] = t[i];
+            let [a, b, _] = t[(i + 1) % 3];
+            (a - x) * (25.1 - y) - (b - y) * (15.16 - x)
+        });
+        sides.iter().all(|s| *s > 0.) || sides.iter().all(|s| *s < 0.)
+    }));
+    reopen(&e);
+}

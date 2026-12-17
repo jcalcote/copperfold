@@ -260,6 +260,12 @@ fn build(s: &ProjectState) -> Vec<Island> {
             };
             cuts.extend(offset(&vec![island.contours.clone()], distance));
         }
+        for cut in pcb.board.primitives.iter().filter(|o| o.cut()) {
+            cuts.extend(offset(
+                &vec![vec![ring(&cut.path())]],
+                rules.board_edge_clearance as f64,
+            ));
+        }
         for k in pcb
             .board
             .primitives
