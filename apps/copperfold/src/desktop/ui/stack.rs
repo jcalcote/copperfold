@@ -109,7 +109,10 @@ impl DesktopApp {
                     .max_height(420.)
                     .show(ui, |ui| match self.stack_ui.tab {
                         0 => stackup(ui, &mut rows, s),
-                        1 => types(ui, &mut rows),
+                        1 => {
+                            lamination(ui, s, &rows);
+                            types(ui, &mut rows)
+                        }
                         _ => electrical(
                             ui,
                             &rows,
@@ -359,6 +362,51 @@ pub(super) fn visible_land(layers: u64, visible: u64, active: Layer) -> Option<L
         bit => Some(Layer::Inner((bit - 1) as u8)),
     }
 }
+fn lamination(ui: &mut egui::Ui, s: &ProjectState, rows: &[StackLayer]) {
+    let check = eda_engine::checks::lamination::review(&s.pcb, rows, true);
+    ui.strong("Lamination review · defined and placed vias");
+    ui.label("Mechanical drilling before pressing · confirm the build with your fabricator.");
+    if check.invalid {
+        ui.colored_label(
+            Color32::YELLOW,
+            "Check removed or reordered layers and microvia adjacency.",
+        );
+    }
+    if !check.micro.is_empty() {
+        ui.label(format!(
+            "Microvias require separate process review · {}",
+            check.micro.join(", ")
+        ));
+    }
+    if check.warnings.is_empty() && !check.invalid {
+        if let Some(name) = check.alignment {
+            ui.label(name);
+        } else if check.stages.is_empty() {
+            ui.label("No partial mechanical spans to check.");
+        } else {
+            ui.label("Odd layer count · core alignment requires manual review.");
+        }
+        for (i, pairs) in check.stages.iter().enumerate() {
+            ui.label(format!(
+                "Drill and plate stage {} · {}",
+                i + 1,
+                pairs.join(", ")
+            ));
+        }
+    } else {
+        for w in check.warnings.iter().take(4) {
+            ui.colored_label(Color32::YELLOW, &w.explanation);
+        }
+        if check.warnings.len() > 4 {
+            ui.label(format!(
+                "{} more warnings. Resolve the first conflicts and recheck.",
+                check.warnings.len() - 4
+            ));
+        }
+    }
+    ui.separator();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

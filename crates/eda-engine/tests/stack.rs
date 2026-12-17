@@ -191,3 +191,66 @@ fn round_pad_has_one_drill_and_is_not_removable_with_its_layer() {
             .is_err()
     );
 }
+
+#[test]
+fn lamination_checks_placed_spans_and_recovers() {
+    let mut s = board().snapshot().clone();
+    s.pcb.board.stack = preset(6);
+    s.pcb.board.copper_layers = 6;
+    let mut a = s.pcb.vias[0].clone();
+    let mut b = a.clone();
+    b.id = eda_model::Id::new_v4();
+    b.position.x += 2_000_000;
+    a.layer_mask = s.pcb.board.span(Inner(1), Inner(3)).unwrap();
+    b.layer_mask = s.pcb.board.span(Inner(2), Inner(4)).unwrap();
+    let ids = [a.id, b.id];
+    s.pcb.vias = vec![a, b];
+    let hits = |s: &eda_model::ProjectState| {
+        checks::drc(s)
+            .into_iter()
+            .filter(|f| f.rule_id == "DRC_VIA_LAMINATION")
+            .collect::<Vec<_>>()
+    };
+    let findings = hits(&s);
+    let crossing = findings.iter().find(|f| f.object_ids.len() == 2).unwrap();
+    assert!(crossing.explanation.contains("L2–L4") && crossing.explanation.contains("L3–L5"));
+    assert!(ids.iter().all(|id| crossing.object_ids.contains(id)));
+    assert_eq!(crossing.severity, eda_model::Severity::Warning);
+    assert!(crossing.position.is_some());
+    s.pcb.vias[0].layer_mask = s.pcb.board.span(Inner(1), Inner(2)).unwrap();
+    s.pcb.vias[1].layer_mask = s.pcb.board.span(Inner(3), Inner(4)).unwrap();
+    assert!(hits(&s).is_empty());
+}
+
+#[test]
+fn lamination_distinguishes_core_builds_nesting_and_laser_drills() {
+    use checks::lamination::review;
+    use eda_model::stack::ViaType;
+    let pcb = board().snapshot().pcb.clone();
+    let drill = |end| ViaType {
+        end,
+        micro: false,
+        lands_um: vec![],
+    };
+    let mut rows = preset(4);
+    rows[0].via_types.push(drill(Inner(1)));
+    rows[2].via_types.push(drill(BottomCopper));
+    let reversed = review(&pcb, &rows, true);
+    assert!(reversed.alignment.unwrap().starts_with("Reversed"));
+    assert_eq!(reversed.stages, [["L1–L2", "L3–L4"]]);
+    rows[1].via_types.push(drill(Inner(2)));
+    assert!(!review(&pcb, &rows, true).warnings.is_empty());
+    assert!(review(&pcb, &rows, false).warnings.is_empty());
+    rows[0].via_types[0].micro = true;
+    rows[2].via_types[0].micro = true;
+    let standard = review(&pcb, &rows, true);
+    assert!(standard.alignment.unwrap().starts_with("Standard"));
+    assert_eq!(standard.micro, ["L1–L2", "L3–L4"]);
+    let mut rows = preset(8);
+    rows[1].via_types.push(drill(Inner(6)));
+    rows[3].via_types.push(drill(Inner(4)));
+    let nested = review(&pcb, &rows, true);
+    assert_eq!(nested.stages, [["L4–L5"], ["L2–L7"]]);
+    rows.swap(3, 4);
+    assert!(review(&pcb, &rows, true).invalid);
+}

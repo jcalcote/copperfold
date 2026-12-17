@@ -49,3 +49,4 @@ Each dated ADR records a decision, its reason, consequences, and the specificati
 | [0043](0043-patterned-pours.md) | Share patterned copper across connectivity, display and manufacturing. |
 | [0044](0044-board-primitives.md) | Preserve free PCB objects without creating library or schematic parts. |
 | [0045](0045-layer-stack.md) | Separate copper identity from stack order and drill span. |
+| [0046](0046-lamination-review.md) | Warn about mechanical drill dependencies and conflicting core positions. |

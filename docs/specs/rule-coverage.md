@@ -18,7 +18,7 @@ Reviewed 2026-12-14 using only Altium’s public [PCB rule index](https://www.al
 | PCB08 | Daisy chain branch distance | Deferred | No high speed topology model |
 | PCB09 | Total signal distance | Gap | No min/max length finding |
 | PCB10 | Group length matching | Deferred | No match groups |
-| PCB11 | Backdrill stub | Deferred | Through vias only |
+| PCB11 | Backdrill stub | Deferred | Partial spans supported, no backdrill analysis |
 | PCB12 | Via budget | Gap | No count constraint |
 | PCB13 | Parallel run coupling | Deferred | No crosstalk analysis |
 | PCB14 | Reference continuity | Deferred | No return path analysis |
@@ -160,6 +160,7 @@ Run `cargo test --workspace --locked` and `python3 scripts/verify_rule_coverage.
 | Engine identifier | Scenario |
 | --- | --- |
 | `DRC_ROUTING_VIA_STYLE` | `routing_styles::via_size_modes_and_existing_copper_use_the_same_limits` |
+| `DRC_VIA_LAMINATION` | `stack::lamination_checks_placed_spans_and_recovers` |
 | `DRC_ANNULAR_RING` | `fabrication_rules::annular_ring_equality_passes_and_smaller_rings_identify_the_vias` |
 | `DRC_ANNULAR_RING` | `rule_coverage::slot_end_controls_annular_ring` |
 | `DRC_BOARD_EDGE` | `reference_board::board_graphics_persist_plot_on_the_selected_layer_and_check_clearance` |
@@ -170,7 +171,7 @@ Run `cargo test --workspace --locked` and `python3 scripts/verify_rule_coverage.
 | `DRC_CLEARANCE` | `rule_coverage::all_copper_and_mechanical_pairs_detect_overlap_and_repair` |
 | `DRC_DRILL_COPPER` | `reference_board::mounting_hole_checks_copper_and_failed_drill_leaves_no_output_set` |
 | `DRC_DRILL_COPPER` | `rule_coverage::all_copper_and_mechanical_pairs_detect_overlap_and_repair` |
-| `DRC_BOARD_KEEPOUT` | `primitives::selective_keepout_uses_layer_and_object_type` and [W08-20](workflow-matrix.md#w08-20) |
+| `DRC_BOARD_KEEPOUT` | `primitives::selective_keepout_uses_layer_and_object_type` |
 | `DRC_FOOTPRINT_KEEPOUT` | `library_import::footprint_rules_and_process_artwork_follow_the_placed_component` |
 | `DRC_HOLE_CLEARANCE` | `fabrication_rules::hole_spacing_threshold_and_repair` |
 | `DRC_HOLE_CLEARANCE` | `rule_coverage::all_copper_and_mechanical_pairs_detect_overlap_and_repair` |
@@ -245,7 +246,9 @@ Linux CI compares the reference row sets, registry, engine literals, live scenar
 
 | Declaration | Reviewed members |
 | --- | --- |
-| `Board` | `primitives fixed_copper graphics legend id outline copper_layers pours via_tenting mounting_holes` |
+| `Board` | `primitives fixed_copper graphics legend id outline stack copper_layers pours via_tenting mounting_holes` |
+| `StackLayer` | `via_types layer name copper_um dielectric_um material dk_milli plane` |
+| `ViaType` | `end micro lands_um` |
 | `Pcb` | `id revision board components pads nets tracks vias applied_constraints` |
 | `BoardGraphic` | `material id bottom triangles` |
 | `GraphicMaterial` | `Overlay Copper SolderMask` |
@@ -253,9 +256,9 @@ Linux CI compares the reference row sets, registry, engine literals, live scenar
 | `Track` | `locked id net_id layer width vertices` |
 | `Via` | `locked testpoints tented id net_id position diameter drill layer_mask` |
 | `Zone` | `Pour Cutout Keepout` |
-| `Layer` | `TopCopper BottomCopper TopSilkscreen BottomSilkscreen Outline` |
+| `Layer` | `Inner TopCopper BottomCopper TopSilkscreen BottomSilkscreen Outline` |
 | `MountingHole` | `mask_open id position diameter` |
-| `Polygon` | `id name zone layer outline priority shelved clearance gap width spokes pads vias neck remove_dead min_area` |
+| `Polygon` | `pattern id name zone layer outline priority shelved clearance gap width spokes pads vias neck remove_dead min_area` |
 | `Schematic` | `id revision sheets components wires junctions labels bindings` |
 | `Footprint` | `details paste_artwork mask_artwork keepouts holes process_windows legend id name pads` |
 | `FootprintDetails` | `assembly courtyard pad_arrays step slots copper top_legend` |

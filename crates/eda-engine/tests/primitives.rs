@@ -206,6 +206,11 @@ fn selective_keepout_uses_layer_and_object_type() {
             .collect::<Vec<_>>()
     };
     assert_eq!(hits(&e), vec![via]);
+    assert!(
+        eda_engine::checks::drc(e.snapshot())
+            .iter()
+            .any(|f| f.rule_id == "DRC_BOARD_KEEPOUT" && f.object_ids.contains(&via))
+    );
     area.restrictions = [true, false, false, false, true];
     for f in [Face::Bottom, Face::Top] {
         area.face = f;

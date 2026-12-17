@@ -259,6 +259,13 @@ The supported junction and via drags reshape nearby connected track segments. A 
 - **Design result.** Assigned GND to Mid-Layer 2 without a drawn polygon. Gerbonara decoded 43 objects on that foil, previously 19. No extra DRC findings. Renamed the layer through attached MCP, saved via desktop and compared identical PCB snapshots across restart. Engine tests cover separate plane and split nets, additional dielectric thickness changing scene depth, KiCad inner tracks and microvia import, and approximate impedance and delay. No hardware or manufacturing validation.
 - **Interaction.** Used Signal / plane → Plane · GND and Apply. Selected the tab, observed clearance rings and thermal spokes and used 3 to inspect the board. The impedance tab displayed Ω, ps/mm and total ps. Polygon-based split placement differs from Altium's plane tools. Split mouse editing, custom width entry, alternate keys and context menus remain unverified. See [current limits](layer-stack.md#electrical-estimates-and-limits).
 
+### W08-27
+
+**Review via lamination** · Linux X11, 2026-12-17. [Altium stack manager](https://www.altium.com/documentation/altium-designer/pcb/defining-layer-stack) and [Eurocircuits build examples](https://www.eurocircuits.com/tips-tricks/blind-and-buried-vias/) reviewed the same day. [Process assumptions](layer-stack.md#lamination-review).
+
+- **Design result.** On a disposable routed Power IO copy, MCP defined six layers and unused L2–L4 and L3–L5 types. DRC stayed clean. After desktop correction and Save All, the reopened PCB matched exactly with 35 original tracks. Placing conflicting vias via attached MCP produced two odd-foil warnings and one overlap warning identifying both vias. Engine tests cover repair, alignment, nesting, laser exclusions and reordered endpoints.
+- **Interaction.** Opened the PCB from Projects and used Design → Layer Stack Manager → Via Types. Observed the three yellow warnings, removed both definitions and used Add via from Layer 2 to define L2–L5 and L2–L3. The warnings cleared and the review displayed L2–L3 before L2–L5. Applied and saved. This advisory has no dedicated shortcut. Alternate entry, context menus, DRC cross-selection and non-Linux platforms remain unverified.
+
 ### W09-01
 
 **Find open-ended PCB stubs** · Linux, 2026-12-16. [Manufacturing rules](https://www.altium.com/documentation/altium-designer/pcb/design-rule-types/manufacturing) and [board verification](https://www.altium.com/documentation/altium-designer/tutorial/verifying-board-design), public documentation.

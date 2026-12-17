@@ -1975,9 +1975,11 @@ pub fn legal_route_completion(state: &ProjectState, command: &Command) -> bool {
         return false;
     }
     let changed: std::collections::HashSet<_> = changed.into_iter().collect();
-    !crate::checks::drc(&trial)
-        .iter()
-        .any(|f| f.rule_id != "DRC_UNROUTED" && f.object_ids.iter().any(|id| changed.contains(id)))
+    !crate::checks::drc(&trial).iter().any(|f| {
+        f.severity != eda_model::Severity::Warning
+            && f.rule_id != "DRC_UNROUTED"
+            && f.object_ids.iter().any(|id| changed.contains(id))
+    })
 }
 
 fn finish_route(

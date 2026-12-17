@@ -1,3 +1,4 @@
+pub mod lamination;
 pub mod via;
 use crate::connectivity::compile;
 use crate::geometry::{P, Shape, board_distance, copper, gap_position, separation};
@@ -1001,6 +1002,7 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
         }
     }
     via::inspect(state, &rules, &mut findings);
+    findings.extend(lamination::review(&state.pcb, &state.pcb.board.stack, false).warnings);
     let widths = state
         .pcb
         .tracks

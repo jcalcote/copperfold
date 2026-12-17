@@ -16,6 +16,18 @@ Use the layer tabs, Ctrl+L or keypad star. Single-layer display, visibility, lay
 
 On Via Types, choose the upper start foil and the lower end foil. Select Microvia only for adjacent foils. A definition applies to all vias on that span, including their drill program. Select individual foils to override the round land diameter in µm. Other foils use the via size. Manual via placement can choose a defined span. A free round Multi-Layer pad with equal width and height has per-foil overrides under Pad stack. Each diameter must exceed the drill. Each plated stack has a common annulus, optional wider lands and one drill.
 
+## Lamination review
+
+Open **Design → Layer Stack Manager → Via Types**. The live review includes placed holes and proposed types. Numbers follow physical order from L1 at Top. The review refreshes after edits. A conflict identifies the drill pairs to change. Remove an unused type, use separate subassemblies or nest one span inside another. Removing a definition does not remove drilled vias. Review placed vias separately before manufacturing.
+
+For conventional mechanical drilling, each partial span represents an assembly drilled through before it joins the remaining layers. Coalesce identical spans. Disjoint spans may share a stage. Nested spans require the inner assembly first. Spans sharing just an endpoint or crossing without containment conflict even if their XY positions differ. For example, L2–L4 and L3–L5 both require part of the same stack. The review gives a representative conflicting pair per affected span. Resolve and recheck to reveal further dependencies.
+
+On even-layer boards, check whether each span covers whole double-sided cores. An even start and odd end fit a standard build with the first core at L2–L3. An odd start and even end fit a reversed build with the first core at L1–L2. Incompatible alignments or odd foil counts produce warnings. For odd layer counts only the ordering check applies. Through holes are drilled after lamination. Microvias are listed separately for process review. The displayed stages describe drill dependencies, not a complete press schedule.
+
+Batch DRC, MCP drc_run and the DRC report use DRC_VIA_LAMINATION for **placed** mechanical spans. Findings carry affected via IDs and a representative position. Process warnings allow design edits and export. Neither an empty report nor a proposed build establishes manufacturing approval.
+
+[Altium's stack manager](https://www.altium.com/documentation/altium-designer/pcb/defining-layer-stack) informs the Via Types location. [Eurocircuits' mechanical build examples](https://www.eurocircuits.com/tips-tricks/blind-and-buried-vias/) inform the two candidate constructions. Both reviewed 2026-12-17. The advisory and stage display are Copperfold extensions. See [ADR 0046](../adr/0046-lamination-review.md).
+
 ## Data and outputs
 
 The engine command SetStack and MCP tool eda.pcb_set_stack replace the ordered rows atomically at the expected revision. Read board.stack from the PCB document. An absent stack means legacy Top and Bottom. Each row has layer, name, copper_um, dielectric_um, material and dk_milli (4200 means 4.2). Bottom has zero dielectric. Optional plane is a board net UUID. An optional via_types array on a start row contains end, micro and lands_um pairs such as [["inner_1",650]]. Layer keys are top_copper, inner_1 through inner_62 and bottom_copper. A primitive uses face {"inner":1} for one inner foil, span ["top_copper","inner_1"] for a partial via or lands_um for a round through pad.
