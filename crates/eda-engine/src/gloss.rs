@@ -156,6 +156,12 @@ impl Neighborhood<'_> {
 }
 
 pub(crate) fn board(state: &mut ProjectState) -> Vec<Id> {
+    selected(state, None)
+}
+pub(crate) fn selected(
+    state: &mut ProjectState,
+    ids: Option<&std::collections::HashSet<Id>>,
+) -> Vec<Id> {
     let rules = crate::checks::constraints(state);
     let outline: Vec<_> = state
         .pcb
@@ -169,7 +175,10 @@ pub(crate) fn board(state: &mut ProjectState) -> Vec<Id> {
     loop {
         let mut progress = false;
         for index in 0..state.pcb.tracks.len() {
-            if state.pcb.tracks[index].locked || state.pcb.tracks[index].vertices.len() < 3 {
+            if ids.is_some_and(|ids| !ids.contains(&state.pcb.tracks[index].id))
+                || state.pcb.tracks[index].locked
+                || state.pcb.tracks[index].vertices.len() < 3
+            {
                 continue;
             }
             let shapes = copper(state);

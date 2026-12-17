@@ -35,6 +35,9 @@ pub enum Face {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Primitive {
+    /// An electrical route corner participates in net-wide unroute.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub routed: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub lands_um: Vec<(crate::Layer, u32)>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -77,6 +80,14 @@ impl Primitive {
         }
     }
     pub fn valid(&self) -> bool {
+        if self.routed
+            && (self.kind != Kind::Arc
+                || self.net_id.is_none()
+                || self.layers() == 0
+                || self.points.len() != 4)
+        {
+            return false;
+        }
         if !self.lands_um.is_empty() {
             if self.kind != Kind::Pad
                 || self.face != Face::Multi

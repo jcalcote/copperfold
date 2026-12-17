@@ -94,6 +94,8 @@ def verify_kicad_rules(folder):
                 dark = obj.polarity_dark
         return dark
 
+    # Outside the pad and track, only the saved teardrop reaches this point.
+    assert copper(top, 11.7, 9.18) and not copper(top, 11.7, 9.33)
     # A 45 degree stripe crosses the top-only exclusion and an inner plane.
     assert copper(inner, 14, 4.1) and not copper(top, 14, 4.1)
     for layer in (top, inner):
@@ -103,7 +105,7 @@ def verify_kicad_rules(folder):
     assert len(drill.objects) == 1
     via = drill.objects[0]
     assert (via.x, via.y) == (18, 9) and close(via.aperture.diameter, 0.3)
-    print("KiCad import: verified routed arc, hatch, layer-selective keepout and L1–L2 drill")
+    print("KiCad import: verified routed arc, teardrop, hatch, layer-selective keepout and L1–L2 drill")
 
 
 def main():

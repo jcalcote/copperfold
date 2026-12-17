@@ -54,6 +54,32 @@ pub fn board_information(state: &ProjectState) -> String {
             count += 1;
             length += track_length_mm(t);
         }
+        for arc in pcb
+            .board
+            .primitives
+            .iter()
+            .filter(|o| o.routed && o.layers() == layer.bit())
+        {
+            let [c, edge, start, end] = arc.points[..] else {
+                continue;
+            };
+            let vector = |p: Point| (p.x as f64 - c.x as f64, p.y as f64 - c.y as f64);
+            let angle = |p| {
+                let (x, y) = vector(p);
+                y.atan2(x)
+            };
+            let (x, y) = vector(edge);
+            let direction = if arc.clockwise { -1. } else { 1. };
+            let sweep = ((angle(end) - angle(start)) * direction).rem_euclid(std::f64::consts::TAU);
+            length += x.hypot(y)
+                * MM_PER_NATIVE
+                * if sweep < 1e-12 {
+                    std::f64::consts::TAU
+                } else {
+                    sweep
+                };
+            count += 1;
+        }
         writeln!(text, "{name:<6} copper    {count} tracks, {length:.3} mm").unwrap();
     }
     text

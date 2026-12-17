@@ -320,6 +320,7 @@ pub fn convert_project(path: &Path) -> Result<(ProjectState, Conversion)> {
         let arc = eda_model::primitive::Primitive {
             id: Id::new_v4(),
             kind: eda_model::primitive::Kind::Arc,
+            routed: true,
             face: zones::face(layer),
             points: vec![center, start, start, end],
             width: length(n, "width")?,

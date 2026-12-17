@@ -527,6 +527,7 @@ fn read_pours(
         polygons: vec![],
     };
     let mut keepouts = vec![];
+    let mut drops = vec![];
     let mut ignored = BTreeSet::new();
     let mut existing = BTreeMap::new();
     if source.is_none() {
@@ -545,7 +546,7 @@ fn read_pours(
             &state.pcb.board,
             (names, &table),
             &mut plan,
-            &mut keepouts,
+            (&mut keepouts, &mut drops),
             notices,
         )?;
     }
@@ -568,6 +569,11 @@ fn read_pours(
     if !standalone {
         policy::read(&mut state.pcb, &project, &doc, names, notices)?;
     }
+    ensure!(
+        !standalone || drops.is_empty(),
+        "Use full project import for teardrop copper"
+    );
+    state.pcb.board.fixed_copper.extend(drops);
     state.pcb.board.primitives.extend(keepouts);
     state.pcb.board.pours = plan;
     Ok(())

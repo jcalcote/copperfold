@@ -612,7 +612,14 @@ pub fn routing(pcb: &eda_model::Pcb, net: Option<Id>, include_locked: bool) -> R
         .tracks
         .iter()
         .map(|t| (t.id, t.net_id, t.locked, true))
-        .chain(pcb.vias.iter().map(|v| (v.id, v.net_id, v.locked, false)));
+        .chain(pcb.vias.iter().map(|v| (v.id, v.net_id, v.locked, false)))
+        .chain(
+            pcb.board
+                .primitives
+                .iter()
+                .filter(|o| o.routed)
+                .filter_map(|o| Some((o.id, o.net_id?, o.locked, true))),
+        );
     for (id, n, locked, track) in items {
         if net.is_some_and(|x| x != n) {
             continue;

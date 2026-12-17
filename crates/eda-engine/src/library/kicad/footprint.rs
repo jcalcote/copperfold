@@ -172,6 +172,15 @@ fn pad(node: &Node, owner: &str, notices: &mut Vec<String>) -> Result<FootprintP
             );
             continue;
         }
+        if tag == "teardrops" {
+            if n.value("enabled").ok() != Some("no") {
+                notice(
+                    notices,
+                    "KiCad pad teardrop settings are not live. Project import reads saved teardrop copper separately. Inspect pad entries before fabrication.",
+                );
+            }
+            continue;
+        }
         if tag == "remove_unused_layers" && n.atom(1)? == "no" {
             continue;
         }

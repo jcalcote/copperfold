@@ -35,6 +35,10 @@ For each object, exercise direct placement, selection, Properties, move, reshape
 
 2026-12-17. The stack portion of P05 precedes further routing automation. [W08-24 through W08-26](../specs/workflow-matrix.md#w08-24) record stack persistence, the manager, multilayer editing, import and output, partial vias, internal planes and first electrical estimates. See [remaining scope](../specs/layer-stack.md#electrical-estimates-and-limits) before extending rule coverage or claiming fabrication support.
 
+## Phase 4 · interactive route editing
+
+2026-12-17. [W08-32](../specs/workflow-matrix.md#w08-32) covers 4.1–4.4, including automatic necking, favorites, via rows, sliding and connected component moves. [W08-33](../specs/workflow-matrix.md#w08-33) covers 4.5–4.8, including local cleanup, unwinding, curved tracks, teardrops, KiCad, MCP and CAM. Follow the [routing specification](../specs/pcb-routing.md) for the supported cases and outstanding extensions in P01–P04. Phase 5 targets P06 placement and package escape.
+
 ## Work order and remaining scope
 
 After the manual checks above, continue interactive routing and the remaining tasks below. Dedicated autorouting stays at P10. The [MCP route commands](../specs/mcp.md#route-legs) already let an agent supply a path, commit it and run DRC. The desktop also has a route preview. A later MCP improvement would let an agent compare candidate paths, displaced copper and new violations without editing the board. Verify that a rejected candidate leaves the revision, undo history and saved state unchanged.

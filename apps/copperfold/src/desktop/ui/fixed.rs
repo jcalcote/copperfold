@@ -84,6 +84,7 @@ fn name(kind: CopperKind) -> &'static str {
     match kind {
         CopperKind::Fill => "Fill",
         CopperKind::Region => "Solid Region",
+        CopperKind::Teardrop => "Teardrop",
     }
 }
 pub(super) fn label(s: &ProjectState, n: Option<Id>) -> &str {

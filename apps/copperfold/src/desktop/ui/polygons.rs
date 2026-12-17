@@ -10,6 +10,7 @@ pub(super) struct Manager {
     vertex: Option<usize>,
     original: Option<Polygon>,
     context: Option<Id>,
+    track_hit: Option<(Id, usize)>,
     copper_context: Option<Id>,
     component_context: Option<Id>,
 }
@@ -392,23 +393,25 @@ impl DesktopApp {
                 if r.secondary_clicked() {
                     self.polygons.component_context =
                         r.hover_pos().and_then(|at| self.component_at(s, v, at));
-                    self.polygons.copper_context = r
-                        .hover_pos()
-                        .and_then(|at| {
-                            route_handle_at(
-                                s,
-                                v,
-                                at,
-                                self.pick_layer(Layer::TopCopper),
-                                self.pick_layer(Layer::BottomCopper),
-                                PcbPick {
-                                    active: self.layer,
-                                    filter: self.pcb_ui.filter,
-                                    selected: self.selection.single(),
-                                },
-                            )
-                        })
-                        .map(RouteHandle::id);
+                    let handle = r.hover_pos().and_then(|at| {
+                        route_handle_at(
+                            s,
+                            v,
+                            at,
+                            self.pick_layer(Layer::TopCopper),
+                            self.pick_layer(Layer::BottomCopper),
+                            PcbPick {
+                                active: self.layer,
+                                filter: self.pcb_ui.filter,
+                                selected: self.selection.single(),
+                            },
+                        )
+                    });
+                    self.polygons.track_hit = match handle {
+                        Some(RouteHandle::Segment(id, index, _)) => Some((id, index)),
+                        _ => None,
+                    };
+                    self.polygons.copper_context = handle.map(RouteHandle::id);
                     self.polygons.context = r.hover_pos().and_then(|at| {
                         let point = v.native(at, 0.001);
                         s.pcb
@@ -443,6 +446,9 @@ impl DesktopApp {
                     }
                     if let Some(id) = self.polygons.copper_context {
                         self.copper_lock_menu(ui, s, id);
+                        if let Some(hit) = self.polygons.track_hit {
+                            self.route_actions(ui, Some(hit));
+                        }
                     }
                     ui.menu_button("Place", |ui| {
                         self.fixed_menu(ui);

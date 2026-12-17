@@ -83,6 +83,7 @@ fn power_io() -> ProjectState {
 }
 fn route(track: &Track, vertices: &[Point], push: bool) -> Command {
     Command::CommitRoute {
+        radius_um: None,
         auto_neck: false,
         remove_antennas: false,
         loop_removal: Default::default(),

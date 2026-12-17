@@ -48,6 +48,15 @@ pub(super) fn retain_present(ids: &mut Vec<Id>, state: &ProjectState, tab: Tab) 
         Tab::Pcb => {
             include!(state.pcb.components);
             include!(state.pcb.tracks);
+            found.extend(
+                state
+                    .pcb
+                    .board
+                    .primitives
+                    .iter()
+                    .filter(|o| o.arc())
+                    .map(|o| o.id),
+            );
             include!(state.pcb.pads);
             include!(state.pcb.vias);
             include!(state.pcb.board.mounting_holes);

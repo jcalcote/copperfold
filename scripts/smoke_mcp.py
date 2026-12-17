@@ -111,6 +111,12 @@ def main():
         assert set(locks["required"]) == {"expected_revision", "object_ids", "enabled"}
         assert locks["properties"]["enabled"]["type"] == "boolean"
         assert locks["properties"]["object_ids"]["type"] == "array"
+        for name in ("eda.pcb_commit_route", "eda.pcb_commit_route_with_vias"):
+            assert schemas[name]["properties"]["auto_neck"]["default"] is False
+            assert schemas[name]["properties"]["radius_um"]["minimum"] == 1
+        edits = schemas["eda.pcb_edit_routes"]
+        assert "round" in edits["properties"]["action"]["enum"]
+        assert edits["properties"]["segment_index"]["minimum"] == 0
         leg = schemas["eda.pcb_commit_route_with_vias"]["properties"]["legs"]["items"]
         assert set(leg["required"]) == {"layer", "vertices"}
         assert leg["properties"]["width"]["type"] == "string"
@@ -361,6 +367,54 @@ def main():
         population = reopened["result"]["variants"][variant]
         assert population["vary_paste"] and population["parts"][source]["not_fitted"]
         print(f"MCP stdio: {len(tools)} tools, mutation, stale rejection, save and reopen passed")
+
+        # Run the same adapter against populated, routed copper. Start a new
+        # reply queue after closing the previous stdio session.
+        routed = pathlib.Path(temporary) / "routed"
+        shutil.copytree(ROOT / "fixtures" / "catalog_power_io", routed,
+                        ignore=shutil.ignore_patterns(".eda", "outputs"))
+        process = subprocess.Popen(
+            [process.args[0], "mcp", str(routed / "design.edaproj")],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            text=True, bufsize=1)
+        replies = queue.Queue()
+        threading.Thread(target=read_replies, daemon=True).start()
+        request("initialize", dict(protocolVersion="2025-06-18", capabilities={},
+                                   clientInfo=dict(name="routing-smoke", version="1")))
+        request("notifications/initialized", notification=True)
+        project_state = call("eda.project_get", {})
+        pcb_id = next(d["id"] for d in project_state["result"]["documents"] if d["kind"] == "pcb")
+
+        def pcb():
+            return call("eda.document_get", dict(document_id=pcb_id))["result"]
+
+        rail = pcb()["tracks"][0]
+        rev = project_state["project_revision"]
+
+        def route_change(name, **fields):
+            nonlocal rev
+            response = call("eda.pcb_" + name, dict(expected_revision=rev, **fields))
+            assert not response["error_code"], response
+            rev = response["project_revision"]
+
+        route_change("unwind_routes", picks=[dict(object_id=rail["id"], segment_index=0)],
+                     both_directions=True)
+        a, b = rail["vertices"]
+        points = [a, dict(x=6000000, y=a["y"]), dict(x=6000000, y=9200000),
+                  dict(x=11000000, y=9200000), dict(x=11000000, y=b["y"]), b]
+        route_change("commit_route", net_id=rail["net_id"], layer=rail["layer"],
+                     width=str(rail["width"]), width_unit="native", auto_neck=True,
+                     vertices=[dict(x=str(p["x"]), y=str(p["y"]), unit="native") for p in points])
+        track = pcb()["tracks"][-1]["id"]
+        route_change("edit_routes", action="round", track_ids=[track], radius_um=500)
+        assert sum(o.get("routed", False) for o in pcb()["board"]["primitives"]) == 4
+        route_change("edit_routes", action="teardrops", track_ids=[track])
+        assert pcb()["board"]["fixed_copper"][0]["kind"] == "teardrop"
+        assert not call("eda.drc_run", {})["result"]
+        process.stdin.close()
+        process.wait(timeout=10)
+        assert process.returncode == 0, process.stderr.read()
+        print("MCP routing: unwind, replace, round, teardrop and DRC passed")
 
 
 if __name__ == "__main__":

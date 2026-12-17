@@ -53,6 +53,16 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
         properties.insert((*name).into(), json!({"type": kind}));
     }
     let layer = json!({"type":"string","pattern":"^(top_copper|bottom_copper|inner_([1-9]|[1-5][0-9]|6[0-2]))$"});
+    if tool == "eda.pcb_unwind_routes" {
+        properties.insert("both_directions".into(), json!({"type":"boolean"}));
+        properties.insert("picks".into(),json!({"type":"array","minItems":1,"uniqueItems":true,"items":{"type":"object","required":["object_id","segment_index"],"properties":{"object_id":{"type":"string","format":"uuid"},"segment_index":{"type":"integer","minimum":0}}}}));
+    }
+    if tool == "eda.pcb_edit_routes" {
+        properties.insert("action".into(),json!({"type":"string","enum":["gloss","retrace","round","unroute_segment","teardrops","remove_teardrops"]}));
+        properties.insert("track_ids".into(),json!({"type":"array","minItems":1,"uniqueItems":true,"items":{"type":"string","format":"uuid"}}));
+        properties.insert("segment_index".into(),json!({"type":"integer","minimum":0,"description":"Zero-based edge index on a single track. For round this selects the corner following that edge."}));
+        properties.insert("radius_um".into(),json!({"type":"integer","minimum":1,"description":"Required tangent radius in micrometers for round."}));
+    }
     if tool == "eda.pcb_commit_route" {
         properties.insert("layer".into(), layer.clone());
     }
@@ -255,6 +265,7 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
         tool,
         "eda.pcb_commit_route" | "eda.pcb_commit_route_with_vias"
     ) {
+        properties.insert("radius_um".into(),json!({"type":"integer","minimum":1,"description":"Optional tangent corner radius per continuous track run, in micrometers."}));
         properties.insert("auto_neck".into(),json!({"type":"boolean","default":false,"description":"Reduce obstructed runs to the scoped minimum width where it clears copper."}));
         properties.insert("remove_antennas".into(),json!({"type":"boolean","default":false,"description":"When loop removal is enabled, trim unconnected tails at the two route contacts. Preserve via-ended stubs."}));
         properties.insert("loop_removal".into(),json!({"type":"string","enum":["off","tracks","with_vias"],"default":"off","description":"Replace one redundant unbranched span on rejoin. Preserve existing loops, testpoints and branches."}));
@@ -489,6 +500,8 @@ fn definitions() -> Vec<Tool> {
         ("eda.pcb_drag_route_junction","Drag the shared junction at origin on the identified track to a new position.",vec!["expected_revision","track_id","origin","position"]),
         ("eda.pcb_drag_via","Reposition a via and reshape connected copper on its layers.",vec!["expected_revision","via_id","position"]),
         ("eda.pcb_slide_track_segment", "Slide an existing track segment by a relative offset, keeping electrical contacts and clearance.", vec!["expected_revision","track_id","segment_index","offset"]),
+        ("eda.pcb_unwind_routes","Remove one open end or a set of route edges. Use index zero for a via or arc.",vec!["expected_revision","picks","both_directions"]),
+        ("eda.pcb_edit_routes","Gloss, retrace, round or add/remove terminal teardrops on explicit tracks. Supply segment_index for unroute_segment or optional local retrace/round.",vec!["expected_revision","track_ids","action"]),
         ("eda.pcb_gloss_tracks", "Simplify PCB traces with 45-degree bends in one undoable transaction.", vec!["expected_revision"]),
         ("eda.pcb_commit_route", "Commit a manual PCB route with expected_revision.", vec!["expected_revision", "net_id", "layer", "width", "width_unit", "vertices"]),
         ("eda.pcb_commit_route_with_vias", "Commit contiguous legs, optional width changes and stack-defined or through vias as one undoable route.", vec!["expected_revision", "net_id", "width", "width_unit", "legs"]),
@@ -713,6 +726,8 @@ impl EdaMcp {
                     "eda.pcb_clean_nets" => "clean_nets",
                     "eda.pcb_unroute_all" => "unroute_all",
                     "eda.pcb_unroute_net" => "unroute_net",
+                    "eda.pcb_unwind_routes"=>"unwind_routes",
+                    "eda.pcb_edit_routes"=>"edit_routes",
                     "eda.pcb_delete_routed_copper" => "delete_routed_copper",
                     "eda.schematic_set_component_values" => "set_component_values",
                     "eda.pcb_set_track_widths" => "set_track_widths",

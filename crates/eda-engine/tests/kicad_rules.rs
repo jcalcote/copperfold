@@ -44,6 +44,11 @@ fn four_layer_copper_and_priority_survive_import_and_native_roundtrip() {
     assert!(path.iter().any(|p| p.y.abs_diff(native_um(11000)) <= 2));
     assert_eq!(arc.net_id, Some(s.pcb.nets[0].id));
     assert_eq!(b.pours.polygons.len(), 2);
+    assert_eq!(b.fixed_copper.len(), 1);
+    let drop = &b.fixed_copper[0];
+    assert_eq!(drop.kind, eda_model::pcb::CopperKind::Teardrop);
+    assert_eq!(drop.net_id, arc.net_id);
+    assert_eq!(drop.vertices[2].x, native_um(12490));
     for z in &b.pours.polygons {
         assert_eq!(
             (z.pattern.mode, z.pattern.hatch),

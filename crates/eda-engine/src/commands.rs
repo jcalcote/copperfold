@@ -611,6 +611,18 @@ pub enum Command {
         bottom: bool,
     },
     GlossTracks,
+    UnwindRoutes {
+        picks: Vec<crate::unwind::Pick>,
+        both_directions: bool,
+    },
+    EditRoutes {
+        track_ids: Vec<Id>,
+        action: crate::RouteAction,
+        #[serde(default)]
+        segment_index: Option<usize>,
+        #[serde(default)]
+        radius_um: Option<u32>,
+    },
     DeformRouteCorner {
         track_id: Id,
         vertex_index: usize,
@@ -654,6 +666,8 @@ pub enum Command {
         #[serde(default)]
         loop_removal: LoopRemoval,
         #[serde(default)]
+        radius_um: Option<u32>,
+        #[serde(default)]
         auto_neck: bool,
         #[serde(default)]
         remove_antennas: bool,
@@ -672,6 +686,8 @@ pub enum Command {
         walkaround: bool,
         #[serde(default)]
         loop_removal: LoopRemoval,
+        #[serde(default)]
+        radius_um: Option<u32>,
         #[serde(default)]
         auto_neck: bool,
         #[serde(default)]
@@ -719,6 +735,8 @@ pub enum EngineError {
     InvalidVariant(String),
     #[error("library import: {0}")]
     LibraryImport(String),
+    #[error("{0}")]
+    RouteEdit(String),
     #[error("stale project revision")]
     StaleRevision { actual: ProjectRevision },
     #[error("unknown object or document ID")]
@@ -761,6 +779,7 @@ impl EngineError {
         match self {
             Self::Hierarchy(_) => "Hierarchy",
             Self::InvalidVariant(_) => "InvalidVariant",
+            Self::RouteEdit(_) => "RouteEdit",
             Self::LibraryImport(_) => "LibraryImport",
             Self::StaleRevision { .. } => "StaleRevision",
             Self::InvalidCopperSelection => "InvalidCopperSelection",
@@ -1984,7 +2003,33 @@ pub fn preview_route_copper(
         .iter()
         .position(|t| Some(&t.id) == ids.first())
         .ok_or(EngineError::InvalidGeometry)?;
-    let new = trial.pcb.tracks.split_off(first);
+    let mut new = trial.pcb.tracks.split_off(first);
+    // Display-only paths for exact circular primitives, with the same chord
+    // tolerance as the board renderer. The transaction stores actual arcs.
+    for arc in trial
+        .pcb
+        .board
+        .primitives
+        .iter()
+        .skip(state.pcb.board.primitives.len())
+        .filter(|o| o.arc())
+    {
+        let layer = trial
+            .pcb
+            .board
+            .layers()
+            .into_iter()
+            .find(|l| l.bit() == arc.layers())
+            .ok_or(EngineError::InvalidGeometry)?;
+        new.push(Track {
+            id: arc.id,
+            net_id: arc.net_id.ok_or(EngineError::UnknownId)?,
+            width: arc.width,
+            layer,
+            vertices: arc.path(),
+            locked: false,
+        });
+    }
     let edits = if cleanup == LoopRemoval::Off {
         crate::shove::Displaced::between(state, &trial)
     } else {
@@ -2067,6 +2112,23 @@ fn finish_route(
     Err(crate::copper_lock::describe(&state.pcb, last))
 }
 
+fn remove_routes(state: &mut ProjectState, ids: Vec<Id>) -> Result<ApplyEffects, EngineError> {
+    if ids.is_empty() {
+        return Ok((vec![], vec![], vec![]));
+    }
+    let remove = ids
+        .iter()
+        .copied()
+        .collect::<std::collections::HashSet<_>>();
+    state.pcb.tracks.retain(|t| !remove.contains(&t.id));
+    state.pcb.vias.retain(|v| !remove.contains(&v.id));
+    state
+        .pcb
+        .board
+        .primitives
+        .retain(|o| !o.routed || !remove.contains(&o.id));
+    Ok((ids, vec![state.pcb.id], vec![]))
+}
 fn apply_unroute(
     state: &mut ProjectState,
     mut plan: crate::unroute::Connection,
@@ -2951,27 +3013,11 @@ fn apply_with_options(
             if include_locked.is_none() && routing.locked != 0 {
                 return Err(crate::copper_lock::LOCKED);
             }
-            if routing.ids.is_empty() {
-                return Ok((vec![], vec![], vec![]));
-            }
-            apply(
-                state,
-                Command::DeleteRoutedCopper {
-                    object_ids: routing.ids,
-                },
-            )
+            remove_routes(state, routing.ids)
         }
         Command::UnrouteAll { include_locked } => {
             let routing = crate::unroute::routing(&state.pcb, None, include_locked);
-            if routing.ids.is_empty() {
-                return Ok((vec![], vec![], vec![]));
-            }
-            apply(
-                state,
-                Command::DeleteRoutedCopper {
-                    object_ids: routing.ids,
-                },
-            )
+            remove_routes(state, routing.ids)
         }
         Command::DeleteRoutedCopper { object_ids } => {
             let ids: std::collections::HashSet<_> = object_ids.iter().copied().collect();
@@ -4235,12 +4281,36 @@ fn apply_with_options(
             let ids = edit_routed_copper(state, &command)?;
             Ok((ids, vec![state.pcb.id], vec![]))
         }
+        Command::EditRoutes {
+            track_ids,
+            action,
+            segment_index,
+            radius_um,
+        } => {
+            let changed =
+                crate::route_edit::edit(state, track_ids, action, segment_index, radius_um)?;
+            let docs = if changed.is_empty() {
+                vec![]
+            } else {
+                vec![state.pcb.id]
+            };
+            Ok((changed, docs, vec![]))
+        }
+        Command::UnwindRoutes {
+            picks,
+            both_directions,
+        } => Ok((
+            crate::unwind::apply(state, picks, both_directions)?,
+            vec![state.pcb.id],
+            vec![],
+        )),
         Command::GlossTracks => Ok((crate::gloss::board(state), vec![state.pcb.id], vec![])),
         Command::CommitRoute {
             push_obstacles,
             push_vias,
             walkaround,
             loop_removal,
+            radius_um,
             auto_neck,
             remove_antennas,
             net_id,
@@ -4287,7 +4357,11 @@ fn apply_with_options(
             if auto_neck {
                 crate::neck::apply(state, &mut changed)?;
             }
+            let created = changed.len();
             finish_route(state, &mut changed, walkaround, push_obstacles, push_vias)?;
+            if let Some(radius) = radius_um {
+                crate::route_edit::round_route(state, &mut changed, created, radius)?;
+            }
             crate::checks::physical::guard(state, &changed)?;
             changed.extend(removed);
             Ok((changed, vec![state.pcb.id], vec![]))
@@ -4297,6 +4371,7 @@ fn apply_with_options(
             push_vias,
             walkaround,
             loop_removal,
+            radius_um,
             auto_neck,
             remove_antennas,
             net_id,
@@ -4429,7 +4504,11 @@ fn apply_with_options(
             if auto_neck {
                 crate::neck::apply(state, &mut changed)?;
             }
+            let created = changed.len();
             finish_route(state, &mut changed, walkaround, push_obstacles, push_vias)?;
+            if let Some(radius) = radius_um {
+                crate::route_edit::round_route(state, &mut changed, created, radius)?;
+            }
             crate::checks::physical::guard(state, &changed)?;
             changed.extend(removed);
             Ok((changed, vec![state.pcb.id], vec![]))

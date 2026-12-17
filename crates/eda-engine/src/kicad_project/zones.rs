@@ -1,4 +1,4 @@
-//! Translate editable zone definitions. Cached fill polygons are never source geometry.
+//! Refill editable zones. Generated teardrops alone use the final clipped contour.
 use super::*;
 use eda_model::{
     Point,
@@ -93,7 +93,7 @@ pub(super) fn read(
     board: &eda_model::Board,
     (names, table): (&BTreeMap<String, Id>, &BTreeMap<&str, &str>),
     plan: &mut PourPlan,
-    keepouts: &mut Vec<Primitive>,
+    (keepouts, drops): (&mut Vec<Primitive>, &mut Vec<eda_model::pcb::FixedCopper>),
     notices: &mut BTreeSet<String>,
 ) -> Result<()> {
     let layers = layers(z, board)?;
@@ -101,7 +101,26 @@ pub(super) fn read(
         z.children("polygon").count() == 1,
         "Zone with multiple contours requires review"
     );
-    let pts = z.one("polygon")?.one("pts")?;
+    let drop = z
+        .children("attr")
+        .any(|attr| attr.children("teardrop").next().is_some());
+    let contour = if drop {
+        ensure!(
+            layers.len() == 1
+                && z.children("filled_polygon").count() == 1
+                && z.children("keepout").next().is_none(),
+            "Teardrop requires one saved copper contour. Refill the source PCB first"
+        );
+        let fill = z.one("filled_polygon")?;
+        ensure!(
+            copper_layer(fill.value("layer")?) == Some(layers[0]),
+            "Teardrop layer mismatch"
+        );
+        fill
+    } else {
+        z.one("polygon")?
+    };
+    let pts = contour.one("pts")?;
     let mut vertices = vec![];
     for xy in &pts.items()[1..] {
         ensure!(xy.atom(0)? == "xy", "Curved zone boundary requires review");
@@ -167,6 +186,20 @@ pub(super) fn read(
     let net = *names
         .get(name)
         .with_context(|| format!("Unknown zone net {name}"))?;
+    if drop {
+        let item = eda_model::pcb::FixedCopper {
+            id: Id::new_v4(),
+            net_id: Some(net),
+            layer: layers[0],
+            kind: eda_model::pcb::CopperKind::Teardrop,
+            locked: layout::copper_locked(z)?,
+            vertices,
+        };
+        ensure!(item.valid_geometry(), "Invalid teardrop contour");
+        drops.push(item);
+        notices.insert("Saved KiCad teardrops imported as fixed copper. Verify and adjust after routing edits.".into());
+        return Ok(());
+    }
     let cp = z.one("connect_pads")?;
     let fill = z.one("fill")?;
     if layout::copper_locked(z)? {

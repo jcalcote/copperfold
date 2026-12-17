@@ -58,6 +58,7 @@ mod documents;
 mod layer_sets;
 mod panes;
 mod route_display;
+mod route_edit;
 use documents::{CloseTarget, Documents};
 mod alignment;
 mod drill_plots;
@@ -236,14 +237,28 @@ enum Tool {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum CornerStyle {
+    Arc45,
+    Arc90,
     Orthogonal,
     Track45,
     AnyAngle,
 }
 impl CornerStyle {
+    const ROUTING: [Self; 5] = [
+        Self::Track45,
+        Self::Arc45,
+        Self::Orthogonal,
+        Self::Arc90,
+        Self::AnyAngle,
+    ];
+    fn curved(self) -> bool {
+        matches!(self, Self::Arc45 | Self::Arc90)
+    }
     const ALL: [Self; 3] = [Self::Track45, Self::Orthogonal, Self::AnyAngle];
     fn label(self) -> &'static str {
         match self {
+            Self::Arc45 => "Track 45 with Arc",
+            Self::Arc90 => "Track 90 with Arc",
             Self::Track45 => "Track 45",
             Self::Orthogonal => "Track 90",
             Self::AnyAngle => "Any Angle",
@@ -251,6 +266,7 @@ impl CornerStyle {
     }
     fn next(self) -> Self {
         match self {
+            Self::Arc45 | Self::Arc90 => Self::Track45,
             Self::Track45 => Self::Orthogonal,
             Self::Orthogonal => Self::AnyAngle,
             Self::AnyAngle => Self::Track45,
@@ -269,14 +285,14 @@ fn corner_path(start: Point, end: Point, style: CornerStyle, forward: bool) -> V
     }
     let bend = match style {
         CornerStyle::AnyAngle => return vec![end],
-        CornerStyle::Orthogonal => {
+        CornerStyle::Orthogonal | CornerStyle::Arc90 => {
             if forward {
                 Point::new(end.x, start.y)
             } else {
                 Point::new(start.x, end.y)
             }
         }
-        CornerStyle::Track45 => {
+        CornerStyle::Track45 | CornerStyle::Arc45 => {
             let diagonal = dx.abs().min(dy.abs());
             if dx.abs() == dy.abs() {
                 return vec![end];
@@ -435,6 +451,9 @@ pub struct DesktopApp {
     width: String,
     slide_mode: ConflictMode,
     routing_mode: ConflictMode,
+    unwind: route_edit::Front,
+    route_edit: Option<route_edit::Edit>,
+    radius_mm: f64,
     auto_neck: bool,
     last_legal_slide: Option<Point>,
     zero_miter: bool,
@@ -687,6 +706,9 @@ impl DesktopApp {
             width: "0.25".into(),
             slide_mode: ConflictMode::Push,
             routing_mode: ConflictMode::Push,
+            unwind: Default::default(),
+            route_edit: None,
+            radius_mm: 0.5,
             auto_neck: false,
             last_legal_slide: None,
             zero_miter: false,
@@ -1258,7 +1280,7 @@ impl DesktopApp {
     }
 
     fn route_vertices(&self, path: &[Point]) -> Vec<Coordinate> {
-        if self.corner_style == CornerStyle::Track45 {
+        if matches!(self.corner_style, CornerStyle::Track45 | CornerStyle::Arc45) {
             route_rounding::vertices(path)
         } else {
             path.iter().copied().map(coordinate).collect()
@@ -1267,9 +1289,14 @@ impl DesktopApp {
 
     fn route_command(&self, path: &[Point]) -> Option<Command> {
         let vertices = self.route_vertices(path);
+        let radius_um = self
+            .corner_style
+            .curved()
+            .then(|| (self.radius_mm * 1000.).round() as u32);
         self.net.map(|net_id| {
             if self.route_legs.is_empty() {
                 Command::CommitRoute {
+                    radius_um,
                     auto_neck: self.auto_neck,
                     remove_antennas: self.remove_antennas,
                     loop_removal: self.loop_mode(),
@@ -1291,6 +1318,7 @@ impl DesktopApp {
                     vertices,
                 });
                 Command::CommitRouteWithVias {
+                    radius_um,
                     auto_neck: self.auto_neck,
                     remove_antennas: self.remove_antennas,
                     loop_removal: self.loop_mode(),
@@ -1673,6 +1701,7 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                         self.review_duplicate_vias = true;
                         ui.close();
                     }
+                    self.route_actions(ui,None);
                     if ui.button("Gloss All Tracks").clicked() {
                         self.execute(Command::GlossTracks);
                         ui.close();
@@ -1697,7 +1726,7 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                 });
             }
             ui.menu_button("Tools", |ui| { if active && self.tab.is_schematic() && self.documents.hierarchy.compiled.is_none(){if ui.button("Normalize Symbol Fills…").clicked(){self.edit_styles(None);ui.close();} self.recover_menu(ui);}
-                if active&&self.tab==Tab::Pcb{ui.menu_button("Polygon Pours",|ui|self.polygon_tools(ui));}
+                if active&&self.tab==Tab::Pcb{self.teardrop_menu(ui);ui.menu_button("Polygon Pours",|ui|self.polygon_tools(ui));}
                 if self.tab.is_schematic() && active {
                     ui.menu_button("Annotation", |ui| {
                         if ui.button("Annotate Schematics…").clicked() {
@@ -3988,7 +4017,9 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
             .and_then(|pointer| self.route_target(&state, &view, pointer));
         let mut route_blocked = None;
         let mut planned_tracks = Vec::new();
-        if (self.routing_mode != ConflictMode::Check || self.auto_neck)
+        if (self.routing_mode != ConflictMode::Check
+            || self.auto_neck
+            || self.corner_style.curved())
             && self.tab == Tab::Pcb
             && self.tool == Tool::Route
             && let Some(&last) = self.path.last()
@@ -4166,6 +4197,7 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                 self.grid,
                 self.dragging,
             );
+            self.paint_unwind(&painter, &state, &view);
             if !self.primitive.placing
                 && !self.placing_fixed()
                 && !self.graphics.busy()
@@ -4398,7 +4430,10 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                     && width > 0
                 {
                     thickness = (width as f32 / NATIVE_PER_MM * view.camera.scale).max(1.5);
-                    warning = if self.routing_mode != ConflictMode::Check || self.auto_neck {
+                    warning = if self.routing_mode != ConflictMode::Check
+                        || self.auto_neck
+                        || self.corner_style.curved()
+                    {
                         route_blocked.as_deref()
                     } else {
                         eda_engine::checks::route_preview_warning(
@@ -4721,6 +4756,29 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
         }
         if paused || self.command_help {
             return;
+        }
+        if self.tab == Tab::Pcb
+            && self.tool == Tool::Select
+            && response.clicked()
+            && let Some(at) = response.interact_pointer_pos()
+        {
+            self.unwind = route_edit::Front {
+                revision: self.revision,
+                edges: track_hits(
+                    &state,
+                    &view,
+                    at,
+                    self.pick_layer(Layer::TopCopper),
+                    self.pick_layer(Layer::BottomCopper),
+                    self.layer,
+                )
+                .into_iter()
+                .map(|(t, index, _)| eda_engine::unwind::Pick {
+                    object_id: t.id,
+                    segment_index: index,
+                })
+                .collect(),
+            };
         }
         if self.caption_canvas(ui, &response, &view, &sheet_hits.captions)
             || (!self.sch_filter.text.active() || self.tool != Tool::Select)
@@ -5382,7 +5440,12 @@ impl DesktopApp {
         self.status = self.conflict_mode().label().into();
     }
     fn cycle_corner_style(&mut self) {
-        self.corner_style = self.corner_style.next();
+        let styles = CornerStyle::ROUTING;
+        let i = styles
+            .iter()
+            .position(|style| *style == self.corner_style)
+            .unwrap_or_default();
+        self.corner_style = styles[(i + 1) % styles.len()];
         self.status = self.corner_style.label().into();
     }
     fn retract_route_point(&mut self) {
@@ -5463,6 +5526,7 @@ impl DesktopApp {
 
     fn editor_keys(&mut self, ui: &mut egui::Ui) {
         if self.size_picker.is_some()
+            || self.route_edit.is_some()
             || self.unlock_copper.is_some()
             || self.unroute_pending.is_some()
             || self.net_name_query.is_some()
@@ -5480,6 +5544,9 @@ impl DesktopApp {
                 "Electrical snap disabled"
             }
             .into();
+            return;
+        }
+        if self.unwind_keys(ui) {
             return;
         }
         if self.primitive_keys(ui) || self.fixed_keys(ui) {
@@ -5960,6 +6027,7 @@ impl eframe::App for DesktopApp {
         self.simulation_window(ui.ctx());
         self.close_dialog(ui.ctx());
         self.save_layout_dialog(ui.ctx());
+        self.route_edit_dialog(ui.ctx());
         self.size_dialog(ui.ctx());
         self.unlock_dialog(ui.ctx());
         self.drill_group_dialog(ui.ctx());

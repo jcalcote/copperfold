@@ -1443,6 +1443,7 @@ pub fn encode_pcb(model: &Pcb) -> Result<NativeDocument, FormatError> {
                 match item.kind {
                     CopperKind::Fill => 1,
                     CopperKind::Region => 2,
+                    CopperKind::Teardrop => 3,
                 },
             ),
             small(2, layer_code(item.layer)),
@@ -1622,6 +1623,7 @@ pub fn decode_pcb(doc: &NativeDocument) -> Result<Pcb, FormatError> {
             kind: match read_small(row, 1)? {
                 1 => CopperKind::Fill,
                 2 => CopperKind::Region,
+                3 => CopperKind::Teardrop,
                 _ => return Err(FormatError::Invalid("fixed copper kind".into())),
             },
             layer: layer_from_code(read_small(row, 2)?)?,

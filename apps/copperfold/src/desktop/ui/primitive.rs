@@ -9,6 +9,14 @@ pub(super) struct Editor {
     original: Option<Primitive>,
     drag: Option<(Point, bool, Option<usize>)>,
 }
+impl Editor {
+    pub(super) fn selected_arc(&self) -> Option<Id> {
+        self.original
+            .as_ref()
+            .filter(|o| o.routed && self.drag.is_none())
+            .map(|o| o.id)
+    }
+}
 fn face(l: Layer) -> Face {
     if let Layer::Inner(n) = l {
         Face::Inner(n)

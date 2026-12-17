@@ -264,6 +264,7 @@ fn pushed_route_cannot_cross_or_hide_inside_a_foreign_fill() {
             push_obstacles: true,
             push_vias: false,
             loop_removal: Default::default(),
+            radius_um: None,
             auto_neck: false,
             remove_antennas: false,
             walkaround: false,

@@ -20,7 +20,9 @@ mod gloss;
 pub mod hierarchy;
 mod hug;
 mod neck;
+mod route_edit;
 pub use gloss::slide_vertices;
+pub use route_edit::RouteAction;
 mod copper_lock;
 pub mod kicad_project;
 pub mod library;
@@ -52,6 +54,7 @@ mod wire_slide;
 
 pub mod schematic_selection;
 pub mod unroute;
+pub mod unwind;
 pub mod wire_insert;
 
 pub mod sourcing;

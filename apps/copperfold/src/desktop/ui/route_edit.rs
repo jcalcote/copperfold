@@ -1,0 +1,285 @@
+use super::*;
+use eda_engine::RouteAction::{self, *};
+
+pub(super) struct Edit {
+    revision: Option<eda_model::ProjectRevision>,
+    ids: Vec<Id>,
+    segment: Option<usize>,
+    radius: f64,
+    action: RouteAction,
+}
+impl DesktopApp {
+    fn selected_routes(&self) -> Vec<Id> {
+        self.state
+            .as_ref()
+            .map(|s| {
+                s.pcb
+                    .tracks
+                    .iter()
+                    .filter(|t| self.selection.ids.contains(&t.id))
+                    .map(|t| t.id)
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+    fn change_routes(
+        &mut self,
+        ids: Vec<Id>,
+        action: RouteAction,
+        segment: Option<usize>,
+        radius_um: Option<u32>,
+    ) {
+        if ids.is_empty() {
+            self.status = "Select a routed track first".into();
+            return;
+        }
+        let before = self.revision;
+        if self.execute_result(Command::EditRoutes {
+            track_ids: ids,
+            action,
+            segment_index: segment,
+            radius_um,
+        }) {
+            self.status = if before == self.revision {
+                "No eligible changes on the selected routing"
+            } else {
+                match action {
+                    Gloss => "Selected tracks glossed",
+                    Retrace => "Applied preferred widths to selected routing",
+                    UnrouteSegment => "Segment removed · Ctrl+Z restores the connection",
+                    Round => "Tangent arcs placed · select an arc to edit",
+                    Teardrops => "Teardrops added as fixed copper · review after rerouting",
+                    RemoveTeardrops => "Terminal teardrops removed",
+                }
+            }
+            .into();
+        }
+    }
+    pub(super) fn route_actions(&mut self, ui: &mut egui::Ui, hit: Option<(Id, usize)>) {
+        let ids = hit.map_or_else(|| self.selected_routes(), |(id, _)| vec![id]);
+        let segment = hit.map(|(_, j)| j);
+        for (label, action) in [
+            (
+                if hit.is_some() {
+                    "Gloss Track"
+                } else {
+                    "Gloss Selected"
+                },
+                Gloss,
+            ),
+            (
+                if hit.is_some() {
+                    "Retrace Segment"
+                } else {
+                    "Retrace Selected"
+                },
+                Retrace,
+            ),
+            (
+                if hit.is_some() {
+                    "Round Following Corner…"
+                } else {
+                    "Round Selected Corners…"
+                },
+                Round,
+            ),
+            ("Un-Route Segment", UnrouteSegment),
+        ] {
+            if action == UnrouteSegment && hit.is_none() {
+                continue;
+            }
+            let enabled = !ids.is_empty()
+                && (action != Round
+                    || self.state.as_ref().is_some_and(|s| {
+                        s.pcb.tracks.iter().any(|t| {
+                            ids.contains(&t.id) && t.vertices.len() > segment.unwrap_or(0) + 2
+                        })
+                    }));
+            if ui.add_enabled(enabled, egui::Button::new(label)).clicked() {
+                if action == Round {
+                    self.route_edit = Some(Edit {
+                        revision: self.revision,
+                        ids,
+                        segment,
+                        radius: 0.5,
+                        action,
+                    });
+                } else {
+                    self.change_routes(ids, action, segment.filter(|_| action != Gloss), None);
+                }
+                ui.close();
+                return;
+            }
+        }
+    }
+    pub(super) fn teardrop_menu(&mut self, ui: &mut egui::Ui) {
+        let ids = self.selected_routes();
+        if ui.button("Teardrops…").clicked() {
+            self.route_edit = Some(Edit {
+                revision: self.revision,
+                ids,
+                segment: None,
+                radius: 0.5,
+                action: Teardrops,
+            });
+            ui.close();
+        }
+    }
+    pub(super) fn route_edit_dialog(&mut self, ctx: &egui::Context) {
+        let Some(mut edit) = self.route_edit.take() else {
+            return;
+        };
+        if edit.revision != self.revision {
+            self.status = "Board changed · select routing again".into();
+            return;
+        }
+        let mut accept = false;
+        let mut cancel = false;
+        let modal=egui::Modal::new(egui::Id::unique("edit tracks")).show(ctx,|ui|{
+            ui.set_width(350.);
+            if edit.action==Round{
+                ui.heading("Round Corners");
+                ui.horizontal(|ui|{ui.label("Radius");ui.add(egui::DragValue::new(&mut edit.radius).range(0.001..=1000.).speed(0.01).suffix(" mm"));});
+                ui.label("Trim straight runs and insert tangent copper arcs. If a corner cannot fit, the selection stays unchanged.");
+            }else{
+                ui.heading("Teardrops");
+                ui.horizontal(|ui|{
+                    ui.selectable_value(&mut edit.action,Teardrops,"Add");
+                    ui.selectable_value(&mut edit.action,RemoveTeardrops,"Remove");
+                });
+                ui.label("Centered pad and via ends · straight edges. Fixed regions stay in place when routes change.");
+                if edit.ids.is_empty() && ui.button("Use all unlocked tracks").clicked() && let Some(s)=&self.state{
+                    edit.ids=s.pcb.tracks.iter().filter(|t|!t.locked).map(|t|t.id).collect();
+                }
+            }
+            ui.label(format!("Tracks in scope · {}",edit.ids.len()));
+            ui.horizontal(|ui|{
+                accept=ui.add_enabled(!edit.ids.is_empty(),egui::Button::new("Apply")).clicked();
+                cancel=ui.button("Cancel").clicked();
+            });
+        });
+        if accept {
+            self.change_routes(
+                edit.ids,
+                edit.action,
+                edit.segment,
+                (edit.action == Round).then(|| (edit.radius * 1000.).round() as u32),
+            );
+        } else if !(cancel || modal.should_close()) {
+            self.route_edit = Some(edit)
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Front {
+    pub revision: Option<eda_model::ProjectRevision>,
+    pub edges: Vec<eda_engine::unwind::Pick>,
+}
+impl DesktopApp {
+    pub(super) fn paint_unwind(&self, p: &egui::Painter, s: &ProjectState, v: &View) {
+        if self.revision != self.unwind.revision || self.dragging || self.tool != Tool::Select {
+            return;
+        }
+        for hit in &self.unwind.edges {
+            if !self.selection.ids.contains(&hit.object_id) {
+                continue;
+            }
+            if let Some(t) = s
+                .pcb
+                .tracks
+                .iter()
+                .find(|t| t.id == hit.object_id && self.layer_shown(t.layer))
+                && let Some(edge) = t.vertices.windows(2).nth(hit.segment_index)
+            {
+                p.line_segment(
+                    [v.screen(edge[0]), v.screen(edge[1])],
+                    Stroke::new(2., Color32::WHITE),
+                );
+            }
+            if let Some(o) = s.pcb.board.primitives.iter().find(|o| {
+                o.arc() && o.id == hit.object_id && o.layers() & self.pcb_options().visible() != 0
+            }) {
+                p.add(egui::Shape::line(
+                    o.path().into_iter().map(|q| v.screen(q)).collect(),
+                    Stroke::new(3., Color32::YELLOW),
+                ));
+            }
+        }
+    }
+    pub(super) fn unwind_keys(&mut self, ui: &mut egui::Ui) -> bool {
+        use eda_engine::unwind::{Pick, Removed};
+        if self.tab != Tab::Pcb
+            || self.tool != Tool::Select
+            || self.dragging
+            || ui.ctx().egui_wants_keyboard_input()
+            || (self.selection.ids.is_empty() && self.primitive.selected_arc().is_none())
+            || self.drc_dialog
+            || self.net_status_open
+        {
+            return false;
+        }
+        let both = ui.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::Delete));
+        if !both && !ui.input(|i| i.modifiers.is_none() && i.key_pressed(egui::Key::Backspace)) {
+            return false;
+        }
+        let Some(s) = &self.state else { return true };
+        let mut picks = Vec::new();
+        if self.selection.ids.is_empty()
+            && let Some(id) = self.primitive.selected_arc()
+        {
+            picks.push(Pick {
+                object_id: id,
+                segment_index: 0,
+            });
+        }
+        for &id in &self.selection.ids {
+            if let Some(t) = s.pcb.tracks.iter().find(|t| t.id == id) {
+                let first = picks.len();
+                if self.unwind.revision == self.revision {
+                    picks.extend(
+                        self.unwind
+                            .edges
+                            .iter()
+                            .filter(|p| p.object_id == id)
+                            .copied(),
+                    );
+                }
+                if picks.len() > first {
+                    continue;
+                }
+                if t.vertices.len() != 2 {
+                    self.status = "Click the segment to unwind first".into();
+                    return true;
+                }
+            }
+            picks.push(Pick {
+                object_id: id,
+                segment_index: 0,
+            });
+        }
+        let removed = Removed::capture(s, &picks);
+        if self.execute_result(Command::UnwindRoutes {
+            picks,
+            both_directions: both,
+        }) && let Some(s) = &self.state
+        {
+            self.primitive = Default::default();
+            self.unwind = Front {
+                revision: self.revision,
+                edges: removed.next(s),
+            };
+            self.selection.replace(None);
+            for p in &self.unwind.edges {
+                if !self.selection.ids.contains(&p.object_id) {
+                    self.selection.ids.push(p.object_id)
+                }
+            }
+            self.status = format!(
+                "Unwound routing · {} adjacent edges selected · Ctrl+Z restores",
+                self.unwind.edges.len()
+            );
+        }
+        true
+    }
+}

@@ -219,10 +219,21 @@ impl DesktopApp {
         egui::ComboBox::from_label("Corner style")
             .selected_text(self.corner_style.label())
             .show_ui(ui, |ui| {
-                for mode in CornerStyle::ALL {
+                for mode in CornerStyle::ROUTING {
                     ui.selectable_value(&mut self.corner_style, mode, mode.label());
                 }
             });
+        if self.corner_style.curved() {
+            ui.horizontal(|ui| {
+                ui.label("Bend radius");
+                ui.add(
+                    egui::DragValue::new(&mut self.radius_mm)
+                        .range(0.001..=1000.)
+                        .speed(0.01)
+                        .suffix(" mm"),
+                );
+            });
+        }
         ui.weak("Shift+Space changes style");
         if self.corner_style != CornerStyle::AnyAngle {
             ui.weak("Space reverses the bend");

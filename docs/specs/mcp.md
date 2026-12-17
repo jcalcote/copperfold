@@ -143,3 +143,9 @@ See the [physical rules contract](physical-rules.md#shared-interface-and-limits)
 ### Local routing options · 2026-12-17
 
 Both route commit tools accept optional boolean `auto_neck`. A leg can produce multiple tracks without adding vias. For slide, supply `hug_at` at pickup with `push_obstacles` and `push_first` true to match desktop Push fallback. Both new switches default to false. Explicit commands never substitute an earlier pointer position. See [routing](pcb-routing.md#local-routing-assistance--2026-12-17).
+
+### Selected routing · 2026-12-17
+
+- Pass positive integer `radius_um` to either commit tool for tangent arcs within each constant-width leg. Omit for straight segments. A failed fit rejects the command.
+- `eda.pcb_edit_routes` takes expected_revision, track_ids and action. Use gloss, retrace, round (with radius_um), teardrops, remove_teardrops or unroute_segment. A zero-based segment_index on one track is required for unroute_segment and optional for retrace or round. Round then selects the corner after the picked edge. Inspect the refreshed document after splits.
+- `eda.pcb_unwind_routes` takes expected_revision, picks (object_id and segment_index per edge), and both_directions. Use index zero for a routed arc or via. False requires a single free end with exactly one contact. True removes the explicit picks together. The desktop selects the next touching edges locally. Locks and via testpoints are protected.

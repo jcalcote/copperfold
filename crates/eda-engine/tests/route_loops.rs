@@ -45,6 +45,7 @@ fn detour(s: &ProjectState, mode: LoopRemoval) -> Command {
                 unit: Unit::Native,
             })
             .collect(),
+        radius_um: None,
         auto_neck: false,
         remove_antennas: false,
         loop_removal: mode,
