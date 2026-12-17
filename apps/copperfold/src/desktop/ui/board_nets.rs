@@ -169,29 +169,43 @@ impl DesktopApp {
         };
         let mut pick = None;
         let dialog = egui::Modal::new(egui::Id::unique("select_net_name")).show(ctx, |ui| {
-            ui.heading("Net Name");
-            let edit =
-                ui.add(egui::TextEdit::singleline(query).hint_text("Net name or ? for all nets"));
+            let components = self.tool == Tool::UnrouteComponent;
+            ui.heading(if components { "Designator" } else { "Net Name" });
+            let edit = ui.add(egui::TextEdit::singleline(query).hint_text(if components {
+                "Designator or ? for all components"
+            } else {
+                "Net name or ? for all nets"
+            }));
             if ctx.memory(|m| m.focused().is_none()) {
                 edit.request_focus();
             }
             let q = query.trim().to_lowercase();
-            let mut nets: Vec<_> = state
-                .pcb
-                .nets
-                .iter()
-                .filter(|n| q == "?" || n.name.to_lowercase().contains(&q))
-                .collect();
-            nets.sort_by_key(|n| &n.name);
+            let mut choices: Vec<(Id, &str)> = if components {
+                state
+                    .pcb
+                    .components
+                    .iter()
+                    .map(|c| (c.id, c.designator.as_str()))
+                    .collect()
+            } else {
+                state
+                    .pcb
+                    .nets
+                    .iter()
+                    .map(|n| (n.id, n.name.as_str()))
+                    .collect()
+            };
+            choices.retain(|(_, name)| q == "?" || name.to_lowercase().contains(&q));
+            choices.sort_by_key(|(_, name)| *name);
             let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
             egui::ScrollArea::vertical()
                 .max_height(240.)
                 .show(ui, |ui| {
-                    for n in &nets {
-                        if ui.button(&n.name).clicked()
-                            || (enter && (nets.len() == 1 || n.name.eq_ignore_ascii_case(&q)))
+                    for &(id, name) in &choices {
+                        if ui.button(name).clicked()
+                            || (enter && (choices.len() == 1 || name.eq_ignore_ascii_case(&q)))
                         {
-                            pick = Some(n.id);
+                            pick = Some(id);
                         }
                     }
                 });
@@ -203,6 +217,7 @@ impl DesktopApp {
             self.net_name_query = None;
             match self.tool {
                 Tool::Unroute => self.request_unroute(Some(id)),
+                Tool::UnrouteComponent => self.request_component_unroute(id),
                 Tool::CleanNet => self.clean_tracks(Some(id)),
                 _ => self.select_net_ids(HashSet::from([id])),
             }

@@ -73,6 +73,7 @@ impl Command {
             Self::SetBoardOutline { .. } => "Edit board shape",
             Self::MoveBoard { .. } => "Move board",
             Self::SetViaDrills { .. } => "Set via drills",
+            Self::UnrouteComponent { .. } => "Unroute component",
             Self::UnrouteConnection { .. } => "Unroute connection",
             Self::SetCopperLocked { .. } => "Change copper lock",
             Self::SetPreserveLoops { .. } => "Change loop protection",

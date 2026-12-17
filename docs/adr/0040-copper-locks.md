@@ -8,4 +8,4 @@ Exclude locked objects from displacement candidates and automatic removal. Compa
 
 Keep direct selection for inspection. Confirm an unlock separately from the next move so the design can be inspected or relocked without an unintended drag. See the [interaction and reference](../specs/pcb-routing.md#lock-routed-copper).
 
-2026-12-16 amendment. [Board and net un-routing](../specs/pcb-routing.md#clean-and-un-route-nets) may include locked objects only on explicit request for the current revision. The command removes those objects atomically. Undo restores their locks. Cleaning exact duplicates never requires an override and always preserves the locked copies.
+2026-12-16 amendment. [Board, net, component and single-connection un-routing](../specs/pcb-routing.md#clean-and-un-route-nets) may include locked objects only on explicit request for the current revision. The command removes those objects atomically. Undo restores their locks. Cleaning exact duplicates never requires an override and always preserves the locked copies.

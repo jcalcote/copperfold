@@ -205,6 +205,7 @@ fn branch_tap_preserves_trunk_and_partial_trunk_keeps_identity() {
         .execute(
             e.revision(),
             Command::UnrouteConnection {
+                include_locked: None,
                 object_id: trunk.id,
                 position: coord(point(6., 3.)),
                 layer: top,
@@ -371,6 +372,7 @@ fn crossing_without_a_pickable_branch_node_preserves_copper() {
         e.execute(
             e.revision(),
             Command::UnrouteConnection {
+                include_locked: None,
                 object_id: trunk.id,
                 position: coord(point(6., 3.)),
                 layer: top
@@ -379,4 +381,196 @@ fn crossing_without_a_pickable_branch_node_preserves_copper() {
         .is_err()
     );
     assert_eq!(e.snapshot().pcb, s.pcb);
+}
+
+#[test]
+fn component_unroute_stops_mid_record_at_a_remote_pad_and_retains_the_tail() {
+    let mut s = routed();
+    let j1 = s
+        .pcb
+        .components
+        .iter()
+        .find(|c| c.designator == "J1")
+        .unwrap()
+        .id;
+    s.pcb.tracks.truncate(1);
+    s.pcb.vias.clear();
+    let t = &mut s.pcb.tracks[0];
+    let id = t.id;
+    let [start, pad] = [t.vertices[0], t.vertices[1]];
+    let tip = Point::new(pad.x + mm(2.), pad.y);
+    t.vertices[1] = tip;
+    let plan = unroute::component(&s, j1).unwrap();
+    assert_eq!(plan.intervals.len(), 1);
+    assert_eq!(plan.intervals[0].ends, [start, pad]);
+    let mut engine = Engine::new(s.clone());
+    let tx = engine
+        .execute(
+            engine.revision(),
+            Command::UnrouteComponent {
+                component_id: j1,
+                include_locked: false,
+            },
+        )
+        .unwrap()
+        .transaction_id
+        .unwrap();
+    let result = &engine.snapshot().pcb;
+    assert_eq!(result.tracks.len(), 1);
+    assert_eq!(result.tracks[0].id, id);
+    assert_eq!(result.tracks[0].vertices, [pad, tip]);
+    assert_eq!(result.pads, s.pcb.pads);
+    assert_eq!(result.nets, s.pcb.nets);
+    engine
+        .execute(engine.revision(), Command::Undo { transaction_id: tx })
+        .unwrap();
+    assert_eq!(engine.snapshot().pcb.tracks, s.pcb.tracks);
+}
+
+#[test]
+fn component_unroute_follows_a_branched_via_and_respects_locked_objects() {
+    let mut s = routed();
+    let j1 = s
+        .pcb
+        .components
+        .iter()
+        .find(|c| c.designator == "J1")
+        .unwrap()
+        .id;
+    let net = s.pcb.tracks[0].net_id;
+    let mut via = s.pcb.vias[0].clone();
+    via.net_id = net;
+    via.position = point(5., 12.);
+    via.locked = true;
+    s.pcb.vias = vec![via.clone()];
+    let mut arm = track(net, Layer::BottomCopper, &[(5., 12.), (5., 7.)]);
+    arm.locked = true;
+    s.pcb.tracks = vec![
+        track(net, Layer::TopCopper, &[(3., 12.), (8., 12.)]),
+        arm.clone(),
+    ];
+    let plan = unroute::component(&s, j1).unwrap();
+    assert_eq!(plan.intervals.len(), 3);
+    assert_eq!(plan.vias, [via.id]);
+    assert_eq!(plan.locked_count(&s.pcb), 2);
+    let mut engine = Engine::new(s.clone());
+    let cmd = |include_locked| Command::UnrouteComponent {
+        component_id: j1,
+        include_locked,
+    };
+    let tx = engine
+        .execute(engine.revision(), cmd(false))
+        .unwrap()
+        .transaction_id
+        .unwrap();
+    assert_eq!(engine.snapshot().pcb.tracks, [arm]);
+    assert_eq!(engine.snapshot().pcb.vias, [via]);
+    engine
+        .execute(engine.revision(), Command::Undo { transaction_id: tx })
+        .unwrap();
+    engine.execute(engine.revision(), cmd(true)).unwrap();
+    assert!(engine.snapshot().pcb.tracks.is_empty());
+    assert!(engine.snapshot().pcb.vias.is_empty());
+}
+
+#[test]
+fn locked_connection_requires_explicit_authorization() {
+    let mut s = routed();
+    s.pcb.tracks[0].locked = true;
+    let t = &s.pcb.tracks[0];
+    let cmd = |include_locked| Command::UnrouteConnection {
+        object_id: t.id,
+        layer: t.layer,
+        position: coord(t.vertices[0]),
+        include_locked,
+    };
+    let mut e = Engine::new(s.clone());
+    let rev = e.revision();
+    assert!(e.execute(rev, cmd(None)).is_err());
+    assert!(
+        e.execute(rev, cmd(Some(false)))
+            .unwrap()
+            .transaction_id
+            .is_none()
+    );
+    assert_eq!(e.revision(), rev);
+    let tx = e
+        .execute(rev, cmd(Some(true)))
+        .unwrap()
+        .transaction_id
+        .unwrap();
+    assert_eq!(e.snapshot().pcb.tracks, s.pcb.tracks[1..]);
+    e.execute(e.revision(), Command::Undo { transaction_id: tx })
+        .unwrap();
+    assert_eq!(e.snapshot().pcb.tracks, s.pcb.tracks);
+}
+
+#[test]
+fn every_power_io_package_has_a_scoped_component_unroute_preview() {
+    let s = routed();
+    let mut failed = Vec::new();
+    for c in &s.pcb.components {
+        let nets: std::collections::HashSet<_> = s
+            .pcb
+            .pads
+            .iter()
+            .filter(|p| p.component_id == c.id)
+            .filter_map(|p| p.net_id)
+            .collect();
+        let Ok(plan) = unroute::component(&s, c.id) else {
+            failed.push(&c.designator);
+            continue;
+        };
+        if plan.intervals.is_empty() {
+            failed.push(&c.designator);
+            continue;
+        }
+        let mut engine = Engine::new(s.clone());
+        let tx = engine
+            .execute(
+                engine.revision(),
+                Command::UnrouteComponent {
+                    component_id: c.id,
+                    include_locked: false,
+                },
+            )
+            .unwrap()
+            .transaction_id
+            .unwrap();
+        for t in s.pcb.tracks.iter().filter(|t| !nets.contains(&t.net_id)) {
+            assert!(engine.snapshot().pcb.tracks.contains(t));
+        }
+        for v in s.pcb.vias.iter().filter(|v| !nets.contains(&v.net_id)) {
+            assert!(engine.snapshot().pcb.vias.contains(v));
+        }
+        engine
+            .execute(engine.revision(), Command::Undo { transaction_id: tx })
+            .unwrap();
+        assert_eq!(engine.snapshot().pcb.tracks, s.pcb.tracks);
+        assert_eq!(engine.snapshot().pcb.vias, s.pcb.vias);
+    }
+    assert!(failed.is_empty(), "{failed:?}");
+}
+
+#[test]
+fn component_unroute_includes_the_last_bend_into_a_pad_without_following_other_arms() {
+    let s = routed();
+    let id = s
+        .pcb
+        .components
+        .iter()
+        .find(|c| c.designator == "U1")
+        .unwrap()
+        .id;
+    let plan = unroute::component(&s, id).unwrap();
+    // U1's ground leg touches C1's land at its elbow, then runs to its
+    // center. Both intervals belong to U1, the other GND arms stay.
+    let ground = s.pcb.tracks[19].id;
+    assert_eq!(
+        plan.intervals.iter().filter(|e| e.track == ground).count(),
+        2
+    );
+    for t in [&s.pcb.tracks[17], &s.pcb.tracks[18]] {
+        assert!(!plan.intervals.iter().any(|e| e.track == t.id));
+    }
 }

@@ -7,6 +7,13 @@ fn name(state: &ProjectState, net: Option<Id>) -> &str {
         .map_or("all nets", |n| &n.name)
 }
 
+pub(super) struct Pending {
+    revision: ProjectRevision,
+    command: Command,
+    scope: String,
+    locked: usize,
+    total: usize,
+}
 impl DesktopApp {
     pub(super) fn clean_tracks(&mut self, net_id: Option<Id>) {
         let Some(s) = &self.state else { return };
@@ -19,57 +26,128 @@ impl DesktopApp {
         }
     }
 
-    pub(super) fn request_unroute(&mut self, net: Option<Id>) {
-        let (Some(s), Some(rev)) = (&self.state, self.revision) else {
-            return;
-        };
-        if routing(&s.pcb, net, true).locked > 0 {
-            self.unroute_pending = Some((rev, net));
-        } else {
-            self.clear_routing(net, false);
+    pub(super) fn component_at(&self, s: &ProjectState, v: &View, pos: Pos2) -> Option<Id> {
+        let hits = self.pick_candidates(s, v, pos);
+        hits.iter()
+            .find_map(|(id, _)| s.pcb.components.iter().find(|c| c.id == *id).map(|c| c.id))
+            .or_else(|| {
+                hits.iter().find_map(|(id, _)| {
+                    s.pcb
+                        .pads
+                        .iter()
+                        .find(|p| p.id == *id)
+                        .map(|p| p.component_id)
+                })
+            })
+    }
+
+    pub(super) fn request_component_unroute(&mut self, id: Id) {
+        let Some(s) = &self.state else { return };
+        match eda_engine::unroute::component(s, id) {
+            Ok(plan) => self.request_plan(
+                Command::UnrouteComponent {
+                    component_id: id,
+                    include_locked: false,
+                },
+                &plan,
+            ),
+            Err(err) => self.status = err.to_string(),
         }
     }
 
-    fn clear_routing(&mut self, net: Option<Id>, include_locked: bool) {
+    pub(super) fn request_unroute(&mut self, net: Option<Id>) {
         let Some(s) = &self.state else { return };
-        let result = routing(&s.pcb, net, include_locked);
-        let scope = name(s, net).to_owned();
+        let result = routing(&s.pcb, net, true);
         let command = match net {
             Some(net_id) => Command::UnrouteNet {
                 net_id,
-                include_locked: Some(include_locked),
+                include_locked: Some(false),
             },
-            None => Command::UnrouteAll { include_locked },
+            None => Command::UnrouteAll {
+                include_locked: false,
+            },
         };
-        if result.ids.is_empty() {
-            self.status = format!("No removable routing on {scope}");
-        } else if self.execute_result(command) {
+        self.begin_removal(
+            command,
+            name(s, net).to_owned(),
+            result.locked,
+            result.ids.len(),
+        );
+    }
+    fn request_plan(&mut self, command: Command, plan: &eda_engine::unroute::Connection) {
+        let Some(s) = &self.state else { return };
+        let scope = if let Command::UnrouteComponent { component_id, .. } = &command {
+            s.pcb
+                .components
+                .iter()
+                .find(|c| c.id == *component_id)
+                .map_or("component", |c| c.designator.as_str())
+        } else {
+            "connection"
+        };
+        self.begin_removal(
+            command,
+            scope.to_owned(),
+            plan.locked_count(&s.pcb),
+            plan.track_count() + plan.vias.len(),
+        );
+    }
+    fn begin_removal(&mut self, command: Command, scope: String, locked: usize, total: usize) {
+        let Some(revision) = self.revision else {
+            return;
+        };
+        let request = Pending {
+            command,
+            scope,
+            revision,
+            locked,
+            total,
+        };
+        if locked > 0 {
+            self.unroute_pending = Some(request);
+        } else {
+            self.clear_routing(request, false);
+        }
+    }
+    fn clear_routing(&mut self, mut request: Pending, include: bool) {
+        if include {
+            match &mut request.command {
+                Command::UnrouteNet { include_locked, .. }
+                | Command::UnrouteConnection { include_locked, .. } => *include_locked = Some(true),
+                Command::UnrouteAll { include_locked }
+                | Command::UnrouteComponent { include_locked, .. } => *include_locked = true,
+                _ => return,
+            }
+        }
+        let count = if include {
+            request.total
+        } else {
+            request.total - request.locked
+        };
+        if count == 0 {
+            self.status = format!("No removable routing on {}", request.scope);
+        } else if self.execute_result(request.command) {
+            self.selection.replace(None);
             self.status = format!(
-                "Un-routed {scope} · {} tracks · {} vias",
-                result.tracks,
-                result.ids.len() - result.tracks
+                "Un-routed {} · {} routing objects changed",
+                request.scope, count
             );
         }
     }
-
     pub(super) fn unroute_dialog(&mut self, ctx: &egui::Context) {
-        let Some((revision, net)) = self.unroute_pending else {
+        let Some(request) = self.unroute_pending.take() else {
             return;
         };
-        if Some(revision) != self.revision || self.tab != Tab::Pcb {
-            self.unroute_pending = None;
+        if Some(request.revision) != self.revision || self.tab != Tab::Pcb {
             self.status = "Board changed · choose routing again".into();
             return;
         }
-        let Some(s) = &self.state else { return };
-        let result = routing(&s.pcb, net, true);
         let mut choice = None;
         let modal = egui::Modal::new(egui::Id::unique("locked_unroute")).show(ctx, |ui| {
-            ui.heading(format!("Un-Route {}", name(s, net)));
+            ui.heading(format!("Un-Route {}", request.scope));
             ui.label(format!(
                 "{} of {} routing objects are locked.",
-                result.locked,
-                result.ids.len()
+                request.locked, request.total
             ));
             ui.label("Include locked copper in this operation?");
             ui.horizontal(|ui| {
@@ -85,11 +163,89 @@ impl DesktopApp {
             });
         });
         if let Some(include) = choice {
-            self.unroute_pending = None;
-            self.clear_routing(net, include);
+            self.clear_routing(request, include);
         } else if modal.should_close() {
-            self.unroute_pending = None;
             self.status = "Un-Route canceled".into();
+        } else {
+            self.unroute_pending = Some(request);
+        }
+    }
+
+    pub(super) fn unroute_canvas(
+        &mut self,
+        r: &egui::Response,
+        p: &egui::Painter,
+        v: &View,
+        s: &ProjectState,
+    ) {
+        if self.unroute_pending.is_some() || self.net_name_query.is_some() {
+            return;
+        }
+        if r.secondary_clicked() {
+            self.reset_editor_interaction();
+            return;
+        }
+        let Some(at) = r.hover_pos() else { return };
+        r.ctx.set_cursor_icon(egui::CursorIcon::Crosshair);
+        let accept = r.clicked() || r.ctx.input(|i| i.key_pressed(egui::Key::Enter));
+        let (plan, command, name) = if self.tool == Tool::UnrouteComponent {
+            let Some(id) = self.component_at(s, v, at) else {
+                if accept {
+                    self.net_name_query = Some(String::new());
+                }
+                return;
+            };
+            let name = s
+                .pcb
+                .components
+                .iter()
+                .find(|c| c.id == id)
+                .map_or("component", |c| c.designator.as_str());
+            (
+                eda_engine::unroute::component(s, id).ok(),
+                Command::UnrouteComponent {
+                    component_id: id,
+                    include_locked: false,
+                },
+                name,
+            )
+        } else {
+            let Some(hit) = self.route_target(s, v, at) else {
+                return;
+            };
+            (
+                eda_engine::unroute::connection(s, hit.object, hit.position, self.layer),
+                Command::UnrouteConnection {
+                    object_id: hit.object,
+                    position: coordinate(hit.position),
+                    layer: self.layer,
+                    include_locked: Some(false),
+                },
+                "connection",
+            )
+        };
+        let Some(plan) = plan else {
+            connection_hint(p, r.rect, at, "No unambiguous routed connection here");
+            return;
+        };
+        for piece in &plan.intervals {
+            p.line_segment(
+                piece.ends.map(|pt| v.screen(pt)),
+                Stroke::new(3., Color32::YELLOW),
+            );
+        }
+        for via in s.pcb.vias.iter().filter(|v| plan.vias.contains(&v.id)) {
+            p.circle_stroke(v.screen(via.position), 6., Stroke::new(2., Color32::YELLOW));
+        }
+        let message = format!(
+            "Un-route {name} · {} tracks · {} vias · {} locked",
+            plan.track_count(),
+            plan.vias.len(),
+            plan.locked_count(&s.pcb)
+        );
+        connection_hint(p, r.rect, at, &message);
+        if accept {
+            self.request_plan(command, &plan);
         }
     }
 

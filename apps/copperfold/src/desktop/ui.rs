@@ -209,6 +209,7 @@ enum Tool {
     Route,
     Unroute,
     UnrouteConnection,
+    UnrouteComponent,
     CleanNet,
     Measure,
     MeasurePrimitives,
@@ -505,7 +506,7 @@ pub struct DesktopApp {
     sch_nets: schematic_nets::NetNavigator,
     board_net_search: String,
     net_name_query: Option<String>,
-    unroute_pending: Option<(ProjectRevision, Option<Id>)>,
+    unroute_pending: Option<net_tools::Pending>,
     styles: Option<symbol_styles::Styles>,
     colors: colors::Colors,
     highlight_net: Option<Id>,
@@ -1607,6 +1608,12 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                         if ui.button("All").clicked(){
                             self.reset_editor_interaction();
                             self.request_unroute(None);
+                            ui.close();
+                        }
+                        if ui.button("Component").clicked(){
+                            self.reset_editor_interaction();
+                            self.tool=Tool::UnrouteComponent;
+                            self.status="Pick a component or click empty space for designators · Esc to finish".into();
                             ui.close();
                         }
                         if ui.button("Connection").clicked() {
@@ -4654,52 +4661,8 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
             self.net_tool_canvas(&response, &painter, &view, &state);
             return;
         }
-        if self.tool == Tool::UnrouteConnection {
-            if response.secondary_clicked() {
-                self.tool = Tool::Select;
-                return;
-            }
-            if let Some(pointer) = response.hover_pos()
-                && let Some(hit) = self.route_target(&state, &view, pointer)
-            {
-                if let Some(plan) =
-                    eda_engine::unroute::connection(&state, hit.object, hit.position, self.layer)
-                {
-                    for piece in &plan.intervals {
-                        painter.line_segment(
-                            piece.ends.map(|p| view.screen(p)),
-                            Stroke::new(3., Color32::YELLOW),
-                        );
-                    }
-                    for via in state.pcb.vias.iter().filter(|v| plan.vias.contains(&v.id)) {
-                        painter.circle_stroke(
-                            view.screen(via.position),
-                            6.,
-                            Stroke::new(2., Color32::YELLOW),
-                        );
-                    }
-                    let message = format!(
-                        "Un-route connection · tracks: {} · vias: {}",
-                        plan.track_count(),
-                        plan.vias.len()
-                    );
-                    connection_hint(&painter, rect, pointer, &message);
-                    if response.clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                        self.execute(Command::UnrouteConnection {
-                            object_id: hit.object,
-                            position: coordinate(hit.position),
-                            layer: self.layer,
-                        });
-                    }
-                } else {
-                    connection_hint(
-                        &painter,
-                        rect,
-                        pointer,
-                        "No unambiguous routed connection here",
-                    );
-                }
-            }
+        if matches!(self.tool, Tool::UnrouteConnection | Tool::UnrouteComponent) {
+            self.unroute_canvas(&response, &painter, &view, &state);
             return;
         }
         if paused || self.command_help {

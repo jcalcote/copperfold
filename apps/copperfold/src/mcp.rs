@@ -190,8 +190,14 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
     if tool == "eda.pcb_clean_nets" {
         properties.insert("net_id".into(),json!({"type":"string","format":"uuid","description":"Limit to this net. Omit to clean all nets."}));
     }
-    if matches!(tool, "eda.pcb_unroute_net" | "eda.pcb_unroute_all") {
-        properties.insert("include_locked".into(),json!({"type":"boolean","description":"Explicit true removes locked routing too. False keeps it. Omission skips locks for All and rejects a locked single net."}));
+    if matches!(
+        tool,
+        "eda.pcb_unroute_net"
+            | "eda.pcb_unroute_all"
+            | "eda.pcb_unroute_connection"
+            | "eda.pcb_unroute_component"
+    ) {
+        properties.insert("include_locked".into(),json!({"type":"boolean","description":"Explicit true removes locked routing too. False keeps it. Omission skips locks for All and Component and rejects locked Net and Connection edits."}));
     }
     if tool == "eda.pcb_commit_route_with_vias" {
         properties.insert("legs".into(),json!({"type":"array","minItems":2,"items":{
@@ -337,6 +343,7 @@ fn definitions() -> Vec<Tool> {
         ("eda.pcb_set_board_outline","Replace the perimeter with one simple straight-edged polygon.",vec!["expected_revision","vertices"]),
         ("eda.pcb_move_board","Translate the board and on-board design objects together.",vec!["expected_revision","offset"]),
         ("eda.pcb_set_via_drills","Change the drill size of a group of vias while retaining every copper diameter.",vec!["expected_revision","via_ids","drill","unit"]),
+        ("eda.pcb_unroute_component","Remove component connections up to the next pads, preserving locked objects by default.",vec!["expected_revision","component_id"]),
         ("eda.pcb_unroute_connection","Remove one connection at the picked track, via or pad; stop at pads and branches.",vec!["expected_revision","object_id","position","layer"]),
         ("eda.pcb_set_copper_locked","Lock or unlock the geometry of the specified PCB tracks and vias.",vec!["expected_revision","object_ids","enabled"]),
         ("eda.pcb_set_preserve_loops","Protect parallel copper on a PCB net from automatic loop removal.",vec!["expected_revision","net_id","enabled"]),
@@ -613,6 +620,7 @@ impl EdaMcp {
                     "eda.pcb_set_board_outline" => "set_board_outline",
                     "eda.pcb_move_board" => "move_board",
                     "eda.pcb_set_via_drills" => "set_via_drills",
+                    "eda.pcb_unroute_component" => "unroute_component",
                     "eda.pcb_unroute_connection" => "unroute_connection",
                     "eda.pcb_set_copper_locked" => "set_copper_locked",
                     "eda.pcb_set_preserve_loops" => "set_preserve_loops",

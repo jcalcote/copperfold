@@ -327,7 +327,14 @@ pub enum Command {
         drill: String,
         unit: Unit,
     },
+    UnrouteComponent {
+        component_id: Id,
+        #[serde(default)]
+        include_locked: bool,
+    },
     UnrouteConnection {
+        #[serde(default)]
+        include_locked: Option<bool>,
         object_id: Id,
         position: Coordinate,
         layer: Layer,
@@ -998,6 +1005,12 @@ impl Engine {
             &command,
             Command::UnrouteAll {
                 include_locked: true
+            } | Command::UnrouteComponent {
+                include_locked: true,
+                ..
+            } | Command::UnrouteConnection {
+                include_locked: Some(true),
+                ..
             } | Command::UnrouteNet {
                 include_locked: Some(true),
                 ..
@@ -1979,6 +1992,21 @@ fn finish_route(
     Err(crate::copper_lock::describe(&state.pcb, last))
 }
 
+fn apply_unroute(
+    state: &mut ProjectState,
+    mut plan: crate::unroute::Connection,
+    keep_locked: bool,
+) -> Result<ApplyEffects, EngineError> {
+    if keep_locked {
+        plan.keep_locked(&state.pcb);
+    }
+    if plan.track_count() == 0 && plan.vias.is_empty() {
+        return Ok((vec![], vec![], vec![]));
+    }
+    let changed = plan.apply(state);
+    Ok((changed, vec![state.pcb.id], vec![]))
+}
+
 fn edit_members<T>(
     items: &mut [T],
     ids: Vec<Id>,
@@ -2669,11 +2697,18 @@ fn apply_with_options(
             object_id,
             position,
             layer,
+            include_locked,
         } => {
             let plan = crate::unroute::connection(state, object_id, position.to_native()?, layer)
                 .ok_or(EngineError::InvalidCopperSelection)?;
-            let changed = plan.apply(state);
-            Ok((changed, vec![state.pcb.id], vec![]))
+            apply_unroute(state, plan, include_locked == Some(false))
+        }
+        Command::UnrouteComponent {
+            component_id,
+            include_locked,
+        } => {
+            let plan = crate::unroute::component(state, component_id)?;
+            apply_unroute(state, plan, !include_locked)
         }
         Command::SetCopperLocked {
             object_ids,

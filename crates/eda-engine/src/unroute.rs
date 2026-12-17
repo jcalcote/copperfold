@@ -430,14 +430,47 @@ fn trace(
         }
     }
     let touched: HashSet<_> = intervals.iter().map(|p| p.track).collect();
-    if state
-        .pcb
-        .tracks
-        .iter()
-        .any(|t| t.locked && touched.contains(&t.id))
+    if terminals.is_some()
+        && state
+            .pcb
+            .tracks
+            .iter()
+            .any(|t| t.locked && touched.contains(&t.id))
     {
         return None;
     }
+    let remaining = surviving_runs(pieces, &removed, touched);
+    let vias: Vec<_> = vias
+        .iter()
+        .filter(|v| !terminals.is_some_and(|ends| ends.iter().any(|e| e.0 == v.position)))
+        .filter(|v| {
+            neighbors
+                .get(&(v.position, v.layer_mask & 3))
+                .is_some_and(|arms| arms.iter().all(|i| removed.contains(i)))
+        })
+        .map(|v| v.id)
+        .collect();
+    if terminals.is_some()
+        && state
+            .pcb
+            .vias
+            .iter()
+            .any(|v| v.locked && vias.contains(&v.id))
+    {
+        return None;
+    }
+    Some(Connection {
+        intervals,
+        vias,
+        remaining,
+    })
+}
+
+fn surviving_runs(
+    pieces: &[Interval],
+    removed: &HashSet<usize>,
+    touched: HashSet<Id>,
+) -> HashMap<Id, Vec<Vec<Point>>> {
     let mut remaining = HashMap::new();
     for id in touched {
         let mut runs = Vec::new();
@@ -459,32 +492,38 @@ fn trace(
         }
         remaining.insert(id, runs);
     }
-    let vias: Vec<_> = vias
-        .iter()
-        .filter(|v| !terminals.is_some_and(|ends| ends.iter().any(|e| e.0 == v.position)))
-        .filter(|v| {
-            neighbors
-                .get(&(v.position, v.layer_mask & 3))
-                .is_some_and(|arms| arms.iter().all(|i| removed.contains(i)))
-        })
-        .map(|v| v.id)
-        .collect();
-    if state
-        .pcb
-        .vias
-        .iter()
-        .any(|v| v.locked && vias.contains(&v.id))
-    {
-        return None;
-    }
-    Some(Connection {
-        intervals,
-        vias,
-        remaining,
-    })
+    remaining
 }
 
 impl Connection {
+    pub fn locked_count(&self, board: &eda_model::Pcb) -> usize {
+        board
+            .tracks
+            .iter()
+            .filter(|t| t.locked && self.remaining.contains_key(&t.id))
+            .count()
+            + board
+                .vias
+                .iter()
+                .filter(|v| v.locked && self.vias.contains(&v.id))
+                .count()
+    }
+
+    pub(crate) fn keep_locked(&mut self, board: &eda_model::Pcb) {
+        for t in board.tracks.iter().filter(|t| t.locked) {
+            self.remaining.remove(&t.id);
+        }
+        self.intervals
+            .retain(|e| self.remaining.contains_key(&e.track));
+        let locked: HashSet<_> = board
+            .vias
+            .iter()
+            .filter(|v| v.locked)
+            .map(|v| v.id)
+            .collect();
+        self.vias.retain(|id| !locked.contains(id));
+    }
+
     pub fn track_count(&self) -> usize {
         self.remaining.len()
     }
@@ -591,4 +630,145 @@ pub fn routing(pcb: &eda_model::Pcb, net: Option<Id>, include_locked: bool) -> R
         result.ids.push(id);
     }
     result
+}
+
+/// Start at each land on this package. Follow branches and both sides of a
+/// via until another pad intervenes, including pads midway along a polyline.
+pub fn component(state: &ProjectState, id: Id) -> Result<Connection, crate::EngineError> {
+    let pcb = &state.pcb;
+    if !pcb.components.iter().any(|c| c.id == id) {
+        return Err(crate::EngineError::UnknownId);
+    }
+    let sources: HashSet<_> = pcb
+        .pads
+        .iter()
+        .filter(|p| p.component_id == id)
+        .map(|p| p.id)
+        .collect();
+    let nets: BTreeSet<_> = pcb
+        .pads
+        .iter()
+        .filter(|p| p.component_id == id)
+        .filter_map(|p| p.net_id)
+        .collect();
+    let all = lands(state);
+    let via_ids: HashSet<_> = pcb.vias.iter().map(|v| v.id).collect();
+    let mut plan = Connection {
+        intervals: vec![],
+        vias: vec![],
+        remaining: HashMap::new(),
+    };
+    for net in nets {
+        let tracks: Vec<_> = pcb.tracks.iter().filter(|t| t.net_id == net).collect();
+        if tracks.is_empty() {
+            continue;
+        }
+        let radii: HashMap<_, _> = tracks.iter().map(|t| (t.id, t.width as f64 / 2.)).collect();
+        let lands: Vec<_> = all.iter().filter(|p| p.net_id == Some(net)).collect();
+        let pads: Vec<_> = lands
+            .iter()
+            .copied()
+            .filter(|p| !via_ids.contains(&p.object_id))
+            .collect();
+        let vias: Vec<_> = pcb.vias.iter().filter(|v| v.net_id == net).collect();
+        let graph = Network::build(
+            &tracks,
+            lands.into_iter(),
+            vias.iter()
+                .filter(|v| v.layer_mask == 3)
+                .map(|v| v.position)
+                .collect(),
+            None,
+        );
+        let mut stack = Vec::new();
+        let mut stops = HashSet::new();
+        for (&site, arms) in &graph.neighbors {
+            for pad in &pads {
+                if site.1 & pad.layers == 0 {
+                    continue;
+                }
+                // A bend can touch the edge of a pad with its rounded end
+                // even when its centerline lies just outside the land.
+                let contact = arms.iter().any(|&index| {
+                    let piece = graph.pieces[index];
+                    layer_bit(piece.layer) & pad.layers != 0
+                        && separation(Shape::Circle(site.0.into(), radii[&piece.track]), pad.shape)
+                            == 0.
+                });
+                if !contact {
+                    continue;
+                }
+                // Prefer the next centerline contact over a grazing elbow
+                // so a short final approach does not remain on the pad.
+                if arms.len() == 2
+                    && site.1 != 3
+                    && separation(point_shape(site.0), pad.shape) > 0.
+                    && arms.iter().any(|&index| {
+                        graph.pieces[index]
+                            .ends
+                            .iter()
+                            .any(|&p| separation(point_shape(p), pad.shape) == 0.)
+                    })
+                {
+                    continue;
+                }
+                stops.insert(site);
+                if sources.contains(&pad.object_id) {
+                    stack.extend_from_slice(arms);
+                }
+            }
+        }
+        let mut removed = HashSet::new();
+        while let Some(index) = stack.pop() {
+            if !removed.insert(index) {
+                continue;
+            }
+            let piece = graph.pieces[index];
+            let sites = piece.ends.map(|p| graph.site(p, piece.layer));
+            // An off-center pass through the middle of a pad cannot be
+            // split reliably at a known node. Do not delete through it.
+            let shape = Shape::Capsule(
+                piece.ends[0].into(),
+                piece.ends[1].into(),
+                radii[&piece.track],
+            );
+            if pads.iter().any(|pad| {
+                pad.layers & layer_bit(piece.layer) != 0
+                    && separation(shape, pad.shape) == 0.
+                    && !sites.iter().any(|site| {
+                        separation(Shape::Circle(site.0.into(), radii[&piece.track]), pad.shape)
+                            == 0.
+                    })
+            }) {
+                return Err(crate::EngineError::InvalidCopperSelection);
+            }
+            for site in sites {
+                if !stops.contains(&site) {
+                    stack.extend_from_slice(&graph.neighbors[&site]);
+                }
+            }
+        }
+        let mut touched = HashSet::new();
+        for (i, piece) in graph.pieces.iter().enumerate() {
+            if removed.contains(&i) {
+                touched.insert(piece.track);
+                plan.intervals.push(*piece);
+            }
+        }
+        plan.remaining
+            .extend(surviving_runs(&graph.pieces, &removed, touched));
+        plan.vias.extend(
+            vias.iter()
+                .filter(|v| {
+                    let site = (v.position, v.layer_mask & 3);
+                    !stops.contains(&site)
+                        && graph
+                            .neighbors
+                            .get(&site)
+                            .is_some_and(|arms| arms.iter().all(|i| removed.contains(i)))
+                })
+                .map(|v| v.id),
+        );
+    }
+    Ok(plan)
 }

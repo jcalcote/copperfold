@@ -11,6 +11,7 @@ pub(super) struct Manager {
     original: Option<Polygon>,
     context: Option<Id>,
     copper_context: Option<Id>,
+    component_context: Option<Id>,
 }
 fn length(ui: &mut egui::Ui, n: &mut i64, name: &str) {
     let mut v = *n as f64 / NATIVE_PER_MM as f64;
@@ -332,6 +333,8 @@ impl DesktopApp {
         if !self.polygon_active() {
             if self.tool == Tool::Select && !self.polygons.open {
                 if r.secondary_clicked() {
+                    self.polygons.component_context =
+                        r.hover_pos().and_then(|at| self.component_at(s, v, at));
                     self.polygons.copper_context = r
                         .hover_pos()
                         .and_then(|at| {
@@ -373,6 +376,14 @@ impl DesktopApp {
                     });
                 }
                 r.context_menu(|ui| {
+                    if let Some(id) = self.polygons.component_context {
+                        ui.menu_button("Component Actions", |ui| {
+                            if ui.button("Unroute Component").clicked() {
+                                self.request_component_unroute(id);
+                                ui.close();
+                            }
+                        });
+                    }
                     if let Some(id) = self.polygons.copper_context {
                         self.copper_lock_menu(ui, s, id);
                     }

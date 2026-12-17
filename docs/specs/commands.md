@@ -46,6 +46,7 @@ A successful query returns `request_id`, `project_revision`, `document_revisions
 | `pcb.commit_route` | Net ID, layer/width, ordered vertices | One single-layer route transaction; preview points are never committed commands. |
 | `pcb.commit_route_with_vias` | Net ID, width, ordered legs with optional widths and exit via sizes | Creates tracks and through vias at layer changes as one undoable transaction. Both route commands support [loop removal](mcp.md#loop-removal). |
 | `pcb.clean_nets` | Optional net ID | Remove exact stacked segments and keep locked tracks and unmatched runs. |
+| `pcb.unroute_component` | PCB component ID, optional include_locked flag | Remove the connected track intervals and internal vias from its pads to the next pads. Preserve locked objects unless explicitly included. |
 | `pcb.unroute_all` / `pcb.unroute_net` | Optional include_locked flag, net ID required for Net | Remove routing in the specified scope in one revision. Only explicit true may remove locks. |
 | `pcb.set_copper_locked` | Unique track and via IDs and enabled boolean | Protect or release geometry as one board edit. Unknown or repeated IDs reject the entire request. |
 | `pcb.set_preserve_loops` | Net ID and enabled boolean | Change the saved automatic removal policy without modifying existing copper. |
