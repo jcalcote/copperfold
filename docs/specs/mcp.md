@@ -127,3 +127,7 @@ Read `board.fixed_copper` in the PCB returned by `eda.document_get`. An omitted 
 - `eda.pcb_set_fixed_copper` accepts `kind` (`fill` or `region`), `layer` (`top_copper` or `bottom_copper`) and `vertices` (integer native X and Y in objects with lowercase keys `x`, `y`). Supply opposite corners for a fill or the complete stored boundary for either kind. Omit `object_id` to create. Supply the ID to replace the full definition. The result includes the ID in `changed_object_ids`.
 - Supply a PCB `net_id`, or set `auto_net` to true to adopt on contact. Omitting both requests No Net. Omitted `locked` defaults to false. Preserve the previous net and lock explicitly when replacing an object. Unlock in a separate transaction before altering geometry.
 - `eda.pcb_remove_fixed_copper` takes `object_id` and removes one unlocked object.
+
+## Patterned polygon editing · 2026-12-16
+
+Read the PCB with `eda.document_get`. Preserve all polygons and IDs when calling `eda.pcb_set_polygons` with `expected_revision` and the complete `polygons` array. Each copper pour accepts an optional `pattern` object. Omission selects solid. For example, use `{"mode":"hatched","hatch":"grid45","track_width":118110,"grid_size":393701,"min_length":0}` in native units. Other modes are `outline` and `solid`. Other hatch values are `grid90`, `horizontal` and `vertical`. The existing polygon `width` controls thermal conductors. See [polygon pours](polygon-pours.md).

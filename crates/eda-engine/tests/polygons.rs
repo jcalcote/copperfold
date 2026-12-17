@@ -336,3 +336,113 @@ fn net_antennae_follow_actual_pour_contacts_on_the_other_layer() {
     assert_eq!(findings[0].position, Some(at(5, 10)));
     assert_eq!(findings[0].measured, Some(32 * 400000));
 }
+
+use eda_model::pcb::{Hatch, PourMode, PourPattern};
+fn patterned(hatch: Hatch) -> ProjectState {
+    let mut s = board();
+    s.pcb.vias.clear();
+    let z = &mut s.pcb.board.pours.polygons[0];
+    z.remove_dead = false;
+    z.outline = rect(2, 2, 28, 18);
+    z.pattern = PourPattern {
+        mode: PourMode::Hatched,
+        hatch,
+        grid_size: 1_600_000,
+        track_width: 120_000,
+        ..Default::default()
+    };
+    s
+}
+
+#[test]
+fn hatch_axes_perimeter_saturation_and_minimum_length() {
+    for (mode, h, v) in [
+        (Hatch::Horizontal, true, false),
+        (Hatch::Vertical, false, true),
+        (Hatch::Grid90, true, true),
+    ] {
+        let s = patterned(mode);
+        assert_eq!(contains(&s, at(9, 8)), h);
+        assert_eq!(contains(&s, at(8, 9)), v);
+        assert!(!contains(&s, at(9, 9)));
+        assert!(contains(&s, Point::new(770000, 4000000)));
+    }
+    let mut s = patterned(Hatch::Grid45);
+    assert!(contains(&s, at(9, 9)));
+    assert!(!contains(&s, at(9, 10)));
+    s.pcb.board.pours.polygons[0].pattern.grid_size = 120000;
+    assert!(contains(&s, at(9, 10)));
+    s.pcb.board.pours.polygons[0].pattern.mode = PourMode::Outline;
+    assert!(!contains(&s, at(9, 9)));
+    assert!(contains(&s, at(2, 10)));
+    s.pcb.board.pours.polygons[0].pattern.min_length = 12_000_000;
+    assert!(pours::fill(&s).is_empty());
+}
+
+#[test]
+fn only_actual_mesh_contacts_connect_and_persist() {
+    let mut s = patterned(Hatch::Grid90);
+    let net = s.pcb.nets[0].id;
+    s.pcb.vias = board().pcb.vias;
+    s.pcb.vias.truncate(2);
+    for v in &mut s.pcb.vias {
+        v.net_id = net;
+    }
+    assert!(!connected(&s));
+    s.pcb.board.pours.polygons[0].remove_dead = true;
+    assert!(pours::fill(&s).is_empty());
+    for v in &mut s.pcb.vias {
+        v.position.y = at(0, 8).y;
+    }
+    assert!(connected(&s));
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Mesh.edaproj");
+    eda_format::project_io::save_all(&path, &s).unwrap();
+    let saved = eda_format::project_io::load_project(&path).unwrap();
+    assert_eq!(saved.pcb.board.pours, s.pcb.board.pours);
+    assert!(connected(&saved));
+    s.pcb.board.pours.polygons.push(Polygon::new(
+        Layer::BottomCopper,
+        Zone::Cutout,
+        rect(12, 0, 18, 20),
+    ));
+    assert!(!connected(&s));
+    s.pcb.board.pours.polygons[0].pattern.track_width = 1000;
+    assert!(
+        eda_engine::checks::drc(&s)
+            .iter()
+            .any(|f| f.rule_id == "DRC_TRACK_WIDTH")
+    );
+    let mut polygons = s.pcb.board.pours.polygons.clone();
+    polygons[0].pattern.grid_size = 2000;
+    let mut e = Engine::new(s);
+    assert!(
+        e.execute(e.revision(), Command::SetPolygons { polygons })
+            .is_err()
+    );
+    assert!(e.snapshot().pcb.board.pours.valid(&e.snapshot().pcb.nets));
+}
+
+#[test]
+fn board_scene_preserves_mesh_openings() {
+    use eda_engine::mechanical::{Layer, Scene};
+    let s = patterned(Hatch::Grid90);
+    let scene = Scene::build(&s, None).unwrap();
+    let covered = |x: f64, y: f64| {
+        scene
+            .surfaces
+            .iter()
+            .filter(|f| f.layer == Layer::Copper)
+            .flat_map(|f| &f.triangles)
+            .any(|t| {
+                let sides = [0, 1, 2].map(|i| {
+                    let [a, b, _] = t[i];
+                    let [c, d, _] = t[(i + 1) % 3];
+                    (c - a) * (y - b) - (d - b) * (x - a)
+                });
+                sides.iter().all(|d| *d > 0.) || sides.iter().all(|d| *d < 0.)
+            })
+    };
+    assert!(covered(8.14, 9.17));
+    assert!(!covered(9.13, 9.17));
+}

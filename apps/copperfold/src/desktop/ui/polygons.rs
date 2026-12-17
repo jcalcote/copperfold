@@ -1,5 +1,5 @@
 use super::*;
-use eda_model::pcb::{Connect, Polygon, Zone};
+use eda_model::pcb::{Connect, Hatch, Polygon, PourMode, Zone};
 
 #[derive(Default)]
 pub(super) struct Manager {
@@ -64,7 +64,35 @@ fn settings(ui: &mut egui::Ui, z: &mut Polygon, s: &ProjectState) {
         ui.add(egui::DragValue::new(&mut z.priority));
         ui.end_row();
         length(ui, &mut z.clearance, "Clearance · 0 uses rules");
-        length(ui, &mut z.neck, "Remove necks below");
+        ui.label("Fill Mode");
+        let pattern = &mut z.pattern;
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut pattern.mode, PourMode::Solid, "Solid");
+            ui.selectable_value(&mut pattern.mode, PourMode::Hatched, "Hatched");
+            ui.selectable_value(&mut pattern.mode, PourMode::Outline, "Outline Only");
+        });
+        ui.end_row();
+        if pattern.mode == PourMode::Solid {
+            length(ui, &mut z.neck, "Remove necks below");
+        } else {
+            length(ui, &mut pattern.track_width, "Track Width");
+            if pattern.mode == PourMode::Hatched {
+                length(ui, &mut pattern.grid_size, "Grid Size");
+                ui.label("Hatch Mode");
+                ui.horizontal(|ui| {
+                    for (kind, name) in [
+                        (Hatch::Grid45, "45°"),
+                        (Hatch::Grid90, "90°"),
+                        (Hatch::Horizontal, "Horizontal"),
+                        (Hatch::Vertical, "Vertical"),
+                    ] {
+                        ui.selectable_value(&mut pattern.hatch, kind, name);
+                    }
+                });
+                ui.end_row();
+            }
+            length(ui, &mut pattern.min_length, "Min Prim Length");
+        }
         for (label, style) in [("Pads", &mut z.pads), ("Vias", &mut z.vias)] {
             ui.label(label);
             ui.horizontal(|ui| {
@@ -191,10 +219,19 @@ impl DesktopApp {
             self.polygons = Manager::default();
             return;
         }
+        if !delete && let Some(error) = z.pattern_error() {
+            self.status = error.into();
+            self.polygons.open = true;
+            self.polygons.drawing = false;
+            self.polygons.editing = false;
+            return;
+        }
         if !delete && !eda_engine::board_shape::valid_outline(&z.outline) {
             self.status = "Invalid polygon · Backspace removes the last corner".into();
             return;
         }
+        let check_fill = !delete && !z.shelved && z.pattern.mode != PourMode::Solid;
+        let id = z.id;
         if delete {
             polygons.retain(|p| p.id != z.id);
         } else if let Some(p) = polygons.iter_mut().find(|p| p.id == z.id) {
@@ -204,7 +241,13 @@ impl DesktopApp {
         }
         if self.execute_result(Command::SetPolygons { polygons }) {
             self.polygons = Manager::default();
-            self.status = "Polygons updated · copper repoured".into();
+            self.status = if check_fill && self.state.as_ref().is_some_and(|s| {
+                !eda_engine::pours::fill(s).iter().any(|i| i.polygon == id)
+            }) {
+                "No copper retained · check dead copper removal, edge clearance and minimum length in Polygon Manager"
+            } else {
+                "Polygons updated · copper repoured"
+            }.into();
         }
     }
     pub(super) fn polygon_window(&mut self, ctx: &egui::Context) {
@@ -245,7 +288,12 @@ impl DesktopApp {
                             let status = if z.shelved {
                                 "Shelved".into()
                             } else if matches!(z.zone, Zone::Pour(_)) {
-                                format!("{count} islands")
+                                let mode = match z.pattern.mode {
+                                    PourMode::Solid => "Solid",
+                                    PourMode::Hatched => "Hatched",
+                                    PourMode::Outline => "Outline Only",
+                                };
+                                format!("{mode} · {count} islands")
                             } else {
                                 "Active".into()
                             };
@@ -270,9 +318,16 @@ impl DesktopApp {
                 if let Some(z) = &mut manager.draft {
                     ui.separator();
                     settings(ui, z, s);
+                    if let Some(error) = z.pattern_error() {
+                        ui.colored_label(Color32::LIGHT_RED, error);
+                    } else if z.pattern.mode == PourMode::Hatched && z.pattern.track_width >= z.pattern.grid_size {
+                        ui.label("Grid spacing is at or below track width. The interior will be solid.");
+                    } else if z.pattern.mode != PourMode::Solid && z.remove_dead {
+                        ui.label("Remove dead copper hides any outline or mesh without a same-net contact.");
+                    }
                     ui.separator();
                     ui.horizontal(|ui| {
-                        if manager.original.is_none() {
+                        if manager.original.is_none() && z.outline.is_empty() {
                             if ui.button("Start Placement").clicked() {
                                 action = "draw";
                             }
@@ -287,7 +342,7 @@ impl DesktopApp {
                             if ui.button("Edit Vertices").clicked() {
                                 action = "edit";
                             }
-                            if ui.button("Delete").clicked() {
+                            if manager.original.is_some() && ui.button("Delete").clicked() {
                                 action = "delete";
                             }
                         }

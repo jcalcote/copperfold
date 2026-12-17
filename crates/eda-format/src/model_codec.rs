@@ -234,7 +234,7 @@ fn known_fields(kind: u8, stream: &str, tag: u16) -> Option<&'static [u16]> {
         (1, "Main", 4) => Some(&[1, 2, 3]),
         (1, "Main", 5) => Some(&[1, 2, 3, 4, 5, 6, 7]),
         (1, "Main", 6) => Some(&[1, 2, 3]),
-        (2, "Board/Data", 40) => Some(&[1, 2, 3, 4, 5, 6, 7]),
+        (2, "Board/Data", 40) => Some(&[1, 2, 3, 4, 5, 6, 7, 8]),
         (2, "Board/Data", 49) => Some(&[1, 2, 3, 4, 5]),
         (2, "Board/Data", 48) => Some(&[1, 2, 3, 4, 5]),
         (2, "Components/Data", 41) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]),
@@ -1366,8 +1366,15 @@ pub fn encode_pcb(model: &Pcb) -> Result<NativeDocument, FormatError> {
     stream_mut(&mut doc, "Board/Data").push(record(40, model.board.id, {
         let mut fields = vec![points(1, &model.board.outline)?, small(2, 1)];
         if model.board.pours != Default::default() {
+            // Older readers ignore extra JSON keys and would fabricate solid copper.
+            let patterned = model
+                .board
+                .pours
+                .polygons
+                .iter()
+                .any(|z| z.pattern.mode != eda_model::pcb::PourMode::Solid);
             fields.push(field(
-                3,
+                if patterned { 8 } else { 3 },
                 5,
                 serde_json::to_vec(&model.board.pours)
                     .map_err(|e| FormatError::Invalid(e.to_string()))?,
@@ -1606,11 +1613,19 @@ pub fn decode_pcb(doc: &NativeDocument) -> Result<Pcb, FormatError> {
             .transpose()
             .map_err(|e| FormatError::Invalid(e.to_string()))?
             .unwrap_or_default(),
-        pours: optional(board_rows[0], 3, 5)?
-            .map(serde_json::from_slice)
-            .transpose()
-            .map_err(|e| FormatError::Invalid(e.to_string()))?
-            .unwrap_or_default(),
+        pours: match (
+            optional(board_rows[0], 3, 5)?,
+            optional(board_rows[0], 8, 5)?,
+        ) {
+            (Some(_), Some(_)) => {
+                return Err(FormatError::Invalid("Duplicate polygon plans".into()));
+            }
+            (a, b) => a.or(b),
+        }
+        .map(serde_json::from_slice)
+        .transpose()
+        .map_err(|e| FormatError::Invalid(e.to_string()))?
+        .unwrap_or_default(),
         mounting_holes,
         id: board_rows[0].id,
         outline: read_points(board_rows[0], 1)?,

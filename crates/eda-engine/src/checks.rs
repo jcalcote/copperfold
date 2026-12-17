@@ -978,45 +978,59 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
         }
     }
     via::inspect(state, &rules, &mut findings);
-    for track in &state.pcb.tracks {
+    let widths = state
+        .pcb
+        .tracks
+        .iter()
+        .map(|t| (t.id, t.net_id, t.width, t.vertices.as_slice()));
+    let patterns = state.pcb.board.pours.polygons.iter().filter_map(|z| {
+        let eda_model::pcb::Zone::Pour(net) = z.zone else {
+            return None;
+        };
+        (!z.shelved && z.pattern.mode != eda_model::pcb::PourMode::Solid).then_some((
+            z.id,
+            net,
+            z.pattern.track_width,
+            z.outline.as_slice(),
+        ))
+    });
+    for (id, net, width, vertices) in widths.chain(patterns) {
         let required = if let Some(r) = &state.pcb.board.pours.imported_rules
             && !state.pcb.applied_constraints.iter().any(|c| {
-                c.rule_id == "DRC_TRACK_WIDTH"
-                    && (c.scope_kind == "project" || c.scope_id == track.net_id)
+                c.rule_id == "DRC_TRACK_WIDTH" && (c.scope_kind == "project" || c.scope_id == net)
             }) {
             r.min_track
         } else {
-            route_width(state, track.net_id, &rules)
+            route_width(state, net, &rules)
         };
         if let Some(maximum) = rules.maximum_track_width
-            && track.width > maximum
+            && width > maximum
         {
             let mut hit = measured_finding(
                 "DRC_TRACK_WIDTH_MAX",
                 document_id,
-                vec![track.id],
-                track.width as f64,
+                vec![id],
+                width as f64,
                 maximum,
                 "track exceeds its maximum width",
             );
-            hit.position = track.vertices.first().copied();
+            hit.position = vertices.first().copied();
             findings.push(hit);
         }
-        if track.width < required {
+        if width < required {
             let mut hit = measured_finding(
                 "DRC_TRACK_WIDTH",
                 document_id,
-                vec![track.id],
-                track.width as f64,
+                vec![id],
+                width as f64,
                 required,
                 "track is narrower than its effective rule",
             );
-            hit.position = track
-                .vertices
+            hit.position = vertices
                 .windows(2)
                 .next()
                 .map(|edge| Shape::Capsule(edge[0].into(), edge[1].into(), 0.).center())
-                .or_else(|| track.vertices.first().copied());
+                .or_else(|| vertices.first().copied());
             findings.push(hit);
         }
     }

@@ -46,3 +46,4 @@ Each dated ADR records a decision, its reason, consequences, and the specificati
 | [0040](0040-copper-locks.md) | Protect track and via geometry through routing, cleanup and ordinary edits. |
 | [0041](0041-pcb-net-antennae.md) | Measure open and via-ended stubs independently of automatic cleanup. |
 | [0042](0042-fixed-copper.md) | Preserve fixed fills and solid regions across repours and join same-net contacts. |
+| [0043](0043-patterned-pours.md) | Share patterned copper across connectivity, display and manufacturing. |

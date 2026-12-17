@@ -206,6 +206,8 @@ pub enum Zone {
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Polygon {
+    #[serde(default, skip_serializing_if = "PourPattern::is_default")]
+    pub pattern: PourPattern,
     pub id: Id,
     pub name: String,
     pub zone: Zone,
@@ -227,6 +229,7 @@ impl Polygon {
     pub fn new(layer: Layer, zone: Zone, outline: Vec<Point>) -> Self {
         Self {
             id: Id::new_v4(),
+            pattern: PourPattern::default(),
             name: "Polygon".into(),
             zone,
             layer,
@@ -248,6 +251,88 @@ impl Polygon {
         if self.layer == Layer::TopCopper { 1 } else { 2 }
     }
 }
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PourMode {
+    #[default]
+    Solid,
+    Hatched,
+    Outline,
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Hatch {
+    Grid90,
+    #[default]
+    Grid45,
+    Horizontal,
+    Vertical,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PourPattern {
+    pub mode: PourMode,
+    pub hatch: Hatch,
+    pub track_width: i64,
+    pub grid_size: i64,
+    pub min_length: i64,
+}
+impl Default for PourPattern {
+    fn default() -> Self {
+        Self {
+            mode: PourMode::Solid,
+            hatch: Hatch::Grid45,
+            track_width: 118110,
+            grid_size: 393701,
+            min_length: 0,
+        }
+    }
+}
+impl PourPattern {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+impl Polygon {
+    pub fn pattern_error(&self) -> Option<&'static str> {
+        let p = self.pattern;
+        if !(1..=400_000_000).contains(&p.track_width)
+            || !(1..=400_000_000).contains(&p.grid_size)
+            || !(0..=400_000_000).contains(&p.min_length)
+        {
+            return Some(
+                "Track width and grid size must be positive and minimum length nonnegative",
+            );
+        }
+        if p.mode == PourMode::Solid {
+            return None;
+        }
+        if !matches!(self.zone, Zone::Pour(_)) {
+            return Some("Only copper pours can have a pattern");
+        }
+        if p.mode == PourMode::Hatched && p.grid_size > p.track_width && !self.outline.is_empty() {
+            // Limit the number of generated grid cells before allocation and triangulation.
+            let span = |axis: fn(&Point) -> i64| {
+                let lo = self.outline.iter().map(axis).min().unwrap();
+                let hi = self.outline.iter().map(axis).max().unwrap();
+                hi.abs_diff(lo) / p.grid_size as u64 + 1
+            };
+            let x = span(|p| p.x);
+            let y = span(|p| p.y);
+            let count = match p.hatch {
+                Hatch::Horizontal => y,
+                Hatch::Vertical => x,
+                _ => x.saturating_mul(y).saturating_add(x).saturating_add(y),
+            };
+            if count > 65536 {
+                return Some("Hatch grid too dense. Increase Grid Size or reduce the polygon area");
+            }
+        }
+        None
+    }
+}
 impl PourPlan {
     pub fn valid(&self, nets: &[Net]) -> bool {
         let mut ids = std::collections::HashSet::new();
@@ -262,6 +347,7 @@ impl PourPlan {
                 && !z.id.is_nil()
                 && matches!(z.layer, Layer::TopCopper | Layer::BottomCopper)
                 && !matches!(z.zone,Zone::Pour(id) if !nets.iter().any(|n|n.id==id))
+                && z.pattern_error().is_none()
                 && matches!(z.spokes, 2 | 4)
                 && z.width > 0
                 && z.gap > 0

@@ -1,4 +1,5 @@
 //! Rebuildable positive copper. All geometry is in native board coordinates.
+mod hatch;
 use crate::geometry::{self, Copper, P, Shape};
 use eda_model::{
     Id, Point, ProjectState,
@@ -228,7 +229,11 @@ fn build(s: &ProjectState) -> Vec<Island> {
         let Zone::Pour(net) = z.zone else { continue };
         let bit = z.bit();
         let clearance = rules.copper_clearance.max(z.clearance) as f64;
-        let mut body = board.overlay(&ring(&z.outline), Intersect, FillRule::NonZero);
+        let mut body = if z.pattern.mode == eda_model::pcb::PourMode::Solid {
+            board.overlay(&ring(&z.outline), Intersect, FillRule::NonZero)
+        } else {
+            board.overlay(&hatch::metal(z), Intersect, FillRule::NonZero)
+        };
         let mut cuts: Areas = zones
             .iter()
             .filter(|q| q.bit() == bit && !matches!(q.zone, Zone::Pour(_)))
@@ -310,7 +315,7 @@ fn build(s: &ProjectState) -> Vec<Island> {
             }
         }
         body = body.overlay(&cuts, Difference, FillRule::NonZero);
-        if z.neck > 0 && !body.is_empty() {
+        if z.pattern.mode == eda_model::pcb::PourMode::Solid && z.neck > 0 && !body.is_empty() {
             let d = z.neck as f64 * 0.5;
             body = offset(&offset(&body, -d), d).overlay(&body, Intersect, FillRule::NonZero);
         }
