@@ -294,8 +294,7 @@ impl DesktopApp {
             }
         } else {
             let filter = self.pcb_ui.filter;
-            let mask = u64::from(self.pick_layer(Layer::TopCopper))
-                | u64::from(self.pick_layer(Layer::BottomCopper)) << 1;
+            let mask = self.pick_mask();
             let pads: HashSet<_> = state.pcb.pads.iter().map(|p| p.id).collect();
             let vias: HashSet<_> = state.pcb.vias.iter().map(|v| v.id).collect();
             for copper in eda_engine::geometry::copper(state) {
@@ -718,7 +717,7 @@ impl DesktopApp {
         seeds: &HashSet<Id>,
         layer: Option<Layer>,
     ) {
-        let layer = layer.map(|l| if l == Layer::TopCopper { 1 } else { 2 });
+        let layer = layer.map(Layer::bit);
         self.selection.ids = eda_engine::route_selection::routed_connection(state, seeds, layer);
         self.tool = Tool::Select;
         self.status = format!(

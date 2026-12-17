@@ -234,7 +234,7 @@ fn known_fields(kind: u8, stream: &str, tag: u16) -> Option<&'static [u16]> {
         (1, "Main", 4) => Some(&[1, 2, 3]),
         (1, "Main", 5) => Some(&[1, 2, 3, 4, 5, 6, 7]),
         (1, "Main", 6) => Some(&[1, 2, 3]),
-        (2, "Board/Data", 40) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9]),
+        (2, "Board/Data", 40) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]),
         (2, "Board/Data", 49) => Some(&[1, 2, 3, 4, 5]),
         (2, "Board/Data", 48) => Some(&[1, 2, 3, 4, 5]),
         (2, "Components/Data", 41) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]),
@@ -1331,6 +1331,7 @@ fn layer_code(value: Layer) -> u16 {
         Layer::TopSilkscreen => 3,
         Layer::BottomSilkscreen => 4,
         Layer::Outline => 5,
+        Layer::Inner(n) => 100 + n as u16,
     }
 }
 fn layer_from_code(value: u16) -> Result<Layer, FormatError> {
@@ -1340,6 +1341,7 @@ fn layer_from_code(value: u16) -> Result<Layer, FormatError> {
         3 => Ok(Layer::TopSilkscreen),
         4 => Ok(Layer::BottomSilkscreen),
         5 => Ok(Layer::Outline),
+        101..=162 => Ok(Layer::Inner((value - 100) as u8)),
         _ => Err(FormatError::Invalid("layer".into())),
     }
 }
@@ -1360,11 +1362,19 @@ fn decode_faces(row: &Record) -> Result<[bool; 2], FormatError> {
 pub fn encode_pcb(model: &Pcb) -> Result<NativeDocument, FormatError> {
     let mut doc = NativeDocument::new(2, model.id)?;
     doc.revision = model.revision;
-    if model.board.copper_layers != 2 {
+    if !model.valid_stack() {
         return Err(FormatError::Invalid("copper layer count".into()));
     }
     stream_mut(&mut doc, "Board/Data").push(record(40, model.board.id, {
         let mut fields = vec![points(1, &model.board.outline)?, small(2, 1)];
+        if !model.board.stack.is_empty() {
+            fields.push(field(
+                10,
+                5,
+                serde_json::to_vec(&model.board.stack)
+                    .map_err(|e| FormatError::Invalid(e.to_string()))?,
+            ));
+        }
         if !model.valid_primitives() {
             return Err(FormatError::Invalid("Invalid PCB primitive".into()));
         }
@@ -1611,6 +1621,11 @@ pub fn decode_pcb(doc: &NativeDocument) -> Result<Pcb, FormatError> {
             },
         });
     }
+    let stack: Vec<eda_model::stack::StackLayer> = optional(board_rows[0], 10, 5)?
+        .map(serde_json::from_slice)
+        .transpose()
+        .map_err(|e| FormatError::Invalid(e.to_string()))?
+        .unwrap_or_default();
     let board = Board {
         primitives: optional(board_rows[0], 9, 5)?
             .map(serde_json::from_slice)
@@ -1645,7 +1660,12 @@ pub fn decode_pcb(doc: &NativeDocument) -> Result<Pcb, FormatError> {
         mounting_holes,
         id: board_rows[0].id,
         outline: read_points(board_rows[0], 1)?,
-        copper_layers: 2,
+        copper_layers: if stack.is_empty() {
+            2
+        } else {
+            stack.len() as u8
+        },
+        stack,
     };
     let mut components = Vec::new();
     for row in stream(doc, "Components/Data")? {
@@ -1796,6 +1816,9 @@ pub fn decode_pcb(doc: &NativeDocument) -> Result<Pcb, FormatError> {
         vias,
         applied_constraints,
     };
+    if !pcb.valid_stack() {
+        return Err(FormatError::Invalid("Invalid layer stack".into()));
+    }
     if !pcb.valid_primitives() {
         return Err(FormatError::Invalid("Invalid PCB primitive".into()));
     }

@@ -102,11 +102,10 @@ impl DesktopApp {
                             .iter()
                             .any(|f| f.id == s.object_id))
             })?;
-        let layer = [self.layer, pcb_workspace::other_layer(self.layer)]
+        let layer = std::iter::once(self.layer)
+            .chain(state.pcb.board.layers())
             .into_iter()
-            .find(|&l| {
-                self.pick_layer(l) && pad.layers & if l == Layer::TopCopper { 1 } else { 2 } != 0
-            })?;
+            .find(|&l| self.pick_layer(l) && pad.layers & l.bit() != 0)?;
         Some(RouteTarget {
             object: pad.object_id,
             net: line.net,
@@ -297,7 +296,7 @@ fn completion_target(
     shapes.extend(eda_engine::geometry::fixed_terminals(state));
     let members: Vec<_> = shapes.iter().filter(|s| s.net_id == Some(net)).collect();
     let groups = eda_engine::pours::groups(state, &members);
-    let mask = |layer| if layer == Layer::TopCopper { 1 } else { 2 };
+    let mask = Layer::bit;
     let start_index = members.iter().position(|s| {
         s.layers & mask(first) != 0
             && (separation(Shape::Circle(start.into(), 0.), s.shape) == 0.
@@ -418,8 +417,15 @@ impl DesktopApp {
         if !starting && !self.snap_to_copper {
             return None;
         }
-        let layers =
-            COPPER_LAYERS.map(|layer| self.pick_layer(layer) && (starting || layer == self.layer));
+        let layers: Vec<_> = state
+            .pcb
+            .board
+            .layers()
+            .into_iter()
+            .filter(|&l| {
+                state.pcb.board.signal(l) && self.pick_layer(l) && (starting || l == self.layer)
+            })
+            .collect();
         let eligible_net = |net| starting || !self.routing_mode.walks() || Some(net) == self.net;
         let mut nearest = None;
         let mut consider = |target: RouteTarget, gap: f32| {
@@ -452,8 +458,8 @@ impl DesktopApp {
             if gap > 12.0_f32.powi(2) {
                 continue;
             }
-            for (i, layer) in COPPER_LAYERS.into_iter().enumerate() {
-                if layers[i] && shape.layers & (1 << i) != 0 {
+            for &layer in &layers {
+                if shape.layers & layer.bit() != 0 {
                     consider(
                         RouteTarget {
                             object: shape.object_id,
@@ -476,12 +482,7 @@ impl DesktopApp {
             .tracks
             .iter()
             .filter(|t| eligible_net(t.net_id))
-            .filter(|t| {
-                COPPER_LAYERS
-                    .iter()
-                    .zip(layers)
-                    .any(|(&l, visible)| visible && l == t.layer)
-            })
+            .filter(|t| layers.contains(&t.layer))
             .flat_map(|t| {
                 t.vertices.windows(2).filter_map(move |edge| {
                     segment_snap(view, pointer, self.grid, edge).map(|(gap, position)| {
@@ -510,7 +511,7 @@ impl DesktopApp {
                 if self.tool != Tool::Route {
                     return None;
                 }
-                let bit = if self.layer == Layer::TopCopper { 1 } else { 2 };
+                let bit = self.layer.bit();
                 if self.pick_layer(self.layer)
                     && let Some((_, target)) = state
                         .pcb

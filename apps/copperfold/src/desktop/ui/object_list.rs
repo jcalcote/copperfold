@@ -99,6 +99,7 @@ fn pcb_rows(s: &ProjectState) -> Vec<Row> {
         } else {
             land.layer_mask
         };
+        let mask = pcb.board.expand(mask);
         let local = eda_engine::geometry::rotate(land.position, c.rotation, c.bottom);
         let at = Point::new(c.position.x + local.x, c.position.y + local.y);
         rows.push(
@@ -120,7 +121,7 @@ fn pcb_rows(s: &ProjectState) -> Vec<Row> {
     }
     for t in &pcb.tracks {
         if let Some(&at) = t.vertices.first() {
-            let layer = if t.layer == Layer::TopCopper { 1 } else { 2 };
+            let layer = t.layer.bit();
             rows.push(
                 Row::new(
                     t.id,
@@ -130,7 +131,7 @@ fn pcb_rows(s: &ProjectState) -> Vec<Row> {
                     layer,
                     ["Layer", "Net", "Width (mm)"],
                     [
-                        side(layer).into(),
+                        pcb.board.title(t.layer),
                         net_name(Some(t.net_id)),
                         selection::width_mm(t.width),
                     ],
@@ -146,7 +147,7 @@ fn pcb_rows(s: &ProjectState) -> Vec<Row> {
                 "Via",
                 net_name(Some(v.net_id)),
                 v.position,
-                v.layer_mask,
+                pcb.board.expand(v.layer_mask),
                 ["Net", "Diameter (mm)", "Hole (mm)"],
                 [
                     net_name(Some(v.net_id)),

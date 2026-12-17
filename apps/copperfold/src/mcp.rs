@@ -52,12 +52,29 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
         };
         properties.insert((*name).into(), json!({"type": kind}));
     }
+    let layer = json!({"type":"string","pattern":"^(top_copper|bottom_copper|inner_([1-9]|[1-5][0-9]|6[0-2]))$"});
+    if tool == "eda.pcb_commit_route" {
+        properties.insert("layer".into(), layer.clone());
+    }
+    if tool == "eda.pcb_set_stack" {
+        let via = json!({"type":"object","required":["end"],"properties":{
+          "end":layer,"micro":{"type":"boolean"},
+          "lands_um":{"type":"array","description":"Per-layer [layer, diameter in micrometres] pairs","items":{"type":"array","minItems":2,"maxItems":2,"items":[layer,{"type":"integer","minimum":1}]}}
+        }});
+        properties.insert("stack".into(),json!({"type":"array","minItems":2,"maxItems":64,"items":{
+           "type":"object","required":["layer","name","copper_um","dielectric_um","material","dk_milli"],
+           "properties":{"layer":layer,"name":{"type":"string"},"material":{"type":"string"},"copper_um":{"type":"integer","minimum":1},"dielectric_um":{"type":"integer","minimum":0},
+            "dk_milli":{"type":"integer","minimum":1000},"plane":{"type":["string","null"]},"via_types":{"type":"array","items":via}}
+        }}));
+    }
     if tool == "eda.pcb_edit_primitive" {
         properties.insert("object_id".into(), json!({"type":"string","format":"uuid"}));
         let coord = json!({"type":"object","required":["x","y"],"properties":{"x":{"type":"integer"},"y":{"type":"integer"}}});
         let mut fields = json!({
          "kind":{"enum":["via","pad","line","arc","keepout_track","keepout_arc","keepout_fill","keepout_region","slot","cutout","dimension","text","mask","paste"]},
-         "face":{"enum":["top","bottom","multi","mechanical","top_overlay","bottom_overlay"]},
+         "face":{"oneOf":[{"enum":["top","bottom","multi","mechanical","top_overlay","bottom_overlay"]},{"type":"object","required":["inner"],"properties":{"inner":{"type":"integer","minimum":1,"maximum":62}}}]},
+         "lands_um":{"type":"array","description":"Round through pad overrides as layer and diameter pairs in µm","items":{"type":"array","minItems":2,"maxItems":2,"items":[layer,{"type":"integer","minimum":1}]}},
+         "span":{"type":"array","minItems":2,"maxItems":2,"items":layer},
          "points":{"type":"array","minItems":1,"items":coord},
          "text":{"type":"string"},"rotation":{"enum":[0,90,180,270]},
          "restrictions":{"type":"array","items":{"type":"boolean"},"minItems":5,"maxItems":5},
@@ -80,10 +97,7 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
             "kind".into(),
             json!({"type":"string","enum":["fill","region"]}),
         );
-        properties.insert(
-            "layer".into(),
-            json!({"type":"string","enum":["top_copper","bottom_copper"]}),
-        );
+        properties.insert("layer".into(), layer.clone());
         properties.insert("vertices".into(),json!({"type":"array","minItems":2,"maxItems":4096,"items":{"type":"object","required":["x","y"],"properties":{"x":{"type":"integer"},"y":{"type":"integer"}}}}));
         properties.insert("object_id".into(),json!({"type":"string","description":"Existing fixed copper ID to replace. Omit to create."}));
         properties.insert("net_id".into(),json!({"type":"string","description":"Board net UUID. Omit for No Net or automatic adoption."}));
@@ -240,10 +254,10 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
     if tool == "eda.pcb_commit_route_with_vias" {
         properties.insert("legs".into(),json!({"type":"array","minItems":2,"items":{
             "type":"object","required":["layer","vertices"],"properties":{
-                "layer":{"enum":["top_copper","bottom_copper"]},
+                "layer":layer,
                 "vertices":{"type":"array","minItems":2,"items":coordinate_schema("Route point")},
                 "width":{"type":"string","description":"Override in width_unit from the first vertex. Specify a width on at least one side of a same-layer width change."},
-                "via":{"type":"object","description":"Through via leaving this layer. Omit on the final leg and at same-layer width changes. Existing vias are reused.","required":["diameter","drill","unit"],"properties":{
+                "via":{"type":"object","description":"Via leaving this layer. Uses matching stack span, otherwise through. Omit on the final leg and at same-layer width changes. Existing vias are reused.","required":["diameter","drill","unit"],"properties":{
                     "diameter":{"type":"string"},"drill":{"type":"string"},"unit":{"enum":["millimeter","mil","native"]}
                 }}
             }
@@ -380,6 +394,7 @@ fn definitions() -> Vec<Tool> {
         ("eda.pcb_edit_primitive","Place or replace a PCB object in native integer units. Supply object_id for edit/delete. item contains kind (pad, via, line, arc, keepout_track, keepout_arc, keepout_fill, keepout_region, cutout, slot, text, dimension, mask, paste), face (top, bottom, multi, top_overlay, bottom_overlay, mechanical), points [{x,y}], width, height, drill, optional net_id, rectangular, locked, tented [top,bottom], mask_expansion, paste_expansion. Via requires multi and net_id. Line takes 2 points. Arc takes center, radius handle, start and end rays, optional clockwise. Text takes text, rotation, mirror_x, mirror_y. Dimension takes 2 references and offset point. Mechanical cutout takes polygon vertices, slot takes endpoints and width. Keepout restrictions [tracks,vias,smd,through,copper] flags. Use null item to delete.",vec!["expected_revision","item"]),
         ("eda.pcb_set_fixed_copper","Place or replace a fixed copper fill (opposite corners) or solid region (simple open vertex list). Use native integer coordinates. Omitted net and lock default to No Net and unlocked.",vec!["expected_revision","kind","layer","vertices"]),
         ("eda.pcb_remove_fixed_copper","Remove one unlocked fill or solid region.",vec!["expected_revision","object_id"]),
+        ("eda.pcb_set_stack","Set ordered stack from top to bottom. Rows: layer (top_copper, inner_1 through inner_62, bottom_copper), name, copper_um, dielectric_um (below, zero on bottom), material, dk_milli, optional plane net UUID.",vec!["expected_revision","stack"]),
         ("eda.pcb_set_polygons","Replace all polygon definitions in board.pours.polygons using native units. Optional pattern uses mode solid/hatched/outline, hatch grid45/grid90/horizontal/vertical, track_width, grid_size and min_length. Derived copper rebuilds automatically.",vec!["expected_revision","polygons"]),
         ("eda.pcb_set_board_outline","Replace the perimeter with one simple straight-edged polygon.",vec!["expected_revision","vertices"]),
         ("eda.pcb_move_board","Translate the board and on-board design objects together.",vec!["expected_revision","offset"]),
@@ -452,7 +467,7 @@ fn definitions() -> Vec<Tool> {
         ("eda.pcb_slide_track_segment", "Slide an existing track segment by a relative offset, keeping electrical contacts and clearance.", vec!["expected_revision","track_id","segment_index","offset"]),
         ("eda.pcb_gloss_tracks", "Simplify PCB traces with 45-degree bends in one undoable transaction.", vec!["expected_revision"]),
         ("eda.pcb_commit_route", "Commit a manual PCB route with expected_revision.", vec!["expected_revision", "net_id", "layer", "width", "width_unit", "vertices"]),
-        ("eda.pcb_commit_route_with_vias", "Commit contiguous legs, optional width changes and through vias as one undoable route.", vec!["expected_revision", "net_id", "width", "width_unit", "legs"]),
+        ("eda.pcb_commit_route_with_vias", "Commit contiguous legs, optional width changes and stack-defined or through vias as one undoable route.", vec!["expected_revision", "net_id", "width", "width_unit", "legs"]),
         ("eda.eco_propose", "Compare schematic and PCB without modifying the project.", vec![]),
         ("eda.eco_validate", "Inspect ECO row validity and dependencies.", vec!["proposal", "enabled_row_ids"]),
         ("eda.eco_execute", "Apply valid selected ECO rows as one transaction.", vec!["expected_revision", "proposal", "enabled_row_ids"]),
@@ -662,7 +677,7 @@ impl EdaMcp {
                     "eda.pcb_move_board_edge" => "move_board_edge",
                     "eda.pcb_edit_primitive"=>"edit_primitive","eda.pcb_set_fixed_copper"=>"set_fixed_copper",
                     "eda.pcb_remove_fixed_copper"=>"remove_fixed_copper",
-                    "eda.pcb_set_polygons"=>"set_polygons",
+                    "eda.pcb_set_stack"=>"set_stack","eda.pcb_set_polygons"=>"set_polygons",
                     "eda.pcb_set_board_outline" => "set_board_outline",
                     "eda.pcb_move_board" => "move_board",
                     "eda.pcb_set_via_drills" => "set_via_drills",

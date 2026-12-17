@@ -2,7 +2,7 @@
 //! the same clearance envelope produces horizontal, vertical and diagonal slides.
 use crate::geometry::{Copper, P, Shape, board_distance, copper, gap_position, separation};
 use crate::{EngineError, checks};
-use eda_model::{Id, Layer, Point, ProjectState, Track};
+use eda_model::{Id, Point, ProjectState, Track};
 
 type Result<T> = std::result::Result<T, EngineError>;
 const LIMIT: EngineError =
@@ -147,11 +147,7 @@ impl Scene {
     fn new(state: &ProjectState, track: &Track, push_vias: bool) -> Self {
         let rules = checks::constraints(state);
         let rad = track.width as f64 / 2.;
-        let layer = if track.layer == Layer::TopCopper {
-            1
-        } else {
-            2
-        };
+        let layer = track.layer.bit();
         let movable: std::collections::HashSet<_> = state
             .pcb
             .tracks

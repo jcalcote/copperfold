@@ -1,7 +1,7 @@
 # Fabrication outputs: first slice
 
 **Status:** Proposed contract  
-**Scope:** Reusable local output job for the two-layer reference board.
+The reference job starts with two copper layers. See [multilayer jobs](layer-stack.md#data-and-outputs) for ordered plots and separate drill spans.
 
 Altium's Output Job stores output selections, settings, naming, and destinations. Its tutorial configures Gerber and NC Drill in metric units and adds a DRC validation report. Direct generation from the OutJob is the first-slice reference; Altium's Workspace release process is later work. [Altium output tutorial](https://www.altium.com/documentation/altium-designer/tutorial/output-documentation-project-release) · [OutJob generation](https://www.altium.com/documentation/altium-designer/preparing-your-design-for-manufacture-overview)
 

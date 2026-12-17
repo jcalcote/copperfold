@@ -177,8 +177,35 @@ impl Item {
 }
 
 fn items_for_layer(state: &ProjectState, layer: &str) -> Vec<Item> {
-    let shapes = copper(state);
-    let bit = if layer.starts_with("top") { 1 } else { 2 };
+    let mut shapes = copper(state);
+    let bit = eda_model::Layer::from_plot(layer).map_or_else(
+        || if layer.starts_with("top") { 1 } else { 2 },
+        eda_model::Layer::bit,
+    );
+    // The common barrel and its larger annuli form a single CAM flash per foil.
+    if state
+        .pcb
+        .board
+        .stack
+        .iter()
+        .any(|r| r.via_types.iter().any(|v| !v.lands_um.is_empty()))
+        || state
+            .pcb
+            .board
+            .primitives
+            .iter()
+            .any(|p| !p.lands_um.is_empty())
+    {
+        let mut seen = std::collections::HashSet::new();
+        let stacked: std::collections::HashSet<_> = shapes
+            .iter()
+            .filter(|s| s.drill.is_some())
+            .map(|s| s.object_id)
+            .collect();
+        shapes.retain(|c| {
+            !stacked.contains(&c.object_id) || c.layers & bit == 0 || seen.insert(c.object_id)
+        });
+    }
     let shapes = if layer.ends_with("mask") {
         let rules = crate::checks::constraints(state);
         let expansion = if bit == 1 {
@@ -383,7 +410,9 @@ fn slot_paths(
     }
     let mut ordinals = BTreeMap::<i64, usize>::new();
     for land in crate::geometry::lands(state) {
-        if let Some((_, r)) = land.drill {
+        if land.layers & 3 == 3
+            && let Some((_, r)) = land.drill
+        {
             let tool = to_um(r * 2.)?;
             let index = ordinals.entry(tool).or_default();
             if let Some((_, Shape::Capsule(a, b, _))) =
@@ -420,20 +449,43 @@ fn drill(slots: Option<&SlotPaths>, holes: &BTreeMap<i64, Vec<P>>) -> Result<Vec
     Ok(output.into_bytes())
 }
 
-type DrillFiles = [(&'static str, BTreeMap<i64, Vec<P>>); 2];
+type DrillFiles = Vec<(String, BTreeMap<i64, Vec<P>>)>;
 
 pub(crate) fn board_drills(state: &ProjectState) -> Result<DrillFiles, ExportError> {
-    let plated = crate::geometry::lands(state)
-        .into_iter()
-        .filter_map(|s| s.drill)
-        .map(|(p, r)| (p, r * 2.));
+    let mut plated = BTreeMap::<String, Vec<_>>::new();
+    let board = &state.pcb.board;
+    for c in crate::geometry::lands(state) {
+        let Some((p, r)) = c.drill else { continue };
+        let mask = if c.layers & 3 == 3 { 3 } else { c.layers };
+        let micro = board.via_type(mask).is_some_and(|v| v.micro)
+            && state.pcb.vias.iter().any(|v| v.id == c.object_id);
+        let name = if mask == 3 && !micro {
+            "plated".to_owned()
+        } else {
+            let mut indices = board
+                .stack
+                .iter()
+                .enumerate()
+                .filter(|(_, row)| row.layer.bit() & c.layers != 0)
+                .map(|(i, _)| i + 1);
+            let first = indices.next().ok_or(ExportError::DrillDiameter)?;
+            let last = indices.next_back().ok_or(ExportError::DrillDiameter)?;
+            format!(
+                "{}-L{first}-L{last}",
+                if micro { "micro" } else { "plated" }
+            )
+        };
+        plated.entry(name).or_default().push((p, 2. * r));
+    }
+    let mut files = DrillFiles::new();
+    for (name, holes) in plated {
+        files.push((name, drill_tools(holes.into_iter())?));
+    }
     let nonplated = crate::geometry::nonplated_holes(state)
         .into_iter()
         .map(|h| (P::from(h.position), h.diameter as f64));
-    Ok([
-        ("plated", drill_tools(plated)?),
-        ("nonplated", drill_tools(nonplated)?),
-    ])
+    files.push(("nonplated".into(), drill_tools(nonplated)?));
+    Ok(files)
 }
 
 fn tool_report(files: &DrillFiles) -> Result<String, ExportError> {
@@ -488,7 +540,14 @@ pub fn generate(
             )));
         }
     }
-    if !eda_model::OutputJob::valid_layers(&state.output_job.gerber_layers) {
+    if state
+        .output_job
+        .gerber_layers
+        .iter()
+        .filter_map(|l| eda_model::Layer::from_plot(l))
+        .any(|l| l.bit() & state.pcb.board.mask() == 0)
+        || !eda_model::OutputJob::valid_layers(&state.output_job.gerber_layers)
+    {
         return Err(ExportError::InvalidLayers);
     }
     if destination.exists() && fs::read_dir(destination)?.next().is_some() {
@@ -548,7 +607,10 @@ pub fn generate(
             } else {
                 items_for_layer(state, layer)
             };
-            let bit = if layer.starts_with("top") { 1 } else { 2 };
+            let bit = eda_model::Layer::from_plot(layer).map_or_else(
+                || if layer.starts_with("top") { 1 } else { 2 },
+                eda_model::Layer::bit,
+            );
             let silk = layer.ends_with("_silkscreen");
             if silk || layer.ends_with("_copper") {
                 for r in art
@@ -736,6 +798,23 @@ pub fn generate(
             if tools.iter().any(|(_, holes)| !holes.is_empty()) {
                 add("drill-report.csv", tool_report(&tools)?.as_bytes())?;
             }
+        }
+        if !state.pcb.board.stack.is_empty() && !state.output_job.gerber_layers.is_empty() {
+            let mut table =
+                String::from("Layer,Plot,Copper (um),Dielectric below (um),Dk,Material,Name\r\n");
+            for (i, r) in state.pcb.board.stack.iter().enumerate() {
+                table.push_str(&format!(
+                    "L{},{},{},{},{},\"{}\",\"{}\"\r\n",
+                    i + 1,
+                    r.layer.gerber(),
+                    r.copper_um,
+                    r.dielectric_um,
+                    r.dk_milli as f64 / 1000.,
+                    r.material.replace('"', "\"\""),
+                    r.name.replace('"', "\"\"")
+                ));
+            }
+            add("stackup.csv", table.as_bytes())?;
         }
         let findings = if state.output_job.drc_enabled {
             drc(state)

@@ -29,7 +29,7 @@ impl DesktopApp {
             return;
         };
         let rules = eda_engine::checks::constraints(s);
-        let layer = if side == Layer::TopCopper { 1 } else { 2 };
+        let layer = side.bit();
         let color = Color32::from_white_alpha(80);
         let screen = |a: P| view.screen(Point::new(a.x.round() as i64, a.y.round() as i64));
         let px = view.camera.scale / NATIVE_PER_MM;
@@ -165,7 +165,7 @@ impl DesktopApp {
                 .map_or("?", |n| n.name.as_str());
             format!(
                 "{name}   {}   {} mm   {}\n{} · Ctrl+W boundaries · Shift+F1 help",
-                layer_name(layer),
+                s.pcb.board.title(layer),
                 selection::width_mm(width),
                 self.conflict_mode().label(),
                 if self.route_drag.is_some() {
@@ -367,9 +367,7 @@ impl DesktopApp {
                 "Shift+E" => self.wire_snap = !self.wire_snap,
                 "Shift+Space" => self.cycle_corner_style(),
                 "Backspace" => self.retract_route_point(),
-                "Keypad * / Ctrl+Shift+wheel" => {
-                    self.activate_layer(pcb_workspace::other_layer(self.layer))
-                }
+                "Keypad * / Ctrl+Shift+wheel" => self.activate_layer(self.next_layer()),
                 "Tab" => self.pause_properties(),
                 _ => unreachable!(),
             }

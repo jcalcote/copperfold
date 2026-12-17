@@ -20,7 +20,7 @@ pub struct Connection {
 }
 
 fn layer_bit(layer: Layer) -> u64 {
-    if layer == Layer::TopCopper { 1 } else { 2 }
+    layer.bit()
 }
 fn point_shape(p: Point) -> Shape {
     Shape::Circle(p.into(), 0.)
@@ -33,7 +33,7 @@ fn distance(p: Point, edge: [Point; 2]) -> f64 {
 }
 
 pub fn connection(state: &ProjectState, seed: Id, pick: Point, layer: Layer) -> Option<Connection> {
-    if !matches!(layer, Layer::TopCopper | Layer::BottomCopper) {
+    if !state.pcb.board.signal(layer) {
         return None;
     }
     let lands = lands(state);
@@ -208,34 +208,34 @@ fn antennas(
 pub(crate) struct Network {
     pub pieces: Vec<Interval>,
     pub neighbors: HashMap<Site, Vec<usize>>,
-    via_sites: HashSet<Point>,
+    via_sites: HashMap<Point, u64>,
 }
 impl Network {
     // A through via joins both sides. Opposing tracks otherwise stay independent.
     pub fn site(&self, p: Point, layer: Layer) -> Site {
         (
             p,
-            if self.via_sites.contains(&p) {
-                3
-            } else {
-                layer_bit(layer)
-            },
+            self.via_sites
+                .get(&p)
+                .copied()
+                .filter(|&m| m == 3 || m & layer.bit() != 0)
+                .unwrap_or(layer.bit()),
         )
     }
 
     pub fn build<'a>(
         tracks: &[&eda_model::Track],
         lands: impl Iterator<Item = &'a crate::geometry::Copper>,
-        via_sites: HashSet<Point>,
+        via_sites: HashMap<Point, u64>,
         terminals: Option<Terminals>,
     ) -> Self {
         // Sort sites by X so a segment tests only contacts within its X extent.
-        let mut sites = [BTreeSet::new(), BTreeSet::new()];
+        let mut sites = std::array::from_fn::<_, 64, _>(|_| BTreeSet::new());
         for (p, l) in terminals.into_iter().flatten() {
-            sites[usize::from(l == Layer::BottomCopper)].insert((p.x, p.y));
+            sites[l.bit().trailing_zeros() as usize].insert((p.x, p.y));
         }
         for t in tracks {
-            sites[usize::from(t.layer == Layer::BottomCopper)]
+            sites[t.layer.bit().trailing_zeros() as usize]
                 .extend(t.vertices.iter().map(|p| (p.x, p.y)));
         }
         for land in lands {
@@ -253,7 +253,7 @@ impl Network {
         };
         for t in tracks {
             for edge in t.vertices.windows(2) {
-                let mut stops: Vec<_> = sites[usize::from(t.layer == Layer::BottomCopper)]
+                let mut stops: Vec<_> = sites[t.layer.bit().trailing_zeros() as usize]
                     .range(
                         (edge[0].x.min(edge[1].x), i64::MIN)..=(edge[0].x.max(edge[1].x), i64::MAX),
                     )
@@ -307,10 +307,7 @@ fn trace(
     let graph = Network::build(
         &tracks,
         lands.iter(),
-        vias.iter()
-            .filter(|v| v.layer_mask & 3 == 3)
-            .map(|v| v.position)
-            .collect(),
+        vias.iter().map(|v| (v.position, v.layer_mask)).collect(),
         terminals,
     );
     let pieces = &graph.pieces;
@@ -445,7 +442,7 @@ fn trace(
         .filter(|v| !terminals.is_some_and(|ends| ends.iter().any(|e| e.0 == v.position)))
         .filter(|v| {
             neighbors
-                .get(&(v.position, v.layer_mask & 3))
+                .get(&(v.position, v.layer_mask))
                 .is_some_and(|arms| arms.iter().all(|i| removed.contains(i)))
         })
         .map(|v| v.id)
@@ -674,10 +671,7 @@ pub fn component(state: &ProjectState, id: Id) -> Result<Connection, crate::Engi
         let graph = Network::build(
             &tracks,
             lands.into_iter(),
-            vias.iter()
-                .filter(|v| v.layer_mask == 3)
-                .map(|v| v.position)
-                .collect(),
+            vias.iter().map(|v| (v.position, v.layer_mask)).collect(),
             None,
         );
         let mut stack = Vec::new();
@@ -760,7 +754,7 @@ pub fn component(state: &ProjectState, id: Id) -> Result<Connection, crate::Engi
         plan.vias.extend(
             vias.iter()
                 .filter(|v| {
-                    let site = (v.position, v.layer_mask & 3);
+                    let site = (v.position, v.layer_mask);
                     !stops.contains(&site)
                         && graph
                             .neighbors

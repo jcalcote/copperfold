@@ -151,11 +151,7 @@ pub(crate) fn board(state: &mut ProjectState) -> Vec<Id> {
             }
             let shapes = copper(state);
             let track = &mut state.pcb.tracks[index];
-            let mask = if track.layer == Layer::TopCopper {
-                1
-            } else {
-                2
-            };
+            let mask = track.layer.bit();
             let region = Neighborhood {
                 fixed: &state.pcb.board.fixed_copper,
                 layer: track.layer,
@@ -408,13 +404,7 @@ pub(super) fn slide_with_movable(
             .filter(|s| {
                 s.object_id != track_id
                     && (s.net_id == Some(track.net_id) || !movable.contains(&s.object_id))
-                    && s.layers
-                        & (if track.layer == Layer::TopCopper {
-                            1
-                        } else {
-                            2
-                        })
-                        != 0
+                    && s.layers & (track.layer.bit()) != 0
             })
             .collect(),
     };

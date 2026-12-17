@@ -128,6 +128,13 @@ impl NetChange {
                     .unwrap_or_else(|| fallback(track.net_id));
             }
         }
+        for row in &mut pcb.board.stack {
+            if let Some(id) = &mut row.plane
+                && old_ids.contains(id)
+            {
+                *id = fallback(*id);
+            }
+        }
         for item in &mut pcb.board.primitives {
             if let Some(id) = &mut item.net_id
                 && old_ids.contains(id)

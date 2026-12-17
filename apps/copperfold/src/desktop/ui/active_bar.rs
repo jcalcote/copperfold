@@ -283,7 +283,7 @@ impl DesktopApp {
                 && !self.placement_paused
                 && icon(ui, Icon::Layer, "Change routing layer", false, false).clicked()
             {
-                self.activate_layer(other_layer(self.layer));
+                self.activate_layer(self.next_layer());
             }
             if self.placement_paused
                 && icon(ui, Icon::Resume, "Resume placement", false, false).clicked()

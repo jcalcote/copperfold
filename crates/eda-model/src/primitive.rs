@@ -23,6 +23,7 @@ pub enum Kind {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Face {
+    Inner(u8),
     #[default]
     Top,
     Bottom,
@@ -34,6 +35,10 @@ pub enum Face {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Primitive {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub lands_um: Vec<(crate::Layer, u32)>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub span: Option<[crate::Layer; 2]>,
     pub id: Id,
     pub kind: Kind,
     pub face: Face,
@@ -67,10 +72,34 @@ impl Primitive {
             Face::Top => 1,
             Face::Bottom => 2,
             Face::Multi => 3,
+            Face::Inner(n) => crate::Layer::Inner(n).bit(),
             _ => 0,
         }
     }
     pub fn valid(&self) -> bool {
+        if !self.lands_um.is_empty() {
+            if self.kind != Kind::Pad
+                || self.face != Face::Multi
+                || self.rectangular
+                || self.width != self.height
+            {
+                return false;
+            }
+            let mut seen = 0;
+            for &(l, d) in &self.lands_um {
+                if l.bit() == 0
+                    || l.bit() & seen != 0
+                    || !(1..=50000).contains(&d)
+                    || crate::stack::native_um(d) <= self.drill
+                {
+                    return false;
+                }
+                seen |= l.bit();
+            }
+        }
+        if self.span.is_some() && self.kind != Kind::Via {
+            return false;
+        }
         let size = 1..=400_000_000;
         if !size.contains(&self.width)
             || self

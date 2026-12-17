@@ -219,7 +219,11 @@ impl DesktopApp {
                     {
                         ui.horizontal(|ui| {
                             ui.label(name);
-                            ui.add(egui::DragValue::new(r).speed(0.01).range(0.0..=10000.0));
+                            if name == "Thickness" && !s.pcb.board.stack.is_empty() {
+                                ui.label(format!("{:.3} · Layer Stack Manager", scene.rules[0]));
+                            } else {
+                                ui.add(egui::DragValue::new(r).speed(0.01).range(0.0..=10000.0));
+                            }
                         });
                     }
                     if ui.button("Apply rules").clicked() {

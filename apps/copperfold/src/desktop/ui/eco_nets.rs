@@ -219,7 +219,9 @@ impl DesktopApp {
             self.selection.replace(Some(id));
             if let Some(layer) = layer {
                 self.activate_layer(layer);
-                if layer == Layer::TopCopper {
+                if layer.bit() > 2 {
+                    self.stack_ui.hidden &= !layer.bit()
+                } else if layer == Layer::TopCopper {
                     self.view_top_copper = true;
                 } else {
                     self.view_bottom_copper = true;

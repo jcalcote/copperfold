@@ -47,8 +47,7 @@ impl DesktopApp {
         let (Some(state), Some(revision)) = (&self.state, self.revision) else {
             return;
         };
-        let visible = u64::from(self.pick_layer(Layer::TopCopper))
-            | (u64::from(self.pick_layer(Layer::BottomCopper)) << 1);
+        let visible = self.pick_mask();
         self.object_list.update(state, revision, self.tab);
         let available = |r: &object_list::Row| {
             r.pickable(self.tab, self.pcb_ui.filter, self.sch_filter, visible)

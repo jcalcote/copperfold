@@ -6,6 +6,8 @@ Copperfold is a free, open-source desktop application for schematic capture and 
 
 **Copperfold 0.4.0 adds 97 offline component families, 61 footprint presets, ten footprint guides and more precise schematic editing.** Start from a blank schematic or import a supported two-layer KiCad design. Native Altium document import and export remain future work. [Candidate notes](docs/releases/0.4.0.md) · [Workflow coverage](docs/specs/workflow-matrix.md) · [ERC and DRC coverage](docs/specs/rule-coverage.md)
 
+**On main for 0.5.0** · [Multilayer boards](docs/specs/layer-stack.md) add a stack manager, inner routing, planes and separate drill programs. Check the documented limits before fabrication.
+
 ![Power IO schematic and routed PCB open side by side in Copperfold](docs/verification/paired-editors/restored-layout.png)
 
 ## Community
@@ -46,7 +48,7 @@ On Windows, copy the `fixtures/power_io_preview` directory and open its `power_i
 
 ## Import a KiCad project
 
-Choose **File → Import Wizard**, select a `.kicad_pro` with its matching schematic and board, and review the proposed files and connectivity comparison. **Finish** creates a new Copperfold project. Repeated child sheets share one editor and retain their physical references. The wizard imports supported two-layer layouts by default. Check routing, manufacturing notices and optional repairs before finishing. Select **Schematics only** to start with an empty board. [Supported designs and limitations](docs/specs/kicad-project-import.md)
+Choose **File → Import Wizard**, select a `.kicad_pro` with its matching schematic and board, and review the proposed files and connectivity comparison. **Finish** creates a new Copperfold project. Repeated child sheets share one editor and retain their physical references. The wizard imports supported layouts by default. In development builds, review multilayer imports in **Design → Layer Stack Manager**. Check routing, manufacturing notices and optional repairs before finishing. Select **Schematics only** to start with an empty board. [Supported designs and limitations](docs/specs/kicad-project-import.md)
 
 ## Simulate a circuit
 
@@ -97,7 +99,7 @@ Power IO demonstrates the bare board. Its 17 components have no linked 3D bodies
 ## Edit and check a design
 
 - **Schematic.** Place and rotate parts, wire with orthogonal segments, move connected symbols, annotate designators, and navigate hierarchical sheets. Cross-probe a pin to its PCB pad. [Desktop editing](docs/specs/ui.md)
-- **PCB.** Review the ECO, place footprints, route manually across two copper layers, slide traces and inspect clearance feedback. During placement, wiring, footprint movement or routing, press **Tab** over the canvas to pause for Properties. Resume to continue the pending edit. **Shift+F1** shows shortcuts for the current stage. [Desktop interaction checks](docs/verification/logic-light/interactions.md)
+- **PCB.** Review the ECO, place footprints, route manually across copper layers, slide traces and inspect clearance feedback. During placement, wiring, footprint movement or routing, press **Tab** over the canvas to pause for Properties. Resume to continue the pending edit. **Shift+F1** shows shortcuts for the current stage. [Desktop interaction checks](docs/verification/logic-light/interactions.md)
 - **Verification and outputs.** Run schematic validation and board design-rule checks, locate findings, and generate Gerber, NC drill, BOM, pick-and-place and assembly outputs through an Output Job. Assembly variants can change fitted parts and their reported values. [Output formats](docs/specs/outputs.md) · [Assembly variants](docs/specs/assembly-variants.md)
 
 **Check coverage.** Review omitted rules and unset limits before relying on a clean result. See [rule coverage and known gaps](docs/specs/rule-coverage.md).

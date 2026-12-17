@@ -48,6 +48,7 @@ pub(super) fn build(s: &ProjectState, t: f64) -> Result<(Vec<Surface>, Vec<Area>
     let art = crate::artwork::placed(s);
     let mut holes: Area = copper
         .iter()
+        .filter(|c| c.layers & 3 == 3)
         .filter_map(|c| c.drill.map(|(p, r)| outline(art.bore(c.object_id, p, r))))
         .collect();
     holes.extend(
@@ -67,10 +68,34 @@ pub(super) fn build(s: &ProjectState, t: f64) -> Result<(Vec<Surface>, Vec<Area>
     let board = path(&s.pcb.board.outline).overlay(&holes, Difference, NonZero);
     ensure!(!board.is_empty(), "Draw a board outline first");
     let mut out = Vec::new();
+    let section = |bit: u64| {
+        let bores: Area = copper
+            .iter()
+            .filter(|c| c.layers & 3 != 3 && c.layers & bit != 0)
+            .filter_map(|c| c.drill.map(|(p, r)| outline(Shape::Circle(p, r))))
+            .collect();
+        if bores.is_empty() {
+            board.clone()
+        } else {
+            board.overlay(&vec![bores], Difference, NonZero)
+        }
+    };
+    let top = section(1);
+    let bottom = section(2);
+    for (areas, z, flip) in [(&top, 0., false), (&bottom, -t, true)] {
+        let mut triangles = vec![];
+        for area in areas {
+            face(area, z, flip, &mut triangles)?;
+        }
+        out.push(Surface {
+            layer: Layer::Board,
+            owner: None,
+            triangles,
+        });
+    }
     for area in &board {
         let mut triangles = Vec::new();
-        face(area, 0., false, &mut triangles)?;
-        face(area, -t, true, &mut triangles)?;
+
         for r in area {
             for (a, b) in r.iter().zip(r.iter().cycle().skip(1)) {
                 let [a, b] = [a, b].map(|[x, y]| [x * length(1), y * length(1), 0.]);
@@ -89,6 +114,7 @@ pub(super) fn build(s: &ProjectState, t: f64) -> Result<(Vec<Surface>, Vec<Area>
         (1, 0., 1., rules.top_mask_expansion),
         (2, -t, -1., rules.bottom_mask_expansion),
     ] {
+        let board = if bit == 1 { &top } else { &bottom };
         let mut paint = |layer, areas: &[Area], height| -> Result<()> {
             let mut triangles = Vec::new();
             for area in areas {
@@ -175,6 +201,33 @@ pub(super) fn build(s: &ProjectState, t: f64) -> Result<(Vec<Surface>, Vec<Area>
             &board.overlay(&silk, Intersect, NonZero),
             0.024,
         )?;
+    }
+    let mut z = 0.;
+    for row in &s.pcb.board.stack {
+        let bit = row.layer.bit();
+        if bit > 2 {
+            let mut metal: Vec<Area> = copper
+                .iter()
+                .filter(|c| c.layers & bit != 0)
+                .map(|c| vec![outline(c.shape)])
+                .collect();
+            metal.extend(
+                pours::fill(s)
+                    .iter()
+                    .filter(|i| i.bit == bit)
+                    .map(|i| i.contours.clone()),
+            );
+            let mut triangles = Vec::new();
+            for area in section(bit).overlay(&metal, Intersect, NonZero) {
+                face(&area, z, false, &mut triangles)?;
+            }
+            out.push(Surface {
+                layer: Layer::Copper,
+                owner: None,
+                triangles,
+            });
+        }
+        z -= f64::from(row.copper_um + row.dielectric_um) / 1000.;
     }
     Ok((out, board))
 }

@@ -284,6 +284,21 @@ fn two_instances_use_their_saved_annotations_and_board_land_patterns() {
             eda_format::project_io::load_project(&path).unwrap().pcb,
             s.pcb
         );
+        let multi = text
+            .replace(
+                "(31 B.Cu signal)",
+                "(1 In1.Cu signal)(2 In2.Cu signal)(31 B.Cu signal)",
+            )
+            .replace("(layers F.Cu B.Cu)", "(layers F.Cu In1.Cu)")
+            .replace(
+                &format!("(layer {layer})(width 0.2)"),
+                "(layer In1.Cu)(width 0.2)",
+            );
+        fs::write(at("Dual.kicad_pcb"), multi).unwrap();
+        let (multi, _) = kicad_project::convert_project(&project).unwrap();
+        assert_eq!(multi.pcb.tracks[0].layer, eda_model::Layer::Inner(1));
+        assert_eq!(multi.pcb.vias[0].layer_mask, 5);
+        assert!(multi.pcb.board.via_type(5).unwrap().micro);
         fs::write(
             at("Dual.kicad_pcb"),
             text.replace("(width 0.2)(net 1)", "(width 0.2)(net 99)"),

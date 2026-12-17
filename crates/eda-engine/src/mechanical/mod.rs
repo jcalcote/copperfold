@@ -224,6 +224,16 @@ pub fn rules(s: &ProjectState) -> V {
         ("ClearanceUm", 0.),
     ]
     .map(|(key, d)| {
+        if key == "ThicknessUm" && !s.pcb.board.stack.is_empty() {
+            return s
+                .pcb
+                .board
+                .stack
+                .iter()
+                .map(|r| f64::from(r.copper_um + r.dielectric_um))
+                .sum::<f64>()
+                / 1000.;
+        }
         s.manifest
             .extensions
             .get("extension.mechanical")

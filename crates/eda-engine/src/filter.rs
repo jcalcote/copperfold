@@ -1,5 +1,5 @@
 //! Selection queries over editable schematic and PCB objects.
-use eda_model::{Id, Layer, ProjectState, Unit, units::parse_length};
+use eda_model::{Id, ProjectState, Unit, units::parse_length};
 use std::collections::HashMap;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -447,7 +447,7 @@ pub fn matching(s: &ProjectState, doc: Id, expression: &str) -> Result<Vec<Id>, 
                 Row {
                     kind: "Track",
                     net: nets.get(&t.net_id).copied(),
-                    layers: if t.layer == Layer::TopCopper { 1 } else { 2 },
+                    layers: t.layer.bit(),
                     width: Some(t.width),
                     ..Default::default()
                 },

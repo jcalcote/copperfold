@@ -658,11 +658,7 @@ pub fn route_preview_warning(
     bends: &[eda_model::Point],
 ) -> Option<&'static str> {
     let rules = constraints(state);
-    let mask = if layer == eda_model::Layer::TopCopper {
-        1
-    } else {
-        2
-    };
+    let mask = layer.bit();
     let outline: Vec<_> = state
         .pcb
         .board
@@ -1196,7 +1192,7 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
             .iter()
             .filter_map(|s| {
                 s.drill
-                    .map(|(p, r)| (s.object_id, art.bore(s.object_id, p, r)))
+                    .map(|(p, r)| (s.object_id, art.bore(s.object_id, p, r), s.layers))
             })
             .collect();
         bores.extend(
@@ -1206,11 +1202,15 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
                     (
                         h.id,
                         Shape::Circle(h.position.into(), h.diameter as f64 / 2.),
+                        u64::MAX,
                     )
                 }),
         );
-        for (i, &(a_id, a)) in bores.iter().enumerate() {
-            for &(b_id, b) in &bores[i + 1..] {
+        for (i, &(a_id, a, mask)) in bores.iter().enumerate() {
+            for &(b_id, b, other) in &bores[i + 1..] {
+                if mask & other == 0 {
+                    continue;
+                }
                 let gap = separation(a, b);
                 if a_id != b_id && gap < clearance as f64 {
                     findings.push(located(

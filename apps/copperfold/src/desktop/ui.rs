@@ -44,6 +44,7 @@ mod similar;
 mod simulation;
 mod source_control;
 mod sourcing;
+mod stack;
 mod symbol_styles;
 mod variants;
 mod vertices;
@@ -341,6 +342,7 @@ fn sync_component_draft(
 pub struct DesktopApp {
     mechanical: mechanical::View3d,
     simulation: simulation::Dashboard,
+    stack_ui: stack::Editor,
     pcb_ui: PcbWorkspace,
     layouts: layouts::LayoutLibrary,
     docks: DockState,
@@ -599,6 +601,7 @@ impl DesktopApp {
             command_help: false,
             views: Default::default(),
             page_draft: None,
+            stack_ui: Default::default(),
             pcb_ui: PcbWorkspace::default(),
             layouts: Default::default(),
             docks: DockState::default(),
@@ -1309,7 +1312,15 @@ impl DesktopApp {
             .extend(corner_path(start, destination, style, self.corner_forward));
     }
 
-    fn switch_route_layer(&mut self) {
+    fn switch_route_layer(&mut self, target: Layer) {
+        if !self
+            .state
+            .as_ref()
+            .is_some_and(|s| s.pcb.board.signal(target))
+        {
+            self.status = "Choose a signal layer for routing".into();
+            return;
+        }
         let at_width_change = self.path.len() == 1
             && self
                 .route_legs
@@ -1317,7 +1328,7 @@ impl DesktopApp {
                 .is_some_and(|leg| leg.layer == self.layer);
         if self.path.len() >= 2 || at_width_change {
             let last = *self.path.last().expect("route path");
-            let via = match self.freeze_via(last) {
+            let via = match self.freeze_via(last, target) {
                 Ok(via) => via,
                 Err(message) => {
                     self.status = message;
@@ -1336,7 +1347,8 @@ impl DesktopApp {
                     .into_iter()
                     .any(|shape| {
                         shape.net_id == self.net
-                            && shape.layers & 3 == 3
+                            && shape.layers & target.bit() != 0
+                            && shape.layers & self.layer.bit() != 0
                             && eda_engine::geometry::separation(
                                 eda_engine::geometry::Shape::Circle(start.into(), 0.0),
                                 shape.shape,
@@ -1351,11 +1363,7 @@ impl DesktopApp {
             self.status = "Click copper or a connection line to begin routing".into();
             return;
         }
-        self.layer = if self.layer == Layer::TopCopper {
-            Layer::BottomCopper
-        } else {
-            Layer::TopCopper
-        };
+        self.layer = target;
     }
 
     fn menu(&mut self, ui: &mut egui::Ui) {
@@ -1565,6 +1573,7 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                     self.review_back_annotation = true;
                     ui.close();
                 }
+                if active && self.tab==Tab::Pcb && ui.button("Layer Stack Manager").clicked(){self.open_stack();ui.close();}
                 if active && self.tab==Tab::Pcb{ui.menu_button("Board Shape",|ui|self.cutout_menu(ui));}
                 if active && self.tab == Tab::Pcb && ui.button("Edit Board Shape").clicked() {
                     self.reset_editor_interaction();
@@ -1952,7 +1961,7 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                 ));
                 ui.separator();
                 if self.tab == Tab::Pcb {
-                    ui.label(layer_name(self.layer));
+                    ui.label(self.layer_title(self.layer));
                 }
                 if self.tab == Tab::Pcb && self.pcb_grid_mils {
                     ui.label(format!("Grid: {:.3} mil", self.grid / MM_PER_MIL));
@@ -2807,11 +2816,7 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                         ui.strong(format!("Track · {net}"));
                         ui.label(format!(
                             "{} copper · {:.3} mm",
-                            if track.layer == Layer::TopCopper {
-                                "Top"
-                            } else {
-                                "Bottom"
-                            },
+                            state.pcb.board.title(track.layer),
                             track.width as f32 / NATIVE_PER_MM
                         ));
                         ui.label("Drag a segment to slide it. Esc cancels.");
@@ -3015,7 +3020,18 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
         ui.heading("Fabrication Outputs");
         ui.label("Gerber Files");
         ui.indent("gerber_layers", |ui| {
-            for layer in eda_model::OutputJob::GERBER_LAYERS {
+            let inner: Vec<_> = state
+                .pcb
+                .board
+                .layers()
+                .into_iter()
+                .filter(|l| l.bit() > 2)
+                .map(Layer::gerber)
+                .collect();
+            for layer in eda_model::OutputJob::GERBER_LAYERS
+                .into_iter()
+                .chain(inner.iter().map(String::as_str))
+            {
                 let mut enabled = state
                     .output_job
                     .gerber_layers
@@ -3709,9 +3725,9 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
             && !self.placement_paused
             && !self.command_help
             && self.tab == Tab::Pcb
-            && self.layer_shown(other_layer(self.layer))
+            && self.layer_shown(self.next_layer())
         {
-            self.activate_layer(other_layer(self.layer));
+            self.activate_layer(self.next_layer());
         }
         if self.tab == Tab::Pcb
             && self.tool == Tool::Select
@@ -4153,9 +4169,7 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
             .iter()
             .filter(|t| displaced.contains(&t.id))
         {
-            if (track.layer == Layer::TopCopper && self.pcb_options().top)
-                || (track.layer == Layer::BottomCopper && self.pcb_options().bottom)
-            {
+            if track.layer.bit() & self.pcb_options().visible() != 0 {
                 let width = (track.width as f32 / NATIVE_PER_MM * view.camera.scale).max(2.);
                 for pair in track.vertices.windows(2) {
                     draw_track_segment(
@@ -4441,7 +4455,12 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                 painter.text(
                     center + Vec2::new(9., -6.),
                     egui::Align2::LEFT_BOTTOM,
-                    format!("{} · {} · {}", target.kind, net, layer_name(target.layer)),
+                    format!(
+                        "{} · {} · {}",
+                        target.kind,
+                        net,
+                        self.layer_title(target.layer)
+                    ),
                     egui::FontId::proportional(12.),
                     color,
                 );
@@ -5814,6 +5833,7 @@ impl eframe::App for DesktopApp {
             self.refresh();
         }
         ui.ctx().request_repaint_after(Duration::from_millis(500));
+        self.stack_window(ui.ctx());
         self.polygon_window(ui.ctx());
         self.finish_label_name_on_click(ui.ctx());
         if self.component_editor.is_none() {
@@ -6348,7 +6368,7 @@ fn route_handle_at(
     bottom: bool,
     pick: PcbPick,
 ) -> Option<RouteHandle> {
-    let mask = u64::from(top) | (u64::from(bottom) << 1);
+    let mask = u64::from(top) | (u64::from(bottom) << 1) | (pick.active.bit() & !3);
     let mut best = 36_f32;
     let mut handle = None;
     // An explicit copper selection wins at a footprint origin.
@@ -6358,7 +6378,7 @@ fn route_handle_at(
         });
     for via in &state.pcb.vias {
         let gap = view.screen(via.position).distance_sq(pos);
-        if pick.filter.vias && via.layer_mask & mask != 0 && gap < best {
+        if pick.filter.vias && state.pcb.board.expand(via.layer_mask) & mask != 0 && gap < best {
             best = gap;
             handle = Some(RouteHandle::Via(via.id, via.position));
         }
@@ -6366,7 +6386,9 @@ fn route_handle_at(
     for track in state.pcb.tracks.iter().filter(|t| {
         pick.filter.tracks
             && (Some(t.id) == pick.selected || t.layer == pick.active)
-            && ((top && t.layer == Layer::TopCopper) || (bottom && t.layer == Layer::BottomCopper))
+            && ((t.layer == pick.active && t.layer.bit() > 2)
+                || (top && t.layer == Layer::TopCopper)
+                || (bottom && t.layer == Layer::BottomCopper))
     }) {
         for (index, &p) in track.vertices.iter().enumerate() {
             let gap = view.screen(p).distance_sq(pos);
@@ -6414,7 +6436,9 @@ fn track_hits<'a>(
 ) -> Vec<(&'a eda_model::Track, usize, f32)> {
     let mut hits = Vec::new();
     for track in &state.pcb.tracks {
-        if !(top && track.layer == Layer::TopCopper || bottom && track.layer == Layer::BottomCopper)
+        if !(track.layer == active && active.bit() > 2
+            || top && track.layer == Layer::TopCopper
+            || bottom && track.layer == Layer::BottomCopper)
         {
             continue;
         }
@@ -7323,6 +7347,7 @@ fn draw_schematic(
 
 #[derive(Clone, Copy)]
 struct PcbViewOptions<'a> {
+    inner: u64,
     colors: Option<&'a HashMap<Id, Color32>>,
     dim: u8,
     probes: Option<eda_engine::testpoints::Stage>,
@@ -7342,6 +7367,9 @@ struct PcbViewOptions<'a> {
 }
 
 impl PcbViewOptions<'_> {
+    fn visible(self) -> u64 {
+        self.inner | u64::from(self.top) | (u64::from(self.bottom) << 1)
+    }
     fn override_color(self, net: Id) -> Option<Color32> {
         self.colors?.get(&net).copied()
     }
@@ -7408,12 +7436,7 @@ fn draw_pcb(
         );
     }
     primitive::draw(painter, state, view, options);
-    for layer in [other_layer(options.active), options.active] {
-        if (layer == Layer::TopCopper && !options.top)
-            || (layer == Layer::BottomCopper && !options.bottom)
-        {
-            continue;
-        }
+    for layer in stack::paint_order(state, options) {
         for track in state.pcb.tracks.iter().filter(|track| track.layer == layer) {
             let color = if selected.contains(track.id) {
                 Color32::YELLOW
@@ -7441,11 +7464,25 @@ fn draw_pcb_components(
     options: PcbViewOptions,
 ) {
     let shapes = eda_engine::geometry::copper(state);
-    let by_id: HashMap<_, _> = shapes
+    let mut by_id: HashMap<_, _> = shapes
         .iter()
         .copied()
         .map(|shape| (shape.object_id, shape))
         .collect();
+    for o in &state.pcb.board.primitives {
+        if let Some((_, diameter)) = o.lands_um.iter().find(|(l, _)| *l == options.active)
+            && let Some(c) = by_id.get_mut(&o.id)
+        {
+            c.shape = eda_engine::geometry::Shape::Circle(
+                o.points[0].into(),
+                eda_model::stack::native_um(*diameter) as f64 / 2.,
+            );
+        } else if !o.lands_um.is_empty()
+            && let Some(c) = by_id.get_mut(&o.id)
+        {
+            c.shape = eda_engine::geometry::Shape::Circle(o.points[0].into(), o.width as f64 / 2.);
+        }
+    }
     let pads = || {
         state
             .pcb
@@ -7462,14 +7499,27 @@ fn draw_pcb_components(
                     .filter_map(|p| by_id.get(&p.id)),
             )
     };
-    draw_pcb_pads(painter, view, options, pads().filter(|pad| pad.layers != 3));
+    draw_pcb_pads(
+        painter,
+        view,
+        options,
+        pads().filter(|pad| pad.layers & 3 != 3),
+    );
     draw_footprint_details(painter, state, view, options, false);
     draw_pcb_overlay(painter, state, view, selected, &by_id, options);
     primitive::drawings(painter, state, view);
-    draw_pcb_pads(painter, view, options, pads().filter(|pad| pad.layers == 3));
+    draw_pcb_pads(
+        painter,
+        view,
+        options,
+        pads().filter(|pad| pad.layers & 3 == 3),
+    );
     draw_footprint_details(painter, state, view, options, true);
-    if options.top || options.bottom {
+    if options.visible() != 0 {
         for via in &state.pcb.vias {
+            if state.pcb.board.expand(via.layer_mask) & options.visible() == 0 {
+                continue;
+            }
             let center = view.screen(via.position);
             let via_color = options
                 .override_color(via.net_id)
@@ -7481,7 +7531,16 @@ fn draw_pcb_components(
             };
             painter.circle_filled(
                 center,
-                (via.diameter as f32 / NATIVE_PER_MM * view.camera.scale / 2.0).max(2.0),
+                (state
+                    .pcb
+                    .board
+                    .via_type(via.layer_mask)
+                    .map_or(via.diameter, |v| v.diameter(options.active, via.diameter))
+                    as f32
+                    / NATIVE_PER_MM
+                    * view.camera.scale
+                    / 2.0)
+                    .max(2.0),
                 color,
             );
             painter.circle_filled(
@@ -7572,7 +7631,7 @@ fn draw_pcb_components(
         }
     }
     for area in eda_engine::keepout::placed(state) {
-        if area.layers & ((options.top as u64) | ((options.bottom as u64) << 1)) != 0 {
+        if area.layers & options.visible() != 0 {
             painter.add(egui::Shape::closed_line(
                 area.contour.into_iter().map(|p| view.screen(p)).collect(),
                 Stroke::new(1., Color32::from_rgb(205, 112, 190)),
@@ -7672,15 +7731,11 @@ fn draw_pcb_pads<'a>(
     pads: impl Iterator<Item = &'a eda_engine::geometry::Copper>,
 ) {
     for shape in pads {
-        let visible_layer = if options.top && shape.layers & 1 != 0 {
-            Some(Layer::TopCopper)
-        } else if options.bottom && shape.layers & 2 != 0 {
-            Some(Layer::BottomCopper)
-        } else {
-            None
+        let Some(layer) = stack::visible_land(shape.layers, options.visible(), options.active)
+        else {
+            continue;
         };
-        let Some(layer) = visible_layer else { continue };
-        let color = if shape.layers == 3 {
+        let color = if shape.layers & 3 == 3 {
             options.net_color(options.active, shape.net_id)
         } else {
             options.color(layer, options.net_color(layer, shape.net_id))
@@ -7916,6 +7971,14 @@ fn draw_pcb_overlay(
 }
 
 fn pcb_copper_color(layer: Layer) -> Color32 {
+    if let Layer::Inner(n) = layer {
+        return [
+            Color32::from_rgb(218, 115, 220),
+            Color32::from_rgb(235, 184, 60),
+            Color32::from_rgb(60, 194, 130),
+            Color32::from_rgb(80, 200, 222),
+        ][n as usize % 4];
+    }
     if layer == Layer::TopCopper {
         Color32::from_rgb(230, 90, 70)
     } else {

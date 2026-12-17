@@ -21,10 +21,10 @@ impl Solver<'_> {
             let id = via.id;
             let center = P::from(via.position);
             let mut targets = Vec::new();
-            for driver in drivers
-                .iter()
-                .filter(|d| d.net_id != Some(via.net_id) && d.layers & via.layer_mask != 0)
-            {
+            for driver in drivers.iter().filter(|d| {
+                d.net_id != Some(via.net_id)
+                    && d.layers & state.pcb.board.expand(via.layer_mask) != 0
+            }) {
                 let (a, b, radius) = match driver.shape {
                     Shape::Capsule(a, b, r) => (a, b, r),
                     Shape::Circle(a, r) => (a, a, r),

@@ -238,6 +238,27 @@ The supported junction and via drags reshape nearby connected track segments. A 
 - **Design result.** The desktop placed a free pad and assigned GND in Properties. MCP added a second pad. Routing added one top track, 35 to 36. Saved and reopened PCB data matched. Gerbonara measured the new path from (40, 4) to (34, 4) mm. The accumulated copy retained deliberate keepout, unconnected and clearance violations. This is a geometry check, not a production board. Separate MCP readback tested lock/unlock on all placed board primitive kinds and creation/removal of a via and keepout track, arc and region.
 - **Interaction.** Used Active Bar Pad, Esc, click, Properties net dropdown and Apply. Active Bar Interactive Routing picked up the first free pad at its center and completed at the other on click. Save All and reopen preserved it. Desktop test pickup_matches_free_pad_and_fixed_stroke_geometry covers a free terminal and direct stroke. Other platforms, alternate routing entries and arc pickup by hand unverified.
 
+### W08-24
+
+**Define and revise a stack** · Linux X11, 2026-12-16–17. [Layer Stack Manager](https://www.altium.com/documentation/altium-designer/pcb/defining-layer-stack), reviewed 2026-12-16.
+
+- **Design result.** Used a disposable routed Power IO copy. Applying the four-layer preset preserved 35 tracks and clean DRC. Both inner plots appeared in the output job. Engine tests check stable slots across ordering, rejected duplicate identities, output job undo, removal guards and the 64-layer mask boundary.
+- **Interaction.** Opened the PCB from Projects, chose Design → Layer Stack Manager → Presets → 4 Layers, inspected Impedance, added a via type, clicked Apply and Save All. The four tabs appeared in stack order. Rechecked name visibility and Up/Down captions. The manager is a window. Draft recovery, reorder mouse targets, context menus, alternate keys and custom material entry remain unverified.
+
+### W08-25
+
+**Route between foils** · Linux X11, 2026-12-16–17. [Routing](https://www.altium.com/documentation/altium-designer/pcb/routing/interactive) and [pads and vias](https://www.altium.com/documentation/altium-designer/pcb/pads-vias), reviewed 2026-12-16.
+
+- **Design result.** Configured Top to Mid-Layer 1 as a microvia with a 650 µm inner land. The test deliberately used a large drill for visibility. Power IO went from 35 to 37 tracks. DRC reported the deliberately open VIN12 stub. Native PCB readback matched before and after restart. Gerbonara 1.6.3 decoded one 0.300 mm hit at (7, 5.5) mm in micro-L1-L2.drl and 19 separate through hits. Top had one 1.000 mm land and Mid-Layer 1 had one 0.650 mm land at the transition. Neither remaining foil had that flash. The engine tests also cover a buried leg, different-net overlap on reached and unreached foils and a round free pad. These dimensions are test inputs only.
+- **Interaction.** Chose Mid-Layer 1, Route → Interactive Routing, clicked J1's VIN12 pad and placed bends. Right-click and Escape left no route. Repeated, selected Top at the waypoint, clicked the final point and pressed Enter. Saw a gold inner segment, via and red top segment. Escape returned to selection. Ctrl+W, keypad star, Ctrl+L, alternate mouse targets, manual pad overrides and context menus remain unverified on multilayer.
+
+### W08-26
+
+**Inspect internal planes and depth** · Linux X11, 2026-12-17. [Internal and split planes](https://www.altium.com/documentation/altium-designer/pcb/internal-power-split-planes) and [stack definition](https://www.altium.com/documentation/altium-designer/pcb/defining-layer-stack), reviewed 2026-12-16.
+
+- **Design result.** Assigned GND to Mid-Layer 2 without a drawn polygon. Gerbonara decoded 43 objects on that foil, previously 19. No extra DRC findings. Renamed the layer through attached MCP, saved via desktop and compared identical PCB snapshots across restart. Engine tests cover separate plane and split nets, additional dielectric thickness changing scene depth, KiCad inner tracks and microvia import, and approximate impedance and delay. No hardware or manufacturing validation.
+- **Interaction.** Used Signal / plane → Plane · GND and Apply. Selected the tab, observed clearance rings and thermal spokes and used 3 to inspect the board. The impedance tab displayed Ω, ps/mm and total ps. Polygon-based split placement differs from Altium's plane tools. Split mouse editing, custom width entry, alternate keys and context menus remain unverified. See [current limits](layer-stack.md#electrical-estimates-and-limits).
+
 ### W09-01
 
 **Find open-ended PCB stubs** · Linux, 2026-12-16. [Manufacturing rules](https://www.altium.com/documentation/altium-designer/pcb/design-rule-types/manufacturing) and [board verification](https://www.altium.com/documentation/altium-designer/tutorial/verifying-board-design), public documentation.

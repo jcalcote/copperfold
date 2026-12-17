@@ -155,9 +155,11 @@ impl OutputJob {
     ];
 
     pub fn valid_layers(layers: &[String]) -> bool {
-        layers.len() <= Self::GERBER_LAYERS.len()
+        layers.len() <= Self::GERBER_LAYERS.len() + 62
             && layers.iter().enumerate().all(|(index, layer)| {
-                Self::GERBER_LAYERS.contains(&layer.as_str()) && !layers[..index].contains(layer)
+                (Self::GERBER_LAYERS.contains(&layer.as_str())
+                    || crate::Layer::from_plot(layer).is_some())
+                    && !layers[..index].contains(layer)
             })
     }
 

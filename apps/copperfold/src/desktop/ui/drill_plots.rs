@@ -95,7 +95,7 @@ impl DesktopApp {
                     let selected = preview
                         .tool
                         .as_ref()
-                        .is_none_or(|(pr, di)| pr == t.program && *di == t.diameter);
+                        .is_none_or(|(pr, di)| pr == &t.program && *di == t.diameter);
                     let color = if selected {
                         Color32::BLACK
                     } else {

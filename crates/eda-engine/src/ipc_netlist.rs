@@ -89,10 +89,9 @@ pub fn generate(s: &ProjectState) -> Result<String, ExportError> {
         }
     }
     let mut count = 0;
-    for g in geom
-        .iter()
-        .filter(|c| pads.contains_key(&c.object_id) || vias.contains_key(&c.object_id))
-    {
+    for g in geom.iter().filter(|c| {
+        pads.contains_key(&c.object_id) || (vias.contains_key(&c.object_id) && c.drill.is_some())
+    }) {
         count += 1;
         if g.net_id.is_none() && s.output_job.fabrication_enabled(F::OmitUnconnected) {
             continue;
@@ -136,7 +135,7 @@ pub fn generate(s: &ProjectState) -> Result<String, ExportError> {
         } else {
             "      ".into()
         };
-        let access = match g.layers {
+        let access = match g.layers & 3 {
             1 => 1,
             2 => 2,
             3 => 0,

@@ -3,7 +3,7 @@ use crate::geometry::{
     Copper, P, Shape, board_distance, copper, copper_groups, separation, touches_other_net,
 };
 use crate::{EngineError, checks};
-use eda_model::{Id, Layer, Point, ProjectState, Track};
+use eda_model::{Id, Point, ProjectState, Track};
 use std::collections::{HashMap, HashSet};
 
 fn translate(p: Point, delta: Point) -> Result<Point, EngineError> {
@@ -16,7 +16,7 @@ fn translate(p: Point, delta: Point) -> Result<Point, EngineError> {
 }
 
 fn layer(t: &Track) -> u64 {
-    if t.layer == Layer::TopCopper { 1 } else { 2 }
+    t.layer.bit()
 }
 
 fn stroke(t: &Track, pair: &[Point]) -> Copper {

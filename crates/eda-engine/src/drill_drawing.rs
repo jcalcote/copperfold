@@ -5,7 +5,7 @@ use std::fmt::Write;
 
 pub struct Tool {
     pub symbol: String,
-    pub program: &'static str,
+    pub program: String,
     pub number: usize,
     pub diameter: i64,
     pub hits: Vec<(i64, i64)>,
@@ -44,7 +44,7 @@ impl Plot {
             for (i, (diameter, coords)) in sizes.into_iter().enumerate() {
                 let letter = symbol(index);
                 index += 1;
-                if enabled(if program == "plated" {
+                if enabled(if program != "nonplated" {
                     F::HidePlated
                 } else {
                     F::HideNonplated
@@ -53,7 +53,7 @@ impl Plot {
                 }
                 tools.push(Tool {
                     symbol: letter,
-                    program,
+                    program: program.clone(),
                     number: i + 1,
                     diameter,
                     hits: coords

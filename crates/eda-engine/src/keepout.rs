@@ -34,11 +34,11 @@ pub fn placed(state: &ProjectState) -> Vec<PlacedKeepout<'_>> {
                 .collect();
             areas.push(PlacedKeepout {
                 owner: c.id,
-                layers: if c.bottom {
+                layers: state.pcb.board.expand(if c.bottom {
                     ((rules.layers & 1) << 1) | ((rules.layers & 2) >> 1)
                 } else {
                     rules.layers
-                },
+                }),
                 contour,
                 rules,
             });
@@ -157,7 +157,7 @@ pub(crate) fn blocks_track(s: &ProjectState, shape: Shape, mask: u64) -> bool {
         .board
         .primitives
         .iter()
-        .filter(|o| o.keepout() && o.restrictions[0] && o.layers() & mask != 0)
+        .filter(|o| o.keepout() && o.restrictions[0] && s.pcb.board.expand(o.layers()) & mask != 0)
         .any(|o| rings(o).any(|r| intersects(shape, &r)))
 }
 fn board_violations(s: &ProjectState, copper: &[Copper]) -> Vec<(Id, Id, Point)> {
@@ -170,7 +170,10 @@ fn board_violations(s: &ProjectState, copper: &[Copper]) -> Vec<(Id, Id, Point)>
     let via_ids: HashSet<_> = s.pcb.vias.iter().map(|v| v.id).collect();
     for o in s.pcb.board.primitives.iter().filter(|o| o.keepout()) {
         let paths = rings(o).collect::<Vec<_>>();
-        for c in copper.iter().filter(|c| c.layers & o.layers() != 0) {
+        for c in copper
+            .iter()
+            .filter(|c| c.layers & s.pcb.board.expand(o.layers()) != 0)
+        {
             let id = c.object_id;
             let category = if via_ids.contains(&id) {
                 1
@@ -192,7 +195,7 @@ fn board_violations(s: &ProjectState, copper: &[Copper]) -> Vec<(Id, Id, Point)>
                 .board
                 .fixed_copper
                 .iter()
-                .filter(|f| f.bit() & o.layers() != 0)
+                .filter(|f| f.bit() & s.pcb.board.expand(o.layers()) != 0)
             {
                 if paths.iter().any(|r| {
                     crate::fixed_copper::meets(

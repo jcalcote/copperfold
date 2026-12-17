@@ -9,6 +9,14 @@ pub(super) struct Panes {
 impl DesktopApp {
     pub(super) fn pcb_options(&self) -> PcbViewOptions<'_> {
         PcbViewOptions {
+            inner: self.state.as_ref().map_or(0, |s| s.pcb.board.mask())
+                & !3
+                & !self.stack_ui.hidden
+                & if self.pcb_ui.mode == LayerMode::Hide {
+                    self.layer.bit()
+                } else {
+                    u64::MAX
+                },
             colors: (!self.colors.hide_board).then_some(&self.colors.board),
             dim: self.views.dim,
             variant: self.variants.active,

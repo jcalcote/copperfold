@@ -331,6 +331,9 @@ pub enum Command {
         edge_index: usize,
         position: Coordinate,
     },
+    SetStack {
+        stack: Vec<eda_model::stack::StackLayer>,
+    },
     SetPolygons {
         polygons: Vec<eda_model::pcb::Polygon>,
     },
@@ -1090,6 +1093,11 @@ impl Engine {
         {
             return Err(EngineError::SlideBlocked(
                 "Board cutouts must stay inside the outline and cannot touch each other",
+            ));
+        }
+        if !next.pcb.valid_stack() {
+            return Err(EngineError::SlideBlocked(
+                "Copper layer or via span is unavailable in this stack",
             ));
         }
         if !next.pcb.valid_primitives()
@@ -2735,6 +2743,52 @@ fn apply_with_options(
             .ok_or(EngineError::InvalidGeometry)?;
             Ok((vec![state.pcb.board.id], vec![state.pcb.id], vec![]))
         }
+        Command::SetStack { stack } => {
+            let b = &mut state.pcb.board;
+            let before = b.layers();
+            let old_stack = b.stack.clone();
+            b.copper_layers = stack.len() as u8;
+            b.stack = stack;
+            for v in &state.pcb.vias {
+                if v.layer_mask == 3 {
+                    continue;
+                }
+                let ends = |stack: &[eda_model::stack::StackLayer]| {
+                    let mut layers = stack
+                        .iter()
+                        .map(|r| r.layer)
+                        .filter(|l| l.bit() & v.layer_mask != 0);
+                    layers.next().zip(layers.next_back())
+                };
+                if ends(&old_stack) != ends(&b.stack) {
+                    return Err(EngineError::SlideBlocked(
+                        "Layer change would alter an existing drill span",
+                    ));
+                }
+            }
+            if b.stack.is_empty() || !state.pcb.valid_stack() {
+                return Err(EngineError::SlideBlocked(
+                    "Invalid stack or a layer is in use. Check layer names, copper, dielectric thickness, net assignments and via spans.",
+                ));
+            }
+            let b = &state.pcb.board;
+            let mut docs = vec![state.pcb.id];
+            let job = &mut state.output_job;
+            let old = job.gerber_layers.clone();
+            job.gerber_layers
+                .retain(|s| Layer::from_plot(s).is_none_or(|l| l.bit() & b.mask() != 0));
+            if old.iter().any(|s| s.ends_with("_copper")) {
+                for l in b.layers() {
+                    if !before.contains(&l) && !job.gerber_layers.contains(&l.gerber()) {
+                        job.gerber_layers.push(l.gerber());
+                    }
+                }
+            }
+            if job.gerber_layers != old {
+                docs.push(job.id);
+            }
+            Ok((vec![b.id], docs, vec![]))
+        }
         Command::SetPolygons { polygons } => {
             state.pcb.board.pours.polygons = polygons;
             if !state.pcb.board.pours.valid(&state.pcb.nets)
@@ -4154,10 +4208,7 @@ fn apply_with_options(
             if !state.pcb.nets.iter().any(|net| net.id == net_id) {
                 return Err(EngineError::UnknownId);
             }
-            if !matches!(
-                layer,
-                eda_model::Layer::TopCopper | eda_model::Layer::BottomCopper
-            ) {
+            if !state.pcb.board.signal(layer) {
                 return Err(EngineError::InvalidGeometry);
             }
             let width =
@@ -4215,7 +4266,7 @@ fn apply_with_options(
             let parsed = legs
                 .iter()
                 .map(|leg| {
-                    if !matches!(leg.layer, Layer::TopCopper | Layer::BottomCopper) {
+                    if !state.pcb.board.signal(leg.layer) {
                         return Err(EngineError::InvalidGeometry);
                     }
                     let points = leg
@@ -4288,7 +4339,10 @@ fn apply_with_options(
                 let transition = *vertices.last().expect("validated leg");
                 if parsed.get(index + 1).is_some_and(|next| next.0 != *layer)
                     && !state.pcb.vias.iter().any(|v| {
-                        v.net_id == net_id && v.position == transition && v.layer_mask & 3 == 3
+                        v.net_id == net_id && v.position == transition && {
+                            let mask = state.pcb.board.expand(v.layer_mask);
+                            mask & layer.bit() != 0 && mask & parsed[index + 1].0.bit() != 0
+                        }
                     })
                 {
                     let (diameter, drill) = match &legs[index].via {
@@ -4313,7 +4367,7 @@ fn apply_with_options(
                         position: transition,
                         diameter,
                         drill,
-                        layer_mask: 3,
+                        layer_mask: state.pcb.board.transition(*layer, parsed[index + 1].0),
                     });
                     changed.push(id);
                 }

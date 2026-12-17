@@ -44,7 +44,8 @@ pub fn invalidate() {
     LAST.with(|c| *c.borrow_mut() = None);
 }
 pub fn fill(s: &ProjectState) -> Rc<Vec<Island>> {
-    if s.pcb.board.pours.polygons.is_empty() {
+    if s.pcb.board.pours.polygons.is_empty() && s.pcb.board.stack.iter().all(|r| r.plane.is_none())
+    {
         return Rc::default();
     }
     LAST.with(|c| {
@@ -158,6 +159,20 @@ pub(crate) fn touches(shape: Shape, outline: &[Vec<P>]) -> bool {
             })
     })
 }
+fn planes(s: &ProjectState) -> Vec<eda_model::pcb::Polygon> {
+    let b = &s.pcb.board;
+    b.stack
+        .iter()
+        .filter_map(|r| {
+            let mut z =
+                eda_model::pcb::Polygon::new(r.layer, Zone::Pour(r.plane?), b.outline.clone());
+            z.id = Id::from_u128(b.id.as_u128() ^ u128::from(r.layer.bit()));
+            z.priority = i32::MIN;
+            z.remove_dead = false;
+            Some(z)
+        })
+        .collect()
+}
 fn build(s: &ProjectState) -> Vec<Island> {
     let rules = crate::checks::constraints(s);
     let pcb = &s.pcb;
@@ -218,11 +233,13 @@ fn build(s: &ProjectState) -> Vec<Island> {
             Some((p.id, rot + if *bottom { -angle } else { angle }))
         })
         .collect::<std::collections::HashMap<_, _>>();
+    let planes = planes(s);
     let mut zones: Vec<_> = pcb
         .board
         .pours
         .polygons
         .iter()
+        .chain(&planes)
         .filter(|z| !z.shelved)
         .collect();
     zones.sort_by_key(|z| std::cmp::Reverse(z.priority));
@@ -266,12 +283,9 @@ fn build(s: &ProjectState) -> Vec<Island> {
                 rules.board_edge_clearance as f64,
             ));
         }
-        for k in pcb
-            .board
-            .primitives
-            .iter()
-            .filter(|o| o.keepout() && o.restrictions[4] && o.layers() & bit != 0)
-        {
+        for k in pcb.board.primitives.iter().filter(|o| {
+            o.keepout() && o.restrictions[4] && s.pcb.board.expand(o.layers()) & bit != 0
+        }) {
             let areas = crate::keepout::areas(k)
                 .into_iter()
                 .map(|r| vec![r])
@@ -421,13 +435,14 @@ pub fn groups(state: &ProjectState, members: &[&Copper]) -> Vec<usize> {
     let Some(net) = members.first().and_then(|c| c.net_id) else {
         return groups;
     };
-    if !state
-        .pcb
-        .board
-        .pours
-        .polygons
-        .iter()
-        .any(|z| !z.shelved && z.zone == Zone::Pour(net))
+    if !state.pcb.board.stack.iter().any(|r| r.plane == Some(net))
+        && !state
+            .pcb
+            .board
+            .pours
+            .polygons
+            .iter()
+            .any(|z| !z.shelved && z.zone == Zone::Pour(net))
         && !state
             .pcb
             .board
@@ -464,7 +479,7 @@ pub(crate) fn clearance_errors(
 ) -> Vec<(Id, Point)> {
     let mut errors = Vec::new();
     let islands = fill(s);
-    for z in &s.pcb.board.pours.polygons {
+    for z in s.pcb.board.pours.polygons.iter().chain(&planes(s)) {
         let Zone::Pour(net) = z.zone else { continue };
         let body: Areas = islands
             .iter()

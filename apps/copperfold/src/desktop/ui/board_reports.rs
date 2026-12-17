@@ -103,9 +103,9 @@ impl DesktopApp {
             return;
         };
         let selected: HashSet<_> = self.selection.ids.iter().copied().collect();
-        let mut layers = [(0, 0.); 2];
+        let mut layers = [(0usize, 0.); 64];
         for t in state.pcb.tracks.iter().filter(|t| selected.contains(&t.id)) {
-            let item = &mut layers[usize::from(t.layer == Layer::BottomCopper)];
+            let item = &mut layers[t.layer.bit().trailing_zeros() as usize];
             item.0 += 1;
             item.1 += eda_engine::board_report::track_length_mm(t);
         }
@@ -120,10 +120,12 @@ impl DesktopApp {
             } else {
                 (1., "mm")
             };
-            let count = layers[0].0 + layers[1].0;
-            let total = (layers[0].1 + layers[1].1) * scale;
+            let count = layers.iter().map(|p| p.0).sum::<usize>();
+            let total = layers.iter().map(|p| p.1).sum::<f64>() * scale;
             ui.strong(format!("{count} tracks · {total:.3} {unit}"));
-            for ((n, length), name) in layers.into_iter().zip(["Top", "Bottom"]) {
+            for l in state.pcb.board.layers() {
+                let (n, length) = layers[l.bit().trailing_zeros() as usize];
+                let name = state.pcb.board.title(l);
                 if n != 0 {
                     ui.label(format!(
                         "{name} copper · {n} tracks · {:.3} {unit}",
@@ -147,25 +149,29 @@ impl DesktopApp {
     }
 }
 
-fn net_status_rows(state: &ProjectState, mils: bool) -> ([String; 6], Vec<(Id, [String; 6])>) {
+fn net_status_rows(state: &ProjectState, mils: bool) -> (Vec<String>, Vec<(Id, Vec<String>)>) {
     let (factor, unit) = if mils {
         (1. / 0.0254, "mil")
     } else {
         (1., "mm")
     };
-    let headers = [
-        "Net".into(),
-        "Pads".into(),
-        "Vias".into(),
-        format!("Top ({unit})"),
-        format!("Bottom ({unit})"),
-        format!("Total ({unit})"),
-    ];
-    let mut totals: std::collections::HashMap<Id, ([f64; 2], usize)> = Default::default();
+    let layers = state.pcb.board.layers();
+    let mut headers = vec!["Net".into(), "Pads".into(), "Vias".into()];
+    for &l in &layers {
+        let title = state.pcb.board.title(l);
+        headers.push(format!(
+            "{} ({unit})",
+            title.strip_suffix(" Layer").unwrap_or(&title)
+        ));
+    }
+    headers.push(format!("Total ({unit})"));
+    let mut totals: std::collections::HashMap<Id, (Vec<f64>, usize)> = Default::default();
     for track in &state.pcb.tracks {
-        totals.entry(track.net_id).or_default().0
-            [usize::from(track.layer == Layer::BottomCopper)] +=
-            eda_engine::board_report::track_length_mm(track) * factor;
+        if let Some(i) = layers.iter().position(|&l| l == track.layer) {
+            let row = &mut totals.entry(track.net_id).or_default().0;
+            row.resize(layers.len(), 0.);
+            row[i] += eda_engine::board_report::track_length_mm(track) * factor;
+        }
     }
     for via in &state.pcb.vias {
         totals.entry(via.net_id).or_default().1 += 1;
@@ -175,18 +181,16 @@ fn net_status_rows(state: &ProjectState, mils: bool) -> ([String; 6], Vec<(Id, [
         .nets
         .iter()
         .map(|net| {
-            let ([top, bottom], vias) = totals.get(&net.id).copied().unwrap_or_default();
-            (
-                net.id,
-                [
-                    net.name.clone(),
-                    net.member_pad_ids.len().to_string(),
-                    vias.to_string(),
-                    format!("{top:.3}"),
-                    format!("{bottom:.3}"),
-                    format!("{:.3}", top + bottom),
-                ],
-            )
+            let (mut values, vias) = totals.remove(&net.id).unwrap_or_default();
+            values.resize(layers.len(), 0.);
+            values.push(values.iter().sum());
+            let mut cells = vec![
+                net.name.clone(),
+                net.member_pad_ids.len().to_string(),
+                vias.to_string(),
+            ];
+            cells.extend(values.iter().map(|n| format!("{n:.3}")));
+            (net.id, cells)
         })
         .collect();
     rows.sort_by(|a, b| a.1[0].cmp(&b.1[0]));
@@ -208,7 +212,14 @@ fn write_net_status(
         "<!doctype html><html lang=en><meta charset=utf-8><title>Netlist Status</title><h1>Netlist Status</h1><table><thead><tr>"
     )?;
     for heading in headers {
-        write!(file, "<th>{heading}</th>")?;
+        write!(
+            file,
+            "<th>{}</th>",
+            heading
+                .replace('&', "&amp;")
+                .replace('<', "&lt;")
+                .replace('>', "&gt;")
+        )?;
     }
     writeln!(file, "</tr></thead><tbody>")?;
     for (_, row) in rows {

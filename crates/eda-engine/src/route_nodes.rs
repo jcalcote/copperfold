@@ -388,12 +388,11 @@ pub(crate) fn move_via(
     if via.position == position {
         return Ok(vec![]);
     }
-    if state
-        .pcb
-        .vias
-        .iter()
-        .any(|v| v.id != id && v.position == via.position && v.layer_mask & via.layer_mask != 0)
-    {
+    if state.pcb.vias.iter().any(|v| {
+        v.id != id
+            && v.position == via.position
+            && state.pcb.board.expand(v.layer_mask) & state.pcb.board.expand(via.layer_mask) != 0
+    }) {
         return Err(blocked("Coincident vias must stay connected"));
     }
     // Sampling a slide must not turn each temporary bend into a fixed
@@ -406,7 +405,7 @@ pub(crate) fn move_via(
     if original.is_some()
         && crate::geometry::lands(state).iter().any(|s| {
             s.object_id != id
-                && s.layers & via.layer_mask != 0
+                && s.layers & state.pcb.board.expand(via.layer_mask) != 0
                 && separation(Shape::Circle(via.position.into(), 0.), s.shape) == 0.
                 && state.pcb.terminal_pad_ids().any(|id| id == s.object_id)
         })
@@ -420,7 +419,7 @@ pub(crate) fn move_via(
         .enumerate()
         .filter(|(_, t)| {
             t.net_id == via.net_id
-                && via.layer_mask & layer_mask(t.layer) != 0
+                && state.pcb.board.expand(via.layer_mask) & t.layer.bit() != 0
                 && contains(t, start)
         })
         .map(|(i, _)| (i, start, position))
@@ -437,14 +436,6 @@ pub(crate) fn move_via(
     let changed = fit_arms(state, &mut trial, &moves, vec![id], neighbors)?;
     *state = trial;
     Ok(changed)
-}
-
-fn layer_mask(layer: Layer) -> u64 {
-    match layer {
-        Layer::TopCopper => 1,
-        Layer::BottomCopper => 2,
-        _ => 0,
-    }
 }
 
 pub fn drag_junction(

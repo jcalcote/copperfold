@@ -36,8 +36,13 @@ pub(super) fn check(
         lands.iter().copied(),
         lands
             .iter()
-            .filter(|c| via_ids.contains(&c.object_id) && c.layers == 3)
-            .map(|c| c.shape.center())
+            .filter(|c| via_ids.contains(&c.object_id) && c.drill.is_some())
+            .map(|c| {
+                (
+                    c.shape.center(),
+                    if c.layers & 3 == 3 { 3 } else { c.layers },
+                )
+            })
             .collect(),
         None,
     );

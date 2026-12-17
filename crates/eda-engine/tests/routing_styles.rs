@@ -304,3 +304,71 @@ fn antenna_limit_is_nonnegative_and_changes_only_through_eco() {
         assert_eq!(checks::constraints(&reopened).antenna_tolerance, mm(value));
     }
 }
+
+#[test]
+fn blind_and_buried_route_is_drilled_by_physical_span() {
+    use eda_engine::{export, geometry};
+    use eda_model::stack::{ViaType, preset};
+    let mut s = board();
+    s.pcb.tracks.clear();
+    s.pcb.vias.clear();
+    let mut stack = preset(4);
+    stack[0].via_types.push(ViaType {
+        end: Layer::Inner(1),
+        micro: true,
+        lands_um: vec![(Layer::Inner(1), 800)],
+    });
+    stack[1].via_types.push(ViaType {
+        end: Layer::Inner(2),
+        micro: false,
+        lands_um: vec![],
+    });
+    let mut cmd = route(s.pcb.nets[0].id);
+    let Command::CommitRouteWithVias { legs, .. } = &mut cmd else {
+        unreachable!()
+    };
+    legs[1].layer = Layer::Inner(1);
+    legs[2].layer = Layer::Inner(2);
+    let mut e = Engine::new(s);
+    e.execute(e.revision(), Command::SetStack { stack })
+        .unwrap();
+    e.execute(e.revision(), cmd).unwrap();
+    let s = e.snapshot();
+    assert_eq!(
+        s.pcb.vias.iter().map(|v| v.layer_mask).collect::<Vec<_>>(),
+        [5, 12]
+    );
+    let lands = geometry::lands(s);
+    let via = s.pcb.vias[0].id;
+    assert!(
+        lands
+            .iter()
+            .filter(|c| c.object_id == via)
+            .all(|c| c.layers & !5 == 0)
+    );
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("Demo.edaproj");
+    eda_format::project_io::save_all(&path, s).unwrap();
+    let fresh = eda_format::project_io::load_project(&path).unwrap();
+    assert_eq!(fresh.pcb, s.pcb);
+    let out = tmp.path().join("cam");
+    export::generate(&fresh, e.revision(), &out).unwrap();
+    for f in [
+        "micro-L1-L2.drl",
+        "plated-L2-L3.drl",
+        "inner_1_copper.gbr",
+        "inner_2_copper.gbr",
+        "stackup.csv",
+    ] {
+        assert!(out.join(f).exists(), "{f}");
+    }
+    assert!(
+        std::fs::read_to_string(out.join("inner_1_copper.gbr"))
+            .unwrap()
+            .contains("C,0.800")
+    );
+    assert!(
+        e.execute(e.revision(), Command::SetStack { stack: preset(2) })
+            .is_err()
+    );
+}

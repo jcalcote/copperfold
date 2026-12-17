@@ -9,11 +9,7 @@ const SEARCH_LIMIT: EngineError = EngineError::SlideBlocked("Track shove search 
 const PINNED: EngineError = EngineError::SlideBlocked("No clearance around anchored copper");
 
 fn layer(track: &Track) -> u64 {
-    if track.layer == eda_model::Layer::TopCopper {
-        1
-    } else {
-        2
-    }
+    track.layer.bit()
 }
 
 fn segment(pair: &[Point], width: i64) -> Shape {

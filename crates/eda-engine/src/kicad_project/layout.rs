@@ -87,6 +87,11 @@ fn outline(doc: &Node) -> Result<(Point, Vec<Point>)> {
     Ok((origin, points))
 }
 
+fn microns(l: &Node, key: &str) -> Result<u32> {
+    let x = l.value(key)?.parse::<f64>()? * 1000.;
+    ensure!((1.0..=100000.).contains(&x), "Invalid stack parameter");
+    Ok(x.round() as u32)
+}
 pub fn convert_project(path: &Path) -> Result<(ProjectState, Conversion)> {
     let (mut state, mut report) = convert_schematic(path)?;
     let doc = document(&path.with_extension("kicad_pcb"), "kicad_pcb")?;
@@ -94,12 +99,63 @@ pub fn convert_project(path: &Path) -> Result<(ProjectState, Conversion)> {
         doc.children("arc").next().is_none(),
         "Curved copper tracks require review"
     );
-    ensure!(
-        !doc.one("layers")?.items().iter().any(|l| l
-            .atom(1)
-            .is_ok_and(|s| s.ends_with(".Cu") && !matches!(s, "F.Cu" | "B.Cu"))),
-        "Only two-layer boards are supported"
-    );
+    let count = doc
+        .one("layers")?
+        .items()
+        .iter()
+        .filter_map(|n| n.atom(1).ok())
+        .filter(|s| s.ends_with(".Cu"))
+        .count();
+    ensure!(count <= 64, "Too many copper layers");
+    if count > 2 {
+        let mut rows = eda_model::stack::preset(count as u8);
+        for n in doc
+            .one("layers")?
+            .items()
+            .iter()
+            .filter_map(|n| n.atom(1).ok())
+            .filter(|s| s.ends_with(".Cu"))
+        {
+            ensure!(
+                rows.iter().any(|r| Some(r.layer) == copper_layer(n)),
+                "Unsupported copper layer {n}"
+            );
+        }
+        if let Ok(st) = doc.one("setup").and_then(|s| s.one("stackup")) {
+            let mut i = 0;
+            for l in st.children("layer") {
+                let name = l.atom(1)?;
+                if let Some(layer) = copper_layer(name) {
+                    ensure!(
+                        rows.get(i).is_some_and(|r| r.layer == layer),
+                        "Unexpected copper stack order"
+                    );
+                    rows[i].copper_um = microns(l, "thickness")?;
+                    rows[i].dielectric_um = 0;
+                    i += 1;
+                } else if i > 0 && i < count {
+                    let row = &mut rows[i - 1];
+                    row.dielectric_um = row
+                        .dielectric_um
+                        .checked_add(microns(l, "thickness")?)
+                        .context("Invalid dielectric")?;
+                    if let Ok(mat) = l.value("material") {
+                        row.material = mat.into()
+                    }
+                    if l.value("epsilon_r").is_ok() {
+                        row.dk_milli = microns(l, "epsilon_r")?;
+                    }
+                }
+            }
+            ensure!(i == count, "Incomplete copper stack");
+        } else {
+            report.notices.insert(
+                "Missing stackup. Review estimated dielectric and copper thicknesses.".into(),
+            );
+        }
+        state.pcb.board.stack = rows;
+        state.pcb.board.copper_layers = count as u8;
+    }
     let (origin, outline) = outline(&doc)?;
     let world = |n: &Node| -> Result<Point> {
         let p = xy(n)?;
@@ -238,11 +294,7 @@ pub fn convert_project(path: &Path) -> Result<(ProjectState, Conversion)> {
             .with_context(|| format!("Copper net {key} has no assigned schematic pad"))
     };
     for n in doc.children("segment") {
-        let layer = match n.value("layer")? {
-            "F.Cu" => Layer::TopCopper,
-            "B.Cu" => Layer::BottomCopper,
-            _ => bail!("Unsupported track layer"),
-        };
+        let layer = copper_layer(n.value("layer")?).context("Unsupported track layer")?;
         board.tracks.push(Track {
             locked: copper_locked(n)?,
             id: Id::new_v4(),
@@ -252,20 +304,40 @@ pub fn convert_project(path: &Path) -> Result<(ProjectState, Conversion)> {
             vertices: vec![world(n.one("start")?)?, world(n.one("end")?)?],
         });
     }
+    let mut spans = std::collections::BTreeMap::new();
     for n in doc.children("via") {
+        let mut micro = false;
         let span = n.one("layers")?;
-        ensure!(
-            span.atom(1)? == "F.Cu" && span.atom(2)? == "B.Cu",
-            "Unsupported via span"
-        );
+        let layer_mask = board
+            .board
+            .span(
+                copper_layer(span.atom(1)?).context("Invalid via start")?,
+                copper_layer(span.atom(2)?).context("Invalid via end")?,
+            )
+            .context("Unsupported via span")?;
         for item in n.items().iter().skip(1) {
             if let Node::Atom(token) = item {
                 match token.as_str() {
-                    "micro" => report.microvias += 1,
-                    "locked" => (),
+                    "micro" => {
+                        report.microvias += 1;
+                        micro = true
+                    }
+                    "locked" | "blind" => (),
                     _ => bail!("Unsupported via type"),
                 }
             }
+        }
+        ensure!(
+            spans
+                .insert(layer_mask, micro)
+                .is_none_or(|old| old == micro),
+            "Mixed mechanical and laser drilling on one span requires review"
+        );
+        if micro {
+            ensure!(
+                board.board.expand(layer_mask).count_ones() == 2,
+                "Microvia spans more than two layers"
+            );
         }
         board.vias.push(Via {
             locked: copper_locked(n)?,
@@ -274,15 +346,40 @@ pub fn convert_project(path: &Path) -> Result<(ProjectState, Conversion)> {
             position: world(n.one("at")?)?,
             diameter: length(n, "size")?,
             drill: length(n, "drill")?,
-            layer_mask: 3,
+            layer_mask,
             tented: [false; 2],
             testpoints: [false; 4],
         });
     }
 
-    if report.microvias > 0 {
-        report.notices.insert(format!("{} microvias retain their hole and land sizes. Native vias have no laser drilling metadata. Review fabrication before export.",report.microvias));
+    for (mask, micro) in spans {
+        if mask == 3 && !micro {
+            continue;
+        }
+        if board.board.stack.is_empty() {
+            board.board.stack = eda_model::stack::preset(2);
+        }
+        let mut indices = board
+            .board
+            .stack
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| r.layer.bit() & mask != 0)
+            .map(|(i, _)| i);
+        let first = indices.next().context("Missing start")?;
+        let end = board.board.stack[indices.next_back().context("Missing end")?].layer;
+        board.board.stack[first]
+            .via_types
+            .push(eda_model::stack::ViaType {
+                end,
+                micro,
+                lands_um: vec![],
+            });
     }
+    if report.microvias > 0 {
+        report.notices.insert(format!("{} microvias use a separate drill program. Review drill process and stack dimensions before fabrication.",report.microvias));
+    }
+    ensure!(state.pcb.valid_stack(), "Invalid layer stack");
     read_pours(&mut state, path, &doc, false)?;
     read_masks(&mut state, &doc)?;
     state.output_job.gerber_layers = [
@@ -298,8 +395,17 @@ pub fn convert_project(path: &Path) -> Result<(ProjectState, Conversion)> {
     ]
     .map(String::from)
     .to_vec();
+    state.output_job.gerber_layers.extend(
+        state
+            .pcb
+            .board
+            .layers()
+            .into_iter()
+            .filter(|l| l.bit() > 2)
+            .map(Layer::gerber),
+    );
     report.notices.retain(|s| !s.starts_with("Schematic only."));
-    report.notices.insert("Review custom rules, net classes, keepouts and regenerated thermal reliefs. Output uses Copperfold two-layer fabrication defaults.".into());
+    report.notices.insert("Review custom rules, net classes, keepouts and regenerated thermal reliefs. Output uses Copperfold fabrication defaults.".into());
     eda_format::project_io::validate_project(&state)?;
     ensure!(
         eco::propose(&state, rev).rows.is_empty(),
@@ -606,7 +712,7 @@ pub fn suggested_link(s: &ProjectState) -> Option<(String, Track)> {
         return None;
     }
     let m = dx.abs().min(dy.abs());
-    let layer = match a.layers & b.layers {
+    let layer = match a.layers & b.layers & 3 {
         1 | 3 => Layer::TopCopper,
         2 => Layer::BottomCopper,
         _ => return None,

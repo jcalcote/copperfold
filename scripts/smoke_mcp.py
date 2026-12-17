@@ -84,6 +84,13 @@ def main():
 
         move_span = "eda.schematic_move_wire_segment"
         schemas = {tool["name"]: tool["inputSchema"] for tool in tools}
+        stack = schemas["eda.pcb_set_stack"]["properties"]["stack"]
+        assert stack["minItems"] == 2 and stack["maxItems"] == 64
+        row = stack["items"]["properties"]
+        assert "via_types" in row and "plane" in row
+        assert row["layer"] == schemas["eda.pcb_commit_route"]["properties"]["layer"]
+        assert row["layer"] == schemas["eda.pcb_set_fixed_copper"]["properties"]["layer"]
+        assert row["layer"] == schemas["eda.pcb_commit_route_with_vias"]["properties"]["legs"]["items"]["properties"]["layer"]
         for op in ("commit_route", "commit_route_with_vias", "drag_via", "drag_route_junction", "slide_track_segment"):
             route = schemas[f"eda.pcb_{op}"]
             for flag in ("push_obstacles", "push_vias"):

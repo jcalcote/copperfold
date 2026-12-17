@@ -10,7 +10,9 @@ pub(super) struct Editor {
     drag: Option<(Point, bool, Option<usize>)>,
 }
 fn face(l: Layer) -> Face {
-    if l == Layer::BottomCopper {
+    if let Layer::Inner(n) = l {
+        Face::Inner(n)
+    } else if l == Layer::BottomCopper {
         Face::Bottom
     } else {
         Face::Top
@@ -50,7 +52,32 @@ fn optional(ui: &mut egui::Ui, name: &str, v: &mut Option<i64>) {
     }
 }
 fn fields(ui: &mut egui::Ui, s: &ProjectState, o: &mut Primitive) {
+    if o.keepout() || o.stroke() || o.kind == Kind::Pad {
+        ui.horizontal_wrapped(|ui| {
+            for l in s.pcb.board.layers().into_iter().filter(|l| l.bit() > 2) {
+                ui.selectable_value(&mut o.face, face(l), s.pcb.board.title(l));
+            }
+        });
+    }
     ui.strong(label(o.kind));
+    if o.kind == Kind::Via {
+        egui::ComboBox::from_id_salt("manual-span")
+            .selected_text(o.span.map_or("Through".into(), |[a, b]| {
+                format!("{} to {}", s.pcb.board.title(a), s.pcb.board.title(b))
+            }))
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut o.span, None, "Through");
+                for r in &s.pcb.board.stack {
+                    for v in &r.via_types {
+                        ui.selectable_value(
+                            &mut o.span,
+                            Some([r.layer, v.end]),
+                            format!("{} to {}", r.name, s.pcb.board.title(v.end)),
+                        );
+                    }
+                }
+            });
+    }
     if o.annotation() || o.aperture() {
         if o.kind == Kind::Text {
             ui.text_edit_singleline(&mut o.text);
@@ -112,6 +139,31 @@ fn fields(ui: &mut egui::Ui, s: &ProjectState, o: &mut Primitive) {
         }
         ui.checkbox(&mut o.rectangular, "Rectangular");
         length(ui, "Height", &mut o.height);
+        if o.face == Face::Multi && !o.rectangular && o.width == o.height {
+            ui.collapsing("Pad stack · diameters in µm", |ui| {
+                for r in s.pcb.board.stackup() {
+                    ui.horizontal(|ui| {
+                        let mut over = o.lands_um.iter().any(|(l, _)| *l == r.layer);
+                        if ui.checkbox(&mut over, &r.name).changed() {
+                            if over {
+                                o.lands_um
+                                    .push((r.layer, (o.width as f64 * 0.00254).round() as u32))
+                            } else {
+                                o.lands_um.retain(|(l, _)| *l != r.layer)
+                            }
+                        }
+                        if let Some((_, d)) = o.lands_um.iter_mut().find(|(l, _)| *l == r.layer) {
+                            ui.add(egui::DragValue::new(d).range(1..=50000));
+                        }
+                    });
+                }
+            });
+        } else if !o.lands_um.is_empty() {
+            ui.label("Layer overrides require a round multi-layer pad.");
+            if ui.button("Clear land overrides").clicked() {
+                o.lands_um.clear()
+            }
+        }
         optional(ui, "Override mask expansion", &mut o.mask_expansion);
         if o.face != Face::Multi {
             optional(ui, "Override paste expansion", &mut o.paste_expansion);
@@ -349,7 +401,8 @@ pub(super) fn draw(p: &egui::Painter, s: &ProjectState, v: &View, options: PcbVi
             continue;
         }
         if o.keepout() {
-            if o.face == Face::Multi
+            if o.layers() & options.inner != 0
+                || o.face == Face::Multi
                 || (options.top && o.face == Face::Top)
                 || (options.bottom && o.face == Face::Bottom)
             {
@@ -358,6 +411,9 @@ pub(super) fn draw(p: &egui::Painter, s: &ProjectState, v: &View, options: PcbVi
             continue;
         }
         let color = match o.face {
+            Face::Inner(n) if options.inner & o.layers() != 0 => {
+                options.net_color(Layer::Inner(n), o.net_id)
+            }
             Face::Top if options.top => options.net_color(Layer::TopCopper, o.net_id),
             Face::Bottom if options.bottom => options.net_color(Layer::BottomCopper, o.net_id),
 

@@ -1,4 +1,4 @@
-use eda_model::{Id, Layer, PadShape, Point, ProjectState};
+use eda_model::{Id, PadShape, Point, ProjectState};
 use std::collections::HashMap;
 
 #[derive(Clone, Copy, Debug)]
@@ -279,26 +279,23 @@ fn build_copper(state: &ProjectState, tracks: &[eda_model::Track]) -> Vec<Copper
             clearance: pad.clearance.unwrap_or(0),
             object_id: pcb_pad.id,
             net_id: pcb_pad.net_id,
-            layers,
+            layers: state.pcb.board.expand(layers),
             shape,
             drill: (pad.drill > 0).then_some((center, pad.drill as f64 / 2.0)),
         });
     }
-    shapes.extend(
-        state
-            .pcb
-            .board
-            .primitives
-            .iter()
-            .filter(|p| p.kind == eda_model::primitive::Kind::Pad)
-            .map(crate::primitive::pad),
-    );
+    let board = &state.pcb.board;
+    for p in board
+        .primitives
+        .iter()
+        .filter(|p| p.kind == eda_model::primitive::Kind::Pad)
+    {
+        let mut pad = crate::primitive::pad(p);
+        pad.layers = board.expand(pad.layers);
+        stack_land(&mut shapes, board, pad, &p.lands_um);
+    }
     for track in tracks {
-        let layer = match track.layer {
-            Layer::TopCopper => 1,
-            Layer::BottomCopper => 2,
-            _ => 0,
-        };
+        let layer = track.layer.bit();
         for segment in track.vertices.windows(2) {
             shapes.push(Copper {
                 clearance: 0,
@@ -316,16 +313,64 @@ fn build_copper(state: &ProjectState, tracks: &[eda_model::Track]) -> Vec<Copper
     }
     for via in &state.pcb.vias {
         let center = P::from(via.position);
-        shapes.push(Copper {
+        let land = Copper {
             clearance: 0,
             object_id: via.id,
             net_id: Some(via.net_id),
-            layers: via.layer_mask & 3,
-            shape: Shape::Circle(center, via.diameter as f64 / 2.0),
-            drill: Some((center, via.drill as f64 / 2.0)),
-        });
+            layers: board.expand(via.layer_mask),
+            shape: Shape::Circle(center, via.diameter as f64 / 2.),
+            drill: Some((center, via.drill as f64 / 2.)),
+        };
+        stack_land(
+            &mut shapes,
+            board,
+            land,
+            board
+                .via_type(via.layer_mask)
+                .map_or(&[], |v| v.lands_um.as_slice()),
+        );
     }
     shapes
+}
+
+// The common annulus joins every foil and owns the sole drill. Wider lands
+// overlap it on just their own foil. CAM emits the largest disc per layer.
+fn stack_land(
+    out: &mut Vec<Copper>,
+    board: &eda_model::pcb::Board,
+    mut land: Copper,
+    overrides: &[(eda_model::Layer, u32)],
+) {
+    if !overrides.is_empty()
+        && let Shape::Circle(center, r) = land.shape
+    {
+        let layers = board.layers();
+        let radii = layers
+            .iter()
+            .filter(|l| l.bit() & land.layers != 0)
+            .map(|l| {
+                (
+                    l.bit(),
+                    overrides
+                        .iter()
+                        .find(|(k, _)| k == l)
+                        .map_or(r, |(_, d)| eda_model::stack::native_um(*d) as f64 / 2.),
+                )
+            });
+        let min = radii.clone().map(|(_, r)| r).fold(f64::INFINITY, f64::min);
+        for (bit, radius) in radii {
+            if radius > min {
+                out.push(Copper {
+                    layers: bit,
+                    shape: Shape::Circle(center, radius),
+                    drill: None,
+                    ..land
+                });
+            }
+        }
+        land.shape = Shape::Circle(center, min);
+    }
+    out.push(land);
 }
 
 fn sq(x: f64) -> f64 {

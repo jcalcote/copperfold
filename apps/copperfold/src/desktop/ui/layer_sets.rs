@@ -4,6 +4,10 @@ use std::{collections::BTreeMap, io::Write, path::Path};
 
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub(super) struct Layers {
+    #[serde(default)]
+    hidden: u64,
+    #[serde(default)]
+    inner: Option<u8>,
     top: bool,
     bottom: bool,
     active_bottom: bool,
@@ -11,6 +15,8 @@ pub(super) struct Layers {
     paste: [bool; 2],
 }
 const SIGNAL: Layers = Layers {
+    hidden: 0,
+    inner: None,
     top: true,
     bottom: true,
     active_bottom: false,
@@ -31,6 +37,7 @@ const PRESETS: [(&str, Layers); 4] = [
         "Top Copper",
         Layers {
             bottom: false,
+            hidden: !3,
             ..SIGNAL
         },
     ),
@@ -38,6 +45,7 @@ const PRESETS: [(&str, Layers); 4] = [
         "Bottom Copper",
         Layers {
             top: false,
+            hidden: !3,
             active_bottom: true,
             ..SIGNAL
         },
@@ -101,6 +109,12 @@ impl LayerSets {
 impl DesktopApp {
     fn layer_snapshot(&self) -> Layers {
         Layers {
+            hidden: self.stack_ui.hidden,
+            inner: if let Layer::Inner(n) = self.layer {
+                Some(n)
+            } else {
+                None
+            },
             top: self.view_top_copper,
             bottom: self.view_bottom_copper,
             active_bottom: self.layer == Layer::BottomCopper,
@@ -113,7 +127,12 @@ impl DesktopApp {
         self.view_bottom_copper = l.bottom;
         self.mask_visible = l.mask;
         self.paste_visible = l.paste;
-        self.layer = if l.active_bottom {
+        self.stack_ui.hidden = l.hidden;
+        self.layer = if let Some(n) = l.inner
+            && self.board_layers().contains(&Layer::Inner(n))
+        {
+            Layer::Inner(n)
+        } else if l.active_bottom {
             Layer::BottomCopper
         } else {
             Layer::TopCopper

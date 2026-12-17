@@ -109,14 +109,11 @@ impl ImportWizard {
                 if report.microvias > 0 {
                     ui.colored_label(
                         ui.visuals().warn_fg_color,
-                        format!(
-                            "{} microvias · drilling process cannot be preserved",
-                            report.microvias
-                        ),
+                        format!("{} microvias · separate drill program", report.microvias),
                     );
                     ui.checkbox(
                         &mut self.accept_micro,
-                        "Keep dimensions as two-layer vias for engineering review",
+                        "Review microvia stack and dimensions before fabrication",
                     );
                 }
             }

@@ -51,6 +51,11 @@ pub(crate) fn edit(
         }
     }
     let pcb = &mut s.pcb;
+    let mask = item
+        .as_ref()
+        .and_then(|p| p.span)
+        .map(|[a, b]| pcb.board.span(a, b).ok_or(EngineError::InvalidGeometry))
+        .transpose()?;
     let list = &mut pcb.board.primitives;
     if let Some(i) = list.iter().position(|p| p.id == id) {
         if list[i].locked
@@ -78,6 +83,9 @@ pub(crate) fn edit(
             if p.kind != Kind::Via {
                 return Err(EngineError::InvalidGeometry);
             }
+            if let Some(mask) = mask {
+                v.layer_mask = mask;
+            }
             v.position = p.points[0];
             v.net_id = p.net_id.unwrap();
             v.diameter = p.width;
@@ -97,7 +105,7 @@ pub(crate) fn edit(
                 position: p.points[0],
                 diameter: p.width,
                 drill: p.drill,
-                layer_mask: 3,
+                layer_mask: mask.unwrap_or(3),
                 locked: p.locked,
                 tented: p.tented,
                 testpoints: [false; 4],

@@ -4,6 +4,7 @@ pub mod primitive;
 pub mod project;
 pub mod rules;
 pub mod schematic;
+pub mod stack;
 pub mod units;
 
 pub use ids::{Id, ProjectRevision};

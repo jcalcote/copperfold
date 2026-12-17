@@ -36,8 +36,9 @@ fn settings(ui: &mut egui::Ui, z: &mut Polygon, s: &ProjectState) {
         ui.text_edit_singleline(&mut z.name);
     });
     ui.horizontal(|ui| {
-        ui.selectable_value(&mut z.layer, Layer::TopCopper, "Top Layer");
-        ui.selectable_value(&mut z.layer, Layer::BottomCopper, "Bottom Layer");
+        for layer in s.pcb.board.layers() {
+            ui.selectable_value(&mut z.layer, layer, s.pcb.board.title(layer));
+        } //"Bottom Layer");
         ui.checkbox(&mut z.shelved, "Shelved");
     });
     let Zone::Pour(ref mut net) = z.zone else {
@@ -559,15 +560,8 @@ impl DesktopApp {
     pub(super) fn paint_pours(&self, p: &egui::Painter, s: &ProjectState, v: &View) {
         let options = self.pcb_options();
         let fills = eda_engine::pours::fill(s);
-        for layer in [other_layer(self.layer), self.layer] {
-            let bit = if layer == Layer::TopCopper { 1 } else { 2 };
-            if !(if bit == 1 {
-                options.top
-            } else {
-                options.bottom
-            }) {
-                continue;
-            }
+        for layer in stack::paint_order(s, options) {
+            let bit = layer.bit();
             for island in fills.iter().filter(|i| i.bit == bit) {
                 let color = options
                     .color(layer, options.net_color(layer, Some(island.net)))

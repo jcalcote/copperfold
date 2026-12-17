@@ -1,0 +1,307 @@
+//! Copper identities are independent of physical stack order. The two original
+//! outside faces keep their file codes and bits. Inner slots start at one.
+use crate::{Id, Layer, Pcb, pcb::Board};
+use serde::{Deserialize, Serialize};
+impl Layer {
+    pub fn bit(self) -> u64 {
+        match self {
+            Self::TopCopper => 1,
+            Self::BottomCopper => 2,
+            Self::Inner(n @ 1..=62) => 1u64 << (n + 1),
+            _ => 0,
+        }
+    }
+    pub fn key(self) -> String {
+        match self {
+            Self::TopCopper => "top_copper".into(),
+            Self::BottomCopper => "bottom_copper".into(),
+            Self::Inner(n) => format!("inner_{n}"),
+            Self::TopSilkscreen => "top_silkscreen".into(),
+            Self::BottomSilkscreen => "bottom_silkscreen".into(),
+            Self::Outline => "outline".into(),
+        }
+    }
+    pub fn gerber(self) -> String {
+        match self {
+            Self::Inner(n) => format!("inner_{n}_copper"),
+            _ => self.key(),
+        }
+    }
+    pub fn from_plot(s: &str) -> Option<Self> {
+        let l = match s {
+            "top_copper" => Self::TopCopper,
+            "bottom_copper" => Self::BottomCopper,
+            _ => Self::Inner(
+                s.strip_prefix("inner_")?
+                    .strip_suffix("_copper")?
+                    .parse()
+                    .ok()?,
+            ),
+        };
+        (l.bit() != 0 && l.gerber() == s).then_some(l)
+    }
+}
+impl From<Layer> for String {
+    fn from(l: Layer) -> Self {
+        l.key()
+    }
+}
+impl TryFrom<String> for Layer {
+    type Error = &'static str;
+    fn try_from(s: String) -> Result<Self, Self::Error> {
+        Ok(match s.as_str() {
+            "top_copper" => Self::TopCopper,
+            "bottom_copper" => Self::BottomCopper,
+            "top_silkscreen" => Self::TopSilkscreen,
+            "bottom_silkscreen" => Self::BottomSilkscreen,
+            "outline" => Self::Outline,
+            _ => Self::from_plot(&format!("{s}_copper"))
+                .filter(|l| matches!(l, Layer::Inner(_)))
+                .ok_or("Unknown layer")?,
+        })
+    }
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ViaType {
+    pub end: Layer,
+    #[serde(default)]
+    pub micro: bool,
+    #[serde(default)]
+    pub lands_um: Vec<(Layer, u32)>,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StackLayer {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub via_types: Vec<ViaType>,
+    pub layer: Layer,
+    pub name: String,
+    pub copper_um: u32,
+    /// Dielectric below this foil. Zero only for the last row.
+    pub dielectric_um: u32,
+    pub material: String,
+    pub dk_milli: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plane: Option<Id>,
+}
+pub fn preset(count: u8) -> Vec<StackLayer> {
+    if !(2..=64).contains(&count) {
+        return vec![];
+    }
+    let gap = (1600u32.saturating_sub(count as u32 * 35)).max(50 * (count as u32 - 1));
+    (0..count)
+        .map(|i| {
+            let (layer, name) = if i == 0 {
+                (Layer::TopCopper, "Top Layer".into())
+            } else if i == count - 1 {
+                (Layer::BottomCopper, "Bottom Layer".into())
+            } else {
+                (Layer::Inner(i), format!("Mid-Layer {i}"))
+            };
+            let n = count as u32 - 1;
+            StackLayer {
+                via_types: vec![],
+                layer,
+                name,
+                copper_um: 35,
+                dielectric_um: if i == count - 1 {
+                    0
+                } else {
+                    gap / n + u32::from((i as u32) < gap % n)
+                },
+                material: "FR-4".into(),
+                dk_milli: 4200,
+                plane: None,
+            }
+        })
+        .collect()
+}
+impl Board {
+    pub fn layers(&self) -> Vec<Layer> {
+        if self.stack.is_empty() {
+            vec![Layer::TopCopper, Layer::BottomCopper]
+        } else {
+            self.stack.iter().map(|r| r.layer).collect()
+        }
+    }
+    pub fn stackup(&self) -> Vec<StackLayer> {
+        if self.stack.is_empty() {
+            preset(2)
+        } else {
+            self.stack.clone()
+        }
+    }
+    pub fn mask(&self) -> u64 {
+        self.stack.iter().fold(3, |m, r| m | r.layer.bit())
+    }
+    pub fn expand(&self, mask: u64) -> u64 {
+        if mask == 3 { self.mask() } else { mask }
+    }
+    pub fn signal(&self, l: Layer) -> bool {
+        l.bit() & self.mask() != 0 && !self.stack.iter().any(|r| r.layer == l && r.plane.is_some())
+    }
+    pub fn span(&self, a: Layer, b: Layer) -> Option<u64> {
+        if a == b {
+            return None;
+        }
+        let layers = self.layers();
+        let (i, j) = (
+            layers.iter().position(|l| *l == a)?,
+            layers.iter().position(|l| *l == b)?,
+        );
+        let mask = layers[i.min(j)..=i.max(j)]
+            .iter()
+            .fold(0, |m, l| m | l.bit());
+        Some(if mask & 3 == 3 { 3 } else { mask })
+    }
+    pub fn via_type(&self, mask: u64) -> Option<&ViaType> {
+        self.stack.iter().find_map(|r| {
+            r.via_types
+                .iter()
+                .find(|v| self.span(r.layer, v.end) == Some(mask))
+        })
+    }
+    pub fn transition(&self, a: Layer, b: Layer) -> u64 {
+        self.span(a, b)
+            .filter(|&m| self.via_type(m).is_some())
+            .unwrap_or(3)
+    }
+    pub fn title(&self, l: Layer) -> String {
+        self.stack
+            .iter()
+            .find(|r| r.layer == l)
+            .map(|r| r.name.clone())
+            .unwrap_or_else(|| match l {
+                Layer::TopCopper => "Top Layer".into(),
+                Layer::BottomCopper => "Bottom Layer".into(),
+                _ => l.key(),
+            })
+    }
+}
+impl Pcb {
+    pub fn valid_stack(&self) -> bool {
+        let b = &self.board;
+        let s = &b.stack;
+        if !s.is_empty() {
+            if !(2..=64).contains(&s.len())
+                || s.len() != b.copper_layers as usize
+                || s[0].layer != Layer::TopCopper
+                || s.last().unwrap().layer != Layer::BottomCopper
+            {
+                return false;
+            }
+            let mut seen = 0;
+            let mut names = std::collections::HashSet::new();
+            let mut thickness = 0u64;
+            let mut spans = std::collections::HashSet::new();
+            for (i, r) in s.iter().enumerate() {
+                for v in &r.via_types {
+                    let Some(span) = b.span(r.layer, v.end) else {
+                        return false;
+                    };
+                    if !spans.insert(span)
+                        || !s[i + 1..].iter().any(|q| q.layer == v.end)
+                        || v.micro && b.expand(span).count_ones() != 2
+                    {
+                        return false;
+                    }
+                    let mut used = 0;
+                    for &(l, d) in &v.lands_um {
+                        if used & l.bit() != 0
+                            || b.expand(span) & l.bit() == 0
+                            || !(1..=50000).contains(&d)
+                        {
+                            return false;
+                        }
+                        used |= l.bit();
+                    }
+                }
+                let bit = r.layer.bit();
+                if bit == 0
+                    || seen & bit != 0
+                    || r.name.trim().is_empty()
+                    || !names.insert(r.name.trim().to_lowercase())
+                    || r.name.contains(['\n', '\r'])
+                    || r.material.trim().is_empty()
+                    || r.material.contains(['\n', '\r'])
+                    || r.copper_um == 0
+                    || (r.dielectric_um == 0) != (bit == 2)
+                    || !(1000..=100000).contains(&r.dk_milli)
+                    || r.plane
+                        .is_some_and(|n| bit < 4 || !self.nets.iter().any(|net| net.id == n))
+                {
+                    return false;
+                }
+                seen |= bit;
+                thickness += u64::from(r.copper_um) + u64::from(r.dielectric_um);
+            }
+            if !(10..=50000).contains(&thickness) {
+                return false;
+            }
+        } else if b.copper_layers != 2 {
+            return false;
+        }
+        let mask = b.mask();
+        self.tracks.iter().all(|t| b.signal(t.layer))
+            && b.pours.polygons.iter().all(|p| p.bit() & mask != 0)
+            && b.fixed_copper.iter().all(|f| b.signal(f.layer))
+            && b.primitives.iter().all(|o| {
+                o.layers() & !mask == 0
+                    && o.lands_um.iter().all(|(l, _)| l.bit() & mask != 0)
+                    && match o.face {
+                        crate::primitive::Face::Inner(n) => {
+                            let l = Layer::Inner(n);
+                            l.bit() & mask != 0
+                                && (o.keepout()
+                                    || ((o.stroke() || o.kind == crate::primitive::Kind::Pad)
+                                        && b.signal(l)))
+                        }
+                        _ => true,
+                    }
+            })
+            && self.vias.iter().all(|v| {
+                b.via_type(v.layer_mask)
+                    .is_none_or(|ty| ty.lands_um.iter().all(|(_, d)| native_um(*d) > v.drill))
+                    && (v.layer_mask == 3 || {
+                        let layers = b.layers();
+                        let mut span = layers
+                            .iter()
+                            .copied()
+                            .filter(|l| l.bit() & v.layer_mask != 0);
+                        span.next()
+                            .zip(span.next_back())
+                            .and_then(|(a, c)| b.span(a, c))
+                            == Some(v.layer_mask)
+                    })
+            })
+    }
+}
+
+pub fn native_um(d: u32) -> i64 {
+    (f64::from(d) / 0.00254).round() as i64
+}
+/// Approximate uniform transmission line with a continuous reference plane.
+pub fn estimate(er: f64, h: f64, w: f64, t: f64, strip: bool) -> Option<(f64, f64)> {
+    if [er, h, w, t].iter().any(|&x| !x.is_finite() || x <= 0.) || er < 1. {
+        return None;
+    }
+    let (z, eff) = if strip {
+        (
+            60. / er.sqrt() * (1.9 * (2. * h + t) / (0.8 * w + t)).ln(),
+            er,
+        )
+    } else {
+        (
+            87. / (er + 1.41).sqrt() * (5.98 * h / (0.8 * w + t)).ln(),
+            0.475 * er + 0.67,
+        )
+    };
+    (z.is_finite() && z > 0.).then_some((z, eff.sqrt() / 0.299792458))
+}
+impl ViaType {
+    pub fn diameter(&self, layer: Layer, base: i64) -> i64 {
+        self.lands_um
+            .iter()
+            .find(|(l, _)| *l == layer)
+            .map_or(base, |(_, d)| native_um(*d))
+    }
+}

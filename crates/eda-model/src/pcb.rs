@@ -12,8 +12,9 @@ pub enum GraphicMaterial {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(try_from = "String", into = "String")]
 pub enum Layer {
+    Inner(u8),
     TopCopper,
     BottomCopper,
     TopSilkscreen,
@@ -43,6 +44,8 @@ pub struct Board {
     pub legend: Vec<crate::schematic::LegendLine>,
     pub id: Id,
     pub outline: Vec<Point>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stack: Vec<crate::stack::StackLayer>,
     pub copper_layers: u8,
     #[serde(default)]
     pub pours: PourPlan,
@@ -250,7 +253,7 @@ impl Polygon {
         }
     }
     pub fn bit(&self) -> u64 {
-        if self.layer == Layer::TopCopper { 1 } else { 2 }
+        self.layer.bit()
     }
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -347,7 +350,7 @@ impl PourPlan {
         }) && self.polygons.iter().all(|z| {
             ids.insert(z.id)
                 && !z.id.is_nil()
-                && matches!(z.layer, Layer::TopCopper | Layer::BottomCopper)
+                && z.bit() != 0
                 && !matches!(z.zone,Zone::Pour(id) if !nets.iter().any(|n|n.id==id))
                 && z.pattern_error().is_none()
                 && matches!(z.spokes, 2 | 4)
@@ -384,7 +387,7 @@ pub struct FixedCopper {
 }
 impl FixedCopper {
     pub fn bit(&self) -> u64 {
-        if self.layer == Layer::TopCopper { 1 } else { 2 }
+        self.layer.bit()
     }
 
     pub fn rectangle(a: Point, b: Point) -> Vec<Point> {
@@ -393,7 +396,7 @@ impl FixedCopper {
 
     pub fn valid_geometry(&self) -> bool {
         let v = &self.vertices;
-        if !matches!(self.layer, Layer::TopCopper | Layer::BottomCopper)
+        if self.bit() == 0
             || !(3..=4096).contains(&v.len())
             || v.iter()
                 .any(|p| p.x.unsigned_abs() > 40_000_000_000 || p.y.unsigned_abs() > 40_000_000_000)

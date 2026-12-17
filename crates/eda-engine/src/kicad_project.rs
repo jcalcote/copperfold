@@ -454,7 +454,7 @@ fn read_pours(
     require_pour: bool,
 ) -> Result<()> {
     use eda_model::{
-        Layer, Point,
+        Point,
         pcb::{BoardRules, Connect, Polygon, Zone},
     };
     let project: serde_json::Value = serde_json::from_slice(&fs::read(path)?)?;
@@ -524,11 +524,7 @@ fn read_pours(
                     .id,
             )
         };
-        let layer = match z.value("layer")? {
-            "F.Cu" => Layer::TopCopper,
-            "B.Cu" => Layer::BottomCopper,
-            _ => bail!("Unsupported zone layer"),
-        };
+        let layer = copper_layer(z.value("layer")?).context("Unsupported zone layer")?;
         let pts = z.one("polygon")?.one("pts")?;
         let mut vertices = Vec::new();
         ensure!(pts.children("arc").next().is_none(), "Curved zone boundary");
@@ -734,4 +730,14 @@ fn read_masks(state: &mut eda_model::ProjectState, pcb: &Node) -> Result<()> {
 }
 
 mod layout;
+use eda_model::Layer;
 pub use layout::{convert_project, suggested_link};
+fn copper_layer(s: &str) -> Option<Layer> {
+    match s {
+        "F.Cu" => Some(Layer::TopCopper),
+        "B.Cu" => Some(Layer::BottomCopper),
+        _ => Some(Layer::Inner(
+            s.strip_prefix("In")?.strip_suffix(".Cu")?.parse().ok()?,
+        )),
+    }
+}

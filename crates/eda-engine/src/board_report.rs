@@ -1,4 +1,4 @@
-use eda_model::{Layer, Point, ProjectState, pcb::Track};
+use eda_model::{Point, ProjectState, pcb::Track};
 use std::fmt::Write;
 
 const MM_PER_NATIVE: f64 = 0.00000254;
@@ -45,7 +45,9 @@ pub fn board_information(state: &ProjectState) -> String {
         pcb.vias.len(),
         crate::geometry::nonplated_holes(state).len()
     );
-    for (layer, name) in [(Layer::TopCopper, "Top"), (Layer::BottomCopper, "Bottom")] {
+    for layer in pcb.board.layers() {
+        let name = pcb.board.title(layer);
+        let name = name.strip_suffix(" Layer").unwrap_or(&name);
         let mut count = 0;
         let mut length = 0.;
         for t in pcb.tracks.iter().filter(|t| t.layer == layer) {

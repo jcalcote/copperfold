@@ -2,6 +2,7 @@ use super::*;
 
 pub(super) const COPPER_LAYERS: [Layer; 2] = [Layer::TopCopper, Layer::BottomCopper];
 
+#[cfg(test)]
 pub(super) fn other_layer(layer: Layer) -> Layer {
     if layer == Layer::TopCopper {
         Layer::BottomCopper
@@ -10,6 +11,9 @@ pub(super) fn other_layer(layer: Layer) -> Layer {
     }
 }
 pub(super) fn layer_name(layer: Layer) -> &'static str {
+    if matches!(layer, Layer::Inner(_)) {
+        return "Mid-Layer";
+    }
     if layer == Layer::TopCopper {
         "Top Layer"
     } else {
@@ -170,11 +174,20 @@ impl PcbWorkspace {
 
 impl DesktopApp {
     pub(super) fn layer_shown(&self, layer: Layer) -> bool {
+        if layer.bit() > 2 {
+            return self.stack_ui.hidden & layer.bit() == 0;
+        }
         if layer == Layer::TopCopper {
             self.view_top_copper
         } else {
             self.view_bottom_copper
         }
+    }
+    pub(super) fn pick_mask(&self) -> u64 {
+        self.board_layers()
+            .into_iter()
+            .filter(|&l| self.pick_layer(l))
+            .fold(0, |m, l| m | l.bit())
     }
     pub(super) fn pick_layer(&self, layer: Layer) -> bool {
         self.layer_shown(layer) && (self.pcb_ui.mode == LayerMode::Normal || layer == self.layer)
@@ -187,10 +200,12 @@ impl DesktopApp {
         if self.path.is_empty() {
             self.layer = layer;
         } else {
-            self.switch_route_layer();
+            self.switch_route_layer(layer);
         }
         if self.layer == layer {
-            if layer == Layer::TopCopper {
+            if layer.bit() > 2 {
+                self.stack_ui.hidden &= !layer.bit()
+            } else if layer == Layer::TopCopper {
                 self.view_top_copper = true;
             } else {
                 self.view_bottom_copper = true;
@@ -199,16 +214,16 @@ impl DesktopApp {
         }
     }
     pub(super) fn layer_tabs(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.menu_button("LS", |ui| self.layer_set_choices(ui))
                 .response
                 .on_hover_text("Layer Sets");
-            for layer in COPPER_LAYERS {
+            for layer in self.board_layers() {
                 if !self.layer_shown(layer) {
                     continue;
                 }
                 let active = self.layer == layer;
-                let text = egui::RichText::new(layer_name(layer));
+                let text = egui::RichText::new(self.layer_title(layer));
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 2.;
                     let color = pcb_copper_color(layer);
@@ -232,23 +247,25 @@ impl DesktopApp {
     }
 
     pub(super) fn layer_visibility(&mut self, ui: &mut egui::Ui) {
-        for layer in COPPER_LAYERS {
+        for layer in self.board_layers() {
             let mut shown = self.layer_shown(layer);
             let can_change = shown && self.layer != layer || self.path.is_empty() || !shown;
             if ui
                 .add_enabled(
                     can_change,
-                    egui::Checkbox::new(&mut shown, layer_name(layer)),
+                    egui::Checkbox::new(&mut shown, self.layer_title(layer)),
                 )
                 .changed()
             {
-                if layer == Layer::TopCopper {
+                if layer.bit() > 2 {
+                    self.stack_ui.hidden ^= layer.bit()
+                } else if layer == Layer::TopCopper {
                     self.view_top_copper = shown;
                 } else {
                     self.view_bottom_copper = shown;
                 }
-                if !shown && self.layer == layer && self.layer_shown(other_layer(layer)) {
-                    self.activate_layer(other_layer(layer));
+                if !shown && self.layer == layer && self.layer_shown(self.next_layer()) {
+                    self.activate_layer(self.next_layer());
                 }
                 if shown && !self.layer_shown(self.layer) {
                     self.activate_layer(layer);
@@ -296,7 +313,7 @@ impl DesktopApp {
         } else if key(egui::Modifiers::NONE, egui::Key::L) {
             if self.tool == Tool::Route && !self.path.is_empty() {
                 if self.path.len() == 1 && self.route_legs.is_empty() {
-                    self.activate_layer(other_layer(self.layer));
+                    self.activate_layer(self.next_layer());
                 } else {
                     self.status = "Use Ctrl+L or numpad * to change layers with a via".into();
                 }
@@ -309,7 +326,7 @@ impl DesktopApp {
                 .iter()
                 .any(|e| matches!(e, egui::Event::Text(t) if t=="*"))
         }) {
-            self.activate_layer(other_layer(self.layer));
+            self.activate_layer(self.next_layer());
         }
     }
 
@@ -395,7 +412,7 @@ impl DesktopApp {
         let filter = self.pcb_ui.filter;
         let top = self.pick_layer(Layer::TopCopper);
         let bottom = self.pick_layer(Layer::BottomCopper);
-        let mask = u64::from(top) | u64::from(bottom) << 1;
+        let mask = self.pick_mask();
         let net_name = |id| {
             state
                 .pcb
@@ -429,7 +446,7 @@ impl DesktopApp {
         }
         if filter.vias {
             for via in &state.pcb.vias {
-                if via.layer_mask & mask != 0
+                if state.pcb.board.expand(via.layer_mask) & mask != 0
                     && view.screen(via.position).distance(pos)
                         <= (via.diameter as f32 / NATIVE_PER_MM * view.camera.scale * 0.5).max(5.)
                 {
@@ -444,7 +461,7 @@ impl DesktopApp {
                     format!(
                         "Track · {} · {}",
                         net_name(Some(track.net_id)),
-                        layer_name(track.layer)
+                        self.layer_title(track.layer)
                     ),
                 ));
             }
@@ -464,9 +481,9 @@ impl DesktopApp {
                 .collapsible(false)
                 .resizable(false)
                 .show(ctx, |ui| {
-                    for layer in COPPER_LAYERS {
+                    for layer in self.board_layers() {
                         if ui
-                            .selectable_label(self.layer == layer, layer_name(layer))
+                            .selectable_label(self.layer == layer, self.layer_title(layer))
                             .clicked()
                         {
                             self.activate_layer(layer);

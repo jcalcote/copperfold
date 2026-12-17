@@ -76,14 +76,14 @@ impl DesktopApp {
         }
     }
 
-    pub(super) fn freeze_via(&self, at: Point) -> Result<Option<RouteVia>, String> {
+    pub(super) fn freeze_via(&self, at: Point, target: Layer) -> Result<Option<RouteVia>, String> {
         let state = self.state.as_ref().ok_or("Open a PCB first")?;
-        if state
-            .pcb
-            .vias
-            .iter()
-            .any(|v| Some(v.net_id) == self.net && v.position == at && v.layer_mask & 3 == 3)
-        {
+        if state.pcb.vias.iter().any(|v| {
+            Some(v.net_id) == self.net && v.position == at && {
+                let mask = state.pcb.board.expand(v.layer_mask);
+                mask & self.layer.bit() != 0 && mask & target.bit() != 0
+            }
+        }) {
             return Ok(None);
         }
         let (diameter, drill) = self.routing_via(state)?;

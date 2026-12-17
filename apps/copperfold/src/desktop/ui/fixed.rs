@@ -145,8 +145,9 @@ fn fields(
 ) {
     ui.strong(name(item.kind));
     ui.horizontal(|ui| {
-        ui.selectable_value(&mut item.layer, Layer::TopCopper, "Top Layer");
-        ui.selectable_value(&mut item.layer, Layer::BottomCopper, "Bottom Layer");
+        for layer in s.pcb.board.layers() {
+            ui.selectable_value(&mut item.layer, layer, s.pcb.board.title(layer));
+        } //"Bottom Layer");
     });
     let automatic = auto.as_deref().copied().unwrap_or(false);
     egui::ComboBox::from_id_salt("fixed-net")
@@ -402,7 +403,7 @@ impl DesktopApp {
                         .any(|e| matches!(e,egui::Event::Text(t) if t=="*"))
                 })
             {
-                let layer = other_layer(place.item.layer);
+                let layer = self.next_layer();
                 self.activate_layer(layer);
             }
             return true;
