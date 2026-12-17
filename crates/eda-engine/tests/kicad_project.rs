@@ -201,7 +201,7 @@ fn two_instances_use_their_saved_annotations_and_board_land_patterns() {
 
     // Exercise both orientations with a routed, two-instance variant. Pad K
     // is the global supply, A is explicitly no-connect on both occurrences.
-    fs::write(&project,r#"{"net_settings":{"classes":[{"name":"Default","clearance":0.2}]},"board":{"design_settings":{"rules":{"min_clearance":0,"min_hole_clearance":0.24,"min_copper_edge_clearance":0.5,"min_track_width":0.1}}}}"#).unwrap();
+    fs::write(&project,r#"{"net_settings":{"classes":[{"name":"Default","clearance":0.2}]},"board":{"design_settings":{"rules":{"min_clearance":0,"min_hole_clearance":0.24,"min_copper_edge_clearance":0.5,"min_via_diameter":0.3,"min_through_hole_diameter":0.3,"min_track_width":0.1}}}}"#).unwrap();
     for bottom in [false, true] {
         let mut fp = placed(p1, a, "D1", 1, 2)
             .replace("(net 1 D1)", "")
@@ -235,6 +235,30 @@ fn two_instances_use_their_saved_annotations_and_board_land_patterns() {
         fs::write(at("Dual.kicad_pcb"), &text).unwrap();
         let (s, r) = kicad_project::convert_project(&project).unwrap();
         assert_eq!(r.microvias, 1);
+        let rules = &s.pcb.board.routing.rules;
+        assert!(
+            rules
+                .iter()
+                .any(|r| r.diameter == Some([Some(300), None, None]))
+        );
+        assert!(
+            rules
+                .iter()
+                .any(|r| r.drill == Some([Some(300), None, None]))
+        );
+        let mixed = text.replacen(
+            "(via micro",
+            "(via (at 56 51)(size 0.6)(drill 0.3)(layers F.Cu B.Cu)(net 1))(via micro",
+            1,
+        );
+        fs::write(at("Dual.kicad_pcb"), mixed).unwrap();
+        assert!(
+            kicad_project::convert_project(&project)
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("Mixed mechanical")
+        );
         assert!(
             s.pcb
                 .components

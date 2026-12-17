@@ -403,11 +403,19 @@ pub(super) fn read(
         notes.insert("Incomplete fabrication minima. Review drill and annular limits in Fabrication before manufacture.".into());
     }
     let diameter = value(minima, "min_via_diameter")?;
-    if diameter.is_some() || drill.is_some() {
+    // These board-wide floors are independent. Equal minima do not
+    // describe a zero-ring via. Validate actual geometry separately.
+    if let Some(diameter) = diameter {
         p.rules.push(Rule {
-            name: "KiCad via minima".into(),
-            diameter: diameter.map(|v| [Some(v), None, None]),
-            drill: drill.map(|v| [Some(v), None, None]),
+            name: "KiCad minimum via diameter".into(),
+            diameter: Some([Some(diameter), None, None]),
+            ..Default::default()
+        });
+    }
+    if let Some(drill) = drill {
+        p.rules.push(Rule {
+            name: "KiCad minimum through drill".into(),
+            drill: Some([Some(drill), None, None]),
             ..Default::default()
         });
     }
