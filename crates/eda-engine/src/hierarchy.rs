@@ -266,10 +266,21 @@ pub fn interface_findings(s: &ProjectState) -> Vec<Finding> {
                 (child, &child.ports, &sym.entries),
             ] {
                 for t in items {
-                    if !others
-                        .iter()
-                        .any(|o| o.name.eq_ignore_ascii_case(&t.name) && o.io == t.io)
-                    {
+                    let named = || {
+                        others
+                            .iter()
+                            .filter(|o| o.name.eq_ignore_ascii_case(&t.name))
+                    };
+                    if !named().any(|o| o.io == t.io) {
+                        let peer = if sheet.id == parent.id {
+                            &child.name
+                        } else {
+                            &parent.name
+                        };
+                        let detail = match named().next() {
+                            Some(o) => format!("direction differs from {peer} ({:?})", o.io),
+                            None => format!("has no matching sheet entry/port on {peer}"),
+                        };
                         result.push(Finding {
                             rule_id: "ERC_SHEET_INTERFACE".into(),
                             severity: Severity::Error,
@@ -279,15 +290,8 @@ pub fn interface_findings(s: &ProjectState) -> Vec<Finding> {
                             measured: None,
                             required: None,
                             explanation: format!(
-                                "{}: {} ({:?}) has no matching sheet entry/port on {}",
-                                sheet.name,
-                                t.name,
-                                t.io,
-                                if sheet.id == parent.id {
-                                    &child.name
-                                } else {
-                                    &parent.name
-                                }
+                                "{}: {} ({:?}) {detail}",
+                                sheet.name, t.name, t.io
                             ),
                         });
                     }

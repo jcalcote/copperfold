@@ -294,6 +294,15 @@ pub(super) fn read(
     let settings = &project["net_settings"];
     let minima = &project["board"]["design_settings"]["rules"];
     let previous = notes.clone();
+    for exclusion in project["board"]["design_settings"]["drc_exclusions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+    {
+        notes.insert(format!(
+            "KiCad DRC exclusion retained for review only (no native suppression): {exclusion}"
+        ));
+    }
     let mut p = Policy::default();
     let mut classes: Vec<_> = settings["classes"]
         .as_array()
@@ -347,6 +356,15 @@ pub(super) fn read(
     assign(settings, names, &mut p, notes)?;
     {
         for n in doc.children("rule").collect::<Vec<_>>().into_iter().rev() {
+            if let Some((name, gap)) = super::internal_gap(n)
+                && pcb.components.iter().any(|c| c.designator == name)
+            {
+                notes.insert(format!(
+                    "{}: internal pad clearance {gap} mm on {name} only.",
+                    n.atom(1)?
+                ));
+                continue;
+            }
             if n.children("constraint")
                 .any(|c| matches!(c.atom(1), Ok("length" | "via_count")))
             {

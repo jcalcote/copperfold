@@ -220,7 +220,8 @@ fn two_instances_use_their_saved_annotations_and_board_land_patterns() {
 
     // Exercise both orientations with a routed, two-instance variant. Pad K
     // is the global supply, A is explicitly no-connect on both occurrences.
-    fs::write(&project,r#"{"net_settings":{"classes":[{"name":"Default","clearance":0.2}]},"board":{"design_settings":{"rules":{"min_clearance":0,"min_hole_clearance":0.24,"min_copper_edge_clearance":0.5,"min_via_diameter":0.3,"min_through_hole_diameter":0.3,"min_track_width":0.1}}}}"#).unwrap();
+    fs::write(&project,r#"{"net_settings":{"classes":[{"name":"Default","clearance":0.2}]},"board":{"design_settings":{"drc_exclusions":[["old_thermal|123","review"]],"rules":{"min_clearance":0,"min_hole_clearance":0.24,"min_copper_edge_clearance":0.5,"min_via_diameter":0.3,"min_through_hole_diameter":0.3,"min_track_width":0.1}}}}"#).unwrap();
+    fs::write(at("Dual.kicad_dru"),r#"(version 1)(rule tight (constraint clearance (min 0.15mm))(condition "A.memberOfFootprint('D1') && B.memberOfFootprint('D1')"))"#).unwrap();
     for bottom in [false, true] {
         let mut fp = placed(p1, a, "D1", 1, 2)
             .replace("(net 1 D1)", "")
@@ -254,6 +255,36 @@ fn two_instances_use_their_saved_annotations_and_board_land_patterns() {
         fs::write(at("Dual.kicad_pcb"), &text).unwrap();
         let (s, r) = kicad_project::convert_project(&project).unwrap();
         assert_eq!(r.microvias, 1);
+        assert!(
+            r.notices
+                .iter()
+                .any(|n| n.contains("internal pad clearance"))
+        );
+        assert!(
+            !r.notices
+                .iter()
+                .any(|n| n.contains("Review custom rule tight"))
+        );
+        assert!(
+            s.pcb
+                .board
+                .routing
+                .import_notes
+                .iter()
+                .any(|n| n.contains("old_thermal"))
+        );
+        let gaps = &s.pcb.board.pours.imported_rules.as_ref().unwrap().internal;
+        assert_eq!(gaps.len(), 1);
+        assert_eq!(
+            gaps[&s
+                .pcb
+                .components
+                .iter()
+                .find(|c| c.designator == "D1")
+                .unwrap()
+                .id],
+            mm("0.15")
+        );
         let rules = &s.pcb.board.routing.rules;
         assert!(
             rules

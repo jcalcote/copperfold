@@ -121,3 +121,7 @@ A converted design must remain usable after moving the native project directory 
 [Altium 3D Bodies](https://www.altium.com/documentation/altium-designer/pcb/3d-bodies) (consulted 2026-12-17) describes embedding and linking. Copperfold always embeds imported STEP/STP contents, basename and placement in the native project library. The footprint resolves its model through the library identity. No source-side edits are propagated. Repeated channels currently share their first library definition.
 
 Local KiCad projects resolve relative model paths, `KIPRJMOD`, and KiCad model roots (`KISYS3DMOD` or versioned `KICADn_3DMODEL_DIR`, with platform installation defaults). Enforce canonical containment and the existing 16 MiB text STEP reader. Downloads and ZIPs cannot initiate host model lookup. Missing, unsupported or out-of-root models produce notices instead of live external links. Preserve HTTP(S) datasheet properties as source notices. Other datasheet values are reported for review. Local PDF attachment and general KiCad simulation-file conversion remain open.
+
+### Electrical review · 2026-12-17
+
+Record applied single-constraint internal pad exceptions without also claiming they failed to transfer. Keep source DRC exclusions verbatim in the board routing import notes, for review only. Source IDs and checker semantics differ, so they cannot safely waive native violations. On identical terminal names with different directions, ERC reports both directions and both sheets. Do not normalize the user's port directions during import.

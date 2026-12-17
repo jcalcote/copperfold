@@ -482,6 +482,23 @@ pub fn import_pours(state: &mut eda_model::ProjectState, path: &Path) -> Result<
     let pcb = document(&path.with_extension("kicad_pcb"), "kicad_pcb")?;
     read_pours(state, path, &pcb, None)
 }
+fn internal_gap(rule: &Node) -> Option<(&str, f64)> {
+    let cond = rule.value("condition").ok()?;
+    let name = cond.split('\'').nth(1)?;
+    if cond != format!("A.memberOfFootprint('{name}') && B.memberOfFootprint('{name}')")
+        || rule.children("layer").next().is_some()
+        || rule.children("severity").next().is_some()
+    {
+        return None;
+    }
+    let c = rule.one("constraint").ok()?;
+    if c.atom(1).ok()? != "clearance" {
+        return None;
+    }
+    let gap: f64 = c.value("min").ok()?.strip_suffix("mm")?.parse().ok()?;
+    (gap.is_finite() && gap >= 0.).then_some((name, gap))
+}
+
 fn read_pours(
     state: &mut eda_model::ProjectState,
     path: &Path,
@@ -519,30 +536,11 @@ fn read_pours(
     } else {
         Node::List(vec![])
     };
-    {
-        for rule in doc.children("rule") {
-            let Ok(cond) = rule.value("condition") else {
-                continue;
-            };
-            let Some(name) = cond.split('\'').nth(1) else {
-                continue;
-            };
-            if cond != format!("A.memberOfFootprint('{name}') && B.memberOfFootprint('{name}')") {
-                continue;
-            }
-            let Some(c) = rule
-                .children("constraint")
-                .find(|c| c.atom(1).ok() == Some("clearance"))
-            else {
-                continue;
-            };
-            if rule.children("layer").next().is_none()
-                && rule.children("severity").next().is_none()
-                && let Some(v) = c.value("min")?.strip_suffix("mm")
-                && let Some(part) = state.pcb.components.iter().find(|p| p.designator == name)
-            {
-                internal.insert(part.id, mm(v.parse()?));
-            }
+    for rule in doc.children("rule") {
+        if let Some((name, gap)) = internal_gap(rule)
+            && let Some(part) = state.pcb.components.iter().find(|p| p.designator == name)
+        {
+            internal.insert(part.id, mm(gap));
         }
     }
     let mut plan = eda_model::pcb::PourPlan {
