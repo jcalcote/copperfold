@@ -237,7 +237,7 @@ fn known_fields(kind: u8, stream: &str, tag: u16) -> Option<&'static [u16]> {
         (2, "Board/Data", 48) => Some(&[1, 2, 3, 4, 5]),
         (2, "Components/Data", 41) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]),
         (2, "Pads/Data", 42) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]),
-        (2, "Nets/Data", 43) => Some(&[1, 2, 3]),
+        (2, "Nets/Data", 43) => Some(&[1, 2, 3, 4]),
         (2, "Tracks/Data", 44) => Some(&[1, 2, 3, 4]),
         (2, "Vias/Data", 45) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]),
         (2, "Rules/Data", 47) => Some(&[1, 2, 3, 4, 5]),
@@ -1470,6 +1470,9 @@ pub fn encode_pcb(model: &Pcb) -> Result<NativeDocument, FormatError> {
             if let Some(c) = net.color {
                 appearance(&mut fields, 3, &c)?;
             }
+            if net.preserve_loops {
+                fields.push(boolean(4, true));
+            }
             fields
         }));
     }
@@ -1643,6 +1646,7 @@ pub fn decode_pcb(doc: &NativeDocument) -> Result<Pcb, FormatError> {
             continue;
         }
         nets.push(Net {
+            preserve_loops: read_optional_bool(row, 4)?.unwrap_or(false),
             color: read_appearance(row, 3)?,
             id: row.id,
             name: read_text(row, 1)?,

@@ -111,3 +111,7 @@ Hierarchical editing exposes `eda.schematic_add_child_sheet`, `eda.schematic_tra
 ## Route legs
 
 As of 2026-12-16, each contiguous leg of `eda.pcb_commit_route_with_vias` requires a copper `layer` and at least two `vertices`. The optional decimal string `width` uses the command's `width_unit` and overrides the command width for that leg only. Adjacent same-layer legs require an explicit width on at least one side. A via is valid only at an actual layer change and belongs to the outgoing leg. For example, `"via":{"diameter":"0.8","drill":"0.4","unit":"millimeter"}` requests a through via. Existing vias are reused. Omission selects applied preferred sizes. Invalid geometry rejects the whole edit.
+
+## Loop removal
+
+Both route commands accept `loop_removal` values `off`, `tracks` or `with_vias`. Omission preserves the existing additive API. The desktop initially requests `tracks`. Use `eda.pcb_set_preserve_loops(expected_revision, net_id, enabled)` to protect a net from automatic removal across sessions. An explicit request for automatic removal cannot override this setting. See [rerouting](pcb-routing.md#reroute-and-remove-loops).

@@ -1,5 +1,16 @@
 use super::*;
 
+fn preserve_control(ui: &mut egui::Ui, net: &eda_model::Net) -> Option<Command> {
+    let mut enabled = net.preserve_loops;
+    ui.checkbox(&mut enabled, "Preserve Loops")
+        .on_hover_text("Keep intentional parallel routes on this net. Saved with the board.")
+        .changed()
+        .then_some(Command::SetPreserveLoops {
+            net_id: net.id,
+            enabled,
+        })
+}
+
 impl DesktopApp {
     pub(super) fn board_nets_panel(&mut self, ui: &mut egui::Ui) {
         let Some(state) = &self.state else {
@@ -15,12 +26,23 @@ impl DesktopApp {
         }
         let query = self.board_net_search.trim().to_lowercase();
         for net in &state.pcb.nets {
-            if net.name.to_lowercase().contains(&query)
-                && ui
-                    .selectable_label(self.highlight_net == Some(net.id), &net.name)
-                    .clicked()
-            {
+            if !net.name.to_lowercase().contains(&query) {
+                continue;
+            }
+            let row = ui.selectable_label(self.highlight_net == Some(net.id), &net.name);
+            if row.clicked() {
                 self.highlight_net = Some(net.id);
+            }
+            let mut change = None;
+            row.context_menu(|ui| {
+                change = preserve_control(ui, net);
+                if change.is_some() {
+                    ui.close();
+                }
+            });
+            if let Some(cmd) = change {
+                self.execute(cmd);
+                return;
             }
         }
         if let Some(net) = state
@@ -31,6 +53,10 @@ impl DesktopApp {
         {
             ui.separator();
             ui.strong(&net.name);
+            if let Some(cmd) = preserve_control(ui, net) {
+                self.execute(cmd);
+                return;
+            }
             let mut hidden = self.hidden_connections.contains(&net.id);
             if ui.checkbox(&mut hidden, "Hide Connections").changed() {
                 if hidden {

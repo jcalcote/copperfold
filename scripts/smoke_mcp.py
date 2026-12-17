@@ -89,6 +89,10 @@ def main():
             for flag in ("push_obstacles", "push_vias"):
                 assert route["properties"][flag]["type"] == "boolean"
                 assert route["properties"][flag]["default"] is False and flag not in route["required"]
+        for op in ("commit_route", "commit_route_with_vias"):
+            removal = schemas[f"eda.pcb_{op}"]["properties"]["loop_removal"]
+            assert removal["default"] == "off" and set(removal["enum"]) == {"off", "tracks", "with_vias"}
+        assert schemas["eda.pcb_set_preserve_loops"]["properties"]["enabled"]["type"] == "boolean"
         leg = schemas["eda.pcb_commit_route_with_vias"]["properties"]["legs"]["items"]
         assert set(leg["required"]) == {"layer", "vertices"}
         assert leg["properties"]["width"]["type"] == "string"

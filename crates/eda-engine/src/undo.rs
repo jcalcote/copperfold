@@ -74,6 +74,7 @@ impl Command {
             Self::MoveBoard { .. } => "Move board",
             Self::SetViaDrills { .. } => "Set via drills",
             Self::UnrouteConnection { .. } => "Unroute connection",
+            Self::SetPreserveLoops { .. } => "Change loop protection",
             Self::UnrouteNet { .. } => "Unroute net",
             Self::DeleteRoutedCopper { .. } => "Delete routed copper",
             Self::SetTrackWidths { .. } => "Set track widths",

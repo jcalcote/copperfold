@@ -425,6 +425,7 @@ fn commit(
     }
     let command = if legs.len() == 1 {
         Command::CommitRoute {
+            loop_removal: Default::default(),
             walkaround: false,
             push_vias: false,
             push_obstacles: false,
@@ -440,6 +441,7 @@ fn commit(
         }
     } else {
         Command::CommitRouteWithVias {
+            loop_removal: Default::default(),
             walkaround: false,
             push_vias: false,
             push_obstacles: false,

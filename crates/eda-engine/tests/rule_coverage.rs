@@ -241,6 +241,7 @@ fn put(s: &mut ProjectState, kind: Primitive, x: i64) -> Id {
     let net_id = Id::new_v4();
     s.pcb.nets.push(eda_model::Net {
         color: Default::default(),
+        preserve_loops: false,
         member_pad_ids: vec![],
         id: net_id,
         name: net_id.to_string(),

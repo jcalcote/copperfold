@@ -463,6 +463,7 @@ fn routed_rc_board_exports_after_reopening() {
                 layer: eda_model::Layer::TopCopper,
                 width: "0.25".into(),
                 width_unit: Unit::Millimeter,
+                loop_removal: Default::default(),
                 walkaround: false,
                 push_vias: false,
                 push_obstacles: false,

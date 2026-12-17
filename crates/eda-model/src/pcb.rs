@@ -128,6 +128,8 @@ pub struct PcbPad {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Net {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub preserve_loops: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<[u8; 3]>,
     pub id: Id,

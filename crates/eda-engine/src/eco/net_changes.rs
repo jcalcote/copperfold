@@ -237,6 +237,7 @@ pub(super) fn compare(state: &ProjectState, desired: &[Desired]) -> Vec<EcoRow> 
             let mut net = desired[i].net.clone();
             if let Some(&j) = past.first() {
                 net.id = old[j].id;
+                net.preserve_loops = old[j].preserve_loops;
                 if old[j] == net && reason.is_none() {
                     continue;
                 }
@@ -244,7 +245,15 @@ pub(super) fn compare(state: &ProjectState, desired: &[Desired]) -> Vec<EcoRow> 
             EcoOperation::UpsertNet { net }
         } else {
             let before: Vec<_> = past.iter().map(|&k| old[k].clone()).collect();
-            let after: Vec<_> = group.iter().map(|&k| desired[k].net.clone()).collect();
+            let after: Vec<_> = group
+                .iter()
+                .map(|&k| {
+                    let mut new = desired[k].net.clone();
+                    // Carry a board-only protection through both splits and merges.
+                    new.preserve_loops = links[k].iter().any(|&j| old[j].preserve_loops);
+                    new
+                })
+                .collect();
             let retain = before.iter().find_map(|b| {
                 after
                     .iter()

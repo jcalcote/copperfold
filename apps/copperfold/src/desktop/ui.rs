@@ -31,6 +31,7 @@ mod placement;
 mod polygons;
 mod render3d;
 mod route_pick;
+mod route_rounding;
 mod route_sizes;
 mod schematic_blocks;
 mod schematic_nets;
@@ -507,6 +508,8 @@ pub struct DesktopApp {
     library_browser: LibraryBrowser,
     offline: offline::Browser,
     component_search: String,
+    remove_loops: bool,
+    remove_via_loops: bool,
     hidden_connections: HashSet<Id>,
     history_actions: [Option<eda_engine::undo::HistoryAction>; 2],
     ratsnest: Vec<(Id, Point, Point)>,
@@ -750,6 +753,8 @@ impl DesktopApp {
             library_browser: LibraryBrowser::default(),
             offline: Default::default(),
             component_search: String::new(),
+            remove_loops: true,
+            remove_via_loops: false,
             hidden_connections: HashSet::new(),
             history_actions: [None, None],
             ratsnest: Vec::new(),
@@ -1188,7 +1193,6 @@ impl DesktopApp {
             self.clear_draft();
             return;
         }
-        let vertices = self.path.iter().copied().map(coordinate).collect();
         let command = match self.tab {
             Tab::Schematic | Tab::Child(_) => self
                 .state
@@ -1196,9 +1200,9 @@ impl DesktopApp {
                 .and_then(|state| state.schematic.sheets.first())
                 .map(|sheet| Command::PlaceWire {
                     sheet_id: sheet.id,
-                    vertices,
+                    vertices: self.path.iter().copied().map(coordinate).collect(),
                 }),
-            Tab::Pcb => self.route_command(vertices),
+            Tab::Pcb => self.route_command(&self.path),
             Tab::OutputJob => None,
         };
         if let Some(command) = command
@@ -1225,10 +1229,20 @@ impl DesktopApp {
         self.last_legal_slide = None;
     }
 
-    fn route_command(&self, vertices: Vec<Coordinate>) -> Option<Command> {
+    fn route_vertices(&self, path: &[Point]) -> Vec<Coordinate> {
+        if self.corner_style == CornerStyle::Track45 {
+            route_rounding::vertices(path)
+        } else {
+            path.iter().copied().map(coordinate).collect()
+        }
+    }
+
+    fn route_command(&self, path: &[Point]) -> Option<Command> {
+        let vertices = self.route_vertices(path);
         self.net.map(|net_id| {
             if self.route_legs.is_empty() {
                 Command::CommitRoute {
+                    loop_removal: self.loop_mode(),
                     walkaround: self.routing_mode.walks(),
                     push_obstacles: self.routing_mode.pushes(),
                     push_vias: self.push_vias,
@@ -1247,6 +1261,7 @@ impl DesktopApp {
                     vertices,
                 });
                 Command::CommitRouteWithVias {
+                    loop_removal: self.loop_mode(),
                     walkaround: self.routing_mode.walks(),
                     push_obstacles: self.routing_mode.pushes(),
                     push_vias: self.push_vias,
@@ -2882,6 +2897,7 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                             self.user_width.clone_from(&self.width);
                         }
                         self.routing_properties(ui, &state);
+                        self.loop_properties(ui);
                     }
                 }
                 if board {
@@ -3904,8 +3920,7 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
             ));
             path.dedup();
             if path.len() >= 2
-                && let Some(command) =
-                    self.route_command(path.into_iter().map(coordinate).collect())
+                && let Some(command) = self.route_command(&path)
             {
                 match eda_engine::commands::preview_route_copper(&state, command) {
                     Ok((edits, new_tracks)) => {

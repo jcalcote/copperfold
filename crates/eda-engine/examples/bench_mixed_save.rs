@@ -79,6 +79,7 @@ fn populate(state: &mut ProjectState, count: usize) -> Vec<Record> {
             color: Default::default(),
             id: Id::new_v4(),
             name: format!("N{i}"),
+            preserve_loops: false,
             member_pad_ids: Vec::new(),
         };
         for pad in pads {

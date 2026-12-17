@@ -120,6 +120,15 @@ pub struct RouteLeg {
     pub vertices: Vec<Coordinate>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LoopRemoval {
+    #[default]
+    Off,
+    Tracks,
+    WithVias,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "operation", content = "args", rename_all = "snake_case")]
 pub enum Command {
@@ -322,6 +331,10 @@ pub enum Command {
         object_id: Id,
         position: Coordinate,
         layer: Layer,
+    },
+    SetPreserveLoops {
+        net_id: Id,
+        enabled: bool,
     },
     UnrouteNet {
         net_id: Id,
@@ -592,6 +605,8 @@ pub enum Command {
         #[serde(default)]
         walkaround: bool,
         #[serde(default)]
+        loop_removal: LoopRemoval,
+        #[serde(default)]
         push_obstacles: bool,
         #[serde(default)]
         push_vias: bool,
@@ -604,6 +619,8 @@ pub enum Command {
     CommitRouteWithVias {
         #[serde(default)]
         walkaround: bool,
+        #[serde(default)]
+        loop_removal: LoopRemoval,
         #[serde(default)]
         push_obstacles: bool,
         #[serde(default)]
@@ -1839,16 +1856,22 @@ pub fn preview_route_copper(
     state: &ProjectState,
     command: Command,
 ) -> Result<(crate::shove::Displaced, Vec<Track>), EngineError> {
-    if !matches!(
-        command,
-        Command::CommitRoute { .. } | Command::CommitRouteWithVias { .. }
-    ) {
-        return Err(EngineError::InvalidGeometry);
-    }
+    let (count, cleanup) = match &command {
+        Command::CommitRoute { loop_removal, .. } => (1, *loop_removal),
+        Command::CommitRouteWithVias {
+            legs, loop_removal, ..
+        } => (legs.len(), *loop_removal),
+        _ => return Err(EngineError::InvalidGeometry),
+    };
     let mut trial = state.clone();
     apply(&mut trial, command)?;
-    let new = trial.pcb.tracks.split_off(state.pcb.tracks.len());
-    Ok((crate::shove::Displaced::between(state, &trial), new))
+    let new = trial.pcb.tracks.split_off(trial.pcb.tracks.len() - count);
+    let edits = if cleanup == LoopRemoval::Off {
+        crate::shove::Displaced::between(state, &trial)
+    } else {
+        crate::shove::Displaced::rerouted(state, &trial)
+    };
+    Ok((edits, new))
 }
 
 /// Check the complete route, including vias and displaced tracks, before a one-click commit.
@@ -2615,6 +2638,19 @@ fn apply_with_options(
                 .ok_or(EngineError::InvalidCopperSelection)?;
             let changed = plan.apply(state);
             Ok((changed, vec![state.pcb.id], vec![]))
+        }
+        Command::SetPreserveLoops { net_id, enabled } => {
+            let net = state
+                .pcb
+                .nets
+                .iter_mut()
+                .find(|n| n.id == net_id)
+                .ok_or(EngineError::UnknownId)?;
+            if net.preserve_loops == enabled {
+                return Ok((vec![], vec![], vec![]));
+            }
+            net.preserve_loops = enabled;
+            Ok((vec![net_id], vec![state.pcb.id], vec![]))
         }
         Command::UnrouteNet { net_id } => {
             if !state.pcb.nets.iter().any(|net| net.id == net_id) {
@@ -3903,6 +3939,7 @@ fn apply_with_options(
             push_obstacles,
             push_vias,
             walkaround,
+            loop_removal,
             net_id,
             layer,
             width,
@@ -3927,6 +3964,15 @@ fn apply_with_options(
             if width <= 0 || points.len() < 2 || points.windows(2).any(|pair| pair[0] == pair[1]) {
                 return Err(EngineError::InvalidGeometry);
             }
+            let removed = crate::unroute::replacement(
+                state,
+                net_id,
+                (points[0], layer),
+                (*points.last().unwrap(), layer),
+                loop_removal,
+            )
+            .map(|plan| plan.apply(state))
+            .unwrap_or_default();
             let id = Id::new_v4();
             state.pcb.tracks.push(Track {
                 id,
@@ -3937,12 +3983,14 @@ fn apply_with_options(
             });
             let mut changed = vec![id];
             finish_route(state, &mut changed, walkaround, push_obstacles, push_vias)?;
+            changed.extend(removed);
             Ok((changed, vec![state.pcb.id], vec![]))
         }
         Command::CommitRouteWithVias {
             push_obstacles,
             push_vias,
             walkaround,
+            loop_removal,
             net_id,
             width,
             width_unit,
@@ -3996,6 +4044,25 @@ fn apply_with_options(
             if legs.last().is_some_and(|leg| leg.via.is_some()) {
                 return Err(EngineError::InvalidGeometry);
             }
+            let first = &parsed[0];
+            let last = parsed.last().unwrap();
+            let removed = crate::unroute::replacement(
+                state,
+                net_id,
+                (first.1[0], first.0),
+                (*last.1.last().unwrap(), last.0),
+                loop_removal,
+            )
+            .filter(|plan| {
+                !state.pcb.vias.iter().any(|v| {
+                    plan.vias.contains(&v.id)
+                        && parsed
+                            .windows(2)
+                            .any(|pair| pair[0].0 != pair[1].0 && pair[1].1[0] == v.position)
+                })
+            })
+            .map(|plan| plan.apply(state))
+            .unwrap_or_default();
             let rules = crate::checks::constraints(state);
             let mut changed = Vec::new();
             for (index, (layer, vertices, leg_width)) in parsed.iter().enumerate() {
@@ -4041,6 +4108,7 @@ fn apply_with_options(
                 }
             }
             finish_route(state, &mut changed, walkaround, push_obstacles, push_vias)?;
+            changed.extend(removed);
             Ok((changed, vec![state.pcb.id], vec![]))
         }
         Command::ApplyEco {

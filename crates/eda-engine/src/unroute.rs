@@ -57,6 +57,117 @@ pub fn connection(state: &ProjectState, seed: Id, pick: Point, layer: Layer) -> 
             })
             .min_by_key(|t| (t.layer != layer, t.layer != Layer::TopCopper, t.id))
     })?;
+    let pick = land.map_or(pick, |p| p.shape.center());
+    trace(state, track, pick, None)
+}
+
+/// Find the redundant, unbranched part of the existing net. A branch,
+/// component pin or preserved via in the interior is a hard boundary.
+pub(crate) fn replacement(
+    state: &ProjectState,
+    net: Id,
+    start: (Point, Layer),
+    end: (Point, Layer),
+    mode: crate::LoopRemoval,
+) -> Option<Connection> {
+    if mode == crate::LoopRemoval::Off
+        || start.0 == end.0
+        || state
+            .pcb
+            .nets
+            .iter()
+            .any(|n| n.id == net && n.preserve_loops)
+    {
+        return None;
+    }
+    let on = |(p, layer): (Point, Layer)| {
+        state.pcb.tracks.iter().find(|t| {
+            t.net_id == net
+                && t.layer == layer
+                && t.vertices
+                    .windows(2)
+                    .any(|edge| on_segment(p, edge[0], edge[1]))
+        })
+    };
+    let seed = on(end)?;
+    on(start)?;
+    let plan = trace(state, seed, start.0, Some([start, end]))?;
+    if !plan.vias.is_empty()
+        && (mode != crate::LoopRemoval::WithVias
+            || state
+                .pcb
+                .vias
+                .iter()
+                .any(|v| plan.vias.contains(&v.id) && !crate::shove::vias::eligible(v)))
+    {
+        return None;
+    }
+    Some(plan)
+}
+
+type Site = (Point, u64);
+type Terminals = [(Point, Layer); 2];
+
+fn span(
+    start: Site,
+    end: Site,
+    pieces: &[Interval],
+    neighbors: &HashMap<Site, Vec<usize>>,
+    node: impl Fn(Point, Layer) -> Site,
+    blocked: impl Fn(Site) -> bool,
+) -> Option<HashSet<usize>> {
+    // Walk towards the rejoin from every arm. An existing alternate path,
+    // even one passing through a branch, means this loop was intentional.
+    let mut path = None;
+    for &first in neighbors.get(&start)? {
+        let mut steps = HashSet::new();
+        let (mut site, mut i) = (start, first);
+        while steps.insert(i) {
+            let piece = pieces[i];
+            let [a, b] = piece.ends.map(|p| node(p, piece.layer));
+            site = if site == a { b } else { a };
+            if site == end {
+                if path.is_some() {
+                    return None;
+                }
+                path = Some(steps);
+                break;
+            }
+            let arms = neighbors.get(&site)?;
+            if arms.len() != 2 || blocked(site) {
+                break;
+            }
+            i = if arms[0] == i { arms[1] } else { arms[0] };
+        }
+    }
+    let path = path?;
+    if neighbors[&start].len() > 1 && neighbors[&end].len() > 1 {
+        let mut visited = HashSet::new();
+        let mut pending = vec![start];
+        while let Some(site) = pending.pop() {
+            if site == end {
+                return None;
+            }
+            if visited.insert(site) {
+                for &idx in neighbors.get(&site)? {
+                    if !path.contains(&idx) {
+                        let e = pieces[idx];
+                        pending.extend(e.ends.map(|p| node(p, e.layer)));
+                    }
+                }
+            }
+        }
+    }
+    Some(path)
+}
+
+fn trace(
+    state: &ProjectState,
+    track: &eda_model::Track,
+    pick: Point,
+    terminals: Option<Terminals>,
+) -> Option<Connection> {
+    let lands = lands(state);
     let via_ids: HashSet<_> = state.pcb.vias.iter().map(|v| v.id).collect();
     let pads: Vec<_> = lands
         .iter()
@@ -76,6 +187,9 @@ pub fn connection(state: &ProjectState, seed: Id, pick: Point, layer: Layer) -> 
         .collect();
     // Sort sites by X so a segment tests only contacts within its X extent.
     let mut sites = [BTreeSet::new(), BTreeSet::new()];
+    for (p, l) in terminals.into_iter().flatten() {
+        sites[usize::from(l == Layer::BottomCopper)].insert((p.x, p.y));
+    }
     for t in &tracks {
         sites[usize::from(t.layer == Layer::BottomCopper)]
             .extend(t.vertices.iter().map(|p| (p.x, p.y)));
@@ -128,32 +242,43 @@ pub fn connection(state: &ProjectState, seed: Id, pick: Point, layer: Layer) -> 
             }
         }
     }
-    let pick = land.map_or(pick, |p| p.shape.center());
-    let start = pieces
-        .iter()
-        .enumerate()
-        .filter(|(_, e)| e.track == track.id)
-        .min_by(|(_, a), (_, b)| distance(pick, a.ends).total_cmp(&distance(pick, b.ends)))?
-        .0;
-    let mut removed = HashSet::new();
-    let mut stack = vec![start];
-    while let Some(i) = stack.pop() {
-        if !removed.insert(i) {
-            continue;
-        }
-        let e = pieces[i];
-        for p in e.ends {
-            let key = node(p, e.layer);
-            let arms = &neighbors[&key];
-            if arms.len() == 2
-                && !pads.iter().any(|pad| {
-                    pad.layers & key.1 != 0 && separation(pad.shape, point_shape(p)) == 0.
-                })
-            {
-                stack.push(if arms[0] == i { arms[1] } else { arms[0] });
+    let is_pad = |key: Site| {
+        pads.iter()
+            .any(|pad| pad.layers & key.1 != 0 && separation(pad.shape, point_shape(key.0)) == 0.)
+    };
+    let removed = if let Some([(a, first), (b, last)]) = terminals {
+        span(
+            node(a, first),
+            node(b, last),
+            &pieces,
+            &neighbors,
+            node,
+            is_pad,
+        )?
+    } else {
+        let start = pieces
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| e.track == track.id)
+            .min_by(|(_, a), (_, b)| distance(pick, a.ends).total_cmp(&distance(pick, b.ends)))?
+            .0;
+        let mut removed = HashSet::new();
+        let mut stack = vec![start];
+        while let Some(i) = stack.pop() {
+            if !removed.insert(i) {
+                continue;
+            }
+            let e = pieces[i];
+            for p in e.ends {
+                let key = node(p, e.layer);
+                let arms = &neighbors[&key];
+                if arms.len() == 2 && !is_pad(key) {
+                    stack.push(if arms[0] == i { arms[1] } else { arms[0] });
+                }
             }
         }
-    }
+        removed
+    };
     let intervals: Vec<_> = pieces
         .iter()
         .enumerate()
@@ -224,6 +349,7 @@ pub fn connection(state: &ProjectState, seed: Id, pick: Point, layer: Layer) -> 
     }
     let vias = vias
         .iter()
+        .filter(|v| !terminals.is_some_and(|ends| ends.iter().any(|e| e.0 == v.position)))
         .filter(|v| {
             neighbors
                 .get(&(v.position, v.layer_mask & 3))

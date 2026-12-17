@@ -994,6 +994,7 @@ fn rename_eco_keeps_board_identity_placement_and_route() {
         .execute(
             engine.revision(),
             Command::CommitRoute {
+                loop_removal: Default::default(),
                 walkaround: false,
                 push_vias: false,
                 push_obstacles: false,
@@ -1170,6 +1171,7 @@ fn footprint_eco_preserves_pad_identity_and_blocks_routed_change() {
         .execute(
             engine.revision(),
             Command::CommitRoute {
+                loop_removal: Default::default(),
                 walkaround: false,
                 push_vias: false,
                 push_obstacles: false,
@@ -1225,6 +1227,7 @@ fn footprint_eco_preserves_pad_identity_and_blocks_routed_change() {
         .execute(
             engine.revision(),
             Command::CommitRoute {
+                loop_removal: Default::default(),
                 walkaround: false,
                 push_vias: false,
                 push_obstacles: false,
@@ -1368,6 +1371,7 @@ fn drc_rejects_track_crossing_outline_with_midpoint_inside() {
         .execute(
             engine.revision(),
             Command::CommitRoute {
+                loop_removal: Default::default(),
                 walkaround: false,
                 push_vias: false,
                 push_obstacles: false,
@@ -1419,6 +1423,7 @@ fn schematic_constraint_reaches_pcb_only_through_eco() {
         .execute(
             engine.revision(),
             Command::CommitRoute {
+                loop_removal: Default::default(),
                 walkaround: false,
                 push_vias: false,
                 push_obstacles: false,
@@ -1511,6 +1516,7 @@ fn track_width_rule_distinguishes_below_and_at_threshold() {
             .execute(
                 engine.revision(),
                 Command::CommitRoute {
+                    loop_removal: Default::default(),
                     walkaround: false,
                     push_vias: false,
                     push_obstacles: false,
@@ -1873,6 +1879,7 @@ fn two_layer_route_commits_tracks_and_via_as_one_undo_item() {
         unit: Unit::Millimeter,
     };
     let command = Command::CommitRouteWithVias {
+        loop_removal: Default::default(),
         walkaround: false,
         push_vias: false,
         push_obstacles: false,
@@ -2487,6 +2494,7 @@ fn route_preview_and_commit_displace_the_same_catalog_track() {
         end,
     ];
     let route = Command::CommitRoute {
+        loop_removal: Default::default(),
         walkaround: false,
         net_id: net,
         layer: led.layer,
@@ -2551,6 +2559,7 @@ fn route_preview_and_commit_displace_the_same_catalog_track() {
     })
     .collect();
     let layered = Command::CommitRouteWithVias {
+        loop_removal: Default::default(),
         walkaround: false,
         push_vias: false,
         push_obstacles: true,

@@ -14,6 +14,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         color: Default::default(),
         id: net_id,
         name: "BENCH".into(),
+        preserve_loops: false,
         member_pad_ids: vec![],
     });
     let setup = Instant::now();

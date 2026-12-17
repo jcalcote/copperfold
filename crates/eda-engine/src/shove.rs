@@ -40,13 +40,52 @@ pub(crate) mod vias;
 
 #[derive(Default)]
 pub struct Displaced {
+    pub removed: Vec<Id>,
     pub tracks: Vec<Track>,
     pub vias: Vec<eda_model::Via>,
 }
 
 impl Displaced {
+    // An old run may have split into two or disappeared. Compare by ID
+    // when previewing such an edit. Newly drilled vias are drawn by the draft.
+    pub(crate) fn rerouted(before: &ProjectState, after: &ProjectState) -> Self {
+        use std::collections::HashMap;
+        let old_tracks: HashMap<_, _> = before.pcb.tracks.iter().map(|t| (t.id, t)).collect();
+        let old_vias: HashMap<_, _> = before.pcb.vias.iter().map(|v| (v.id, v)).collect();
+        let kept: HashSet<_> = after
+            .pcb
+            .tracks
+            .iter()
+            .map(|t| t.id)
+            .chain(after.pcb.vias.iter().map(|v| v.id))
+            .collect();
+        Self {
+            removed: old_tracks
+                .keys()
+                .chain(old_vias.keys())
+                .filter(|id| !kept.contains(id))
+                .copied()
+                .collect(),
+            tracks: after
+                .pcb
+                .tracks
+                .iter()
+                .filter(|t| old_tracks.get(&t.id).copied() != Some(*t))
+                .cloned()
+                .collect(),
+            vias: after
+                .pcb
+                .vias
+                .iter()
+                .filter(|v| old_vias.get(&v.id).is_some_and(|old| *old != *v))
+                .cloned()
+                .collect(),
+        }
+    }
+
     pub(crate) fn between(before: &ProjectState, after: &ProjectState) -> Self {
         Self {
+            removed: vec![],
             tracks: before
                 .pcb
                 .tracks
@@ -73,7 +112,17 @@ impl Displaced {
             .collect()
     }
     pub fn install(self, state: &mut ProjectState) {
-        install_tracks(state, self.tracks);
+        if !self.removed.is_empty() {
+            state.pcb.tracks.retain(|t| !self.removed.contains(&t.id));
+            state.pcb.vias.retain(|v| !self.removed.contains(&v.id));
+        }
+        for edit in self.tracks {
+            if let Some(t) = state.pcb.tracks.iter_mut().find(|t| t.id == edit.id) {
+                *t = edit;
+            } else {
+                state.pcb.tracks.push(edit);
+            }
+        }
         for edit in self.vias {
             if let Some(v) = state.pcb.vias.iter_mut().find(|v| v.id == edit.id) {
                 *v = edit;

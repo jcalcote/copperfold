@@ -562,6 +562,7 @@ pub fn propose(state: &ProjectState, revision: ProjectRevision) -> EcoProposal {
                 } else {
                     name
                 },
+                preserve_loops: false,
                 member_pad_ids: member_ids,
             },
             dependencies,

@@ -81,6 +81,7 @@ fn route(net_id: Id) -> Command {
         })
     };
     Command::CommitRouteWithVias {
+        loop_removal: Default::default(),
         walkaround: true,
         push_vias: false,
         push_obstacles: false,

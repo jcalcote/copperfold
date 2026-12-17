@@ -372,3 +372,40 @@ fn merging_cannot_retire_a_net_with_a_scoped_rule() {
     );
     assert!(eco::propose(e.snapshot(), e.revision()).rows.is_empty());
 }
+
+#[test]
+fn loop_protection_survives_split_and_merge_without_extra_eco_rows() {
+    let s = board();
+    let (label, _) = input_labels(&s);
+    let net_id = s.pcb.nets.iter().find(|n| n.name == "IO_IN").unwrap().id;
+    let mut e = Engine::new(s);
+    e.execute(
+        e.revision(),
+        Command::SetPreserveLoops {
+            net_id,
+            enabled: true,
+        },
+    )
+    .unwrap();
+    assert!(eco::propose(e.snapshot(), e.revision()).rows.is_empty());
+    for (name, count) in [("SENSE", 2), ("IO_IN", 1)] {
+        rename(&mut e, label, name);
+        let proposal = eco::propose(e.snapshot(), e.revision());
+        assert_eq!(proposal.rows.len(), 1);
+        e.execute(e.revision(), update(proposal)).unwrap();
+        let protected = e
+            .snapshot()
+            .pcb
+            .nets
+            .iter()
+            .filter(|n| n.preserve_loops)
+            .collect::<Vec<_>>();
+        assert_eq!(protected.len(), count);
+        assert!(
+            protected
+                .iter()
+                .all(|n| matches!(n.name.as_str(), "SENSE" | "IO_IN"))
+        );
+        assert!(eco::propose(e.snapshot(), e.revision()).rows.is_empty());
+    }
+}

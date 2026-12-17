@@ -25,3 +25,13 @@ Dragging a via or a T-junction directly in either push mode tries the local bend
 Before placing the first segment, press 9 to swap ends or 7 to cycle other connections from the same pad. A waypoint prevents either shortcut from discarding existing work. Ctrl+click attempts the selected destination. A blocked completion leaves the draft available. Esc drops it. An ordinary pad start retains cursor-based completion unless a line is explicitly selected.
 
 In Properties, enable **Pickup From Existing Routes** to use the clicked track's width for a new route. This session setting starts off. Choosing a width manually supersedes pickup. The next pad start uses the original source. See [W08-10](workflow-matrix.md#w08-10).
+
+## Reroute and remove loops
+
+[Altium Interactive Routing, Reroute and Remove Loops](https://www.altium.com/documentation/altium-designer/pcb/routing/interactive) reviewed 2026-12-16 describes automatic removal, Shift+D, per-net control and separate handling of vias and antennas.
+
+Start on routed copper and draw a new path back to the same net. Desktop routing defaults to removing the old track span. Shift+D toggles removal until toggled again. Properties also offers **Remove Loops with Vias**, off initially. To keep parallel copper on one net, select **Preserve Loops** in PCB → Nets or right-click the net. This is an undoable board setting. It takes precedence over the route setting. Changing it alone never removes existing copper. It follows retained net identities through ECO and propagates through shared pads on a split or merge.
+
+The engine only replaces an unambiguous continuous centerline path between the two contacts. It can split a track at either end and traverse multiple records. Internal pads, branches, protected testpoints, ambiguous contacts and pre-existing alternative paths stop automatic removal. A via is removed only when enabled, internal and unused by the new transition. A failed reroute restores the original board. Explicit Un-Route remains separate. Automatic antenna trimming, identification of every off-center contact, isolated plane paths and dense imported overlaps remain open. See [W08-11](workflow-matrix.md#w08-11).
+
+For 45° desktop drafts, grid conversion can leave a microscopic jog between two long segments. Copperfold uses their exact native intersection if it lies within 196 native units (about half a micron) of both intended bends. This engineering tolerance preserves the leg's endpoints, width boundaries and vias. A half-unit intersection retains its connecting segment. Explicit command vertices and stored files are never globally rounded.

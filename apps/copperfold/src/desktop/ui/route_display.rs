@@ -157,7 +157,12 @@ impl DesktopApp {
                 if self.route_drag.is_some() {
                     "Slide".to_string()
                 } else {
-                    format!("{} · {}", self.corner_style.label(), self.via_summary(s))
+                    format!(
+                        "{} · {} · {}",
+                        self.corner_style.label(),
+                        self.via_summary(s),
+                        self.loop_label()
+                    )
                 }
             )
         } else {
@@ -239,6 +244,7 @@ impl DesktopApp {
                         &[
                             ("Click", "Place route"),
                             ("Ctrl+click", "Complete connection"),
+                            ("Shift+D", "Toggle loop removal"),
                             ("9", "Swap connection ends"),
                             ("7", "Next connection at start"),
                             ("3", "Cycle track width"),
@@ -302,7 +308,8 @@ impl DesktopApp {
                             "Space" => routing || moving || self.tool == Tool::Wire,
                             "Backspace" => routing || self.tool == Tool::Wire,
                             "Shift+Space" | "Shift+E" if self.tool == Tool::Wire => true,
-                            "9"
+                            "Shift+D"
+                            | "9"
                             | "7"
                             | "3"
                             | "4"
@@ -328,6 +335,7 @@ impl DesktopApp {
         if let Some(key) = chosen {
             self.command_help = false;
             match key {
+                "Shift+D" => self.toggle_loops(),
                 "9" => self.change_connection(true),
                 "7" => self.change_connection(false),
                 "3" => self.set_width_mode(self.width_mode.next()),

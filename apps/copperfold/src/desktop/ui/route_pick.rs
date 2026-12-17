@@ -108,6 +108,50 @@ impl DesktopApp {
         })
     }
 
+    fn net_protected(&self) -> bool {
+        self.state.as_ref().is_some_and(|s| {
+            s.pcb
+                .nets
+                .iter()
+                .any(|n| Some(n.id) == self.net && n.preserve_loops)
+        })
+    }
+    pub(super) fn loop_mode(&self) -> eda_engine::LoopRemoval {
+        if !self.remove_loops || self.net_protected() {
+            eda_engine::LoopRemoval::Off
+        } else if self.remove_via_loops {
+            eda_engine::LoopRemoval::WithVias
+        } else {
+            eda_engine::LoopRemoval::Tracks
+        }
+    }
+
+    pub(super) fn loop_label(&self) -> &'static str {
+        match self.loop_mode() {
+            eda_engine::LoopRemoval::Off => "Keep loops",
+            eda_engine::LoopRemoval::Tracks => "Remove loops",
+            eda_engine::LoopRemoval::WithVias => "Remove loops incl. vias",
+        }
+    }
+
+    pub(super) fn toggle_loops(&mut self) {
+        self.remove_loops = !self.remove_loops;
+        self.status = format!("{} · Shift+D toggles loop removal", self.loop_label());
+    }
+
+    pub(super) fn loop_properties(&mut self, ui: &mut egui::Ui) {
+        ui.checkbox(
+            &mut self.remove_loops,
+            "Automatically Remove Loops (Shift+D)",
+        );
+        if self.remove_loops {
+            ui.checkbox(&mut self.remove_via_loops, "Remove Loops with Vias");
+            if self.net_protected() {
+                ui.label("Loops protected in PCB → Nets");
+            }
+        }
+    }
+
     pub(super) fn start_route_at(&mut self, target: RouteTarget) {
         self.layer = target.layer;
         self.net = Some(target.net);
@@ -319,7 +363,7 @@ impl DesktopApp {
         for forward in [self.corner_forward, !self.corner_forward] {
             let mut path = self.path.clone();
             path.extend(corner_path(last, target, self.corner_style, forward));
-            let Some(cmd) = self.route_command(path.into_iter().map(coordinate).collect()) else {
+            let Some(cmd) = self.route_command(&path) else {
                 return;
             };
             if eda_engine::commands::legal_route_completion(state, &cmd) {

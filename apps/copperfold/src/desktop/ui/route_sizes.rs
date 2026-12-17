@@ -37,7 +37,7 @@ impl DesktopApp {
             width: Some(width),
             via,
             layer: self.layer,
-            vertices: self.path.iter().copied().map(coordinate).collect(),
+            vertices: self.route_vertices(&self.path),
         });
         self.path = vec![last];
     }
