@@ -218,7 +218,24 @@ pub enum Zone {
     Keepout,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Relief {
+    pub style: Connect,
+    pub angle: u16,
+    pub spokes: u8,
+    pub width: i64,
+    pub gap: i64,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Polygon {
+    /// Local exclusions belong only to this pour.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub voids: Vec<Vec<Point>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thermal_angle: Option<u16>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub relief: std::collections::BTreeMap<Id, Relief>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surface: Option<Connect>,
     #[serde(default, skip_serializing_if = "PourPattern::is_default")]
     pub pattern: PourPattern,
     pub id: Id,
@@ -242,6 +259,10 @@ impl Polygon {
     pub fn new(layer: Layer, zone: Zone, outline: Vec<Point>) -> Self {
         Self {
             id: Id::new_v4(),
+            voids: vec![],
+            thermal_angle: None,
+            relief: Default::default(),
+            surface: None,
             pattern: PourPattern::default(),
             name: "Polygon".into(),
             zone,
@@ -362,6 +383,22 @@ impl PourPlan {
                 && !matches!(z.zone,Zone::Pour(id) if !nets.iter().any(|n|n.id==id))
                 && z.pattern_error().is_none()
                 && matches!(z.spokes, 2 | 4)
+                && z.thermal_angle.is_none_or(|a| a < 360)
+                && z.relief.values().all(|v| {
+                    matches!(v.spokes, 2 | 4)
+                        && v.angle < 360
+                        && v.width > 0
+                        && v.gap > 0
+                        && length(v.width)
+                        && length(v.gap)
+                })
+                && z.voids.iter().all(|r| {
+                    r.len() >= 3
+                        && r.iter().all(|p| {
+                            p.x.unsigned_abs() < 10_000_000_000
+                                && p.y.unsigned_abs() < 10_000_000_000
+                        })
+                })
                 && z.width > 0
                 && z.gap > 0
                 && z.min_area >= 0

@@ -370,6 +370,27 @@ The supported junction and via drags reshape nearby connected track segments. A 
 - **Design result.** Pair preview and committed paths reached 43.823 mm each, with no DRC findings. Single-lane edit after reopen measured 45.823 / 43.823 mm. Undo restored 43.823 / 43.823 mm. Separate stdio MCP edits with a supplied 6000 fs/mm rate measured +12 ps per member. Gerbonara read 3.9996 mm total added length for a 4 mm target. Engine tests cover locked mates, native round-trip and undo.
 - **Interaction.** Used Route → Interactive Diff Pair Length Tuning, clicked a straight track, moved along the run, used Tab to inspect both lanes, resumed and cancelled with Esc. Verified unchanged revision, restarted, clicked to commit and saved. Right-clicked the upper track → Interactive Length Tuning → Preview on PCB, clicked to commit and used toolbar Undo. The single Route entry, pair context entry, right-click cancellation and keyboard undo remain unverified. Fixed-lobe positioning differs from progressive placement. See [scope and remaining work](pcb-timing.md#interpretation-and-limits).
 
+### W08-42
+
+**Split a plane and edit polygons** · Linux X11 (Xvfb), 2026-12-17. [Altium planes](https://www.altium.com/documentation/altium-designer/pcb/internal-power-split-planes), [polygon editing](https://www.altium.com/documentation/altium-designer/pcb/editing-polygonal-shaped-design-objects) and [plane rules](https://www.altium.com/documentation/altium-designer/pcb/design-rule-types/plane).
+
+- **Design result.** The disposable four-layer copper_reference fixture has GND and split +3V3/+5V inner layers. MCP confirmed the additional desktop split, 45° angle, two conductors, then five outline vertices and clean DRC. Engine tests cover subtraction into independent pieces or a local void, combine, priority swap, shelving, restoration and KiCad drilled-only relief. Gerbonara sampled the intended power gap, continuous return and J1 diagonal two-spoke thermal on the baseline fixture after stitching and shielding.
+- **Interaction.** Used Place → Split Plane, Fixed and two conductors, Start Placement, four clicks and right-click. Selected the inner layer, right-clicked inside → Polygon Actions → Properties → Edit Vertices, clicked an edge, dragged the inserted corner and finished by right-click. Observed Combine and Subtract entries. Applying those entries, Delete, alternate keys, component override UI and rank buttons remain unverified. Closed boundaries replace free dividing lines. See [implemented scope](polygon-pours.md#plane-and-polygon-workflows).
+
+### W08-43
+
+**Stitch and shield** · Linux X11 (Xvfb), 2026-12-17. [Altium via stitching and shielding](https://www.altium.com/documentation/altium-designer/pcb/via-stitching-via-shielding).
+
+- **Design result.** Added 39 staggered GND vias and 30 paired shield vias. The stdio test compared preview coordinates with committed vias. Gerbonara read 69 plated 0.30 mm holes and ten 0.50 mm component holes, checked both rows and sampled plane contact and clearance at each via. Engine tests cover undo, concave area confinement and rejection of an excessive grid or the mate as shield net.
+- **Interaction.** Opened Tools → Via Stitching / Shielding → Add Stitching to Net and Add Shielding to Net. Checked the green preview, applied the staggered 6000 µm grid and enabled Differential pair with 3500 µm pitch and 1200 µm offset. On reopen, used Constrain Area, clicked six corners and right-clicked. Seven new sites appeared. Esc preserved the exact board and revision. Alternate entries, Back, Clear and keyboard completion remain unverified. Generated vias are independent. Shielding follows straight segments and can leave gaps.
+
+### W08-44
+
+**Inspect and repair islands** · Linux X11 (Xvfb), 2026-12-17. [Altium polygon management](https://www.altium.com/documentation/altium-designer/pcb/signal-layer-polygons).
+
+- **Design result.** A 0.089 mm² idle +5V island remained after via placement. Removing it left four pad-connected islands, 69 vias, three authored outlines and zero DRC findings. PCB snapshots before close and after reopen matched. Engine tests reconnected a separate isolated island by stitching, rejected removal of connected copper, checked a reference crossing adjacent same-net pours versus a split and rejected a nearby via isolated by a cutout.
+- **Interaction.** Used Tools → Polygon Pours → Islands and Pour Order, chose the inner_2 plane, selected the zero-contact row, checked removal, applied and used Save All. Repeated save after allowing the preview transaction to finish and verified the cutout on disk. Context-menu review, reconnecting through the desktop and keyboard undo remain unverified. The preview is Copperfold-specific. Connectivity evidence does not measure return impedance.
+
 ### W09-01
 
 **Find open-ended PCB stubs** · Linux, 2026-12-16. [Manufacturing rules](https://www.altium.com/documentation/altium-designer/pcb/design-rule-types/manufacturing) and [board verification](https://www.altium.com/documentation/altium-designer/tutorial/verifying-board-design), public documentation.

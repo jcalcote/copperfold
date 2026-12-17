@@ -316,19 +316,7 @@ fn reference(s: &ProjectState, e: Edge, r: &Profile) -> bool {
         return true;
     };
     let shape = Shape::Capsule(e.a.0.into(), e.b.0.into(), e.width as f64 / 2.);
-    crate::pours::fill(s)
-        .iter()
-        .filter(|i| i.net == net && i.bit == l.bit())
-        .any(|island| {
-            let contours = island.outline();
-            contours.first().is_some_and(|outer| {
-                let (inside, gap) = geometry::board_distance(shape, outer);
-                inside && gap > 0.
-            }) && contours.iter().skip(1).all(|hole| {
-                let (inside, gap) = geometry::board_distance(shape, hole);
-                !inside && gap > 0.
-            })
-        })
+    crate::pours::covers(s, l.bit(), net, shape)
 }
 fn measure(
     s: &ProjectState,
@@ -418,11 +406,18 @@ fn measure(
                                 && dist(v.position, other.position) <= native_um(limit) as f64
                                 && refs.iter().all(|(l, n)| {
                                     other.net_id == *n
-                                        && s.pcb.board.expand(other.layer_mask) & l.bit() != 0
+                                        && crate::pours::fill(s).iter().any(|i| {
+                                            i.bit == l.bit()
+                                                && i.net == *n
+                                                && i.contacts.contains(&other.id)
+                                        })
                                 })
                         })
                     {
-                        issue(out, "No nearby return via spanning the selected references")
+                        issue(
+                            out,
+                            "No nearby return via contacting the selected references",
+                        )
                     }
                 }
                 delay = delay

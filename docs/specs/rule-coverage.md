@@ -267,7 +267,7 @@ Linux CI compares the reference row sets, registry, engine literals, live scenar
 | `Zone` | `Pour Cutout Keepout` |
 | `Layer` | `Inner TopCopper BottomCopper TopSilkscreen BottomSilkscreen Outline` |
 | `MountingHole` | `mask_open id position diameter` |
-| `Polygon` | `pattern id name zone layer outline priority shelved clearance gap width spokes pads vias neck remove_dead min_area` |
+| `Polygon` | `voids thermal_angle relief surface pattern id name zone layer outline priority shelved clearance gap width spokes pads vias neck remove_dead min_area` |
 | `Schematic` | `id revision sheets components wires junctions labels bindings` |
 | `Footprint` | `details paste_artwork mask_artwork keepouts holes process_windows legend id name pads` |
 | `FootprintDetails` | `assembly courtyard pad_arrays step slots copper top_legend` |

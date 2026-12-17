@@ -56,3 +56,4 @@ Each dated ADR records a decision, its reason, consequences, and the specificati
 | [0050](0050-placement.md) | Match channel identities and materialize package routing as editable board copper. |
 | [0051](0051-related-signals.md) | Transfer differential intent by identity and measure ordinary routed copper. |
 | [0052](0052-signal-timing.md) | Measure explicit paths, use supplied propagation profiles and tune ordinary tracks. |
+| [0053](0053-plane-copper.md) | Derive plane copper and commit individual stitching and shielding vias. |

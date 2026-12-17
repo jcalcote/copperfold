@@ -331,6 +331,9 @@ pub enum Command {
         edge_index: usize,
         position: Coordinate,
     },
+    CopperTools {
+        spec: crate::pours::Action,
+    },
     SignalTools {
         spec: crate::signals::Action,
     },
@@ -2852,6 +2855,10 @@ fn apply_with_options(
             .ok_or(EngineError::InvalidGeometry)?;
             Ok((vec![state.pcb.board.id], vec![state.pcb.id], vec![]))
         }
+        Command::CopperTools { spec } => {
+            let ids = crate::pours::apply(state, &spec)?;
+            Ok((ids, vec![state.pcb.id], vec![]))
+        }
         Command::SignalTools { spec } => crate::signals::apply(state, &spec),
         Command::BoardTools { spec } => {
             let ids = crate::placement::apply(state, &spec)?;
@@ -2913,13 +2920,12 @@ fn apply_with_options(
         Command::SetPolygons { polygons } => {
             state.pcb.board.pours.polygons = polygons;
             if !state.pcb.board.pours.valid(&state.pcb.nets)
-                || state
-                    .pcb
-                    .board
-                    .pours
-                    .polygons
-                    .iter()
-                    .any(|z| !crate::board_shape::valid_outline(&z.outline))
+                || state.pcb.board.pours.polygons.iter().any(|z| {
+                    !crate::board_shape::valid_outline(&z.outline)
+                        || z.voids
+                            .iter()
+                            .any(|h| !crate::board_shape::valid_outline(h))
+                })
             {
                 return Err(EngineError::InvalidGeometry);
             }

@@ -107,3 +107,7 @@ For labels and no-connect markers directly on a visible pin, compare source coor
 Public references reviewed 2026-12-17 include the [Altium KiCad Import Wizard](https://www.altium.com/documentation/altium-designer/design-tools-interfacing/kicad-import), [KiCad board syntax](https://dev-docs.kicad.org/en/file-formats/sexpr-pcb/) and [KiCad PCB Editor manual](https://docs.kicad.org/9.0/en/pcbnew/pcbnew.html). The detailed translation choices are Copperfold's. No licensed Altium session or output was used.
 
 2026-12-17 · Exact A.NetName equality on a two-pad net can transfer error-level, layer-independent length bounds and maximum via count to an [xSignal](pcb-timing.md). Review the import notice because Copperfold uses path length with barrel travel and assigned package lengths. Compound, unresolved or broader timing scopes and KiCad skew rules require manual review.
+
+### Zone attachment · 2026-12-17
+
+For supported zones, translate `connect_pads thru_hole_only` into relief for drilled component pads and direct surface-pad attachment. Carry thermal gap and bridge width into the native polygon. Explicit imported pad styles still win over the zone default. Regenerate contours from the authored outline and inspect them after import. Copperfold does not infer a linked stitching or shielding field from ordinary imported vias. See [polygon controls](polygon-pours.md#plane-and-polygon-workflows).

@@ -104,7 +104,32 @@ fn settings(ui: &mut egui::Ui, z: &mut Polygon, s: &ProjectState) {
             });
             ui.end_row();
         }
-        if [z.pads, z.vias].contains(&Connect::Thermal) {
+        ui.label("Surface pads");
+        ui.horizontal(|ui| {
+            for (name, value) in [
+                ("Inherit", None),
+                ("Direct", Some(Connect::Direct)),
+                ("Relief", Some(Connect::Thermal)),
+                ("None", Some(Connect::None)),
+            ] {
+                ui.selectable_value(&mut z.surface, value, name);
+            }
+        });
+        ui.end_row();
+        if z.surface == Some(Connect::Thermal) || [z.pads, z.vias].contains(&Connect::Thermal) {
+            ui.label("Spoke angle");
+            ui.horizontal(|ui| {
+                let mut fixed = z.thermal_angle.is_some();
+                if ui.checkbox(&mut fixed, "Fixed").changed() {
+                    z.thermal_angle = fixed.then_some(45)
+                }
+                if let Some(a) = &mut z.thermal_angle {
+                    ui.add(egui::DragValue::new(a).range(0..=359).suffix("°"));
+                } else {
+                    ui.label("Follow pad");
+                }
+            });
+            ui.end_row();
             length(ui, &mut z.gap, "Air gap");
             length(ui, &mut z.width, "Conductor width");
             ui.label("Conductors");
@@ -136,6 +161,82 @@ fn settings(ui: &mut egui::Ui, z: &mut Polygon, s: &ProjectState) {
             ui.end_row();
         }
     });
+    if let Some(n) = s
+        .pcb
+        .board
+        .stack
+        .iter()
+        .find(|r| r.layer == z.layer)
+        .and_then(|r| r.plane)
+        .and_then(|id| s.pcb.nets.iter().find(|n| n.id == id))
+    {
+        ui.label(format!(
+            "Internal plane · {} fills the remaining area",
+            n.name
+        ));
+    }
+    ui.collapsing("Component connection overrides", |ui| {
+        egui::ComboBox::from_id_salt("override")
+            .selected_text("Add component…")
+            .show_ui(ui, |ui| {
+                for c in &s.pcb.components {
+                    if s.pcb
+                        .pads
+                        .iter()
+                        .any(|p| p.component_id == c.id && p.net_id == Some(*net))
+                        && ui.button(&c.designator).clicked()
+                    {
+                        z.relief.entry(c.id).or_insert(eda_model::pcb::Relief {
+                            style: z.pads,
+                            angle: z.thermal_angle.unwrap_or(45),
+                            spokes: z.spokes,
+                            width: z.width,
+                            gap: z.gap,
+                        });
+                        ui.close();
+                    }
+                }
+            });
+        z.relief.retain(|id, r| {
+            let mut keep = true;
+            ui.push_id(*id, |ui| {
+                ui.horizontal(|ui| {
+                    ui.strong(
+                        s.pcb
+                            .components
+                            .iter()
+                            .find(|c| c.id == *id)
+                            .map_or("Missing", |c| c.designator.as_str()),
+                    );
+                    for (v, label) in [
+                        (Connect::Direct, "Direct"),
+                        (Connect::Thermal, "Relief"),
+                        (Connect::None, "None"),
+                    ] {
+                        ui.selectable_value(&mut r.style, v, label);
+                    }
+                    keep = !ui.button("Remove").clicked();
+                });
+                if r.style == Connect::Thermal {
+                    ui.horizontal(|ui| {
+                        ui.add(
+                            egui::DragValue::new(&mut r.angle)
+                                .range(0..=359)
+                                .suffix("°"),
+                        );
+                        for n in [2, 4] {
+                            ui.selectable_value(&mut r.spokes, n, format!("{n} spokes"));
+                        }
+                    });
+                    egui::Grid::new(("override", *id)).show(ui, |ui| {
+                        length(ui, &mut r.width, "Width");
+                        length(ui, &mut r.gap, "Air gap");
+                    });
+                }
+            });
+            keep
+        });
+    });
 }
 impl DesktopApp {
     pub(super) fn polygon_place(&mut self, ui: &mut egui::Ui) {
@@ -143,12 +244,13 @@ impl DesktopApp {
         self.graphic_menu(ui);
         for (label, kind) in [
             ("Polygon Pour", 0),
+            ("Split Plane", 3),
             ("Polygon Pour Cutout", 1),
             ("Polygon Pour Keepout", 2),
         ] {
             if ui.button(label).clicked() {
                 let zone = match kind {
-                    0 => {
+                    0 | 3 => {
                         let Some(n) = self
                             .state
                             .as_ref()
@@ -165,6 +267,37 @@ impl DesktopApp {
                 };
                 self.reset_editor_interaction();
                 let mut z = Polygon::new(self.layer, zone, vec![]);
+                if kind == 3 {
+                    let s = self.state.as_ref().unwrap();
+                    let Some(row) = s
+                        .pcb
+                        .board
+                        .stack
+                        .iter()
+                        .filter(|r| r.plane.is_some())
+                        .min_by_key(|r| r.layer != self.layer)
+                    else {
+                        self.status =
+                            "Assign an internal plane in Layer Stack Manager first".into();
+                        ui.close();
+                        return;
+                    };
+                    z.layer = row.layer;
+                    z.remove_dead = false;
+                    z.priority = s
+                        .pcb
+                        .board
+                        .pours
+                        .polygons
+                        .iter()
+                        .map(|z| z.priority)
+                        .max()
+                        .unwrap_or(0)
+                        .saturating_add(1);
+                    if let Some(n) = s.pcb.nets.iter().find(|n| Some(n.id) != row.plane) {
+                        z.zone = Zone::Pour(n.id)
+                    }
+                }
                 z.name = label.into();
                 self.polygons = Manager {
                     open: true,
@@ -192,6 +325,7 @@ impl DesktopApp {
             };
             ui.close();
         }
+        self.copper_button(ui, copper::Mode::Inspect, "Islands and Pour Order…", None);
         if ui.button("Repour All").clicked() {
             self.repour();
             ui.close();
@@ -232,7 +366,7 @@ impl DesktopApp {
             self.status = "Invalid polygon · Backspace removes the last corner".into();
             return;
         }
-        let check_fill = !delete && !z.shelved && z.pattern.mode != PourMode::Solid;
+        let check_fill = !delete && !z.shelved && matches!(z.zone, Zone::Pour(_));
         let id = z.id;
         if delete {
             polygons.retain(|p| p.id != z.id);
@@ -260,13 +394,17 @@ impl DesktopApp {
         let mut open = true;
         let mut action = "";
         let manager = &mut self.polygons;
-        egui::Window::new("Polygon Manager")
+        egui::Window::new("Polygon Manager").vscroll(true)
             .open(&mut open)
             .default_width(440.)
             .resizable(true)
             .show(ctx, |ui| {
                 let all = &s.pcb.board.pours.polygons;
                 let fills = eda_engine::pours::fill(s);
+                if manager.original == manager.draft && ui.button("Review islands, order and via fields…").clicked() {
+                    action = "review";
+                }
+
                 if manager.draft.is_none() && all.is_empty() {
                     ui.label("Use Place → Polygon Pour to draw an outline.");
                 }
@@ -361,6 +499,10 @@ impl DesktopApp {
             return;
         }
         match action {
+            "review" => {
+                let id = manager.original.as_ref().map(|z| z.id);
+                self.open_copper(copper::Mode::Inspect, id);
+            }
             "draw" | "edit" => {
                 manager.open = false;
                 manager.drawing = action == "draw";
@@ -368,7 +510,7 @@ impl DesktopApp {
                 self.status = if manager.drawing {
                     "Click corners · Backspace removes · Right-click or Esc closes"
                 } else {
-                    "Drag corners · Right-click finishes · Esc cancels"
+                    "Drag corners · Click edge to insert · Delete hovered corner · Right-click finishes · Esc cancels"
                 }
                 .into();
             }
@@ -481,6 +623,13 @@ impl DesktopApp {
                         .find(|z| Some(z.id) == self.polygons.context)
                     {
                         ui.menu_button("Polygon Actions", |ui| {
+                            for (mode, text) in [
+                                (copper::Mode::Inspect, "Review Islands…"),
+                                (copper::Mode::Combine, "Combine Selected Polygons…"),
+                                (copper::Mode::Subtract, "Subtract Polygons From Selected…"),
+                            ] {
+                                self.copper_button(ui, mode, text, Some(z.id));
+                            }
                             for label in [
                                 "Properties…",
                                 "Repour Selected",
@@ -544,6 +693,31 @@ impl DesktopApp {
                 return true;
             }
         } else {
+            if let Some(pos) = r.hover_pos() {
+                let n = z.outline.len();
+                let corner = z
+                    .outline
+                    .iter()
+                    .position(|&q| v.screen(q).distance(pos) < 9.);
+                if key(egui::Key::Delete)
+                    && n > 3
+                    && m.vertex.is_none()
+                    && let Some(i) = corner
+                {
+                    z.outline.remove(i);
+                } else if r.clicked()
+                    && corner.is_none()
+                    && let Some(at) = cursor
+                    && let Some(i) = (0..n).find(|&i| {
+                        primitive::segment_distance(
+                            [v.screen(z.outline[i]), v.screen(z.outline[(i + 1) % n])],
+                            pos,
+                        ) < 7.
+                    })
+                {
+                    z.outline.insert(i + 1, at);
+                }
+            }
             if r.drag_started()
                 && let Some(at) = ui.input(|i| i.pointer.press_origin())
             {
@@ -619,6 +793,12 @@ impl DesktopApp {
                     z.outline.iter().map(|&at| v.screen(at)).collect(),
                     Stroke::new(1., color),
                 ));
+                for hole in &z.voids {
+                    p.add(egui::Shape::closed_line(
+                        hole.iter().map(|&at| v.screen(at)).collect(),
+                        Stroke::new(1., color),
+                    ));
+                }
             }
         }
     }

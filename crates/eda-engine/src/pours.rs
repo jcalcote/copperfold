@@ -1,5 +1,6 @@
 //! Rebuildable positive copper. All geometry is in native board coordinates.
 mod hatch;
+mod tools;
 use crate::geometry::{self, Copper, P, Shape};
 use eda_model::{
     Id, Point, ProjectState,
@@ -14,6 +15,8 @@ use i_overlay::{
     },
 };
 use std::{cell::RefCell, collections::HashSet, rc::Rc};
+pub use tools::{Action, Status, Summary, preview, report};
+pub(crate) use tools::{apply, covers};
 type XY = [f64; 2];
 type Ring = Vec<XY>;
 type Area = Vec<Ring>;
@@ -214,6 +217,8 @@ fn build(s: &ProjectState) -> Vec<Island> {
         .iter()
         .map(|c| (c.id, (c.rotation as f64, c.bottom)))
         .collect::<std::collections::HashMap<_, _>>();
+    let owners: std::collections::HashMap<_, _> =
+        pcb.pads.iter().map(|p| (p.id, p.component_id)).collect();
     let angles = pcb
         .pads
         .iter()
@@ -273,6 +278,7 @@ fn build(s: &ProjectState) -> Vec<Island> {
             .filter(|q| q.bit() == bit && !matches!(q.zone, Zone::Pour(_)))
             .map(|q| vec![ring(&q.outline)])
             .collect();
+        cuts.extend(z.voids.iter().map(|r| vec![ring(r)]));
         for island in result.iter().filter(|i| i.bit == bit) {
             let distance = if net == island.net {
                 0.
@@ -335,28 +341,42 @@ fn build(s: &ProjectState) -> Vec<Island> {
                 }
                 continue;
             }
-            let style = if let Some(style) = pads.get(&c.object_id) {
-                style.unwrap_or(z.pads)
+            let relief = owners.get(&c.object_id).and_then(|id| z.relief.get(id));
+            let style = if let Some(r) = relief {
+                r.style
+            } else if let Some(style) = pads.get(&c.object_id) {
+                style
+                    .or(if c.drill.is_none() { z.surface } else { None })
+                    .unwrap_or(z.pads)
             } else if c.drill.is_some() {
                 z.vias
             } else {
                 Connect::Direct
             };
+            let air = relief.map_or(z.gap, |r| r.gap) as f64;
             match style {
                 Connect::Direct => (),
-                Connect::None => cuts.push(vec![envelope(c.shape, gap.max(z.gap as f64))]),
+                Connect::None => cuts.push(vec![envelope(c.shape, gap.max(air))]),
                 Connect::Thermal => {
-                    let mask = envelope(c.shape, z.gap as f64);
+                    let mask = envelope(c.shape, air);
                     let p = c.shape.center();
-                    let (x, y, w) = (p.x as f64, p.y as f64, z.width as f64 / 2.);
+                    let (x, y, w) = (
+                        p.x as f64,
+                        p.y as f64,
+                        relief.map_or(z.width, |r| r.width) as f64 / 2.,
+                    );
                     let span = mask
                         .iter()
                         .map(|a| (a[0] - x).hypot(a[1] - y))
                         .fold(0., f64::max)
                         + 1.;
-                    let angle = angles.get(&c.object_id).copied().unwrap_or_default();
+                    let angle = relief
+                        .map(|r| r.angle)
+                        .or(z.thermal_angle)
+                        .map(f64::from)
+                        .unwrap_or_else(|| angles.get(&c.object_id).copied().unwrap_or_default());
                     let mut bars = vec![spoke(x, y, span, w, angle)];
-                    if z.spokes == 4 {
+                    if relief.map_or(z.spokes, |r| r.spokes) == 4 {
                         bars.push(spoke(x, y, span, w, angle + 90.));
                     }
                     cuts.extend(mask.overlay(&bars, Difference, FillRule::NonZero));

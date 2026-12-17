@@ -215,3 +215,113 @@ fn reference_plane_and_series() {
     plan.paths[0].legs[1] = l;
     assert!(preview(&s, &Action::Timing { plan }).is_err());
 }
+
+#[test]
+fn return_reference_detects_a_split_in_positive_copper() {
+    use eda_model::pcb::{Polygon, Zone};
+    let mut s = routed(false);
+    for f in &mut s.footprints.footprints {
+        for p in &mut f.pads {
+            p.drill = 0;
+            p.layer_mask = 1;
+        }
+    }
+    let net = s.pcb.tracks[0].net_id;
+    s.pcb.board.stack[2].plane = Some(net);
+    let plan = &mut s.pcb.board.timing;
+    plan.paths[0].profile = "Outer".into();
+    plan.profiles.push(Profile {
+        name: "Outer".into(),
+        layer: Layer::TopCopper,
+        reference: Some(Layer::Inner(2)),
+        reference_net: Some(net),
+        width_um: None,
+        gap_um: None,
+        fs_mm: None,
+        ohms: None,
+    });
+    assert!(reports(&s)[0].issues.is_empty());
+    let mut same = Polygon::new(
+        Layer::Inner(2),
+        Zone::Pour(net),
+        [(0, 0), (24, 0), (24, 30), (0, 30)]
+            .map(|(x, y)| Point::new(u(1000 * x), u(1000 * y)))
+            .to_vec(),
+    );
+    same.remove_dead = false;
+    s.pcb.board.pours.polygons.push(same);
+    assert!(reports(&s)[0].issues.is_empty());
+    s.pcb.board.pours.polygons.push(Polygon::new(
+        Layer::Inner(2),
+        Zone::Cutout,
+        [(23, 0), (25, 0), (25, 30), (23, 30)]
+            .map(|(x, y)| Point::new(u(1000 * x), u(1000 * y)))
+            .to_vec(),
+    ));
+    assert!(
+        reports(&s)[0]
+            .issues
+            .iter()
+            .any(|v| v.contains("reference copper"))
+    );
+    assert!(
+        checks::drc(&s)
+            .iter()
+            .any(|f| f.rule_id == "DRC_HIGH_SPEED")
+    );
+}
+
+#[test]
+fn nearby_return_via_needs_real_contact() {
+    use eda_model::pcb::{Polygon, Zone};
+    let mut s = routed(true);
+    let signal = s
+        .pcb
+        .tracks
+        .iter()
+        .find(|t| t.vertices.contains(&s.pcb.vias[0].position))
+        .unwrap()
+        .net_id;
+    let net = s.pcb.nets.iter().find(|n| n.id != signal).unwrap().id;
+    let mut v = s.pcb.vias[0].clone();
+    v.id = Id::new_v4();
+    v.net_id = net;
+    v.layer_mask = 3;
+    v.position.y += u(3000);
+    let at = v.position;
+    s.pcb.vias.push(v);
+    s.pcb.board.stack[2].plane = Some(net);
+    let plan = &mut s.pcb.board.timing;
+    for p in &mut plan.paths {
+        p.profile = "ref".into();
+        p.return_um = Some(3200);
+    }
+    for layer in [Layer::TopCopper, Layer::Inner(1)] {
+        plan.profiles.push(Profile {
+            name: "ref".into(),
+            layer,
+            reference: Some(Layer::Inner(2)),
+            reference_net: Some(net),
+            width_um: None,
+            gap_um: None,
+            fs_mm: None,
+            ohms: None,
+        });
+    }
+    let missing = |s: &ProjectState| {
+        reports(s)
+            .iter()
+            .filter(|r| r.issues.iter().any(|i| i.contains("return via")))
+            .count()
+    };
+    let before = missing(&s);
+    let gap = u(1200);
+    s.pcb.board.pours.polygons.push(Polygon::new(
+        Layer::Inner(2),
+        Zone::Cutout,
+        [(-gap, -gap), (gap, -gap), (gap, gap), (-gap, gap)]
+            .map(|(x, y)| Point::new(at.x + x, at.y + y))
+            .to_vec(),
+    ));
+    assert_eq!(missing(&s), before + 1);
+}

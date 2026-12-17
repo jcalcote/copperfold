@@ -72,6 +72,7 @@ impl Command {
             Self::AnnotateSchematic { .. } => "Annotate schematic",
             Self::BreakWire { .. } => "Break wire",
             Self::MoveBoardEdge { .. } => "Move board edge",
+            Self::CopperTools { .. } => "Manage copper",
             Self::SignalTools { .. } => "Edit related signals",
             Self::BoardTools { .. } => "Edit board layout",
             Self::SetRoutingPolicy { .. } => "Edit physical constraints",

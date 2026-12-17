@@ -53,6 +53,7 @@ mod wiring;
 mod zoom;
 use selection::{SchematicFilter, Selection};
 mod active_bar;
+mod copper;
 mod designators;
 mod documents;
 mod layer_sets;
@@ -455,6 +456,7 @@ pub struct DesktopApp {
     slide_mode: ConflictMode,
     routing_mode: ConflictMode,
     unwind: route_edit::Front,
+    copper_edit: Option<copper::Editor>,
     speed: Option<timing::Editor>,
     signal_edit: Option<signal_tools::Edit>,
     layout_tools: Option<layout_tools::Layout>,
@@ -714,6 +716,7 @@ impl DesktopApp {
             slide_mode: ConflictMode::Push,
             routing_mode: ConflictMode::Push,
             unwind: Default::default(),
+            copper_edit: None,
             speed: None,
             signal_edit: None,
             layout_tools: None,
@@ -1050,6 +1053,7 @@ impl DesktopApp {
     }
 
     fn reset_editor_interaction(&mut self) {
+        self.copper_edit = None;
         self.speed = None;
         self.signal_edit = None;
         self.primitive = Default::default();
@@ -1750,7 +1754,10 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
             }
             ui.menu_button("Tools", |ui| {
  if active && self.component_editor.is_none() && ui.button("Footprint Wizard…").clicked(){self.package_wizard=Some(layout_tools::Wizard(eda_engine::library::packages::Family::Bga.preset(),String::new()));ui.close();}
- if active&&self.tab==Tab::Pcb{self.signal_button(ui,signal_tools::Page::Swap,"Configure Pin Swapping…");self.layout_button(ui,layout_tools::Mode::Shield,"Via Stitching / Shielding…",None);}
+ if active&&self.tab==Tab::Pcb{self.signal_button(ui,signal_tools::Page::Swap,"Configure Pin Swapping…");ui.menu_button("Via Stitching / Shielding",|ui|{
+self.copper_button(ui,copper::Mode::Stitch,"Add Stitching to Net…",None);
+self.copper_button(ui,copper::Mode::Shield,"Add Shielding to Net…",None);
+self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
  if active && self.tab.is_schematic() && self.documents.hierarchy.compiled.is_none(){if ui.button("Normalize Symbol Fills…").clicked(){self.edit_styles(None);ui.close();} self.recover_menu(ui);}
                 if active&&self.tab==Tab::Pcb{self.teardrop_menu(ui);ui.menu_button("Polygon Pours",|ui|self.polygon_tools(ui));}
                 if self.tab.is_schematic() && active {
@@ -5560,6 +5567,7 @@ impl DesktopApp {
 
     fn editor_keys(&mut self, ui: &mut egui::Ui) {
         if self.size_picker.is_some()
+            || self.copper_edit.is_some()
             || self.speed.is_some()
             || self.signal_edit.is_some()
             || self.layout_tools.is_some()
@@ -6065,6 +6073,7 @@ impl eframe::App for DesktopApp {
         self.simulation_window(ui.ctx());
         self.close_dialog(ui.ctx());
         self.save_layout_dialog(ui.ctx());
+        self.copper_dialog(ui.ctx());
         self.timing_dialog(ui.ctx());
         self.signal_dialog(ui.ctx());
         self.layout_dialog(ui.ctx());

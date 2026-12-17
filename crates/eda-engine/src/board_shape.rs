@@ -150,7 +150,7 @@ pub(crate) fn translate_board(
         }
     }
     for z in &mut pcb.board.pours.polygons {
-        for p in &mut z.outline {
+        for p in z.outline.iter_mut().chain(z.voids.iter_mut().flatten()) {
             translate(p)?;
         }
     }

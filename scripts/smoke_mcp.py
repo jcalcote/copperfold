@@ -151,6 +151,8 @@ def main():
         assert "layer" in schemas["eda.pcb_resolve_rules"]["required"]
         pcb_id = next(doc["id"] for doc in project_result["result"]["documents"] if doc["kind"] == "pcb")
         board = call("eda.document_get", {"document_id": pcb_id})["result"]
+        assert len(schemas["eda.copper_tools"]["properties"]["spec"]["oneOf"]) == 7
+        assert "islands" in call("eda.copper_report", {})
         assert len(schemas["eda.signal_tools"]["properties"]["spec"]["oneOf"]) == 6
         initial = call("eda.signal_report", {})["plan"]
         for plan in [dict(initial, rules=[dict(name="Pairs", gap_um=350)]), initial]:

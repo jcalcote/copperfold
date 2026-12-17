@@ -191,13 +191,17 @@ fn transfer_normalizes_origin_and_uses_the_zone_net_and_real_rules() {
         r#"(kicad_pcb
  (gr_line (start 10 10)(end 40.48 10)(layer "Edge.Cuts"))
  (gr_line (start 40.48 30.32)(end 10 30.32)(layer "Edge.Cuts"))
- (zone (net_name GND)(layer "B.Cu")(connect_pads (clearance 0.5))(min_thickness 0.2)
+ (zone (net_name GND)(layer "B.Cu")(connect_pads thru_hole_only (clearance 0.5))(min_thickness 0.2)
  (fill yes (thermal_gap 0.4)(thermal_bridge_width 0.3))
  (polygon (pts (xy 10 10)(xy 40.48 10)(xy 40.48 30.32)(xy 10 30.32)))))"#,
     )
     .unwrap();
     eda_engine::kicad_project::import_pours(&mut s, &file).unwrap();
     assert_eq!(s.pcb.board.pours.polygons[0].outline[0], at(0, 20));
+    assert_eq!(
+        s.pcb.board.pours.polygons[0].surface,
+        Some(eda_model::pcb::Connect::Direct)
+    );
     assert_eq!(
         eda_engine::checks::constraints(&s).board_edge_clearance,
         196850

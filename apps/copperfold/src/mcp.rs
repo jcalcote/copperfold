@@ -75,6 +75,47 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
  "required":["name","family","rows","columns","width_um","length_um","pitch_um","span_um","drill_um","slot_um","exposed_um","windows","web_um"],
  "properties":{"name":{"type":"string"},"family":{"enum":["sot","dpak","qfp","qfn","dfn","bga","pga","lga"]},"rows":dim,"columns":dim,"width_um":dim,"length_um":dim,"pitch_um":dim,"span_um":dim,"drill_um":dim,"slot_um":dim,"exposed_um":dim,"windows":dim,"web_um":dim,"omit":{"type":"array","items":{"type":"string"}}}}));
     }
+    if matches!(tool, "eda.copper_tools" | "eda.copper_preview") {
+        let id = json!({"type":"string","format":"uuid"});
+        let flag = json!({"type":"boolean"});
+        let dim = json!({"type":"integer","minimum":1});
+        let mut variants = Vec::new();
+        for (name, mut props, optional) in [
+            ("combine", json!({"base":id,"other":id}), ""),
+            ("subtract", json!({"base":id,"other":id}), ""),
+            ("order", json!({"polygon":id,"raise":flag}), ""),
+            (
+                "shelve",
+                json!({"polygons":{"type":"array","items":id,"minItems":1},"shelved":flag}),
+                "",
+            ),
+            (
+                "remove_island",
+                json!({"polygon":id,"index":{"type":"integer","minimum":0}}),
+                "",
+            ),
+            (
+                "stitch",
+                json!({"polygon":id,"pitch_um":dim,"island":{"type":["integer","null"],"minimum":0},"area":{"type":"array","maxItems":512,"items":{"type":"object","required":["x","y"],"properties":{"x":{"type":"integer"},"y":{"type":"integer"}}}},"stagger":flag}),
+                "island stagger area",
+            ),
+            (
+                "shield",
+                json!({"signal":id,"net":id,"offset_um":dim,"pitch_um":dim,"paired":flag}),
+                "paired",
+            ),
+        ] {
+            props["action"] = json!({"const":name});
+            let fields: Vec<_> = props
+                .as_object()
+                .unwrap()
+                .keys()
+                .filter(|k| !optional.split_whitespace().any(|o| o == *k))
+                .collect();
+            variants.push(json!({"type":"object","additionalProperties":false,"properties":props,"required":fields}));
+        }
+        properties.insert("spec".into(), json!({"type":"object","oneOf":variants}));
+    }
     if tool == "eda.signal_tools" {
         let id = json!({"type":"string","format":"uuid"});
         let group = json!({"type":"array","items":id,"minItems":1,"maxItems":2});
@@ -501,7 +542,10 @@ fn definitions() -> Vec<Tool> {
         ("eda.pcb_set_fixed_copper","Place or replace a fixed copper fill (opposite corners) or solid region (simple open vertex list). Use native integer coordinates. Omitted net and lock default to No Net and unlocked.",vec!["expected_revision","kind","layer","vertices"]),
         ("eda.pcb_remove_fixed_copper","Remove one unlocked fill or solid region.",vec!["expected_revision","object_id"]),
         ("eda.package_create","Generate a new editable custom part from a complete package_preview preset with user dimensions.",vec!["expected_revision","spec"]),
-        ("eda.signal_report","Read pair rules, candidates, schematic anchors and routed geometry in mm.",vec![]),
+        ("eda.copper_report","Retained islands, contact counts and paths to pads. Indices valid only at this revision.",vec![]),
+("eda.copper_preview","Preview polygon, island or via field change. New IDs are provisional. Pitch and offset in µm.",vec!["spec"]),
+("eda.copper_tools","Apply polygon, island or via field operation. See docs/specs/polygon-pours.md.",vec!["expected_revision","spec"]),
+("eda.signal_report","Read pair rules, candidates, schematic anchors and routed geometry in mm.",vec![]),
  ("eda.signal_tools","Replace pair plan or sheet directives, route pad lanes, swap reviewed pins, replace timing plan or tune routed tracks. Dimensions in µm. See docs/specs/pcb-signals.md.",vec!["expected_revision","spec"]),
  ("eda.package_preview","List footprint wizard presets or generate a custom library part by supplying a preset as spec.",vec![]),("eda.pcb_board_tools","Placement and package routing. spec uses action tag, UUID members, native x/y coordinates and µm dimensions. See docs/specs/pcb-placement.md.",vec!["expected_revision","spec"]),
         ("eda.pcb_set_routing_policy","Replace board.routing from document_get. Whole µm, ranges [min,preferred,max]. First matching row per cell, null inherits. Omitted collections cleared.",vec!["expected_revision","policy"]),
@@ -708,7 +752,17 @@ impl EdaMcp {
                 let action=if name=="eda.project_git_status"{eda_engine::vcs::Action::Status}else{eda_engine::vcs::Action::Compare(args.get("commit").and_then(Value::as_str).ok_or("missing commit")?.into())};
                 self.client.request(Operation::VersionControl{action,stamp:String::new(),expected_revision:self.client.request(Operation::DocumentStatus).map_err(|e|e.to_string())?.project_revision})
             }
-            "eda.signal_report"=>{
+            "eda.copper_report"=>{
+ let s=self.client.snapshot().map_err(|e|e.to_string())?;
+ return Ok(CallToolResult::structured(json!({"islands":eda_engine::pours::report(&s)})));
+}
+"eda.copper_preview"=>{
+ let s=self.client.snapshot().map_err(|e|e.to_string())?;
+ let spec=serde_json::from_value(args.remove("spec").ok_or("Missing spec")?).map_err(|e|e.to_string())?;
+ let (next,summary)=eda_engine::pours::preview(&s,&spec).map_err(|e|e.to_string())?;
+ return Ok(CallToolResult::structured(json!({"summary":summary,"islands":eda_engine::pours::report(&next),"vias":&next.pcb.vias[s.pcb.vias.len()..]})));
+}
+"eda.signal_report"=>{
  use eda_engine::signals;
  let s=self.client.snapshot().map_err(|e|e.to_string())?;
  let sheets=s.schematic.sheets.iter().map(|sh|json!({"sheet":sh.id,"pairs":sh.pairs,"choices":signals::drawings(&s,sh.id)})).collect::<Vec<_>>();
@@ -808,7 +862,7 @@ impl EdaMcp {
                     "eda.pcb_move_board_edge" => "move_board_edge",
                     "eda.pcb_edit_primitive"=>"edit_primitive","eda.pcb_set_fixed_copper"=>"set_fixed_copper",
                     "eda.pcb_remove_fixed_copper"=>"remove_fixed_copper",
-                    "eda.signal_tools"=>"signal_tools","eda.pcb_board_tools"=>"board_tools","eda.pcb_set_routing_policy"=>"set_routing_policy","eda.pcb_set_stack"=>"set_stack","eda.pcb_set_polygons"=>"set_polygons",
+                    "eda.copper_tools"=>"copper_tools","eda.signal_tools"=>"signal_tools","eda.pcb_board_tools"=>"board_tools","eda.pcb_set_routing_policy"=>"set_routing_policy","eda.pcb_set_stack"=>"set_stack","eda.pcb_set_polygons"=>"set_polygons",
                     "eda.pcb_set_board_outline" => "set_board_outline",
                     "eda.pcb_move_board" => "move_board",
                     "eda.pcb_set_via_drills" => "set_via_drills",

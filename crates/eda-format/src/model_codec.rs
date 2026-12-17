@@ -234,7 +234,7 @@ fn known_fields(kind: u8, stream: &str, tag: u16) -> Option<&'static [u16]> {
         (1, "Main", 4) => Some(&[1, 2, 3]),
         (1, "Main", 5) => Some(&[1, 2, 3, 4, 5, 6, 7]),
         (1, "Main", 6) => Some(&[1, 2, 3]),
-        (2, "Board/Data", 40) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]),
+        (2, "Board/Data", 40) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]),
         (2, "Board/Data", 49) => Some(&[1, 2, 3, 4, 5]),
         (2, "Board/Data", 48) => Some(&[1, 2, 3, 4, 5]),
         (2, "Components/Data", 41) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]),
@@ -1426,7 +1426,18 @@ pub fn encode_pcb(model: &Pcb) -> Result<NativeDocument, FormatError> {
                 .iter()
                 .any(|z| z.pattern.mode != eda_model::pcb::PourMode::Solid);
             fields.push(field(
-                if patterned { 8 } else { 3 },
+                if model.board.pours.polygons.iter().any(|z| {
+                    !z.voids.is_empty()
+                        || z.thermal_angle.is_some()
+                        || z.surface.is_some()
+                        || !z.relief.is_empty()
+                }) {
+                    15
+                } else if patterned {
+                    8
+                } else {
+                    3
+                },
                 5,
                 serde_json::to_vec(&model.board.pours)
                     .map_err(|e| FormatError::Invalid(e.to_string()))?,
@@ -1692,11 +1703,12 @@ pub fn decode_pcb(doc: &NativeDocument) -> Result<Pcb, FormatError> {
         pours: match (
             optional(board_rows[0], 3, 5)?,
             optional(board_rows[0], 8, 5)?,
+            optional(board_rows[0], 15, 5)?,
         ) {
-            (Some(_), Some(_)) => {
+            (Some(_), Some(_), _) | (Some(_), _, Some(_)) | (_, Some(_), Some(_)) => {
                 return Err(FormatError::Invalid("Duplicate polygon plans".into()));
             }
-            (a, b) => a.or(b),
+            (a, b, c) => a.or(b).or(c),
         }
         .map(serde_json::from_slice)
         .transpose()

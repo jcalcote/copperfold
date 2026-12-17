@@ -210,6 +210,10 @@ pub(super) fn read(
         p.name = z.value("name").unwrap_or(name).into();
         p.priority = z.value("priority").unwrap_or("0").parse()?;
         p.pads = match cp.atom(1).ok() {
+            Some("thru_hole_only") => {
+                p.surface = Some(Connect::Direct);
+                Connect::Thermal
+            }
             Some("yes") => Connect::Direct,
             Some("no") => Connect::None,
             None => Connect::Thermal,
