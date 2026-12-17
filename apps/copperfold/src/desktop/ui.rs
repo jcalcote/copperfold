@@ -61,6 +61,7 @@ mod panes;
 mod route_display;
 mod route_edit;
 mod signal_tools;
+mod timing;
 use documents::{CloseTarget, Documents};
 mod alignment;
 mod drill_plots;
@@ -454,6 +455,7 @@ pub struct DesktopApp {
     slide_mode: ConflictMode,
     routing_mode: ConflictMode,
     unwind: route_edit::Front,
+    speed: Option<timing::Editor>,
     signal_edit: Option<signal_tools::Edit>,
     layout_tools: Option<layout_tools::Layout>,
     package_wizard: Option<layout_tools::Wizard>,
@@ -712,6 +714,7 @@ impl DesktopApp {
             slide_mode: ConflictMode::Push,
             routing_mode: ConflictMode::Push,
             unwind: Default::default(),
+            speed: None,
             signal_edit: None,
             layout_tools: None,
             package_wizard: None,
@@ -1047,6 +1050,7 @@ impl DesktopApp {
     }
 
     fn reset_editor_interaction(&mut self) {
+        self.speed = None;
         self.signal_edit = None;
         self.primitive = Default::default();
         self.fixed = Default::default();
@@ -1618,7 +1622,7 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                 }
             });
             ui.menu_button("Design", |ui| {
- if active&&self.tab==Tab::Pcb{self.signal_button(ui,signal_tools::Page::Pairs,"Differential Pairs Editor…");self.layout_button(ui,layout_tools::Mode::Lands,"Pad Stacks…",None);}
+ if active&&self.tab==Tab::Pcb{self.timing_button(ui);self.signal_button(ui,signal_tools::Page::Pairs,"Differential Pairs Editor…");self.layout_button(ui,layout_tools::Mode::Lands,"Pad Stacks…",None);}
  if active && self.tab==Tab::Pcb {ui.menu_button("Rooms",|ui|{
  self.layout_button(ui,layout_tools::Mode::Rooms,"Define Rooms…",None);
  self.layout_button(ui,layout_tools::Mode::Move,"Move Room or Selection…",None);
@@ -1681,7 +1685,7 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
             });
             if active && self.tab == Tab::Pcb {
                 ui.menu_button("Route", |ui| {
- self.signal_button(ui,signal_tools::Page::PairRoute,"Interactive Differential Pair Routing");
+ self.tune_buttons(ui,None);self.signal_button(ui,signal_tools::Page::PairRoute,"Interactive Differential Pair Routing");
  self.signal_button(ui,signal_tools::Page::Bus,"Interactive Multi-Routing");
  self.layout_button(ui,layout_tools::Mode::Fanout,"Fanout…",None);
  self.layout_button(ui,layout_tools::Mode::Thermal,"Thermal Via Array…",None);
@@ -4221,6 +4225,9 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                 self.dragging,
             );
             self.paint_rooms(&painter, &state, &view);
+            if self.timing_canvas(ui, &response, &painter, &state, &view) {
+                return;
+            }
             if self.signal_canvas(ui, &response, &painter, &state, &view) {
                 return;
             }
@@ -5553,6 +5560,7 @@ impl DesktopApp {
 
     fn editor_keys(&mut self, ui: &mut egui::Ui) {
         if self.size_picker.is_some()
+            || self.speed.is_some()
             || self.signal_edit.is_some()
             || self.layout_tools.is_some()
             || self.package_wizard.is_some()
@@ -6057,6 +6065,7 @@ impl eframe::App for DesktopApp {
         self.simulation_window(ui.ctx());
         self.close_dialog(ui.ctx());
         self.save_layout_dialog(ui.ctx());
+        self.timing_dialog(ui.ctx());
         self.signal_dialog(ui.ctx());
         self.layout_dialog(ui.ctx());
         self.package_dialog(ui.ctx());

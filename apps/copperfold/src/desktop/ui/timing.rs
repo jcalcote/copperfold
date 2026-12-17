@@ -1,0 +1,532 @@
+use super::signal_tools::{choice, dimension, layer, name};
+use super::*;
+use eda_engine::signals::{
+    self, Action, Tune,
+    timing::{self, Measurement},
+};
+use eda_model::{
+    Layer,
+    timing::{Leg, Path, Plan, Profile},
+};
+
+type Trial = Result<(ProjectState, Vec<Measurement>), String>;
+pub(super) struct Editor {
+    revision: Option<eda_model::ProjectRevision>,
+    plan: Plan,
+    selected: usize,
+    profiles: bool,
+    tune: Option<Tune>,
+    live: bool,
+    trial: Option<(Action, Trial)>,
+}
+fn option(ui: &mut egui::Ui, label: &str, v: &mut Option<u32>, default: u32, unit: &str) {
+    let mut enabled = v.is_some();
+    if ui.checkbox(&mut enabled, label).changed() {
+        *v = enabled.then_some(default)
+    }
+    if let Some(n) = v {
+        ui.add(egui::DragValue::new(n).suffix(unit));
+    }
+}
+fn number(x: Option<f64>) -> String {
+    x.map_or("—".into(), |a| format!("{a:.3}"))
+}
+fn readout(m: &Measurement) -> String {
+    format!(
+        "{}    {} mm    {} ps    {} vias    Δ {} mm / {} ps",
+        m.name,
+        number(m.signal_mm),
+        number(m.delay_ps),
+        m.vias,
+        number(m.mismatch_mm),
+        number(m.mismatch_ps)
+    )
+}
+fn pad_list(s: &ProjectState) -> Vec<(Id, String)> {
+    s.pcb
+        .pads
+        .iter()
+        .filter_map(|a| {
+            let c = s.pcb.components.iter().find(|c| c.id == a.component_id)?;
+            let n = s.pcb.nets.iter().find(|n| Some(n.id) == a.net_id)?;
+            Some((a.id, format!("{}-{}  {}", c.designator, a.number, n.name)))
+        })
+        .collect()
+}
+impl Editor {
+    fn test(
+        &mut self,
+        s: &ProjectState,
+        spec: &Action,
+    ) -> &Result<(ProjectState, Vec<Measurement>), String> {
+        if self.trial.as_ref().is_none_or(|(a, _)| a != spec) {
+            self.trial = Some((
+                spec.clone(),
+                signals::preview(s, spec)
+                    .map(|next| {
+                        let rows = timing::reports(&next);
+                        (next, rows)
+                    })
+                    .map_err(|e| e.to_string()),
+            ))
+        }
+        &self.trial.as_ref().unwrap().1
+    }
+    fn profile_controls(&mut self, ui: &mut egui::Ui, s: &ProjectState) {
+        ui.label("Use fabricator geometry and propagation data. Impedance is a target in Ω. Rates are fs/mm.");
+        ui.horizontal(|ui| {
+            option(ui, "Via delay", &mut self.plan.barrel_fs_mm, 6000, " fs/mm");
+            option(
+                ui,
+                "Package delay",
+                &mut self.plan.package_fs_mm,
+                6000,
+                " fs/mm",
+            );
+            if ui.button("Add layer profile").clicked() {
+                self.plan.profiles.push(Profile {
+                    name: "Profile".into(),
+                    layer: Layer::TopCopper,
+                    reference: None,
+                    reference_net: None,
+                    width_um: None,
+                    gap_um: None,
+                    fs_mm: None,
+                    ohms: None,
+                })
+            }
+        });
+        let nets = s
+            .pcb
+            .nets
+            .iter()
+            .map(|n| (n.id, n.name.clone()))
+            .collect::<Vec<_>>();
+        let mut i = 0;
+        self.plan.profiles.retain_mut(|r| {
+            i += 1;
+            ui.push_id(i, |ui| {
+                ui.separator();
+                let remove = ui
+                    .horizontal(|ui| {
+                        name(ui, "Profile", &mut r.name);
+                        let mut l = Some(r.layer);
+                        layer(ui, s, "Layer", &mut l, "");
+                        r.layer = l.unwrap();
+                        option(ui, "Rate", &mut r.fs_mm, 6000, " fs/mm");
+                        ui.button("Remove").clicked()
+                    })
+                    .inner;
+                ui.horizontal(|ui| {
+                    option(ui, "Target", &mut r.ohms, 50, " Ω");
+                    dimension(ui, "Width", &mut r.width_um, 250);
+                    dimension(ui, "Pair gap", &mut r.gap_um, 350);
+                });
+                ui.horizontal(|ui| {
+                    egui::ComboBox::from_label("Reference layer")
+                        .selected_text(r.reference.map_or("None".into(), |l| l.key()))
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut r.reference, None, "None");
+                            for l in s.pcb.board.layers() {
+                                if l != r.layer {
+                                    ui.selectable_value(&mut r.reference, Some(l), l.key());
+                                }
+                            }
+                        });
+                    if r.reference.is_some() {
+                        choice(ui, "Net", r.reference_net.get_or_insert(Id::nil()), &nets)
+                    } else {
+                        r.reference_net = None
+                    }
+                });
+                !remove
+            })
+            .inner
+        });
+    }
+    fn path_controls(&mut self, ui: &mut egui::Ui, s: &ProjectState) {
+        let paths = &mut self.plan.paths;
+        ui.horizontal(|ui| {
+            if ui.button("From two-pad nets").clicked() {
+                for n in &s.pcb.nets {
+                    if let Some(l) = signals::terminals(s, n.id, None)
+                        && !paths.iter().any(|p| {
+                            p.name == n.name
+                                || p.legs
+                                    .iter()
+                                    .any(|leg| [leg.start, leg.end].contains(&l.start))
+                        })
+                    {
+                        paths.push(Path {
+                            name: n.name.clone(),
+                            legs: vec![Leg {
+                                start: l.start,
+                                end: l.end,
+                            }],
+                            ..Default::default()
+                        })
+                    }
+                }
+            }
+            if ui.button("Add xSignal").clicked() {
+                self.selected = paths.len();
+                paths.push(Path {
+                    name: format!("Path {}", self.selected + 1),
+                    legs: vec![Leg::default()],
+                    ..Default::default()
+                })
+            }
+            if !paths.is_empty() {
+                self.selected = self.selected.min(paths.len() - 1);
+                egui::ComboBox::from_id_salt("path")
+                    .selected_text(&paths[self.selected].name)
+                    .show_ui(ui, |ui| {
+                        for (i, p) in paths.iter().enumerate() {
+                            ui.selectable_value(&mut self.selected, i, &p.name);
+                        }
+                    });
+                if ui.button("Remove path").clicked() {
+                    paths.remove(self.selected);
+                    self.selected = self.selected.saturating_sub(1)
+                }
+            }
+        });
+        let Some(p) = paths.get_mut(self.selected) else {
+            ui.label("Choose two pads per net. Add another leg to cross a series component.");
+            return;
+        };
+        ui.horizontal(|ui| {
+            name(ui, "Name", &mut p.name);
+            name(ui, "Matched group", &mut p.group);
+            name(ui, "Profile", &mut p.profile);
+            ui.checkbox(&mut p.point_to_point, "Point to point");
+        });
+        let pads = pad_list(s);
+        let mut i = 0;
+        p.legs.retain_mut(|l| {
+            i += 1;
+            ui.push_id(i, |ui| {
+                ui.horizontal(|ui| {
+                    choice(ui, "From", &mut l.start, &pads);
+                    choice(ui, "To", &mut l.end, &pads);
+                    if ui.button("Reverse").clicked() {
+                        std::mem::swap(&mut l.start, &mut l.end)
+                    }
+                    !ui.button("Remove leg").clicked()
+                })
+                .inner
+            })
+            .inner
+        });
+        if ui.button("Add series leg").clicked() {
+            p.legs.push(Leg::default())
+        }
+        ui.horizontal_wrapped(|ui| {
+            for (id, label) in &pads {
+                if p.legs.iter().any(|l| [l.start, l.end].contains(id)) {
+                    let mut length = self.plan.pins.get(id).copied().unwrap_or_default();
+                    ui.label(format!(
+                        "Package {}",
+                        label.split_whitespace().next().unwrap_or("")
+                    ));
+                    if ui
+                        .add(egui::DragValue::new(&mut length).suffix(" µm"))
+                        .changed()
+                    {
+                        if length == 0 {
+                            self.plan.pins.remove(id);
+                        } else {
+                            self.plan.pins.insert(*id, length);
+                        }
+                    }
+                }
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            dimension(ui, "Min length", &mut p.min_um, 40000);
+            dimension(ui, "Max length", &mut p.max_um, 50000);
+            dimension(ui, "Group skew", &mut p.skew_um, 100);
+        });
+        ui.horizontal_wrapped(|ui| {
+            option(ui, "Min delay", &mut p.min_ps, 100, " ps");
+            option(ui, "Max delay", &mut p.max_ps, 500, " ps");
+            option(ui, "Group skew (time)", &mut p.skew_ps, 10, " ps");
+        });
+        ui.horizontal_wrapped(|ui| {
+            option(ui, "Max vias", &mut p.max_vias, 2, "");
+            dimension(ui, "Return via radius", &mut p.return_um, 1500);
+            dimension(ui, "Max parallel", &mut p.parallel_um, 10000);
+            dimension(ui, "Within", &mut p.proximity_um, 500);
+        });
+    }
+    fn controls(&mut self, ui: &mut egui::Ui, s: &ProjectState) -> Action {
+        if let Some(t) = &mut self.tune {
+            ui.label("Set the total extra length for each lane. Move along the run to position the accordion.");
+            ui.horizontal(|ui| {
+                ui.label("Add");
+                ui.add(egui::DragValue::new(&mut t.added_um).suffix(" µm"));
+                ui.label("Lobes");
+                ui.add(egui::DragValue::new(&mut t.lobes).range(1..=64));
+                ui.label("Flat");
+                ui.add(egui::DragValue::new(&mut t.flat_um).suffix(" µm"));
+                ui.checkbox(&mut t.reverse, "Other side");
+                ui.checkbox(&mut t.paired, "Tune pair");
+            });
+            for goal in signals::tuning_targets(s, t.track) {
+                if ui
+                    .button(format!(
+                        "Match {} · {:.3} → {:.3} mm",
+                        goal.path, goal.length_mm, goal.target_mm
+                    ))
+                    .clicked()
+                {
+                    t.added_um = goal.added_um
+                }
+            }
+            return Action::Tune { tune: t.clone() };
+        }
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut self.profiles, false, "Paths and matched lengths");
+            ui.selectable_value(&mut self.profiles, true, "Impedance and delay profiles");
+        });
+        ui.separator();
+        if self.profiles {
+            self.profile_controls(ui, s)
+        } else {
+            self.path_controls(ui, s)
+        }
+        Action::Timing {
+            plan: self.plan.clone(),
+        }
+    }
+}
+impl DesktopApp {
+    fn speed_start(&mut self, tune: Option<Tune>, live: bool) {
+        self.reset_editor_interaction();
+        let Some(s) = &self.state else { return };
+        self.speed = Some(Editor {
+            revision: self.revision,
+            plan: s.pcb.board.timing.clone(),
+            selected: 0,
+            profiles: false,
+            tune,
+            live,
+            trial: None,
+        });
+    }
+    pub(super) fn timing_button(&mut self, ui: &mut egui::Ui) {
+        if ui.button("xSignals…").clicked() {
+            ui.close();
+            self.speed_start(None, false)
+        }
+    }
+    pub(super) fn tune_buttons(&mut self, ui: &mut egui::Ui, hit: Option<(Id, usize)>) {
+        for (label, paired) in [
+            ("Interactive Length Tuning", false),
+            ("Interactive Diff Pair Length Tuning", true),
+        ] {
+            if ui.button(label).clicked() {
+                let (track, segment) = hit.unwrap_or_default();
+                ui.close();
+                self.speed_start(
+                    Some(Tune {
+                        track,
+                        segment,
+                        added_um: 2000,
+                        lobes: 2,
+                        flat_um: 1500,
+                        reverse: false,
+                        paired,
+                        offset_um: 0,
+                    }),
+                    hit.is_none(),
+                )
+            }
+        }
+    }
+    pub(super) fn timing_dialog(&mut self, ctx: &egui::Context) {
+        if self.speed.as_ref().is_none_or(|e| e.live) {
+            return;
+        }
+        let mut e = self.speed.take().unwrap();
+        if e.revision != self.revision {
+            self.status = "Timing editor closed after project change".into();
+            return;
+        }
+        let Some(s) = &self.state else { return };
+        let mut commit = None;
+        let mut close = false;
+        let mut highlight = None;
+        let allow_highlight = e.tune.is_none() && e.plan == s.pcb.board.timing;
+        let modal=egui::Modal::new(egui::Id::unique("high-speed")).show(ctx,|ui|{
+ ui.set_width(745.);
+ let tuning=e.tune.is_some();
+ ui.heading(if tuning{"Interactive Length Tuning"}else{"xSignals"});
+ let spec=egui::ScrollArea::vertical().max_height((ctx.content_rect().height()*0.48).max(160.)).show(ui,|ui|e.controls(ui,s)).inner;
+ ui.separator();
+ let valid=match e.test(s,&spec){
+ Err(err)=>{ui.colored_label(Color32::YELLOW,err);false}
+ Ok((_,rows))=>{
+ ui.small("Centerline estimates in mm · missing package lengths count as zero · — indicates missing data");
+ egui::ScrollArea::vertical().id_salt("measures").max_height(190.).show(ui,|ui|{
+ for r in rows{
+ ui.horizontal(|ui|{if ui.add_enabled(allow_highlight,egui::Button::new("Highlight")).on_disabled_hover_text("Apply the path settings before highlighting").clicked(){highlight=Some(r.objects.clone())}ui.strong(readout(r));});
+ ui.small(format!("Routed {:.3}   Path {:.3}   Via {:.3}   Package {:.3}   Parallel {:.3}   Branches {}",r.routed_mm,r.path_mm,r.via_mm,r.package_mm,r.parallel_mm,r.branches));
+ for msg in &r.issues{ui.colored_label(Color32::YELLOW,msg);}
+ }
+ });true}
+ };
+ ui.separator();
+ ui.horizontal(|ui|{
+ if tuning&&ui.button("Preview on PCB").clicked(){e.live=true}
+ if ui.add_enabled(valid,egui::Button::new("Apply")).clicked(){commit=Some(spec)}
+ close=ui.button("Cancel").clicked();
+ });
+ });
+        if let Some(ids) = highlight {
+            self.selection.ids = ids.into_iter().collect();
+            self.status = "Path highlighted".into()
+        } else if let Some(spec) = commit {
+            if self.execute_result(Command::SignalTools { spec }) {
+                self.status = "Timing edit applied · Ctrl+Z to undo".into()
+            }
+        } else if !close && !modal.should_close() {
+            self.speed = Some(e)
+        }
+    }
+    pub(super) fn timing_canvas(
+        &mut self,
+        ui: &mut egui::Ui,
+        response: &egui::Response,
+        p: &egui::Painter,
+        s: &ProjectState,
+        v: &View,
+    ) -> bool {
+        if self.speed.as_ref().is_none_or(|e| !e.live) {
+            return false;
+        }
+        let mut e = self.speed.take().unwrap();
+        if self.revision != e.revision
+            || response.secondary_clicked()
+            || ui.input(|i| i.key_pressed(egui::Key::Escape))
+        {
+            self.status = "Tuning cancelled".into();
+            return true;
+        }
+        let Some(pos) = response.hover_pos() else {
+            self.speed = Some(e);
+            return true;
+        };
+        let t = e.tune.as_mut().unwrap();
+        let mut message = "Click a horizontal or vertical track · Esc cancel".to_string();
+        let mut color = Color32::LIGHT_GREEN;
+        if t.track.is_nil() {
+            let mut best = 10.;
+            let mut nearest = None;
+            for a in s.pcb.tracks.iter().filter(|a| a.layer == self.layer) {
+                for (j, w) in a.vertices.windows(2).enumerate() {
+                    let ends = [v.screen(w[0]), v.screen(w[1])];
+                    let d = primitive::segment_distance(ends, pos);
+                    if d < best {
+                        best = d;
+                        nearest = Some((ends, a.id, j));
+                    }
+                }
+            }
+            if let Some((ends, id, j)) = nearest {
+                p.line_segment(ends, egui::Stroke::new(4., color));
+                if response.clicked() {
+                    t.track = id;
+                    t.segment = j;
+                }
+            }
+            if !t.track.is_nil() {
+                if let Some(g) = signals::tuning_targets(s, t.track).first() {
+                    t.added_um = g.added_um
+                }
+                ui.ctx().request_repaint();
+            }
+        } else if ui.input(|i| i.key_pressed(egui::Key::Tab)) {
+            e.live = false
+        } else if let Some(w) = s
+            .pcb
+            .tracks
+            .iter()
+            .find(|a| a.id == t.track)
+            .and_then(|a| a.vertices.windows(2).nth(t.segment))
+        {
+            let axis = |q: Point| if w[0].x == w[1].x { q.y } else { q.x };
+            t.offset_um = ((axis(v.native(pos, self.grid)) - (axis(w[0]) + axis(w[1])) / 2) as f64
+                * 0.00254)
+                .round() as i32;
+            let mut changed = vec![];
+            let mut fallback = String::new();
+            let add = t.added_um;
+            let action = Action::Tune { tune: t.clone() };
+            match e.test(s, &action) {
+                Err(msg) => {
+                    message = format!("{msg} · Tab settings · Esc cancel");
+                    color = Color32::YELLOW
+                }
+                Ok((next, rows)) => {
+                    for a in next.pcb.tracks.iter().filter(|a| !s.pcb.tracks.contains(a)) {
+                        changed.push(a.id);
+                        if !rows.iter().any(|r| r.objects.contains(&a.id))
+                            && let Some(n) = next.pcb.nets.iter().find(|n| n.id == a.net_id)
+                        {
+                            let mm = next
+                                .pcb
+                                .tracks
+                                .iter()
+                                .filter(|t| t.net_id == n.id)
+                                .flat_map(|t| t.vertices.windows(2))
+                                .map(|w| {
+                                    (w[0].x.abs_diff(w[1].x) as f64)
+                                        .hypot(w[0].y.abs_diff(w[1].y) as f64)
+                                        * 0.00000254
+                                })
+                                .sum::<f64>();
+                            fallback.push_str(&format!("\n{}    {:.3} mm of tracks", n.name, mm));
+                        }
+                        p.add(egui::Shape::line(
+                            a.vertices.iter().map(|q| v.screen(*q)).collect(),
+                            egui::Stroke::new(3., color),
+                        ));
+                    }
+                    message = format!(
+                        "+{add} µm · click to commit · Tab settings · Esc cancel{fallback}"
+                    );
+                    for r in rows
+                        .iter()
+                        .filter(|r| r.objects.iter().any(|id| changed.contains(id)))
+                    {
+                        message.push_str(&format!("\n{}", readout(r)));
+                        if !r.issues.is_empty() {
+                            color = Color32::YELLOW;
+                            message.push_str(&format!("\n{}", r.issues.join(" · ")));
+                        }
+                    }
+                    if response.clicked() {
+                        self.execute_result(Command::SignalTools { spec: action });
+                        return true;
+                    }
+                }
+            }
+        }
+        let origin = response.rect.left_top() + egui::vec2(10., 55.);
+        let galley = p.layout(
+            message,
+            egui::FontId::proportional(14.),
+            color,
+            response.rect.width() - 24.,
+        );
+        p.rect_filled(
+            egui::Rect::from_min_size(origin, galley.size()).expand(4.),
+            3.,
+            Color32::BLACK,
+        );
+        p.galley(origin, galley, color);
+        self.speed = Some(e);
+        true
+    }
+}

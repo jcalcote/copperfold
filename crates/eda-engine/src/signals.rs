@@ -2,6 +2,8 @@
 mod measure;
 mod route;
 mod swap;
+pub mod timing;
+mod tune;
 use crate::{
     EngineError,
     commands::ApplyEffects,
@@ -15,6 +17,7 @@ pub use measure::{Report, reports};
 pub use route::{Bundle, Lane, Mode, pair_lanes, terminals};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
+pub use tune::{Tune, tuning_targets};
 type Result<T> = std::result::Result<T, EngineError>;
 fn invalid(reason: &str) -> EngineError {
     EngineError::Signal(reason.to_string())
@@ -22,6 +25,12 @@ fn invalid(reason: &str) -> EngineError {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
+    Timing {
+        plan: eda_model::timing::Plan,
+    },
+    Tune {
+        tune: Tune,
+    },
     Directives {
         sheet: Id,
         pairs: Vec<Directive>,
@@ -321,6 +330,12 @@ pub fn preview(s: &ProjectState, spec: &Action) -> Result<ProjectState> {
 }
 pub(crate) fn apply(s: &mut ProjectState, spec: &Action) -> Result<ApplyEffects> {
     let ids = match spec {
+        Action::Timing { plan } => {
+            timing::validate(s, plan)?;
+            s.pcb.board.timing = plan.clone();
+            vec![s.pcb.board.id]
+        }
+        Action::Tune { tune } => tune::install(s, tune)?,
         Action::Directives { sheet, pairs } => {
             let nets = crate::connectivity::compile(s);
             let mut used = HashSet::new();

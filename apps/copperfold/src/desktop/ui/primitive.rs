@@ -842,7 +842,7 @@ impl DesktopApp {
         false
     }
 }
-fn segment_distance([a, b]: [Pos2; 2], pos: Pos2) -> f32 {
+pub(super) fn segment_distance([a, b]: [Pos2; 2], pos: Pos2) -> f32 {
     let d = b - a;
     pos.distance(a + d * ((pos - a).dot(d) / d.length_sq().max(f32::EPSILON)).clamp(0., 1.))
 }

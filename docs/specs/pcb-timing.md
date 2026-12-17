@@ -1,0 +1,37 @@
+# High-speed paths and tuning
+
+Phase 7 · 2026-12-17 · [Decision 0052](../adr/0052-signal-timing.md) · [Acceptance](workflow-matrix.md#w08-40)
+
+## Try a routed project
+
+Run `cargo run --locked -p eda-engine --example signals_reference -- /tmp/timing-boards` with a new directory. Open `usb/completed/sample.edaproj` in the desktop and double-click the PCB.
+
+1. Open **Design → xSignals** or xSignals in the PCB Nets panel. **From two-pad nets** adds paths for unambiguous connections. **Add xSignal** lets you select individual endpoints. Use **Reverse** to order a leg. **Add series leg** continues through another pad of the same component on a different net. Specify each net once. Check the actual circuit before treating two pins as a series connection.
+2. Select each path from the dropdown. Enter the same **Matched group** for related paths. Enable the group's length or delay mismatch limit on a member. The strictest enabled member limit applies to the group. The editor compares the longest with the shortest member. Set absolute bounds per path if needed. A single-member group needs another path. **Point to point** checks for extra pads and branches. Apply, then reopen to highlight an existing path.
+3. In **Impedance and delay profiles**, add a row for each signal layer used with a given profile name. Enter that name on the path. Enter fabricator-supplied target impedance, width and optionally pair gap, and a propagation rate in femtoseconds per millimetre. For example, 6000 fs/mm means 6 ps/mm. Supply separate rates for package and barrel travel. Package lengths are in µm per physical pad and are shared by paths. Values enabled in the interface are editable examples. Obtain the correct values for your stack.
+4. Choose **Route → Interactive Length Tuning** for one lane or **Interactive Diff Pair Length Tuning** for both. Click a straight horizontal or vertical track on the active layer, move along it to position the preview and click to commit. Right-clicking a trace and selecting the command opens settings directly. Tab opens settings during placement. Set added length per lane, lobe count, flat spacing and side. The preview shows affected lengths and timing issues. Esc or right-click cancels the live preview. Ctrl+Z restores the geometry as one edit.
+5. Run DRC. Inspect DRC_HIGH_SPEED alongside pair skew, clearances and unrouted nets. The geometry guard rejects blocked or locked changes. Timing violations remain reviewable during incremental work.
+
+## Interpretation and limits
+
+- **Routed** sums all straight track centerlines on the member nets. **Path** follows the unique centerline route between pad centers on each leg. Vertices split runs at T junctions. The graph connects layer nodes along each via. An ambiguous pad, disconnected endpoints, a cycle or routed arc requires review. Coincident copper boundaries, pad interiors, planes and non-vertex crossings do not define additional graph paths.
+- **Signal length** adds path length, traversed via foil-center distances and specified pin lengths. An implicit two-layer board uses the default stack. Unused barrel stubs are excluded. Missing pin lengths contribute zero. Series-device internal delay is excluded. Multiplying each contribution by its assigned rate gives estimated delay. An absent required rate displays a dash and fails an active delay budget. The model does not predict waveform quality or propagation from material names.
+- **Impedance** records external targets. Checks compare actual track widths and the effective preferred pair gap with supplied values. Geometric gap and uncoupled limits come from [pair rules](pcb-signals.md). Impedance solving, automatic stack synthesis and impedance-aware width selection remain open.
+- **Reference continuity** requires the projected track capsule inside one filled polygon or plane island on the named reference layer and net. This conservative screen includes pad breakouts and antipads. Review launch warnings manually. **Return via radius** checks a different nearby via on the specified reference net spanning both selected references. It does not prove a low-inductance return. **Max parallel** uses the longest individual parallel segment overlap at an edge gap up to **Within**, excluding the pair mate. Multiple contiguous overlaps are not accumulated.
+- Automatic tuning targets use active minimums and the longest group member for enabled matching rules. The delay deficit uses the selected layer's rate. Review maximums and any competing constraints in the preview. A matched pair accordion adds equal length to both lanes. Tune the short lane separately for intra-pair mismatch. Use a straight common run with room for 45° bends. Offset translates the pattern along the run. Locked tracks, inadequate space and new physical conflicts block placement. The preview positions a fixed number of lobes. Progressive growth, rounded patterns, diagonal insertion, retained parametric patterns and general topology planning remain open.
+
+## MCP and evidence
+
+Read `eda.signal_report` for timing (stored plan) and paths (measurements, notes, issues and object IDs). Use `eda.signal_tools` with expected_revision and a spec. Timing replaces the complete plan. Preserve other paths and profiles when editing. Dimensions are in µm, delay bounds in ps, rates in fs/mm. The schema lists all fields. Track segment indices start at zero.
+
+```json
+{"action":"timing","plan":{"paths":[{"name":"DATA","legs":[{"start":"<pad UUID>","end":"<pad UUID>"}],"profile":"Outer","max_ps":350}],"profiles":[{"name":"Outer","layer":"top_copper","fs_mm":6000,"width_um":250}]}}
+```
+
+```json
+{"action":"tune","tune":{"track":"<track UUID>","segment":4,"paired":true,"added_um":2000,"lobes":2,"flat_um":1500,"offset_um":0,"reverse":false}}
+```
+
+Run `cargo test -p eda-engine --test timing`. After a debug build run `python3 scripts/verify_timing.py` with Gerbonara 1.6.3 for independent measurement of exported copper.
+
+Public references reviewed 2026-12-17 include Altium [high-speed design](https://www.altium.com/documentation/altium-designer/pcb/high-speed-design), [length tuning](https://www.altium.com/documentation/altium-designer/pcb/high-speed-design/length-tuning), [high-speed rules](https://www.altium.com/documentation/altium-designer/pcb/design-rule-types/high-speed) and the [KiCad rule reference](https://docs.kicad.org/7.0/en/pcbnew/pcbnew.html). Copperfold uses an explicit path editor, supplied profiles and bounded accordion placement. Live Altium behavior remains unverified.

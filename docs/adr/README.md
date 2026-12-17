@@ -55,3 +55,4 @@ Each dated ADR records a decision, its reason, consequences, and the specificati
 | [0049](0049-local-routing-edits.md) | Keep local routing assistance reversible and separate saved favorites from board rules. |
 | [0050](0050-placement.md) | Match channel identities and materialize package routing as editable board copper. |
 | [0051](0051-related-signals.md) | Transfer differential intent by identity and measure ordinary routed copper. |
+| [0052](0052-signal-timing.md) | Measure explicit paths, use supplied propagation profiles and tune ordinary tracks. |

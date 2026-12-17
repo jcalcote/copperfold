@@ -29,7 +29,7 @@ pub(super) struct Edit {
     live: bool,
     trial: Option<(Action, Result<ProjectState, String>)>,
 }
-fn choice(ui: &mut egui::Ui, label: &str, id: &mut Id, items: &[(Id, String)]) {
+pub(super) fn choice(ui: &mut egui::Ui, label: &str, id: &mut Id, items: &[(Id, String)]) {
     ui.label(label);
     egui::ComboBox::from_id_salt(label)
         .width(132.)
@@ -45,11 +45,11 @@ fn choice(ui: &mut egui::Ui, label: &str, id: &mut Id, items: &[(Id, String)]) {
             }
         });
 }
-fn name(ui: &mut egui::Ui, label: &str, s: &mut String) {
+pub(super) fn name(ui: &mut egui::Ui, label: &str, s: &mut String) {
     ui.label(label);
     ui.add(egui::TextEdit::singleline(s).desired_width(88.));
 }
-fn dimension(ui: &mut egui::Ui, label: &str, n: &mut Option<u32>, value: u32) {
+pub(super) fn dimension(ui: &mut egui::Ui, label: &str, n: &mut Option<u32>, value: u32) {
     let mut enabled = n.is_some();
     if ui.checkbox(&mut enabled, label).changed() {
         *n = enabled.then_some(value)
@@ -58,7 +58,13 @@ fn dimension(ui: &mut egui::Ui, label: &str, n: &mut Option<u32>, value: u32) {
         ui.add(egui::DragValue::new(x).suffix(" µm"));
     }
 }
-fn layer(ui: &mut egui::Ui, s: &ProjectState, label: &str, l: &mut Option<Layer>, empty: &str) {
+pub(super) fn layer(
+    ui: &mut egui::Ui,
+    s: &ProjectState,
+    label: &str,
+    l: &mut Option<Layer>,
+    empty: &str,
+) {
     ui.label(label);
     egui::ComboBox::from_id_salt(label)
         .selected_text(l.map_or_else(|| empty.into(), |x| format!("{x:?}")))

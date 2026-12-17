@@ -16,12 +16,12 @@ Reviewed 2026-12-14 using only Altium’s public [PCB rule index](https://www.al
 | PCB06 | Disconnected copper | Partial | DRC_UNROUTED by net groups. No independent region connectivity graph |
 | PCB07 | Vertical electrical separation | Deferred | No stack clearance solver |
 | PCB08 | Daisy chain branch distance | Deferred | No high speed topology model |
-| PCB09 | Total signal distance | Gap | No min/max length finding |
-| PCB10 | Group length matching | Deferred | No match groups |
+| PCB09 | Total signal distance | Partial | DRC_HIGH_SPEED · Endpoint length including traversed barrels and supplied pin lengths |
+| PCB10 | Group length matching | Partial | DRC_HIGH_SPEED · Group range against length and delay budgets |
 | PCB11 | Backdrill stub | Deferred | Partial spans supported, no backdrill analysis |
-| PCB12 | Via budget | Gap | No count constraint |
-| PCB13 | Parallel run coupling | Deferred | No crosstalk analysis |
-| PCB14 | Reference continuity | Deferred | No return path analysis |
+| PCB12 | Via budget | Partial | DRC_HIGH_SPEED · Traversed vias per path |
+| PCB13 | Parallel run coupling | Partial | DRC_HIGH_SPEED · Longest pairwise parallel segment overlap within a gap, excluding the declared mate |
+| PCB14 | Reference continuity | Partial | DRC_HIGH_SPEED · Projected reference pour and return via checks |
 | PCB15 | Via beneath surface pad | Gap | No dedicated same-net check |
 | PCB16 | Sharp internal corner | Gap | Routing gestures constrain some turns only |
 | PCB17 | Distance to perimeter | Partial | DRC_BOARD_EDGE and DRC_OUTSIDE_BOARD. No arbitrary object class scopes |
@@ -47,7 +47,7 @@ Reviewed 2026-12-14 using only Altium’s public [PCB rule index](https://www.al
 | PCB37 | Routing layer permission | Partial | Two copper layers. No per-net restriction |
 | PCB38 | Local neck width | Gap | Track width check lacks length-limited exceptions |
 | PCB39 | Net routing order | Deferred | No autorouter priority model |
-| PCB40 | Connection order | Deferred | No routing topology constraints |
+| PCB40 | Connection order | Partial | DRC_HIGH_SPEED · Explicit series legs and point-to-point branch check |
 | PCB41 | Via dimensions | Partial | Scoped routing diameter and drill limits, profile, hole and rim checks. Templates remain open |
 | PCB42 | Trace dimensions | Partial | DRC_TRACK_WIDTH and DRC_TRACK_WIDTH_MAX with scoped widths. Preferred width guides routing |
 | PCB43 | Wire bonds | Deferred | No die bonding editor |
@@ -56,7 +56,7 @@ Reviewed 2026-12-14 using only Altium’s public [PCB rule index](https://www.al
 | PCB46 | Negative plane attachment | Deferred | Positive pours only |
 | PCB47 | Falling signal delay | Deferred | No board SI solver |
 | PCB48 | Rising signal delay | Deferred | No board SI solver |
-| PCB49 | Controlled impedance | Deferred | No stack impedance solver |
+| PCB49 | Controlled impedance | Partial | DRC_HIGH_SPEED · External profile width and preferred gap checks. No impedance solver |
 | PCB50 | Falling transition excess | Deferred | No board SI solver |
 | PCB51 | Rising transition excess | Deferred | No board SI solver |
 | PCB52 | Low signal level | Deferred | No board SI solver |
@@ -165,6 +165,7 @@ Run `cargo test --workspace --locked` and `python3 scripts/verify_rule_coverage.
 | `DRC_ANNULAR_RING` | `fabrication_rules::annular_ring_equality_passes_and_smaller_rings_identify_the_vias` |
 | `DRC_ANNULAR_RING` | `rule_coverage::slot_end_controls_annular_ring` |
 | `DRC_BOARD_EDGE` | `reference_board::board_graphics_persist_plot_on_the_selected_layer_and_check_clearance` |
+| `DRC_HIGH_SPEED` | `timing::timing_and_tuning` |
 | `DRC_DIFFERENTIAL_PAIR` | `signals::limits_and_skew` |
 | `DRC_PLACEMENT` | `placement::room_limits` |
 | `DRC_CLEARANCE` | `fabrication_rules::zero_spacing_does_not_permit_a_short` |
@@ -249,7 +250,7 @@ Linux CI compares the reference row sets, registry, engine literals, live scenar
 
 | Declaration | Reviewed members |
 | --- | --- |
-| `Board` | `signals placement primitives fixed_copper graphics legend id outline routing stack copper_layers pours via_tenting mounting_holes` |
+| `Board` | `timing signals placement primitives fixed_copper graphics legend id outline routing stack copper_layers pours via_tenting mounting_holes` |
 | `NetClass` | `name nets` |
 | `Policy` | `classes rules profiles active` |
 | `Rule` | `name disabled class net component layer width diameter drill clearance` |

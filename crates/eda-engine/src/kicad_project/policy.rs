@@ -137,6 +137,61 @@ fn quoted(s: &str) -> Result<&str> {
     ensure!(!text.contains('\''), "compound expression");
     Ok(text)
 }
+// Whole-net bounds transfer only to simple paths. Never infer a group from a
+// KiCad skew rule, whose reference and membership may differ.
+fn timing(n: &Node, pcb: &mut Pcb, names: &BTreeMap<String, Id>) -> Result<()> {
+    ensure!(
+        n.children("layer").next().is_none(),
+        "layer-specific timing"
+    );
+    ensure!(
+        n.children("severity").next().is_none() || n.value("severity")? == "error",
+        "non-error timing"
+    );
+    let (attr, value) = n
+        .value("condition")?
+        .split_once("==")
+        .context("need exact net")?;
+    ensure!(attr.trim() == "A.NetName", "need exact net");
+    let name = quoted(value)?;
+    let net = *names.get(name).context("unknown timing net")?;
+    let pads: Vec<_> = pcb.pads.iter().filter(|p| p.net_id == Some(net)).collect();
+    let [a, b] = pads.as_slice() else {
+        bail!("need two assigned pads")
+    };
+    let mut length = None;
+    let mut vias = None;
+    for c in n.children("constraint") {
+        match c.atom(1)? {
+            "length" => length = Some(limits(c)?),
+            "via_count" => vias = Some(c.value("max")?.parse::<u32>()?),
+            _ => {}
+        }
+    }
+    let paths = &mut pcb.board.timing.paths;
+    let id = format!("KiCad · {name}");
+    if !paths.iter().any(|p| p.name == id) {
+        paths.push(eda_model::timing::Path {
+            name: id.clone(),
+            legs: vec![eda_model::timing::Leg {
+                start: a.id,
+                end: b.id,
+            }],
+            point_to_point: true,
+            ..Default::default()
+        });
+    }
+    let path = paths.iter_mut().find(|p| p.name == id).unwrap();
+    if let Some([lo, _, hi]) = length
+        && path.min_um.is_none()
+        && path.max_um.is_none()
+    {
+        path.min_um = lo;
+        path.max_um = hi
+    }
+    path.max_vias = path.max_vias.or(vias);
+    Ok(())
+}
 fn custom(
     n: &Node,
     p: &Policy,
@@ -186,6 +241,7 @@ fn custom(
     for c in n.children("constraint") {
         let kind = c.atom(1)?;
         match kind {
+            "length" | "via_count" => {}
             "track_width" if !via_only => row.width = Some(limits(c)?),
             "via_diameter" => row.diameter = Some(limits(c)?),
             "hole_size" if via_only => row.drill = Some(limits(c)?),
@@ -290,6 +346,18 @@ pub(super) fn read(
     assign(settings, names, &mut p, notes)?;
     {
         for n in doc.children("rule").collect::<Vec<_>>().into_iter().rev() {
+            if n.children("constraint")
+                .any(|c| matches!(c.atom(1), Ok("length" | "via_count")))
+            {
+                let note = match timing(n, pcb, names) {
+                    Ok(()) => "check the xSignal path, via travel and package lengths".to_string(),
+                    Err(e) => format!("timing requires manual transfer ({e})"),
+                };
+                notes.insert(format!(
+                    "Review {} · {note}.",
+                    n.atom(1).unwrap_or("timing")
+                ));
+            }
             match custom(n, &p, names, &pcb.board.layers(), notes) {
                 Ok(rows) => p.rules.extend(rows),
                 Err(e) => {

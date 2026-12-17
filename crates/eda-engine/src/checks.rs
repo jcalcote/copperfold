@@ -725,6 +725,16 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
     let track_ids: HashSet<_> = state.pcb.tracks.iter().map(|track| track.id).collect();
     let via_ids: HashSet<_> = state.pcb.vias.iter().map(|via| via.id).collect();
     let mut findings = surface::findings(state, &rules, &shapes);
+    for row in crate::signals::timing::reports(state) {
+        for msg in row.issues {
+            findings.push(finding(
+                "DRC_HIGH_SPEED",
+                document_id,
+                row.objects.clone(),
+                format!("{} · {msg}", row.name),
+            ));
+        }
+    }
     for (ids, msg) in crate::signals::issues(state) {
         findings.push(finding("DRC_DIFFERENTIAL_PAIR", document_id, ids, msg));
     }

@@ -1,0 +1,217 @@
+#[path = "support/signals.rs"]
+mod fixture;
+use eda_engine::{
+    Command, Engine, checks,
+    signals::{Action, Tune, preview, timing::reports, tuning_targets},
+};
+use eda_model::{
+    stack::native_um as u,
+    timing::{Leg, Path, Plan, Profile},
+    *,
+};
+use fixture::*;
+fn routed(via: bool) -> ProjectState {
+    let s = build(2, true);
+    let mut b = bundle(&s);
+    if via {
+        b.exit = Some(Layer::Inner(1))
+    }
+    let mut plan = Plan::default();
+    for (i, l) in b.lanes.iter().enumerate() {
+        plan.paths.push(Path {
+            name: format!("D{i}"),
+            legs: vec![Leg {
+                start: l.start,
+                end: l.end,
+            }],
+            group: "data".into(),
+            skew_um: Some(10),
+            point_to_point: true,
+            ..Default::default()
+        })
+    }
+    let mut e = Engine::new(s);
+    run(&mut e, Action::Route { bundle: b });
+    run(&mut e, Action::Timing { plan });
+    e.snapshot().clone()
+}
+fn tune(s: &ProjectState) -> Tune {
+    Tune {
+        track: s.pcb.tracks[0].id,
+        segment: 2,
+        added_um: 2001,
+        lobes: 2,
+        flat_um: 1500,
+        paired: true,
+        reverse: false,
+        offset_um: 0,
+    }
+}
+#[test]
+fn timing_and_tuning() {
+    let mut s = routed(false);
+    let old = reports(&s);
+    assert!(old.iter().all(|r| r.issues.is_empty()), "{old:?}");
+    s.pcb.board.timing.paths[1].min_um = Some(42580);
+    assert_eq!(tuning_targets(&s, s.pcb.tracks[0].id)[0].added_um, 2001);
+    assert!(
+        checks::drc(&s)
+            .iter()
+            .any(|f| f.rule_id == "DRC_HIGH_SPEED")
+    );
+    let t = tune(&s);
+    let mut e = Engine::new(s.clone());
+    run(&mut e, Action::Tune { tune: t.clone() });
+    let next = e.snapshot();
+    assert!(checks::drc(next).is_empty(), "{:?}", checks::drc(next));
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("delay.edaproj");
+    eda_format::project_io::save_all(&file, next).unwrap();
+    let new = eda_format::project_io::load_project(&file).unwrap();
+    assert_eq!(new.pcb, next.pcb);
+    for (a, b) in old.iter().zip(reports(&new)) {
+        assert!((b.path_mm - a.path_mm - 2.001).abs() < 0.00001, "{b:?}")
+    }
+    e.execute(
+        e.revision(),
+        Command::Undo {
+            transaction_id: e.undo_tip().unwrap(),
+        },
+    )
+    .unwrap();
+    assert_eq!(e.snapshot().pcb.tracks, s.pcb.tracks);
+    let solo = Tune {
+        paired: false,
+        reverse: true,
+        ..t.clone()
+    };
+    let single = preview(&s, &Action::Tune { tune: solo }).unwrap();
+    assert!(reports(&single)[0].mismatch_mm.unwrap() > 1.99);
+    s.pcb.tracks[1].locked = true;
+    assert!(preview(&s, &Action::Tune { tune: t }).is_err());
+}
+#[test]
+fn via_delay_and_return() {
+    let mut s = routed(true);
+    let plan = &mut s.pcb.board.timing;
+    let p = &mut plan.paths[0];
+    p.profile = "50R".into();
+    p.max_vias = Some(0);
+    p.max_ps = Some(300);
+    p.return_um = Some(100);
+    plan.pins.insert(p.legs[0].start, 1000);
+    for layer in [Layer::TopCopper, Layer::Inner(1)] {
+        plan.profiles.push(Profile {
+            name: "50R".into(),
+            layer,
+            fs_mm: Some(6000),
+            width_um: Some(250),
+            ohms: Some(50),
+            reference: Some(Layer::Inner(2)),
+            reference_net: Some(s.pcb.nets[1].id),
+            gap_um: None,
+        });
+    }
+    let r = &reports(&s)[0];
+    assert_eq!(r.vias, 1);
+    assert!(r.delay_ps.is_none());
+    assert!(r.via_mm > 0.5 && r.via_mm < 0.6);
+    for msg in ["reference copper", "return via", "budget", "propagation"] {
+        assert!(r.issues.iter().any(|i| i.contains(msg)), "{r:?}")
+    }
+    s.pcb.board.timing.barrel_fs_mm = Some(7000);
+    s.pcb.board.timing.package_fs_mm = Some(5000);
+    let r = &reports(&s)[0];
+    assert!((r.delay_ps.unwrap() - r.path_mm * 6. - r.via_mm * 7. - 5.).abs() < 1e-6);
+}
+#[test]
+fn branch_loop_and_parallel() {
+    let mut s = routed(false);
+    let t = &s.pcb.tracks[0];
+    let q = Point::new(u(25000), t.vertices[2].y);
+    let stub = Track {
+        id: Id::new_v4(),
+        vertices: vec![q, Point::new(q.x, q.y + u(1200))],
+        ..t.clone()
+    };
+    s.pcb.tracks.push(stub.clone());
+    let r = &reports(&s)[1];
+    assert!((r.routed_mm - r.path_mm - 1.2).abs() < 0.0001);
+    assert!(r.issues.iter().any(|m| m.contains("Branch")));
+    s.pcb.tracks.push(Track {
+        id: Id::new_v4(),
+        ..stub
+    });
+    assert!(reports(&s)[1].signal_mm.is_none());
+    let mut s = routed(false);
+    s.pcb.board.signals.pairs.clear();
+    let p = &mut s.pcb.board.timing.paths[0];
+    p.proximity_um = Some(450);
+    p.parallel_um = Some(10000);
+    assert!(reports(&s)[0].parallel_mm > 30.);
+}
+#[test]
+fn import_path_limits() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/kicad_rules");
+    let tmp = tempfile::tempdir().unwrap();
+    for p in std::fs::read_dir(root).unwrap() {
+        let path = p.unwrap().path();
+        if path.is_file() {
+            std::fs::copy(&path, tmp.path().join(path.file_name().unwrap())).unwrap();
+        }
+    }
+    let path = tmp.path().join("Dual.kicad_dru");
+    let mut data = std::fs::read_to_string(&path).unwrap();
+    data.push_str(r#"
+(rule "VCC length" (condition "A.NetName == 'VCC'") (constraint length (min 10mm)(max 30mm))(constraint via_count (max 2)))
+(rule "Other" (condition "A.NetName == 'VCC' && B.NetName == 'GND'")(constraint length (max 1mm)))"#);
+    std::fs::write(path, data).unwrap();
+    let (s, _) =
+        eda_engine::kicad_project::convert_project(&tmp.path().join("Dual.kicad_pro")).unwrap();
+    let paths = &s.pcb.board.timing.paths;
+    assert_eq!(paths.len(), 1);
+    assert_eq!(
+        (paths[0].min_um, paths[0].max_um, paths[0].max_vias),
+        (Some(10000), Some(30000), Some(2))
+    );
+}
+#[test]
+fn reference_plane_and_series() {
+    let mut s = routed(false);
+    for f in &mut s.footprints.footprints {
+        for p in &mut f.pads {
+            p.drill = 0;
+            p.layer_mask = 1;
+        }
+    }
+    let net = s.pcb.tracks[0].net_id;
+    s.pcb.board.stack[2].plane = Some(net);
+    let plan = &mut s.pcb.board.timing;
+    plan.paths[0].profile = "Outer".into();
+    plan.profiles.push(Profile {
+        name: "Outer".into(),
+        layer: Layer::TopCopper,
+        fs_mm: Some(6100),
+        width_um: Some(250),
+        ohms: Some(50),
+        reference: Some(Layer::Inner(2)),
+        reference_net: Some(net),
+        gap_um: Some(350),
+    });
+    let r = &reports(&s)[0];
+    assert!(r.issues.is_empty(), "{r:?}");
+    assert!((r.delay_ps.unwrap() - r.signal_mm.unwrap() * 6.1).abs() < 1e-6);
+    let mut plan = s.pcb.board.timing.clone();
+    let l = plan.paths.pop().unwrap().legs[0].clone();
+    let p = &mut plan.paths[0];
+    p.group.clear();
+    p.skew_um = None;
+    p.legs.push(Leg {
+        start: l.end,
+        end: l.start,
+    });
+    let s = preview(&s, &Action::Timing { plan: plan.clone() }).unwrap();
+    assert!((reports(&s)[0].path_mm - r.path_mm * 2.).abs() < 0.001);
+    plan.paths[0].legs[1] = l;
+    assert!(preview(&s, &Action::Timing { plan }).is_err());
+}

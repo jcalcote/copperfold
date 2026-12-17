@@ -46,6 +46,7 @@ fn empty_project() -> (ProjectState, Id, Id) {
             Point::new(10, 10),
             Point::new(0, 10),
         ],
+        timing: Default::default(),
         signals: Default::default(),
         placement: Default::default(),
         routing: Default::default(),

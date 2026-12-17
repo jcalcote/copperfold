@@ -13,6 +13,7 @@ fn preserve_control(ui: &mut egui::Ui, net: &eda_model::Net) -> Option<Command> 
 
 impl DesktopApp {
     pub(super) fn board_nets_panel(&mut self, ui: &mut egui::Ui) {
+        self.timing_button(ui);
         self.signal_button(ui, signal_tools::Page::Pairs, "Differential Pairs Editor…");
         let Some(state) = &self.state else {
             return;

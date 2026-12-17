@@ -8,6 +8,7 @@ pub mod rules;
 pub mod schematic;
 pub mod signals;
 pub mod stack;
+pub mod timing;
 pub mod units;
 
 pub use ids::{Id, ProjectRevision};

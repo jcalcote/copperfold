@@ -83,7 +83,16 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
         let optional = json!({"anyOf":[layer,{"type":"null"}]});
         let rule = json!({"type":"object","required":["name"],"properties":{"name":{"type":"string"},"pair":{"type":"string"},"class":{"type":"string"},"net_class":{"type":"string"},"layer":optional,"min_width_um":dim,"max_width_um":dim,"width_um":dim,"gap_um":dim,"min_gap_um":dim,"max_gap_um":dim,"uncoupled_um":dim,"skew_um":dim}});
         let bundle = json!({"type":"object","required":["lanes"],"properties":{"lanes":{"type":"array","minItems":2,"maxItems":32,"items":{"type":"object","required":["start","end"],"properties":{"start":id,"end":id}}},"pair":{"type":["null","string"]},"layer":layer,"exit":optional,"width_um":dim,"gap_um":dim,"mode":{"enum":["stop","walk","push"]},"offset_um":{"type":"integer"},"via_offset_um":{"type":"integer"},"replace":{"type":"boolean"}}});
+        let leg =
+            json!({"type":"object","required":["start","end"],"properties":{"start":id,"end":id}});
+        let text = json!({"type":"string"});
+        let path = json!({"type":"object","required":["name","legs"],"properties":{"name":text,"group":text,"profile":text,"legs":{"type":"array","items":leg,"minItems":1},"min_um":dim,"max_um":dim,"skew_um":dim,"min_ps":dim,"max_ps":dim,"skew_ps":dim,"return_um":dim,"max_vias":dim,"parallel_um":dim,"proximity_um":dim,"point_to_point":{"type":"boolean"}}});
+        let profile = json!({"type":"object","required":["name","layer"],"properties":{"name":text,"layer":layer,"reference":optional,"reference_net":{"anyOf":[id,{"type":"null"}]},"fs_mm":dim,"width_um":dim,"gap_um":dim,"ohms":dim}});
+        let timing = json!({"type":"object","properties":{"paths":{"type":"array","items":path},"profiles":{"type":"array","items":profile},"pins":{"type":"object","additionalProperties":{"type":"integer","minimum":0}},"package_fs_mm":dim,"barrel_fs_mm":dim}});
+        let tune = json!({"type":"object","required":["track","segment","added_um","lobes","flat_um"],"properties":{"track":id,"segment":{"type":"integer","minimum":0},"added_um":{"type":"integer","minimum":1},"flat_um":{"type":"integer","minimum":1},"lobes":{"type":"integer","minimum":1,"maximum":64},"paired":{"type":"boolean"},"reverse":{"type":"boolean"},"offset_um":{"type":"integer"}}});
         properties.insert("spec".into(),json!({"type":"object","oneOf":[
+ {"required":["action","plan"],"properties":{"action":{"const":"timing"},"plan":timing}},
+ {"required":["action","tune"],"properties":{"action":{"const":"tune"},"tune":tune}},
  {"required":["action","sheet","pairs"],"properties":{"action":{"const":"directives"},"sheet":id,"pairs":pairs}},
  {"required":["action","plan"],"properties":{"action":{"const":"configure"},"plan":{"type":"object","properties":{"pairs":pairs,"rules":{"type":"array","items":rule}}}}},
  {"required":["action","bundle"],"properties":{"action":{"const":"route"},"bundle":bundle}},
@@ -493,7 +502,7 @@ fn definitions() -> Vec<Tool> {
         ("eda.pcb_remove_fixed_copper","Remove one unlocked fill or solid region.",vec!["expected_revision","object_id"]),
         ("eda.package_create","Generate a new editable custom part from a complete package_preview preset with user dimensions.",vec!["expected_revision","spec"]),
         ("eda.signal_report","Read pair rules, candidates, schematic anchors and routed geometry in mm.",vec![]),
- ("eda.signal_tools","Replace pair plan or sheet directives, route pad lanes, or swap reviewed pin assignments. Dimensions in µm. See docs/specs/pcb-signals.md.",vec!["expected_revision","spec"]),
+ ("eda.signal_tools","Replace pair plan or sheet directives, route pad lanes, swap reviewed pins, replace timing plan or tune routed tracks. Dimensions in µm. See docs/specs/pcb-signals.md.",vec!["expected_revision","spec"]),
  ("eda.package_preview","List footprint wizard presets or generate a custom library part by supplying a preset as spec.",vec![]),("eda.pcb_board_tools","Placement and package routing. spec uses action tag, UUID members, native x/y coordinates and µm dimensions. See docs/specs/pcb-placement.md.",vec!["expected_revision","spec"]),
         ("eda.pcb_set_routing_policy","Replace board.routing from document_get. Whole µm, ranges [min,preferred,max]. First matching row per cell, null inherits. Omitted collections cleared.",vec!["expected_revision","policy"]),
         ("eda.pcb_resolve_rules","Read effective constraints in native units, matching rule names and profile for one PCB net and layer.",vec!["net_id","layer"]),
@@ -703,7 +712,7 @@ impl EdaMcp {
  use eda_engine::signals;
  let s=self.client.snapshot().map_err(|e|e.to_string())?;
  let sheets=s.schematic.sheets.iter().map(|sh|json!({"sheet":sh.id,"pairs":sh.pairs,"choices":signals::drawings(&s,sh.id)})).collect::<Vec<_>>();
- return Ok(CallToolResult::structured(json!({"plan":s.pcb.board.signals,"reports":signals::reports(&s),"candidates":signals::discover(&s.pcb,"_P","_N"),"sheets":sheets})));
+ return Ok(CallToolResult::structured(json!({"timing":s.pcb.board.timing,"paths":signals::timing::reports(&s),"plan":s.pcb.board.signals,"reports":signals::reports(&s),"candidates":signals::discover(&s.pcb,"_P","_N"),"sheets":sheets})));
  }
  "eda.project_get" => self.client.request(Operation::ProjectGet),
             "eda.document_status" => self.client.request(Operation::DocumentStatus),

@@ -356,6 +356,20 @@ The supported junction and via drags reshape nearby connected track segments. A 
 - **Design result.** Eight-lane bus initially blocked on default spacing. After correcting the default, cancelled at revision zero, then committed all eight tracks at revision one with no DRC findings. Engine tests reject crossed banks and push an unlocked adjacent trace by shortening its entries. Separate quad copy reopened with J1 A1/B1 on USB1 P/N and C1/D1 on USB0 P/N. J2 stayed unchanged. Engine pin and pair swaps leave an empty forward ECO.
 - **Interaction.** Route → Interactive Multi-Routing → All → Route on PCB. Moved to −1500 µm, Tab showed the offset, resumed, Esc cancelled. Repeated and clicked to commit. Tools → Configure Pin Swapping, checked differential exchange, selected the four J1 pads, reviewed and applied, then Save All. Selection prefill, hotkeys, alternate menus, manual lane reversal and single-pin desktop exchange remain unverified. Swap review updates both documents directly. Persistent swap groups and automatic suggestions remain open.
 
+### W08-40
+
+**Inspect and constrain xSignals** · Linux X11 (Xvfb), 2026-12-17. [High-speed design](https://www.altium.com/documentation/altium-designer/pcb/high-speed-design) and [rule types](https://www.altium.com/documentation/altium-designer/pcb/design-rule-types/high-speed).
+
+- **Design result.** On a disposable [USB coupon](pcb-timing.md), saved two paths and measured 41.823 mm on each. Reopening preserved both pad mappings. Engine tests cover series legs, branch exclusion, loop rejection, 0.522 mm of via travel, package length, unknown rates, width, plane coverage, missing returns, parallelism and group mismatch. A KiCad Dual copy transferred exact VCC bounds of 10–30 mm and two vias. Compound scope stayed unapplied.
+- **Interaction.** Opened Design → xSignals, used From two-pad nets, inspected both rows and missing-delay indicators, applied and saved. The PCB Nets shortcut, individual series choices, profile editor, highlight, import wizard interaction, alternate keys and context entries are unverified. Supplied propagation and geometry data remain engineering inputs. No impedance solver or automatic series wizard.
+
+### W08-41
+
+**Tune a pair and one lane** · Linux X11 (Xvfb), 2026-12-17. [Length tuning](https://www.altium.com/documentation/altium-designer/pcb/high-speed-design/length-tuning).
+
+- **Design result.** Pair preview and committed paths reached 43.823 mm each, with no DRC findings. Single-lane edit after reopen measured 45.823 / 43.823 mm. Undo restored 43.823 / 43.823 mm. Separate stdio MCP edits with a supplied 6000 fs/mm rate measured +12 ps per member. Gerbonara read 3.9996 mm total added length for a 4 mm target. Engine tests cover locked mates, native round-trip and undo.
+- **Interaction.** Used Route → Interactive Diff Pair Length Tuning, clicked a straight track, moved along the run, used Tab to inspect both lanes, resumed and cancelled with Esc. Verified unchanged revision, restarted, clicked to commit and saved. Right-clicked the upper track → Interactive Length Tuning → Preview on PCB, clicked to commit and used toolbar Undo. The single Route entry, pair context entry, right-click cancellation and keyboard undo remain unverified. Fixed-lobe positioning differs from progressive placement. See [scope and remaining work](pcb-timing.md#interpretation-and-limits).
+
 ### W09-01
 
 **Find open-ended PCB stubs** · Linux, 2026-12-16. [Manufacturing rules](https://www.altium.com/documentation/altium-designer/pcb/design-rule-types/manufacturing) and [board verification](https://www.altium.com/documentation/altium-designer/tutorial/verifying-board-design), public documentation.
