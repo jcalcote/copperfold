@@ -170,7 +170,8 @@ impl RouteHandle {
                 segment_index,
                 offset: coordinate(delta),
                 zero_miter,
-                hug_at: (mode == ConflictMode::HugNPush).then(|| coordinate(pickup)),
+                push_first: mode == ConflictMode::Push,
+                hug_at: mode.pushes().then(|| coordinate(pickup)),
                 push_obstacles: mode.pushes(),
                 push_vias,
             },
@@ -434,6 +435,7 @@ pub struct DesktopApp {
     width: String,
     slide_mode: ConflictMode,
     routing_mode: ConflictMode,
+    auto_neck: bool,
     last_legal_slide: Option<Point>,
     zero_miter: bool,
     push_vias: bool,
@@ -685,6 +687,7 @@ impl DesktopApp {
             width: "0.25".into(),
             slide_mode: ConflictMode::Push,
             routing_mode: ConflictMode::Push,
+            auto_neck: false,
             last_legal_slide: None,
             zero_miter: false,
             push_vias: false,
@@ -1267,6 +1270,7 @@ impl DesktopApp {
         self.net.map(|net_id| {
             if self.route_legs.is_empty() {
                 Command::CommitRoute {
+                    auto_neck: self.auto_neck,
                     remove_antennas: self.remove_antennas,
                     loop_removal: self.loop_mode(),
                     walkaround: self.routing_mode.walks(),
@@ -1287,6 +1291,7 @@ impl DesktopApp {
                     vertices,
                 });
                 Command::CommitRouteWithVias {
+                    auto_neck: self.auto_neck,
                     remove_antennas: self.remove_antennas,
                     loop_removal: self.loop_mode(),
                     walkaround: self.routing_mode.walks(),
@@ -3944,7 +3949,7 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                             obstruction = Some((object_id, position));
                         }
                         slide_error = Some(error.to_string());
-                        if self.slide_mode == ConflictMode::HugNPush
+                        if self.slide_mode.pushes()
                             && let Some(last) = self.last_legal_slide
                             && let Ok(ids) = eda_engine::commands::edit_routed_copper(
                                 &mut state,
@@ -3983,7 +3988,7 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
             .and_then(|pointer| self.route_target(&state, &view, pointer));
         let mut route_blocked = None;
         let mut planned_tracks = Vec::new();
-        if self.routing_mode != ConflictMode::Check
+        if (self.routing_mode != ConflictMode::Check || self.auto_neck)
             && self.tab == Tab::Pcb
             && self.tool == Tool::Route
             && let Some(&last) = self.path.last()
@@ -4393,7 +4398,7 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                     && width > 0
                 {
                     thickness = (width as f32 / NATIVE_PER_MM * view.camera.scale).max(1.5);
-                    warning = if self.routing_mode != ConflictMode::Check {
+                    warning = if self.routing_mode != ConflictMode::Check || self.auto_neck {
                         route_blocked.as_deref()
                     } else {
                         eda_engine::checks::route_preview_warning(
@@ -5151,7 +5156,7 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                     }
                 } else if let Some((handle, origin)) = self.route_drag.take() {
                     if let Some(reason) = slide_error {
-                        if self.slide_mode == ConflictMode::HugNPush
+                        if self.slide_mode.pushes()
                             && let Some(last) = self.last_legal_slide
                             && last != origin
                             && self.execute_result(handle.command(

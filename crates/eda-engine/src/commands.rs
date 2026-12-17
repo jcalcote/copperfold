@@ -637,6 +637,8 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         hug_at: Option<Coordinate>,
         #[serde(default)]
+        push_first: bool,
+        #[serde(default)]
         zero_miter: bool,
         #[serde(default)]
         push_obstacles: bool,
@@ -651,6 +653,8 @@ pub enum Command {
         walkaround: bool,
         #[serde(default)]
         loop_removal: LoopRemoval,
+        #[serde(default)]
+        auto_neck: bool,
         #[serde(default)]
         remove_antennas: bool,
         #[serde(default)]
@@ -668,6 +672,8 @@ pub enum Command {
         walkaround: bool,
         #[serde(default)]
         loop_removal: LoopRemoval,
+        #[serde(default)]
+        auto_neck: bool,
         #[serde(default)]
         remove_antennas: bool,
         #[serde(default)]
@@ -1309,8 +1315,24 @@ pub fn edit_routed_copper(
             push_vias,
             zero_miter,
             hug_at,
+            push_first,
         } => {
             if let Some(grab) = hug_at {
+                if *push_first && *push_obstacles {
+                    let mut trial = state.clone();
+                    if let Ok(changed) = crate::route_nodes::slide_tracks_with_miter(
+                        &mut trial,
+                        *track_id,
+                        *segment_index,
+                        offset.to_native()?,
+                        true,
+                        *zero_miter,
+                        *push_vias,
+                    ) {
+                        *state = trial;
+                        return Ok(changed);
+                    }
+                }
                 crate::hug::slide(
                     state,
                     *track_id,
@@ -1948,17 +1970,21 @@ pub fn preview_route_copper(
     state: &ProjectState,
     command: Command,
 ) -> Result<(crate::shove::Displaced, Vec<Track>), EngineError> {
-    let (count, cleanup) = match &command {
-        Command::CommitRoute { loop_removal, .. } => (1, *loop_removal),
-        Command::CommitRouteWithVias {
-            legs, loop_removal, ..
-        } => (legs.len(), *loop_removal),
+    let cleanup = match &command {
+        Command::CommitRoute { loop_removal, .. }
+        | Command::CommitRouteWithVias { loop_removal, .. } => *loop_removal,
         _ => return Err(EngineError::InvalidGeometry),
     };
     let mut trial = state.clone();
-    apply(&mut trial, command)?;
+    let (ids, _, _) = apply(&mut trial, command)?;
     crate::copper_lock::check(&state.pcb, &trial.pcb)?;
-    let new = trial.pcb.tracks.split_off(trial.pcb.tracks.len() - count);
+    let first = trial
+        .pcb
+        .tracks
+        .iter()
+        .position(|t| Some(&t.id) == ids.first())
+        .ok_or(EngineError::InvalidGeometry)?;
+    let new = trial.pcb.tracks.split_off(first);
     let edits = if cleanup == LoopRemoval::Off {
         crate::shove::Displaced::between(state, &trial)
     } else {
@@ -4215,6 +4241,7 @@ fn apply_with_options(
             push_vias,
             walkaround,
             loop_removal,
+            auto_neck,
             remove_antennas,
             net_id,
             layer,
@@ -4257,6 +4284,9 @@ fn apply_with_options(
                 vertices: points,
             });
             let mut changed = vec![id];
+            if auto_neck {
+                crate::neck::apply(state, &mut changed)?;
+            }
             finish_route(state, &mut changed, walkaround, push_obstacles, push_vias)?;
             crate::checks::physical::guard(state, &changed)?;
             changed.extend(removed);
@@ -4267,6 +4297,7 @@ fn apply_with_options(
             push_vias,
             walkaround,
             loop_removal,
+            auto_neck,
             remove_antennas,
             net_id,
             width,
@@ -4394,6 +4425,9 @@ fn apply_with_options(
                     });
                     changed.push(id);
                 }
+            }
+            if auto_neck {
+                crate::neck::apply(state, &mut changed)?;
             }
             finish_route(state, &mut changed, walkaround, push_obstacles, push_vias)?;
             crate::checks::physical::guard(state, &changed)?;

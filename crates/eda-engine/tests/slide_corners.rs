@@ -4,6 +4,7 @@ use eda_model::{Id, Layer, Point, Track, Unit};
 
 fn slide(id: Id, index: usize, motion: Point, push: bool, square: bool) -> Command {
     Command::SlideTrackSegment {
+        push_first: false,
         hug_at: None,
         track_id: id,
         segment_index: index,

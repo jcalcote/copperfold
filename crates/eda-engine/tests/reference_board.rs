@@ -994,6 +994,7 @@ fn rename_eco_keeps_board_identity_placement_and_route() {
         .execute(
             engine.revision(),
             Command::CommitRoute {
+                auto_neck: false,
                 remove_antennas: false,
                 loop_removal: Default::default(),
                 walkaround: false,
@@ -1172,6 +1173,7 @@ fn footprint_eco_preserves_pad_identity_and_blocks_routed_change() {
         .execute(
             engine.revision(),
             Command::CommitRoute {
+                auto_neck: false,
                 remove_antennas: false,
                 loop_removal: Default::default(),
                 walkaround: false,
@@ -1229,6 +1231,7 @@ fn footprint_eco_preserves_pad_identity_and_blocks_routed_change() {
         .execute(
             engine.revision(),
             Command::CommitRoute {
+                auto_neck: false,
                 remove_antennas: false,
                 loop_removal: Default::default(),
                 walkaround: false,
@@ -1374,6 +1377,7 @@ fn drc_rejects_track_crossing_outline_with_midpoint_inside() {
         .execute(
             engine.revision(),
             Command::CommitRoute {
+                auto_neck: false,
                 remove_antennas: false,
                 loop_removal: Default::default(),
                 walkaround: false,
@@ -1427,6 +1431,7 @@ fn schematic_constraint_reaches_pcb_only_through_eco() {
         .execute(
             engine.revision(),
             Command::CommitRoute {
+                auto_neck: false,
                 remove_antennas: false,
                 loop_removal: Default::default(),
                 walkaround: false,
@@ -1521,6 +1526,7 @@ fn track_width_rule_distinguishes_below_and_at_threshold() {
             .execute(
                 engine.revision(),
                 Command::CommitRoute {
+                    auto_neck: false,
                     remove_antennas: false,
                     loop_removal: Default::default(),
                     walkaround: false,
@@ -1885,6 +1891,7 @@ fn two_layer_route_commits_tracks_and_via_as_one_undo_item() {
         unit: Unit::Millimeter,
     };
     let command = Command::CommitRouteWithVias {
+        auto_neck: false,
         remove_antennas: false,
         loop_removal: Default::default(),
         walkaround: false,
@@ -2204,6 +2211,7 @@ fn catalog_track_slide_preserves_contacts_and_rejects_collisions() {
         .clone();
     let original = state.pcb.tracks.clone();
     let slide = |i, y: &str| Command::SlideTrackSegment {
+        push_first: false,
         hug_at: None,
         zero_miter: false,
         push_vias: false,
@@ -2314,6 +2322,7 @@ fn sliding_led_a_past_its_pad_row_reverses_the_shoulders() {
                 .execute(
                     engine.revision(),
                     Command::SlideTrackSegment {
+                        push_first: false,
                         hug_at: None,
                         zero_miter: false,
                         track_id: track.id,
@@ -2423,6 +2432,7 @@ fn catalog_shove_propagates_and_undo_restores_every_track() {
     let expected_findings = checks::drc(&state);
     let mut engine = Engine::new(state);
     let command = Command::SlideTrackSegment {
+        push_first: false,
         hug_at: None,
         zero_miter: false,
         track_id: led.id,
@@ -2471,6 +2481,7 @@ fn catalog_shove_propagates_and_undo_restores_every_track() {
     // Reverse the gesture: the supply rail would pass fixed LED and resistor pads.
     let revision = engine.revision();
     let blocked = Command::SlideTrackSegment {
+        push_first: false,
         hug_at: None,
         zero_miter: false,
         track_id: rail.id,
@@ -2518,6 +2529,7 @@ fn route_preview_and_commit_displace_the_same_catalog_track() {
         end,
     ];
     let route = Command::CommitRoute {
+        auto_neck: false,
         remove_antennas: false,
         loop_removal: Default::default(),
         walkaround: false,
@@ -2584,6 +2596,7 @@ fn route_preview_and_commit_displace_the_same_catalog_track() {
     })
     .collect();
     let layered = Command::CommitRouteWithVias {
+        auto_neck: false,
         remove_antennas: false,
         loop_removal: Default::default(),
         walkaround: false,
@@ -2630,6 +2643,7 @@ fn shrinking_the_j3_u2_diagonal_holds_the_corner_through_overtravel() {
                     .execute(
                         engine.revision(),
                         Command::SlideTrackSegment {
+                            push_first: false,
                             hug_at: None,
                             track_id: id,
                             segment_index: 1,

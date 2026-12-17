@@ -255,6 +255,7 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
         tool,
         "eda.pcb_commit_route" | "eda.pcb_commit_route_with_vias"
     ) {
+        properties.insert("auto_neck".into(),json!({"type":"boolean","default":false,"description":"Reduce obstructed runs to the scoped minimum width where it clears copper."}));
         properties.insert("remove_antennas".into(),json!({"type":"boolean","default":false,"description":"When loop removal is enabled, trim unconnected tails at the two route contacts. Preserve via-ended stubs."}));
         properties.insert("loop_removal".into(),json!({"type":"string","enum":["off","tracks","with_vias"],"default":"off","description":"Replace one redundant unbranched span on rejoin. Preserve existing loops, testpoints and branches."}));
         properties.insert("walkaround".into(),json!({"type":"boolean","default":false,"description":"Plan 45-degree detours around obstacles. Combine with push_obstacles for HugNPush."}));
@@ -284,6 +285,7 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
         }}));
     }
     if tool == "eda.pcb_slide_track_segment" {
+        properties.insert("push_first".into(),json!({"type":"boolean","default":false,"description":"With push_obstacles and hug_at, try a direct shove before bending around fixed objects."}));
         properties.insert(
             "hug_at".into(),
             coordinate_schema("HugNPush pickup on the selected segment"),

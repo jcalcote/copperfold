@@ -28,6 +28,7 @@ fn slide(t: &Track, i: usize, p: Point, d: Point) -> Command {
         zero_miter: false,
         push_vias: false,
         push_obstacles: true,
+        push_first: false,
         hug_at: Some(coord(p)),
     }
 }
@@ -82,6 +83,7 @@ fn power_io() -> ProjectState {
 }
 fn route(track: &Track, vertices: &[Point], push: bool) -> Command {
     Command::CommitRoute {
+        auto_neck: false,
         remove_antennas: false,
         loop_removal: Default::default(),
         walkaround: true,
@@ -306,6 +308,7 @@ fn pushing_led_a_moves_ground_via_and_both_arms_or_rolls_back() {
         zero_miter: false,
         push_obstacles: true,
         push_vias: enabled,
+        push_first: false,
         hug_at: None,
     };
     let mut engine = Engine::new(state.clone());
@@ -424,6 +427,7 @@ fn via_push_respects_a_bottom_layer_obstacle_and_leaves_no_partial_motion() {
         zero_miter: false,
         push_obstacles: true,
         push_vias: true,
+        push_first: false,
         hug_at: None,
     };
     s.pcb.tracks.push(Track {
@@ -477,4 +481,115 @@ fn led_shove_uses_scoped_clearance_and_rolls_back_an_impossible_move() {
     let mut engine = Engine::new(s.clone());
     assert!(engine.execute(engine.revision(), cmd).is_err());
     assert_eq!(engine.snapshot().pcb.tracks, s.pcb.tracks);
+}
+
+fn corridor(count: usize) -> (ProjectState, Track) {
+    let mut state = eda_engine::fixture::empty_project("Routing channel");
+    let source = catalog();
+    state.pcb.nets = source.pcb.nets.clone();
+    let mut t = source.pcb.tracks[0].clone();
+    t.vertices = vec![
+        Point::new(6_000_000, 5_000_000),
+        Point::new(11_000_000, 5_000_000),
+    ];
+    t.width = 400_000;
+    let net = state.pcb.nets.iter().find(|n| n.id != t.net_id).unwrap().id;
+    for i in 0..count {
+        state.pcb.vias.push(eda_model::Via {
+            locked: false,
+            id: eda_model::Id::new_v4(),
+            net_id: net,
+            position: Point::new(8_000_000, 5_340_000 + i as i64 * 380_000),
+            diameter: 240_000,
+            drill: 100_000,
+            layer_mask: 3,
+            tented: [false; 2],
+            testpoints: [false; 4],
+        });
+    }
+    (state, t)
+}
+
+#[test]
+fn neck_down_preserves_full_width_either_side_and_undo() {
+    let (s, t) = corridor(1);
+    let mut cmd = route(&t, &t.vertices, false);
+    if let Command::CommitRoute { auto_neck, .. } = &mut cmd {
+        *auto_neck = true
+    }
+    let min = checks::physical::settings(&s, t.net_id, t.layer.bit()).default_track_width;
+    let (_, planned) = preview_route_tracks(&s, cmd.clone()).unwrap();
+    assert_eq!(
+        planned.iter().map(|t| t.width).collect::<Vec<_>>(),
+        [t.width, min, t.width]
+    );
+    assert!(
+        planned
+            .windows(2)
+            .all(|p| p[0].vertices.last() == p[1].vertices.first())
+    );
+    let mut e = Engine::new(s.clone());
+    let r = e.execute(e.revision(), cmd).unwrap();
+    assert_eq!(
+        e.snapshot()
+            .pcb
+            .tracks
+            .iter()
+            .map(|t| &t.vertices)
+            .collect::<Vec<_>>(),
+        planned.iter().map(|t| &t.vertices).collect::<Vec<_>>()
+    );
+    e.execute(
+        e.revision(),
+        Command::Undo {
+            transaction_id: r.transaction_id.unwrap(),
+        },
+    )
+    .unwrap();
+    assert_eq!(e.snapshot().pcb.tracks, s.pcb.tracks);
+}
+
+#[test]
+fn shove_tight_via_row_or_restore_the_entire_array() {
+    let (mut s, t) = corridor(4);
+    for (i, v) in s.pcb.vias.iter_mut().enumerate() {
+        v.net_id = eda_model::Id::new_v4();
+        v.position.y = 5_300_000 + i as i64 * 350_000;
+    }
+    let mut cmd = route(&t, &t.vertices, true);
+    if let Command::CommitRoute {
+        walkaround,
+        push_vias,
+        ..
+    } = &mut cmd
+    {
+        *walkaround = false;
+        *push_vias = true;
+    }
+    let mut e = Engine::new(s.clone());
+    e.execute(e.revision(), cmd.clone()).unwrap();
+    for (a, b) in s.pcb.vias.iter().zip(&e.snapshot().pcb.vias) {
+        assert!(b.position.y > a.position.y);
+    }
+    s.pcb.vias.last_mut().unwrap().locked = true;
+    let mut e = Engine::new(s.clone());
+    assert!(e.execute(e.revision(), cmd).is_err());
+    assert_eq!(e.snapshot().pcb, s.pcb);
+}
+
+#[test]
+fn push_first_uses_grab_to_bend_around_fixed_land() {
+    let mut s = catalog();
+    let mut cmd = slide(
+        &s.pcb.tracks[0],
+        0,
+        Point::new(9_300_000, 8_000_000),
+        Point::new(0, -1_400_000),
+    );
+    if let Command::SlideTrackSegment { push_first, .. } = &mut cmd {
+        *push_first = true
+    }
+    edit_routed_copper(&mut s, &cmd).unwrap();
+    assert!(s.pcb.tracks[0].vertices.len() > 4);
+    assert!(checks::drc(&s).is_empty());
 }

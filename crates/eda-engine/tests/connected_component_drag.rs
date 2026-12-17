@@ -281,3 +281,19 @@ fn dragging_preserves_a_laterally_offset_pad_entry() {
     );
     assert!(checks::drc(engine.snapshot()).is_empty());
 }
+
+#[test]
+fn repeated_component_moves_refit_previously_bent_arms() {
+    let mut e = Engine::new(board("catalog_power_io/design.edaproj"));
+    for y in ["13.5", "12", "14", "13", "12", "15"] {
+        drag(&mut e, "D1", "18", y).unwrap();
+        assert!(checks::drc(e.snapshot()).is_empty());
+        assert!(
+            e.snapshot()
+                .pcb
+                .tracks
+                .iter()
+                .all(|t| t.vertices.len() <= 4)
+        );
+    }
+}

@@ -6,6 +6,7 @@ use std::{io::Write, path::PathBuf};
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub(super) struct Preferences {
+    pub route_favorites: Vec<[String; 3]>,
     pub palette: Palette,
     pub reset_designators_on_paste: bool,
     pub numeric_unit_suffix: bool,
@@ -21,6 +22,7 @@ pub(super) struct Preferences {
 impl Default for Preferences {
     fn default() -> Self {
         Self {
+            route_favorites: vec![],
             palette: Palette::default(),
             reset_designators_on_paste: true,
             numeric_unit_suffix: false,
@@ -152,7 +154,7 @@ impl Preferences {
             Err(e) => Err(e.into()),
         }
     }
-    fn save(&self) -> anyhow::Result<()> {
+    pub(super) fn save(&self) -> anyhow::Result<()> {
         let path = Self::path()?;
         let parent = path.parent().expect("user settings folder");
         std::fs::create_dir_all(parent)?;

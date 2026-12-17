@@ -107,16 +107,18 @@ fn candidates(
                 .collect::<Result<_, _>>()?,
         );
     }
-    // Remove the last drag's diagonal transition when the pads line up again.
-    // Leave longer paths alone and check this shortcut for clearance and contacts.
+    // Refit a previously bent run in one operation. The caller rejects
+    // any candidate that would lose a contact, including a tee on the trunk.
     let a = start.unwrap_or(first);
     let b = end.unwrap_or(last);
-    let parallel_leads = matches!(t.vertices.as_slice(), [p, q, r, s]
-        if q.x.abs_diff(r.x) == q.y.abs_diff(r.y)
-        && ((a.y == b.y && p.y == q.y && r.y == s.y)
-        || (a.x == b.x && p.x == q.x && r.x == s.x)));
-    if (t.vertices.len() == 3 || parallel_leads) && a != b && (a.x == b.x || a.y == b.y) {
-        result.push(vec![a, b]);
+    if t.vertices.len() > 2 && a != b {
+        for corner in crate::gloss::corners(a, b).ok_or(EngineError::InvalidGeometry)? {
+            let mut line = vec![a, corner, b];
+            line.dedup();
+            if !result.contains(&line) {
+                result.push(line)
+            }
+        }
     }
     let starts = if let Some(moved) = start {
         paths_at_start(&t.vertices, moved)?
@@ -335,6 +337,16 @@ pub fn drag_component(
                 let mut changed = vec![component_id];
                 changed.extend(routes.iter().map(|(i, _)| state.pcb.tracks[*i].id));
                 crate::copper_lock::check(&state.pcb, &trial.pcb)?;
+                if crate::route_nodes::validate(state, &trial, &changed[1..]).is_err() {
+                    if depth == 0 {
+                        return Err(EngineError::ComponentDragBlocked(
+                            "attached track clearance",
+                        ));
+                    }
+                    depth -= 1;
+                    choice[depth] += 1;
+                    continue;
+                }
                 *state = trial;
                 return Ok(changed);
             }

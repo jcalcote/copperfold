@@ -122,6 +122,63 @@ impl DesktopApp {
     }
 
     pub(super) fn routing_properties(&mut self, ui: &mut egui::Ui, state: &ProjectState) {
+        ui.checkbox(&mut self.auto_neck, "Auto neck-down")
+            .on_hover_text(
+                "Use the minimum track width where the selected width cannot clear nearby copper.",
+            );
+        ui.collapsing("Routing favorites", |ui| {
+            let mut changed = false;
+            if let (Ok(w), Ok((d, h))) = (mm(&self.width), self.routing_via(state)) {
+                let fav = [w, d, h].map(selection::width_mm);
+                if ui
+                    .add_enabled(
+                        !self.preferences.route_favorites.contains(&fav),
+                        egui::Button::new("Save current width and via"),
+                    )
+                    .clicked()
+                {
+                    self.preferences.route_favorites.push(fav);
+                    changed = true;
+                }
+            }
+            let rules = eda_engine::checks::physical::settings(
+                state,
+                self.net.unwrap_or_default(),
+                self.layer.bit(),
+            );
+            for [w, d, h] in self.preferences.route_favorites.clone() {
+                ui.horizontal(|ui| {
+                    let valid = mm(&w).is_ok_and(|v| {
+                        v >= rules.default_track_width
+                            && rules.maximum_track_width.is_none_or(|max| v <= max)
+                    }) && dimensions(&d, &h, &rules).is_ok();
+                    if ui
+                        .add_enabled(valid, egui::Button::new(format!("{w} · Ø{d} / {h} mm")))
+                        .on_disabled_hover_text("Outside the applicable routing limits")
+                        .clicked()
+                    {
+                        self.user_width = w.clone();
+                        self.set_width_mode(WidthMode::User);
+                        self.via_diameter = d.clone();
+                        self.via_drill = h.clone();
+                        self.via_mode = WidthMode::User;
+                    }
+                    if ui
+                        .small_button("×")
+                        .on_hover_text("Remove favorite")
+                        .clicked()
+                    {
+                        self.preferences
+                            .route_favorites
+                            .retain(|f| f != &[w.clone(), d.clone(), h.clone()]);
+                        changed = true;
+                    }
+                });
+            }
+            if changed && let Err(e) = self.preferences.save() {
+                self.status = format!("Could not save routing favorites · {e}");
+            }
+        });
         if ui.button("Choose Width…  Shift+W").clicked() {
             self.choose_width();
         }

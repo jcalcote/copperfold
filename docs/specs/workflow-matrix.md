@@ -295,6 +295,13 @@ The supported junction and via drags reshape nearby connected track segments. A 
 - **Interaction.** File → Import Wizard, typed the project path, Next, inspected the named unsupported pair rule warning, Back, Next, Finish. Double-clicked PCB1.edapcb to inspect the arc, via and hatching. Design → Constraint Manager → Applicable Rules showed VCC top width 0.15/0.4/0.65 mm from Route envelope, Local and Route envelope respectively, and 0.305 mm clearance. Browse, keyboard and context alternatives, other platforms and live Altium comparison remain unverified.
 - **Open gaps.** Disposable KiCad demo imports stopped at P102 pad teardrops (complex_hierarchy), missing U1 footprint (both ecc83-pp versions), buses (interf_u) and off-board or multi-unit IC1 (multichannel_mixer). No complete import claimed for those designs.
 
+### W08-32
+
+**Size a route and revise connected copper** · Linux X11 (Xvfb), 2026-12-17. [Interactive routing](https://www.altium.com/documentation/altium-designer/pcb/routing/interactive), [shortcuts](https://www.altium.com/documentation/altium-designer/shortcut-keys/pcb-editors). [Limits](pcb-routing.md#local-routing-assistance--2026-12-17).
+
+- **Design result.** On disposable catalog_power_io the J1–J2 slide bent around fixed pads, displaced LED_A and passed attached MCP DRC. Undo restored all PCB fields except revision. Two D1 drags refitted the tracks with clean DRC. Save All and reopen reproduced identical PCB data. hug_routing verifies wide/narrow/wide draft and commit, undo, a four-via cascade and locked-tail rejection. connected_component_drag covers repeated moves, offset entries and via retention.
+- **Interaction.** Dragged the rail down in default Push, released, Ctrl+Z, Ctrl+W, opened Properties, enabled Auto neck-down and saved 0.25 / 0.6 / 0.3 mm in Routing favorites. Escape, dragged D1 by its body twice and clicked Save All. Favorite recall after restart, narrow channel and via row gestures, blocked release and alternate entries remain unverified on desktop. KiCad stores resulting tracks and vias, with no desktop gesture state imported.
+
 ### W09-01
 
 **Find open-ended PCB stubs** · Linux, 2026-12-16. [Manufacturing rules](https://www.altium.com/documentation/altium-designer/pcb/design-rule-types/manufacturing) and [board verification](https://www.altium.com/documentation/altium-designer/tutorial/verifying-board-design), public documentation.

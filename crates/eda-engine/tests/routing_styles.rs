@@ -81,6 +81,7 @@ fn route(net_id: Id) -> Command {
         })
     };
     Command::CommitRouteWithVias {
+        auto_neck: false,
         remove_antennas: false,
         loop_removal: Default::default(),
         walkaround: true,

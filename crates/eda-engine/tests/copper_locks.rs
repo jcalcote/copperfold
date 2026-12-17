@@ -104,6 +104,7 @@ fn push_respects_a_locked_via_and_either_connected_arm() {
         zero_miter: false,
         push_obstacles: true,
         push_vias: true,
+        push_first: false,
         hug_at: None,
     };
     let mut trial = s.clone();
