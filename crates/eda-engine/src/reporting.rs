@@ -92,6 +92,7 @@ pub(crate) fn set(
 }
 
 pub const DRC_RULES: &[&str] = &[
+    "DRC_PLACEMENT",
     "DRC_CLEARANCE",
     "DRC_POLYGON_CLEARANCE",
     "DRC_BOARD_KEEPOUT",

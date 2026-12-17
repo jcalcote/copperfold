@@ -528,6 +528,7 @@ fn build_power_io(starter_library: bool) -> ProjectState {
             pours: Default::default(),
             id: Id::new_v4(),
             outline: vec![at("0", "0"), at("50", "0"), at("50", "30"), at("0", "30")],
+            placement: Default::default(),
             routing: Default::default(),
             stack: vec![],
             copper_layers: 2,

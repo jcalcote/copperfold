@@ -275,14 +275,20 @@ fn build_copper(state: &ProjectState, tracks: &[eda_model::Track]) -> Vec<Copper
         } else {
             pad.layer_mask & 3
         };
-        shapes.push(Copper {
+        let land = Copper {
             clearance: pad.clearance.unwrap_or(0),
             object_id: pcb_pad.id,
             net_id: pcb_pad.net_id,
             layers: state.pcb.board.expand(layers),
             shape,
             drill: (pad.drill > 0).then_some((center, pad.drill as f64 / 2.0)),
-        });
+        };
+        if let Some(entries) = state.pcb.board.placement.inner.get(&pcb_pad.id) {
+            let sizes: Vec<_> = entries.iter().copied().filter(|(_, d)| *d > 0).collect();
+            stack_land(&mut shapes, &state.pcb.board, land, &sizes);
+        } else {
+            shapes.push(land)
+        }
     }
     let board = &state.pcb.board;
     for p in board

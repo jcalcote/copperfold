@@ -438,6 +438,18 @@ impl DesktopApp {
                 r.context_menu(|ui| {
                     if let Some(id) = self.polygons.component_context {
                         ui.menu_button("Component Actions", |ui| {
+                            self.layout_button(
+                                ui,
+                                layout_tools::Mode::Fanout,
+                                "Fanout…",
+                                Some((id, 0)),
+                            );
+                            self.layout_button(
+                                ui,
+                                layout_tools::Mode::Rooms,
+                                "Rooms and Locks…",
+                                Some((id, 0)),
+                            );
                             if ui.button("Unroute Component").clicked() {
                                 self.request_component_unroute(id);
                                 ui.close();
@@ -447,6 +459,12 @@ impl DesktopApp {
                     if let Some(id) = self.polygons.copper_context {
                         self.copper_lock_menu(ui, s, id);
                         if let Some(hit) = self.polygons.track_hit {
+                            self.layout_button(
+                                ui,
+                                layout_tools::Mode::Shield,
+                                "Shield Segment…",
+                                Some(hit),
+                            );
                             self.route_actions(ui, Some(hit));
                         }
                     }

@@ -35,14 +35,14 @@ Reviewed 2026-12-14 using only Altium’s public [PCB rule index](https://www.al
 | PCB25 | Legend versus exposed areas | Partial | DRC_SILK_MASK includes filled artwork. No alternative reference modes |
 | PCB26 | Stencil sizing | Partial | Plot and preview offsets. No standalone paste check |
 | PCB27 | Mask sizing | Partial | Plot and preview offsets feed DRC. No separate expansion violation |
-| PCB28 | Package separation | Partial | Mechanical screening and footprint exclusions only |
+| PCB28 | Package separation | Partial | DRC_PLACEMENT on same-side courtyard or fallback bounding boxes |
 | PCB29 | Allowed orientation | Gap | No per-component angle restriction |
-| PCB30 | Package height | Partial | Mechanical review only, depends on supplied bodies |
+| PCB30 | Package height | Partial | DRC_PLACEMENT compares explicit heights against room limits |
 | PCB31 | Placement net exclusions | Deferred | No placement optimizer |
 | PCB32 | Placement side restrictions | Gap | No component-side constraint |
-| PCB33 | Placement rooms | Deferred | No rooms |
+| PCB33 | Placement rooms | Partial | DRC_PLACEMENT checks member containment and exclusive rooms |
 | PCB34 | Coupled traces | Deferred | No differential routing |
-| PCB35 | Escape routing | Deferred | No automated fanout policy |
+| PCB35 | Escape routing | Partial | Explicit grouped pad offsets and via rules. Automatic planning open |
 | PCB36 | Bend style | Partial | Interactive corner modes only |
 | PCB37 | Routing layer permission | Partial | Two copper layers. No per-net restriction |
 | PCB38 | Local neck width | Gap | Track width check lacks length-limited exceptions |
@@ -165,6 +165,7 @@ Run `cargo test --workspace --locked` and `python3 scripts/verify_rule_coverage.
 | `DRC_ANNULAR_RING` | `fabrication_rules::annular_ring_equality_passes_and_smaller_rings_identify_the_vias` |
 | `DRC_ANNULAR_RING` | `rule_coverage::slot_end_controls_annular_ring` |
 | `DRC_BOARD_EDGE` | `reference_board::board_graphics_persist_plot_on_the_selected_layer_and_check_clearance` |
+| `DRC_PLACEMENT` | `placement::room_limits` |
 | `DRC_CLEARANCE` | `fabrication_rules::zero_spacing_does_not_permit_a_short` |
 | `DRC_CLEARANCE` | `net_change_eco::unnamed_identity_choice_is_reviewed_and_stale_or_skipped_rows_cannot_change_copper` |
 | `DRC_CLEARANCE` | `reference_board::board_graphics_persist_plot_on_the_selected_layer_and_check_clearance` |
@@ -247,7 +248,7 @@ Linux CI compares the reference row sets, registry, engine literals, live scenar
 
 | Declaration | Reviewed members |
 | --- | --- |
-| `Board` | `primitives fixed_copper graphics legend id outline routing stack copper_layers pours via_tenting mounting_holes` |
+| `Board` | `placement primitives fixed_copper graphics legend id outline routing stack copper_layers pours via_tenting mounting_holes` |
 | `NetClass` | `name nets` |
 | `Policy` | `classes rules profiles active` |
 | `Rule` | `name disabled class net component layer width diameter drill clearance` |
@@ -283,6 +284,6 @@ Linux CI compares the reference row sets, registry, engine literals, live scenar
 
 2026-12-16 · Generic pad arrays are construction metadata. ERC, DRC, ECO and CAM use the materialized pins, electrical lands, slots and non-plated holes. Array generation rejects touching or overlapping bounding boxes and inadequate drill margins before placement. Board rules still apply independently. See `generic::composed_pad_arrays_and_invalid_inputs` and `generic::array_slot_and_mounting_hole_reach_separate_drill_outputs`.
 
-2026-12-16 · Assembly and courtyard paths are mechanical references. The wizard clips body silk to pad and hole envelopes. Board-level courtyard DRC is open. `array_mechanical_artwork_isolated_in_cam` checks separation from electrical and drill outputs.
+2026-12-16 · Assembly and courtyard paths are mechanical references. The wizard clips body silk to pad and hole envelopes. Board-level DRC uses axis-aligned courtyard envelopes as of 2026-12-17. `array_mechanical_artwork_isolated_in_cam` checks separation from electrical and drill outputs.
 
 2026-12-16 · Track and via locks restrict editing. Locked copper participates in the same DRC, connectivity checks and manufacturing outputs as unlocked copper. See [W08-12](workflow-matrix.md#w08-12) and `copper_locks`.

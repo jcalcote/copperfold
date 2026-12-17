@@ -39,6 +39,10 @@ For each object, exercise direct placement, selection, Properties, move, reshape
 
 2026-12-17. [W08-32](../specs/workflow-matrix.md#w08-32) covers 4.1–4.4, including automatic necking, favorites, via rows, sliding and connected component moves. [W08-33](../specs/workflow-matrix.md#w08-33) covers 4.5–4.8, including local cleanup, unwinding, curved tracks, teardrops, KiCad, MCP and CAM. Follow the [routing specification](../specs/pcb-routing.md) for the supported cases and outstanding extensions in P01–P04. Phase 5 targets P06 placement and package escape.
 
+## Phase 5 · placement and package escape
+
+2026-12-17. [W08-34 through W08-36](../specs/workflow-matrix.md#w08-34) cover the P06 implementation and Linux checks. [Placement and escape](../specs/pcb-placement.md) describes 5.1–5.4 placement and channel reuse, 5.5–5.7 inner lands and package construction, 5.8–5.9 fanout and shields and 5.10 import, MCP, DRC and CAM evidence. Remaining P06 work includes direct room drawing, broader pad-stack editing, automatic escape strategies and continuous shields.
+
 ## Work order and remaining scope
 
 After the manual checks above, continue interactive routing and the remaining tasks below. Dedicated autorouting stays at P10. The [MCP route commands](../specs/mcp.md#route-legs) already let an agent supply a path, commit it and run DRC. The desktop also has a route preview. A later MCP improvement would let an agent compare candidate paths, displaced copper and new violations without editing the board. Verify that a rejected candidate leaves the revision, undo history and saved state unchanged.

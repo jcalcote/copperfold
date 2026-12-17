@@ -53,3 +53,4 @@ Each dated ADR records a decision, its reason, consequences, and the specificati
 | [0047](0047-routing-policy.md) | Resolve ordered physical rules and opt-in fabrication limits on the PCB. |
 | [0048](0048-kicad-physical-import.md) | Preserve KiCad routing preferences, inherited bounds and editable board geometry. |
 | [0049](0049-local-routing-edits.md) | Keep local routing assistance reversible and separate saved favorites from board rules. |
+| [0050](0050-placement.md) | Match channel identities and materialize package routing as editable board copper. |

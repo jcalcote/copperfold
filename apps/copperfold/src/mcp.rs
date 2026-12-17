@@ -69,6 +69,55 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
     if tool == "eda.pcb_resolve_rules" {
         properties.insert("layer".into(), layer.clone());
     }
+    if matches!(tool, "eda.package_preview" | "eda.package_create") {
+        let dim = json!({"type":"integer","minimum":0});
+        properties.insert("spec".into(),json!({"type":"object","description":"Complete preset from package_preview, with edits. Dimensions in µm.","additionalProperties":false,
+ "required":["name","family","rows","columns","width_um","length_um","pitch_um","span_um","drill_um","slot_um","exposed_um","windows","web_um"],
+ "properties":{"name":{"type":"string"},"family":{"enum":["sot","dpak","qfp","qfn","dfn","bga","pga","lga"]},"rows":dim,"columns":dim,"width_um":dim,"length_um":dim,"pitch_um":dim,"span_um":dim,"drill_um":dim,"slot_um":dim,"exposed_um":dim,"windows":dim,"web_um":dim,"omit":{"type":"array","items":{"type":"string"}}}}));
+    }
+    if tool == "eda.pcb_board_tools" {
+        let id = json!({"type":"string","format":"uuid"});
+        let ids = json!({"type":"array","uniqueItems":true,"items":id});
+        let dim = json!({"type":"integer","minimum":0});
+        let pt = json!({"type":"object","required":["x","y"],"properties":{"x":{"type":"integer"},"y":{"type":"integer"}}});
+        let make = |action: &str, mut props: Value| {
+            props["action"] = json!({"const":action});
+            let required: Vec<_> = props
+                .as_object()
+                .unwrap()
+                .keys()
+                .filter(|k| k.as_str() != "room")
+                .collect();
+            json!({"type":"object","additionalProperties":false,"required":required,"properties":props})
+        };
+        let plan = json!({"type":"object","description":"Replace board.placement. Begin with document_get. Omitted fields reset.","properties":{
+        "locked":ids,"heights_um":{"type":"object","additionalProperties":dim},"clearance_um":dim,"inner":{"type":"object","description":"Map of pad UUID to [inner layer, diameter µm] pairs."},
+        "rooms":{"type":"array","items":{"type":"object","required":["name","outline","members"],"properties":{"name":{"type":"string"},"members":ids,"max_height_um":dim,"exclude_others":{"type":"boolean"},"outline":{"type":"array","items":pt}}}}}});
+        let variants = [
+            make("configure", json!({"plan":plan})),
+            make(
+                "transform",
+                json!({"members":ids,"origin":pt,"delta":pt,"rotation":{"enum":[0,90,180,270]},"flip":{"type":"boolean"},"room":{"type":["string","null"]}}),
+            ),
+            make(
+                "replicate",
+                json!({"source":{"type":"string"},"target":{"type":"string"},"routing":{"type":"boolean"}}),
+            ),
+            make(
+                "fanout",
+                json!({"pads":ids,"layer":layer,"dx_um":{"type":"integer"},"dy_um":{"type":"integer"},"run_um":dim,"horizontal":{"type":"boolean"}}),
+            ),
+            make(
+                "thermal",
+                json!({"pad":id,"rows":dim,"columns":dim,"pitch_um":dim}),
+            ),
+            make(
+                "shield",
+                json!({"track_id":id,"segment":dim,"net":id,"offset_um":dim,"pitch_um":dim,"both":{"type":"boolean"}}),
+            ),
+        ];
+        properties.insert("spec".into(), json!({"type":"object","oneOf":variants}));
+    }
     if tool == "eda.pcb_set_routing_policy" {
         let text = json!({"type":"string","minLength":1,"maxLength":128});
         let id = json!({"type":"string","format":"uuid"});
@@ -427,6 +476,8 @@ fn definitions() -> Vec<Tool> {
         ("eda.pcb_edit_primitive","Place or replace a PCB object in native integer units. Supply object_id for edit/delete. item contains kind (pad, via, line, arc, keepout_track, keepout_arc, keepout_fill, keepout_region, cutout, slot, text, dimension, mask, paste), face (top, bottom, multi, top_overlay, bottom_overlay, mechanical), points [{x,y}], width, height, drill, optional net_id, rectangular, locked, tented [top,bottom], mask_expansion, paste_expansion. Via requires multi and net_id. Line takes 2 points. Arc takes center, radius handle, start and end rays, optional clockwise. Text takes text, rotation, mirror_x, mirror_y. Dimension takes 2 references and offset point. Mechanical cutout takes polygon vertices, slot takes endpoints and width. Keepout restrictions [tracks,vias,smd,through,copper] flags. Use null item to delete.",vec!["expected_revision","item"]),
         ("eda.pcb_set_fixed_copper","Place or replace a fixed copper fill (opposite corners) or solid region (simple open vertex list). Use native integer coordinates. Omitted net and lock default to No Net and unlocked.",vec!["expected_revision","kind","layer","vertices"]),
         ("eda.pcb_remove_fixed_copper","Remove one unlocked fill or solid region.",vec!["expected_revision","object_id"]),
+        ("eda.package_create","Generate a new editable custom part from a complete package_preview preset with user dimensions.",vec!["expected_revision","spec"]),
+        ("eda.package_preview","List footprint wizard presets or generate a custom library part by supplying a preset as spec.",vec![]),("eda.pcb_board_tools","Placement and package routing. spec uses action tag, UUID members, native x/y coordinates and µm dimensions. See docs/specs/pcb-placement.md.",vec!["expected_revision","spec"]),
         ("eda.pcb_set_routing_policy","Replace board.routing from document_get. Whole µm, ranges [min,preferred,max]. First matching row per cell, null inherits. Omitted collections cleared.",vec!["expected_revision","policy"]),
         ("eda.pcb_resolve_rules","Read effective constraints in native units, matching rule names and profile for one PCB net and layer.",vec!["net_id","layer"]),
         ("eda.pcb_set_stack","Set ordered stack from top to bottom. Rows: layer (top_copper, inner_1 through inner_62, bottom_copper), name, copper_um, dielectric_um (below, zero on bottom), material, dk_milli, optional plane net UUID.",vec!["expected_revision","stack"]),
@@ -557,6 +608,16 @@ impl EdaMcp {
             return Err("Missing item (explicit null required for deletion)".into());
         }
         let response = match name {
+ "eda.package_create"=>{
+ let spec=serde_json::from_value(args.remove("spec").ok_or("missing spec")?).map_err(|e|e.to_string())?;
+ let part=eda_engine::library::packages::generate(&spec).map_err(|e|e.to_string())?;
+ self.client.execute(arg_revision(&mut args)?,Command::SaveCustomPart{part:Box::new(part),previous:None})
+ },
+ "eda.package_preview"=>{
+ use eda_engine::library::packages;
+ let out=if let Some(raw)=args.remove("spec"){let spec=serde_json::from_value(raw).map_err(|e|e.to_string())?;json!({"part":packages::generate(&spec).map_err(|e|e.to_string())?})}else{json!({"presets":packages::FAMILIES.map(|f|f.preset())})};
+ return Ok(CallToolResult::structured(out))
+ },
  "eda.generic_preview"=>{
     let spec:eda_engine::generic::Spec=serde_json::from_value(args.remove("spec").ok_or("missing spec")?).map_err(|e|e.to_string())?;
     spec.validate().map_err(|e|e.to_string())?;
@@ -715,7 +776,7 @@ impl EdaMcp {
                     "eda.pcb_move_board_edge" => "move_board_edge",
                     "eda.pcb_edit_primitive"=>"edit_primitive","eda.pcb_set_fixed_copper"=>"set_fixed_copper",
                     "eda.pcb_remove_fixed_copper"=>"remove_fixed_copper",
-                    "eda.pcb_set_routing_policy"=>"set_routing_policy","eda.pcb_set_stack"=>"set_stack","eda.pcb_set_polygons"=>"set_polygons",
+                    "eda.pcb_board_tools"=>"board_tools","eda.pcb_set_routing_policy"=>"set_routing_policy","eda.pcb_set_stack"=>"set_stack","eda.pcb_set_polygons"=>"set_polygons",
                     "eda.pcb_set_board_outline" => "set_board_outline",
                     "eda.pcb_move_board" => "move_board",
                     "eda.pcb_set_via_drills" => "set_via_drills",

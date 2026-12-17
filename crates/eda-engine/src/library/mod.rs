@@ -6,6 +6,7 @@ mod easyeda;
 pub(crate) mod kicad;
 mod librepcb;
 mod official;
+pub mod packages;
 mod registry;
 pub(crate) mod sexpr;
 

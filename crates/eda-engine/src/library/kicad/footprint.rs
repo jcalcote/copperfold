@@ -924,6 +924,7 @@ pub(super) fn footprint(fp: &Node, owner: &str, notices: &mut Vec<String>) -> Re
                     vertices,
                 });
             }
+            "locked" => (), // Position lock belongs to the placed board instance.
             _ => bail!("unsupported footprint feature {tag}"),
         }
     }

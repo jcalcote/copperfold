@@ -34,6 +34,8 @@ pub struct BoardGraphic {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Board {
+    #[serde(default, skip_serializing_if = "crate::placement::Plan::empty")]
+    pub placement: crate::placement::Plan,
     #[serde(default, skip_serializing_if = "crate::routing::Policy::empty")]
     pub routing: crate::routing::Policy,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

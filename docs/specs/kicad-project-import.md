@@ -1,5 +1,7 @@
 # KiCad project import
 
+2026-12-17 · Preserve board footprint position locks on the placed component. [W08-34](workflow-matrix.md#w08-34) checks a disposable Dual import and repeated channel identity. Native room membership, height limits, per-pad inner diameter recipes, fanout recipes and shield associations are not inferred from KiCad placement or routing. Existing physical tracks and vias retain their normal import rules.
+
 Altium's Import Wizard scans related schematic and PCB files, reports problems, presents the proposed output project and preserves the links between schematic and board components. The Copperfold target is an editable native project in a new destination. The original KiCad project supplies the reference for comparisons before and after native save/reopen. Public reference reviewed 2026-12-13. [Altium KiCad import](https://www.altium.com/documentation/altium-designer/design-tools-interfacing/kicad-import)
 
 ## Reading a saved design

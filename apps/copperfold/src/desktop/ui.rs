@@ -56,6 +56,7 @@ mod active_bar;
 mod designators;
 mod documents;
 mod layer_sets;
+mod layout_tools;
 mod panes;
 mod route_display;
 mod route_edit;
@@ -452,6 +453,8 @@ pub struct DesktopApp {
     slide_mode: ConflictMode,
     routing_mode: ConflictMode,
     unwind: route_edit::Front,
+    layout_tools: Option<layout_tools::Layout>,
+    package_wizard: Option<layout_tools::Wizard>,
     route_edit: Option<route_edit::Edit>,
     radius_mm: f64,
     auto_neck: bool,
@@ -707,6 +710,8 @@ impl DesktopApp {
             slide_mode: ConflictMode::Push,
             routing_mode: ConflictMode::Push,
             unwind: Default::default(),
+            layout_tools: None,
+            package_wizard: None,
             route_edit: None,
             radius_mm: 0.5,
             auto_neck: false,
@@ -1608,6 +1613,11 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                 }
             });
             ui.menu_button("Design", |ui| {
+ if active&&self.tab==Tab::Pcb{self.layout_button(ui,layout_tools::Mode::Lands,"Pad Stacks…",None);}
+ if active && self.tab==Tab::Pcb {ui.menu_button("Rooms",|ui|{
+ self.layout_button(ui,layout_tools::Mode::Rooms,"Define Rooms…",None);
+ self.layout_button(ui,layout_tools::Mode::Move,"Move Room or Selection…",None);
+ self.layout_button(ui,layout_tools::Mode::Copy,"Copy Room Formats…",None);});}
                 self.hierarchy_menu(ui);
                 if active && self.tab.is_schematic() && ui.button(&pcb_update).clicked() {
                     self.propose();
@@ -1666,6 +1676,8 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
             });
             if active && self.tab == Tab::Pcb {
                 ui.menu_button("Route", |ui| {
+ self.layout_button(ui,layout_tools::Mode::Fanout,"Fanout…",None);
+ self.layout_button(ui,layout_tools::Mode::Thermal,"Thermal Via Array…",None);
                     ui.menu_button("Un-Route", |ui| {
                         if ui.button("All").clicked(){
                             self.reset_editor_interaction();
@@ -1725,7 +1737,10 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                     }
                 });
             }
-            ui.menu_button("Tools", |ui| { if active && self.tab.is_schematic() && self.documents.hierarchy.compiled.is_none(){if ui.button("Normalize Symbol Fills…").clicked(){self.edit_styles(None);ui.close();} self.recover_menu(ui);}
+            ui.menu_button("Tools", |ui| {
+ if active && self.component_editor.is_none() && ui.button("Footprint Wizard…").clicked(){self.package_wizard=Some(layout_tools::Wizard(eda_engine::library::packages::Family::Bga.preset(),String::new()));ui.close();}
+ if active&&self.tab==Tab::Pcb{self.layout_button(ui,layout_tools::Mode::Shield,"Via Stitching / Shielding…",None);}
+ if active && self.tab.is_schematic() && self.documents.hierarchy.compiled.is_none(){if ui.button("Normalize Symbol Fills…").clicked(){self.edit_styles(None);ui.close();} self.recover_menu(ui);}
                 if active&&self.tab==Tab::Pcb{self.teardrop_menu(ui);ui.menu_button("Polygon Pours",|ui|self.polygon_tools(ui));}
                 if self.tab.is_schematic() && active {
                     ui.menu_button("Annotation", |ui| {
@@ -4197,6 +4212,7 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                 self.grid,
                 self.dragging,
             );
+            self.paint_rooms(&painter, &state, &view);
             self.paint_unwind(&painter, &state, &view);
             if !self.primitive.placing
                 && !self.placing_fixed()
@@ -5526,6 +5542,8 @@ impl DesktopApp {
 
     fn editor_keys(&mut self, ui: &mut egui::Ui) {
         if self.size_picker.is_some()
+            || self.layout_tools.is_some()
+            || self.package_wizard.is_some()
             || self.route_edit.is_some()
             || self.unlock_copper.is_some()
             || self.unroute_pending.is_some()
@@ -6027,6 +6045,8 @@ impl eframe::App for DesktopApp {
         self.simulation_window(ui.ctx());
         self.close_dialog(ui.ctx());
         self.save_layout_dialog(ui.ctx());
+        self.layout_dialog(ui.ctx());
+        self.package_dialog(ui.ctx());
         self.route_edit_dialog(ui.ctx());
         self.size_dialog(ui.ctx());
         self.unlock_dialog(ui.ctx());
@@ -7548,6 +7568,15 @@ fn draw_pcb_components(
         .copied()
         .map(|shape| (shape.object_id, shape))
         .collect();
+    for id in state.pcb.board.placement.inner.keys() {
+        if let Some(c) = by_id.get_mut(id)
+            && let Some(active) = shapes
+                .iter()
+                .find(|x| x.object_id == *id && x.layers & options.active.bit() != 0)
+        {
+            c.shape = active.shape;
+        }
+    }
     for o in &state.pcb.board.primitives {
         if let Some((_, diameter)) = o.lands_um.iter().find(|(l, _)| *l == options.active)
             && let Some(c) = by_id.get_mut(&o.id)

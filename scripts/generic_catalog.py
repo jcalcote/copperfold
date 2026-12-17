@@ -59,6 +59,10 @@ def footprint(p):
         if drill:
             shapes += f'<circle cx="{x}" cy="{y}" r="{drill/2}" fill="#23364b" stroke="none"/>'
         shapes += text(x,y,n,min(w,h)*.39,"white" if drill else "#211c1b")
+    for window in p.get("windows", []):
+        w, h = window["width"]*k, window["height"]*k
+        x, y = window["position"]["x"]*k, -window["position"]["y"]*k
+        shapes += f'<rect x="{x-w/2}" y="{y-h/2}" width="{w}" height="{h}" fill="#d7e0e9" stroke="none"/>'
     for width, pts in p["legend"]:
         pts = [(x,-y) for x,y in pts]
         bounds.extend((x*k,y*k) for x,y in pts)
@@ -121,6 +125,10 @@ def render(data):
         rows.append(f'<article id="{f["key"]}"><small>{f["group"]} / {f["key"]}</small>'
                     f'<h2>{escape(f["name"])}</h2><section>{figures}</section>'
                     f'<p>{pins}</p><footer>{links}</footer></article>')
+    for package in data["packages"]:
+        rows.append(f'<article class="package"><small>Footprint Wizard / example</small>'
+                    f'<h2>{package["name"]}</h2><section class="pcb">{footprint(package)}</section>'
+                    f'<p>{len(package["pads"])} pads · {len(package["windows"])} paste windows</p></article>')
     groups = {}
     for pkg in data["patterns"]:
         groups.setdefault(pattern_family(pkg), []).append(pkg)

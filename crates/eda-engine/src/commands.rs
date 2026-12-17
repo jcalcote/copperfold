@@ -331,6 +331,9 @@ pub enum Command {
         edge_index: usize,
         position: Coordinate,
     },
+    BoardTools {
+        spec: crate::placement::Action,
+    },
     SetRoutingPolicy {
         policy: eda_model::routing::Policy,
     },
@@ -1123,6 +1126,7 @@ impl Engine {
                 "Board cutouts must stay inside the outline and cannot touch each other",
             ));
         }
+        crate::placement::guard(&self.state, &mut next)?;
         next.pcb
             .board
             .routing
@@ -2840,6 +2844,10 @@ fn apply_with_options(
             )
             .ok_or(EngineError::InvalidGeometry)?;
             Ok((vec![state.pcb.board.id], vec![state.pcb.id], vec![]))
+        }
+        Command::BoardTools { spec } => {
+            let ids = crate::placement::apply(state, &spec)?;
+            Ok((ids, vec![state.pcb.id], vec![]))
         }
         Command::SetRoutingPolicy { policy } => {
             policy

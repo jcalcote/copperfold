@@ -4,7 +4,7 @@ use eda_model::PadShape;
 use eframe::egui;
 use egui::{DragValue, Ui};
 
-fn mm(ui: &mut Ui, label: &str, n: &mut u32) {
+pub(super) fn mm(ui: &mut Ui, label: &str, n: &mut u32) {
     ui.label(label);
     let mut v = f64::from(*n) / 1000.;
     if ui
@@ -19,7 +19,7 @@ fn mm(ui: &mut Ui, label: &str, n: &mut u32) {
         *n = (v * 1000.).round() as u32;
     }
 }
-fn offset(ui: &mut Ui, label: &str, n: &mut i32) {
+pub(super) fn offset(ui: &mut Ui, label: &str, n: &mut i32) {
     ui.label(label);
     let mut v = f64::from(*n) / 1000.;
     if ui

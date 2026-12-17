@@ -10,6 +10,7 @@ These specifications turn the Altium Designer clone goal into observable behavio
 | [Schematic wiring](schematic-wiring.md) | Implemented subset | Wire modes, segment selection, anchored edits, cleanup and recovery. |
 | [Layer stack](layer-stack.md) | Implemented subset | Multilayer editing, planes, via types, drill programs and transmission line estimates. |
 | [PCB physical rules](physical-rules.md) | Implemented subset | Net classes, routing priorities, fabrication profiles and applicable constraints. |
+| [PCB placement and package escape](pcb-placement.md) | Implemented subset | Placement, room copies, generated parts, pad stacks, thermal vias, fanout and shielding. |
 | [Interactive PCB routing](pcb-routing.md) | Implemented subset | Track and via sizing, pushing, locks, route cleanup, un-routing and the [0.5.0 PCB plan](../plans/pcb-0.5.md). |
 | [PCB graphics](board-graphics.md) | Implemented subset | Place, edit and plot artwork on both faces. |
 | [Project version control](version-control.md) | Implemented subset | Local Git, visual revision review, recovery, branches and manufacturing releases. |

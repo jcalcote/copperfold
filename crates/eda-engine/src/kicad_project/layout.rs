@@ -233,6 +233,9 @@ pub fn convert_project(path: &Path) -> Result<(ProjectState, Conversion)> {
             .find(|c| c.designator == name)
             .with_context(|| format!("Missing PCB component {name}"))?;
         ensure!(placed.insert(c.id), "Duplicate placement {name}");
+        if copper_locked(fp)? {
+            board.board.placement.locked.push(c.id);
+        }
         c.position = position;
         c.rotation = angle(at.atom(3).unwrap_or("0"))?;
         c.bottom = fp.value("layer")? == "B.Cu";

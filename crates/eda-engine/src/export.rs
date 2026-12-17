@@ -183,12 +183,13 @@ fn items_for_layer(state: &ProjectState, layer: &str) -> Vec<Item> {
         eda_model::Layer::bit,
     );
     // The common barrel and its larger annuli form a single CAM flash per foil.
-    if state
-        .pcb
-        .board
-        .stack
-        .iter()
-        .any(|r| r.via_types.iter().any(|v| !v.lands_um.is_empty()))
+    if !state.pcb.board.placement.inner.is_empty()
+        || state
+            .pcb
+            .board
+            .stack
+            .iter()
+            .any(|r| r.via_types.iter().any(|v| !v.lands_um.is_empty()))
         || state
             .pcb
             .board
@@ -205,6 +206,39 @@ fn items_for_layer(state: &ProjectState, layer: &str) -> Vec<Item> {
         shapes.retain(|c| {
             !stacked.contains(&c.object_id) || c.layers & bit == 0 || seen.insert(c.object_id)
         });
+    }
+    // Preserve the drilled barrel and clearance envelope in the editor. Suppress
+    // a flash only on explicitly requested, provably unconnected inner foils.
+    if bit > 2 && !state.pcb.board.placement.inner.is_empty() {
+        let b = &state.pcb.board;
+        if b.pours.polygons.is_empty()
+            && b.fixed_copper.is_empty()
+            && b.graphics.is_empty()
+            && b.primitives.is_empty()
+            && state
+                .footprints
+                .footprints
+                .iter()
+                .all(|f| f.details.copper.is_empty())
+        {
+            let omit: std::collections::HashSet<_> = shapes
+                .iter()
+                .filter(|c| {
+                    c.layers & bit != 0
+                        && b.placement
+                            .inner
+                            .get(&c.object_id)
+                            .is_some_and(|v| v.iter().any(|(l, d)| l.bit() == bit && *d == 0))
+                        && !shapes.iter().any(|x| {
+                            x.layers & bit != 0
+                                && x.object_id != c.object_id
+                                && crate::geometry::separation(c.shape, x.shape) <= 0.
+                        })
+                })
+                .map(|c| c.object_id)
+                .collect();
+            shapes.retain(|c| !omit.contains(&c.object_id));
+        }
     }
     let shapes = if layer.ends_with("mask") {
         let rules = crate::checks::constraints(state);

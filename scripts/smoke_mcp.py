@@ -151,6 +151,24 @@ def main():
         assert "layer" in schemas["eda.pcb_resolve_rules"]["required"]
         pcb_id = next(doc["id"] for doc in project_result["result"]["documents"] if doc["kind"] == "pcb")
         board = call("eda.document_get", {"document_id": pcb_id})["result"]
+        presets = call("eda.package_preview", {})["presets"]
+        assert len(presets) == 8
+        bga = next(item for item in presets if item["family"] == "bga")
+        sample = call("eda.package_preview", {"spec": bga})["part"]
+        assert len(sample["footprint"]["pads"]) == 36
+        created = call("eda.package_create", dict(expected_revision=revision, spec=bga))
+        assert created["error_code"] is None, created
+        revision = created["project_revision"]
+        edit = "eda.pcb_board_tools"
+        assert schemas[edit]["properties"]["spec"]["type"] == "object"
+        variants = schemas[edit]["properties"]["spec"]["oneOf"]
+        assert {v["properties"]["action"]["const"] for v in variants} == {
+            "configure", "transform", "replicate", "fanout", "thermal", "shield"}
+        for gap in [100, 0]:
+            result = call(edit, dict(expected_revision=revision,
+                                     spec=dict(action="configure", plan=dict(clearance_um=gap))))
+            assert result["error_code"] is None, result
+            revision = result["project_revision"]
         test_policy = dict(rules=[dict(name="Local", width=[None, 230, None]),
                                   dict(name="Bounds", width=[180, None, 500])])
         changed = call(setter, dict(expected_revision=revision, policy=test_policy))

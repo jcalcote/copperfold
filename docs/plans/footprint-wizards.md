@@ -40,6 +40,8 @@ Each family should collect only relevant dimensions, preview the complete footpr
 
 ### M3b · Remaining package families and library entry
 
+2026-12-17 · [W08-35](../specs/workflow-matrix.md#w08-35) covers eight starting patterns, editable dimensions, omitted grid sites, slots, stencil windows, upper-left numbering checks, atlas examples and project library creation. Remaining items below include staggered patterns, leadless carriers, edge connectors, full asymmetric geometry checks and standalone library context access.
+
 - [ ] Finish any carried-over rows above. Add SOT and DPAK, then QFP, QFN and DFN with appropriate exposed-pad options.
 - [ ] Add BGA, PGA and LGA, including staggered variants where applicable. Cover edge connectors and leadless chip carriers. Test a deliberately asymmetric example per family to catch mirrored numbering.
 - [ ] Add the PCB footprint library editor's **Tools → Footprint Wizard** and matching context entry. Verify creation without a schematic instance, naming, destination, cancel and reuse. Track remaining differences against Altium's pattern list.
