@@ -124,6 +124,10 @@ impl DesktopApp {
                         let mut enabled = !self.diagnostics.omitted_batch_rules.contains(rule);
                         let unset = settings.as_ref().is_some_and(|settings| {
                             !eda_engine::reporting::has_limit(settings, rule)
+                                && !self
+                                    .state
+                                    .as_ref()
+                                    .is_some_and(|s| s.pcb.board.routing.has_limit(rule))
                         });
                         let title = rule
                             .trim_start_matches("DRC_")
@@ -203,9 +207,13 @@ impl DesktopApp {
                         .iter()
                         .filter(|&&r| {
                             self.diagnostics.omitted_batch_rules.contains(r)
-                                || limits
-                                    .as_ref()
-                                    .is_some_and(|l| !eda_engine::reporting::has_limit(l, r))
+                                || limits.as_ref().is_some_and(|l| {
+                                    !eda_engine::reporting::has_limit(l, r)
+                                        && !self
+                                            .state
+                                            .as_ref()
+                                            .is_some_and(|s| s.pcb.board.routing.has_limit(r))
+                                })
                         })
                         .count()
                 } else {
@@ -340,6 +348,7 @@ impl DesktopApp {
                 ),
             );
         }
+        let mut edit = None;
         let mut jump = None;
         egui::ScrollArea::vertical().show(ui, |ui| {
             for (index, finding) in report.findings.iter().enumerate() {
@@ -374,6 +383,19 @@ impl DesktopApp {
                     }
                     ui.add_enabled_ui(fresh, |ui| {
                         ui.horizontal_wrapped(|ui| {
+                            if let Some((_, tail)) = finding.explanation.split_once(" · Rule #")
+                                && let Some(row) = tail
+                                    .split_whitespace()
+                                    .next()
+                                    .and_then(|s| s.parse::<usize>().ok())
+                                && ui.button("Edit Rule").clicked()
+                            {
+                                edit = Some((0, row.saturating_sub(1)))
+                            } else if finding.explanation.contains(" · Profile · ")
+                                && ui.button("Edit Profile").clicked()
+                            {
+                                edit = Some((2, 0))
+                            }
                             if ui.button("Locate violation").clicked() {
                                 jump = Some((finding.clone(), None));
                             }
@@ -397,6 +419,11 @@ impl DesktopApp {
                 });
             }
         });
+        if let Some((tab, row)) = edit {
+            self.physical_ui.tab = tab;
+            self.physical_ui.row = row;
+            self.show_constraints = true;
+        }
         if let Some((finding, target)) = jump {
             self.locate_finding(check, &finding, target);
         }

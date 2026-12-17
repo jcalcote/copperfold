@@ -135,7 +135,16 @@ pub(crate) fn obstructs(s: &ProjectState, c: Copper, rules: &eda_model::RuleSett
             return false;
         }
         let ring = outline(item);
-        gap(&ring, c.shape) < rules.copper_clearance.max(c.clearance).max(1) as f64
+        gap(&ring, c.shape)
+            < crate::checks::physical::gap(
+                &s.pcb,
+                c.net_id,
+                item.net_id,
+                item.bit(),
+                rules.copper_clearance.max(c.clearance),
+            )
+            .0
+            .max(1) as f64
             || c.drill.is_some_and(|(p, r)| {
                 gap(&ring, Shape::Circle(p, r)) < rules.drill_copper_clearance as f64
             })

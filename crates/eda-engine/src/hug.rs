@@ -179,7 +179,15 @@ impl Scene {
             obstacles.push(Obstacle {
                 id: object_id,
                 shape,
-                gap: rad + rules.copper_clearance.max(clearance) as f64,
+                gap: rad
+                    + crate::checks::physical::gap(
+                        &state.pcb,
+                        Some(track.net_id),
+                        net_id,
+                        layer,
+                        rules.copper_clearance.max(clearance),
+                    )
+                    .0 as f64,
                 movable: movable.contains(&object_id),
             });
             if let Some((p, r)) = drill {
@@ -202,7 +210,15 @@ impl Scene {
                 obstacles.push(Obstacle {
                     id: f.id,
                     shape: Shape::Capsule(a.into(), b.into(), 0.),
-                    gap: rad + rules.copper_clearance as f64,
+                    gap: rad
+                        + crate::checks::physical::gap(
+                            &state.pcb,
+                            Some(track.net_id),
+                            f.net_id,
+                            layer,
+                            rules.copper_clearance,
+                        )
+                        .0 as f64,
                     movable: false,
                 });
             }

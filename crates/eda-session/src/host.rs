@@ -347,6 +347,32 @@ fn dispatch_editor(
             }
         }
         Operation::HistoryGet => Response::ok(request.request_id, revision, engine.undo_tip()),
+        Operation::ResolveRules { net_id, layer } => {
+            let s = engine.snapshot();
+            if !s.pcb.nets.iter().any(|n| n.id == net_id) || !s.pcb.board.layers().contains(&layer)
+            {
+                Response::error(
+                    request.request_id,
+                    revision,
+                    "UnknownId",
+                    "unknown PCB net or layer",
+                )
+            } else {
+                let policy = &s.pcb.board.routing;
+                let r = eda_engine::checks::physical::resolve(
+                    s,
+                    net_id,
+                    layer.bit(),
+                    &eda_engine::checks::constraints(s),
+                );
+                let name = |i: Option<usize>| i.map(|i| &policy.rules[i].name);
+                Response::ok(
+                    request.request_id,
+                    revision,
+                    serde_json::json!({"settings":r.settings,"profile":policy.profile(),"overrides":{"width":name(r.width),"clearance":name(r.clearance),"diameter":name(r.diameter),"drill":name(r.drill)}}),
+                )
+            }
+        }
         Operation::DocumentGet { document_id } => {
             match queries::document_get(engine.snapshot(), document_id) {
                 Some(value) => Response::ok(request.request_id, revision, value),

@@ -30,6 +30,7 @@ mod net_tools;
 mod object_list;
 mod offline;
 mod pad_arrays;
+mod physical;
 mod placement;
 mod polygons;
 mod primitive;
@@ -490,6 +491,7 @@ pub struct DesktopApp {
     show_status: bool,
     show_schematic_grid: bool,
     show_constraints: bool,
+    physical_ui: physical::Editor,
     show_components: bool,
     show_view_configuration: bool,
     view_top_copper: bool,
@@ -740,6 +742,7 @@ impl DesktopApp {
             show_status: true,
             show_schematic_grid: true,
             show_constraints: false,
+            physical_ui: Default::default(),
             show_components: true,
             show_view_configuration: true,
             view_top_copper: true,
@@ -1364,6 +1367,14 @@ impl DesktopApp {
             return;
         }
         self.layer = target;
+        if !self.picked_width
+            && self
+                .state
+                .as_ref()
+                .is_some_and(|s| !s.pcb.board.routing.empty())
+        {
+            self.set_width_mode(self.width_mode);
+        }
     }
 
     fn menu(&mut self, ui: &mut egui::Ui) {
@@ -1981,12 +1992,7 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
         let Some(state) = self.state.clone() else {
             return;
         };
-        let mut open = self.show_constraints;
-        egui::Window::new("Constraint Manager")
-            .open(&mut open)
-            .default_width(500.0)
-            .show(ui.ctx(), |ui| self.constraint_editor(ui, &state));
-        self.show_constraints = open;
+        self.physical_manager(ui.ctx(), state);
     }
 
     fn view_settings(&mut self, ui: &mut egui::Ui) {

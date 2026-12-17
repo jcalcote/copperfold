@@ -252,7 +252,17 @@ fn build(s: &ProjectState) -> Vec<Island> {
     for z in &zones {
         let Zone::Pour(net) = z.zone else { continue };
         let bit = z.bit();
-        let clearance = rules.copper_clearance.max(z.clearance) as f64;
+        let spacing = |other| {
+            crate::checks::physical::gap(
+                pcb,
+                Some(net),
+                other,
+                bit,
+                rules.copper_clearance.max(z.clearance),
+            )
+            .0 as f64
+        };
+        let clearance = spacing(None);
         let mut body = if z.pattern.mode == eda_model::pcb::PourMode::Solid {
             board.overlay(&ring(&z.outline), Intersect, FillRule::NonZero)
         } else {
@@ -267,7 +277,7 @@ fn build(s: &ProjectState) -> Vec<Island> {
             let distance = if net == island.net {
                 0.
             } else {
-                clearance.max(
+                spacing(Some(island.net)).max(
                     zones
                         .iter()
                         .find(|p| p.id == island.polygon)
@@ -304,7 +314,7 @@ fn build(s: &ProjectState) -> Vec<Island> {
         {
             cuts.extend(offset(
                 &vec![vec![ring(&r.points)]],
-                clearance + r.width as f64 / 2.,
+                spacing(r.net) + r.width as f64 / 2.,
             ));
         }
         for h in &geometry::nonplated_holes(s) {
@@ -314,7 +324,7 @@ fn build(s: &ProjectState) -> Vec<Island> {
             )]);
         }
         for c in all.iter().filter(|c| c.layers & bit != 0) {
-            let gap = clearance.max(c.clearance as f64);
+            let gap = spacing(c.net_id).max(c.clearance as f64);
             if c.net_id != Some(net) {
                 cuts.push(vec![envelope(c.shape, gap)]);
                 if let Some((p, r)) = c.drill {
@@ -495,7 +505,15 @@ pub(crate) fn clearance_errors(
             .map(|c| {
                 envelope(
                     c.shape,
-                    (rules.copper_clearance.max(z.clearance).max(c.clearance) - 1).max(0) as f64,
+                    (crate::checks::physical::gap(
+                        &s.pcb,
+                        Some(net),
+                        c.net_id,
+                        z.bit(),
+                        rules.copper_clearance.max(z.clearance).max(c.clearance),
+                    )
+                    .0 - 1)
+                        .max(0) as f64,
                 )
             })
             .collect();

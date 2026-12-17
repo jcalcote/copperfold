@@ -1,9 +1,6 @@
 //! Interactive routing size choices. A via choice belongs to the next transition.
 use super::*;
-use eda_engine::{
-    RouteVia,
-    checks::{constraints, via},
-};
+use eda_engine::{RouteVia, checks::via};
 use eda_model::units::parse_length;
 use route_pick::WidthMode;
 
@@ -54,7 +51,11 @@ impl DesktopApp {
     }
 
     pub(super) fn routing_via(&self, state: &ProjectState) -> Result<(i64, i64), String> {
-        let rules = constraints(state);
+        self.via_on(state, self.layer.bit())
+    }
+    fn via_on(&self, state: &ProjectState, mask: u64) -> Result<(i64, i64), String> {
+        let rules =
+            eda_engine::checks::physical::settings(state, self.net.unwrap_or_default(), mask);
         let source = match self.via_mode {
             WidthMode::Minimum => via::SizeMode::Minimum,
             WidthMode::Preferred => via::SizeMode::Preferred,
@@ -86,7 +87,13 @@ impl DesktopApp {
         }) {
             return Ok(None);
         }
-        let (diameter, drill) = self.routing_via(state)?;
+        let (diameter, drill) = self.via_on(
+            state,
+            state
+                .pcb
+                .board
+                .expand(state.pcb.board.transition(self.layer, target)),
+        )?;
         Ok(Some(RouteVia {
             diameter: selection::width_mm(diameter),
             drill: selection::width_mm(drill),
@@ -173,7 +180,11 @@ impl DesktopApp {
         if self.tab != Tab::Pcb || self.tool != Tool::Route {
             return;
         }
-        let rules = constraints(s);
+        let rules = eda_engine::checks::physical::settings(
+            s,
+            self.net.unwrap_or_default(),
+            self.layer.bit(),
+        );
         let mut apply = false;
         let mut cancel = false;
         let dialog = egui::Modal::new(egui::Id::unique("routing size")).show(ctx, |ui| {
@@ -181,8 +192,7 @@ impl DesktopApp {
             let result = match &mut picker {
                 Picker::Width(value) => {
                     ui.heading("Choose Width");
-                    let min =
-                        eda_engine::checks::route_width(s, self.net.unwrap_or_default(), &rules);
+                    let min = rules.default_track_width;
                     let max = rules.maximum_track_width;
                     ui.label(format!(
                         "Minimum {} mm{}",

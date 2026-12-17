@@ -34,6 +34,10 @@ pub enum Operation {
         expected_revision: ProjectRevision,
     },
     RedoTip,
+    ResolveRules {
+        net_id: Id,
+        layer: eda_model::Layer,
+    },
     DocumentGet {
         document_id: Id,
     },

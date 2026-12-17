@@ -91,7 +91,15 @@ pub fn validate(rules: &RuleSettings, diameter: i64, drill: i64) -> Result<(), E
 
 pub(super) fn inspect(state: &ProjectState, rules: &RuleSettings, findings: &mut Vec<Finding>) {
     for via in &state.pcb.vias {
-        if let Some((actual, required, why)) = violation(rules, via.diameter, via.drill) {
+        let effective = super::physical::resolve(
+            state,
+            via.net_id,
+            state.pcb.board.expand(via.layer_mask),
+            rules,
+        );
+        if let Some((actual, required, why)) =
+            violation(&effective.settings, via.diameter, via.drill)
+        {
             let mut hit = measured_finding(
                 "DRC_ROUTING_VIA_STYLE",
                 state.pcb.id,
@@ -99,6 +107,15 @@ pub(super) fn inspect(state: &ProjectState, rules: &RuleSettings, findings: &mut
                 actual as f64,
                 required,
                 why,
+            );
+            super::physical::explain(
+                &mut hit,
+                &state.pcb,
+                if why.contains("drill") {
+                    effective.drill
+                } else {
+                    effective.diameter
+                },
             );
             hit.position = Some(via.position);
             findings.push(hit);

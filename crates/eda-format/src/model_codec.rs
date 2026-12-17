@@ -234,7 +234,7 @@ fn known_fields(kind: u8, stream: &str, tag: u16) -> Option<&'static [u16]> {
         (1, "Main", 4) => Some(&[1, 2, 3]),
         (1, "Main", 5) => Some(&[1, 2, 3, 4, 5, 6, 7]),
         (1, "Main", 6) => Some(&[1, 2, 3]),
-        (2, "Board/Data", 40) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]),
+        (2, "Board/Data", 40) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]),
         (2, "Board/Data", 49) => Some(&[1, 2, 3, 4, 5]),
         (2, "Board/Data", 48) => Some(&[1, 2, 3, 4, 5]),
         (2, "Components/Data", 41) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]),
@@ -1367,6 +1367,19 @@ pub fn encode_pcb(model: &Pcb) -> Result<NativeDocument, FormatError> {
     }
     stream_mut(&mut doc, "Board/Data").push(record(40, model.board.id, {
         let mut fields = vec![points(1, &model.board.outline)?, small(2, 1)];
+        model
+            .board
+            .routing
+            .validate(model)
+            .map_err(|e| FormatError::Invalid(e.into()))?;
+        if !model.board.routing.empty() {
+            fields.push(field(
+                11,
+                5,
+                serde_json::to_vec(&model.board.routing)
+                    .map_err(|e| FormatError::Invalid(e.to_string()))?,
+            ));
+        }
         if !model.board.stack.is_empty() {
             fields.push(field(
                 10,
@@ -1627,6 +1640,11 @@ pub fn decode_pcb(doc: &NativeDocument) -> Result<Pcb, FormatError> {
         .map_err(|e| FormatError::Invalid(e.to_string()))?
         .unwrap_or_default();
     let board = Board {
+        routing: optional(board_rows[0], 11, 5)?
+            .map(serde_json::from_slice)
+            .transpose()
+            .map_err(|e| FormatError::Invalid(e.to_string()))?
+            .unwrap_or_default(),
         primitives: optional(board_rows[0], 9, 5)?
             .map(serde_json::from_slice)
             .transpose()
@@ -1816,6 +1834,10 @@ pub fn decode_pcb(doc: &NativeDocument) -> Result<Pcb, FormatError> {
         vias,
         applied_constraints,
     };
+    pcb.board
+        .routing
+        .validate(&pcb)
+        .map_err(|e| FormatError::Invalid(e.into()))?;
     if !pcb.valid_stack() {
         return Err(FormatError::Invalid("Invalid layer stack".into()));
     }

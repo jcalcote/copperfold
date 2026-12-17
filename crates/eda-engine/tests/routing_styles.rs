@@ -329,6 +329,38 @@ fn blind_and_buried_route_is_drilled_by_physical_span() {
     };
     legs[1].layer = Layer::Inner(1);
     legs[2].layer = Layer::Inner(2);
+    let mut restricted = s.clone();
+    restricted.pcb.board.routing.active = Some("Mechanical".into());
+    restricted
+        .pcb
+        .board
+        .routing
+        .profiles
+        .push(eda_model::routing::Profile {
+            name: "Mechanical".into(),
+            width: 100,
+            clearance: 100,
+            drill: 200,
+            ring: 100,
+            build: eda_model::routing::Build::ThroughOnly,
+        });
+    let mut blocked = Engine::new(restricted);
+    blocked
+        .execute(
+            blocked.revision(),
+            Command::SetStack {
+                stack: stack.clone(),
+            },
+        )
+        .unwrap();
+    let reason = blocked
+        .execute(blocked.revision(), cmd.clone())
+        .unwrap_err();
+    assert!(
+        reason.to_string().contains("fabrication profile"),
+        "{reason}"
+    );
+    assert!(blocked.snapshot().pcb.vias.is_empty());
     let mut e = Engine::new(s);
     e.execute(e.revision(), Command::SetStack { stack })
         .unwrap();
@@ -370,5 +402,45 @@ fn blind_and_buried_route_is_drilled_by_physical_span() {
     assert!(
         e.execute(e.revision(), Command::SetStack { stack: preset(2) })
             .is_err()
+    );
+}
+#[test]
+fn scoped_route_limits_control_preview_and_via_defaults_atomically() {
+    use eda_model::routing::Rule;
+    let mut s = board();
+    s.pcb.tracks.clear();
+    s.pcb.vias.clear();
+    let n = s.pcb.nets[0].id;
+    let mut cmd = route(n);
+    if let Command::CommitRouteWithVias { legs, .. } = &mut cmd {
+        for leg in legs {
+            leg.via = None;
+        }
+    }
+    s.pcb.board.routing.rules.push(Rule {
+        name: "Bottom".into(),
+        net: Some(n),
+        layer: Some(Layer::BottomCopper),
+        width: Some([550, 600, 750]),
+        diameter: Some([600, 800, 900]),
+        drill: Some([200, 350, 400]),
+        ..Default::default()
+    });
+    assert!(preview_route_tracks(&s, cmd.clone()).is_err());
+    let mut e = Engine::new(s.clone());
+    let rev = e.revision();
+    assert!(e.execute(rev, cmd.clone()).is_err());
+    assert_eq!(rev, e.revision());
+    assert!(e.snapshot().pcb.tracks.is_empty());
+    s.pcb.board.routing.rules[0].width = Some([300, 400, 500]);
+    let mut e = Engine::new(s);
+    e.execute(e.revision(), cmd).unwrap();
+    assert_eq!(e.snapshot().pcb.vias.len(), 2);
+    assert!(
+        e.snapshot()
+            .pcb
+            .vias
+            .iter()
+            .all(|v| (v.diameter, v.drill) == (mm("0.8"), mm("0.35")))
     );
 }

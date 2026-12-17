@@ -218,3 +218,7 @@ Each [fixed copper object](fixed-copper.md) adds a required record with tag 49 i
 ### Direct PCB geometry · 2026-12-16
 
 Board/Data record 40 uses field 8 for plans containing patterned pours instead of field 3, and field 9 for nonempty board primitive lists. Both use required JSON payloads (wire 5). See [patterned pours](../adr/0043-patterned-pours.md) and [board primitives](../adr/0044-board-primitives.md). Omission preserves the earlier default. Free vias remain regular via records. Older builds lacking these required fields cannot safely edit these boards.
+
+### PCB physical rules · 2026-12-17
+
+Board/Data record 40 field 11 (wire 5) stores the [routing policy](physical-rules.md) as UTF-8 JSON when nonempty. An absent field gives empty lists and no active profile. Validate references, names and dimensions on encode and decode. Rule order is significant. Store board UUIDs and stable layer keys, never display row numbers.

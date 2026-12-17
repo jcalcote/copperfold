@@ -20,7 +20,7 @@ fn length(points: &[Point]) -> f64 {
 }
 
 struct Neighborhood<'a> {
-    fixed: &'a [eda_model::pcb::FixedCopper],
+    pcb: &'a eda_model::Pcb,
     layer: Layer,
     outline: &'a [P],
     rules: &'a RuleSettings,
@@ -37,7 +37,13 @@ impl Neighborhood<'_> {
     fn conflict(&self, old: &[Point], replacement: &[Point]) -> Option<crate::EngineError> {
         use crate::EngineError::{SlideBlocked, SlideObstruction};
         let new: Vec<_> = replacement.windows(2).map(|p| self.segment(p)).collect();
-        for item in self.fixed.iter().filter(|f| f.layer == self.layer) {
+        for item in self
+            .pcb
+            .board
+            .fixed_copper
+            .iter()
+            .filter(|f| f.layer == self.layer)
+        {
             let ring = crate::fixed_copper::outline(item);
             if item.net_id == Some(self.net) {
                 if old
@@ -50,7 +56,16 @@ impl Neighborhood<'_> {
                     return Some(SlideBlocked("Move would detach fixed copper"));
                 }
             } else if let Some(hit) = new.iter().find(|&&s| {
-                crate::fixed_copper::gap(&ring, s) < self.rules.copper_clearance.max(1) as f64
+                crate::fixed_copper::gap(&ring, s)
+                    < crate::checks::physical::gap(
+                        self.pcb,
+                        Some(self.net),
+                        item.net_id,
+                        self.layer.bit(),
+                        self.rules.copper_clearance,
+                    )
+                    .0
+                    .max(1) as f64
             }) {
                 return Some(SlideObstruction {
                     reason: "Fixed copper clearance",
@@ -77,7 +92,15 @@ impl Neighborhood<'_> {
             } else {
                 for &s in &new {
                     if separation(s, other.shape)
-                        < self.rules.copper_clearance.max(other.clearance) as f64
+                        < crate::checks::physical::gap(
+                            self.pcb,
+                            Some(self.net),
+                            other.net_id,
+                            self.layer.bit(),
+                            self.rules.copper_clearance,
+                        )
+                        .0
+                        .max(other.clearance) as f64
                     {
                         return Some(SlideObstruction {
                             reason: "Copper clearance to another net",
@@ -150,10 +173,10 @@ pub(crate) fn board(state: &mut ProjectState) -> Vec<Id> {
                 continue;
             }
             let shapes = copper(state);
-            let track = &mut state.pcb.tracks[index];
+            let track = &state.pcb.tracks[index];
             let mask = track.layer.bit();
             let region = Neighborhood {
-                fixed: &state.pcb.board.fixed_copper,
+                pcb: &state.pcb,
                 layer: track.layer,
                 outline: &outline,
                 rules: &rules,
@@ -164,12 +187,14 @@ pub(crate) fn board(state: &mut ProjectState) -> Vec<Id> {
                     .filter(|s| s.object_id != track.id && s.layers & mask != 0)
                     .collect(),
             };
-            while region.simplify(&mut track.vertices) {
+            let mut vertices = track.vertices.clone();
+            while region.simplify(&mut vertices) {
                 progress = true;
                 if !changed.contains(&track.id) {
                     changed.push(track.id);
                 }
             }
+            state.pcb.tracks[index].vertices = vertices;
         }
         if !progress {
             return changed;
@@ -393,7 +418,7 @@ pub(super) fn slide_with_movable(
     let rules = crate::checks::constraints(state);
     let shapes = copper(state);
     let region = Neighborhood {
-        fixed: &state.pcb.board.fixed_copper,
+        pcb: &state.pcb,
         layer: track.layer,
         outline: &outline,
         rules: &rules,

@@ -36,7 +36,15 @@ impl Solver<'_> {
                 let land = via.diameter as f64 / 2.;
                 let drill = via.drill as f64 / 2.;
                 let mut gap = radius
-                    + (land + self.rules.copper_clearance.max(driver.clearance) as f64)
+                    + (land
+                        + crate::checks::physical::gap(
+                            &state.pcb,
+                            Some(via.net_id),
+                            driver.net_id,
+                            driver.layers & state.pcb.board.expand(via.layer_mask),
+                            self.rules.copper_clearance.max(driver.clearance),
+                        )
+                        .0 as f64)
                         .max(drill + self.rules.drill_copper_clearance as f64);
                 if let Some((_, r)) = driver.drill {
                     gap = gap

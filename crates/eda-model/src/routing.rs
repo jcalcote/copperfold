@@ -1,0 +1,141 @@
+//! Board-owned physical rules. Distances in this API and on disk are whole micrometres.
+use crate::{Id, Layer, Pcb};
+use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NetClass {
+    pub name: String,
+    pub nets: Vec<Id>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Rule {
+    pub name: String,
+    pub disabled: bool,
+    pub class: Option<String>,
+    pub net: Option<Id>,
+    pub component: Option<Id>,
+    pub layer: Option<Layer>,
+    pub width: Option<[u32; 3]>,
+    pub clearance: Option<u32>,
+    pub diameter: Option<[u32; 3]>,
+    pub drill: Option<[u32; 3]>,
+}
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Build {
+    #[default]
+    Review,
+    Standard,
+    Reversed,
+    ThroughOnly,
+}
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Profile {
+    pub name: String,
+    pub width: u32,
+    pub clearance: u32,
+    pub drill: u32,
+    pub ring: u32,
+    pub build: Build,
+}
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Policy {
+    pub classes: Vec<NetClass>,
+    pub rules: Vec<Rule>,
+    pub profiles: Vec<Profile>,
+    pub active: Option<String>,
+}
+impl Policy {
+    pub fn empty(&self) -> bool {
+        self == &Self::default()
+    }
+    pub fn profile(&self) -> Option<&Profile> {
+        let name = self.active.as_ref()?;
+        self.profiles.iter().find(|p| &p.name == name)
+    }
+    pub fn validate(&self, p: &Pcb) -> Result<(), &'static str> {
+        let mut names = HashSet::new();
+        let valid = |n: &str| {
+            !n.is_empty() && n.trim() == n && !n.chars().any(char::is_control) && n.len() <= 128
+        };
+        let on_board = |id: Id| p.nets.iter().any(|n| n.id == id);
+        for c in &self.classes {
+            if !valid(&c.name) || !names.insert(c.name.to_lowercase()) {
+                return Err("Use distinct, nonempty class names without surrounding spaces");
+            }
+            let mut members = HashSet::new();
+            if c.nets.iter().any(|&n| !on_board(n) || !members.insert(n)) {
+                return Err("Class contains a duplicate or missing net");
+            }
+        }
+        names.clear();
+        for r in &self.rules {
+            if !valid(&r.name) || !names.insert(r.name.to_lowercase()) {
+                return Err("Use distinct, nonempty rule names without surrounding spaces");
+            }
+            if r.net.is_some_and(|n| !on_board(n))
+                || r.layer.is_some_and(|l| p.board.mask() & l.bit() == 0)
+                || r.component
+                    .is_some_and(|id| !p.components.iter().any(|c| c.id == id))
+                || r.class
+                    .as_ref()
+                    .is_some_and(|n| !self.classes.iter().any(|c| &c.name == n))
+            {
+                return Err("Rule refers to a missing net, class, layer or component");
+            }
+            if [r.width, r.diameter, r.drill].iter().all(Option::is_none) && r.clearance.is_none() {
+                return Err("Enable at least one physical constraint per rule");
+            }
+            if r.clearance.is_some_and(|d| !(1..=100000).contains(&d))
+                || [r.width, r.diameter, r.drill]
+                    .into_iter()
+                    .flatten()
+                    .any(|[a, b, c]| a == 0 || a > b || b > c || c > 100000)
+            {
+                return Err(
+                    "Use positive dimensions with minimum ≤ preferred ≤ maximum, up to 100000 µm",
+                );
+            }
+            if let (Some(d), Some(h)) = (r.diameter, r.drill)
+                && d.iter().zip(h).any(|(&a, b)| a <= b)
+            {
+                return Err("Via diameter must exceed drill size in each mode");
+            }
+        }
+        names.clear();
+        for f in &self.profiles {
+            if !valid(&f.name)
+                || !names.insert(f.name.to_lowercase())
+                || [f.width, f.clearance, f.drill, f.ring]
+                    .iter()
+                    .any(|n| !(1..=100000).contains(n))
+            {
+                return Err(
+                    "Use distinct profile names and positive manufacturing limits up to 100000 µm",
+                );
+            }
+        }
+        if self.active.is_some() && self.profile().is_none() {
+            return Err("Select an existing fabrication profile");
+        }
+        Ok(())
+    }
+}
+impl Policy {
+    pub fn has_limit(&self, id: &str) -> bool {
+        self.rules.iter().any(|r| {
+            !r.disabled
+                && match id {
+                    "DRC_ROUTING_VIA_STYLE" => r.diameter.is_some() || r.drill.is_some(),
+                    "DRC_TRACK_WIDTH_MAX" => r.width.is_some(),
+                    _ => false,
+                }
+        })
+    }
+}

@@ -266,6 +266,27 @@ The supported junction and via drags reshape nearby connected track segments. A 
 - **Design result.** On a disposable routed Power IO copy, MCP defined six layers and unused L2–L4 and L3–L5 types. DRC stayed clean. After desktop correction and Save All, the reopened PCB matched exactly with 35 original tracks. Placing conflicting vias via attached MCP produced two odd-foil warnings and one overlap warning identifying both vias. Engine tests cover repair, alignment, nesting, laser exclusions and reordered endpoints.
 - **Interaction.** Opened the PCB from Projects and used Design → Layer Stack Manager → Via Types. Observed the three yellow warnings, removed both definitions and used Add via from Layer 2 to define L2–L5 and L2–L3. The warnings cleared and the review displayed L2–L3 before L2–L5. Applied and saved. This advisory has no dedicated shortcut. Alternate entry, context menus, DRC cross-selection and non-Linux platforms remain unverified.
 
+### W08-28
+
+**Scope and prioritize PCB rules** · Linux X11 (Xvfb), 2026-12-17. [Constraint Manager](https://www.altium.com/documentation/altium-designer/sch-pcb/constraint-manager) and [rule scoping](https://www.altium.com/documentation/altium-designer/pcb/defining-scoping-managing-design-rules). See [physical rules](physical-rules.md).
+
+- **Design result.** On a disposable routed Power IO copy, grouped VIN12 and +5V. The first rule supplied width 150/292/500, clearance 250, via diameter 500/650/900 and drill 200/300/400 µm. Added a width-only VIN12 + J1 + Top Layer rule and moved it above the class. Applicable Rules and attached MCP resolved 250 µm preferred width on top with clearance and both via sizes inherited from the class. Bottom retained the class width in MCP. Undo restored the complete reopened PCB except for the document revision. Engine tests cover invalid members, dangling scopes, stale edits, priority and native persistence.
+- **Interaction.** Opened the PCB from Projects, Design → Constraint Manager → Net Classes, checked both nets and selected the class in Physical Rules. Enabled size fields and dragged preferred width. Second pass used the Net, Component and Layer selectors, Move Up, Apply PCB Rules and Applicable Rules. Undo with a third row pending disabled Apply and showed the reload warning. Reload discarded that draft. Alternate keys, context entry and parity with Altium spreadsheet editing are unverified. Arbitrary queries and object-pair matrices remain open.
+
+### W08-29
+
+**Route and diagnose scoped copper** · Linux X11 (Xvfb), 2026-12-17. [Interactive routing](https://www.altium.com/documentation/altium-designer/pcb/routing/interactive) and [rule evaluation](https://www.altium.com/documentation/altium-designer/pcb/defining-scoping-managing-design-rules).
+
+- **Design result.** The VIN12 route on the disposable board added track 36 at 114961 native units (0.292 mm rounded). Save All, process restart and document_get reproduced the complete PCB exactly. DRC identified U2 pad 1 against a +5V track at 0.236398 mm versus 0.25 mm with the class rule name. The intentionally unfinished route also produced the expected antenna finding. Tests in hug_routing compare LED_A shove with increased spacing and atomic rollback at 5 mm. routing_styles exercises a rejected width and both layer transitions with the bottom rule determining via sizes.
+- **Interaction.** Used Route menu interactive routing from the lower J1 pad, observed Rule Preferred 0.292 mm and via 0.65/0.3 mm. Clicked waypoints, Enter, Escape and Save All. Tools → Design Rule Check → Run Design Rule Check, selected the clearance finding in Messages and clicked Edit Rule. The correct row opened. Alternate entry, scoped push and multilayer transitions via desktop gestures remain unverified.
+
+### W08-30
+
+**Apply fabrication floors and construction limits** · Linux X11 (Xvfb), 2026-12-17. [Altium stack management](https://www.altium.com/documentation/altium-designer/pcb/defining-layer-stack) and [Eurocircuits mechanical builds](https://www.eurocircuits.com/tips-tricks/blind-and-buried-vias/). The named profile editor is a Copperfold design.
+
+- **Design result.** Enabled a review profile on the W08-28 copy. The drill minimum increased from 200 to 300 µm in Applicable Rules, while the saved class retained 200 µm. Profile and activation persisted. Engine tests exercise L1–L2 on a four-layer stack with review, through only, standard and reversed builds. A through-only profile rejects a routed blind/buried proposal without leaving holes. The default unprofiled case still emits span-specific drill programs.
+- **Interaction.** Used Design → Constraint Manager → Fabrication → Add Profile, selected its radio button, applied and inspected VIN12. Reopened and checked active profile. Construction menu alternatives, Edit Profile from Messages, context entry and shortcut behavior are unverified on desktop. No manufacturing approval is implied.
+
 ### W09-01
 
 **Find open-ended PCB stubs** · Linux, 2026-12-16. [Manufacturing rules](https://www.altium.com/documentation/altium-designer/pcb/design-rule-types/manufacturing) and [board verification](https://www.altium.com/documentation/altium-designer/tutorial/verifying-board-design), public documentation.

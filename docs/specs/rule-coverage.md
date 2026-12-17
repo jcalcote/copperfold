@@ -48,8 +48,8 @@ Reviewed 2026-12-14 using only Altium’s public [PCB rule index](https://www.al
 | PCB38 | Local neck width | Gap | Track width check lacks length-limited exceptions |
 | PCB39 | Net routing order | Deferred | No autorouter priority model |
 | PCB40 | Connection order | Deferred | No routing topology constraints |
-| PCB41 | Via dimensions | Partial | Project routing diameter and drill limits, hole and rim checks. Templates remain open |
-| PCB42 | Trace dimensions | Partial | DRC_TRACK_WIDTH and DRC_TRACK_WIDTH_MAX. Preferred width advisory |
+| PCB41 | Via dimensions | Partial | Scoped routing diameter and drill limits, profile, hole and rim checks. Templates remain open |
+| PCB42 | Trace dimensions | Partial | DRC_TRACK_WIDTH and DRC_TRACK_WIDTH_MAX with scoped widths. Preferred width guides routing |
 | PCB43 | Wire bonds | Deferred | No die bonding editor |
 | PCB44 | Pour attachment | Partial | Direct and thermal generation. No independent spoke count audit |
 | PCB45 | Negative plane spacing | Deferred | Positive pours only |
@@ -161,6 +161,7 @@ Run `cargo test --workspace --locked` and `python3 scripts/verify_rule_coverage.
 | --- | --- |
 | `DRC_ROUTING_VIA_STYLE` | `routing_styles::via_size_modes_and_existing_copper_use_the_same_limits` |
 | `DRC_VIA_LAMINATION` | `stack::lamination_checks_placed_spans_and_recovers` |
+| `DRC_FABRICATION_SPAN` | `physical::profile_rejects_blind` |
 | `DRC_ANNULAR_RING` | `fabrication_rules::annular_ring_equality_passes_and_smaller_rings_identify_the_vias` |
 | `DRC_ANNULAR_RING` | `rule_coverage::slot_end_controls_annular_ring` |
 | `DRC_BOARD_EDGE` | `reference_board::board_graphics_persist_plot_on_the_selected_layer_and_check_clearance` |
@@ -246,7 +247,12 @@ Linux CI compares the reference row sets, registry, engine literals, live scenar
 
 | Declaration | Reviewed members |
 | --- | --- |
-| `Board` | `primitives fixed_copper graphics legend id outline stack copper_layers pours via_tenting mounting_holes` |
+| `Board` | `primitives fixed_copper graphics legend id outline routing stack copper_layers pours via_tenting mounting_holes` |
+| `NetClass` | `name nets` |
+| `Policy` | `classes rules profiles active` |
+| `Rule` | `name disabled class net component layer width diameter drill clearance` |
+| `Profile` | `name width clearance drill ring build` |
+| `Build` | `Review Standard Reversed ThroughOnly` |
 | `StackLayer` | `via_types layer name copper_um dielectric_um material dk_milli plane` |
 | `ViaType` | `end micro lands_um` |
 | `Pcb` | `id revision board components pads nets tracks vias applied_constraints` |

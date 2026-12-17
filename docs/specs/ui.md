@@ -263,7 +263,7 @@ Navigator lists compiled net names and their placed pins. Choosing a net selects
 
 ### Set and release a net-specific width constraint
 
-Constraint Manager lists transferred nets with source overrides and effective board widths. Select a net to set its width or return it to inheritance. Save Source Rules writes the manifest. Update PCB transfers the rule as a separate reviewable operation. Explicit overrides take priority on power nets as well as signal nets. Public reference checked 2026-12-03. [Altium documentation](https://www.altium.com/documentation/altium-designer/sch-pcb/constraint-manager)
+Constraint Manager → Source Rules lists transferred nets with source overrides and inherited widths. Check [Applicable Rules](physical-rules.md) for final PCB sizes by layer. Select a net to set its width or return it to inheritance. Save Source Rules writes the manifest. Update PCB transfers the rule as a separate reviewable operation. Explicit overrides take priority on power nets as well as signal nets. Public reference checked 2026-12-03. [Altium documentation](https://www.altium.com/documentation/altium-designer/sch-pcb/constraint-manager)
 
 ### Review and complete a partial engineering change order
 

@@ -135,3 +135,7 @@ Read the PCB with `eda.document_get`. Preserve all polygons and IDs when calling
 ### Direct PCB placement · 2026-12-16
 
 Use [eda.pcb_edit_primitive](pcb-primitives.md#shared-commands-and-storage) to create, replace or explicitly delete one board primitive. Read assigned IDs back from board.primitives or, for vias, pcb.vias. Omit object_id only for creation. Replacing an item supplies its complete settings. Edits use expected_revision and the standard transaction history.
+
+### PCB physical rules · 2026-12-17
+
+See the [physical rules contract](physical-rules.md#shared-interface-and-limits) for eda.pcb_set_routing_policy and eda.pcb_resolve_rules. Policy dimensions are whole µm. Resolved RuleSettings use native units.

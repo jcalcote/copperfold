@@ -163,8 +163,8 @@ impl<'a> Solver<'a> {
         }
     }
 
-    fn conflicts(&self, driver: &Copper, shape: Shape) -> bool {
-        separation(driver.shape, shape) < self.rules.copper_clearance.max(driver.clearance) as f64
+    fn conflicts(&self, driver: &Copper, shape: Shape, clearance: i64) -> bool {
+        separation(driver.shape, shape) < clearance.max(driver.clearance) as f64
             || driver.drill.is_some_and(|(p, r)| {
                 separation(Shape::Circle(p, r), shape) < self.rules.drill_copper_clearance as f64
             })
@@ -205,7 +205,18 @@ impl<'a> Solver<'a> {
                         .iter()
                         .filter(|d| {
                             d.layers & layer(track) != 0
-                                && self.conflicts(d, segment(pair, track.width))
+                                && self.conflicts(
+                                    d,
+                                    segment(pair, track.width),
+                                    crate::checks::physical::gap(
+                                        &state.pcb,
+                                        d.net_id,
+                                        Some(track.net_id),
+                                        layer(track),
+                                        self.rules.copper_clearance,
+                                    )
+                                    .0,
+                                )
                         })
                         .collect();
                     if !hits.is_empty() {
@@ -222,7 +233,7 @@ impl<'a> Solver<'a> {
             if !self.movable.contains(&victim_id) {
                 return Err(PINNED);
             }
-            let offsets = shove_offsets(victim, seg, &hits, motion, &self.rules)?;
+            let offsets = shove_offsets(&state.pcb, victim, seg, &hits, motion, &self.rules)?;
             let mut options = self.movable.clone();
             // Ancestors are held at their final positions by the last substep.
             for ancestor in ancestors.iter() {
@@ -347,6 +358,7 @@ impl<'a> Solver<'a> {
 // Project the interfering capsules (or via) onto the obstacle segment's normal.
 // Return the exact offsets that clear them on either side, in motion preference order.
 fn shove_offsets(
+    pcb: &eda_model::Pcb,
     track: &Track,
     seg: usize,
     hits: &[&Copper],
@@ -366,10 +378,18 @@ fn shove_offsets(
             Shape::Capsule(p, q, r) => (p, q, r),
             _ => return Err(PINNED),
         };
-        let clearance = (r + rules.copper_clearance.max(hit.clearance) as f64).max(
-            hit.drill
-                .map_or(0., |(_, r)| r + rules.drill_copper_clearance as f64),
-        );
+        let clearance = (r + crate::checks::physical::gap(
+            pcb,
+            Some(track.net_id),
+            hit.net_id,
+            layer(track),
+            rules.copper_clearance.max(hit.clearance),
+        )
+        .0 as f64)
+            .max(
+                hit.drill
+                    .map_or(0., |(_, r)| r + rules.drill_copper_clearance as f64),
+            );
         let gap = (clearance + track.width as f64 / 2.) / norm;
         lo = lo.min(project(p).min(project(q)) - gap);
         hi = hi.max(project(p).max(project(q)) + gap);
@@ -466,7 +486,15 @@ pub(crate) fn settle_route(
                 && s.layers & part.layers != 0
                 && s.net_id != part.net_id
         }) {
-            if solver.conflicts(part, fixed.shape) || solver.conflicts(fixed, part.shape) {
+            let space = crate::checks::physical::between(
+                &state.pcb,
+                part,
+                fixed,
+                solver.rules.copper_clearance,
+            );
+            if solver.conflicts(part, fixed.shape, space)
+                || solver.conflicts(fixed, part.shape, space)
+            {
                 return Err(PINNED);
             }
         }

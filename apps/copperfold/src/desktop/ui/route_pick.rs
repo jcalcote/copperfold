@@ -340,8 +340,12 @@ impl DesktopApp {
         if mode == WidthMode::User {
             self.width.clone_from(&self.user_width);
         } else if let Some(state) = &self.state {
-            let rules = eda_engine::checks::constraints(state);
-            let min = eda_engine::checks::route_width(state, self.net.unwrap_or_default(), &rules);
+            let rules = eda_engine::checks::physical::settings(
+                state,
+                self.net.unwrap_or_default(),
+                self.layer.bit(),
+            );
+            let min = rules.default_track_width;
             let max = rules.maximum_track_width;
             if max.is_some_and(|upper| upper < min) {
                 self.width = selection::width_mm(min);

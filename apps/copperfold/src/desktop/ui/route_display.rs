@@ -62,7 +62,17 @@ impl DesktopApp {
             .into_iter()
             .filter(|c| c.layers & layer != 0 && c.net_id != Some(net))
         {
-            expanded(c.shape, rules.copper_clearance);
+            expanded(
+                c.shape,
+                eda_engine::checks::physical::gap(
+                    &s.pcb,
+                    Some(net),
+                    c.net_id,
+                    layer,
+                    rules.copper_clearance.max(c.clearance),
+                )
+                .0,
+            );
             if let Some((at, r)) = c.drill
                 && rules.drill_copper_clearance > rules.copper_clearance
             {
@@ -79,7 +89,14 @@ impl DesktopApp {
             for (&a, &b) in f.vertices.iter().zip(f.vertices.iter().cycle().skip(1)) {
                 expanded(
                     Shape::Capsule(a.into(), b.into(), 0.),
-                    rules.copper_clearance,
+                    eda_engine::checks::physical::gap(
+                        &s.pcb,
+                        Some(net),
+                        f.net_id,
+                        layer,
+                        rules.copper_clearance,
+                    )
+                    .0,
                 );
             }
         }

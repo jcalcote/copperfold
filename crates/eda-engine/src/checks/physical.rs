@@ -1,0 +1,255 @@
+//! Ordered, board-local overrides of applied design rules.
+use super::*;
+use crate::geometry::Copper;
+use eda_model::{
+    Pcb,
+    routing::{Build, Rule},
+    stack::native_um,
+};
+
+pub struct Effective {
+    pub settings: RuleSettings,
+    pub width: Option<usize>,
+    pub clearance: Option<usize>,
+    pub diameter: Option<usize>,
+    pub drill: Option<usize>,
+}
+fn matches(p: &Pcb, r: &Rule, net: Option<Id>, mask: u64) -> bool {
+    !r.disabled
+        && r.layer.is_none_or(|l| l.bit() & mask != 0)
+        && r.net.is_none_or(|n| Some(n) == net)
+        && r.class.as_ref().is_none_or(|name| {
+            net.is_some_and(|n| {
+                p.board
+                    .routing
+                    .classes
+                    .iter()
+                    .any(|c| c.name == *name && c.nets.contains(&n))
+            })
+        })
+        && r.component.is_none_or(|id| {
+            net.is_some()
+                && p.pads
+                    .iter()
+                    .any(|pad| pad.component_id == id && pad.net_id == net)
+        })
+}
+pub fn floor(p: &Pcb, net: Option<Id>, mask: u64) -> (i64, Option<usize>) {
+    for (i, r) in p.board.routing.rules.iter().enumerate() {
+        if let Some(c) = r.clearance
+            && matches(p, r, net, mask)
+        {
+            return (native_um(c), Some(i));
+        }
+    }
+    (0, None)
+}
+pub fn gap(p: &Pcb, a: Option<Id>, b: Option<Id>, mask: u64, base: i64) -> (i64, Option<usize>) {
+    let mut best = (base, None);
+    if p.board.routing.rules.is_empty() {
+        return best;
+    }
+    let mut bits = mask;
+    while bits != 0 {
+        let bit = 1 << bits.trailing_zeros();
+        bits &= bits - 1;
+        for net in [a, b] {
+            let next = floor(p, net, bit);
+            if next.0 > best.0 {
+                best = next;
+            }
+        }
+    }
+    best
+}
+pub fn between(p: &Pcb, a: &Copper, b: &Copper, base: i64) -> i64 {
+    gap(p, a.net_id, b.net_id, a.layers & b.layers, base).0
+}
+pub fn apply_profile(p: &Pcb, r: &mut RuleSettings) {
+    if let Some(profile) = p.board.routing.profile() {
+        r.copper_clearance = r.copper_clearance.max(native_um(profile.clearance));
+        r.minimum_hole = Some(r.minimum_hole.unwrap_or(0).max(native_um(profile.drill)));
+        r.annular_ring = Some(r.annular_ring.unwrap_or(0).max(native_um(profile.ring)));
+    }
+}
+pub fn resolve(s: &ProjectState, net: Id, mask: u64, base: &RuleSettings) -> Effective {
+    let p = &s.pcb;
+    let mut r = base.clone();
+    r.default_track_width = if let Some(imported) = &p.board.pours.imported_rules
+        && !p.applied_constraints.iter().any(|c| {
+            c.rule_id == "DRC_TRACK_WIDTH" && (c.scope_kind == "project" || c.scope_id == net)
+        }) {
+        imported.min_track
+    } else {
+        super::route_width(s, net, base)
+    };
+    let (mut width, mut diameter, mut drill) = (None, None, None);
+    for (i, row) in p
+        .board
+        .routing
+        .rules
+        .iter()
+        .enumerate()
+        .filter(|(_, a)| matches(p, a, Some(net), mask))
+    {
+        if width.is_none()
+            && let Some([lo, pref, hi]) = row.width
+        {
+            width = Some(i);
+            r.default_track_width = native_um(lo);
+            r.preferred_track_width = Some(native_um(pref));
+            r.maximum_track_width = Some(native_um(hi));
+        }
+        if diameter.is_none()
+            && let Some(range) = row.diameter
+        {
+            diameter = Some(i);
+            r.via_diameter = range.map(|v| Some(native_um(v)));
+        }
+        if drill.is_none()
+            && let Some(range) = row.drill
+        {
+            drill = Some(i);
+            r.via_drill = range.map(|v| Some(native_um(v)));
+        }
+    }
+    let (clear, clearance) = floor(p, Some(net), mask);
+    r.copper_clearance = r.copper_clearance.max(clear);
+    if let Some(profile) = p.board.routing.profile() {
+        r.default_track_width = r.default_track_width.max(native_um(profile.width));
+        r.via_drill[0] = Some(r.minimum_hole.unwrap_or(0).max(r.via_drill[0].unwrap_or(0)));
+    }
+    Effective {
+        settings: r,
+        width,
+        clearance,
+        diameter,
+        drill,
+    }
+}
+pub fn settings(s: &ProjectState, net: Id, mask: u64) -> RuleSettings {
+    resolve(s, net, mask, &constraints(s)).settings
+}
+
+pub(super) fn explain(f: &mut Finding, p: &Pcb, index: Option<usize>) {
+    if let Some(i) = index {
+        f.explanation.push_str(&format!(
+            " · Rule #{} · {}",
+            i + 1,
+            p.board.routing.rules[i].name
+        ));
+    } else if let Some(profile) = p.board.routing.profile()
+        && match f.rule_id.as_str() {
+            "DRC_FABRICATION_SPAN" => true,
+            "DRC_TRACK_WIDTH" => f.required == Some(native_um(profile.width)),
+            "DRC_MIN_HOLE_SIZE" => f.required == Some(native_um(profile.drill)),
+            "DRC_ANNULAR_RING" => f.required == Some(native_um(profile.ring)),
+            "DRC_CLEARANCE" => f.required == Some(native_um(profile.clearance)),
+            _ => false,
+        }
+    {
+        f.explanation
+            .push_str(&format!(" · Profile · {}", profile.name));
+    }
+}
+
+pub(super) fn inspect(s: &ProjectState, findings: &mut Vec<Finding>) {
+    let b = &s.pcb.board;
+    let Some(profile) = b.routing.profile() else {
+        return;
+    };
+    for f in findings.iter_mut().filter(|f| {
+        f.rule_id == "DRC_VIA_LAMINATION"
+            && matches!(profile.build, Build::Standard | Build::Reversed)
+    }) {
+        f.severity = eda_model::Severity::Error;
+        f.explanation
+            .push_str(&format!(" · Profile · {}", profile.name));
+    }
+    for v in &s.pcb.vias {
+        let span = b.expand(v.layer_mask);
+        let partial = v.layer_mask != 3;
+        let laser = b.via_type(v.layer_mask).is_some_and(|t| t.micro);
+        let start = b
+            .stack
+            .iter()
+            .position(|l| span & l.layer.bit() != 0)
+            .unwrap_or(0)
+            + 1;
+        let invalid = match profile.build {
+            Build::Review => false,
+            Build::ThroughOnly => partial || laser,
+            Build::Standard | Build::Reversed => {
+                partial
+                    && !laser
+                    && (!span.count_ones().is_multiple_of(2)
+                        || start.is_multiple_of(2) != (profile.build == Build::Standard))
+            }
+        };
+        if invalid {
+            let mut f = finding(
+                "DRC_FABRICATION_SPAN",
+                s.pcb.id,
+                vec![v.id],
+                format!(
+                    "Via at L{start} violates {:?} drill construction",
+                    profile.build
+                ),
+            );
+            explain(&mut f, &s.pcb, None);
+            findings.push(located(f, v.position));
+        }
+    }
+}
+
+pub(crate) fn guard(s: &ProjectState, ids: &[Id]) -> Result<(), crate::EngineError> {
+    use crate::{
+        EngineError::SlideBlocked,
+        geometry::{copper, separation},
+    };
+    let p = &s.pcb;
+    let policy = &p.board.routing;
+    if policy.rules.is_empty() && policy.active.is_none() {
+        return Ok(());
+    }
+    let base = constraints(s);
+    for t in p.tracks.iter().filter(|t| ids.contains(&t.id)) {
+        let r = resolve(s, t.net_id, t.layer.bit(), &base);
+        if (r.width.is_some() || policy.active.is_some())
+            && (t.width < r.settings.default_track_width
+                || r.settings
+                    .maximum_track_width
+                    .is_some_and(|hi| t.width > hi))
+        {
+            return Err(SlideBlocked("Track width outside effective routing limits"));
+        }
+    }
+    if policy.active.is_some() && p.vias.iter().any(|v| ids.contains(&v.id)) {
+        let mut violations = super::lamination::review(p, &p.board.stack, false).warnings;
+        inspect(s, &mut violations);
+        if violations.iter().any(|f| {
+            f.severity == eda_model::Severity::Error
+                && f.object_ids.iter().any(|id| ids.contains(id))
+        }) {
+            return Err(SlideBlocked("Via span conflicts with fabrication profile"));
+        }
+    }
+    let shapes = copper(s);
+    for a in shapes.iter().filter(|c| ids.contains(&c.object_id)) {
+        if crate::fixed_copper::obstructs(s, *a, &base) {
+            return Err(SlideBlocked("Fixed copper clearance"));
+        }
+        for b in shapes
+            .iter()
+            .filter(|b| a.layers & b.layers != 0 && a.net_id != b.net_id)
+        {
+            let space = between(p, a, b, base.copper_clearance);
+            if (policy.active.is_some() || space > base.copper_clearance)
+                && separation(a.shape, b.shape).round() < space as f64
+            {
+                return Err(SlideBlocked("Physical rule clearance"));
+            }
+        }
+    }
+    Ok(())
+}

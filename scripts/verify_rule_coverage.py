@@ -28,6 +28,7 @@ def inventory():
     groups = {
         MODEL / "pcb.rs": "Board Pcb BoardGraphic GraphicMaterial PcbPad Track Via Zone Layer MountingHole Polygon",
         MODEL / "stack.rs": "StackLayer ViaType",
+        MODEL / "routing.rs": "NetClass Policy Rule Profile Build",
         MODEL / "schematic.rs": "Schematic Footprint FootprintDetails FootprintPad PadShape Aperture FootprintKeepout ElectricalType PortDirection",
         MODEL / "rules.rs": "RuleSettings",
         ENGINE / "geometry.rs": "Shape Copper",

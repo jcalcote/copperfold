@@ -1,0 +1,161 @@
+use eda_engine::{
+    Command, Engine,
+    checks::{
+        self,
+        physical::{resolve, settings},
+    },
+};
+use eda_model::{
+    Layer,
+    routing::{Build, NetClass, Policy, Profile, Rule},
+    stack::{native_um, preset},
+};
+fn board() -> Engine {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/power_io_routed/power_io.edaproj");
+    Engine::new(eda_format::project_io::load_project(&path).unwrap())
+}
+#[test]
+fn scopes_and_order_are_per_property_and_survive_reopen() {
+    let mut e = board();
+    let s = e.snapshot();
+    let track = &s.pcb.tracks[0];
+    let net = track.net_id;
+    let layer = track.layer;
+    let component = s
+        .pcb
+        .pads
+        .iter()
+        .find(|p| p.net_id == Some(net))
+        .unwrap()
+        .component_id;
+    let mut p = Policy {
+        classes: vec![NetClass {
+            name: "Power".into(),
+            nets: vec![net],
+        }],
+        rules: vec![
+            Rule {
+                name: "Local".into(),
+                class: Some("Power".into()),
+                net: Some(net),
+                component: Some(component),
+                layer: Some(layer),
+                width: Some([1200, 1300, 1400]),
+                ..Rule::default()
+            },
+            Rule {
+                name: "General".into(),
+                width: Some([100, 200, 300]),
+                clearance: Some(1100),
+                ..Rule::default()
+            },
+        ],
+        ..Policy::default()
+    };
+    let rev = e.revision();
+    let set = |p: &Policy| Command::SetRoutingPolicy { policy: p.clone() };
+    e.execute(rev, set(&p)).unwrap();
+    assert!(e.execute(rev, set(&p)).is_err());
+    let s = e.snapshot();
+    let r = resolve(s, net, layer.bit(), &checks::constraints(s));
+    assert_eq!((r.width, r.clearance), (Some(0), Some(1)));
+    assert_eq!(r.settings.preferred_track_width, Some(native_um(1300)));
+    assert_eq!(
+        settings(s, net, 3 ^ layer.bit()).preferred_track_width,
+        Some(native_um(200))
+    );
+    let findings = checks::drc(s);
+    assert!(
+        findings
+            .iter()
+            .any(|f| f.rule_id == "DRC_TRACK_WIDTH" && f.explanation.ends_with("Rule #1 · Local"))
+    );
+    assert!(
+        findings
+            .iter()
+            .any(|f| f.rule_id == "DRC_CLEARANCE" && f.explanation.ends_with("Rule #2 · General"))
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("power_io.edaproj");
+    eda_format::project_io::save_all(&path, s).unwrap();
+    assert_eq!(
+        eda_format::project_io::load_project(&path)
+            .unwrap()
+            .pcb
+            .board
+            .routing,
+        p
+    );
+    p.rules.swap(0, 1);
+    e.execute(e.revision(), set(&p)).unwrap();
+    assert_eq!(
+        settings(e.snapshot(), net, layer.bit()).preferred_track_width,
+        Some(native_um(200))
+    );
+    e.execute(
+        e.revision(),
+        Command::Undo {
+            transaction_id: e.undo_tip().unwrap(),
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        settings(e.snapshot(), net, layer.bit()).preferred_track_width,
+        Some(native_um(1300))
+    );
+    let before = e.revision();
+    p.rules[0].width = Some([300, 100, 200]);
+    assert!(e.execute(before, set(&p)).is_err());
+    p.rules[0].width = None;
+    p.classes[0].nets.push(net);
+    assert!(e.execute(before, set(&p)).is_err());
+    p.classes.clear();
+    assert!(e.execute(before, set(&p)).is_err());
+    assert_eq!(before, e.revision());
+}
+#[test]
+fn profile_rejects_blind() {
+    let mut e = board();
+    e.execute(e.revision(), Command::SetStack { stack: preset(4) })
+        .unwrap();
+    let mut s = e.snapshot().clone();
+    s.pcb.vias[0].layer_mask = s.pcb.board.span(Layer::TopCopper, Layer::Inner(1)).unwrap();
+    let via = s.pcb.vias[0].id;
+    let mut e = Engine::new(s);
+    let mut p = Policy {
+        active: Some("Basic".into()),
+        profiles: vec![Profile {
+            name: "Basic".into(),
+            width: 820,
+            clearance: 150,
+            drill: 390,
+            ring: 290,
+            build: Build::ThroughOnly,
+        }],
+        ..Default::default()
+    };
+    for (build, blocked) in [
+        (Build::ThroughOnly, true),
+        (Build::Standard, true),
+        (Build::Reversed, false),
+        (Build::Review, false),
+    ] {
+        p.profiles[0].build = build;
+        e.execute(
+            e.revision(),
+            Command::SetRoutingPolicy { policy: p.clone() },
+        )
+        .unwrap();
+        let findings = checks::drc(e.snapshot());
+        assert_eq!(
+            findings.iter().any(|f| f.rule_id == "DRC_FABRICATION_SPAN"
+                && f.object_ids.contains(&via)
+                && f.explanation.ends_with("Profile · Basic")),
+            blocked
+        );
+        assert!(findings.iter().any(|f| f.rule_id == "DRC_TRACK_WIDTH"
+            && f.required == Some(native_um(820))
+            && f.explanation.ends_with("Profile · Basic")));
+    }
+}

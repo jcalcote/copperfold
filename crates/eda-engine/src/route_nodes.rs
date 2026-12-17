@@ -206,7 +206,7 @@ pub(super) fn validate(original: &ProjectState, trial: &ProjectState, ids: &[Id]
             crate::geometry::touches_other_net(
                 *a,
                 b,
-                rules.copper_clearance as f64,
+                crate::checks::physical::between(&trial.pcb, a, &b, rules.copper_clearance) as f64,
                 rules.drill_copper_clearance as f64,
             )
         }) {

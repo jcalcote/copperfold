@@ -45,6 +45,7 @@ fn empty_project() -> (ProjectState, Id, Id) {
             Point::new(10, 10),
             Point::new(0, 10),
         ],
+        routing: Default::default(),
         stack: vec![],
         copper_layers: 2,
         mounting_holes: vec![],

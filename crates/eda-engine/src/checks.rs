@@ -1,4 +1,5 @@
 pub mod lamination;
+pub mod physical;
 pub mod via;
 use crate::connectivity::compile;
 use crate::geometry::{P, Shape, board_distance, copper, gap_position, separation};
@@ -614,6 +615,7 @@ pub fn constraints(state: &ProjectState) -> RuleSettings {
             _ => {}
         }
     }
+    physical::apply_profile(&state.pcb, &mut settings);
     settings
 }
 
@@ -658,8 +660,11 @@ pub fn route_preview_warning(
     start: eda_model::Point,
     bends: &[eda_model::Point],
 ) -> Option<&'static str> {
-    let rules = constraints(state);
     let mask = layer.bit();
+    let rules = physical::settings(state, net, mask);
+    if width < rules.default_track_width || rules.maximum_track_width.is_some_and(|m| width > m) {
+        return Some("Outside routing width limits");
+    }
     let outline: Vec<_> = state
         .pcb
         .board
@@ -686,7 +691,14 @@ pub fn route_preview_warning(
             other.layers & mask != 0
                 && other.net_id != Some(net)
                 && separation(track, other.shape)
-                    < rules.copper_clearance.max(other.clearance) as f64
+                    < physical::gap(
+                        &state.pcb,
+                        Some(net),
+                        other.net_id,
+                        mask,
+                        rules.copper_clearance.max(other.clearance),
+                    )
+                    .0 as f64
         }) {
             return Some("Copper clearance");
         }
@@ -859,7 +871,14 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
                         .map(|(&a, &b)| distance(Shape::Capsule(a, b, r.width as f64 / 2.)))
                         .fold(f64::INFINITY, f64::min)
                 };
-                if gap < rules.copper_clearance.max(1) as f64 {
+                let (required, source) = physical::gap(
+                    &state.pcb,
+                    region.net,
+                    r.net,
+                    region.bit,
+                    rules.copper_clearance,
+                );
+                if gap < required.max(1) as f64 {
                     reported.insert((region.id, r.id));
                     findings.push(located(
                         measured_finding(
@@ -867,7 +886,7 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
                             document_id,
                             vec![region.id, r.id],
                             gap,
-                            rules.copper_clearance,
+                            required,
                             if gap == 0. && region.net.is_some() && r.net.is_some() {
                                 "Short between copper regions on different nets"
                             } else {
@@ -876,6 +895,7 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
                         ),
                         at,
                     ));
+                    physical::explain(findings.last_mut().unwrap(), &state.pcb, source);
                 }
             }
         }
@@ -900,7 +920,13 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
                 ));
             }
             let gap = distance(other.shape);
-            let required = rules.copper_clearance.max(other.clearance);
+            let (required, source) = physical::gap(
+                &state.pcb,
+                region.net,
+                other.net_id,
+                region.bit,
+                rules.copper_clearance.max(other.clearance),
+            );
             if (gap.round() < required as f64 || gap <= 0.)
                 && reported.insert((region.id, other.object_id))
             {
@@ -919,6 +945,7 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
                     ),
                     other.shape.center(),
                 ));
+                physical::explain(findings.last_mut().unwrap(), &state.pcb, source);
             }
         }
     }
@@ -1003,11 +1030,16 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
     }
     via::inspect(state, &rules, &mut findings);
     findings.extend(lamination::review(&state.pcb, &state.pcb.board.stack, false).warnings);
-    let widths = state
-        .pcb
-        .tracks
-        .iter()
-        .map(|t| (t.id, t.net_id, t.width, t.vertices.as_slice()));
+    physical::inspect(state, &mut findings);
+    let widths = state.pcb.tracks.iter().map(|t| {
+        (
+            t.id,
+            t.net_id,
+            t.layer.bit(),
+            t.width,
+            t.vertices.as_slice(),
+        )
+    });
     let patterns = state.pcb.board.pours.polygons.iter().filter_map(|z| {
         let eda_model::pcb::Zone::Pour(net) = z.zone else {
             return None;
@@ -1015,11 +1047,12 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
         (!z.shelved && z.pattern.mode != eda_model::pcb::PourMode::Solid).then_some((
             z.id,
             net,
+            z.bit(),
             z.pattern.track_width,
             z.outline.as_slice(),
         ))
     });
-    for (id, net, width, vertices) in widths.chain(patterns).chain(
+    for (id, net, mask, width, vertices) in widths.chain(patterns).chain(
         state
             .pcb
             .board
@@ -1030,19 +1063,15 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
                 (
                     p.id,
                     p.net_id.unwrap_or_default(),
+                    p.layers(),
                     p.width,
                     p.points.as_slice(),
                 )
             }),
     ) {
-        let required = if let Some(r) = &state.pcb.board.pours.imported_rules
-            && !state.pcb.applied_constraints.iter().any(|c| {
-                c.rule_id == "DRC_TRACK_WIDTH" && (c.scope_kind == "project" || c.scope_id == net)
-            }) {
-            r.min_track
-        } else {
-            route_width(state, net, &rules)
-        };
+        let resolved = physical::resolve(state, net, mask, &rules);
+        let rules = &resolved.settings;
+        let required = rules.default_track_width;
         if let Some(maximum) = rules.maximum_track_width
             && width > maximum
         {
@@ -1054,6 +1083,7 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
                 maximum,
                 "track exceeds its maximum width",
             );
+            physical::explain(&mut hit, &state.pcb, resolved.width);
             hit.position = vertices.first().copied();
             findings.push(hit);
         }
@@ -1065,6 +1095,21 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
                 width as f64,
                 required,
                 "track is narrower than its effective rule",
+            );
+            physical::explain(
+                &mut hit,
+                &state.pcb,
+                if state
+                    .pcb
+                    .board
+                    .routing
+                    .profile()
+                    .is_some_and(|p| eda_model::stack::native_um(p.width) == required)
+                {
+                    None
+                } else {
+                    resolved.width
+                },
             );
             hit.position = vertices
                 .windows(2)
@@ -1105,6 +1150,7 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
                     ),
                     eda_model::Point::new(center.x as i64, center.y as i64),
                 ));
+                physical::explain(findings.last_mut().unwrap(), &state.pcb, None);
             }
         }
         let edge_position = || {
@@ -1186,6 +1232,7 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
                     ),
                     at,
                 ));
+                physical::explain(findings.last_mut().unwrap(), &state.pcb, None);
             }
         }
     }
@@ -1265,6 +1312,18 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
             }
         }
     }
+    // Avoid executing component and class scope predicates on every distant copper pair.
+    let routing = &state.pcb.board.routing;
+    let fab_gap = routing
+        .profile()
+        .map_or(0, |p| eda_model::stack::native_um(p.clearance));
+    let largest_override = routing
+        .rules
+        .iter()
+        .filter(|r| !r.disabled)
+        .filter_map(|r| r.clearance)
+        .max()
+        .map_or(0, eda_model::stack::native_um);
     for (i, a) in shapes.iter().enumerate() {
         for b in shapes.iter().skip(i + 1) {
             if a.layers & b.layers == 0
@@ -1292,6 +1351,19 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
                 .unwrap_or(rules.copper_clearance)
                 .max(a.clearance)
                 .max(b.clearance);
+            let clearance = clearance.max(fab_gap);
+            let (clearance, rule) =
+                if largest_override > clearance && gap.round() < largest_override as f64 {
+                    physical::gap(
+                        &state.pcb,
+                        a.net_id,
+                        b.net_id,
+                        a.layers & b.layers,
+                        clearance,
+                    )
+                } else {
+                    (clearance, None)
+                };
             if gap.round() < clearance as f64 || (gap <= 0. && clearance == 0) {
                 findings.push(located(
                     measured_finding(
@@ -1304,6 +1376,7 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
                     ),
                     gap_position(a.shape, b.shape),
                 ));
+                physical::explain(findings.last_mut().unwrap(), &state.pcb, rule);
             }
         }
         if let Some((center, radius)) = a.drill {

@@ -331,6 +331,9 @@ pub enum Command {
         edge_index: usize,
         position: Coordinate,
     },
+    SetRoutingPolicy {
+        policy: eda_model::routing::Policy,
+    },
     SetStack {
         stack: Vec<eda_model::stack::StackLayer>,
     },
@@ -1095,6 +1098,11 @@ impl Engine {
                 "Board cutouts must stay inside the outline and cannot touch each other",
             ));
         }
+        next.pcb
+            .board
+            .routing
+            .validate(&next.pcb)
+            .map_err(EngineError::SlideBlocked)?;
         if !next.pcb.valid_stack() {
             return Err(EngineError::SlideBlocked(
                 "Copper layer or via span is unavailable in this stack",
@@ -2745,6 +2753,13 @@ fn apply_with_options(
             .ok_or(EngineError::InvalidGeometry)?;
             Ok((vec![state.pcb.board.id], vec![state.pcb.id], vec![]))
         }
+        Command::SetRoutingPolicy { policy } => {
+            policy
+                .validate(&state.pcb)
+                .map_err(EngineError::SlideBlocked)?;
+            state.pcb.board.routing = policy;
+            Ok((vec![state.pcb.board.id], vec![state.pcb.id], vec![]))
+        }
         Command::SetStack { stack } => {
             let b = &mut state.pcb.board;
             let before = b.layers();
@@ -4243,6 +4258,7 @@ fn apply_with_options(
             });
             let mut changed = vec![id];
             finish_route(state, &mut changed, walkaround, push_obstacles, push_vias)?;
+            crate::checks::physical::guard(state, &changed)?;
             changed.extend(removed);
             Ok((changed, vec![state.pcb.id], vec![]))
         }
@@ -4325,7 +4341,6 @@ fn apply_with_options(
             })
             .map(|plan| plan.apply(state))
             .unwrap_or_default();
-            let rules = crate::checks::constraints(state);
             let mut changed = Vec::new();
             for (index, (layer, vertices, leg_width)) in parsed.iter().enumerate() {
                 let id = Id::new_v4();
@@ -4347,6 +4362,12 @@ fn apply_with_options(
                         }
                     })
                 {
+                    let transition_mask = state.pcb.board.transition(*layer, parsed[index + 1].0);
+                    let rules = crate::checks::physical::settings(
+                        state,
+                        net_id,
+                        state.pcb.board.expand(transition_mask),
+                    );
                     let (diameter, drill) = match &legs[index].via {
                         Some(via) => {
                             let (d, h) = via.dimensions()?;
@@ -4375,6 +4396,7 @@ fn apply_with_options(
                 }
             }
             finish_route(state, &mut changed, walkaround, push_obstacles, push_vias)?;
+            crate::checks::physical::guard(state, &changed)?;
             changed.extend(removed);
             Ok((changed, vec![state.pcb.id], vec![]))
         }

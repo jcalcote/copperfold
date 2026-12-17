@@ -279,7 +279,8 @@ pub fn drag_component(
                 touches_other_net(
                     s,
                     f,
-                    rules.copper_clearance as f64,
+                    crate::checks::physical::between(&state.pcb, &s, &f, rules.copper_clearance)
+                        as f64,
                     rules.drill_copper_clearance as f64,
                 )
             })
@@ -345,7 +346,12 @@ pub fn drag_component(
                         !touches_other_net(
                             a,
                             b,
-                            rules.copper_clearance as f64,
+                            crate::checks::physical::between(
+                                &state.pcb,
+                                &a,
+                                &b,
+                                rules.copper_clearance,
+                            ) as f64,
                             rules.drill_copper_clearance as f64,
                         )
                     })

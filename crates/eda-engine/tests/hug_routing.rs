@@ -443,3 +443,38 @@ fn via_push_respects_a_bottom_layer_obstacle_and_leaves_no_partial_motion() {
     );
     assert_eq!(before, s);
 }
+
+#[test]
+fn led_shove_uses_scoped_clearance_and_rolls_back_an_impossible_move() {
+    let mut s = power_io();
+    let net = s.pcb.nets.iter().find(|n| n.name == "LED_A").unwrap().id;
+    let led = s.pcb.tracks.iter().find(|t| t.net_id == net).unwrap();
+    let edge = &led.vertices[1..=2];
+    let grab = Point::new(edge[0].x + (edge[1].x - edge[0].x) * 6 / 8, edge[0].y);
+    let cmd = slide(led, 1, grab, Point::new(0, -393_700));
+    let mut baseline = Engine::new(s.clone());
+    baseline.execute(baseline.revision(), cmd.clone()).unwrap();
+    s.pcb
+        .board
+        .routing
+        .classes
+        .push(eda_model::routing::NetClass {
+            name: "LED".into(),
+            nets: vec![net],
+        });
+    s.pcb.board.routing.rules.push(eda_model::routing::Rule {
+        name: "Extra margin".into(),
+        class: Some("LED".into()),
+        layer: Some(led.layer),
+        clearance: Some(250),
+        ..Default::default()
+    });
+    let mut engine = Engine::new(s.clone());
+    engine.execute(engine.revision(), cmd.clone()).unwrap();
+    assert_ne!(engine.snapshot().pcb.tracks, baseline.snapshot().pcb.tracks);
+    assert!(checks::drc(engine.snapshot()).is_empty());
+    s.pcb.board.routing.rules[0].clearance = Some(5000);
+    let mut engine = Engine::new(s.clone());
+    assert!(engine.execute(engine.revision(), cmd).is_err());
+    assert_eq!(engine.snapshot().pcb.tracks, s.pcb.tracks);
+}

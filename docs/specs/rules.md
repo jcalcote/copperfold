@@ -42,6 +42,8 @@ For minimum distances, touching shapes have distance zero. A violation occurs on
 
 ## Constraint precedence and transfer
 
+For 0.5.0, [PCB physical rules](physical-rules.md) apply above the inherited values described below. Review the final value per layer under Applicable Rules.
+
 For the first slice, a net-specific width overrides the project default; all other first-slice thresholds are project-wide. The Constraint Manager view presents defaults and overrides in a table. Schematic-side supported constraints transfer to the PCB through ECO rows; unsaved constraint changes must be saved before the transfer proposal. The PCB's effective rules are the checker inputs. This limited precedence is a subset of Altium's table-based constraint workflow. [Constraint Manager transfer](https://www.altium.com/documentation/altium-designer/sch-pcb/constraint-manager) · [ECO contract](eco.md)
 
 ## Deterministic test cases
