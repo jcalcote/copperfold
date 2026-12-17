@@ -412,6 +412,20 @@ The supported junction and via drags reshape nearby connected track segments. A 
 - **Design result.** Restricting D2 to Bottom Layer produced DRC_ROUTING_PLAN on the existing top track. Undo removed the restriction finding and left three unrelated opens. Engine tests checked track-to-pad spacing, SMD exits, via overlap and narrow length across separate records.
 - **Interaction.** From Setup used Routing rules… → Routing Topology, selected Bottom Layer only, Add From To and Starburst, clicked Apply PCB Rules and used toolbar Undo. Checked findings through the attached session. Direct Design menu, shortcuts, context menus and the Clearance & Escape and Routing Costs controls remain unverified in this run. See [9A limits](routing-planning.md).
 
+### W08-48
+
+**Draw and adjust a route guide** · Linux X11 (Xvfb), 2026-12-17. [Altium ActiveRoute](https://www.altium.com/documentation/altium-designer/pcb/routing/activeroute).
+
+- **Design result.** On a disposable four-layer planning_reference board, a 185 µm guide rejected the 250 µm D0 route. Widening to 385 µm showed a bent top trace with no new via. On a second copy, two middle lanes fit the default 1170 µm guide. Escape left zero tracks and four opens. Repeating and applying produced two four-vertex tracks and only the two unselected opens. The reopened PCB matched the saved snapshot.
+- **Interaction.** Exercised Shift+A, direct airwire click, Alt-drag across two airwires right to left, Route Guide, point clicks, Backspace, Down, Up, right-click, Shift+A preview, failure text, Escape, Apply reviewed routes and Save All. Confirmed pads and existing copper stay visible. Left-to-right enclosure, Shift-add, Tab, context and active bar entries, and stopping a busy desktop worker remain unverified. The movable review panel and explicit apply are local choices.
+
+### W08-49
+
+**Distribute connections and keep pairs together** · Linux X11 (Xvfb), 2026-12-17. [Altium layers and pair routing](https://www.altium.com/documentation/altium-designer/pcb/routing/activeroute).
+
+- **Design result.** With D0 already routed, three selected airwires produced one top and two bottom tracks. Undo restored three opens. Redo and reopen gave four tracks, identical PCB data and no DRC findings. Stdio review matched committed geometry and Gerbonara read back four 40 mm tracks on two layers on a separate copy. Engine tests exercised a locked escape, obstacle avoidance, off-grid precision, cancelled search, protected late lane, pair inclusion and two-lane rejection without edits. A disposable KiCad Dual source with a shortened track imported through convert_project, gained one bridge and reopened with original tracks, locked arc and blind via intact.
+- **Interaction.** Used Route → ActiveRoute, dragged a crossing box, enabled Bottom alongside Top, inspected color and layer counts, applied, used Ctrl+Z, toolbar Redo and Save All. Pair selection through the desktop, KiCad wizard entry and alternative shortcuts remain unverified. [Supported geometry and limitations](guided-routing.md) include the parallel-bank restriction. No live Altium comparison.
+
 ### W09-01
 
 **Find open-ended PCB stubs** · Linux, 2026-12-16. [Manufacturing rules](https://www.altium.com/documentation/altium-designer/pcb/design-rule-types/manufacturing) and [board verification](https://www.altium.com/documentation/altium-designer/tutorial/verifying-board-design), public documentation.

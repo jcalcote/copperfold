@@ -78,7 +78,10 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
     }
     if matches!(
         tool,
-        "eda.routing_start" | "eda.routing_set_plan" | "eda.routing_apply"
+        "eda.routing_start"
+            | "eda.routing_apply_guided"
+            | "eda.routing_set_plan"
+            | "eda.routing_apply"
     ) {
         let id = json!({"type":"string","format":"uuid"});
         let ids = json!({"type":"array","items":id});
@@ -94,11 +97,17 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
             schema("eda.pcb_commit_route_with_vias", &["legs"])["properties"]["legs"].clone();
         legs["minItems"] = json!(1);
         let proposal = json!({"type":"object","additionalProperties":false,"required":["net_id","width","width_unit","legs"],"properties":{"net_id":id,"width":{"type":"string"},"width_unit":{"enum":["millimeter","mil","native"]},"legs":legs,"replace":ids,"guided":flag}});
+        let point = json!({"type":"object","required":["x","y"],"additionalProperties":false,"properties":{"x":{"type":"integer"},"y":{"type":"integer"}}});
+        let guided = json!({"type":"object","additionalProperties":false,"required":["layers","connections"],"properties":{
+        "connections":{"type":"array","minItems":1,"maxItems":64,"items":{"type":"array","minItems":3,"maxItems":3,"description":"[net UUID, native start point, native end point]","prefixItems":[id,point,point]}},
+        "layers":{"type":"array","minItems":1,"maxItems":64,"uniqueItems":true,"items":layer},
+        "guide":{"type":"array","maxItems":64,"items":point},"width_um":{"type":"integer","minimum":0,"maximum":100000}}});
         let value = match tool {
+            "eda.routing_apply_guided" => guided,
             "eda.routing_set_plan" => plan,
             "eda.routing_apply" => proposal,
             _ => {
-                json!({"type":"object","additionalProperties":false,"properties":{"scope":scope,"proposal":proposal,"alternatives":{"type":"array","items":proposal,"maxItems":64}}})
+                json!({"type":"object","additionalProperties":false,"properties":{"guided":guided,"scope":scope,"proposal":proposal,"alternatives":{"type":"array","items":proposal,"maxItems":64}}})
             }
         };
         properties.insert("spec".into(), value);
@@ -571,10 +580,11 @@ fn definitions() -> Vec<Tool> {
         ("eda.pcb_set_fixed_copper","Place or replace a fixed copper fill (opposite corners) or solid region (simple open vertex list). Use native integer coordinates. Omitted net and lock default to No Net and unlocked.",vec!["expected_revision","kind","layer","vertices"]),
         ("eda.pcb_remove_fixed_copper","Remove one unlocked fill or solid region.",vec!["expected_revision","object_id"]),
         ("eda.package_create","Generate a new editable custom part from a complete package_preview preset with user dimensions.",vec!["expected_revision","spec"]),
-        ("eda.routing_start","Start a read-only background preflight with optional proposed geometry. Pass {} as spec for all nets.",vec!["spec"]),
+        ("eda.routing_start","Start a read-only background preflight with optional proposed geometry. Pass {} as spec for all nets or guided alone for ActiveRoute review.",vec!["spec"]),
  ("eda.routing_status","Read revision-bound preflight results, protected IDs and optional trial score.",vec!["job_id"]),
  ("eda.routing_cancel","Cancel this client's active routing analysis.",vec!["job_id"]),
  ("eda.routing_set_plan","Replace board planning rules and intent. Dimensions in µm. See docs/specs/routing-planning.md.",vec!["expected_revision","spec"]),
+ ("eda.routing_apply_guided","Recheck selected connections and apply the via-free guided selection atomically.",vec!["expected_revision","spec"]),
  ("eda.routing_apply","Revalidate and apply proposed geometry at the reviewed revision as one undoable transaction.",vec!["expected_revision","spec"]),
  ("eda.copper_report","Retained islands, contact counts and paths to pads. Indices valid only at this revision.",vec![]),
 ("eda.copper_preview","Preview polygon, island or via field change. New IDs are provisional. Pitch and offset in µm.",vec!["spec"]),
@@ -719,6 +729,7 @@ impl EdaMcp {
                 struct Start {
                     #[serde(default)]
                     scope: eda_engine::planning::Scope,
+                    guided: Option<eda_engine::planning::guided::Request>,
                     proposal: Option<eda_engine::planning::Proposal>,
                     #[serde(default)]
                     alternatives: Vec<eda_engine::planning::Proposal>,
@@ -748,16 +759,24 @@ impl EdaMcp {
                 if spec.alternatives.len() > 64 {
                     return Err("Up to 64 routing alternatives per analysis".into());
                 }
-                *slot = Some((
-                    id,
+                let worker = if let Some(g) = spec.guided {
+                    if spec.scope != Default::default()
+                        || spec.proposal.is_some()
+                        || !spec.alternatives.is_empty()
+                    {
+                        return Err("Use guided separately from preflight".into());
+                    }
+                    eda_engine::planning::Job::guided(s, rev, g)
+                } else {
                     eda_engine::planning::Job::compare(
                         s,
                         rev,
                         spec.scope,
                         spec.proposal,
                         spec.alternatives,
-                    ),
-                ));
+                    )
+                };
+                *slot = Some((id, worker));
                 Ok(CallToolResult::structured(
                     json!({"job_id":id,"project_revision":rev}),
                 ))
@@ -971,7 +990,7 @@ impl EdaMcp {
                     "eda.pcb_move_board_edge" => "move_board_edge",
                     "eda.pcb_edit_primitive"=>"edit_primitive","eda.pcb_set_fixed_copper"=>"set_fixed_copper",
                     "eda.pcb_remove_fixed_copper"=>"remove_fixed_copper",
-                    "eda.routing_set_plan"=>"set_routing_plan","eda.routing_apply"=>"apply_route_trial","eda.copper_tools"=>"copper_tools","eda.signal_tools"=>"signal_tools","eda.pcb_board_tools"=>"board_tools","eda.pcb_set_routing_policy"=>"set_routing_policy","eda.pcb_set_stack"=>"set_stack","eda.pcb_set_polygons"=>"set_polygons",
+                    "eda.routing_set_plan"=>"set_routing_plan","eda.routing_apply"=>"apply_route_trial","eda.routing_apply_guided"=>"apply_guided_routes","eda.copper_tools"=>"copper_tools","eda.signal_tools"=>"signal_tools","eda.pcb_board_tools"=>"board_tools","eda.pcb_set_routing_policy"=>"set_routing_policy","eda.pcb_set_stack"=>"set_stack","eda.pcb_set_polygons"=>"set_polygons",
                     "eda.pcb_set_board_outline" => "set_board_outline",
                     "eda.pcb_move_board" => "move_board",
                     "eda.pcb_set_via_drills" => "set_via_drills",

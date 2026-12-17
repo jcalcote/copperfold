@@ -229,6 +229,7 @@ pub fn preflight(s: &ProjectState, scope: &Scope) -> Result<Report, String> {
 }
 #[derive(Debug, Serialize)]
 pub struct Progress {
+    pub guided: Option<super::guided::Review>,
     pub revision: ProjectRevision,
     pub done: usize,
     pub total: usize,
@@ -243,6 +244,42 @@ pub struct Job {
     cancel: Arc<AtomicBool>,
 }
 impl Job {
+    pub fn guided(s: ProjectState, revision: ProjectRevision, r: super::guided::Request) -> Self {
+        let status = Arc::new(Mutex::new(Progress {
+            revision,
+            total: r.connections.len(),
+            done: 0,
+            finished: false,
+            error: None,
+            report: None,
+            trial: None,
+            screens: vec![],
+            guided: None,
+        }));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let shared = status.clone();
+        let stop = cancel.clone();
+        std::thread::spawn(move || {
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                super::guided::review(&s, &r, |n| {
+                    shared.lock().unwrap().done = n;
+                    !stop.load(Ordering::Relaxed)
+                })
+            }))
+            .unwrap_or_else(|_| Err("Routing worker failed".into()));
+            let mut progress = shared.lock().unwrap();
+            if stop.load(Ordering::Relaxed) {
+                progress.error = Some("Cancelled".into())
+            } else {
+                match result {
+                    Ok(r) => progress.guided = Some(r),
+                    Err(e) => progress.error = Some(e),
+                }
+            }
+            progress.finished = true;
+        });
+        Self { status, cancel }
+    }
     pub fn start(
         s: ProjectState,
         revision: ProjectRevision,
@@ -259,6 +296,7 @@ impl Job {
         alternatives: Vec<Proposal>,
     ) -> Self {
         let status = Arc::new(Mutex::new(Progress {
+            guided: None,
             screens: vec![],
             revision,
             done: 0,

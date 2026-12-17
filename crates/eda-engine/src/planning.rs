@@ -1,5 +1,6 @@
 //! Phase 9A. The electrical graph is independent of preferred connection order.
 mod graph;
+pub mod guided;
 mod index;
 mod job;
 mod trial;

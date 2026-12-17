@@ -56,6 +56,7 @@ mod active_bar;
 mod copper;
 mod designators;
 mod documents;
+mod guided;
 mod layer_sets;
 mod layout_tools;
 mod panes;
@@ -458,6 +459,7 @@ pub struct DesktopApp {
     routing_mode: ConflictMode,
     unwind: route_edit::Front,
     copper_edit: Option<copper::Editor>,
+    guided: Option<guided::Panel>,
     preflight: Option<planning::Editor>,
     speed: Option<timing::Editor>,
     signal_edit: Option<signal_tools::Edit>,
@@ -719,6 +721,7 @@ impl DesktopApp {
             routing_mode: ConflictMode::Push,
             unwind: Default::default(),
             copper_edit: None,
+            guided: None,
             preflight: None,
             speed: None,
             signal_edit: None,
@@ -1057,6 +1060,7 @@ impl DesktopApp {
 
     fn reset_editor_interaction(&mut self) {
         self.copper_edit = None;
+        self.guided = None;
         self.preflight = None;
         self.speed = None;
         self.signal_edit = None;
@@ -1694,6 +1698,7 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
             if active && self.tab == Tab::Pcb {
                 ui.menu_button("Route", |ui| {
  self.setup_button(ui);
+ if ui.button("ActiveRoute    Shift+A").clicked(){ui.close();self.open_guided(true)}
  self.tune_buttons(ui,None);self.signal_button(ui,signal_tools::Page::PairRoute,"Interactive Differential Pair Routing");
  self.signal_button(ui,signal_tools::Page::Bus,"Interactive Multi-Routing");
  self.layout_button(ui,layout_tools::Mode::Fanout,"Fanout…",None);
@@ -3704,6 +3709,9 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
             rect,
             camera: *camera,
         };
+        if self.tab == Tab::Pcb && self.guided_canvas(ui, &response, &state, &view) {
+            return;
+        }
         if self.tab.is_schematic() {
             if let Tool::NetColor(color) = self.tool {
                 if let Some(sheet) = channel {
@@ -5585,6 +5593,9 @@ impl DesktopApp {
         {
             return;
         }
+        if self.guided_keys(ui) {
+            return;
+        }
         if self.tool == Tool::Wire
             && !ui.ctx().egui_wants_keyboard_input()
             && ui.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::E))
@@ -6081,6 +6092,7 @@ impl eframe::App for DesktopApp {
         self.save_layout_dialog(ui.ctx());
         self.copper_dialog(ui.ctx());
         self.planning_dialog(ui.ctx());
+        self.guided_window(ui.ctx());
         self.timing_dialog(ui.ctx());
         self.signal_dialog(ui.ctx());
         self.layout_dialog(ui.ctx());

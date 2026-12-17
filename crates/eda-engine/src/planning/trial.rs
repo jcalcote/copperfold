@@ -107,6 +107,23 @@ impl<'a> Workspace<'a> {
         run(self, &mut next, p, false).map(|result| result.0)
     }
 }
+pub(super) fn preserve(old: &Graph, new: &Graph, remove: &HashSet<Id>) -> Result<(), EngineError> {
+    let mut group = std::collections::HashMap::new();
+    for t in old.terminals.iter().filter(|t| !remove.contains(&t.id)) {
+        let target = new
+            .terminals
+            .iter()
+            .find(|v| v.id == t.id && v.position == t.position)
+            .ok_or_else(|| bad("Lost terminal"))?;
+        if group
+            .insert(t.group, target.group)
+            .is_some_and(|g| g != target.group)
+        {
+            return Err(bad("Trial disconnects existing copper after repour"));
+        }
+    }
+    Ok(())
+}
 fn run(
     base: &mut Workspace<'_>,
     s: &mut ProjectState,
@@ -218,20 +235,7 @@ fn run(
             .entry(n.id)
             .or_insert_with(|| Graph::from_shapes(before, n, &base.shapes));
         let new = Graph::from_shapes(s, n, &b);
-        let mut group = std::collections::HashMap::new();
-        for t in old.terminals.iter().filter(|t| !remove.contains(&t.id)) {
-            let target = new
-                .terminals
-                .iter()
-                .find(|v| v.id == t.id && v.position == t.position)
-                .ok_or_else(|| bad("Lost terminal"))?;
-            if group
-                .insert(t.group, target.group)
-                .is_some_and(|g| g != target.group)
-            {
-                return Err(bad("Trial disconnects existing copper after repour"));
-            }
-        }
+        preserve(old, &new, &remove)?;
         if n.id == net {
             counts = (old.groups, new.groups)
         }

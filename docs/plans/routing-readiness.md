@@ -1,6 +1,6 @@
 # Before Phase 9 · PCB routing automation
 
-Audit and proposed sequence, 2026-12-17. Companion to [P10](pcb-0.5.md). Public Altium documentation and Copperfold source inspection only. No live comparison. The audit below records the pre-9A starting point. See the [expanded 9A implementation and limits](../specs/routing-planning.md) for current behavior.
+Audit and proposed sequence, 2026-12-17. Companion to [P10](pcb-0.5.md). Public Altium documentation and Copperfold source inspection only. No live comparison. The audit below records the pre-9A starting point. See the [expanded 9A implementation and limits](../specs/routing-planning.md) and [9B guided routing](../specs/guided-routing.md) for current behavior.
 
 ## Two workflows sharing one engine
 

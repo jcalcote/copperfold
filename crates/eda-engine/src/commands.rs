@@ -340,6 +340,9 @@ pub enum Command {
     BoardTools {
         spec: crate::placement::Action,
     },
+    ApplyGuidedRoutes {
+        spec: crate::planning::guided::Request,
+    },
     ApplyRouteTrial {
         spec: crate::planning::Proposal,
     },
@@ -1067,7 +1070,10 @@ impl Engine {
         }
         let mut next = self.state.clone();
         let label = command.history_label();
-        let trial = matches!(&command, Command::ApplyRouteTrial { .. });
+        let trial = matches!(
+            &command,
+            Command::ApplyRouteTrial { .. } | Command::ApplyGuidedRoutes { .. }
+        );
         // Only an explicit, revision-checked Un-Route choice can remove locks.
         let remove_locked = matches!(
             &command,
@@ -2884,6 +2890,11 @@ pub(crate) fn apply_with_options(
             let ids = crate::placement::apply(state, &spec)?;
             Ok((ids, vec![state.pcb.id], vec![]))
         }
+        Command::ApplyGuidedRoutes { spec } => Ok((
+            crate::planning::guided::apply(state, &spec)?,
+            vec![state.pcb.id],
+            vec![],
+        )),
         Command::ApplyRouteTrial { spec } => Ok((
             crate::planning::apply(state, spec)?,
             vec![state.pcb.id],

@@ -252,3 +252,38 @@ fn preflight_preserves_import_warnings_and_protects_existing_copper() {
         assert!(r.rows.iter().any(|r| r.protected.contains(&id)));
     }
 }
+
+#[test]
+fn guided_bridge_preserves_imported_fanout_and_locked_arc() {
+    use eda_engine::{
+        Command, Engine,
+        planning::{guided::Request, ratsnest},
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let file = copy(tmp.path());
+    let pcb = file.with_extension("kicad_pcb");
+    let text = fs::read_to_string(&pcb)
+        .unwrap()
+        .replace("(end 53 51)", "(end 52 51)");
+    fs::write(pcb, text).unwrap();
+    let (s, _) = convert_project(&file).unwrap();
+    let spec = Request {
+        connections: ratsnest(&s),
+        layers: vec![Layer::TopCopper],
+        guide: vec![],
+        width_um: 0,
+    };
+    assert_eq!(spec.connections.len(), 1);
+    let mut e = Engine::new(s.clone());
+    e.execute(e.revision(), Command::ApplyGuidedRoutes { spec })
+        .unwrap();
+    let native = tmp.path().join("Bridge.edaproj");
+    save_all(&native, e.snapshot()).unwrap();
+    let result = load_project(&native).unwrap();
+    assert!(ratsnest(&result).is_empty());
+    assert_eq!(result.pcb.board.primitives, s.pcb.board.primitives);
+    assert_eq!(result.pcb.vias, s.pcb.vias);
+    assert!(result.pcb.tracks.starts_with(&s.pcb.tracks));
+    assert_eq!(result.pcb.tracks.len(), s.pcb.tracks.len() + 1);
+    assert_eq!(result.pcb.board.routing.generated.len(), 1);
+}

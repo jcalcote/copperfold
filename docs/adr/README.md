@@ -58,3 +58,4 @@ Each dated ADR records a decision, its reason, consequences, and the specificati
 | [0052](0052-signal-timing.md) | Measure explicit paths, use supplied propagation profiles and tune ordinary tracks. |
 | [0053](0053-plane-copper.md) | Derive plane copper and commit individual stitching and shielding vias. |
 | [0054](0054-routing-planning.md) | Share connection planning and validate revision-bound routing trials. |
+| [0055](0055-guided-routing.md) | Review and commit via-free guided selections as one edit. |

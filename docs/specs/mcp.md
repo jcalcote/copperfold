@@ -153,3 +153,5 @@ Both route commit tools accept optional boolean `auto_neck`. A leg can produce m
 ## Routing preflight and trials
 
 See [routing planning](routing-planning.md#mcp) for the revision-bound analysis, status, cancellation, policy and application tools.
+
+[Guided routing](guided-routing.md#mcp) uses the same job controls and a separate atomic application command for selected connections.

@@ -88,6 +88,28 @@ def verify(root):
             tracks = [o for o in GerberFile.open(dest / "top_copper.gbr").objects if hasattr(o, "x2")]
             assert len(tracks) == 1 and abs(abs(tracks[0].x1-tracks[0].x2)-40) < .002
             print("Preflight, protected layers, two alternatives, reviewed application, stale rejection and 40 mm Gerber passed.")
+
+            connections = [[row["net"], edge["start"]["position"], edge["end"]["position"]]
+                           for row in report["rows"] for edge in row["graph"]["connections"]]
+            guided = dict(connections=connections, layers=["top_copper", "bottom_copper"])
+            check = run(guided=guided)
+            route = check["guided"]
+            assert route["completed"] == 3 and len(route["tracks"]) == 3
+            assert {t["layer"] for t in route["tracks"]} == set(guided["layers"])
+            assert call("document_get", document_id=doc["id"])["project_revision"] == check["revision"]
+            change = call("routing_apply_guided", expected_revision=check["revision"], spec=guided)
+            assert not run()["report"]["findings"]
+            tracks = call("document_get", document_id=doc["id"])["result"]["tracks"]
+            def path(t):
+                return t["net_id"], t["layer"], t["width"], t["vertices"]
+            assert list(map(path, tracks[1:])) == list(map(path, route["tracks"]))
+            dest = root / "guided"
+            call("outputs_generate", expected_revision=change["project_revision"], destination=str(dest))
+            for layer in guided["layers"]:
+                lines = [o for o in GerberFile.open(dest / (layer + ".gbr")).objects if hasattr(o, "x2")]
+                assert len(lines) == sum(t["layer"] == layer for t in tracks)
+                assert all(abs(abs(o.x1-o.x2)-40) < .002 for o in lines)
+            print("Guided review, atomic completion, DRC and independent two-layer Gerber checks passed.")
         finally:
             server.stdin.close()
             server.wait(timeout=10)
