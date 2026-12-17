@@ -12,6 +12,10 @@ Use [W07–W10](../specs/workflow-matrix.md), the [rule inventory](../specs/rule
 
 ## Work order and remaining scope
 
+**Priority, 2026-12-16.** Keep dedicated autorouting at P10. Prioritize interactive PCB editing and the shared routing operations that a designer or an AI agent can use one connection at a time. The author wants agents to be able to plan routing through MCP while Copperfold handles geometry, clearance, locks and undo.
+
+The [MCP route commands](../specs/mcp.md#route-legs) already let an agent supply a path, commit it and run DRC. The desktop also has a route preview. A proposed next MCP improvement is to let an agent compare candidate paths, displaced copper and new violations without editing the board. Verify that a rejected candidate leaves the revision, undo history and saved state unchanged.
+
 | ID | Designer task | Baseline and work to verify |
 | --- | --- | --- |
 | P01 | Choose a path, track width and transition while routing | [W08-08](../specs/workflow-matrix.md#w08-08) verifies straight Any Angle, manual neck-downs, mixed widths and via selection on two layers. Applied via limits have engine coverage. Cover automatic neck-downs, templates and persistent favorites. See [W08-10](../specs/workflow-matrix.md#w08-10) for width pickup. |
