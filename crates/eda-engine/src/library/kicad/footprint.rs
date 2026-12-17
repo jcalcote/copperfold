@@ -558,6 +558,64 @@ fn keepout(zone: &Node) -> Result<eda_model::schematic::FootprintKeepout> {
     })
 }
 
+fn drawing(node: &Node, layer: &str) -> Result<eda_model::schematic::DrawingPath> {
+    let mut d = eda_model::schematic::DrawingPath {
+        layer: layer.into(),
+        ..Default::default()
+    };
+    if node.atom(0)? == "fp_text" {
+        let at = node.one("at")?;
+        d.points.push(coord(at)?);
+        d.rotation = quarter(at.atom(3).unwrap_or("0"))? as u16 * 90;
+        d.text = Some(node.atom(2)?.to_owned());
+        d.height = mm(node.one("effects")?.one("font")?.one("size")?.atom(2)?)?;
+        return Ok(d);
+    }
+    d.width = mm(node
+        .value("width")
+        .or_else(|_| node.one("stroke")?.value("width"))?)?;
+    d.filled = silk_filled(node)?;
+    d.points = match node.atom(0)? {
+        "fp_line" => vec![coord(node.one("start")?)?, coord(node.one("end")?)?],
+        "fp_arc" => footprint_arc(node)?,
+        "fp_rect" => {
+            let a = coord(node.one("start")?)?;
+            let b = coord(node.one("end")?)?;
+            vec![a, Point::new(b.x, a.y), b, Point::new(a.x, b.y), a]
+        }
+        "fp_poly" => {
+            let mut v = node.one("pts")?.items()[1..]
+                .iter()
+                .map(|p| {
+                    ensure!(p.atom(0)? == "xy", "curved polygon");
+                    coord(p)
+                })
+                .collect::<Result<Vec<_>>>()?;
+            ensure!(v.len() >= 3, "invalid polygon");
+            if v.first() != v.last() {
+                v.push(v[0]);
+            }
+            v
+        }
+        "fp_circle" => {
+            let c = coord(node.one("center")?)?;
+            let p = coord(node.one("end")?)?;
+            let r = ((c.x - p.x) as f64).hypot((c.y - p.y) as f64);
+            (0..=64)
+                .map(|i| {
+                    let a = std::f64::consts::TAU * (i % 64) as f64 / 64.;
+                    Point::new(
+                        c.x + (r * a.cos()).round() as i64,
+                        c.y + (r * a.sin()).round() as i64,
+                    )
+                })
+                .collect()
+        }
+        _ => bail!("unsupported drawing"),
+    };
+    Ok(d)
+}
+
 pub(super) fn footprint(fp: &Node, owner: &str, notices: &mut Vec<String>) -> Result<Footprint> {
     let mut details = FootprintDetails::default();
     let mut pads = vec![];
@@ -777,29 +835,29 @@ pub(super) fn footprint(fp: &Node, owner: &str, notices: &mut Vec<String>) -> Re
                 });
             }
             "fp_poly" if matches!(node.value("layer")?, "F.Mask" | "F.Paste") => (),
-            "fp_text"
-                if node
-                    .value("layer")?
-                    .strip_prefix("User.")
-                    .is_some_and(|n| n.parse::<u8>().is_ok()) =>
-            {
-                notice(notices, "KiCad user-layer text is omitted.");
-            }
             "layer" | "attr" | "descr" | "tags" | "tedit" | "version" | "generator"
             | "generator_version" | "model" | "uuid" => (),
             _ if tag.starts_with("fp_") || tag == "property" => {
                 let layer = node.value("layer")?;
-                if matches!(layer, "F.Fab" | "B.Fab" | "F.CrtYd" | "B.CrtYd") {
-                    continue;
-                }
-                if matches!(
+                let technical = matches!(
                     layer,
-                    "Dwgs.User" | "Cmts.User" | "User.Drawings" | "User.Comments"
-                ) {
-                    notice(
-                        notices,
-                        "KiCad user drawing and comment layers are omitted.",
-                    );
+                    "F.Fab"
+                        | "B.Fab"
+                        | "F.CrtYd"
+                        | "B.CrtYd"
+                        | "Dwgs.User"
+                        | "Cmts.User"
+                        | "User.Drawings"
+                        | "User.Comments"
+                ) || layer.starts_with("User.");
+                if technical {
+                    if tag == "property" {
+                        continue;
+                    }
+                    match drawing(node, layer) {
+                        Ok(path) => details.drawings.push(path),
+                        Err(err) => notice(notices, &format!("Review {tag} on {layer}: {err}")),
+                    }
                     continue;
                 }
                 ensure!(
@@ -902,7 +960,7 @@ pub(super) fn footprint(fp: &Node, owner: &str, notices: &mut Vec<String>) -> Re
                     .or_else(|_| node.one("stroke")?.value("width"))
                     .with_context(|| format!("reading {tag} width on {layer}"))?)?;
                 if filled_polygon {
-                    if width == 0 && tag == "fp_poly" && layer == "F.SilkS" {
+                    if tag == "fp_poly" && layer == "F.SilkS" {
                         details.top_legend.push(polygon(
                             node,
                             owner,
@@ -944,10 +1002,28 @@ pub(super) fn footprint(fp: &Node, owner: &str, notices: &mut Vec<String>) -> Re
             read_process_polygon(poly, &mut pads)?;
         }
     }
-    if !details.is_empty() {
+    // Placement uses the axis-aligned extents. Keep actual paths for display.
+    let mut pts = details
+        .drawings
+        .iter()
+        .filter(|d| d.layer == "F.CrtYd" && d.text.is_none())
+        .flat_map(|d| d.points.iter().copied());
+    if let Some(first) = pts.next() {
+        let (mut lo, mut hi) = (first, first);
+        for p in pts {
+            lo.x = lo.x.min(p.x);
+            lo.y = lo.y.min(p.y);
+            hi.x = hi.x.max(p.x);
+            hi.y = hi.y.max(p.y);
+        }
+        if lo.x < hi.x && lo.y < hi.y {
+            details.courtyard = vec![lo, Point::new(hi.x, lo.y), hi, Point::new(lo.x, hi.y), lo];
+        }
+    }
+    if !details.slots.is_empty() || !details.copper.is_empty() {
         notice(
             notices,
-            "Extended footprint geometry retained. Routing checks are incomplete and fabrication output is blocked when placed.",
+            "Extended footprint geometry retained. Review routing checks and fabrication outputs.",
         );
     }
     Ok(Footprint {

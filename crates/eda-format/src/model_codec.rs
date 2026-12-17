@@ -225,7 +225,7 @@ fn point(record: &Record, x: u16, y: u16) -> Result<Point, FormatError> {
 fn known_fields(kind: u8, stream: &str, tag: u16) -> Option<&'static [u16]> {
     match (kind, stream, tag) {
         (1, "Main", 1) => Some(&[
-            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23,
+            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24,
         ]),
         (1, "Main", 7) => Some(&[1, 2, 3, 4, 5, 6, 7, 8]),
         (1, "Main", 8 | 9) => Some(&[1, 2, 3, 4, 5, 6]),
@@ -407,6 +407,9 @@ pub fn encode_schematic(model: &Schematic) -> Result<NativeDocument, FormatError
             let mut visible = boolean(5, sheet.visible_grid);
             visible.required = false;
             fields.push(visible);
+        }
+        if !sheet.notes.is_empty() {
+            appearance(&mut fields, 24, &sheet.notes)?;
         }
         if !sheet.buses.is_empty() {
             fields.push(text(
@@ -629,6 +632,7 @@ pub fn decode_schematic(doc: &NativeDocument) -> Result<Schematic, FormatError> 
                     return Err(FormatError::Invalid("sheet page options".into()));
                 }
                 model.sheets.push(Sheet {
+                    notes: read_appearance(row, 24)?,
                     buses: read_appearance(row, 23)?,
                     pairs: read_appearance(row, 22)?,
                     net_colors: read_appearance(row, 21)?,

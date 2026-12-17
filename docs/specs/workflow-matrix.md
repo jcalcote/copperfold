@@ -1367,3 +1367,8 @@ Linux X11 under Xvfb with software Vulkan. [Connected drag](connected-drag.md#fi
 
 - Linux design result. Dual regression checks 0.15 mm internal clearance for D1 alone and an exclusion in stored policy notes. The private original has two bidirectional entries paired to two input ports, causing four endpoint findings. Both source declarations survive.
 - Interaction. CLI import and ERC. [Altium KiCad import](https://www.altium.com/documentation/altium-designer/design-tools-interfacing/kicad-import), consulted 2026-12-17. Diagnostic text and conservative exclusion handling are local choices. Interactive cross-probing unverified.
+
+### I3 · Drawing and placement transfer · 2026-12-17
+
+- Linux design result. Dual round trip checks text rotation, position, room scope and group mapping including a via. Library regression checks filled silk and its stroke. Private fixture retained placement outlines without five artificial placement violations.
+- Interaction. CLI import and native round trip tested. Desktop group controls and technical preview unverified. [Altium import](https://www.altium.com/documentation/altium-designer/design-tools-interfacing/kicad-import) consulted 2026-12-17. Room enforcement and group expansion are Copperfold mappings.

@@ -234,7 +234,7 @@ pub fn issues(s: &ProjectState) -> Vec<(Vec<Id>, String)> {
         for &(c, x) in &shapes {
             let member = r.members.contains(&c.id);
             let (inside, gap) = board_distance(x, &poly);
-            let issue = if member && (!inside || gap <= 0.) {
+            let issue = if member && !r.placement_only && (!inside || gap <= 0.) {
                 "outside or touching boundary"
             } else if !member && r.exclude_others && (inside || gap <= 0.) {
                 "excluded component"

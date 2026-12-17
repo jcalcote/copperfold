@@ -620,24 +620,18 @@ fn kicad_hidden_footprint_properties_do_not_need_a_graphic_stroke() {
             .resolve("CF-D2")
     };
     let part = resolve(fields).unwrap();
-    let [mark, _line] = part.footprint.legend.as_slice() else {
-        panic!("expected a pin-one outline and the original legend line")
-    };
+    let mark = &part.footprint.details.top_legend[0];
+    assert!(mark.filled);
     assert_eq!(mark.width, mm("0.12"));
     assert_eq!(
         mark.vertices,
         vec![
             Point::new(mm("-1"), 0),
             Point::new(0, mm("-1")),
-            Point::new(mm("1"), 0),
-            Point::new(mm("-1"), 0)
+            Point::new(mm("1"), 0)
         ]
     );
-    assert!(
-        part.notices
-            .iter()
-            .any(|n| n.contains("imported as outlines"))
-    );
+    assert_eq!(part.footprint.legend.len(), 1);
     assert!(
         resolve(&fields.replace("(hide yes)", "(hide no)"))
             .unwrap_err()

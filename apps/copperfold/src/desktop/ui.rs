@@ -7432,6 +7432,18 @@ fn draw_schematic(
 ) -> captions::SheetHits {
     let mut captions = Vec::new();
     let palette = Palette::get(painter);
+    if let Some(sheet) = state.schematic.sheets.first() {
+        for note in &sheet.notes {
+            super::symbol_art::draw_symbol_text(
+                painter,
+                note,
+                view.screen(note.position),
+                note.height as f32 / NATIVE_PER_MM * view.camera.scale,
+                (0, false),
+                rgb(palette.value),
+            );
+        }
+    }
     buses::paint(painter, state, view, selected);
     let mut tinted = HashMap::new();
     for wire in &state.schematic.wires {

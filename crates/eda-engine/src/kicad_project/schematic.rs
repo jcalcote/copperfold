@@ -147,14 +147,7 @@ fn drawing(
             "Unsupported schematic object {kind}"
         );
     }
-    for tag in [
-        "text",
-        "text_box",
-        "rectangle",
-        "polyline",
-        "image",
-        "rule_area",
-    ] {
+    for tag in ["text_box", "rectangle", "polyline", "image", "rule_area"] {
         if doc.children(tag).next().is_some() {
             notices.insert(format!("Omitted schematic {tag} objects"));
         }
@@ -166,6 +159,19 @@ fn drawing(
         .find(|p| p.id == id)
         .context("missing native sheet")?;
     page.auto_net_names = true;
+    for n in doc.children("text") {
+        match kicad::sheet_note(n) {
+            Ok(Some(note)) => page.notes.push(note),
+            Ok(None) => (),
+            Err(err) => {
+                notices.insert(format!(
+                    "{}: skipped text {} ({err})",
+                    page.name,
+                    n.atom(1)?
+                ));
+            }
+        }
+    }
 
     if doc.children("paper").next().is_some() {
         let paper = doc.one("paper")?;

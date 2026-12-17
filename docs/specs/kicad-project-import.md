@@ -125,3 +125,9 @@ Local KiCad projects resolve relative model paths, `KIPRJMOD`, and KiCad model r
 ### Electrical review · 2026-12-17
 
 Record applied single-constraint internal pad exceptions without also claiming they failed to transfer. Keep source DRC exclusions verbatim in the board routing import notes, for review only. Source IDs and checker semantics differ, so they cannot safely waive native violations. On identical terminal names with different directions, ERC reports both directions and both sheets. Do not normalize the user's port directions during import.
+
+### Drawings and placement · 2026-12-17
+
+Sheet text uses non-electrical, zoom-scaled annotations (Main record 1 field 24). Preserve the source anchor, font height, justification and quarter turn. Text boxes and unsupported styles still require review. Keep the filled interior and stroke of supported front silk polygons. Footprint technical paths stay in local coordinates for library preview. Assembly SVG uses front fabrication paths and placement uses courtyard extents. Arbitrary technical text styling is approximate.
+
+Enabled sheet placement areas become rooms with sheet-based membership. KiCad placement guidance does not impose containment. Clear **Allow members outside** for a strict room. Preserve group membership by mapping source object IDs to native components, straight tracks, vias, room names and expanded board legend strokes. The layout dialog lists imported groups and selects component members. Nested groups, general group manipulation and live repair of membership after object replacement remain open.

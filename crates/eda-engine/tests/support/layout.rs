@@ -22,6 +22,7 @@ pub fn dual() -> ProjectState {
     for (c, name) in s.pcb.components.iter().zip(["A", "B"]) {
         let members = vec![c.id];
         s.pcb.board.placement.rooms.push(Room {
+            placement_only: false,
             name: name.into(),
             outline: placement::enclose(&s, &members, 2000),
             members,

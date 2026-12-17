@@ -5,6 +5,9 @@ use std::collections::BTreeMap;
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Plan {
+    /// Imported source group identity and its expanded native object IDs.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub groups: BTreeMap<Id, Group>,
     /// Inner layer round lands. Zero requests CAM omission only if demonstrably unused.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub inner: BTreeMap<Id, Vec<(crate::Layer, u32)>>,
@@ -12,6 +15,12 @@ pub struct Plan {
     pub clearance_um: u32,
     pub heights_um: BTreeMap<Id, u32>,
     pub rooms: Vec<Room>,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Group {
+    pub name: String,
+    pub members: Vec<Id>,
+    pub rooms: Vec<String>,
 }
 impl Plan {
     pub fn empty(&self) -> bool {
@@ -28,6 +37,9 @@ impl Plan {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Room {
+    /// KiCad placement areas provide replication boundaries, not clearance rules.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub placement_only: bool,
     pub name: String,
     pub outline: Vec<Point>,
     pub members: Vec<Id>,

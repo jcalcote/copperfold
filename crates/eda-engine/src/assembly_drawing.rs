@@ -130,10 +130,36 @@ pub fn drawing(state: &ProjectState, bottom: bool) -> String {
                 .join(" ");
             writeln!(svg,r##"<polyline class="assembly-body" points="{outline}" fill="none" stroke="#333" stroke-width="0.10"/>"##).unwrap();
         }
+        let mut has_fab = false;
+        for d in fp
+            .details
+            .drawings
+            .iter()
+            .filter(|d| d.layer == "F.Fab" && d.text.is_none())
+        {
+            has_fab = true;
+            let points = d
+                .points
+                .iter()
+                .map(|&at| {
+                    let (x, y) = world(at);
+                    bounds = (
+                        bounds.0.min(x),
+                        bounds.1.min(y),
+                        bounds.2.max(x),
+                        bounds.3.max(y),
+                    );
+                    format!("{x:.6},{y:.6}")
+                })
+                .collect::<Vec<_>>()
+                .join(" ");
+            let fill = if d.filled { "#333" } else { "none" };
+            writeln!(svg,r##"<polyline class="assembly-body" points="{points}" fill="{fill}" stroke="#333" stroke-width="{:.6}"/>"##,d.width as f64*MM).unwrap();
+        }
         for line in fp
             .legend
             .iter()
-            .filter(|l| !l.bottom && fp.details.assembly.is_empty())
+            .filter(|l| !l.bottom && !has_fab && fp.details.assembly.is_empty())
         {
             let points = line
                 .vertices

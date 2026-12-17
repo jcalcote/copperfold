@@ -43,6 +43,8 @@ pub struct Schematic {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Sheet {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<SymbolText>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub buses: Vec<Bus>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pairs: Vec<crate::signals::Directive>,
@@ -1002,7 +1004,19 @@ pub enum ArrayOrder {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DrawingPath {
+    pub layer: String,
+    pub points: Vec<Point>,
+    pub width: i64,
+    pub filled: bool,
+    pub text: Option<String>,
+    pub rotation: u16,
+    pub height: i64,
+}
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FootprintDetails {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub drawings: Vec<DrawingPath>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub assembly: Vec<Point>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1018,7 +1032,8 @@ pub struct FootprintDetails {
 
 impl FootprintDetails {
     pub fn is_empty(&self) -> bool {
-        self.assembly.is_empty()
+        self.drawings.is_empty()
+            && self.assembly.is_empty()
             && self.courtyard.is_empty()
             && self.pad_arrays.is_empty()
             && self.step.is_none()

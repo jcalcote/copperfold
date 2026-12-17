@@ -497,6 +497,7 @@ fn build_power_io(starter_library: bool) -> ProjectState {
         id: Id::new_v4(),
         revision: 0,
         sheets: vec![Sheet {
+            notes: vec![],
             buses: vec![],
             pairs: vec![],
             net_colors: Default::default(),

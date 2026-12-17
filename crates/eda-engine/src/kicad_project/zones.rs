@@ -159,7 +159,12 @@ pub(super) fn read(
             notices.insert(format!("Rule area {} prohibits footprint placement. Review manually, only its copper restrictions transfer.",z.value("name").unwrap_or("(unnamed)")));
         }
         if !restrictions.contains(&true) {
-            notices.insert("Skipped a rule area without native copper restrictions.".into());
+            if !z
+                .children("placement")
+                .any(|p| p.value("enabled").ok() == Some("yes"))
+            {
+                notices.insert("Skipped a rule area without native copper restrictions.".into());
+            }
             return Ok(());
         }
         for l in layers {

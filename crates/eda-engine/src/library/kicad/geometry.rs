@@ -145,7 +145,13 @@ fn annotation_spans(input: &str) -> Result<(String, Vec<SymbolTextSpan>)> {
     Ok((value, spans))
 }
 
+pub(crate) fn sheet_note(item: &Node) -> Result<Option<SymbolText>> {
+    text(item, true)
+}
 fn symbol_text(item: &Node) -> Result<Option<SymbolText>> {
+    text(item, false)
+}
+fn text(item: &Node, sheet: bool) -> Result<Option<SymbolText>> {
     let effects = item.one("effects")?;
     if effects
         .children("hide")
@@ -193,6 +199,11 @@ fn symbol_text(item: &Node) -> Result<Option<SymbolText>> {
     let at = item.one("at")?;
     // KiCad symbol graphic text stores angles in tenths of a degree.
     let angle: i32 = at.atom(3)?.parse()?;
+    let angle = if sheet {
+        angle.rem_euclid(360) * 10
+    } else {
+        angle
+    };
     ensure!(angle % 900 == 0, "unsupported symbol text rotation {angle}");
     let mut horizontal = TextAnchor::Center;
     let mut vertical = TextAnchor::Center;
@@ -212,7 +223,11 @@ fn symbol_text(item: &Node) -> Result<Option<SymbolText>> {
         spans,
         bold,
         italic,
-        position: coord(at)?,
+        position: if sheet {
+            Point::new(mm(at.atom(1)?)?, mm(at.atom(2)?)?)
+        } else {
+            coord(at)?
+        },
         height,
         rotation: (-(angle / 10)).rem_euclid(360) as u16,
         horizontal,

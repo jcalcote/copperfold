@@ -220,6 +220,35 @@ impl Layout {
                         }
                     }
                 });
+                if !self.plan.groups.is_empty() {
+                    ui.collapsing("Imported PCB groups", |ui| {
+                        for (i, group) in self.plan.groups.values().enumerate() {
+                            let ids = s
+                                .pcb
+                                .components
+                                .iter()
+                                .filter(|c| group.members.contains(&c.id))
+                                .map(|c| c.id)
+                                .collect::<Vec<_>>();
+                            ui.horizontal(|ui| {
+                                ui.label(format!(
+                                    "{} {} · {} objects · {}",
+                                    i + 1,
+                                    group.name,
+                                    group.members.len(),
+                                    group.rooms.join(", ")
+                                ));
+                                if !ids.is_empty()
+                                    && ui
+                                        .button(format!("Select {} components", ids.len()))
+                                        .clicked()
+                                {
+                                    self.ids = ids;
+                                }
+                            });
+                        }
+                    });
+                }
                 ui.horizontal(|ui| {
                     choose(ui, &self.plan, "Room", &mut self.room);
                     if ui
@@ -231,6 +260,7 @@ impl Layout {
                     {
                         self.room = self.plan.rooms.len();
                         self.plan.rooms.push(Room {
+                            placement_only: false,
                             name: format!("Room {}", self.room + 1),
                             outline: placement::enclose(s, &self.ids, 2000),
                             members: self.ids.clone(),
@@ -247,6 +277,7 @@ impl Layout {
                     ui.horizontal(|ui| {
                         ui.text_edit_singleline(&mut r.name);
                         mm(ui, "Height limit", &mut r.max_height_um);
+                        ui.checkbox(&mut r.placement_only, "Allow members outside");
                         ui.checkbox(&mut r.exclude_others, "Exclusive");
                     });
                     ui.horizontal(|ui| {

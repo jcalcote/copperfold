@@ -55,6 +55,7 @@ pub(crate) fn add_child(
     child.symbols.clear();
     child.ports.clear();
     child.buses.clear();
+    child.notes.clear();
     let id = child.id;
     source.symbols.push(SheetSymbol {
         annotations: Default::default(),

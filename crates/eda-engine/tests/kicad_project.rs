@@ -30,6 +30,7 @@ fn two_instances_use_their_saved_annotations_and_board_land_patterns() {
         at("Channel.kicad_sch"),
         format!(
             r#"(kicad_sch (paper "User" 320.5 425) {embedded}
+       (text "Channel output" (at 7 12 90)(effects(font(size 1 1))(justify left)))
        (global_label "VCC" (at 3 0 0))
        (label "LOCAL_ALIAS" (at 3 0 0))
        (no_connect (at -3 0))
@@ -46,7 +47,7 @@ fn two_instances_use_their_saved_annotations_and_board_land_patterns() {
         format!(
             r#"(footprint "Board:Edited" (layer F.Cu)(uuid {id})(at 50 50 90)
         (model "${{KIPRJMOD}}/Diode.step" (offset (xyz 1 2 3)))
-        (path "/{channel}/{symbol}")(property Reference {reference} (layer F.SilkS))
+        (sheetname "/Pair/")(path "/{channel}/{symbol}")(property Reference {reference} (layer F.SilkS))
         (fp_text user "*" (at 0 0 90)(layer F.SilkS)(effects(font(size 1 1)(thickness 0.1))))
         (pad A smd rect(at 1 0 90)(size {width} 1)(layers F.Cu F.Mask F.Paste)(net {net} {reference}))
         (pad K smd rect(at -1 0)(size 3 1)(layers F.Cu F.Mask F.Paste)))"#
@@ -93,6 +94,13 @@ fn two_instances_use_their_saved_annotations_and_board_land_patterns() {
     eda_format::project_io::save_all(&path, &converted).unwrap();
     fs::remove_file(at("Diode.step")).unwrap();
     let restored = eda_format::project_io::load_project(&path).unwrap();
+    let note = &restored.schematic.sheets[1].notes[0];
+    assert_eq!(note.value, "Channel output");
+    assert_eq!(note.rotation, 270);
+    assert_eq!(
+        note.position.y,
+        parse_length("12", Unit::Millimeter).unwrap()
+    );
     let origin = restored
         .symbols
         .symbols
@@ -237,9 +245,14 @@ fn two_instances_use_their_saved_annotations_and_board_land_patterns() {
         let y = 51;
         let layer = if bottom { "B.Cu" } else { "F.Cu" };
         let lock = if bottom { "locked" } else { "(locked yes)" };
+        let room_id = Id::new_v4();
+        let group_id = Id::new_v4();
+        let via_id = Id::new_v4();
         let text = format!(
             r#"(kicad_pcb(layers (0 F.Cu signal)(31 B.Cu signal))(setup(tenting front back))
           (net 1 VCC) {fp} {other}
+          (zone (uuid {room_id})(name "Block")(layer F.Cu)(keepout(tracks allowed))(placement(enabled yes)(sheetname "/Pair/"))(polygon(pts(xy 41 41)(xy 46 41)(xy 46 46)(xy 41 46))))
+          (group "Pair"(uuid {group_id})(members {p1} {via_id} {room_id}))
           (gr_rect(start 40 40)(end 70 60)(layer Edge.Cuts))
           (footprint "Test:Badge"(property "Reference" "LOGO")(uuid {hole})(layer B.Cu)(at 45 45 90)
             (fp_poly(pts(xy 0 0)(xy 4 0)(xy 4 4)(xy 0 4)(xy 0 0)
@@ -250,11 +263,16 @@ fn two_instances_use_their_saved_annotations_and_board_land_patterns() {
           (gr_poly(pts(xy 41 41)(xy 42 41)(xy 41 42))(layer F.SilkS)(stroke(width 0))(fill yes))
           (gr_line(start 41 42)(end 42 42)(layer B.SilkS)(stroke(width 0.15)))
           (segment {lock} (start 50 {y})(end 60 {y})(layer {layer})(width 0.2)(net 1))
-          (via micro {lock} (at 55 {y})(size 0.4)(drill 0.1)(layers F.Cu B.Cu)(net 1)))"#
+          (via micro {lock} (uuid {via_id})(at 55 {y})(size 0.4)(drill 0.1)(layers F.Cu B.Cu)(net 1)))"#
         );
         fs::write(at("Dual.kicad_pcb"), &text).unwrap();
         let (s, r) = kicad_project::convert_project(&project).unwrap();
         assert_eq!(r.microvias, 1);
+        let plan = &s.pcb.board.placement;
+        assert_eq!(plan.rooms[0].members.len(), 2);
+        assert!(plan.rooms[0].placement_only);
+        assert_eq!(plan.groups[&group_id].rooms, ["Block"]);
+        assert!(plan.groups[&group_id].members.contains(&s.pcb.vias[0].id));
         assert!(
             r.notices
                 .iter()

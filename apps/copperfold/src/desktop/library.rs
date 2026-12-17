@@ -501,6 +501,29 @@ pub(super) fn preview_models(
                         ));
                     }
                 }
+                for d in &fp.details.drawings {
+                    let color = match d.layer.as_str() {
+                        "F.Fab" | "B.Fab" => Color32::LIGHT_BLUE,
+                        "F.CrtYd" | "B.CrtYd" => Color32::LIGHT_GREEN,
+                        _ => Color32::GRAY,
+                    };
+                    if let Some(text) = &d.text
+                        && let Some(at) = d.points.first()
+                    {
+                        painter.text(
+                            screen(*at),
+                            egui::Align2::CENTER_CENTER,
+                            text,
+                            egui::FontId::proportional((d.height as f32 * scale).clamp(4., 36.)),
+                            color,
+                        );
+                    } else if d.points.len() > 1 {
+                        painter.add(egui::Shape::line(
+                            d.points.iter().map(|&p| screen(p)).collect(),
+                            Stroke::new((d.width as f32 * scale).max(1.), color),
+                        ));
+                    }
+                }
                 for line in &fp.legend {
                     painter.add(egui::Shape::line(
                         line.vertices.iter().map(|&p| screen(p)).collect(),

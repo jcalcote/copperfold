@@ -691,6 +691,7 @@ fn placement_constraints_and_scope_fail_closed() {
         .placement
         .rooms
         .push(eda_model::placement::Room {
+            placement_only: false,
             name: "Keep".into(),
             members: vec![a],
             exclude_others: false,

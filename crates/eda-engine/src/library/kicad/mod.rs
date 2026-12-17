@@ -8,6 +8,7 @@ use eda_model::{
     Id, Symbol,
     schematic::{ImportOrigin, StepModel},
 };
+pub(crate) use geometry::sheet_note;
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, fs, io::Read, path::Path};
 
@@ -453,10 +454,7 @@ impl LibrarySource for Package {
                 });
             }
         }
-        let mut notices = vec![
-            "Native designator styling is used. Assembly and courtyard drawings are omitted."
-                .into(),
-        ];
+        let mut notices = vec!["Native designator styling is used.".into()];
         let mut footprint = footprint::footprint(fp, &owner, &mut notices)?;
         if let Some(maker) = attr("MF").or_else(|| attr("MANUFACTURER")) {
             notices.push(format!("Manufacturer: {maker}"));

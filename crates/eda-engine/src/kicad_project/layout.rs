@@ -166,7 +166,9 @@ pub fn convert_project(path: &Path) -> Result<(ProjectState, Conversion)> {
     );
     let board = &mut state.pcb;
     board.board.outline = outline;
-    board.board.legend = artwork(&doc, origin, &mut report.notices)?;
+    let mut objects = BTreeMap::<String, Vec<Id>>::new();
+    board.board.legend = artwork(&doc, origin, &mut report.notices, &mut objects)?;
+    let mut sheets = BTreeMap::<String, Vec<Id>>::new();
     graphic_polygons(
         &mut board.board,
         &doc,
@@ -232,6 +234,12 @@ pub fn convert_project(path: &Path) -> Result<(ProjectState, Conversion)> {
             .iter_mut()
             .find(|c| c.designator == name)
             .with_context(|| format!("Missing PCB component {name}"))?;
+        if let Ok(uuid) = fp.value("uuid") {
+            objects.insert(uuid.to_owned(), vec![c.id]);
+        }
+        if let Ok(sheet) = fp.value("sheetname") {
+            sheets.entry(sheet.to_owned()).or_default().push(c.id);
+        }
         ensure!(placed.insert(c.id), "Duplicate placement {name}");
         if copper_locked(fp)? {
             board.board.placement.locked.push(c.id);
@@ -294,9 +302,13 @@ pub fn convert_project(path: &Path) -> Result<(ProjectState, Conversion)> {
     };
     for n in doc.children("segment") {
         let layer = copper_layer(n.value("layer")?).context("Unsupported track layer")?;
+        let id = Id::new_v4();
+        if let Ok(uuid) = n.value("uuid") {
+            objects.insert(uuid.to_owned(), vec![id]);
+        }
         board.tracks.push(Track {
             locked: copper_locked(n)?,
-            id: Id::new_v4(),
+            id,
             layer,
             net_id: net(n)?,
             width: length(n, "width")?,
@@ -342,6 +354,66 @@ pub fn convert_project(path: &Path) -> Result<(ProjectState, Conversion)> {
         );
         board.board.primitives.push(arc);
     }
+    for n in doc.children("gr_text") {
+        let layer = n.value("layer")?;
+        if !matches!(layer, "F.SilkS" | "B.SilkS") {
+            report.notices.insert(format!(
+                "Review board text on {layer}: {} (not plotted)",
+                n.atom(1)?
+            ));
+        }
+    }
+    let mut rooms = BTreeMap::new();
+    for z in doc.children("zone") {
+        let Some(placement) = z
+            .children("placement")
+            .find(|p| p.value("enabled").ok() == Some("yes"))
+        else {
+            continue;
+        };
+        let Ok(sheet) = placement.value("sheetname") else {
+            report
+                .notices
+                .insert("Review unsupported placement scope".into());
+            continue;
+        };
+        let Some(members) = sheets.get(sheet) else {
+            report
+                .notices
+                .insert(format!("Unresolved placement sheet {sheet}"));
+            continue;
+        };
+        let name = z.value("name").unwrap_or(sheet).to_owned();
+        let mut outline = z
+            .one("polygon")?
+            .one("pts")?
+            .children("xy")
+            .map(world)
+            .collect::<Result<Vec<_>>>()?;
+        if outline.first() == outline.last() {
+            outline.pop();
+        }
+        ensure!(
+            !name.trim().is_empty()
+                && !rooms.values().any(|v| v == &name)
+                && outline.len() <= 512
+                && crate::board_shape::valid_outline(&outline),
+            "Invalid placement room {name}"
+        );
+        rooms.insert(z.value("uuid")?.to_owned(), name.clone());
+        board
+            .board
+            .placement
+            .rooms
+            .push(eda_model::placement::Room {
+                placement_only: true,
+                name,
+                outline,
+                members: members.clone(),
+                exclude_others: false,
+                max_height_um: 0,
+            });
+    }
     let mut spans = std::collections::BTreeMap::new();
     for n in doc.children("via") {
         let mut micro = false;
@@ -372,10 +444,14 @@ pub fn convert_project(path: &Path) -> Result<(ProjectState, Conversion)> {
                 "Microvia spans more than two layers"
             );
         }
+        let id = Id::new_v4();
+        if let Ok(uuid) = n.value("uuid") {
+            objects.insert(uuid.to_owned(), vec![id]);
+        }
         board.vias.push(Via {
             micro: Some(micro),
             locked: copper_locked(n)?,
-            id: Id::new_v4(),
+            id,
             net_id: net(n)?,
             position: world(n.one("at")?)?,
             diameter: length(n, "size")?,
@@ -386,6 +462,35 @@ pub fn convert_project(path: &Path) -> Result<(ProjectState, Conversion)> {
         });
     }
 
+    if !rooms.is_empty() {
+        report.notices.insert(format!("{} placement areas retained as rooms without a containment rule. Check room members before replication.",rooms.len()));
+    }
+    for g in doc.children("group") {
+        let mut group = eda_model::placement::Group {
+            name: g.atom(1)?.to_owned(),
+            members: vec![],
+            rooms: vec![],
+        };
+        for member in g.one("members")?.items().iter().skip(1) {
+            let Node::Atom(uuid) = member else {
+                bail!("Invalid group member")
+            };
+            if let Some(ids) = objects.get(uuid) {
+                group.members.extend(ids);
+            } else if let Some(room) = rooms.get(uuid) {
+                group.rooms.push(room.clone());
+            } else {
+                report
+                    .notices
+                    .insert(format!("Unmapped group member {uuid}"));
+            }
+        }
+        board
+            .board
+            .placement
+            .groups
+            .insert(g.value("uuid")?.parse()?, group);
+    }
     for via in &mut board.vias {
         if spans[&via.layer_mask] != [true, true] {
             via.micro = None;
@@ -650,7 +755,12 @@ fn graphic_polygons(
     Ok(count)
 }
 
-fn artwork(doc: &Node, origin: Point, notes: &mut BTreeSet<String>) -> Result<Vec<LegendLine>> {
+fn artwork(
+    doc: &Node,
+    origin: Point,
+    notes: &mut BTreeSet<String>,
+    objects: &mut BTreeMap<String, Vec<Id>>,
+) -> Result<Vec<LegendLine>> {
     let mut out = vec![];
     for n in doc.items() {
         let bottom = match n.value("layer") {
@@ -658,6 +768,7 @@ fn artwork(doc: &Node, origin: Point, notes: &mut BTreeSet<String>) -> Result<Ve
             Ok("F.SilkS") => false,
             _ => continue,
         };
+        let start = out.len();
         let mut line = |a: Point, b: Point, width| {
             out.push(LegendLine {
                 bottom,
@@ -737,6 +848,11 @@ fn artwork(doc: &Node, origin: Point, notes: &mut BTreeSet<String>) -> Result<Ve
             kind => {
                 notes.insert(format!("Unsupported board silk {kind} omitted"));
             }
+        }
+        if let Ok(uuid) = n.value("uuid")
+            && out.len() > start
+        {
+            objects.insert(uuid.to_owned(), out[start..].iter().map(|l| l.id).collect());
         }
     }
     Ok(out)
