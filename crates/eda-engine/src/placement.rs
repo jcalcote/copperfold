@@ -150,7 +150,7 @@ fn verify_inner(s: &ProjectState, plan: &Plan) -> Result<()> {
     }
     Ok(())
 }
-fn bounds(s: &ProjectState, c: &BoardComponent) -> Option<[Point; 2]> {
+pub(crate) fn bounds(s: &ProjectState, c: &BoardComponent) -> Option<[Point; 2]> {
     let f = s
         .footprints
         .footprints

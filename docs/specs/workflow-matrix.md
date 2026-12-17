@@ -475,6 +475,20 @@ The supported junction and via drags reshape nearby connected track segments. A 
 - **Design result.** On a fresh six-lane copy, Analyze showed 24 pressure cells without adding tracks. Routing connected six of six with 345.84 mm and 60 bends. Apply reviewed routes and Save All produced a clean DRC, confirmed on reopen. In a second process the saved strategy loaded with the retry intact. Updating it reordered the saved retries and retained the explicit width only on the selected pass. The preference file contained no selected nets, layers or power ratings. MCP analysis returned zero proposals. The custom retry test recovered a blocked channel after an earlier attempt without displacement.
 - **Interaction.** Used Route → Auto Route → All… → Globally Optimized Main → Strategy Editor, typed a name, added a retry, saved, chose Top alone and clicked Analyze. Clicking an open row highlighted the direct line and endpoints over the heat map. Used Route All in Scope, inspected counts and applied. Exercised Load, Unspecified width, Via Miser, Up and Update strategy after restart. Delete, context menus, shortcuts, other platforms and live Altium comparison remain unverified. [Differences and limits](batch-routing.md#strategy-editor-and-diagnosis).
 
+### W08-57
+
+**Placement-only optimization** · Linux X11 (Xvfb), 2026-12-17. [Advanced placement](https://www.altium.com/documentation/altium-designer/pcb/placing-components/advanced-tools) and [placement rules](https://www.altium.com/documentation/altium-designer/pcb-placement-rules).
+
+- **Design result.** On a six-lane test copy Analyze considered eight positions for J1. Apply placement and Save All moved its origin from 5 to 6 mm on X. Reopening the manifest confirmed 234 mm of airwires, six opens, zero tracks and zero vias. Engine tests independently cover rotation, rooms, locks, invalid distance limits, rigid group refusal and recovery of an independent legal move.
+- **Interaction.** Opened Route → Auto Route → All… → Globally Optimized Main, checked Optimize placement and J1, clicked Analyze, reviewed the marked trial, green arrow, proposed pads and delta, scrolled to Apply placement and saved. This combined entry extends the reference. Selection reuse, grouping, proximity editor, context menu, alternate keys, other platforms and live comparison remain unverified.
+
+### W08-58
+
+**Joint comparison and propagation** · Linux X11 (Xvfb), 2026-12-17. [Situs](https://www.altium.com/documentation/altium-designer/pcb/routing/situs-topological-autorouter) and [placement workflow](https://www.altium.com/documentation/altium-designer/pcb/placing-components/advanced-tools).
+
+- **Design result.** On the same generated layout the original and trial both connected all six with no vias. The selected trial saved 6 mm of copper. Reopened after Undo, Redo and Save All with zero opens and findings. MCP exercised global placement and batch replay on the via barrier with a stale replay refusal and four independently parsed drill hits. Tests cover resurvey, reservations and a rejected refinement. See [benchmark](../benchmarks/batch-routing.md#placement-comparison).
+- **Interaction.** In All, enabled the global placement option, saw Reserve scarce channels checked, checked J1 and clicked Route All in Scope. Reviewed both totals and the preview on the PCB, clicked Apply placement and routes, used Ctrl+Z and Ctrl+Y, then Save All. Combined placement and routing is a Copperfold extension. Partial acceptance, pause and cancellation in this combined dialog, context menu, alternate keys, other platforms and live comparison remain unverified. [Scope and limitations](batch-routing.md#placement-and-routing).
+
 ### W09-01
 
 **Find open-ended PCB stubs** · Linux, 2026-12-16. [Manufacturing rules](https://www.altium.com/documentation/altium-designer/pcb/design-rule-types/manufacturing) and [board verification](https://www.altium.com/documentation/altium-designer/tutorial/verifying-board-design), public documentation.

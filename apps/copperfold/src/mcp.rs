@@ -588,7 +588,7 @@ fn definitions() -> Vec<Tool> {
  ("eda.routing_pause","Pause a batch job after the current work unit.",vec!["job_id"]),
  ("eda.routing_resume","Continue the paused batch.",vec!["job_id"]),
  ("eda.routing_stop","Stop batch search and retain a partial result for review.",vec!["job_id"]),
- ("eda.routing_apply_batch","Recheck and commit reviewed batch additions at the job revision.",vec!["job_id","expected_revision"]),
+ ("eda.routing_apply_batch","Recheck and commit reviewed placement and route changes at the job revision.",vec!["job_id","expected_revision"]),
  ("eda.routing_cancel","Cancel this client's active routing analysis.",vec!["job_id"]),
  ("eda.routing_set_plan","Replace board planning rules and intent. Dimensions in µm. See docs/specs/routing-planning.md.",vec!["expected_revision","spec"]),
  ("eda.routing_apply_guided","Recheck selected connections and apply the via-free guided selection atomically.",vec!["expected_revision","spec"]),
@@ -824,17 +824,12 @@ impl EdaMcp {
                     if rev != state.revision {
                         return Err("Expected revision does not match routing job".into());
                     }
-                    let proposals = state
-                        .batch
-                        .as_ref()
-                        .ok_or("No finished batch")?
-                        .proposals
-                        .clone();
+                    let command = state.batch.as_ref().ok_or("No finished batch")?.command();
                     drop(state);
                     drop(slot);
                     return self
                         .client
-                        .execute(rev, Command::ApplyRouteBatch { proposals })
+                        .execute(rev, command)
                         .map(response_result)
                         .map_err(|e| e.to_string());
                 }

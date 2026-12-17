@@ -66,3 +66,23 @@ COPPERFOLD_ROUTE_DIAGNOSTICS=1 "$router" "$copy" --global 3 8000 500 > "$work/ba
 Set `copy` to the copied project manifest. To supply the same ordered retries as MCP, append `normal retries.json` after the grid argument, using a JSON array of retry records. Use `reverse` in place of `normal` for reversed ties. The explicit list supersedes the automatic retry count.
 
 The probe replays the reviewed batch in memory. For each original remaining connection it prints the item and three independent results. The first two use the replayed board with 500 µm / 25000 nodes and 250 µm / 50000 nodes. The third uses the original board with 500 µm / 25000 nodes. The probes do not accumulate copper. A successful isolated route shows feasibility in that snapshot only. A different result after a budget increase can reflect different earlier geometry, via use, contention or final DRC. No source project, report or private layout belongs in this repository.
+
+## Placement comparison
+
+Linux X11 and engine tests, 2026-12-17. On the disposable six-lane maze with all signal layers enabled, J1 was the only movable component. The global strategy connected 6/6 before and after moving J1 1 mm toward J2. The original used 240 mm of track. The selected trial used 234 mm, no vias and no bends. Reopening the saved result gave six tracks and zero findings. Selecting Apply placement alone instead left six airwires spanning 234 mm, with no tracks or vias.
+
+Run the following against a disposable fixture. The example only writes a generated project when its destination does not exist. For an existing manifest it exercises the command in memory and verifies the pre-routed tracks, vias and fixed copper.
+
+```sh
+cargo build --release --locked -p eda-engine --example batch_reference
+router=target/release/examples/batch_reference
+work=$(mktemp -d)
+"$router" "$work/maze"
+export COPPERFOLD_MOVABLE=J1 COPPERFOLD_PROPAGATE=1
+COPPERFOLD_ANALYZE=1 "$router" "$work/maze/sample.edaproj" --global 2 25000
+"$router" "$work/maze/sample.edaproj" --global 2 25000
+```
+
+The example uses 500 µm steps, so the analogous single step saves 3 mm. For the 1 mm desktop trial use **Optimize placement** in the global strategy's All scope. Use a comma-separated list of explicit designators for independent moves on another disposable board. Compare the trials within a run. Changing pass count, grid, layer scope, fallback widths or route priorities invalidates a direct comparison. The command has a forty-minute cutoff for placement work. Diagnostic probes use the accepted placement when separating placement effects from competition for space.
+
+`cargo test -p eda-engine --test batch` covers isolated motion, combined replay, stale rejection, preservation of pre-routes, crossing reduction by rotation, room limits, protected group members, proximity validation, candidate recovery after a fixed copper conflict, a blocked board that retains its original placement after refinement, and escape rescans. The via barrier in `scripts/verify_planning.py` also exercises placement and route application over MCP, including independent Gerber and drill readback. Keep customer boards, names, coordinates and routing logs outside this repository.

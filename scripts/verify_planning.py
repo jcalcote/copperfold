@@ -63,7 +63,9 @@ def verify(root, batch=False, strategy="default"):
                     options.update(reverse_order=True, retries=[
                         dict(grid_um=500, max_nodes=50000, reverse=True, displace=True, via_miser=False)
                     ])
+                    options.update(propagate=True, placement=dict(groups=[[board["components"][0]["id"]]]))
                     analysis = run(batch=dict(options, analysis_only=True))["batch"]
+                    assert len(analysis["placement"]["moves"]) == 1
                     assert not analysis["proposals"] and analysis["passes"] == 0
                     assert analysis["optimization"]["sampled_cells"] > 0
                 job = call("routing_start", spec=dict(batch=options))
@@ -84,6 +86,10 @@ def verify(root, batch=False, strategy="default"):
                 edit = call("routing_apply_batch", **apply)
                 stale = request("tools/call", dict(name="eda.routing_apply_batch", arguments=apply))
                 assert stale["structuredContent"]["error_code"]
+                if strategy == "globally_optimized_main":
+                    assert len(result["placement"]["moves"]) == 1
+                    after = call("document_get", document_id=doc["id"])["result"]
+                    assert after["components"][0]["position"] != board["components"][0]["position"]
                 assert not run()["report"]["findings"]
                 dest = root / "batch"
                 call("outputs_generate", expected_revision=edit["project_revision"], destination=str(dest))

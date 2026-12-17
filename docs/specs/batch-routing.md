@@ -1,6 +1,6 @@
 # PCB Auto Route
 
-Phases 9C and 10A–10G · 2026-12-17 · [ADR 0056](../adr/0056-batch-routing.md) · [Checks](workflow-matrix.md#w08-50)
+Phases 9C, 10A–10G and 11A–11H · 2026-12-17 · [ADR 0056](../adr/0056-batch-routing.md) · [Checks](workflow-matrix.md#w08-50)
 
 Public reference reviewed 2026-12-17, [Altium Situs Topological Autorouter](https://www.altium.com/documentation/altium-designer/pcb/routing/situs-topological-autorouter). Copperfold implements a bounded grid search with its own review step. No licensed reference session or equivalent completion rate is claimed.
 
@@ -74,6 +74,29 @@ Optional batch fields include `reverse_order`, `analysis_only` and `retries`. An
 
 Poll `eda.routing_status` by job_id. Inspect routing progress, paused, finished, error and batch. The result includes proposed tracks and vias, remaining connections with reasons, initial finding count, import notes, elapsed milliseconds and completion metrics. Use `eda.routing_pause`, `eda.routing_resume`, `eda.routing_stop` or `eda.routing_cancel` with job_id. Apply via `eda.routing_apply_batch` with job_id and the original expected_revision on the same connection. Empty results, superseded jobs and stale revisions cannot commit.
 
+## Placement and routing
+
+Phase 11 · 2026-12-17 · [Decision 0059](../adr/0059-placement-routing.md) · [Acceptance](workflow-matrix.md#w08-57)
+
+Public references reviewed 2026-12-17 include [advanced placement tools](https://www.altium.com/documentation/altium-designer/pcb/placing-components/advanced-tools), [placement rules](https://www.altium.com/documentation/altium-designer/pcb-placement-rules) and [Situs](https://www.altium.com/documentation/altium-designer/pcb/routing/situs-topological-autorouter). Placement locks and rooms constrain movement. The combined comparison within Auto Route, explicit movement list and scoring below are Copperfold extensions.
+
+1. Open **Route → Auto Route → All… → Globally Optimized Main**. Check **Optimize placement**. Check designators or use the PCB selection captured when opening the dialog. Leave mechanical interfaces and sensitive parts unchecked. A component with a pad connected to another terminal, a protected net or a placement lock stays fixed. **Group** translates checked parts together. **Separate** makes them independent.
+2. Choose a 50–10000 µm step. Allow rotation enables quarter turns for singletons only. **Keep near** sets a maximum origin-to-origin distance in µm, which must also hold initially. Check room membership, ceiling, clearance and the component courtyards or fallback bounds. Mechanical access and decoupling relationships need explicit designer review.
+3. **Analyze** compares placement alone. Inspect the checkmark, green movement arrows, rotation and component list before **Apply placement**. The estimator samples straight airwires in 2 mm cells. Its cost is length in mm plus four per crossing of different nets, peak demand and twice excess demand accumulated beyond three lines per cell. For the final analysis add three per scarce escape and one per sampled bottleneck. The estimate cannot prove that a channel is impassable.
+4. **Route All in Scope** tests the original layout and eligible alternative with the same routing rules. Geometry search tries eight neighboring origins and optionally in-place and translated rotations in group order. If the combined proposal fails validation, retry subsets without breaking rigid groups. **Refine near remaining opens** can spend one more step on groups with outstanding endpoint pads. Compare full trials by remaining connections, then cost in µm with 5000 per via and 250 per bend. Ties retain the earlier result. The original can win. Review unresolved nets before applying a partial result.
+5. **Reserve scarce channels** also works without moving components. It adds temporary route cost in sampled single-lane cells and near scarce escapes. Release each reservation at the owning task's turn. After new tracks or vias, resurvey pending endpoints within 1.8 mm of their bounding boxes. Promote tasks losing positive escape options within priority bands. Estimated reservations are soft. Negotiated displacement and rollback remain available on later passes. Hard placement, connectivity and route checks still govern acceptance.
+6. Reset or close to discard. Applying rechecks the job revision and commits movement and new copper together. Ctrl+Z undoes both. Review changes on the actual board before fabrication. No pin remapping, side flips, automatic placement of an entire unplaced board, cross-room replication or global optimum guarantee.
+
+### Placement over MCP
+
+Use `eda.routing_start` with the following shape, replacing the example ID with a PCB component ID. Poll `eda.routing_status` and review `batch.placement` including trials, selected index (zero for original), fixed designators and moves. Apply the exact job with `eda.routing_apply_batch`. A placement-only review with no movement has nothing to apply.
+
+```json
+{"spec":{"batch":{"strategy":"globally_optimized_main","analysis_only":true,"propagate":true,"placement":{"groups":[["00000000-0000-0000-0000-000000000001"]],"step_um":1000,"rotate":false,"refine":true,"proximity":[]}}}}
+```
+
+Each inner array is one rigid group. Component IDs must be unique across all groups. Each proximity entry contains two different component IDs and a maximum distance in µm. Placement requires the whole board scope. Omit placement and propagate to retain the previous fixed-layout behavior.
+
 ## Reproduction
 
-Run `cargo run --release -p eda-engine --example batch_reference -- /tmp/route-maze` with a new directory. Open sample.edaproj, enable only Top Layer and use the defaults. Append `--via` to generate the separate surface-pad barrier board. For read-only real-board measurement pass a disposable .edaproj path instead of a directory. The default sample selects four open two-pad nets. Append `--board` for a single whole-board pass with 8000 nodes per search and a ten-minute cutoff. Use `--global 3 8000` in place of `--board` for three global passes with the same per-search limit. The external project is never saved. See [measurements](../benchmarks/batch-routing.md).
+Run `cargo run --release -p eda-engine --example batch_reference -- /tmp/route-maze` with a new directory. Open sample.edaproj, enable only Top Layer and use the defaults. Append `--via` to generate the separate surface-pad barrier board. For read-only real-board measurement pass a disposable .edaproj path instead of a directory. The default sample selects four open two-pad nets. Append `--board` for a single whole-board pass with 8000 nodes per search and a ten-minute cutoff (forty with placement trials). Use `--global 3 8000` in place of `--board` for three global passes with the same per-search limit. The external project is never saved. See [measurements](../benchmarks/batch-routing.md).

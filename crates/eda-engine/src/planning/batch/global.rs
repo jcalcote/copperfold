@@ -12,6 +12,9 @@ fn cell(l: Layer, q: Point) -> Cell {
 pub struct Metrics {
     /// Layer mask, x and y in mm, estimated lanes, demand, conflict history.
     pub hotspots: Vec<(u64, i64, i64, u8, usize, usize)>,
+    pub reserved: usize,
+    pub rescanned: usize,
+    pub promoted: usize,
     pub sampled_cells: usize,
     pub scarce_escapes: usize,
     pub bottlenecks: usize,
@@ -25,12 +28,15 @@ pub struct Metrics {
 }
 #[derive(Default)]
 struct Load {
+    reserved: usize,
     lanes: u8,
     demand: usize,
     history: usize,
 }
 #[derive(Default)]
 struct Pressure {
+    reservations: HashMap<usize, Vec<Cell>>,
+    exits: Vec<usize>,
     cells: HashMap<Cell, Load>,
     weight: f64,
 }
@@ -53,7 +59,8 @@ impl Bias<'_> {
         } else {
             0.
         };
-        field.weight * (demand.min(6) as f64 * 0.2 + history.min(12) as f64 * 2. + spacing)
+        load.map_or(0., |v| v.reserved.min(3) as f64 * 6.)
+            + field.weight * (demand.min(6) as f64 * 0.2 + history.min(12) as f64 * 2. + spacing)
     }
 }
 impl Pressure {
@@ -67,6 +74,7 @@ impl Pressure {
         live: &mut impl FnMut() -> bool,
     ) {
         self.weight = f64::from(s.pcb.board.routing.planning.costs.congestion);
+        self.exits = vec![usize::MAX; tasks.len()];
         let mut ranking = vec![(usize::MAX, Reverse(0)); tasks.len()];
         for (i, t) in tasks.iter().enumerate() {
             if !live() {
@@ -86,6 +94,33 @@ impl Pressure {
                         .or_insert(n);
                 },
             );
+            self.exits[i] = exits;
+            if req.propagate && exits > 0 {
+                let mut reserved = vec![];
+                for (&key, &lanes) in &cells {
+                    if lanes == 1
+                        || (exits <= 2
+                            && [t.start, t.end].iter().any(|t| {
+                                let x = t.position.x.div_euclid(u(1000));
+                                let y = t.position.y.div_euclid(u(1000));
+                                x.abs_diff(key.1) <= 1 && y.abs_diff(key.2) <= 1
+                            }))
+                    {
+                        reserved.push(key);
+                    }
+                }
+                stats.reserved += reserved.len();
+                for key in &reserved {
+                    self.cells
+                        .entry(*key)
+                        .or_insert(Load {
+                            lanes: cells[key],
+                            ..Default::default()
+                        })
+                        .reserved += 1;
+                }
+                self.reservations.insert(i, reserved);
+            }
             let mut narrow = 0usize;
             for (key, lanes) in cells {
                 let v = self.cells.entry(key).or_insert(Load {
@@ -406,7 +441,13 @@ pub(super) fn solve(
         order.clear();
         result.passes = 0;
     }
-    for (k, &i) in order.iter().enumerate() {
+    for k in 0..order.len() {
+        let i = order[k];
+        if let Some(keys) = solver.pressure.reservations.remove(&i) {
+            for key in keys {
+                solver.pressure.cells.get_mut(&key).unwrap().reserved -= 1;
+            }
+        }
         let t = &tasks[i];
         publish(Update {
             pass: 1,
@@ -449,6 +490,53 @@ pub(super) fn solve(
                     .map(|t| t.id)
                     .chain(pcb.vias[b..].iter().map(|v| v.id))
                     .collect();
+                if req.propagate {
+                    // Recheck escapes near changed copper before choosing the next task.
+                    let near = |q: Point| {
+                        pcb.tracks[a..].iter().any(|tr| {
+                            tr.vertices.windows(2).any(|w| {
+                                let r = u(1800);
+                                q.x >= w[0].x.min(w[1].x) - r
+                                    && q.x <= w[0].x.max(w[1].x) + r
+                                    && q.y >= w[0].y.min(w[1].y) - r
+                                    && q.y <= w[0].y.max(w[1].y) + r
+                            })
+                        }) || pcb.vias[b..].iter().any(|v| {
+                            q.x.abs_diff(v.position.x) <= u(1800) as u64
+                                && q.y.abs_diff(v.position.y) <= u(1800) as u64
+                        })
+                    };
+                    let mut promote = HashSet::new();
+                    for &j in &order[k + 1..] {
+                        let other = &tasks[j];
+                        if other.reason.is_some()
+                            || other.net == t.net
+                            || !(near(other.start.position) || near(other.end.position))
+                        {
+                            continue;
+                        }
+                        if !live() {
+                            break;
+                        }
+                        let exits = maze::Map::new(&current.state, other.net, &other.layers, req)
+                            .survey([other.start, other.end], u(req.grid_um), |_, _, _| {});
+                        solver.stats.rescanned += 1;
+                        if exits > 0 && exits < solver.pressure.exits[j] {
+                            promote.insert(j);
+                        }
+                        solver.pressure.exits[j] = exits;
+                    }
+                    if !promote.is_empty() {
+                        solver.stats.promoted += promote.len();
+                        order[k + 1..].sort_by_key(|&j| {
+                            (
+                                Reverse(tasks[j].priority),
+                                !promote.contains(&j),
+                                solver.pressure.exits[j],
+                            )
+                        });
+                    }
+                }
                 current.paths.push(Path {
                     task: i,
                     proposal,
@@ -571,6 +659,7 @@ mod tests {
         p.cells.insert(
             key,
             Load {
+                reserved: 0,
                 lanes: 1,
                 demand: 3,
                 history: 0,

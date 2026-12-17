@@ -1,6 +1,8 @@
 //! A batch is a revision-bound set of additions. Retry passes can discard
 //! their own speculative work, never a pre-route from the project.
 mod electrical;
+mod layout;
+pub use layout::{Comparison, Intent, Move};
 mod global;
 mod maze;
 use super::{Graph, Proposal, Scope, Terminal, graph, job, trial};
@@ -47,6 +49,8 @@ pub enum Strategy {
 #[serde(default, deny_unknown_fields)]
 pub struct Request {
     pub scope: Scope,
+    pub placement: Option<Intent>,
+    pub propagate: bool,
     pub strategy: Strategy,
     pub layers: Vec<Layer>,
     pub grid_um: u32,
@@ -63,6 +67,8 @@ impl Default for Request {
     fn default() -> Self {
         Self {
             scope: Scope::default(),
+            placement: None,
+            propagate: false,
             strategy: Strategy::Default,
             layers: vec![],
             grid_um: 500,
@@ -93,6 +99,7 @@ pub struct Item {
 }
 #[derive(Debug, Default, Serialize)]
 pub struct Review {
+    pub placement: Option<Comparison>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub optimization: Option<Metrics>,
     pub pairs: usize,
@@ -348,7 +355,40 @@ fn better(a: &Review, b: &Review, strategy: Strategy) -> bool {
     };
     key(a) < key(b)
 }
+impl Review {
+    pub fn command(&self) -> crate::Command {
+        if let Some(c) = &self.placement
+            && !c.moves.is_empty()
+        {
+            crate::Command::ApplyLayoutBatch {
+                moves: c.moves.clone(),
+                proposals: self.proposals.clone(),
+            }
+        } else {
+            crate::Command::ApplyRouteBatch {
+                proposals: self.proposals.clone(),
+            }
+        }
+    }
+}
+pub(crate) use layout::apply as apply_layout;
 pub fn review(
+    s: &ProjectState,
+    req: &Request,
+    mut live: impl FnMut() -> bool,
+    mut publish: impl FnMut(Update),
+) -> Result<Review, String> {
+    if (req.propagate || req.placement.is_some()) && req.strategy != Strategy::GloballyOptimizedMain
+    {
+        return Err("Choose Globally Optimized Main for placement or propagation".into());
+    }
+    if let Some(intent) = &req.placement {
+        layout::compare(s, req, intent, &mut live, &mut publish)
+    } else {
+        run(s, req, &mut live, &mut publish)
+    }
+}
+fn run(
     s: &ProjectState,
     req: &Request,
     mut live: impl FnMut() -> bool,

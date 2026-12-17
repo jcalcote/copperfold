@@ -340,6 +340,10 @@ pub enum Command {
     BoardTools {
         spec: crate::placement::Action,
     },
+    ApplyLayoutBatch {
+        moves: Vec<crate::planning::batch::Move>,
+        proposals: Vec<crate::planning::Proposal>,
+    },
     ApplyRouteBatch {
         proposals: Vec<crate::planning::Proposal>,
     },
@@ -1077,6 +1081,7 @@ impl Engine {
             &command,
             Command::ApplyRouteTrial { .. }
                 | Command::ApplyGuidedRoutes { .. }
+                | Command::ApplyLayoutBatch { .. }
                 | Command::ApplyRouteBatch { .. }
         );
         // Only an explicit, revision-checked Un-Route choice can remove locks.
@@ -2895,6 +2900,11 @@ pub(crate) fn apply_with_options(
             let ids = crate::placement::apply(state, &spec)?;
             Ok((ids, vec![state.pcb.id], vec![]))
         }
+        Command::ApplyLayoutBatch { moves, proposals } => Ok((
+            crate::planning::batch::apply_layout(state, moves, proposals)?,
+            vec![state.pcb.id],
+            vec![],
+        )),
         Command::ApplyRouteBatch { proposals } => Ok((
             crate::planning::batch::apply(state, proposals)?,
             vec![state.pcb.id],

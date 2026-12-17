@@ -32,12 +32,30 @@ fn main() -> anyhow::Result<()> {
         };
         let remaining: Vec<batch::Item> = serde_json::from_str(field("Remaining connections "))?;
         let mut engine = eda_engine::Engine::new(s.clone());
-        engine.execute(
-            engine.revision(),
-            eda_engine::Command::ApplyRouteBatch {
-                proposals: serde_json::from_str(field("Proposals "))?,
-            },
-        )?;
+        if let Some(layout) = data.lines().find_map(|l| l.strip_prefix("Placement ")) {
+            #[derive(serde::Deserialize)]
+            struct Selected {
+                moves: Vec<batch::Move>,
+            }
+            let moves = serde_json::from_str::<Selected>(layout)?.moves;
+            if !moves.is_empty() {
+                engine.execute(
+                    engine.revision(),
+                    eda_engine::Command::ApplyLayoutBatch {
+                        moves,
+                        proposals: vec![],
+                    },
+                )?;
+            }
+        }
+        let placed = engine.snapshot().clone();
+        let proposals: Vec<Proposal> = serde_json::from_str(field("Proposals "))?;
+        if !proposals.is_empty() {
+            engine.execute(
+                engine.revision(),
+                eda_engine::Command::ApplyRouteBatch { proposals },
+            )?;
+        }
         for mut item in remaining {
             for term in [item.start, item.end] {
                 if let Some(pad) = s.pcb.pads.iter().find(|p| p.id == term.id)
@@ -50,7 +68,7 @@ fn main() -> anyhow::Result<()> {
             for (state, grid_um, max_nodes) in [
                 (engine.snapshot(), 500, 25000),
                 (engine.snapshot(), 250, 50000),
-                (&s, 500, 25000),
+                (&placed, 500, 25000),
             ] {
                 let req = batch::Request {
                     grid_um,
@@ -132,10 +150,30 @@ fn main() -> anyhow::Result<()> {
     if let Some(file) = args.next() {
         req.retries = serde_json::from_slice(&std::fs::read(file)?)?;
     }
+    if let Ok(csv) = std::env::var("COPPERFOLD_MOVABLE") {
+        let groups = csv
+            .split(',')
+            .map(|name| {
+                s.pcb
+                    .components
+                    .iter()
+                    .find(|c| c.designator == name)
+                    .map(|c| vec![c.id])
+                    .unwrap_or_else(|| panic!("Unknown component {name}"))
+            })
+            .collect();
+        req.placement = Some(batch::Intent {
+            groups,
+            step_um: 500,
+            ..Default::default()
+        });
+    }
+    req.propagate = std::env::var_os("COPPERFOLD_PROPAGATE").is_some();
+    req.analysis_only = std::env::var_os("COPPERFOLD_ANALYZE").is_some();
     let r = batch::review(
         &s,
         &req,
-        || start.elapsed().as_secs() < 600,
+        || start.elapsed().as_secs() < if req.placement.is_some() { 2400 } else { 600 },
         |update| {
             if whole && update.done % 25 == 0 {
                 println!(
@@ -157,6 +195,10 @@ fn main() -> anyhow::Result<()> {
         r.bends,
         r.vias.len()
     );
+    let commit = r.command();
+    if let Some(c) = &r.placement {
+        println!("Placement {}", serde_json::to_string(c)?);
+    }
     if let Some(stats) = r.optimization {
         println!("{stats:?} stopped {}", r.stopped);
     }
@@ -184,15 +226,10 @@ fn main() -> anyhow::Result<()> {
             println!("{:?}", item.reason)
         }
     }
-    if !r.proposals.is_empty() {
+    if !r.proposals.is_empty() || r.placement.as_ref().is_some_and(|c| !c.moves.is_empty()) {
         let mut engine = eda_engine::Engine::new(s.clone());
         let replay = std::time::Instant::now();
-        engine.execute(
-            engine.revision(),
-            eda_engine::Command::ApplyRouteBatch {
-                proposals: r.proposals,
-            },
-        )?;
+        engine.execute(engine.revision(), commit)?;
         println!("Replay took {:?}", replay.elapsed());
         let next = engine.snapshot();
         assert!(

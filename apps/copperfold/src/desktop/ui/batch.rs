@@ -35,6 +35,9 @@ pub(super) struct Panel {
     first: Option<Point>,
     name: String,
     note: String,
+    preview: Option<ProjectState>,
+    filter: String,
+    selected: Vec<Id>,
     heat: bool,
     focus: Option<usize>,
 }
@@ -42,6 +45,11 @@ impl Panel {
     fn ready(&self) -> bool {
         let s = &self.spec.scope;
         !self.spec.layers.is_empty()
+            && self
+                .spec
+                .placement
+                .as_ref()
+                .is_none_or(|p| !p.groups.is_empty())
             && match self.target {
                 Target::All => true,
                 Target::Net => !s.nets.is_empty(),
@@ -108,6 +116,7 @@ impl Panel {
                     copy.routing_strategies.insert(
                         name.to_string(),
                         Request {
+                            placement: None,
                             layers: vec![],
                             power: vec![],
                             scope: Default::default(),
@@ -327,6 +336,14 @@ impl Panel {
             });
         if self.spec.strategy != Strategy::GloballyOptimizedMain {
             self.spec.retries.clear();
+            self.spec.propagate = false;
+            self.spec.placement = None;
+        } else {
+            ui.checkbox(&mut self.spec.propagate, "Reserve scarce channels")
+                .on_hover_text("Favor narrow escapes and recheck nearby pads after each route.");
+            if self.target == Target::All {
+                self.placement_controls(ui, s);
+            }
         }
         ui.collapsing("Strategy Editor", |ui| self.strategy_editor(ui, s, prefs));
         ui.horizontal(|ui| {
@@ -393,8 +410,136 @@ impl Panel {
             });
         }
         if self.spec != old {
-            self.job = None
+            self.job = None;
+            self.preview = None;
         }
+    }
+    fn placement_controls(&mut self, ui: &mut egui::Ui, s: &ProjectState) {
+        let mut enabled = self.spec.placement.is_some();
+        if ui.checkbox(&mut enabled, "Optimize placement").changed() {
+            self.spec.placement = enabled.then(Default::default);
+            if enabled {
+                self.spec.propagate = true;
+            }
+        }
+        let Some(intent) = &mut self.spec.placement else {
+            return;
+        };
+        ui.small("Only checked components may move. Analyze for placement alone, or route to compare both layouts.");
+        ui.horizontal(|ui| {
+            ui.label("Step");
+            ui.add(
+                egui::DragValue::new(&mut intent.step_um)
+                    .range(50..=10000)
+                    .suffix(" µm"),
+            );
+            ui.checkbox(&mut intent.rotate, "Allow rotation");
+        });
+        ui.checkbox(&mut intent.refine, "Refine near remaining opens");
+        ui.horizontal(|ui| {
+            if ui
+                .add_enabled(
+                    !self.selected.is_empty(),
+                    egui::Button::new("Use PCB selection"),
+                )
+                .clicked()
+            {
+                intent.groups = self.selected.iter().map(|&id| vec![id]).collect();
+            }
+            if ui.button("Clear").clicked() {
+                intent.groups.clear()
+            }
+        });
+        ui.add(egui::TextEdit::singleline(&mut self.filter).hint_text("Filter by designator"));
+        let query = self.filter.to_lowercase();
+        egui::ScrollArea::vertical()
+            .id_salt("placement_parts")
+            .max_height(84.)
+            .show(ui, |ui| {
+                for c in &s.pcb.components {
+                    if !c.designator.to_lowercase().contains(&query) {
+                        continue;
+                    }
+                    let locked = s.pcb.board.placement.locked.contains(&c.id);
+                    let mut yes = intent.groups.iter().any(|g| g.contains(&c.id));
+                    if ui
+                        .add_enabled(
+                            !locked,
+                            egui::Checkbox::new(
+                                &mut yes,
+                                if locked {
+                                    format!("{} · locked", c.designator)
+                                } else {
+                                    c.designator.clone()
+                                },
+                            ),
+                        )
+                        .changed()
+                    {
+                        if yes {
+                            intent.groups.push(vec![c.id])
+                        } else {
+                            for g in &mut intent.groups {
+                                g.retain(|&id| id != c.id)
+                            }
+                            intent.groups.retain(|g| !g.is_empty());
+                        }
+                    }
+                }
+            });
+        ui.horizontal(|ui| {
+            let ids: Vec<_> = intent.groups.iter().flatten().copied().collect();
+            ui.label(format!("{} checked", ids.len()));
+            if ui
+                .add_enabled(ids.len() > 1, egui::Button::new("Group"))
+                .on_hover_text("Translate checked parts together without rotation")
+                .clicked()
+            {
+                intent.groups = vec![ids.clone()]
+            }
+            if ui.button("Separate").clicked() {
+                intent.groups = ids.into_iter().map(|id| vec![id]).collect()
+            }
+        });
+        if intent.groups.iter().any(|v| v.len() > 1) {
+            ui.small("Grouped · fixed relative positions");
+        }
+        ui.collapsing("Keep near", |ui| {
+            let all = &s.pcb.components;
+            if all.len() >= 2 && ui.button("Add distance limit").clicked() {
+                intent.proximity.push((all[0].id, all[1].id, 5000));
+            }
+            let mut remove = None;
+            for (i, (a, b, max)) in intent.proximity.iter_mut().enumerate() {
+                ui.push_id(i, |ui| {
+                    for (key, id) in [("From", a), ("To", b)] {
+                        let mut value = Some(*id);
+                        physical::pick(
+                            ui,
+                            key,
+                            &mut value,
+                            all.iter().map(|c| (c.id, c.designator.clone())),
+                        );
+                        if let Some(v) = value {
+                            *id = v;
+                        }
+                    }
+                    ui.horizontal(|ui| {
+                        ui.add(
+                            egui::DragValue::new(max)
+                                .range(1..=1000000)
+                                .suffix(" µm max"),
+                        );
+                        if ui.button("Remove").clicked() {
+                            remove = Some(i)
+                        }
+                    });
+                });
+            }
+            if let Some(i) = remove {
+                intent.proximity.remove(i);
+            }
+        });
     }
     fn controls(
         &mut self,
@@ -416,6 +561,7 @@ impl Panel {
                 .clicked()
             {
                 self.focus = None;
+                self.preview = None;
                 self.job = Some(Job::batch(s.clone(), self.rev, self.spec.clone()))
             }
             if self.spec.strategy == Strategy::GloballyOptimizedMain
@@ -425,6 +571,7 @@ impl Panel {
             {
                 self.heat = true;
                 self.focus = None;
+                self.preview = None;
                 self.job = Some(Job::batch(
                     s.clone(),
                     self.rev,
@@ -498,10 +645,55 @@ impl Panel {
             r.vias.len(),
             r.bends
         ));
+        if let Some(c) = &r.placement {
+            ui.strong(format!(
+                "Moves {} · candidates {} · rejected {}",
+                c.moves.len(),
+                c.evaluated,
+                c.rejected
+            ));
+            if !c.fixed.is_empty() {
+                ui.small(format!("Held fixed · {}", c.fixed.join(", ")));
+            }
+            for (i, t) in c.trials.iter().enumerate() {
+                let tag = if i == 0 {
+                    "Original".to_owned()
+                } else {
+                    format!("Trial {i}")
+                };
+                ui.label(format!(
+                    "{}{} · {:.1} mm airwires · {} crossings",
+                    if i == c.selected { "✓ " } else { "" },
+                    tag,
+                    t.estimate.mm,
+                    t.estimate.crossings
+                ));
+                ui.small(format!(
+                    "{} scarce · {} bottlenecks · {} joined · {} vias · {:.1} mm",
+                    t.scarce, t.bottlenecks, t.completed, t.vias, t.length_mm
+                ));
+            }
+            for m in &c.moves {
+                ui.label(format!(
+                    "{}   Δ {:+.2}, {:+.2} mm   {}° → {}°",
+                    m.name,
+                    (m.to.x - m.from.x) as f64 * 0.00000254,
+                    (m.to.y - m.from.y) as f64 * 0.00000254,
+                    m.before,
+                    m.after
+                ));
+            }
+        }
         if r.pairs + r.timed > 0 {
             ui.small(format!("{} pairs · {} timed connections", r.pairs, r.timed));
         }
         if let Some(m) = &r.optimization {
+            if self.spec.propagate {
+                ui.small(format!(
+                    "{} reservations · {} rescans · {} promotions",
+                    m.reserved, m.rescanned, m.promoted
+                ));
+            }
             ui.checkbox(
                 &mut self.heat,
                 format!("Congestion · {} cells", m.hotspots.len()),
@@ -558,6 +750,17 @@ impl Panel {
                     }
                 });
         }
+        if r.placement.as_ref().is_some_and(|c| !c.moves.is_empty()) {
+            return ui
+                .button(if r.proposals.is_empty() {
+                    "Apply placement"
+                } else if r.remaining.is_empty() {
+                    "Apply placement and routes"
+                } else {
+                    "Apply placement and partial routes"
+                })
+                .clicked();
+        }
         if r.passes == 0 {
             return false;
         }
@@ -612,6 +815,15 @@ impl DesktopApp {
                     first: None,
                     name: String::new(),
                     note: String::new(),
+                    preview: None,
+                    filter: String::new(),
+                    selected: s
+                        .pcb
+                        .components
+                        .iter()
+                        .filter(|c| self.selection.ids.contains(&c.id))
+                        .map(|c| c.id)
+                        .collect(),
                     heat: false,
                     focus: None,
                 });
@@ -661,7 +873,7 @@ impl DesktopApp {
                     });
             });
         if apply {
-            let proposals = e
+            let command = e
                 .job
                 .as_ref()
                 .unwrap()
@@ -671,9 +883,8 @@ impl DesktopApp {
                 .batch
                 .as_ref()
                 .unwrap()
-                .proposals
-                .clone();
-            if self.execute_result(Command::ApplyRouteBatch { proposals }) {
+                .command();
+            if self.execute_result(command) {
                 self.status = "Auto Route applied · Ctrl+Z to undo".into()
             }
         } else if open {
@@ -692,9 +903,35 @@ impl DesktopApp {
         }
         let p = ui.painter_at(v.rect);
         p.rect_filled(v.rect, 0., self.workspace_color);
-        self.paint_board(&p, s, v, &self.selection, self.grid, false);
-        self.paint_rooms(&p, s, v);
-        draw_pcb_components(&p, s, v, &self.selection, self.pcb_options());
+        // Render proposed pads with the regular board painter. Build the
+        // detached view once, and drop it when the reviewed job changes.
+        let panel = self.batch.as_mut().unwrap();
+        if let Some(job) = &panel.job {
+            let state = job.status.lock().unwrap();
+            if let Some(result) = &state.batch {
+                if panel.preview.is_none()
+                    && let Some(layout) = &result.placement
+                    && !layout.moves.is_empty()
+                {
+                    let mut preview = s.clone();
+                    for m in &layout.moves {
+                        if let Some(c) = preview.pcb.components.iter_mut().find(|c| c.id == m.id) {
+                            c.position = m.to;
+                            c.rotation = m.after;
+                        }
+                    }
+                    panel.preview = Some(preview);
+                }
+            } else {
+                panel.preview = None;
+            }
+        } else {
+            panel.preview = None;
+        }
+        let shown = self.batch.as_ref().unwrap().preview.as_ref().unwrap_or(s);
+        self.paint_board(&p, shown, v, &self.selection, self.grid, false);
+        self.paint_rooms(&p, shown, v);
+        draw_pcb_components(&p, shown, v, &self.selection, self.pcb_options());
         let e = self.batch.as_mut().unwrap();
         let scope = &mut e.spec.scope;
         let busy = e
@@ -792,6 +1029,23 @@ impl DesktopApp {
                 p.line_segment(ends, Stroke::new(2., Color32::YELLOW));
                 for q in ends {
                     p.circle_stroke(q, 9., Stroke::new(2., Color32::YELLOW));
+                }
+            }
+            if let Some(c) = &r.placement {
+                for m in &c.moves {
+                    let a = v.screen(m.from);
+                    let b = v.screen(m.to);
+                    if a != b {
+                        p.arrow(a, b - a, Stroke::new(2., Color32::LIGHT_GREEN));
+                    }
+                    p.circle_stroke(b, 6., Stroke::new(2., Color32::LIGHT_GREEN));
+                    p.text(
+                        b,
+                        egui::Align2::LEFT_BOTTOM,
+                        format!("{} {}°", m.name, m.after),
+                        egui::FontId::proportional(13.),
+                        Color32::LIGHT_GREEN,
+                    );
                 }
             }
             for t in &r.tracks {

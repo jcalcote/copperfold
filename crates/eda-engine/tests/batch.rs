@@ -589,3 +589,181 @@ fn explicit_retry_width_only_for_missing_rules() {
     s.pcb.board.pours.imported_rules.as_mut().unwrap().min_track = u(250);
     assert_eq!(review(&s, &req, || true, |_| {}).unwrap().completed, 0);
 }
+
+fn layout(s: &eda_model::ProjectState) -> Request {
+    Request {
+        placement: Some(Intent {
+            groups: vec![vec![s.pcb.components[0].id]],
+            ..Default::default()
+        }),
+        propagate: true,
+        ..global()
+    }
+}
+#[test]
+fn reviewed_placement_is_atomic_and_round_trips() {
+    let s = maze::signals::build(6, false);
+    let req = layout(&s);
+    let report = review(&s, &req, || true, |_| {}).unwrap();
+    let comparison = report.placement.as_ref().unwrap();
+    assert_eq!(comparison.moves.len(), 1);
+    assert_eq!(comparison.selected, 1);
+    assert_eq!(report.completed, 6);
+    assert!(report.length_mm < comparison.trials[0].length_mm - 5.9);
+    let mut engine = Engine::new(s.clone());
+    let rev = engine.revision();
+    engine.execute(rev, report.command()).unwrap();
+    assert!(engine.execute(rev, report.command()).is_err());
+    assert!(ratsnest(engine.snapshot()).is_empty());
+    assert!(checks::drc(engine.snapshot()).is_empty());
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("Placement.edaproj");
+    eda_format::project_io::save_all(&file, engine.snapshot()).unwrap();
+    let saved = eda_format::project_io::load_project(&file).unwrap();
+    assert_eq!(saved.pcb, engine.snapshot().pcb);
+    let again = review(&saved, &req, || true, |_| {}).unwrap();
+    assert_eq!(again.placement.unwrap().fixed.len(), 1);
+    engine
+        .execute(
+            engine.revision(),
+            Command::Undo {
+                transaction_id: engine.undo_tip().unwrap(),
+            },
+        )
+        .unwrap();
+    let mut restored = engine.snapshot().pcb.clone();
+    assert!(restored.revision > s.pcb.revision);
+    restored.revision = s.pcb.revision;
+    assert_eq!(restored, s.pcb);
+}
+#[test]
+fn placement_rotation_reduces_crossings_and_respects_locks() {
+    let mut s = maze::signals::build(4, false);
+    s.pcb.components[0].rotation = 180;
+    let mut req = layout(&s);
+    req.analysis_only = true;
+    req.placement.as_mut().unwrap().rotate = true;
+    let r = review(&s, &req, || true, |_| {}).unwrap();
+    assert!(r.proposals.is_empty());
+    let c = r.placement.as_ref().unwrap();
+    assert!(c.trials[0].estimate.crossings > 0);
+    assert_eq!(c.trials[c.selected].estimate.crossings, 0);
+    let mut engine = Engine::new(s.clone());
+    engine.execute(engine.revision(), r.command()).unwrap();
+    assert!(engine.snapshot().pcb.tracks.is_empty());
+    let id = s.pcb.components[0].id;
+    s.pcb.board.placement.locked.push(id);
+    let mut engine = Engine::new(s.clone());
+    assert!(engine.execute(engine.revision(), r.command()).is_err());
+    assert_eq!(engine.snapshot().pcb, s.pcb);
+    let c = review(&s, &req, || true, |_| {})
+        .unwrap()
+        .placement
+        .unwrap();
+    assert!(c.moves.is_empty());
+    assert_eq!(c.fixed.len(), 1);
+}
+#[test]
+fn placement_constraints_and_scope_fail_closed() {
+    let mut s = maze::signals::build(2, false);
+    let [a, b] = [s.pcb.components[0].id, s.pcb.components[1].id];
+    let mut req = layout(&s);
+    req.analysis_only = true;
+    let intent = req.placement.as_mut().unwrap();
+    intent.proximity = vec![(a, b, 39000)];
+    assert!(review(&s, &req, || true, |_| {}).is_err());
+    req.placement.as_mut().unwrap().proximity[0].2 = 41000;
+    req.placement.as_mut().unwrap().groups = vec![vec![a, b]];
+    s.pcb.board.placement.locked.push(b);
+    let r = review(&s, &req, || true, |_| {})
+        .unwrap()
+        .placement
+        .unwrap();
+    assert_eq!(r.fixed.len(), 2);
+    req.placement.as_mut().unwrap().groups.push(vec![a]);
+    assert!(review(&s, &req, || true, |_| {}).is_err());
+    req.placement.as_mut().unwrap().groups = vec![vec![a]];
+    req.scope.nets.push(s.pcb.nets[0].id);
+    assert!(review(&s, &req, || true, |_| {}).is_err());
+    req.scope.nets.clear();
+    s.pcb
+        .board
+        .placement
+        .rooms
+        .push(eda_model::placement::Room {
+            name: "Keep".into(),
+            members: vec![a],
+            exclude_others: false,
+            max_height_um: 0,
+            outline: eda_engine::placement::enclose(&s, &[a], 250),
+        });
+    let r = review(&s, &req, || true, |_| {})
+        .unwrap()
+        .placement
+        .unwrap();
+    assert!(r.moves.is_empty());
+    assert_eq!(r.rejected, 8);
+}
+#[test]
+fn propagation_reserves_congested_cells_and_rescans_nearby_escapes() {
+    let mut s = maze::build(4, false);
+    for f in &mut s.footprints.footprints {
+        for p in &mut f.pads {
+            p.position.y = p.position.y * 4 / 5;
+        }
+    }
+    let req = Request {
+        propagate: true,
+        ..global()
+    };
+    let r = review(&s, &req, || true, |_| {}).unwrap();
+    let metrics = r.optimization.unwrap();
+    assert!(metrics.reserved > 0 && metrics.rescanned > 0, "{metrics:?}");
+}
+
+#[test]
+fn impossible_barrier_keeps_original_after_refinement() {
+    let s = maze::build(2, true);
+    let req = Request {
+        passes: 1,
+        max_nodes: 100,
+        max_vias: 0,
+        ..layout(&s)
+    };
+    let r = review(&s, &req, || true, |_| {}).unwrap();
+    let c = r.placement.unwrap();
+    assert_eq!(c.trials.len(), 3);
+    assert_eq!(c.selected, 0);
+    assert!(c.moves.is_empty());
+    assert_eq!(r.completed, 0);
+}
+#[test]
+fn partial_group_recovery_keeps_the_legal_move() {
+    let mut s = maze::signals::build(2, false);
+    let left = s
+        .pcb
+        .components
+        .iter()
+        .find(|c| c.designator == "J1")
+        .unwrap()
+        .id;
+    let right = s
+        .pcb
+        .components
+        .iter()
+        .find(|c| c.designator == "J2")
+        .unwrap()
+        .id;
+    maze::wall(&mut s, Layer::TopCopper, 6100, 10000, 20000);
+    let mut req = layout(&s);
+    req.placement.as_mut().unwrap().groups = vec![vec![left], vec![right]];
+    req.analysis_only = true;
+    let report = review(&s, &req, || true, |_| {}).unwrap();
+    let c = report.placement.as_ref().unwrap();
+    assert!(c.rejected > 0);
+    assert_eq!(c.moves.len(), 1);
+    assert_eq!(c.moves[0].id, right);
+    let mut engine = Engine::new(s);
+    engine.execute(engine.revision(), report.command()).unwrap();
+    assert!(engine.snapshot().pcb.tracks.is_empty());
+}

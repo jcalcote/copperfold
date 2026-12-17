@@ -75,6 +75,7 @@ impl Command {
             Self::CopperTools { .. } => "Manage copper",
             Self::SignalTools { .. } => "Edit related signals",
             Self::BoardTools { .. } => "Edit board layout",
+            Self::ApplyLayoutBatch { .. } => "Optimize Placement and Routing",
             Self::ApplyRouteBatch { .. } => "Auto Route",
             Self::ApplyGuidedRoutes { .. } => "ActiveRoute selected connections",
             Self::ApplyRouteTrial { .. } => "Apply reviewed route",
