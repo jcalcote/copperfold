@@ -1,11 +1,11 @@
 # README screenshots
 
-Captured on Linux using the debug desktop at `fe74f20` on 2026-12-17. The images show development builds. Keep historical verification captures in their original directories.
+Unless otherwise noted, captured on Linux using the debug desktop at `fe74f20` on 2026-12-17. The images show development builds. Keep historical verification captures in their original directories.
 
 | Image | How to reproduce on a disposable copy |
 | --- | --- |
 | [Power IO](power-io.png) | Open `fixtures/power_io_preview/power_io.edaproj`. Right-click the schematic tab and choose Split Vertical. Unpin Projects and zoom each editor independently. |
-| [Routing preview](auto-route.png) | Generate the [bus example](../../specs/schematic-buses.md). Open PCB1, choose Route → Auto Route → All… and run Route All in Scope with the defaults. Capture before applying. Applying the four routes produced clean DRC on this fixture. |
+| [Routing preview](auto-route.png) | 2026-12-18, Linux debug desktop `80b6f18`. Generate the [three-header fixture](../../../crates/eda-engine/examples/routing_showcase.rs) with `cargo run --locked -p eda-engine --example routing_showcase -- routing-demo`. Open routing.edaproj → PCB1, choose Route → Auto Route → All… and run Route All in Scope with defaults. Hide connection lines via View → Connections → Hide All, unpin Projects and frame the board beside the review dialog. Captured 32 of 32 connections, 68 bends and no vias. Applied and saved separately to confirm clean DRC. The example is synthetic and separate from the packaged Bus Demo. |
 | [RC sweep](rc-sweep.png) | Open `fixtures/generic_rc/rc.edaproj` with ngspice available. Run F9 on Sheet1. Select OUT [V] and sample 30. Arrange the dashboard beside the circuit. |
 | [NAND](nand.png) | In Components search for `nand`, choose NAND gate and keep the default ANSI drawing and SOT23-5 package. |
 | [Header](header.png) | In Components search for `header`. Choose Pin header → Footprint Wizard, set Pattern to Pin header and choose five columns and two rows. |
