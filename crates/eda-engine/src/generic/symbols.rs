@@ -554,13 +554,15 @@ impl Drawing<'_> {
                 ];
                 if single {
                     self.ends[1] = ((-30, 0), (if self.iec { -14 } else { -12 }, 0));
-                    self.ends[0] = if g == "tri" {
-                        ((-10, -30), (-10, if self.iec { -19 } else { -15 }))
-                    } else {
-                        ((-30, -20), (-20, -20))
-                    };
                     if g == "tri" {
-                        self.ring(-10, if self.iec { -17 } else { -13 }, 2)
+                        // At x = -10 the ANSI slope is at y = -12.83. Offset
+                        // by the radius along the normal, rounded to the drawing grid.
+                        let center = if self.iec { -17 } else { -15 };
+                        let radius = 2;
+                        self.ends[0] = ((-10, -30), (-10, center - radius));
+                        self.ring(-10, center, radius);
+                    } else {
+                        self.ends[0] = ((-30, -20), (-20, -20));
                     }
                 }
                 if inverted {

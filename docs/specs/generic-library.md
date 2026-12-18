@@ -92,6 +92,10 @@ Where internal wiring identifies the terminals, show the numbers outside the bod
 
 [Altium pin visibility](https://www.altium.com/documentation/knowledge-base/altium-designer/toggle-pin-names-and-numbers-visibility-across-schematics) allows independent name and designator visibility. Copperfold sets this in the template. Verified the generated Atlas SVG in Chrome on Linux and tested the four leads, anchors, names and electrical types.
 
+### Tri-state enable · 2026-12-17
+
+Pin 1 terminates at the top of the inversion bubble. The bubble touches the upper edge of the ANSI triangle or IEC rectangle within stroke tolerance. The wire anchor stays fixed. [Altium symbol guidance](https://www.altium.com/documentation/altium-designer/components-libraries/creating-schematic-symbol) informs the negation mark. Its spacing is Copperfold geometry. Verified both Atlas drawings in Chrome on Linux and tested edge clearance and lead contact.
+
 ## Visual and dimensional review
 
 The [0.4.0 atlas](../verification/0.4.0/generic-atlas.pdf) pairs alternate drawings and shows each footprint from above. Run `python scripts/generic_catalog.py catalog.html` for the searchable version. The engine supplies the paths, pin anchors and pad geometry. The atlas fits each drawing separately and uses simplified labels. Variable-pin families show the default pin map. Consult the [dimension table](../verification/0.4.0/footprints.md) for scale.

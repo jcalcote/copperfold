@@ -1577,3 +1577,28 @@ fn optocoupler_shows_internal_paths_without_overprinting_pin_names() {
         );
     }
 }
+
+#[test]
+fn tri_state_enable_bubble_meets_lead_and_clears_body() {
+    let f = generic::family("tri").unwrap();
+    let s = f.part(&f.draft().package).unwrap().symbol;
+    for iec in [false, true] {
+        let d = generic::display_symbol(&s, iec);
+        let pin = &d.pins[0];
+        assert_eq!(pin.position, Point::new(-1_000_000, -3_000_000));
+        let ring = d.artwork.iter().find(|a| a.vertices.len() == 33).unwrap();
+        let top = *ring.vertices.iter().min_by_key(|p| p.y).unwrap();
+        assert!(d.artwork.iter().any(|a| a.vertices == [pin.position, top]));
+        let body = d.artwork.iter().find(|a| a.ink.background).unwrap();
+        let a = body.vertices[0];
+        let b = body.vertices[1];
+        let dx = (b.x - a.x) as f64;
+        let dy = (b.y - a.y) as f64;
+        let gap = ring
+            .vertices
+            .iter()
+            .map(|p| (dy * (p.x - a.x) as f64 - dx * (p.y - a.y) as f64) / dx.hypot(dy))
+            .fold(f64::INFINITY, f64::min);
+        assert!(gap.abs() <= body.width as f64 / 2.0, "gap {gap}");
+    }
+}
