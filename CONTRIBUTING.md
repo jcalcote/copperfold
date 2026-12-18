@@ -2,6 +2,8 @@
 
 Copperfold is an **Altium Designer clone**. The goal is for an experienced Altium user to sit down at Copperfold and carry out a supported task using familiar commands, gestures, feedback, and recovery steps. A feature includes how a designer finds it, how it behaves during an edit, and how the designer cancels or undoes it. We build that experience one workflow at a time.
 
+**Permanent design principle.** Follow Altium’s engineering domain model and user workflows wherever practical. Substitute independent infrastructure for proprietary services while preserving the relationships, terminology and interactions that Altium users expect. [ADR 0067](docs/adr/0067-independent-component-infrastructure.md)
+
 ## Choosing behavior
 
 1. **Start with the Altium task.** Describe what the designer is trying to do and check the relevant Copperfold specification and workflow-matrix entry. Look up the behavior in public Altium Designer documentation. Record the source URL and date alongside the relevant spec or matrix row. [Specifications](docs/specs/README.md) · [Workflow matrix](docs/specs/workflow-matrix.md)

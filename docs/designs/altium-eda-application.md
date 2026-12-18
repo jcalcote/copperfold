@@ -4,6 +4,8 @@
 * **Status:** Proposed
 * **Date:** 2026-11-28
 
+**Permanent design principle.** Follow Altium’s engineering domain model and user workflows wherever practical. Substitute independent infrastructure for proprietary services while preserving the relationships, terminology and interactions that Altium users expect. [ADR 0067](../adr/0067-independent-component-infrastructure.md)
+
 ## Overview
 
 This design begins an Altium Designer clone implemented as a Rust desktop EDA application. “Clone” is the product goal: in supported workflows, an Altium user should find both the needed functions and a sufficiently familiar interface and interaction pattern that choosing between the applications no longer matters in ordinary use. People and agents will work on the same project through a desktop interface, a command-line interface (CLI), and a built-in Model Context Protocol (MCP) API. The first release slice will support a complete, small two-layer board workflow on Windows, macOS, and Linux. Later slices will expand capability and experiential similarity as Altium changes.
