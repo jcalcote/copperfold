@@ -129,3 +129,16 @@ The check covers straight segments. It does not infer an exact interior junction
 Check sheet names and hierarchical roots before repeated-channel expansion. Compare placed package units for conflicting hidden supplies and visibility. Distinct compiled nets sharing an exact name are an error. A repeated label on one compiled net is valid. Power port scope review is opt-in because Copperfold retains global supply semantics. Drawing-page checks cover electrical object anchors and wire and bus vertices, excluding artwork extents. Off-grid is opt-in with one native unit tolerance.
 
 Explicit differential directives are checked against compiled drawing IDs before physical transfer. ERC_PAIR_MEMBER reports absent anchors, collapsed members and reuse across pairs. Net suffixes alone do not declare a pair.
+
+## Optional board checks · R5–R8
+
+Reviewed Altium [electrical](https://www.altium.com/documentation/altium-designer/pcb/design-rule-types/electrical), [manufacturing](https://www.altium.com/documentation/altium-designer/pcb/design-rule-types/manufacturing), [SMT](https://www.altium.com/documentation/altium-designer/pcb/design-rule-types/smt), [placement](https://www.altium.com/documentation/altium-designer/pcb/design-rule-types/placement) and [high-speed rules](https://www.altium.com/documentation/altium-designer/pcb/design-rule-types/high-speed) on 2026-12-18.
+
+Design → Constraint Manager → Clearance & Escape stores optional checks in board.routing.planning. Use Apply PCB Rules. All three default off.
+
+- check_unassigned checks component copper pads without an assigned net or touching track. Intentional spares may need review. A physical touch does not assign the pad to a net.
+- min_angle_deg (1–180) checks same-net, same-layer straight track angles using the shared junction graph. It includes branches inside a record. Equality passes. Preview and changed-object guards use the batch predicate. Curved primitives and area corners remain open.
+- max_plane_um measures the shortest routed centerline from surface lands on stack plane nets to a drilled land touching the filled plane. Count bends, ignore adjacent disconnected vias. A missing verifiable path is reported separately. Paths through off-center contacts, intermediate layers, arcs or area copper may need manual inspection. No assigned plane means no applicable net.
+- Rooms and Locks → Rooms stores required_bottom by component ID in board.placement. Select top, bottom or either. Batch placement review and automated placement screening use these limits. Altium documents permitted layers as a batch check and explicitly lists component orientation as inactive in DRC. Leave manual moves possible.
+
+Manual route preview now checks permitted layers and uses the batch native clearance rounding and zero-distance contact test. The existing differential, impedance, neck-down, timing and manufacturing checks retain the limitations in the rule inventory. Daisy-chain stub measurement remains open.

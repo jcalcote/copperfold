@@ -1513,3 +1513,8 @@ Two project-owned fixtures split the acceptance example between a repeated relay
 
 - Linux disposable Power IO. Changed passive/passive to Warning, saved and reopened through CLI. Seven net-specific ERC_PIN_CONFLICT warnings. Integration tests cover all default pin orders, independent overrides, reset, multiple roots, drawing anchors, hidden pins, supply scope and duplicate identifiers.
 - Linux Xvfb. Project → Project Options → Connection Matrix, left-click the passive diagonal, close and Save All. Undo Set ERC mode became available. Reset tested via engine only. Port cells, context entry and other platforms remain unverified. [Reference and behavior](rules.md#070-schematic-validation).
+
+### R5–R8 · Additional board checks · 2026-12-18
+
+- [Public references and scope](rules.md#optional-board-checks--r5r8). Linux Power IO routed copy, Design → Constraint Manager → Clearance & Escape. Enabled all three checks, entered a deliberately restrictive 179° minimum, applied, saved and reopened via CLI. 59 angle violations, one unassigned pin and both previous width findings. There is no stack plane on this fixture. Alternate entries, direct placement-side UI and native Windows/macOS unverified.
+- Linux planning tests compare online, batch and preview at a 45° branch, including equality and a different layer. A four-layer fixture measures 5080 µm along a bent plane connection, fails at 5079 and reports a missing via. Placement restriction and unassigned-pad settings survive reopen. Disposable four-layer KiCad import preserved a singleton angle minimum and reported unsupported overlapping rules without widening. MCP schema checked for the new settings.

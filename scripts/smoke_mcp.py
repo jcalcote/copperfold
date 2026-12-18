@@ -150,6 +150,8 @@ def main():
         setter = "eda.pcb_set_routing_policy"
         policy = schemas[setter]["properties"]["policy"]["properties"]
         assert policy["rules"]["items"]["properties"]["width"]["minItems"] == 3
+        assert policy["rules"]["items"]["properties"]["exclude_nets"]["uniqueItems"]
+        assert {"min_angle_deg","max_plane_um","check_unassigned"} <= policy["planning"]["properties"].keys()
         assert "layer" in schemas["eda.pcb_resolve_rules"]["required"]
         pcb_id = next(doc["id"] for doc in project_result["result"]["documents"] if doc["kind"] == "pcb")
         board = call("eda.document_get", {"document_id": pcb_id})["result"]

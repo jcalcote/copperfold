@@ -126,6 +126,9 @@ pub(crate) fn set(
 }
 
 pub const DRC_RULES: &[&str] = &[
+    "DRC_UNCONNECTED_PIN",
+    "DRC_ACUTE_ANGLE",
+    "DRC_SMD_TO_PLANE",
     "DRC_HIGH_SPEED",
     "DRC_ROUTING_PLAN",
     "DRC_DIFFERENTIAL_PAIR",
@@ -159,6 +162,7 @@ pub const DRC_RULES: &[&str] = &[
 /// Optional numeric checks need an applied PCB constraint, even when selected in the dialog.
 pub fn has_limit(s: &eda_model::RuleSettings, rule: &str) -> bool {
     match rule {
+        "DRC_UNCONNECTED_PIN" | "DRC_ACUTE_ANGLE" | "DRC_SMD_TO_PLANE" => false,
         "DRC_ROUTING_VIA_STYLE" => [s.via_diameter, s.via_drill]
             .iter()
             .any(|v| v[0].is_some() || v[2].is_some()),

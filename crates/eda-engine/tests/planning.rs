@@ -213,3 +213,144 @@ fn smd_exit_and_drills() {
         assert!(r.iter().any(|f| f.explanation.contains(msg)), "{r:?}")
     }
 }
+
+fn tagged(s: &ProjectState, key: &str) -> Vec<Finding> {
+    checks::drc(s)
+        .into_iter()
+        .filter(|f| f.rule_id == key)
+        .collect()
+}
+
+fn test_track(net_id: Id, vertices: Vec<Point>) -> Track {
+    Track {
+        id: Id::new_v4(),
+        net_id,
+        layer: Layer::TopCopper,
+        width: u(250),
+        vertices,
+        locked: false,
+    }
+}
+
+#[test]
+fn track_angles_use_the_same_junctions_in_interactive_and_batch() {
+    let mut s = fixture::build(4, false);
+    let net = s.pcb.nets[0].id;
+    let p = |x, y| Point::new(u(x), u(y));
+    let corner = p(20000, 15000);
+    s.pcb
+        .tracks
+        .push(test_track(net, vec![p(10000, 15000), p(30000, 15000)]));
+    let branch = test_track(net, vec![corner, p(21000, 16000)]);
+    let id = branch.id;
+    s.pcb.tracks.push(branch);
+    let key = "DRC_ACUTE_ANGLE";
+    for (min, count) in [(None, 0), (Some(45), 0), (Some(46), 1), (Some(90), 1)] {
+        s.pcb.board.routing.planning.min_angle_deg = min;
+        let batch = tagged(&s, key);
+        let online = checks::planning::inspect(&s, Some(&[id].into_iter().collect()));
+        assert_eq!(batch, online);
+        assert_eq!(batch.len(), count);
+        let branch = s.pcb.tracks.pop().unwrap();
+        let preview = checks::route_preview_warning(
+            &s,
+            net,
+            Layer::TopCopper,
+            u(250),
+            corner,
+            &[p(21000, 16000)],
+        );
+        s.pcb.tracks.push(branch);
+        assert_eq!(preview == Some("Below minimum track angle"), count > 0);
+    }
+    s.pcb.tracks[1].layer = Layer::BottomCopper;
+    assert!(tagged(&s, key).is_empty());
+    s.pcb.tracks[1].layer = Layer::TopCopper;
+    s.pcb.tracks[1].vertices[1] = p(20000, 16000);
+    assert!(tagged(&s, key).is_empty());
+}
+
+#[test]
+fn no_net_pin_requires_absent_copper_and_side_constraints_persist() {
+    let mut s = fixture::build(4, false);
+    let pad = s.pcb.pads[0].id;
+    let net = s.pcb.pads[0].net_id.take().unwrap();
+    let pos = eda_engine::geometry::lands(&s)
+        .iter()
+        .find(|l| l.object_id == pad)
+        .unwrap()
+        .shape
+        .center();
+    let key = "DRC_UNCONNECTED_PIN";
+    assert!(tagged(&s, key).is_empty());
+    s.pcb.board.routing.planning.check_unassigned = true;
+    assert_eq!(tagged(&s, key)[0].object_ids[0], pad);
+    s.pcb.tracks.push(test_track(
+        net,
+        vec![pos, Point::new(pos.x + u(1000), pos.y)],
+    ));
+    assert!(tagged(&s, key).is_empty());
+    s.pcb.pads[0].net_id = Some(net);
+    let c = s.pcb.components[0].clone();
+    s.pcb
+        .board
+        .placement
+        .required_bottom
+        .insert(c.id, !c.bottom);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("rules.edaproj");
+    eda_format::project_io::save_all(&path, &s).unwrap();
+    let mut s = eda_format::project_io::load_project(&path).unwrap();
+    assert!(s.pcb.board.routing.planning.check_unassigned);
+    assert_eq!(tagged(&s, "DRC_PLACEMENT")[0].object_ids, [c.id]);
+    s.pcb.board.placement.required_bottom.insert(c.id, c.bottom);
+    assert!(tagged(&s, "DRC_PLACEMENT").is_empty());
+}
+
+#[test]
+fn plane_reach_counts_bends_and_requires_actual_contact() {
+    let mut s = fixture::build(4, false);
+    let pad = s.pcb.pads[0].clone();
+    let net = pad.net_id.unwrap();
+    s.pcb.board.stack[1].plane = Some(net);
+    let def = s
+        .footprints
+        .footprints
+        .iter_mut()
+        .flat_map(|f| &mut f.pads)
+        .find(|p| p.id == pad.footprint_pad_id)
+        .unwrap();
+    def.drill = 0;
+    def.layer_mask = 1;
+    let pos = eda_engine::geometry::lands(&s)
+        .iter()
+        .find(|l| l.object_id == pad.id)
+        .unwrap()
+        .shape
+        .center();
+    let bend = Point::new(pos.x + u(2540), pos.y);
+    let end = Point::new(bend.x, bend.y + u(2540));
+    s.pcb.tracks.push(test_track(net, vec![pos, bend, end]));
+    let bad = |s: &ProjectState| {
+        tagged(s, "DRC_SMD_TO_PLANE")
+            .into_iter()
+            .find(|f| f.object_ids[0] == pad.id)
+    };
+    s.pcb.board.routing.planning.max_plane_um = Some(5080);
+    assert!(bad(&s).unwrap().measured.is_none());
+    s.pcb.vias.push(Via {
+        id: Id::new_v4(),
+        micro: None,
+        locked: false,
+        testpoints: [false; 4],
+        tented: [false; 2],
+        net_id: net,
+        position: end,
+        diameter: u(600),
+        drill: u(300),
+        layer_mask: 3,
+    });
+    assert_eq!(bad(&s), None);
+    s.pcb.board.routing.planning.max_plane_um = Some(5079);
+    assert_eq!(bad(&s).unwrap().measured, Some(u(5080)));
+}

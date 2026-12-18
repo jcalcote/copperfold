@@ -269,11 +269,18 @@ pub(crate) fn guard(s: &ProjectState, ids: &[Id]) -> Result<(), crate::EngineErr
         {
             let space = between(p, a, b, base.copper_clearance);
             if (policy.active.is_some() || space > base.copper_clearance)
-                && separation(a.shape, b.shape).round() < space as f64
+                && violates_clearance(
+                    separation(a.shape, b.shape),
+                    space.max(a.clearance).max(b.clearance),
+                )
             {
                 return Err(SlideBlocked("Physical rule clearance"));
             }
         }
     }
     Ok(())
+}
+
+pub(super) fn violates_clearance(gap: f64, required: i64) -> bool {
+    gap.round() < required as f64 || (gap <= 0. && required == 0)
 }

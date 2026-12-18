@@ -656,9 +656,35 @@ pub fn route_preview_warning(
     bends: &[eda_model::Point],
 ) -> Option<&'static str> {
     let mask = layer.bit();
+    let plan = &state.pcb.board.routing.planning;
+    if plan
+        .nets
+        .get(&net)
+        .is_some_and(|n| !n.allowed.is_empty() && !n.allowed.contains(&layer))
+    {
+        return Some("Track on forbidden layer");
+    }
     let rules = physical::settings(state, net, mask);
     if width < rules.default_track_width || rules.maximum_track_width.is_some_and(|m| width > m) {
         return Some("Outside routing width limits");
+    }
+    if let Some(limit) = plan.min_angle_deg
+        && board_rules::preview(
+            state,
+            eda_model::Track {
+                id: Id::nil(),
+                locked: false,
+                net_id: net,
+                layer,
+                width,
+                vertices: std::iter::once(start)
+                    .chain(bends.iter().copied())
+                    .collect(),
+            },
+            limit,
+        )
+    {
+        return Some("Below minimum track angle");
     }
     let outline: Vec<_> = state
         .pcb
@@ -683,17 +709,18 @@ pub fn route_preview_warning(
             return Some("Board edge clearance");
         }
         if shapes.iter().any(|other| {
-            other.layers & mask != 0
-                && other.net_id != Some(net)
-                && separation(track, other.shape)
-                    < physical::gap(
-                        &state.pcb,
-                        Some(net),
-                        other.net_id,
-                        mask,
-                        rules.copper_clearance.max(other.clearance),
-                    )
-                    .0 as f64
+            if other.layers & mask == 0 || other.net_id == Some(net) {
+                return false;
+            }
+            let required = physical::gap(
+                &state.pcb,
+                Some(net),
+                other.net_id,
+                mask,
+                rules.copper_clearance.max(other.clearance),
+            )
+            .0;
+            physical::violates_clearance(separation(track, other.shape), required)
         }) {
             return Some("Copper clearance");
         }
@@ -703,6 +730,7 @@ pub fn route_preview_warning(
 }
 
 mod antennas;
+mod board_rules;
 mod surface;
 
 pub fn drc(state: &ProjectState) -> Vec<Finding> {
@@ -720,6 +748,7 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
     let track_ids: HashSet<_> = state.pcb.tracks.iter().map(|track| track.id).collect();
     let via_ids: HashSet<_> = state.pcb.vias.iter().map(|via| via.id).collect();
     let mut findings = surface::findings(state, &rules, &shapes);
+    board_rules::batch(state, &shapes, &mut findings);
     for row in crate::signals::timing::reports(state) {
         for msg in row.issues {
             findings.push(finding(
@@ -1390,7 +1419,7 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
             } else {
                 (clearance, None)
             };
-            if gap.round() < clearance as f64 || (gap <= 0. && clearance == 0) {
+            if physical::violates_clearance(gap, clearance) {
                 findings.push(located(
                     measured_finding(
                         "DRC_CLEARANCE",

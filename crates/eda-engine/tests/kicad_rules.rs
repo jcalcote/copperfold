@@ -323,3 +323,36 @@ fn excluded_net_scope_never_becomes_a_global_override() {
     );
     assert!(checks::physical::settings(&s, id, 1).default_track_width < native_um(2000));
 }
+
+#[test]
+fn only_a_single_global_angle_minimum_can_transfer() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = copy(dir.path());
+    let global = r#"(version 1)(rule "Angle" (constraint track_angle (min 90)))"#;
+    for (extra, expected) in [
+        ("", Some(90)),
+        (
+            r#"(rule "Exception" (condition "A.NetName == 'VCC'") (constraint track_angle (min 45)))"#,
+            None,
+        ),
+    ] {
+        fs::write(file.with_extension("kicad_dru"), format!("{global}{extra}")).unwrap();
+        let (s, report) = convert_project(&file).unwrap();
+        let dest = tempfile::tempdir().unwrap();
+        let path = dest.path().join("angle.edaproj");
+        save_all(&path, &s).unwrap();
+        assert_eq!(
+            load_project(&path)
+                .unwrap()
+                .pcb
+                .board
+                .routing
+                .planning
+                .min_angle_deg,
+            expected
+        );
+        if expected.is_none() {
+            assert!(report.notices.iter().any(|n| n.contains("track_angle")));
+        }
+    }
+}

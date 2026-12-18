@@ -161,6 +161,12 @@ impl Policy {
 }
 impl Policy {
     pub fn has_limit(&self, id: &str) -> bool {
+        match id {
+            "DRC_UNCONNECTED_PIN" => return self.planning.check_unassigned,
+            "DRC_ACUTE_ANGLE" => return self.planning.min_angle_deg.is_some(),
+            "DRC_SMD_TO_PLANE" => return self.planning.max_plane_um.is_some(),
+            _ => {}
+        }
         if id == "DRC_ANNULAR_RING" {
             return self.via_ring_um.is_some();
         }

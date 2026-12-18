@@ -11,6 +11,9 @@ pub struct Plan {
     /// Inner layer round lands. Zero requests CAM omission only if demonstrably unused.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub inner: BTreeMap<Id, Vec<(crate::Layer, u32)>>,
+    /// Per-component permitted side, true for bottom, absent for either.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub required_bottom: BTreeMap<Id, bool>,
     pub locked: Vec<Id>,
     pub clearance_um: u32,
     pub heights_um: BTreeMap<Id, u32>,
@@ -27,6 +30,7 @@ impl Plan {
         self == &Self::default()
     }
     pub fn retain(&mut self, ids: &std::collections::HashSet<Id>) {
+        self.required_bottom.retain(|id, _| ids.contains(id));
         self.locked.retain(|i| ids.contains(i));
         self.heights_um.retain(|i, _| ids.contains(i));
         for r in &mut self.rooms {

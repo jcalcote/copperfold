@@ -79,6 +79,12 @@ impl Default for Costs {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Plan {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min_angle_deg: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_plane_um: Option<u32>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub check_unassigned: bool,
     pub nets: BTreeMap<Id, Intent>,
     /// Undirected preferred headings in degrees from +X.
     pub directions: Vec<(Layer, u16)>,
@@ -91,6 +97,11 @@ impl Plan {
         self == &Self::default()
     }
     pub fn validate(&self, p: &Pcb) -> Result<(), &'static str> {
+        if self.min_angle_deg.is_some_and(|a| !(1..=180).contains(&a))
+            || self.max_plane_um == Some(0)
+        {
+            return Err("Use a minimum track angle of 1–180° and a positive plane distance");
+        }
         let signal = |l: &Layer| p.board.signal(*l);
         for (id, i) in &self.nets {
             let net = p

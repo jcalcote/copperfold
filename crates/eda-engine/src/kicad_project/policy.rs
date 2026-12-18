@@ -253,6 +253,7 @@ fn custom(
     for c in n.children("constraint") {
         let kind = c.atom(1)?;
         match kind {
+            "track_angle" if p.planning.min_angle_deg.is_some() => {}
             "length" | "via_count" => {}
             "track_width" if !via_only => row.width = Some(limits(c)?),
             "via_diameter" => row.diameter = Some(limits(c)?),
@@ -316,6 +317,27 @@ pub(super) fn read(
         ));
     }
     let mut p = Policy::default();
+    // A partial translation of overlapping scopes would silently change priority.
+    let angle_rules: Vec<_> = doc
+        .children("rule")
+        .filter(|r| {
+            r.children("constraint")
+                .any(|c| c.atom(1).ok() == Some("track_angle"))
+        })
+        .collect();
+    if let [rule] = angle_rules.as_slice()
+        && rule.items().len() == 3
+        && let Ok(c) = rule.one("constraint")
+        && c.items().len() == 3
+        && let Ok(min) = c.one("min")
+        && min.items().len() == 2
+        && let Ok(value) = min.atom(1)
+        && let Ok(angle) = value.strip_suffix("deg").unwrap_or(value).parse::<u16>()
+        && (1..=180).contains(&angle)
+    {
+        p.planning.min_angle_deg = Some(angle);
+        notes.insert(format!("Track angle {angle}° transferred for straight track junctions. Review arcs and off-center contacts."));
+    }
     let mut classes: Vec<_> = settings["classes"]
         .as_array()
         .context("No KiCad classes")?

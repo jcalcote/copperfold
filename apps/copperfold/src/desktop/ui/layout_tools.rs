@@ -198,6 +198,27 @@ impl Layout {
                 });
                 ui.horizontal_wrapped(|ui| {
                     for c in s.pcb.components.iter().filter(|c| self.ids.contains(&c.id)) {
+                        let mut permitted = self.plan.required_bottom.get(&c.id).copied();
+                        egui::ComboBox::from_id_salt(("side", c.id))
+                            .selected_text(format!(
+                                "{} · {}",
+                                c.designator,
+                                match permitted {
+                                    None => "Either side",
+                                    Some(false) => "Top only",
+                                    Some(true) => "Bottom only",
+                                }
+                            ))
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(&mut permitted, None, "Either side");
+                                ui.selectable_value(&mut permitted, Some(false), "Top only");
+                                ui.selectable_value(&mut permitted, Some(true), "Bottom only");
+                            });
+                        if let Some(bottom) = permitted {
+                            self.plan.required_bottom.insert(c.id, bottom);
+                        } else {
+                            self.plan.required_bottom.remove(&c.id);
+                        }
                         let mut height =
                             self.plan.heights_um.get(&c.id).copied().unwrap_or_default();
                         mm(

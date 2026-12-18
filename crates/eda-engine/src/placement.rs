@@ -67,6 +67,7 @@ fn unique(ids: &[Id], all: &HashSet<Id>) -> bool {
 fn verify(plan: &Plan, all: &HashSet<Id>) -> Result<()> {
     let mut names = HashSet::new();
     if !unique(&plan.locked, all)
+        || !plan.required_bottom.keys().all(|i| all.contains(i))
         || !plan.heights_um.keys().all(|i| all.contains(i))
         || plan.rooms.iter().any(|r| {
             r.name.trim().is_empty()
@@ -202,6 +203,20 @@ fn polygon(r: &Room) -> Vec<P> {
 pub fn issues(s: &ProjectState) -> Vec<(Vec<Id>, String)> {
     let plan = &s.pcb.board.placement;
     let mut list = vec![];
+    for c in &s.pcb.components {
+        if let Some(&bottom) = plan.required_bottom.get(&c.id)
+            && bottom != c.bottom
+        {
+            list.push((
+                vec![c.id],
+                format!(
+                    "{} must be placed on the {} layer",
+                    c.designator,
+                    if bottom { "bottom" } else { "top" }
+                ),
+            ));
+        }
+    }
     if plan.rooms.is_empty() && plan.clearance_um == 0 {
         return list;
     }

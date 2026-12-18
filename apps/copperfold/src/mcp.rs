@@ -92,7 +92,7 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
         let scope = json!({"type":"object","additionalProperties":false,"properties":{"nets":ids,"components":ids,"between":flag,"connection":pair,"class":{"type":"string"},"room":{"type":"string"},"guided":flag,"area":{"type":"array","items":{"type":"object","required":["x","y"],"properties":{"x":{"type":"integer"},"y":{"type":"integer"}}}}}});
         let intent = json!({"type":"object","additionalProperties":false,"properties":{"order":ids,"branches":uint,"from_to":{"type":"array","items":pair},"priority":{"type":"integer","minimum":0,"maximum":100},"protect":flag,"allowed":layers,"topology":{"enum":["shortest","star","daisy","mid_driven","balanced"]}}});
         let kind = json!({"enum":["any","track","via","pad"]});
-        let plan = json!({"type":"object","additionalProperties":false,"properties":{"nets":{"type":"object","additionalProperties":intent},"matrix":{"type":"array","items":{"type":"object","required":["gap_um"],"properties":{"first":kind,"second":kind,"room":{"type":["string","null"]},"layer":{"type":["string","null"]},"net":{"type":["string","null"]},"same_net":flag,"gap_um":uint}}},"directions":{"type":"array","items":{"type":"array","minItems":2,"maxItems":2,"description":"[layer, undirected angle in degrees]","items":{"type":["integer","string"]}}},"costs":{"type":"object","properties":{"length":uint,"bend":uint,"via":uint,"wrong_way":uint,"congestion":uint,"timing":uint}},"escape":{"type":"object","properties":{"axial":flag,"first_bend_um":uint,"via_distance_um":uint,"no_via_under_smd":flag,"neck_below_um":uint,"max_neck_um":uint}}}});
+        let plan = json!({"type":"object","additionalProperties":false,"properties":{"check_unassigned":flag,"min_angle_deg":{"type":["integer","null"],"minimum":1,"maximum":180},"max_plane_um":{"type":["integer","null"],"minimum":1},"nets":{"type":"object","additionalProperties":intent},"matrix":{"type":"array","items":{"type":"object","required":["gap_um"],"properties":{"first":kind,"second":kind,"room":{"type":["string","null"]},"layer":{"type":["string","null"]},"net":{"type":["string","null"]},"same_net":flag,"gap_um":uint}}},"directions":{"type":"array","items":{"type":"array","minItems":2,"maxItems":2,"description":"[layer, undirected angle in degrees]","items":{"type":["integer","string"]}}},"costs":{"type":"object","properties":{"length":uint,"bend":uint,"via":uint,"wrong_way":uint,"congestion":uint,"timing":uint}},"escape":{"type":"object","properties":{"axial":flag,"first_bend_um":uint,"via_distance_um":uint,"no_via_under_smd":flag,"neck_below_um":uint,"max_neck_um":uint}}}});
         let mut legs =
             schema("eda.pcb_commit_route_with_vias", &["legs"])["properties"]["legs"].clone();
         legs["minItems"] = json!(1);
@@ -199,7 +199,7 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
             json!({"type":"object","additionalProperties":false,"required":required,"properties":props})
         };
         let plan = json!({"type":"object","description":"Replace board.placement. Begin with document_get. Omitted fields reset.","properties":{
-        "locked":ids,"heights_um":{"type":"object","additionalProperties":dim},"clearance_um":dim,"inner":{"type":"object","description":"Map of pad UUID to [inner layer, diameter µm] pairs."},
+        "required_bottom":{"type":"object","additionalProperties":{"type":"boolean"}},"locked":ids,"heights_um":{"type":"object","additionalProperties":dim},"clearance_um":dim,"inner":{"type":"object","description":"Map of pad UUID to [inner layer, diameter µm] pairs."},
         "rooms":{"type":"array","items":{"type":"object","required":["name","outline","members"],"properties":{"name":{"type":"string"},"members":ids,"max_height_um":dim,"exclude_others":{"type":"boolean"},"outline":{"type":"array","items":pt}}}}}});
         let variants = [
             make("configure", json!({"plan":plan})),
@@ -233,7 +233,7 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
         let triple = json!({"type":["array","null"],"minItems":3,"maxItems":3,"items":{"anyOf":[dim,{"type":"null"}]}});
         let class = json!({"type":"object","additionalProperties":false,"required":["name","nets"],"properties":{"name":text,"nets":{"type":"array","uniqueItems":true,"items":id}}});
         let rule = json!({"type":"object","additionalProperties":false,"required":["name"],"properties":{
-            "name":text,"disabled":{"type":"boolean"},"class":{"type":["string","null"]},"net":{"type":["string","null"],"format":"uuid"},"component":{"type":["string","null"],"format":"uuid"},
+            "name":text,"exclude_nets":{"type":"array","uniqueItems":true,"items":id},"laser":{"type":["boolean","null"]},"disabled":{"type":"boolean"},"class":{"type":["string","null"]},"net":{"type":["string","null"],"format":"uuid"},"component":{"type":["string","null"],"format":"uuid"},
             "layer":{"anyOf":[layer,{"type":"null"}]},"width":triple,"diameter":triple,"drill":triple,"clearance":{"anyOf":[dim,{"type":"null"}]}
         }});
         let profile = json!({"type":"object","additionalProperties":false,"required":["name","width","clearance","drill","ring","build"],"properties":{
@@ -241,7 +241,7 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
         }});
         let planning = schema("eda.routing_set_plan", &["spec"])["properties"]["spec"].clone();
         properties.insert("policy".into(),json!({"type":"object","additionalProperties":false,"properties":{
-            "import_notes":{"type":"array","items":{"type":"string"},"readOnly":true},"planning":planning,"generated":{"type":"object","readOnly":true},"classes":{"type":"array","items":class},"rules":{"type":"array","items":rule},"profiles":{"type":"array","items":profile},"active":{"type":["string","null"]}
+            "via_ring_um":{"anyOf":[dim,{"type":"null"}]},"import_notes":{"type":"array","items":{"type":"string"},"readOnly":true},"planning":planning,"generated":{"type":"object","readOnly":true},"classes":{"type":"array","items":class},"rules":{"type":"array","items":rule},"profiles":{"type":"array","items":profile},"active":{"type":["string","null"]}
         }}));
     }
     if tool == "eda.pcb_set_stack" {

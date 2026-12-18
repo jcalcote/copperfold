@@ -12,7 +12,7 @@ Reviewed 2026-12-18 using only Altium’s public [PCB rule index](https://www.al
 | PCB02 | Surface leakage path | Deferred | No surface path solver |
 | PCB03 | Changed pour | Partial | Pours recomputed from state. No stale flag |
 | PCB04 | Electrical shorts | Partial | DRC_CLEARANCE also catches contact at zero configured gap. No permitted short scopes |
-| PCB05 | Unassigned pad | Gap | No separate no-net pin diagnostic |
+| PCB05 | Unassigned pad | Partial | DRC_UNCONNECTED_PIN on component pads without a net or connecting track, opt-in |
 | PCB06 | Disconnected copper | Partial | DRC_UNROUTED by net groups. No independent region connectivity graph |
 | PCB07 | Vertical electrical separation | Deferred | No stack clearance solver |
 | PCB08 | Daisy chain branch distance | Deferred | Explicit timing legs exist. No daisy-chain stub limit |
@@ -23,7 +23,7 @@ Reviewed 2026-12-18 using only Altium’s public [PCB rule index](https://www.al
 | PCB13 | Parallel run coupling | Partial | DRC_HIGH_SPEED · Longest pairwise parallel segment overlap within a gap, excluding the declared mate |
 | PCB14 | Reference continuity | Partial | DRC_HIGH_SPEED · Projected reference pour and return via checks |
 | PCB15 | Via beneath surface pad | Partial | DRC_ROUTING_PLAN optional overlap prohibition |
-| PCB16 | Sharp internal corner | Gap | Routing gestures constrain some turns only |
+| PCB16 | Sharp internal corner | Partial | DRC_ACUTE_ANGLE at straight track junctions including T branches |
 | PCB17 | Distance to perimeter | Partial | DRC_BOARD_EDGE and DRC_OUTSIDE_BOARD. No arbitrary object class scopes |
 | PCB18 | Bore limits | Covered | DRC_MIN_HOLE_SIZE and DRC_MAX_HOLE_SIZE use drill diameter |
 | PCB19 | Spacing between bores | Covered | DRC_HOLE_CLEARANCE covers plated, nonplated and slotted bores |
@@ -36,10 +36,10 @@ Reviewed 2026-12-18 using only Altium’s public [PCB rule index](https://www.al
 | PCB26 | Stencil sizing | Partial | Plot and preview offsets. No standalone paste check |
 | PCB27 | Mask sizing | Partial | Plot and preview offsets feed DRC. No separate expansion violation |
 | PCB28 | Package separation | Partial | DRC_PLACEMENT on same-side courtyard or fallback bounding boxes |
-| PCB29 | Allowed orientation | Gap | No per-component angle restriction |
+| PCB29 | Allowed orientation | Deferred | Altium placement reference explicitly says DRC does not observe this rule |
 | PCB30 | Package height | Partial | DRC_PLACEMENT compares explicit heights against room limits |
 | PCB31 | Placement net exclusions | Deferred | No placement optimizer |
-| PCB32 | Placement side restrictions | Gap | No component-side constraint |
+| PCB32 | Placement side restrictions | Partial | DRC_PLACEMENT on component-specific permitted sides |
 | PCB33 | Placement rooms | Partial | DRC_PLACEMENT checks member containment and exclusive rooms |
 | PCB34 | Coupled traces | Partial | DRC_DIFFERENTIAL_PAIR checks straight runs, gap, track width, mismatch and uncoupled length. Arcs require review |
 | PCB35 | Escape routing | Partial | Explicit grouped pad offsets and via rules. Automatic planning open |
@@ -70,7 +70,7 @@ Reviewed 2026-12-18 using only Altium’s public [PCB rule index](https://www.al
 | PCB60 | Approach angle at SMD pad | Partial | Optional axial entry on track endpoints |
 | PCB61 | Narrowing near SMD pad | Partial | Narrow run limit. No pad width ratio exception |
 | PCB62 | First bend at SMD pad | Partial | First bend edge distance on endpoint tracks |
-| PCB63 | SMD escape to plane | Gap | No fanout distance rule |
+| PCB63 | SMD escape to plane | Partial | DRC_SMD_TO_PLANE on centerline paths to drilled plane contacts |
 | PCB64 | Probe geometry and access | Partial | DRC_TESTPOINT_ACCESS for assigned pads and vias |
 | PCB65 | Probe requirements | Partial | DRC_TESTPOINT_USAGE by stage and net |
 
@@ -168,6 +168,10 @@ Run `cargo test --workspace --locked` and `python3 scripts/verify_rule_coverage.
 | `DRC_HIGH_SPEED` | `timing::timing_and_tuning` |
 | `DRC_ROUTING_PLAN` | `planning::planning_constraints` |
 | `DRC_DIFFERENTIAL_PAIR` | `signals::limits_and_skew` |
+| `DRC_UNCONNECTED_PIN` | `planning::no_net_pin_requires_absent_copper_and_side_constraints_persist` |
+| `DRC_PLACEMENT` | `planning::no_net_pin_requires_absent_copper_and_side_constraints_persist` |
+| `DRC_ACUTE_ANGLE` | `planning::track_angles_use_the_same_junctions_in_interactive_and_batch` |
+| `DRC_SMD_TO_PLANE` | `planning::plane_reach_counts_bends_and_requires_actual_contact` |
 | `DRC_PLACEMENT` | `placement::room_limits` |
 | `DRC_CLEARANCE` | `fabrication_rules::zero_spacing_does_not_permit_a_short` |
 | `DRC_CLEARANCE` | `net_change_eco::unnamed_identity_choice_is_reviewed_and_stale_or_skipped_rows_cannot_change_copper` |

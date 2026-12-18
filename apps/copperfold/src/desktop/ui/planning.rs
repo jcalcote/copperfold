@@ -227,6 +227,36 @@ pub(super) fn escape(ui: &mut egui::Ui, s: &ProjectState, p: &mut Plan) {
         })
     }
     ui.separator();
+    ui.strong("Electrical and manufacturing checks");
+    ui.checkbox(
+        &mut p.check_unassigned,
+        "Unconnected pins · no net and no connecting track",
+    );
+    ui.horizontal(|ui| {
+        let mut on = p.min_angle_deg.is_some();
+        if ui
+            .checkbox(&mut on, "Minimum angle between tracks")
+            .changed()
+        {
+            p.min_angle_deg = on.then_some(90);
+        }
+        if let Some(a) = &mut p.min_angle_deg {
+            ui.add(egui::DragValue::new(a).range(1..=180).suffix("°"));
+        }
+    });
+    ui.horizontal(|ui| {
+        let mut on = p.max_plane_um.is_some();
+        if ui
+            .checkbox(&mut on, "Maximum SMD to plane length")
+            .changed()
+        {
+            p.max_plane_um = on.then_some(2500);
+        }
+        if let Some(v) = &mut p.max_plane_um {
+            ui.add(egui::DragValue::new(v).range(1..=u32::MAX).suffix(" µm"));
+        }
+        ui.small("Assigned stack planes · routed centers");
+    });
     ui.strong("Surface pad escape and narrow tracks");
     let e = &mut p.escape;
     ui.horizontal(|ui| {
