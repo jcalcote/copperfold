@@ -312,6 +312,11 @@ pub enum Command {
     DeleteJunction {
         junction_id: Id,
     },
+    SetDrcWaiver {
+        key: String,
+        reason: String,
+        enabled: bool,
+    },
     SetErcMode {
         rule_id: String,
         mode: crate::reporting::ReportMode,
@@ -2879,6 +2884,14 @@ pub(crate) fn apply_with_options(
                 .ok_or(EngineError::UnknownId)?;
             state.schematic.junctions.remove(index);
             Ok((vec![junction_id], vec![state.schematic.id], vec![]))
+        }
+        Command::SetDrcWaiver {
+            key,
+            reason,
+            enabled,
+        } => {
+            crate::reporting::set_waiver(state, key, reason, enabled)?;
+            Ok((vec![state.manifest.id], vec![state.manifest.id], vec![]))
         }
         Command::SetErcMode { rule_id, mode } => {
             crate::reporting::set(&mut state.manifest, &rule_id, mode)?;

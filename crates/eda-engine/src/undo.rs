@@ -68,6 +68,7 @@ impl Command {
             Self::SetAssemblyOutput { .. } => "Set assembly output",
             Self::MoveJunction { .. } => "Move junction",
             Self::DeleteJunction { .. } => "Delete junction",
+            Self::SetDrcWaiver { .. } => "Edit DRC waiver",
             Self::SetErcMode { .. } => "Set ERC mode",
             Self::AnnotateSchematic { .. } => "Annotate schematic",
             Self::BreakWire { .. } => "Break wire",

@@ -142,3 +142,11 @@ Design → Constraint Manager → Clearance & Escape stores optional checks in b
 - Rooms and Locks → Rooms stores required_bottom by component ID in board.placement. Select top, bottom or either. Batch placement review and automated placement screening use these limits. Altium documents permitted layers as a batch check and explicitly lists component orientation as inactive in DRC. Leave manual moves possible.
 
 Manual route preview now checks permitted layers and uses the batch native clearance rounding and zero-distance contact test. The existing differential, impedance, neck-down, timing and manufacturing checks retain the limitations in the rule inventory. Daisy-chain stub measurement remains open.
+
+## DRC review and waivers · R9
+
+[Altium violation review](https://www.altium.com/documentation/altium-designer/pcb/drc/interrogating-resolving-design-violations), reviewed 2026-12-18. Run Tools → Design Rule Check. Messages accepts a text filter and offers Waive Violation on a fresh selected result. Right-click a single result in Messages or PCB Rules and Violations for Waive Selected Violations. Supply a single-line reason. Cancel or Escape abandons the draft. Apply reruns DRC. Hide waived filters both views. Saved waivers in Messages allows revocation after the original finding disappears.
+
+Copperfold stores a reason under the digest of the raw finding in the project manifest. The digest includes the rule, document, sorted object IDs, position, severity, measurement, threshold and explanation where present. It describes the finding, not the entire geometry. Identical reported evidence may recur after edits. A new waiver requires a unique live match and a fresh project revision. Undo restores the prior record. Counts, raw DRC, routing and fabrication checks retain all evidence.
+
+Use eda.drc_review to list keys, reasons, unavailable checks, ERC modes and pin pairs. Use eda.drc_set_waiver with expected_revision, key, enabled and reason. Revoke with false and an empty reason. Standard eda.drc_run stays unfiltered.

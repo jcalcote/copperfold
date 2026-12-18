@@ -1,4 +1,5 @@
 use super::*;
+use eda_engine::reporting::{finding_key, unavailable, waivers};
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(super) enum Check {
@@ -39,6 +40,9 @@ struct Report {
 #[derive(Default)]
 pub(super) struct Diagnostics {
     matrix: bool,
+    waiver: Option<(String, String, ProjectRevision)>,
+    filter: String,
+    hide_waived: bool,
     reports: [Option<Report>; 2],
     omitted_batch_rules: HashSet<String>,
     active: Check,
@@ -118,6 +122,7 @@ pub(super) fn object_name(state: &ProjectState, id: Id) -> String {
 
 impl DesktopApp {
     pub(super) fn design_rule_checker(&mut self, ctx: &egui::Context) {
+        self.waiver_dialog(ctx);
         if !self.drc_dialog {
             return;
         }
@@ -126,19 +131,15 @@ impl DesktopApp {
             ui.heading("Design Rule Checker");
             ui.label("Rules to check in this batch");
             let settings = self.state.as_ref().map(eda_engine::checks::constraints);
-            ui.small("Set optional limits in Project Rules and apply the PCB update.");
+            ui.small("Set limits in Constraint Manager. Unavailable checks are marked below.");
             egui::ScrollArea::vertical()
                 .max_height(310.)
                 .show(ui, |ui| {
                     for &rule in BATCH_RULES {
                         let mut enabled = !self.diagnostics.omitted_batch_rules.contains(rule);
-                        let unset = settings.as_ref().is_some_and(|settings| {
-                            !eda_engine::reporting::has_limit(settings, rule)
-                                && !self
-                                    .state
-                                    .as_ref()
-                                    .is_some_and(|s| s.pcb.board.routing.has_limit(rule))
-                        });
+                        let unset = settings
+                            .as_ref()
+                            .and_then(|settings| unavailable(self.state.as_ref()?, settings, rule));
                         let title = rule
                             .trim_start_matches("DRC_")
                             .replace('_', " ")
@@ -146,8 +147,8 @@ impl DesktopApp {
                         if ui
                             .checkbox(
                                 &mut enabled,
-                                if unset {
-                                    format!("{title}  (no limit set)")
+                                if let Some(why) = unset {
+                                    format!("{title}  ({why})")
                                 } else {
                                     title
                                 },
@@ -217,13 +218,10 @@ impl DesktopApp {
                         .iter()
                         .filter(|&&r| {
                             self.diagnostics.omitted_batch_rules.contains(r)
-                                || limits.as_ref().is_some_and(|l| {
-                                    !eda_engine::reporting::has_limit(l, r)
-                                        && !self
-                                            .state
-                                            .as_ref()
-                                            .is_some_and(|s| s.pcb.board.routing.has_limit(r))
-                                })
+                                || limits
+                                    .as_ref()
+                                    .and_then(|l| unavailable(self.state.as_ref()?, l, r))
+                                    .is_some()
                         })
                         .count()
                 } else {
@@ -332,7 +330,7 @@ impl DesktopApp {
         };
         if report.omitted > 0 {
             ui.label(format!(
-                "{} rules disabled or missing a limit",
+                "{} rules disabled, unconfigured or inapplicable",
                 report.omitted
             ));
         }
@@ -360,8 +358,62 @@ impl DesktopApp {
         }
         let mut edit = None;
         let mut jump = None;
+        let stored = self
+            .state
+            .as_ref()
+            .map(|s| waivers(&s.manifest))
+            .unwrap_or_default();
+        let mut revoke = None;
+        if check == Check::Drc {
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Filter");
+                ui.text_edit_singleline(&mut self.diagnostics.filter);
+                ui.checkbox(&mut self.diagnostics.hide_waived, "Hide waived");
+                ui.small(format!(
+                    "{} saved waivers · raw totals include waived items",
+                    stored.len()
+                ));
+            });
+        }
+        let query = self.diagnostics.filter.to_lowercase();
         egui::ScrollArea::vertical().show(ui, |ui| {
+            if check == Check::Drc && !stored.is_empty() {
+                ui.collapsing("Saved waivers", |ui| {
+                    for (key, reason) in &stored {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(format!(
+                                "{} · {reason}",
+                                key.chars().take(10).collect::<String>()
+                            ));
+                            if ui.small_button("Revoke").clicked() {
+                                revoke = Some(key.clone());
+                            }
+                        });
+                    }
+                });
+            }
             for (index, finding) in report.findings.iter().enumerate() {
+                let key = if check == Check::Drc {
+                    finding_key(finding)
+                } else {
+                    String::new()
+                };
+                let reason = stored.get(&key);
+                if check == Check::Drc
+                    && ((reason.is_some() && self.diagnostics.hide_waived)
+                        || (!query.is_empty()
+                            && !format!(
+                                "{} {} {}",
+                                finding.rule_id,
+                                finding.explanation,
+                                reason.map_or("", String::as_str)
+                            )
+                            .to_lowercase()
+                            .contains(&query)))
+                {
+                    continue;
+                }
+                let badge = if reason.is_some() { "[Waived] " } else { "" };
                 let severity = match finding.severity {
                     Severity::Fatal => "Fatal Error",
                     Severity::Error => "Error",
@@ -369,8 +421,25 @@ impl DesktopApp {
                 };
                 let row = ui.selectable_label(
                     report.selected == Some(index),
-                    format!("{severity}   {}   {}", finding.rule_id, finding.explanation),
+                    format!(
+                        "{badge}{severity}   {}   {}",
+                        finding.rule_id, finding.explanation
+                    ),
                 );
+                if fresh && check == Check::Drc {
+                    row.context_menu(|ui| {
+                        if reason.is_some() {
+                            if ui.button("Revoke Waiver").clicked() {
+                                revoke = Some(key.clone());
+                                ui.close();
+                            }
+                        } else if ui.button("Waive Selected Violations…").clicked() {
+                            self.diagnostics.waiver =
+                                Some((key.clone(), String::new(), report.revision));
+                            ui.close();
+                        }
+                    });
+                }
                 if row.clicked() || row.double_clicked() {
                     report.selected = Some(index);
                 }
@@ -381,6 +450,17 @@ impl DesktopApp {
                     continue;
                 }
                 ui.indent(index, |ui| {
+                    if fresh && check == Check::Drc {
+                        if let Some(reason) = reason {
+                            ui.label(format!("Waived · {reason}"));
+                            if ui.button("Revoke Waiver").clicked() {
+                                revoke = Some(key.clone());
+                            }
+                        } else if ui.button("Waive Violation…").clicked() {
+                            self.diagnostics.waiver =
+                                Some((key.clone(), String::new(), report.revision));
+                        }
+                    }
                     if let Some(measured) = finding.measured {
                         let mut info = format!("Measured {} mm", selection::width_mm(measured));
                         if let Some(required) = finding.required {
@@ -429,6 +509,9 @@ impl DesktopApp {
                 });
             }
         });
+        if let Some(key) = revoke {
+            self.apply_waiver(key, String::new(), false);
+        }
         if let Some((tab, row)) = edit {
             self.physical_ui.tab = tab;
             self.physical_ui.row = row;
@@ -720,7 +803,7 @@ impl DesktopApp {
         };
         if report.omitted > 0 {
             ui.label(format!(
-                "{} rules disabled or missing a limit",
+                "{} rules disabled, unconfigured or inapplicable",
                 report.omitted
             ));
         }
@@ -736,8 +819,18 @@ impl DesktopApp {
                 "Board changed. Rerun DRC to locate violations.",
             );
         }
+        let stored = self
+            .state
+            .as_ref()
+            .map(|s| waivers(&s.manifest))
+            .unwrap_or_default();
+        let mut revoke = None;
+        ui.checkbox(&mut self.diagnostics.hide_waived, "Hide waived");
         let mut groups = std::collections::BTreeMap::new();
         for (index, finding) in report.findings.iter().enumerate() {
+            if self.diagnostics.hide_waived && stored.contains_key(&finding_key(finding)) {
+                continue;
+            }
             groups
                 .entry(&finding.rule_id)
                 .or_insert_with(Vec::new)
@@ -751,13 +844,33 @@ impl DesktopApp {
                     for (i, f) in items {
                         ui.push_id(i, |ui| {
                             let selected = report.selected == Some(i);
-                            if ui
-                                .add_enabled(
-                                    fresh,
-                                    egui::Button::selectable(selected, &f.explanation),
-                                )
-                                .clicked()
-                            {
+                            let key = finding_key(f);
+                            let reason = stored.get(&key);
+                            let label = if reason.is_some() {
+                                format!("[Waived] {}", f.explanation)
+                            } else {
+                                f.explanation.clone()
+                            };
+                            let row =
+                                ui.add_enabled(fresh, egui::Button::selectable(selected, label));
+                            if fresh {
+                                row.context_menu(|ui| {
+                                    if reason.is_some() {
+                                        if ui.button("Revoke Waiver").clicked() {
+                                            revoke = Some(key.clone());
+                                            ui.close();
+                                        }
+                                    } else if ui.button("Waive Selected Violations…").clicked() {
+                                        self.diagnostics.waiver =
+                                            Some((key.clone(), String::new(), report.revision));
+                                        ui.close();
+                                    }
+                                });
+                            }
+                            if selected && let Some(why) = reason {
+                                ui.label(why);
+                            }
+                            if row.clicked() {
                                 report.selected = Some(i);
                                 jump = Some(f.clone());
                             }
@@ -779,8 +892,59 @@ impl DesktopApp {
                     }
                 });
         }
+        if let Some(key) = revoke {
+            self.apply_waiver(key, String::new(), false);
+        }
         if let Some(f) = jump {
             self.locate_finding(Check::Drc, &f, None);
+        }
+    }
+}
+
+impl DesktopApp {
+    fn apply_waiver(&mut self, key: String, reason: String, enabled: bool) {
+        if self.execute_result(Command::SetDrcWaiver {
+            key,
+            reason,
+            enabled,
+        }) {
+            self.check(Operation::DrcRun);
+        }
+    }
+    fn waiver_dialog(&mut self, ctx: &egui::Context) {
+        let Some((key, mut reason, rev)) = self.diagnostics.waiver.take() else {
+            return;
+        };
+        let mut apply = false;
+        let fresh = self.revision == Some(rev);
+        let modal = egui::Modal::new(egui::Id::unique("waiver")).show(ctx, |ui| {
+            ui.heading("Waive Violation");
+            ui.label("Reason for accepting this exact result");
+            let response = ui.text_edit_singleline(&mut reason);
+            if !fresh {
+                ui.colored_label(
+                    Color32::YELLOW,
+                    "Project changed. Cancel and run DRC again.",
+                );
+            }
+            let ready = fresh && !reason.trim().is_empty() && reason.len() <= 512;
+            ui.horizontal(|ui| {
+                if ui.add_enabled(ready, egui::Button::new("Waive")).clicked()
+                    || (ready
+                        && response.lost_focus()
+                        && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+                {
+                    apply = true;
+                }
+                if ui.button("Cancel").clicked() {
+                    ui.close();
+                }
+            });
+        });
+        if apply {
+            self.apply_waiver(key, reason, true);
+        } else if !modal.should_close() {
+            self.diagnostics.waiver = Some((key, reason, rev));
         }
     }
 }

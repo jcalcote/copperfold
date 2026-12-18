@@ -147,6 +147,10 @@ def main():
         def call(name, arguments):
             return request("tools/call", {"name": name, "arguments": arguments})["structuredContent"]
 
+        review = call("eda.drc_review", {})
+        assert review["matrix"]["pair_Output_PowerOutput"] == "error" and not review["waivers"]
+        assert "DRC_ACUTE_ANGLE" in review["unavailable"]
+        assert schemas["eda.drc_set_waiver"]["properties"]["enabled"]["type"] == "boolean"
         setter = "eda.pcb_set_routing_policy"
         policy = schemas[setter]["properties"]["policy"]["properties"]
         assert policy["rules"]["items"]["properties"]["width"]["minItems"] == 3

@@ -773,6 +773,8 @@ fn definitions() -> Vec<Tool> {
         ("eda.eco_validate", "Inspect ECO row validity and dependencies.", vec!["proposal", "enabled_row_ids"]),
         ("eda.eco_execute", "Apply valid selected ECO rows as one transaction.", vec!["expected_revision", "proposal", "enabled_row_ids"]),
         ("eda.erc_run", "Run schematic electrical checks on one revision.", vec![]),
+        ("eda.drc_review","Review raw findings with keys, waivers, unconfigured checks and ERC settings. Use drc_run for unfiltered electrical evidence.",vec![]),
+        ("eda.drc_set_waiver","Waive one current DRC key with a reason or revoke with enabled false and empty reason. Raw findings remain visible.",vec!["expected_revision","key","reason","enabled"]),
         ("eda.drc_run", "Run PCB design-rule checks on one revision.", vec![]),
         ("eda.history_undo", "Undo the latest transaction by ID with expected_revision.", vec!["expected_revision", "transaction_id"]),
         ("eda.history_redo", "Redo the most recently undone transaction by ID with expected_revision.", vec!["expected_revision", "transaction_id"]),
@@ -1123,6 +1125,16 @@ impl EdaMcp {
             }
             "eda.erc_run" => self.client.request(Operation::ErcRun),
             "eda.pcb_gloss_tracks" => self.client.execute(arg_revision(&mut args)?, Command::GlossTracks),
+            "eda.drc_review"=>{
+                let s=self.client.snapshot().map_err(|e|e.to_string())?;
+                use eda_engine::{checks,reporting as r};
+                let base=checks::constraints(&s);
+                let findings:Vec<_>=checks::drc(&s).into_iter().map(|f|json!({"key":r::finding_key(&f),"finding":f})).collect();
+                let skipped:std::collections::BTreeMap<_,_>=r::DRC_RULES.iter().filter_map(|id|Some((*id,r::unavailable(&s,&base,id)?))).collect();
+                let erc:std::collections::BTreeMap<_,_>=r::ERC_RULES.iter().map(|(id,_)|(*id,r::mode(&s.manifest,id))).collect();
+                let pairs:std::collections::BTreeMap<_,_>=r::PIN_TYPES.iter().enumerate().flat_map(|(i,&a)|r::PIN_TYPES[..=i].iter().map(move|&b|(a,b))).map(|(a,b)|(r::pair_key(a,b),r::pair_mode(&s.manifest,a,b).0)).collect();
+                return Ok(CallToolResult::structured(json!({"findings":findings,"waivers":r::waivers(&s.manifest),"unavailable":skipped,"erc":erc,"matrix":pairs})));
+            }
             "eda.drc_run" => self.client.request(Operation::DrcRun),
             "eda.project_save_all" => self.client.request(Operation::SaveAll),
             "eda.local_versions"=>self.client.request(Operation::LocalVersions{document_id:arg_id(&args,"document_id")?}),
@@ -1195,6 +1207,7 @@ impl EdaMcp {
                     "eda.outputs_set_assembly" => "set_assembly_output",
                     "eda.schematic_move_junction" => "move_junction",
                     "eda.schematic_delete_junction" => "delete_junction",
+                    "eda.drc_set_waiver"=>"set_drc_waiver",
                     "eda.project_set_erc_mode" => "set_erc_mode",
                     "eda.schematic_annotate" => "annotate_schematic",
                     "eda.schematic_break_wire" => "break_wire",

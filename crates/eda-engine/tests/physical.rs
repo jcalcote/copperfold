@@ -209,3 +209,45 @@ fn excluded_nets_inherit_the_next_matching_rule_across_reopen() {
     policy.rules[0].exclude_nets.push(a);
     assert!(e.execute(e.revision(), set(&policy)).is_err());
 }
+
+#[test]
+fn waivers_require_a_live_unique_result_and_never_hide_raw_evidence() {
+    use eda_engine::reporting::{finding_key, waivers};
+    let mut s = board().snapshot().clone();
+    s.pcb.tracks[0].width = native_um(100);
+    let raw = checks::drc(&s);
+    let f = raw.iter().find(|f| f.rule_id == "DRC_TRACK_WIDTH").unwrap();
+    let key = finding_key(f);
+    let mut e = Engine::new(s);
+    let edit = |enabled, reason: &str| Command::SetDrcWaiver {
+        enabled,
+        key: key.clone(),
+        reason: reason.into(),
+    };
+    let rev = e.revision();
+    assert!(e.execute(rev, edit(true, " ")).is_err());
+    let reason = "Reviewed \"thin\" stub · test";
+    e.execute(rev, edit(true, reason)).unwrap();
+    assert!(e.execute(rev, edit(false, "")).is_err());
+    assert_eq!(checks::drc(e.snapshot()), raw);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("waiver.edaproj");
+    eda_format::project_io::save_all(&path, e.snapshot()).unwrap();
+    let mut s = eda_format::project_io::load_project(&path).unwrap();
+    assert_eq!(waivers(&s.manifest)[&key], reason);
+    assert!(checks::drc(&s).iter().any(|f| finding_key(f) == key));
+    s.pcb.tracks[0].width += 1;
+    assert!(!checks::drc(&s).iter().any(|f| finding_key(f) == key));
+    let mut e = Engine::new(s);
+    assert!(e.execute(e.revision(), edit(true, reason)).is_err());
+    let change = e.execute(e.revision(), edit(false, "")).unwrap();
+    assert!(waivers(&e.snapshot().manifest).is_empty());
+    e.execute(
+        e.revision(),
+        Command::Undo {
+            transaction_id: change.transaction_id.unwrap(),
+        },
+    )
+    .unwrap();
+    assert_eq!(waivers(&e.snapshot().manifest)[&key], reason);
+}

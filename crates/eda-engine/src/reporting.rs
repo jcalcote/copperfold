@@ -217,3 +217,88 @@ pub fn pair_mode(m: &Manifest, a: PinType, b: PinType) -> (ReportMode, bool) {
         false,
     )
 }
+
+const WAIVERS: &str = "extension.drc_waivers";
+
+/// Stable across reopen, conservative on changed geometry, measurements or rule attribution.
+pub fn finding_key(f: &eda_model::Finding) -> String {
+    use sha2::{Digest, Sha256};
+    let mut f = f.clone();
+    f.object_ids.sort_unstable();
+    format!(
+        "{:x}",
+        Sha256::digest(serde_json::to_vec(&f).expect("serializable finding"))
+    )
+}
+pub fn waivers(m: &Manifest) -> std::collections::BTreeMap<String, String> {
+    m.extensions
+        .get(WAIVERS)
+        .into_iter()
+        .flatten()
+        .filter_map(|(k, v)| Some((k.clone(), serde_json::from_str::<String>(v).ok()?)))
+        .collect()
+}
+pub(crate) fn set_waiver(
+    s: &mut eda_model::ProjectState,
+    key: String,
+    reason: String,
+    enabled: bool,
+) -> Result<(), crate::EngineError> {
+    use crate::EngineError;
+    if enabled {
+        let reason = reason.trim();
+        if reason.is_empty() || reason.len() > 512 || reason.chars().any(char::is_control) {
+            return Err(EngineError::SlideBlocked(
+                "Give a single-line waiver reason up to 512 bytes",
+            ));
+        }
+        if crate::checks::drc(s)
+            .iter()
+            .filter(|f| finding_key(f) == key)
+            .count()
+            != 1
+        {
+            return Err(EngineError::SlideBlocked(
+                "Select a unique current violation. Run DRC again.",
+            ));
+        }
+        s.manifest
+            .extensions
+            .entry(WAIVERS.into())
+            .or_default()
+            .insert(
+                key,
+                serde_json::to_string(reason).expect("serializable reason"),
+            );
+    } else {
+        let section = s
+            .manifest
+            .extensions
+            .get_mut(WAIVERS)
+            .ok_or(EngineError::UnknownId)?;
+        section.remove(&key).ok_or(EngineError::UnknownId)?;
+        if section.is_empty() {
+            s.manifest.extensions.remove(WAIVERS);
+        }
+    }
+    Ok(())
+}
+
+pub fn unavailable(
+    s: &eda_model::ProjectState,
+    base: &eda_model::RuleSettings,
+    id: &str,
+) -> Option<&'static str> {
+    let b = &s.pcb.board;
+    if !has_limit(base, id) && !b.routing.has_limit(id) {
+        return Some("no limit set");
+    }
+    match id {
+        "DRC_SMD_TO_PLANE" if !b.stack.iter().any(|l| l.plane.is_some()) => {
+            Some("no assigned stack plane")
+        }
+        "DRC_DIFFERENTIAL_PAIR" if b.signals.pairs.is_empty() => Some("no pairs"),
+        "DRC_FABRICATION_SPAN" if b.routing.profile().is_none() => Some("no fabrication profile"),
+        _ => None,
+    }
+}
