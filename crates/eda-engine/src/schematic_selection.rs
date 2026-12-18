@@ -5,6 +5,7 @@ use crate::commands::DragOptions;
 use crate::connectivity::{compile_islands, on_segment, valid_wire};
 use eda_model::{Component, Id, Junction, NetLabel, PinBinding, Point, ProjectState, Wire};
 pub use routing::auto_wire;
+pub(crate) use routing::refit_bus;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -604,15 +605,16 @@ fn plan(
             changed.push(entry.id);
         }
     }
+    let (bridges, retired) =
+        routing::reflow(s, &mut target, sheet, &boundary, t, &mut changed, options)?;
     if keep {
         changed.extend(crate::bus::extend_interfaces(
             &s.schematic,
             &mut target,
             sheet,
+            options.optimize_wires,
         )?);
     }
-    let (bridges, retired) =
-        routing::reflow(s, &mut target, sheet, &boundary, t, &mut changed, options)?;
     let before = keep.then(|| islands(s, &retired));
     let taps = keep.then(|| crate::bus::analyze(s).taps);
     let old = std::mem::replace(&mut s.schematic, target);

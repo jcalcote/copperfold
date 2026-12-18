@@ -77,7 +77,7 @@ fn move_copy_delete() {
     assert_eq!(s.schematic.labels[4].position.x, u(127000));
     assert_eq!(connectivity::compile(&s).len(), 4);
     assert!(checks::erc(&s).is_empty());
-    assert_eq!(s.schematic.sheets[0].buses.len(), 6);
+    assert_eq!(s.schematic.sheets[0].buses.len(), 5);
     let ids = Block::capture(&s, &[id])
         .unwrap()
         .paste(&mut s, sheet, t, false)
@@ -89,7 +89,7 @@ fn move_copy_delete() {
         Command::DeleteSchematicSelection { object_ids: ids },
     )
     .unwrap();
-    assert_eq!(e.snapshot().schematic.sheets[0].buses.len(), 6);
+    assert_eq!(e.snapshot().schematic.sheets[0].buses.len(), 5);
 }
 
 #[test]
@@ -201,4 +201,141 @@ fn fresh_board_eco_creates_only_scalar_nets() {
         assert!(s.pcb.nets.iter().any(|n| n.name == format!("D{i}")))
     }
     assert!(eco::propose(&s, e.revision()).rows.is_empty());
+}
+
+#[test]
+fn local_demo_connects_visible_numbered_pins_and_survives_drag() {
+    let mut s = reopen(&fixture::local());
+    assert_eq!(s.schematic.sheets.len(), 1);
+    for c in &s.schematic.components {
+        let symbol = s
+            .symbols
+            .symbols
+            .iter()
+            .find(|sym| sym.id == c.symbol_id)
+            .unwrap();
+        for pin in &symbol.pins {
+            assert!(!pin.hidden);
+            assert!(symbol.artwork.iter().any(|g| !g.filled
+                && g.vertices == [pin.position, Point::new(2_000_000, pin.position.y)]));
+        }
+    }
+    for id in [
+        s.schematic.components[0].id,
+        s.schematic.components[1].id,
+        s.schematic.sheets[0].buses[0].id,
+    ] {
+        for dx in [1_000_000, -1_000_000] {
+            reposition(
+                &mut s,
+                &[id],
+                Transform {
+                    anchor: Point::default(),
+                    destination: Point::new(dx, dx),
+                    rotation: 0,
+                },
+                true,
+            )
+            .unwrap();
+            assert!(checks::erc(&s).is_empty());
+            assert_eq!(connectivity::compile(&s).len(), 4);
+        }
+        assert!(s.schematic.wires.iter().all(|w| w.vertices.len() == 2));
+    }
+    let e = Engine::new(reopen(&s));
+    assert!(eco::propose(e.snapshot(), e.revision()).rows.is_empty());
+}
+
+#[test]
+fn repeated_receiver_drags_refit_only_the_free_bus_lead() {
+    let mut s = build();
+    let receiver = &s.schematic.sheets[0].symbols[0];
+    let (id, start) = (receiver.id, receiver.position);
+    let original = s.schematic.sheets[0].buses.clone();
+    assert!(start.x > original[1].vertices[0].x);
+    let wires = s.schematic.wires.clone();
+    for (x, y) in [(12, 6), (-7, -5), (4, 12), (-5, 1), (0, 0)] {
+        let dest = Point::new(start.x + x * u(1000), start.y + y * u(1000));
+        eda_engine::hierarchy::set_geometry(&mut s, id, dest, None).unwrap();
+        let page = &s.schematic.sheets[0];
+        assert_eq!(page.buses[1..], original[1..]);
+        assert_eq!(page.buses[0].id, original[0].id);
+        assert!(
+            page.buses[0].vertices.len() <= 5,
+            "{:?}",
+            page.buses[0].vertices
+        );
+        assert_eq!(
+            page.buses[0].vertices[0],
+            page.symbols[0].entries[0].position
+        );
+        assert_eq!(s.schematic.wires, wires);
+        assert!(checks::erc(&s).is_empty());
+        s = reopen(&s);
+    }
+    assert_eq!(s.schematic.sheets[0].buses, original);
+}
+
+#[test]
+fn drag_consumes_old_extensions_but_stops_at_a_tee() {
+    let mut s = build();
+    let receiver = &s.schematic.sheets[0].symbols[0];
+    let (id, start) = (receiver.id, receiver.position);
+    let page = &mut s.schematic.sheets[0];
+    let base = page.buses[0].clone();
+    let tee = Point::new(u(135000), u(78000));
+    let branch = eda_model::schematic::Bus {
+        id: Id::new_v4(),
+        vertices: vec![tee, Point::new(tee.x, u(70000))],
+        ..base.clone()
+    };
+    page.buses.push(branch.clone());
+    for x in [3, 7, 12] {
+        eda_engine::hierarchy::set_geometry_with_options(
+            &mut s,
+            id,
+            Point::new(start.x + x * u(1000), start.y),
+            None,
+            false,
+        )
+        .unwrap();
+    }
+    assert_eq!(s.schematic.sheets[0].buses.len(), 9);
+    eda_engine::hierarchy::set_geometry(&mut s, id, Point::new(start.x, start.y - u(8000)), None)
+        .unwrap();
+    let page = &s.schematic.sheets[0];
+    assert_eq!(page.buses.len(), 6);
+    assert_eq!(page.buses[5], branch);
+    assert!(bus::hit(&page.buses[0], tee));
+    assert!(
+        page.buses[0].vertices.ends_with(&base.vertices[1..]),
+        "{:?}",
+        page.buses[0].vertices
+    );
+    assert_eq!(page.buses[0].id, base.id);
+    assert!(checks::erc(&s).is_empty());
+}
+
+#[test]
+fn original_demo_vertical_trunk_returns_to_one_segment() {
+    let mut s = build();
+    let page = &mut s.schematic.sheets[0];
+    page.buses[0].vertices.remove(0);
+    let receiver = &mut page.symbols[0];
+    receiver.position.x = u(125000);
+    receiver.entries[0].position.x = u(125000);
+    let (id, start) = (receiver.id, receiver.position);
+    let original = page.buses.clone();
+    for (dx, dy) in [(20, 0), (27, 9), (12, -9), (14, 4), (0, 0)] {
+        eda_engine::hierarchy::set_geometry(
+            &mut s,
+            id,
+            Point::new(start.x + dx * u(1000), start.y + dy * u(1000)),
+            None,
+        )
+        .unwrap();
+        assert_eq!(s.schematic.sheets[0].buses.len(), 5);
+        assert!(checks::erc(&s).is_empty());
+    }
+    assert_eq!(s.schematic.sheets[0].buses, original);
 }

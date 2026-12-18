@@ -1,6 +1,6 @@
 use super::*;
 use eda_model::schematic::Bus;
-const BLUE: [u8; 3] = [38, 76, 171];
+const BLUE: [u8; 3] = [0, 0, 128];
 
 #[derive(Clone, Copy)]
 pub(super) struct Draft {

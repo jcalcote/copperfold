@@ -78,19 +78,21 @@ def verify(archive):
                     assert reply["result"] == [], (design, action, reply)
                 if action == "eco":
                     assert reply["result"]["rows"] == [], (design, reply)
-        # This example deliberately starts unrouted. Require exactly four opens.
-        for action in ("erc", "save", "eco", "drc"):
-            raw = subprocess.check_output(
-                [exe, "cli", "Bus Demo/bus.edaproj", action], cwd=folder, timeout=45)
-            reply = json.loads(raw)
-            assert reply["error_code"] is None, reply
-            if action == "drc":
-                assert [f["rule_id"] for f in reply["result"]] == ["DRC_UNROUTED"] * 4, reply
-            if action == "erc":
-                assert not reply["result"], reply
-            if action == "eco":
-                assert not reply["result"]["rows"], reply
-        print("Bus Demo reopened with four open connections, clean ERC and empty ECO.")
+        # Both bus projects intentionally start with four open connections.
+        for demo in ("Bus Demo", "Hierarchical Bus"):
+            assert (folder / demo / "Receiver.edasch").is_file() == (demo == "Hierarchical Bus")
+            for action in ("erc", "save", "eco", "drc"):
+                raw = subprocess.check_output(
+                    [exe, "cli", f"{demo}/bus.edaproj", action], cwd=folder, timeout=45)
+                reply = json.loads(raw)
+                assert reply["error_code"] is None, reply
+                if action == "drc":
+                    assert [f["rule_id"] for f in reply["result"]] == ["DRC_UNROUTED"] * 4, reply
+                if action == "erc":
+                    assert not reply["result"], reply
+                if action == "eco":
+                    assert not reply["result"]["rows"], reply
+            print(f"{demo} reopened with four open connections, clean ERC and empty ECO.")
         cam = folder / "rc-outputs"
         result = json.loads(subprocess.check_output(
             [exe, "cli", rc, "export", cam], cwd=folder, timeout=45))

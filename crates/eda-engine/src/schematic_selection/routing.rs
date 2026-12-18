@@ -301,6 +301,115 @@ impl Leads<'_> {
     }
 }
 
+type BusRefit = (Vec<Point>, HashSet<Id>);
+
+/// Reuse wire lead trimming and orthogonal routing, but keep bus geometry
+/// separate from scalar connectivity. A seam between records is not a tap.
+pub(crate) fn refit_bus(
+    page: &eda_model::schematic::Sheet,
+    line: &eda_model::schematic::Bus,
+    mut fixed: HashSet<Point>,
+    at: Point,
+    dest: Point,
+) -> Result<Option<BusRefit>, EngineError> {
+    let mut path = line.vertices.clone();
+    let reverse = path.last() == Some(&at);
+    if reverse {
+        path.reverse()
+    }
+    if path[0] != at
+        || fixed.contains(&at)
+        || page.buses.iter().any(|b| {
+            b.id != line.id
+                && if b.entry {
+                    b.vertices[0] == at
+                } else {
+                    crate::bus::hit(b, at)
+                }
+        })
+    {
+        return Ok(None);
+    }
+    let mut occupied = Occupied::default();
+    for symbol in &page.symbols {
+        let p = symbol.position;
+        let size = symbol.dimensions();
+        let end = Point::new(p.x.saturating_add(size.x), p.y.saturating_add(size.y));
+        occupied.bodies.push((p, end));
+        for entry in &symbol.entries {
+            let at = entry.position;
+            let facing = if at.x == p.x {
+                PortFacing::Left
+            } else if at.x == end.x {
+                PortFacing::Right
+            } else if at.y == p.y {
+                PortFacing::Up
+            } else {
+                PortFacing::Down
+            };
+            occupied.ports.insert(at, facing);
+        }
+    }
+    occupied
+        .ports
+        .extend(page.ports.iter().map(|p| (p.position, p.facing)));
+    let mut protected = HashSet::from([line.id]);
+    let mut trunks = Vec::new();
+    for b in &page.buses {
+        if b.entry {
+            fixed.insert(b.vertices[0]);
+            occupied.reserve(&b.vertices);
+        } else {
+            if b.width_um != line.width_um {
+                protected.insert(b.id);
+            }
+            trunks.push(Wire {
+                id: b.id,
+                sheet_id: b.sheet_id,
+                vertices: b.vertices.clone(),
+                color: b.color,
+            });
+        }
+    }
+    let source = trunks
+        .iter()
+        .find(|w| w.id == line.id)
+        .ok_or(EngineError::UnknownId)?;
+    occupied.points.extend(&fixed);
+    let leads = Leads {
+        fixed,
+        wires: trunks.iter().collect(),
+        protected,
+        join: true,
+    };
+    let mut retired = HashSet::new();
+    leads.trim(source, &mut path, &mut retired);
+    for w in &trunks {
+        if w.id != line.id && !retired.contains(&w.id) {
+            occupied.reserve(&w.vertices);
+        }
+    }
+    occupied.reserve(&path[1..]);
+    let direct = [dest, path[1]];
+    let mut result = if dest != path[1]
+        && (dest.x == path[1].x || dest.y == path[1].y)
+        && occupied.clear(&direct)
+        && !occupied.through_body(&direct)
+    {
+        direct.to_vec()
+    } else {
+        occupied.route(dest, path[1], None, page.snap_grid_native.max(1))
+    };
+    if !occupied.clear(&result) {
+        return Err(EngineError::ConnectivityChanged);
+    }
+    occupied.join_at_node(&mut result, &path[2..]);
+    if reverse {
+        result.reverse();
+    }
+    Ok(Some((result, retired)))
+}
+
 struct Run {
     index: usize,
     points: Vec<Point>,

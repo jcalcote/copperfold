@@ -12,7 +12,7 @@ Copperfold follows Altium Designer’s editing conventions. It uses its own proj
 
 ## What’s in the download?
 
-[0.5.0 developer preview](https://github.com/jcalcote/copperfold/releases/tag/v0.5.0) adds schematic buses, multilayer boards, guided and automatic routing, differential pairs and length tuning. The download includes ngspice, four example projects and an offline catalog with 97 component families. [Release notes](docs/releases/0.5.0.md) · [Screenshots](docs/images/desktop/README.md)
+[0.5.0 developer preview](https://github.com/jcalcote/copperfold/releases/tag/v0.5.0) adds schematic buses, multilayer boards, guided and automatic routing, differential pairs and length tuning. The download includes ngspice, five example projects and an offline catalog with 97 component families. [Release notes](docs/releases/0.5.0.md) · [Screenshots](docs/images/desktop/README.md)
 
 ## Get started
 
@@ -25,6 +25,7 @@ Choose **New Project…** to start from scratch. The location you select is the 
 | To try… | Open in the extracted folder |
 | --- | --- |
 | Routing four signals across a four-layer board | **Bus Demo/bus.edaproj** |
+| Following signals across Sheet1 and Receiver | **Hierarchical Bus/bus.edaproj** |
 | A completed two-layer board | **Power IO/power_io.edaproj** |
 | A small LED circuit | **Catalog Power IO/design.edaproj** |
 | An AC simulation | **Generic RC/rc.edaproj** |
@@ -72,7 +73,7 @@ cargo run --locked -p eda-engine --example bus_reference -- bus-demo
 cargo run --locked -p copperfold -- bus-demo/bus.edaproj
 ```
 
-1. Open **Sheet1** and **Receiver**. The bus labeled `D[0..3]` carries four independent signals. One sheet uses diagonal bus entries and the other uses direct wire connections. Use **Place → Bus**, **Bus Entry** and **Net Label** to draw your own. [Schematic buses](docs/specs/schematic-buses.md)
+1. Open **Sheet1**. Follow the four independent signals in `D[0..3]` from J1 to J2. Each side uses diagonal entries. Use **Place → Bus**, **Bus Entry** and **Net Label** to draw your own. [Schematic buses](docs/specs/schematic-buses.md)
 2. Open **PCB1.edapcb**. Inspect the four copper layers in **Design → Layer Stack Manager**. Close the manager without making changes.
 3. Choose **Route → Auto Route → All…**, then **Route All in Scope**. Review the proposed copper and completion count. Choose **Apply reviewed routes** to commit the four routes to the design, or **Esc** to discard the preview. Run design-rule checks after applying.
 

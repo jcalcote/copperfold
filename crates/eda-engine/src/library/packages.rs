@@ -84,6 +84,21 @@ fn row(i: usize) -> String {
         format!("{}{last}", ROWS[i / ROWS.len() - 1] as char)
     }
 }
+/// Rebuild the leads of a generated rectangular symbol after laying out its pins.
+/// The desktop reads the first point as the electrical end for pin numbering.
+fn draw_pin_leads(sym: &mut eda_model::Symbol) {
+    for pin in &sym.pins {
+        let at = pin.position;
+        sym.artwork.push(eda_model::schematic::SymbolStroke {
+            id: Id::new_v4(),
+            ink: Default::default(),
+            width: mm(0.15),
+            vertices: vec![at, Point::new(at.x.signum() * 2_000_000, at.y)],
+            filled: false,
+        });
+    }
+}
+
 pub fn generate(p: &Package) -> Result<LibraryPart> {
     let family = p.family;
     ensure!(
@@ -263,6 +278,7 @@ pub fn generate(p: &Package) -> Result<LibraryPart> {
         .into_iter()
         .map(|(x, y)| Point::new(x * 2000000, y * sy))
         .collect();
+    draw_pin_leads(sym);
     let (lo, hi) = crate::geometry::footprint_bounds(f);
     let m = mm(0.4);
     let (l, t, r, b) = (lo.x - m, hi.y + m, hi.x + m, lo.y - m);

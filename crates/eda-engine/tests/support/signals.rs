@@ -55,6 +55,9 @@ pub fn grid(spec: packages::Package, pairs: bool) -> ProjectState {
     for p in &mut part.symbol.artwork[0].vertices {
         p.y = p.y.signum() * count * 1100000
     }
+    for (lead, pin) in part.symbol.artwork[1..].iter_mut().zip(&part.symbol.pins) {
+        lead.vertices = vec![pin.position, Point::new(2_000_000, pin.position.y)];
+    }
     for j in 0..2 {
         let c = Component {
             part_options: Default::default(),

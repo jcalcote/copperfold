@@ -360,12 +360,13 @@ pub(crate) fn drag_group(state: &ProjectState, ids: &[Id]) -> Vec<Id> {
     group
 }
 
-/// Stretch the bus side of a moved sheet interface. Only append geometry
-/// when the terminal has actually left the trunk. Never bridge with a wire.
+/// A terminal at an interior junction needs a separate branch. Subsequent
+/// drags refit that branch in place, retaining its ID, width and color.
 pub(crate) fn extend_interfaces(
     old: &eda_model::Schematic,
     new: &mut eda_model::Schematic,
     sheet: Id,
+    optimize: bool,
 ) -> Result<Vec<Id>, crate::EngineError> {
     let mut changed = vec![];
     let Some(page) = old
@@ -401,10 +402,12 @@ pub(crate) fn extend_interfaces(
         let Some(line) = target.buses.iter().find(|a| a.id == b.id) else {
             continue;
         };
-        if hit(line, point) {
+        if point == t.position && hit(line, point) {
             continue;
         }
-        let at = if line.vertices == b.vertices {
+        let at = if hit(line, t.position)
+            && (changed.contains(&line.id) || line.vertices == b.vertices)
+        {
             t.position
         } else {
             let idx = b
@@ -412,8 +415,78 @@ pub(crate) fn extend_interfaces(
                 .iter()
                 .position(|&p| p == t.position)
                 .ok_or(crate::EngineError::ConnectivityChanged)?;
-            line.vertices[idx]
+            *line
+                .vertices
+                .get(idx)
+                .ok_or(crate::EngineError::ConnectivityChanged)?
         };
+        if at == point {
+            continue;
+        }
+        if optimize {
+            let fixed: HashSet<_> = new
+                .labels
+                .iter()
+                .filter(|l| l.sheet_id == sheet && indexed(&l.name))
+                .map(|l| l.position)
+                .chain(
+                    new.wires
+                        .iter()
+                        .filter(|w| w.sheet_id == sheet)
+                        .flat_map(|w| {
+                            w.vertices
+                                .first()
+                                .into_iter()
+                                .chain(w.vertices.last())
+                                .copied()
+                        }),
+                )
+                .chain(
+                    target
+                        .ports
+                        .iter()
+                        .chain(target.symbols.iter().flat_map(|s| &s.entries))
+                        .filter(|other| other.id != t.id && indexed(&other.name))
+                        .map(|other| other.position),
+                )
+                .collect();
+            if let Some((mut vertices, mut retired)) =
+                crate::schematic_selection::refit_bus(target, line, fixed, at, point)?
+            {
+                // Retain the oldest record in drawing order so the bus group
+                // keeps its identity when consuming previous drag extensions.
+                retired.insert(line.id);
+                let id = target
+                    .buses
+                    .iter()
+                    .find(|b| retired.contains(&b.id))
+                    .ok_or(crate::EngineError::UnknownId)?
+                    .id;
+                retired.remove(&id);
+                target.buses.retain(|b| !retired.contains(&b.id));
+                changed.extend(retired);
+                let updated = target
+                    .buses
+                    .iter_mut()
+                    .find(|l| l.id == id)
+                    .ok_or(crate::EngineError::UnknownId)?;
+                if id != b.id
+                    && (vertices.last() == updated.vertices.first()
+                        || vertices.first() == updated.vertices.last())
+                {
+                    vertices.reverse();
+                }
+                updated.vertices = vertices;
+                if !updated.valid() {
+                    return Err(crate::EngineError::InvalidGeometry);
+                }
+                changed.push(id);
+                continue;
+            }
+        }
+        if hit(line, point) {
+            continue;
+        }
         let mut vertices = vec![at, Point::new(point.x, at.y), point];
         vertices.dedup();
         let link = Bus {

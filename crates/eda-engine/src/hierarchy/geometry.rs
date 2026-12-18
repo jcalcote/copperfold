@@ -240,6 +240,7 @@ pub fn set_geometry_with_options(
             &original,
             &mut s.schematic,
             sheet,
+            optimize_wires,
         )?);
         if !taps.is_subset(&crate::bus::analyze(s).taps) {
             return Err(invalid("Position would detach a bus connection"));

@@ -7584,8 +7584,18 @@ fn draw_schematic(
         }
         let text = sheet_text(painter, &label.name, 2. * view.camera.scale, label_color);
         let size = text.size;
-        let left = Rect::from_min_size(Pos2::new(anchor.x, anchor.y - size.y), size);
-        let right = Rect::from_min_size(Pos2::new(anchor.x - size.x, anchor.y - size.y), size);
+        // Leave the range text above the visible edge of a thick bus.
+        let gap = if eda_engine::bus::indexed(&label.name) {
+            buses::lines(state)
+                .filter(|b| !b.entry && eda_engine::bus::hit(b, label.position))
+                .map(|b| (b.width_um as f32 * view.camera.scale / 1000.).max(3.) / 2.)
+                .fold(0., f32::max)
+        } else {
+            0.
+        };
+        let top = anchor.y - size.y - gap;
+        let left = Rect::from_min_size(Pos2::new(anchor.x, top), size);
+        let right = Rect::from_min_size(Pos2::new(anchor.x - size.x, top), size);
         let rect = if label_ink_penalty(right, state, view, &placed_labels)
             < label_ink_penalty(left, state, view, &placed_labels)
         {
