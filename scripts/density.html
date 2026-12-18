@@ -1,0 +1,22 @@
+<style>
+#sizing{margin:16px 4vw;background:white;border-radius:10px;padding:14px 18px}
+#sizing summary{cursor:pointer;font-weight:600;color:#245e83}
+#sizing label{display:inline-block;margin:14px 16px 14px 0}
+#sizing select{font:inherit;padding:5px;border:1px solid #ced9e0;border-radius:4px}
+@media print{#sizing{display:none}}
+</style>
+<details id="sizing"><summary>Calculated lands · compare density levels</summary>
+<label>Package <select id="sizingGroup"><option>Chip 0603</option><option>SOIC-8</option></select></label>
+<label>Density <select id="densityLevel"><option>A · Most</option><option selected>B · Nominal</option><option>C · Least</option></select></label>
+<!--cases-->
+<p>Illustrative limits with 0.100 mm fabrication and placement tolerances. Native generator previews, independently scaled. Verify the drawing and assembly process before use.</p>
+</details>
+<script>
+{
+ const group=document.getElementById('sizingGroup'),level=document.getElementById('densityLevel');
+ function chooseDensity(){
+   document.querySelectorAll('.densityCase').forEach((v,i)=>v.hidden=i!==3*group.selectedIndex+level.selectedIndex);
+ }
+ group.onchange=level.onchange=chooseDensity;chooseDensity();
+}
+</script>

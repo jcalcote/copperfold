@@ -1430,3 +1430,15 @@ Public [Altium footprint creation](https://www.altium.com/documentation/altium-d
 | KiCad | Disposable import tests for saved board land patterns, project-owned models and stacked pads with process windows passed. The importer retains geometry and process data where supported. | No Copperfold recipe inferred from KiCad geometry. Imported dimensions do not supply drawing provenance or tolerances. |
 
 Workspace formatting, locked build, tests (544 passed, 19 ignored), all-target Clippy with warnings denied, MCP smoke and Atlas verification passed.
+
+### P2 calculated surface lands
+
+2026-12-18 · Linux. Reviewed [Altium's IPC footprint wizard](https://www.altium.com/documentation/altium-designer/components-libraries/creating-pcb-footprint). Copperfold offers [these calculations](parametric-packaging.md#calculated-surface-lands--p2) in the generic component editor. Public references and independent examples establish a limited estimate. No IPC certification or live Altium parity assessment.
+
+| Acceptance check | Observed | Remaining limits |
+| --- | --- | --- |
+| Design result | Six independent chip and SOIC examples matched spans, gaps, land sizes and courtyard bounds. Tested process tolerances, missing limits, invalid overrides, manual recovery and frozen variants. On a disposable two-part fixture, exported top copper and paste retained 0.836 × 0.924 mm chip lands until ECO execution, then used 1.036 × 1.024 mm. The SOIC retained 1.620 × 0.593 mm lands. | Inspected generated aperture commands. No independent CAM or assembly test. Additional termination geometries need their own worked examples. |
+| Interaction | Xvfb on a disposable Bus Demo project. Components → Resistor → Package from dimensions → Chip 0603 · calculated. Changed density, selected override, switched to Least, restored calculated dimensions, clicked Place and sheet, Esc and Save All. Reopened Properties showed C · Least. Searched 555, selected calculated SOIC, changed fabrication to 0.05 mm and observed recalculated dimensions. Placed and reopened a nominal SOIC with override status visible. MCP and Chromium Atlas checks covered all six density previews. | Inline controls replace the separate PCB library wizard. Alternate menu, context and shortcut paths, Windows and macOS unverified. |
+| KiCad | Existing disposable project and library import tests passed. Preserve explicit lands and process windows. | No Copperfold density, tolerance or override policy inferred from imported pad geometry. |
+
+Locked workspace build, formatting, all-target Clippy with warnings denied, workspace tests (548 passed, 19 ignored), MCP smoke and Atlas checks passed.

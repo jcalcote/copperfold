@@ -394,6 +394,15 @@ def main():
             spec = dict(family["spec"], physical=family["physical_presets"][0])
             preview = call("eda.generic_preview", {"spec": spec})
             assert len(preview["footprint"]["pads"]) == count and preview["review"]["unknown"]
+        for key, widths in (("r",[1024,924,824]),("555",[633,593,553])):
+            family = next(f for f in call("eda.generic_search", {"query": key})["parts"] if f["spec"]["family"] == key)
+            recipe = family["calculation_example"]
+            for density, width in zip(("most","nominal","least"),widths):
+                recipe["calculation"]["density"] = density
+                preview = call("eda.generic_preview", {"spec":dict(family["spec"],physical=recipe)})
+                sizing = preview["review"]["sizing"]
+                assert sizing["applied"]["width_um"] == width and sizing["density"] == density
+                assert preview["footprint"]["details"]["physical"]["recipe"] == recipe
         short, tall, wide = row["physical_presets"]
         can = dict(row["spec"], physical=short, value="470uF")
         can["ratings"]["voltage_mv"] = 25000

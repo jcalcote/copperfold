@@ -234,3 +234,7 @@ Board/Data record 40 field 11 (wire 5) stores the [routing policy](physical-rule
 ### Indexed schematic buses
 
 The Main sheet record (tag 1) carries [buses and entries](schematic-buses.md) in field 23, a required JSON array when present. Omit it for empty sheets. The reader validates object identity, sheet ownership, width and geometry. The array contains no compiled nets. Range and scalar labels remain ordinary label records.
+
+### Calculated lands · 2026-12-18
+
+Footprint record 30 field 7 optionally includes `physical.recipe.calculation` with density, fabrication and placement tolerances in µm and nullable `override_size`. SOIC dimensions use either `span` for row centers or `outer_span` for tip-to-tip distance. The manual land settings stay intact. Applied geometry stays in the footprint. Absent calculation is omitted on serialization to preserve existing identities. Older builds may reject these new recipes. See [ADR 0064](../adr/0064-calculated-surface-lands.md).

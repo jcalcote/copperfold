@@ -2152,3 +2152,242 @@ fn physical_terminal_pitch_tolerance_accumulates_across_poles() {
         assert_eq!(warning(&spec), n == 4);
     }
 }
+
+fn calculated_spec(key: &str) -> Spec {
+    let f = generic::family(key).unwrap();
+    let mut spec = f.draft();
+    spec.physical = Some(Box::new(generic::physical::calculation_example(f).unwrap()));
+    spec
+}
+
+#[test]
+fn density_worked_examples_match_copper_and_courtyard() {
+    use Density::*;
+    use eda_model::{physical::*, stack::native_um as u};
+    // Independent decimal calculations recorded in parametric-packaging.md.
+    for (key, density, z, g, span, len, width, margin, cx, cy) in [
+        ("r", Most, 2846, 774, 1810, 1036, 1024, 500, 3846, 2024),
+        ("r", Nominal, 2446, 774, 1610, 836, 924, 250, 2946, 1424),
+        ("c", Least, 2046, 774, 1410, 636, 824, 120, 2286, 1090),
+        ("555", Most, 7326, 3486, 5406, 1920, 633, 500, 8326, 6080),
+        ("555", Nominal, 6926, 3686, 5306, 1620, 593, 250, 7426, 5580),
+        ("555", Least, 6526, 3886, 5206, 1320, 553, 100, 6726, 5280),
+    ] {
+        let mut spec = calculated_spec(key);
+        let r = spec.physical.as_mut().unwrap();
+        r.calculation.as_mut().unwrap().density = density;
+        let check = generic::physical::calculate(r).unwrap().unwrap();
+        assert_eq!((check.outer_um, check.gap_um), (z, g));
+        assert_eq!(
+            check.applied,
+            LandSize {
+                span_um: span,
+                length_um: len,
+                width_um: width,
+                courtyard_um: margin
+            }
+        );
+        let f = spec.footprint().unwrap();
+        assert!(f.name.contains(check.label()));
+        assert_eq!(f.pads[0].position.x, -u(span / 2));
+        assert_eq!((f.pads[0].width, f.pads[0].height), (u(len), u(width)));
+        let c = &f.details.courtyard;
+        assert!((c[2].x - c[0].x).abs_diff(u(cx)) <= 3);
+        assert!((c[2].y - c[0].y).abs_diff(u(cy)) <= 3);
+        assert!(!f.legend.is_empty());
+    }
+}
+
+#[test]
+fn density_limits_reject_missing_inconsistent_or_unsupported_inputs() {
+    use eda_model::physical::*;
+    for key in ["qfn", "terminal", "electro", "d"] {
+        let mut spec = physical_spec(key, 0);
+        spec.physical.as_mut().unwrap().calculation = Some(Calculation::default());
+        assert!(spec.validate().is_err());
+    }
+    let mut manual = physical_spec("c", 0);
+    manual.physical.as_mut().unwrap().calculation = Some(Calculation::default());
+    assert!(
+        manual
+            .footprint()
+            .unwrap_err()
+            .to_string()
+            .contains("minimum")
+    );
+    for (m, v) in [
+        (Measure::Width, Some(1800)),
+        (Measure::Depth, None),
+        (Measure::ContactLength, Some(0)),
+    ] {
+        let mut s = calculated_spec("c");
+        let Housing::Pattern(p) = &mut s.physical.as_mut().unwrap().housing else {
+            unreachable!()
+        };
+        p.dimensions.get_mut(&m).unwrap().min_um = v;
+        assert!(s.validate().is_err());
+    }
+    let mut s = calculated_spec("555");
+    let r = s.physical.as_mut().unwrap();
+    let Housing::Pattern(p) = &mut r.housing else {
+        unreachable!()
+    };
+    p.dimensions.insert(Measure::Span, Dimension::nominal(5400));
+    assert!(generic::physical::generate(r).is_err());
+    let Housing::Pattern(p) = &mut r.housing else {
+        unreachable!()
+    };
+    p.dimensions.remove(&Measure::OuterSpan);
+    let span = p.dimensions.get_mut(&Measure::Span).unwrap();
+    span.min_um = Some(5300);
+    span.max_um = Some(5500);
+    assert_eq!(
+        generic::physical::calculate(r).unwrap().unwrap().gap_um,
+        3874
+    );
+    assert!(s.validate().is_ok());
+}
+
+#[test]
+fn density_override_is_frozen_reviewable_and_reversible() {
+    use eda_model::{physical::*, stack::native_um as u};
+    let mut spec = calculated_spec("r");
+    let original = spec.footprint().unwrap();
+    let mut e = Engine::new(fixture::empty_project("Density"));
+    let id = add(&mut e, spec.clone(), "R1");
+    let mut change = spec.clone();
+    let policy = change
+        .physical
+        .as_mut()
+        .unwrap()
+        .calculation
+        .as_mut()
+        .unwrap();
+    policy.fabrication_um = 0;
+    policy.placement_um = 0;
+    let calculated = generic::physical::calculate(change.physical.as_ref().unwrap())
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (
+            calculated.outer_um,
+            calculated.gap_um,
+            calculated.applied.width_um
+        ),
+        (2400, 800, 850)
+    );
+    let fixed = LandSize {
+        width_um: 980,
+        ..calculated.applied
+    };
+    let policy = change
+        .physical
+        .as_mut()
+        .unwrap()
+        .calculation
+        .as_mut()
+        .unwrap();
+    policy.override_size = Some(fixed);
+    policy.placement_um = 150;
+    let check = generic::physical::review(e.snapshot(), Some(id), &change).unwrap();
+    let report = check.sizing.unwrap();
+    assert!(report.overridden && report.applied == fixed && report.calculated != fixed);
+    assert!(check.changes.iter().any(|s| s.contains("override")));
+    let new = change.footprint().unwrap();
+    assert!(new.name.contains("Override"));
+    assert_eq!(new.pads[0].height, u(980));
+    assert_ne!(new.id, original.id);
+    edit(&mut e, change.clone(), id);
+    let t = tempfile::tempdir().unwrap();
+    let path = t.path().join("review.edaproj");
+    save_all(&path, e.snapshot()).unwrap();
+    let state = load_project(&path).unwrap();
+    let restored = Spec::from_component(&state, &state.schematic.components[0]).unwrap();
+    assert_eq!(restored.physical, change.physical);
+    assert_eq!(restored.footprint().unwrap(), new);
+    assert!(state.footprints.footprints.contains(&original));
+    let policy = spec
+        .physical
+        .as_mut()
+        .unwrap()
+        .calculation
+        .as_mut()
+        .unwrap();
+    policy.override_size = Some(LandSize {
+        span_um: 100,
+        ..fixed
+    });
+    assert!(spec.validate().is_err());
+    spec.physical
+        .as_mut()
+        .unwrap()
+        .calculation
+        .as_mut()
+        .unwrap()
+        .override_size = None;
+    assert_eq!(spec.footprint().unwrap(), original);
+    spec.physical.as_mut().unwrap().calculation = None;
+    assert_eq!(spec.footprint().unwrap().pads[0].width, u(800));
+}
+
+#[test]
+fn density_change_reaches_cam_only_after_reviewed_eco() {
+    use eda_model::{physical::Density, stack::native_um as u};
+    let mut state = fixture::empty_project("Density ECO");
+    state.output_job.gerber_layers = vec!["top_copper".into(), "top_paste".into()];
+    let mut e = Engine::new(state);
+    let id = add(&mut e, calculated_spec("r"), "R1");
+    add(&mut e, calculated_spec("555"), "U1");
+    let apply = |e: &mut Engine| {
+        let proposal = eco::propose(e.snapshot(), e.revision());
+        let enabled_row_ids = proposal.rows.iter().map(|r| r.id).collect();
+        e.execute(
+            e.revision(),
+            Command::ApplyEco {
+                proposal,
+                enabled_row_ids,
+            },
+        )
+        .unwrap();
+    };
+    apply(&mut e);
+    for i in 0..2 {
+        e.execute(
+            e.revision(),
+            Command::MovePcbComponent {
+                component_id: e.snapshot().pcb.components[i].id,
+                position: at(u(10000 + i as u32 * 15000), u(14000)),
+                rotation: 0,
+                bottom: false,
+            },
+        )
+        .unwrap();
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let check = |e: &Engine, name: &str, chip: &str| {
+        let out = dir.path().join(name);
+        export::generate(e.snapshot(), e.revision(), &out).unwrap();
+        for layer in ["top_copper.gbr", "top_paste.gbr"] {
+            let data = std::fs::read_to_string(out.join(layer)).unwrap();
+            assert!(
+                data.contains(chip) && data.contains("1.620X0.593"),
+                "{layer} {data}"
+            );
+        }
+    };
+    let board = e.snapshot().pcb.clone();
+    let mut spec = calculated_spec("r");
+    spec.physical
+        .as_mut()
+        .unwrap()
+        .calculation
+        .as_mut()
+        .unwrap()
+        .density = Density::Most;
+    edit(&mut e, spec, id);
+    assert_eq!(board, e.snapshot().pcb);
+    check(&e, "pending", "0.836X0.924");
+    apply(&mut e);
+    assert_eq!(e.snapshot().pcb.pads.len(), 10);
+    check(&e, "approved", "1.036X1.024");
+}

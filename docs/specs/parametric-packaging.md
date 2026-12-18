@@ -1,6 +1,6 @@
 # Parametric component packaging
 
-0.6.0 work in progress · P1 and P1B implemented 2026-12-17. See [additional families](#additional-package-families--p1b--2026-12-17).
+0.6.0 work in progress · P1 and P1B implemented 2026-12-17. [P2 surface land sizing](#calculated-surface-lands--p2) implemented 2026-12-18. See [additional families](#additional-package-families--p1b--2026-12-17).
 
 ## From schematic to purchasing
 
@@ -60,4 +60,39 @@ The Atlas comparison uses the three generated land patterns and a simplified sid
 
 Use mm or mil and retain the source of each measurement. **Compare electrical ratings and board fit** identifies rating changes, movement of pad centers, mounting changes, and incompatible pin counts. Through-hole checks use the maximum lead diameter or rectangular diagonal and screen cumulative pitch tolerances. The fit check uses the body envelope. It does not model individual bends, component lead clearances or enclosure details. A change to pin count requires component replacement. Click **Place** then the sheet, or **Apply** for edits. Esc discards a draft. Use the normal ECO to transfer changes.
 
-In MCP select a compatible entry in `physical_presets` returned by `eda.generic_search` and pass it as `spec.physical`. For pattern housings edit `housing.dimensions` in µm. Keep all required keys. Count only perimeter pins in `housing.pins`. For surface mounting give the land center span, length along the contact and width across it. QFN requires an even span in µm and a square exposed land. Its full paste flash is disabled and replaced by two rows of two openings with 0.2 mm webs and margins. Check stencil requirements separately. These are editable engineering examples with explicit land dimensions. No IPC calculation, supplier match, automatic datasheet extraction or detailed STEP generation is implied.
+In MCP select a compatible entry in `physical_presets` returned by `eda.generic_search` and pass it as `spec.physical`. For pattern housings edit `housing.dimensions` in µm. Keep all required keys. Count only perimeter pins in `housing.pins`. For surface mounting give the land center span, length along the contact and width across it. QFN requires an even span in µm and a square exposed land. Its full paste flash is disabled and replaced by two rows of two openings with 0.2 mm webs and margins. Check stencil requirements separately. These are editable engineering examples with explicit land dimensions. The P1B manual presets do not calculate IPC lands, match suppliers, extract datasheets or generate detailed STEP geometry.
+
+## Calculated surface lands · P2
+
+Implemented 2026-12-18. The [Altium IPC wizard](https://www.altium.com/documentation/altium-designer/components-libraries/creating-pcb-footprint) targets IPC-7351B, accepts component limits and displays land and fillet information. Copperfold uses an inline **Generic Component** editor in place of the PCB library wizard. The public [SnapEDA SOIC equations](https://blog.snapeda.com/2015/07/13/the-ipc-7351-specification-explained-soic-components/), [gull-wing goals](https://www.cskl.de/fileadmin/csk/dokumente/produkte/pcbl/The_PCB_Footprint_Expert_Solution_Presentation_by_CSK_and_PCB_Libraries.pdf#page=59) and [LibrePCB chip examples](https://github.com/LibrePCB/librepcb-parts-generator/blob/master/generate_chip.py) informed the estimates. All consulted 2026-12-18. The scope, full-range tolerance convention, geometry guards, names and rounding below are Copperfold decisions. No licensed IPC text or Altium output was used. **Conformance to IPC-7351B is unverified.** Check the actual part drawing, process capabilities and manufacturer land recommendations.
+
+### Operation
+
+1. Open **Components**, select a generic resistor, capacitor or compatible SOIC device such as the 555. Choose **Package from dimensions…**. Click **Chip 0603 · calculated** or **SOIC-8 · calculated** for illustrative, unconfirmed limits. This replaces the draft. To retain existing chip or SOIC measurements select **Calculate lands from tolerances** instead.
+2. Enter minimum, nominal and maximum measurements. For a chip enter body X, body Y and contact length. For SOIC enter lead width, contact length and opposing tip-to-tip span. Existing SOIC recipes use contact center span as labeled. Supply nominal pitch. Set fabrication and placement tolerances directly, each 0–1 mm. Defaults are 0.10 mm each. Unspecified limits block calculation. Equal limits explicitly select zero variation.
+3. Choose **A · Most**, **B · Nominal** or **C · Least**. Review fillets, outer span, inner gap, land length and width, center spacing, courtyard excess and top view. **Override dimensions…** freezes applied center spacing, length, width and courtyard excess. A yellow warning, footprint name and Properties distinguish overrides. **Restore calculated dimensions** resumes automatic sizing. Unchecking calculation restores manual mode and clears the policy.
+4. Use the normal comparison, placement or Apply, save and ECO workflow. Esc discards edits. The interactive Atlas shows the six native example patterns. MCP clients copy a non-null `calculation_example` from `eda.generic_search` into `spec.physical`. Set `calculation.density` to `most`, `nominal` or `least`. Inspect `eda.generic_preview` → `review.sizing` before `eda.schematic_put_generic`. To override, copy `calculated` into `calculation.override_size`, edit its fields and inspect `applied`. Clear the override with null.
+
+### Calculation contract
+
+Units are µm. For a chip with nominal length ≥1600, L is body length, W is body depth and T is termination length. For SOIC with pitch ≥800, L is tip-to-tip span and W is lead width. Compute inner spacing S from the interval L − 2T. If center span D is supplied instead, derive L = D + T and S = D − T directly. For example Smin = Dmin − Tmax. Reject nonpositive minimum gaps. Other families use their existing manual or drilled land workflows.
+
+Let R(V) = √((Vmax − Vmin)² + F² + P²), where F and P are fabrication and placement inputs. Compute Z = Lmin + 2 toe + R(L), G = Smax − 2 heel − R(S), X = Wmin + 2 side + R(W). Round Z up and G down to even µm, X up to whole µm. Land length = (Z − G)/2, center span = (Z + G)/2, width = X. Expand the union of body and lands by the courtyard excess on every side. Normal land overlap, contact overlap and artwork checks still apply.
+
+| Geometry | A toe / heel / side / excess | B | C |
+| --- | --- | --- | --- |
+| Chip | 550 / 0 / 50 / 500 | 350 / 0 / 0 / 250 | 150 / 0 / −50 / 120 |
+| SOIC | 550 / 450 / 50 / 500 | 350 / 350 / 30 / 250 | 150 / 250 / 10 / 100 |
+
+### Independent worked examples
+
+Calculated separately with floating-point square roots and final rounding. The Rust implementation uses integer square roots. Both examples use F = P = 100. Chip limits are L 1500–1700, W 750–850, T 250–350. SOIC-8 uses L 5800–6200, W 370–450, T 500–700, pitch 1270 and body depth 5080. For nominal chip density, Z = 1500 + 700 + √60000 rounded up to 2446. G = 1200 − √180000 rounded down to 774.
+
+| Example | Z / G | Land length × width | Centers | Courtyard X × Y |
+| --- | --- | --- | --- | --- |
+| Chip A | 2846 / 774 | 1036 × 1024 | 1810 | 3846 × 2024 |
+| Chip B | 2446 / 774 | 836 × 924 | 1610 | 2946 × 1424 |
+| Chip C | 2046 / 774 | 636 × 824 | 1410 | 2286 × 1090 |
+| SOIC A | 7326 / 3486 | 1920 × 633 | 5406 | 8326 × 6080 |
+| SOIC B | 6926 / 3686 | 1620 × 593 | 5306 | 7426 × 5580 |
+| SOIC C | 6526 / 3886 | 1320 × 553 | 5206 | 6726 × 5280 |

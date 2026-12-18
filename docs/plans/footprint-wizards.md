@@ -51,9 +51,11 @@ Each family should collect only relevant dimensions, preview the complete footpr
 
 ### M4 · IPC land-pattern calculations
 
-- [ ] Establish the standard revision, permitted references and independent worked examples before claiming compliance. Altium documents IPC-7351B. Record assumptions and coverage per family.
-- [ ] Accept package dimensions and tolerances, fabrication and placement tolerances, and least, nominal and most material variants. Show calculated lands, naming and overrides. Distinguish user overrides from verified results.
-- [ ] Start with a two-terminal chip and a gull-wing package. Compare dimensions and courtyard against independent calculations at all three densities. Expand by verified family.
+- [x] Establish the standard revision, permitted references and independent worked examples before claiming compliance. Altium documents IPC-7351B. Record assumptions and coverage per family.
+- [x] Accept package dimensions and tolerances, fabrication and placement tolerances, and least, nominal and most material variants. Show calculated lands, naming and overrides. Distinguish user overrides from verified results.
+- [x] Start with a two-terminal chip and a gull-wing package. Compare dimensions and courtyard against independent calculations at all three densities. Expand by verified family.
+
+2026-12-18 · [P2 calculations and independent examples](../specs/parametric-packaging.md#calculated-surface-lands--p2) cover full-width chips and SOIC. See [verification](../specs/workflow-matrix.md#p2-calculated-surface-lands). Formal compliance and other families remain open.
 
 ### M5 · Batch creation and optional 3D bodies
 

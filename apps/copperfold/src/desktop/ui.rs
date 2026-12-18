@@ -2591,6 +2591,19 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                                 "Pad array"
                             }
                         ));
+                        if let Some(recipe) = &spec.physical
+                            && let Ok(Some(s)) = eda_engine::generic::physical::calculate(recipe)
+                        {
+                            ui.label(format!(
+                                "{} · {}",
+                                s.label(),
+                                if s.overridden {
+                                    "Override active"
+                                } else {
+                                    "Calculated"
+                                }
+                            ));
+                        }
                         if offline::mode(ui, &mut spec, self.preferences.iec_symbols) {
                             self.execute(Command::SetSymbolMode {
                                 component_id: component.id,

@@ -22,7 +22,7 @@
 <script>
 {
  const choice=document.getElementById('physicalChoice'), limit=document.getElementById('physicalLimit'),
-       output=document.getElementById('physicalResult'), views=[...document.querySelectorAll('.physicalView')];
+       output=document.getElementById('physicalResult'), views=[...document.querySelectorAll('#physical .physicalView')];
  function drawPhysical(){
    views.forEach((v,i)=>v.hidden=i!==choice.selectedIndex);
    output.textContent=!limit.validity.valid?'Check height limit':

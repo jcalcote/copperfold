@@ -84,6 +84,16 @@ pub(super) fn editor(
                 *r = preset;
             }
         }
+        if let Some(example) = generic::physical::calculation_example(family)
+            && ui
+                .small_button(format!("{} · calculated", example.designation))
+                .on_hover_text(
+                    "Replace draft with illustrative tolerance limits and nominal density",
+                )
+                .clicked()
+        {
+            *r = example;
+        }
         ui.selectable_value(mil, false, "mm");
         ui.selectable_value(mil, true, "mil");
     });
@@ -149,6 +159,12 @@ pub(super) fn editor(
                 }
                 Kind::Axial => {
                     ui.weak("Pitch is the formed lead spacing.");
+                }
+                Kind::Soic if p.dimensions.contains_key(&Measure::OuterSpan) => {
+                    ui.weak(format!(
+                        "{} pins · measure between opposing lead tips",
+                        p.pins
+                    ));
                 }
                 Kind::Dip | Kind::Soic => {
                     ui.weak(format!(
@@ -221,12 +237,20 @@ pub(super) fn editor(
         if let Housing::RadialCan(c) = &mut r.housing {
             ui.checkbox(&mut c.positive_right, "Pad 1 (+) on right");
         }
-        ui.label("Courtyard");
-        number(ui, &mut r.courtyard_um, *mil);
+        if r.calculation.is_none() {
+            ui.label("Courtyard");
+            number(ui, &mut r.courtyard_um, *mil);
+        }
         ui.label("Silk gap");
         number(ui, &mut r.silk_clearance_um, *mil);
     });
+    if generic::physical::supports_calculation(r) {
+        sizing(ui, r, *mil);
+    }
     ui.horizontal_wrapped(|ui| {
+        if r.calculation.is_some() {
+            return;
+        }
         if let Lands::Surface {
             span_um,
             length_um,
@@ -331,4 +355,82 @@ pub(super) fn review(ui: &mut egui::Ui, check: &generic::physical::Review) {
         }
     }
     ui.weak("Screening only. Check the drawing, tolerances and unmodeled neighbors.");
+}
+
+fn sizing(ui: &mut egui::Ui, r: &mut Recipe, mil: bool) {
+    let mut enabled = r.calculation.is_some();
+    if ui
+        .checkbox(&mut enabled, "Calculate lands from tolerances")
+        .changed()
+    {
+        r.calculation = enabled.then(Calculation::default);
+    }
+    let Some(policy) = &mut r.calculation else {
+        return;
+    };
+    ui.horizontal_wrapped(|ui| {
+        ui.label("Density");
+        for (value, title) in [
+            (Density::Most, "A · Most"),
+            (Density::Nominal, "B · Nominal"),
+            (Density::Least, "C · Least"),
+        ] {
+            ui.selectable_value(&mut policy.density, value, title);
+        }
+    });
+    ui.horizontal_wrapped(|ui| {
+        ui.label("Fabrication").on_hover_text(
+            "Enter the fabrication tolerance F directly. The calculator does not double it.",
+        );
+        number(ui, &mut policy.fabrication_um, mil);
+        ui.label("Placement");
+        number(ui, &mut policy.placement_um, mil);
+    });
+    let scale = if mil { 25.4 } else { 1000. };
+    let units = if mil { "mil" } else { "mm" };
+    let fmt = |v: i32| format!("{:.3}", v as f64 / scale);
+    let result = generic::physical::calculate(r);
+    if let Ok(Some(s)) = result {
+        let c = s.calculated;
+        ui.label(format!(
+            "Fillets ({units}) · toe {} · heel {} · side {}",
+            fmt(s.toe_um),
+            fmt(s.heel_um),
+            fmt(s.side_um)
+        ));
+        ui.label(format!(
+            "Calculated · outer {} · inner gap {}",
+            fmt(s.outer_um as i32),
+            fmt(s.gap_um as i32)
+        ));
+        ui.label(format!(
+            "Land {} × {} · centers {} · courtyard +{} {units}",
+            fmt(c.length_um as i32),
+            fmt(c.width_um as i32),
+            fmt(c.span_um as i32),
+            fmt(c.courtyard_um as i32)
+        ));
+        if !s.overridden && ui.button("Override dimensions…").clicked() {
+            r.calculation.as_mut().unwrap().override_size = Some(c);
+        }
+    }
+    let policy = r.calculation.as_mut().unwrap();
+    if let Some(size) = &mut policy.override_size {
+        ui.horizontal_wrapped(|ui| {
+            ui.colored_label(Color32::YELLOW, "Override active · fixed dimensions");
+            for (name, v) in [
+                ("Span", &mut size.span_um),
+                ("Length", &mut size.length_um),
+                ("Width", &mut size.width_um),
+                ("Courtyard", &mut size.courtyard_um),
+            ] {
+                ui.label(name);
+                number(ui, v, mil);
+            }
+        });
+        if ui.button("Restore calculated dimensions").clicked() {
+            policy.override_size = None;
+        }
+    }
+    ui.weak("IPC-based estimate · check manufacturer drawing and process limits.");
 }

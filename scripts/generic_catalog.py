@@ -69,6 +69,10 @@ def footprint(p):
         pts = [(x,-y) for x,y in pts]
         bounds.extend((x*k,y*k) for x,y in pts)
         shapes += path(pts,width,k)
+    if "courtyard" in p:
+        points = [(pt["x"]*k, -pt["y"]*k) for pt in p["courtyard"]]
+        bounds.extend(points)
+        shapes += '<g stroke="#6ad8af" stroke-dasharray="1 1">'+path(points,.55,1)+'</g>'
     return svg(bounds, shapes, "#fff")
 
 
@@ -162,6 +166,17 @@ def render(data):
                      f'<table><caption>Nominal dimensions (mm)</caption>{dims}</table></div></div>')
     radial += (ROOT / "scripts/physical_packages.html").read_text(encoding="utf8").replace(
         "<!--choices-->", "".join(options)).replace("<!--views-->", "".join(views))
+    cases = []
+    for item in data["sizing"]:
+        report = item["sizing"]
+        c = report["calculated"]
+        cases.append(f'<div class="physicalView densityCase" hidden data-width="{c["width_um"]}">'
+                     f'<div class="landView">{footprint(item)}</div><div><strong>{escape(item["name"])}</strong>'
+                     f'<p>Toe {report["toe_um"]/1000:.3f} · heel {report["heel_um"]/1000:.3f} · side {report["side_um"]/1000:.3f} mm</p>'
+                     f'<p>Land {c["length_um"]/1000:.3f} × {c["width_um"]/1000:.3f} mm · centers {c["span_um"]/1000:.3f} mm</p>'
+                     f'<p>Outer span {report["outer_um"]/1000:.3f} · inner gap {report["gap_um"]/1000:.3f} mm</p>'
+                     f'<p>Courtyard excess {c["courtyard_um"]/1000:.3f} mm (green)</p></div></div>')
+    radial += (ROOT / "scripts/density.html").read_text(encoding="utf8").replace("<!--cases-->", "".join(cases))
     wizard = (ROOT / "scripts/array_wizard.html").read_text(encoding="utf8")
     guides = {g["label"]: g["array"] for g in data["guides"]}
     wizard = wizard.replace("/*GUIDES*/", json.dumps(guides))

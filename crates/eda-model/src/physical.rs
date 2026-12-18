@@ -100,6 +100,10 @@ pub struct Recipe {
     pub source: Source,
     pub housing: Housing,
     pub lands: Lands,
+    /// Optional automatic sizing. Keep the original manual land dimensions
+    /// and courtyard available when returning to manual mode.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub calculation: Option<Calculation>,
     pub courtyard_um: u32,
     pub silk_clearance_um: u32,
 }
@@ -129,6 +133,7 @@ impl Recipe {
             source: Source::default(),
             housing,
             lands,
+            calculation: None,
             courtyard_um: 250,
             silk_clearance_um: 200,
         }
@@ -197,6 +202,7 @@ pub enum Measure {
     Standoff,
     Pitch,
     Span,
+    OuterSpan,
     Lead,
     Thickness,
     ContactLength,
@@ -214,6 +220,7 @@ impl Measure {
             Standoff => "Standoff",
             Pitch => "Pin pitch",
             Span => "Terminal span",
+            OuterSpan => "Tip-to-tip span",
             Lead => "Lead width / Ø",
             Thickness => "Lead thickness",
             ContactLength => "Contact length",
@@ -233,6 +240,44 @@ impl TerminalShape {
                 thickness_um,
             } => Some((width_um as f64).hypot(thickness_um as f64).ceil() as u32),
             Self::Contact { .. } => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Density {
+    Most,
+    #[default]
+    Nominal,
+    Least,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LandSize {
+    pub span_um: u32,
+    pub length_um: u32,
+    pub width_um: u32,
+    pub courtyard_um: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Calculation {
+    pub density: Density,
+    pub fabrication_um: u32,
+    pub placement_um: u32,
+    pub override_size: Option<LandSize>,
+}
+
+impl Default for Calculation {
+    fn default() -> Self {
+        Self {
+            density: Density::Nominal,
+            fabrication_um: 100,
+            placement_um: 100,
+            override_size: None,
         }
     }
 }

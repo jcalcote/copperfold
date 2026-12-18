@@ -35,6 +35,18 @@ fn main() -> anyhow::Result<()> {
         let f = eda_engine::library::packages::generate(&preset)?.footprint;
         packages.push(json!({"name":preset.name,"windows":f.process_windows,"pads":f.pads.iter().map(|p|json!([p.number,p.position.x,p.position.y,p.width,p.height,p.drill,format!("{:?}",p.shape)])).collect::<Vec<_>>(),"legend":f.legend.iter().map(|l|json!([l.width,l.vertices.iter().map(|p|[p.x,p.y]).collect::<Vec<_>>()])).collect::<Vec<_>>() }));
     }
+    use eda_engine::generic::{family, physical as generator};
+    use eda_model::physical::Density;
+    let mut sizing = vec![];
+    for key in ["r", "555"] {
+        let mut r = generator::calculation_example(family(key).unwrap()).unwrap();
+        for density in [Density::Most, Density::Nominal, Density::Least] {
+            r.calculation.as_mut().unwrap().density = density;
+            let f = generator::generate(&r)?;
+            let report = generator::calculate(&r)?.unwrap();
+            sizing.push(json!({"name":f.name,"sizing":report,"courtyard":f.details.courtyard,"pads":f.pads.iter().map(|p|json!([p.number,p.position.x,p.position.y,p.width,p.height,p.drill,format!("{:?}",p.shape)])).collect::<Vec<_>>(),"legend":f.legend.iter().map(|l|json!([l.width,l.vertices.iter().map(|p|[p.x,p.y]).collect::<Vec<_>>()])).collect::<Vec<_>>() }));
+        }
+    }
     let mut radial = Vec::new();
     let mut physical = Vec::new();
     for key in ["r", "d", "film", "c", "terminal", "555", "qfn", "electro"] {
@@ -50,7 +62,7 @@ fn main() -> anyhow::Result<()> {
     }
     println!(
         "{}",
-        json!({"families":families,"patterns":patterns,"guides":guides,"packages":packages,"radial":radial,"physical":physical})
+        json!({"families":families,"patterns":patterns,"guides":guides,"packages":packages,"radial":radial,"physical":physical,"sizing":sizing})
     );
     Ok(())
 }

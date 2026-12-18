@@ -2,8 +2,10 @@
 //! editable diametral allowance and annular ring policy.
 use super::*;
 mod pattern;
+mod sizing;
 use eda_model::{Footprint, physical::*, schematic::Body3d, stack::native_um};
 pub(super) use pattern::perimeter;
+pub use sizing::{Sizing, calculate, calculation_example, supports_calculation};
 
 fn check_source(s: &Source) -> Result<()> {
     ensure!(
@@ -45,8 +47,9 @@ pub fn generate(recipe: &Recipe) -> Result<Footprint> {
             check_source(s)?;
         }
     }
+    let sizing = calculate(recipe)?;
     let c = match &recipe.housing {
-        Housing::Pattern(p) => return pattern::generate_pattern(recipe, p),
+        Housing::Pattern(p) => return pattern::generate_pattern(recipe, p, sizing),
         Housing::RadialCan(c) => c,
     };
     let diameter = c
@@ -181,6 +184,7 @@ pub fn measurements(h: &Housing) -> Vec<(&'static str, &Dimension)> {
 
 #[derive(Default, Serialize)]
 pub struct Review {
+    pub sizing: Option<Sizing>,
     pub electrical: Vec<String>,
     pub mechanical: Vec<String>,
     pub changes: Vec<String>,
@@ -195,7 +199,14 @@ pub fn review(state: &ProjectState, component: Option<Id>, spec: &Spec) -> Resul
         .as_ref()
         .context("Choose a physical package")?;
     let housing = &package.recipe.housing;
-    let mut out = Review::default();
+    let mut out = Review {
+        sizing: calculate(&package.recipe)?,
+        ..Default::default()
+    };
+    if out.sizing.is_some_and(|s| s.overridden) {
+        out.changes
+            .push("Manual land override active · compare against calculated dimensions".into());
+    }
     let mut no_limit = Vec::new();
     let mut unverified = Vec::new();
     for (name, d) in measurements(housing) {

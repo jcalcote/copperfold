@@ -32,11 +32,17 @@ def main():
       check(result.textContent.includes(word),'can '+i);
       check(document.querySelectorAll('.canView:not([hidden]) svg').length===1,'can preview');
     }
+    const group=document.getElementById('sizingGroup'), density=document.getElementById('densityLevel');
+    for (const [i,width] of [1024,924,824,633,593,553].entries()) {
+        group.selectedIndex=Math.floor(i/3);density.selectedIndex=i%3;density.onchange();
+        const chosen=document.querySelectorAll('.densityCase:not([hidden])');
+        check(chosen.length===1 && +chosen[0].dataset.width===width && chosen[0].querySelector('svg'), 'sizing '+i);
+    }
     const physical=document.getElementById('physicalChoice');
     check(physical.options.length===13,'package sample count');
     for (const [i,label] of [...physical.options].entries()){
         physical.selectedIndex=i; physical.onchange();
-        const view=document.querySelectorAll('.physicalView:not([hidden])');
+        const view=document.querySelectorAll('#physical .physicalView:not([hidden])');
         check(view.length===1 && view[0].querySelector('svg') && view[0].textContent.includes(label.text.split(' · ')[1]),label.text);
     }
     const limit=document.getElementById('physicalLimit');

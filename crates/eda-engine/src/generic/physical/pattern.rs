@@ -188,7 +188,11 @@ fn example(kind: Kind, pins: u16) -> Recipe {
     )
 }
 
-pub(super) fn generate_pattern(recipe: &Recipe, p: &Pattern) -> Result<Footprint> {
+pub(super) fn generate_pattern(
+    recipe: &Recipe,
+    p: &Pattern,
+    sizing: Option<Sizing>,
+) -> Result<Footprint> {
     let Pattern {
         kind,
         pins,
@@ -204,9 +208,13 @@ pub(super) fn generate_pattern(recipe: &Recipe, p: &Pattern) -> Result<Footprint
         },
         "Check package pin count"
     );
-    let Housing::Pattern(template) = example(*kind, n).housing else {
+    let Housing::Pattern(mut template) = example(*kind, n).housing else {
         unreachable!()
     };
+    if *kind == Soic && d.contains_key(&OuterSpan) {
+        template.dimensions.remove(&Span);
+        template.dimensions.insert(OuterSpan, Dimension::default());
+    }
     ensure!(
         d.keys().eq(template.dimensions.keys()),
         "Unexpected or missing package dimensions"
@@ -240,12 +248,22 @@ pub(super) fn generate_pattern(recipe: &Recipe, p: &Pattern) -> Result<Footprint
     let rows = u32::from(n) / if *kind == Qfn { 4 } else { 2 };
     let run = (rows - 1) * pitch;
     if matches!(kind, Chip | Soic | Qfn) {
+        let lands = if let Some(s) = sizing {
+            Lands::Surface {
+                span_um: s.applied.span_um,
+                length_um: s.applied.length_um,
+                width_um: s.applied.width_um,
+                exposed_um: 0,
+            }
+        } else {
+            recipe.lands.clone()
+        };
         let Lands::Surface {
             span_um: span,
             length_um: len,
             width_um: pad,
             exposed_um: ep,
-        } = recipe.lands
+        } = lands
         else {
             anyhow::bail!("Use surface lands")
         };
@@ -264,7 +282,13 @@ pub(super) fn generate_pattern(recipe: &Recipe, p: &Pattern) -> Result<Footprint
                 width - l
             }
             Soic => {
-                let s = nominal(Span)?;
+                let s = if d.contains_key(&OuterSpan) {
+                    nominal(OuterSpan)?
+                        .checked_sub(l)
+                        .context("Check tip-to-tip span")?
+                } else {
+                    nominal(Span)?
+                };
                 ensure!(
                     s > w && run + lead <= depth,
                     "Check SOIC lead span and body"
@@ -387,7 +411,7 @@ pub(super) fn generate_pattern(recipe: &Recipe, p: &Pattern) -> Result<Footprint
         width_um: w,
         height_um: depth,
         y_um: body_y,
-        courtyard_um: recipe.courtyard_um,
+        courtyard_um: sizing.map_or(recipe.courtyard_um, |s| s.applied.courtyard_um),
         clearance_um: recipe.silk_clearance_um,
         mark: if matches!(kind, Film | Axial | Chip) {
             PackageMark::None
@@ -448,6 +472,13 @@ pub(super) fn generate_pattern(recipe: &Recipe, p: &Pattern) -> Result<Footprint
         (h + stand) as f64 / 1000.,
         recipe.revision
     );
+    if let Some(s) = sizing {
+        fp.name.push_str(&format!(
+            " · {}{}",
+            s.label(),
+            if s.overridden { " · Override" } else { "" }
+        ));
+    }
     fp.details.physical = Some(Box::new(PhysicalPackage {
         recipe: recipe.clone(),
         envelope,
