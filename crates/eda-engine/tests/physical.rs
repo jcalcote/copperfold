@@ -159,3 +159,53 @@ fn profile_rejects_blind() {
             && f.explanation.ends_with("Profile · Basic")));
     }
 }
+
+#[test]
+fn excluded_nets_inherit_the_next_matching_rule_across_reopen() {
+    let mut e = board();
+    let pcb = &e.snapshot().pcb;
+    let a = pcb.nets[0].id;
+    let b = pcb.nets[1].id;
+    let mut policy = Policy {
+        rules: vec![
+            Rule {
+                name: "Exceptions".into(),
+                exclude_nets: vec![a],
+                width: Some([Some(333), None, None]),
+                clearance: Some(444),
+                ..Default::default()
+            },
+            Rule {
+                name: "Default".into(),
+                width: Some([Some(222), Some(500), None]),
+                clearance: Some(300),
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    };
+    let set = |policy: &Policy| Command::SetRoutingPolicy {
+        policy: policy.clone(),
+    };
+    e.execute(e.revision(), set(&policy)).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("power_io.edaproj");
+    eda_format::project_io::save_all(&path, e.snapshot()).unwrap();
+    let s = eda_format::project_io::load_project(&path).unwrap();
+    assert_eq!(settings(&s, a, 1).default_track_width, native_um(222));
+    assert_eq!(settings(&s, b, 1).default_track_width, native_um(333));
+    assert_eq!(
+        settings(&s, b, 1).preferred_track_width,
+        Some(native_um(500))
+    );
+    assert_eq!(settings(&s, a, 1).copper_clearance, native_um(300));
+    assert_eq!(
+        checks::physical::gap(&s.pcb, Some(a), Some(b), 1, 0).0,
+        native_um(444)
+    );
+    policy.rules[0].net = Some(a);
+    assert!(e.execute(e.revision(), set(&policy)).is_err());
+    policy.rules[0].net = None;
+    policy.rules[0].exclude_nets.push(a);
+    assert!(e.execute(e.revision(), set(&policy)).is_err());
+}

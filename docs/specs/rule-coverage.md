@@ -256,7 +256,7 @@ Linux CI compares the reference row sets, registry, engine literals, live scenar
 | `Board` | `timing signals placement primitives fixed_copper graphics legend id outline routing stack copper_layers pours via_tenting mounting_holes` |
 | `NetClass` | `name nets` |
 | `Policy` | `via_ring_um import_notes planning generated classes rules profiles active` |
-| `Rule` | `laser name disabled class net component layer width diameter drill clearance` |
+| `Rule` | `laser name disabled class net exclude_nets component layer width diameter drill clearance` |
 | `Profile` | `name width clearance drill ring build` |
 | `Build` | `Review Standard Reversed ThroughOnly` |
 | `StackLayer` | `via_types layer name copper_um dielectric_um material dk_milli plane` |

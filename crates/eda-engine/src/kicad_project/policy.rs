@@ -209,6 +209,14 @@ fn custom(
     let mut via_only = false;
     if n.children("condition").next().is_some() {
         for term in n.value("condition")?.split("&&").map(str::trim) {
+            if let Some((attr, rhs)) = term.split_once("!=")
+                && attr.trim() == "A.NetName"
+            {
+                let excluded = *names.get(quoted(rhs)?).context("unmatched excluded net")?;
+                ensure!(!row.exclude_nets.contains(&excluded), "duplicate exclusion");
+                row.exclude_nets.push(excluded);
+                continue;
+            }
             let class = if let Some(v) = term
                 .strip_prefix("A.inNetClass(")
                 .and_then(|s| s.strip_suffix(')'))
@@ -238,6 +246,10 @@ fn custom(
             row.class = Some(class.into());
         }
     }
+    ensure!(
+        row.net.is_none_or(|n| !row.exclude_nets.contains(&n)),
+        "contradictory net scope"
+    );
     for c in n.children("constraint") {
         let kind = c.atom(1)?;
         match kind {

@@ -36,6 +36,7 @@ impl DesktopApp {
                     "Routing Topology",
                     "Clearance & Escape",
                     "Routing Costs",
+                    "Physical by Net",
                 ]
                 .into_iter()
                 .enumerate()
@@ -56,6 +57,10 @@ impl DesktopApp {
                         3 => {
                             state.pcb.board.routing = p.clone();
                             ed.inspect(ui, &state)
+                        }
+                        8 => {
+                            state.pcb.board.routing = p.clone();
+                            ed.sheet(ui, &state, &mut p);
                         }
                         5 => ed.planning.intent(ui, &state, &mut p.planning),
                         6 => super::planning::escape(ui, &state, &mut p.planning),
@@ -199,8 +204,8 @@ impl Editor {
     fn rules(&mut self, ui: &mut egui::Ui, p: &mut Policy, s: &ProjectState) {
         ui.horizontal(|ui| {
             if ui.button("Add Rule").clicked() {
-                self.row = p.rules.len();
-                p.rules.push(Rule {
+                self.row = 0;
+                p.rules.insert(0,Rule {
                     name: unique("Rule", p.rules.iter().map(|r| r.name.clone())),
                     width: Some([150, 250, 500].map(Some)),
                     ..Default::default()
@@ -271,8 +276,14 @@ impl Editor {
                 p.rules.swap(i, i + 1);
                 self.row += 1;
             }
+            if ui.button("Duplicate").clicked() {
+                let mut copy = p.rules[self.row].clone();
+                copy.name = unique("Copy", p.rules.iter().map(|r| r.name.clone()));
+                self.row += 1;
+                p.rules.insert(self.row, copy);
+            }
             if ui.button("Remove Rule").clicked() {
-                p.rules.remove(i);
+                p.rules.remove(self.row);
             }
         });
         let Some(r) = p.rules.get_mut(self.row) else {
@@ -320,6 +331,20 @@ impl Editor {
                     .into_iter()
                     .map(|l| (l, s.pcb.board.title(l))),
             );
+        });
+        ui.collapsing(format!("Excluded nets ({})", r.exclude_nets.len()), |ui| {
+            ui.horizontal_wrapped(|ui| {
+                for n in &s.pcb.nets {
+                    let mut yes = r.exclude_nets.contains(&n.id);
+                    if ui.checkbox(&mut yes, &n.name).changed() {
+                        if yes {
+                            r.exclude_nets.push(n.id)
+                        } else {
+                            r.exclude_nets.retain(|id| *id != n.id)
+                        }
+                    }
+                }
+            });
         });
         egui::Grid::new("limits").striped(true).show(ui, |ui| {
             for h in ["Constraint", "Minimum", "Preferred", "Maximum"] {
@@ -546,4 +571,188 @@ fn profiles(ui: &mut egui::Ui, p: &mut Policy) {
         p.profiles.remove(i);
     }
     ui.small("Standard and reversed check conventional sub-stack drilling. Confirm laser and sequential build-up with the fabricator.");
+}
+
+// A spreadsheet edit must never alter the other nets in a shared rule.
+fn scoped_cell(
+    p: &mut Policy,
+    net: Id,
+    layer: Layer,
+    column: usize,
+    source: Option<usize>,
+    value: Option<u32>,
+) {
+    let local = source.filter(|&i| {
+        let r = &p.rules[i];
+        r.net == Some(net)
+            && r.layer == Some(layer)
+            && r.class.is_none()
+            && r.component.is_none()
+            && r.laser.is_none()
+    });
+    let i = if let Some(i) = local {
+        i
+    } else if value.is_some() {
+        let name = unique("Net override", p.rules.iter().map(|r| r.name.clone()));
+        p.rules.insert(
+            0,
+            Rule {
+                name,
+                net: Some(net),
+                layer: Some(layer),
+                ..Default::default()
+            },
+        );
+        0
+    } else {
+        return;
+    };
+    let r = &mut p.rules[i];
+    if column == 3 {
+        r.clearance = value
+    } else {
+        let mut triple = r.width.unwrap_or_default();
+        triple[column] = value;
+        r.width = triple.iter().any(Option::is_some).then_some(triple);
+    }
+    if r.width.is_none() && r.clearance.is_none() && r.diameter.is_none() && r.drill.is_none() {
+        p.rules.remove(i);
+    }
+}
+
+impl Editor {
+    fn sheet(&mut self, ui: &mut egui::Ui, s: &ProjectState, p: &mut Policy) {
+        let b = &s.pcb.board;
+        let mut layer = self
+            .layer
+            .filter(|l| b.mask() & l.bit() != 0)
+            .unwrap_or(b.layers()[0]);
+        ui.horizontal(|ui| {
+            egui::ComboBox::from_label("Copper layer")
+                .selected_text(b.title(layer))
+                .show_ui(ui, |ui| {
+                    for l in b.layers() {
+                        ui.selectable_value(&mut layer, l, b.title(l));
+                    }
+                });
+            ui.label("Filter nets");
+            ui.text_edit_singleline(&mut self.filter);
+        });
+        self.layer = Some(layer);
+        ui.small("Effective µm · Drag or click a value to override this net on this layer. Right-click a local value to inherit. Select a net for details.");
+        let base = eda_engine::checks::constraints(s);
+        let query = self.filter.to_lowercase();
+        let mut nets: Vec<_> = s
+            .pcb
+            .nets
+            .iter()
+            .filter(|n| n.name.to_lowercase().contains(&query))
+            .collect();
+        nets.sort_by_key(|n| &n.name);
+        let mut edit = None;
+        egui::Grid::new("effective_net_table")
+            .striped(true)
+            .min_col_width(105.)
+            .show(ui, |ui| {
+                for title in [
+                    "Net",
+                    "Min width",
+                    "Preferred",
+                    "Max width",
+                    "Clearance",
+                    "Limits",
+                ] {
+                    ui.strong(title);
+                }
+                ui.end_row();
+                for n in nets {
+                    let e = eda_engine::checks::physical::resolve(s, n.id, layer.bit(), &base);
+                    let v = &e.settings;
+                    if ui
+                        .selectable_label(self.net == Some(n.id), &n.name)
+                        .clicked()
+                    {
+                        self.net = Some(n.id);
+                        self.tab = 3;
+                    }
+                    let values = [
+                        Some(v.default_track_width),
+                        v.preferred_track_width,
+                        v.maximum_track_width,
+                        Some(v.copper_clearance),
+                    ];
+                    for (col, cell) in values.into_iter().enumerate() {
+                        let src = if col == 3 {
+                            e.clearance
+                        } else {
+                            e.sources[0][col]
+                        };
+                        let label = src.map_or_else(
+                            || "Inherited".to_string(),
+                            |i| format!("#{} {}", i + 1, b.routing.rules[i].name),
+                        );
+                        let mut um =
+                            (cell.unwrap_or(v.default_track_width) as f64 * 0.00254).round() as u32;
+                        let response = if cell.is_some() {
+                            ui.add(
+                                egui::DragValue::new(&mut um)
+                                    .range(1..=100000)
+                                    .update_while_editing(false),
+                            )
+                        } else {
+                            ui.button("+")
+                        }
+                        .on_hover_text(label);
+                        if response.changed() || (cell.is_none() && response.clicked()) {
+                            edit = Some((n.id, col, src, Some(um.clamp(1, 100000))));
+                        }
+                        if response.secondary_clicked() {
+                            edit = Some((n.id, col, src, None));
+                        }
+                    }
+                    if !values[..3].iter().flatten().is_sorted() {
+                        ui.colored_label(Color32::ORANGE, "Conflict");
+                    } else {
+                        ui.label(
+                            if e.sources[0].iter().any(Option::is_some) || e.clearance.is_some() {
+                                "Scoped"
+                            } else {
+                                "Inherited"
+                            },
+                        );
+                    }
+                    ui.end_row();
+                }
+            });
+        if let Some((net, col, src, value)) = edit {
+            scoped_cell(p, net, layer, col, src, value);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn sheet_cell_never_changes_the_shared_rule() {
+        let net = Id::new_v4();
+        let layer = Layer::TopCopper;
+        let general = Rule {
+            name: "Board".into(),
+            width: Some([Some(125), None, None]),
+            ..Default::default()
+        };
+        let mut p = Policy {
+            rules: vec![general.clone()],
+            ..Default::default()
+        };
+        scoped_cell(&mut p, net, layer, 0, Some(0), Some(333));
+        assert_eq!(p.rules[1], general);
+        assert_eq!(p.rules[0].net, Some(net));
+        assert_eq!(p.rules[0].layer, Some(layer));
+        scoped_cell(&mut p, net, layer, 0, Some(0), None);
+        assert_eq!(p.rules, [general]);
+        scoped_cell(&mut p, net, layer, 0, Some(0), None);
+        assert_eq!(p.rules.len(), 1);
+    }
 }

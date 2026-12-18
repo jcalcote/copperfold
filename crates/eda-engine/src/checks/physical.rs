@@ -19,6 +19,7 @@ fn matches(p: &Pcb, r: &Rule, net: Option<Id>, mask: u64) -> bool {
     !r.disabled
         && r.layer.is_none_or(|l| l.bit() & mask != 0)
         && r.net.is_none_or(|n| Some(n) == net)
+        && net.is_none_or(|id| !r.exclude_nets.contains(&id))
         && r.class.as_ref().is_none_or(|name| {
             net.is_some_and(|n| {
                 p.board

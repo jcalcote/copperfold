@@ -287,3 +287,39 @@ fn guided_bridge_preserves_imported_fanout_and_locked_arc() {
     assert_eq!(result.pcb.tracks.len(), s.pcb.tracks.len() + 1);
     assert_eq!(result.pcb.board.routing.generated.len(), 1);
 }
+
+#[test]
+fn excluded_net_scope_never_becomes_a_global_override() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = copy(dir.path());
+    fs::write(
+        file.with_extension("kicad_dru"),
+        r#"(version 1)
+(rule "Exclude supply" (condition "A.NetName != 'VCC'") (constraint track_width (min 2mm)))
+(rule "Unknown exclusion" (condition "A.NetName != 'absent'") (constraint track_width (min 3mm)))"#,
+    )
+    .unwrap();
+    let (s, report) = convert_project(&file).unwrap();
+    assert!(
+        report
+            .notices
+            .iter()
+            .any(|n| n.contains("Unknown exclusion"))
+    );
+    let path = dir.path().join("reopen.edaproj");
+    save_all(&path, &s).unwrap();
+    let s = load_project(&path).unwrap();
+    let id = s.pcb.nets[0].id;
+    assert_eq!(
+        s.pcb
+            .board
+            .routing
+            .rules
+            .iter()
+            .find(|r| r.name == "Exclude supply")
+            .unwrap()
+            .exclude_nets,
+        [id]
+    );
+    assert!(checks::physical::settings(&s, id, 1).default_track_width < native_um(2000));
+}

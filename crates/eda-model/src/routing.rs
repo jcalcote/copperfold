@@ -19,6 +19,8 @@ pub struct Rule {
     pub disabled: bool,
     pub class: Option<String>,
     pub net: Option<Id>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub exclude_nets: Vec<Id>,
     pub component: Option<Id>,
     pub layer: Option<Layer>,
     pub width: Option<[Option<u32>; 3]>,
@@ -93,6 +95,15 @@ impl Policy {
         for r in &self.rules {
             if !valid(&r.name) || !names.insert(r.name.to_lowercase()) {
                 return Err("Use distinct, nonempty rule names without surrounding spaces");
+            }
+            let mut excluded = HashSet::new();
+            if r.exclude_nets
+                .iter()
+                .any(|&n| !on_board(n) || !excluded.insert(n) || r.net == Some(n))
+            {
+                return Err(
+                    "Excluded nets must exist, be distinct and differ from the selected net",
+                );
             }
             if r.net.is_some_and(|n| !on_board(n))
                 || r.layer.is_some_and(|l| p.board.mask() & l.bit() == 0)
