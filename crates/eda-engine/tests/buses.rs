@@ -476,3 +476,70 @@ fn moving_the_trunk_through_alignment_never_routes_via_old_labels() {
         assert!(checks::erc(&s).is_empty());
     }
 }
+
+#[test]
+fn dragging_whole_member_keeps_entry_connected_through_extensions() {
+    for bent in [false, true] {
+        let mut s = fixture::local();
+        let w = &mut s.schematic.wires[0];
+        if bent {
+            let [a, b] = [w.vertices[0], w.vertices[1]];
+            let x = a.x + 1_000_000;
+            w.vertices = vec![
+                a,
+                Point::new(x, a.y),
+                Point::new(x, a.y - 500_000),
+                Point::new(x + 1_000_000, a.y - 500_000),
+                Point::new(x + 1_000_000, a.y),
+                b,
+            ];
+        }
+        let orig = w.clone();
+        let old = s.schematic.labels[0].position;
+        let t = Transform {
+            anchor: Point::default(),
+            destination: Point::new(0, -984250),
+            rotation: 0,
+        };
+        reposition(&mut s, &[orig.id], t, true).unwrap();
+        let s = reopen(&s);
+        assert_eq!(s.schematic.wires.len(), 10);
+        assert_eq!(
+            s.schematic.wires[0].vertices,
+            orig.vertices
+                .iter()
+                .map(|p| Point::new(p.x, p.y - 984250))
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            s.schematic.labels[0].position,
+            Point::new(old.x, old.y - 984250)
+        );
+        assert_eq!(connectivity::compile(&s).len(), 4);
+        assert!(checks::erc(&s).is_empty());
+        let e = Engine::new(s);
+        assert!(eco::propose(e.snapshot(), e.revision()).rows.is_empty());
+    }
+}
+
+#[test]
+fn whole_wire_drag_allows_sliding_past_its_entry_but_rejects_shorting_members() {
+    let mut s = fixture::local();
+    let id = s.schematic.wires[0].id;
+    let before = s.clone();
+    let shift = |x, y| Transform {
+        anchor: Point::default(),
+        destination: Point::new(x, y),
+        rotation: 0,
+    };
+    let pitch = s.schematic.wires[1].vertices[0].y - s.schematic.wires[0].vertices[0].y;
+    assert_eq!(
+        reposition(&mut s, &[id], shift(0, pitch), true),
+        Err(eda_engine::EngineError::ConnectivityChanged)
+    );
+    assert_eq!(s, before);
+    reposition(&mut s, &[id], shift(196850, 0), true).unwrap();
+    assert_eq!(s.schematic.wires.len(), 9);
+    assert!(checks::erc(&s).is_empty());
+    assert_eq!(connectivity::compile(&s).len(), 4);
+}

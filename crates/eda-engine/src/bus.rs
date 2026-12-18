@@ -307,7 +307,13 @@ pub(crate) fn analyze(state: &ProjectState) -> Analysis {
                 ));
                 continue;
             }
-            out.taps.insert((lines[i].id, wire));
+            // The member belongs to the labeled island, not the particular
+            // segment touching the bus. A connected drag can insert a new
+            // extension there. Preserve each entry's association as well.
+            out.taps.insert((lines[i].id, label));
+            if obj != wire {
+                out.taps.insert((obj, label));
+            }
             if let Some(prev) = links.insert(
                 (graph.root(i), crate::connectivity::name_key(name, &exact)),
                 label,

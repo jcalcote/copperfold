@@ -548,7 +548,15 @@ fn plan(
         ids
     };
     let (mut block, sheet, _) = Block::capture_on_sheet(s, ids, true)?;
-    let selected: HashSet<_> = ids.iter().copied().collect();
+    let mut selected: HashSet<_> = ids.iter().copied().collect();
+    let mut changed = ids.to_vec();
+    if keep && !block.wires.is_empty() {
+        for label in routing::carried_labels(s, sheet, &selected, ids) {
+            selected.insert(label.id);
+            changed.push(label.id);
+            block.labels.push(label);
+        }
+    }
     block.transform(t, s)?;
     let boundary = if keep {
         contacts(s, &selected, sheet)
@@ -573,7 +581,6 @@ fn plan(
     replace_objects!(labels);
     replace_objects!(junctions);
 
-    let mut changed = ids.to_vec();
     let page = target
         .sheets
         .iter_mut()

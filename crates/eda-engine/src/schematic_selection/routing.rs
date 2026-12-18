@@ -816,6 +816,24 @@ struct RidingLabel {
     corner: bool,
 }
 
+pub(super) fn carried_labels(
+    state: &ProjectState,
+    sheet: Id,
+    selected: &HashSet<Id>,
+    ids: &[Id],
+) -> Vec<NetLabel> {
+    let mut indices: Vec<_> = riding_labels(state, sheet, |id| selected.contains(&id), ids)
+        .into_values()
+        .flatten()
+        .map(|r| r.index)
+        .collect();
+    indices.sort_unstable();
+    indices
+        .into_iter()
+        .map(|i| state.schematic.labels[i].clone())
+        .collect()
+}
+
 fn riding_labels(
     state: &ProjectState,
     sheet: Id,

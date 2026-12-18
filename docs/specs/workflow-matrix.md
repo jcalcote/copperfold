@@ -94,6 +94,11 @@ Initial reference review, 2026-12-04. The prior desktop supported component alig
 - **Design result.** Reopened a disposable Bus Demo via CLI after saving past alignment. ERC and ECO were empty. Engine tests step the trunk through eleven offsets, check all eight lead paths and labels, slide both legs of a labeled corner in both wire directions, drag the vertex and collapse a port lead. Branch and ground anchors stay in place.
 - **Interaction.** Used Page Up, dragged J1 down eight grid steps, then dragged the bus halfway, level and beyond. The left leads showed a single staggered set of turns, straightened and reversed cleanly. Saved with Ctrl+S. Direct corner gestures were checked in the engine only. Alternate entry points and exact Altium behavior remain unverified.
 
+**Whole-wire bus member drag · Linux X11 · 2026-12-17.** [Reference and policy](connected-drag.md#whole-wire-drag--2026-12-17).
+
+- **Design result.** Engine tests translated straight and six-vertex D0 wires, preserved four nets and clean ERC/ECO after reopen, and rejected a drop onto D1 without mutation.
+- **Interaction.** On a disposable Bus Demo, reproduced the false red warning by dragging unselected D0 upward. After the fix the same drop held with two extensions and its label. Exercised Ctrl+Z, Ctrl+Y, slid D1 along its axis, saved and reopened via CLI with no ERC or ECO findings. Alternate entry points and direct comparison remain unverified.
+
 ### W06-01
 
 **Split and merge a routed net** · **Verified on Linux**, 2026-12-04.
