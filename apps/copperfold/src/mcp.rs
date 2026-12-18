@@ -496,6 +496,7 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
         properties.insert("back_annotate".into(), json!({"type":"boolean"}));
     }
     if tool == "eda.generic_preview" {
+        properties.insert("include_step".into(),json!({"type":"boolean","description":"Include standalone STEP text for a generated physical package."}));
         properties.insert("spec".into(), json!({"type":"object"}));
         properties.insert("component_id".into(),json!({"type":"string","description":"Existing component UUID for a physical package comparison"}));
     }
@@ -659,7 +660,7 @@ fn definitions() -> Vec<Tool> {
         ("eda.schematic_swap_package_units","Exchange the physical slots of two interchangeable placed gates.",vec!["expected_revision","first","second"]),
         ("eda.schematic_set_component_unit","Change a placed unit to another available unit within its package.",vec!["expected_revision","component_id","symbol_id"]),
         ("eda.schematic_set_symbol_mode","Change only the display mode of a supported generic instance. Use inherit, ansi or iec.",vec!["expected_revision","component_id","mode"]),
-        ("eda.generic_preview","Preview a generic spec without placing. Use spec.physical from physical_presets or calculation_example (chip/SOIC). Review.sizing reports calculated and applied dimensions in µm. Use optional component_id for substitution checks. Optional spec.arrays overrides the package geometry. Supply rows, columns, pitch_x_um, pitch_y_um and other fields from array_preset in generic_search. For guided layouts use a single guided_presets entry as the first and only array. Returns symbol and footprint in native units.",vec!["spec"]),
+        ("eda.generic_preview","Preview a generic spec without placing. Use spec.physical from physical_presets or calculation_example (chip/SOIC). Set spec.physical.body to {below_face_um:3000} for through-hole or {below_face_um:0} for SMD. include_step=true requests STEP text. review.sizing reports calculated and applied dimensions in µm. Use optional component_id for substitution checks. Optional spec.arrays overrides the package geometry. Supply rows, columns, pitch_x_um, pitch_y_um and other fields from array_preset in generic_search. For guided layouts use a single guided_presets entry as the first and only array. Returns symbol and footprint in native units.",vec!["spec"]),
         ("eda.generic_search","Search offline families by query (empty for all). Returns editable spec, ordered pin names and package choices. Supported families include physical_presets and a calculation_example in micrometres. Set calculation.density to most, nominal or least.",vec!["query"]),
  ("eda.schematic_put_generic","Place or edit a generic spec from eda.generic_search. target action place requires sheet_id, position, designator, optional rotation, mirrored and cut_wire. Action edit requires component_id. spec.mode is inherit, ansi or iec. Explicit ratings.reviewed confirms value, package and pin map.",vec!["expected_revision","spec","target"]),
  ("eda.schematic_add_component", "Add a component; provide expected_revision, sheet_id, symbol_id, position, rotation, designator, and value.", vec!["expected_revision", "sheet_id", "symbol_id", "position", "rotation", "designator", "value"]),
@@ -894,7 +895,13 @@ impl EdaMcp {
         let id=args.contains_key("component_id").then(||arg_id(&args,"component_id")).transpose()?;
         Some(eda_engine::generic::physical::review(&self.client.snapshot().map_err(|e|e.to_string())?,id,&spec).map_err(|e|e.to_string())?)
     }else{None};
-    return Ok(CallToolResult::structured(json!({"review":review,"symbol":eda_engine::generic::display_symbol(&part.symbol,spec.mode.iec(false)),"footprint":fp})));
+    let include_step=args.remove("include_step").map(|v|v.as_bool().ok_or("include_step must be boolean")).transpose()?.unwrap_or(false);
+    let model=if let Some(package)=fp.details.physical.as_ref().filter(|p|p.recipe.body.is_some()){
+        let m=eda_engine::mechanical::package_model(package).map_err(|e|e.to_string())?;
+        let step=include_step.then(||m.package_step(&fp.name)).transpose().map_err(|e|e.to_string())?;
+        Some(json!({"bounds_mm":m.bounds(),"solids":m.solids.len(),"step":step}))
+    }else if include_step{return Err("Enable spec.physical.body for STEP generation".into())}else{None};
+    return Ok(CallToolResult::structured(json!({"generated_model":model,"review":review,"symbol":eda_engine::generic::display_symbol(&part.symbol,spec.mode.iec(false)),"footprint":fp})));
  },
  "eda.generic_search"=>{let query=args.get("query").and_then(Value::as_str).unwrap_or_default();
  let parts:Vec<_>=eda_engine::generic::search(query).into_iter().map(|spec|{let f=eda_engine::generic::family(&spec.family).unwrap();json!({"spec":spec,"physical_presets":f.physical_presets(),"calculation_example":eda_engine::generic::physical::calculation_example(f),"guided_presets":eda_engine::generic::guides(f,&spec.package),"array_preset":eda_engine::generic::array_preset(&spec.package).ok(),"alternate_modes":eda_engine::generic::has_modes(f),"name":f.name,"group":f.group,"pins":f.pins,"packages":f.packages,"prefix":f.prefix})}).collect();

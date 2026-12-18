@@ -60,7 +60,7 @@ Each family should collect only relevant dimensions, preview the complete footpr
 ### M5 · Batch creation and optional 3D bodies
 
 - [ ] Generate named library footprints from parameter tables across supported families and density levels. Preview conflicts and invalid rows, report results per row and verify repeatable reruns against single-wizard output.
-- [ ] Generate optional simple package bodies, preview alignment and verify STEP dimensions, orientation and standoff after reopening. Keep 2D generation independent of 3D availability. A general 3D editor is outside this plan.
+- [x] [P3](../specs/parametric-packaging.md#generated-package-bodies--p3) · Generate optional simple package bodies, preview alignment and verify STEP dimensions, orientation and standoff after reopening. Keep 2D generation independent of 3D availability. A general 3D editor is outside this plan.
 
 ## Evidence required for each increment
 

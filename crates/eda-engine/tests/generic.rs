@@ -2391,3 +2391,209 @@ fn density_change_reaches_cam_only_after_reviewed_eco() {
     assert_eq!(e.snapshot().pcb.pads.len(), 10);
     check(&e, "approved", "1.036X1.024");
 }
+
+fn body_spec(key: &str, i: usize) -> Spec {
+    use eda_model::physical::*;
+    let mut spec = physical_spec(key, i);
+    let r = spec.physical.as_mut().unwrap();
+    let below_face_um = if matches!(r.lands, Lands::Surface { .. }) {
+        0
+    } else {
+        3000
+    };
+    r.body = Some(GeneratedBody { below_face_um });
+    spec
+}
+fn close_bounds(actual: eda_engine::mechanical::Bounds, expected: eda_engine::mechanical::Bounds) {
+    for (a, b) in actual
+        .into_iter()
+        .flatten()
+        .zip(expected.into_iter().flatten())
+    {
+        assert!((a - b).abs() < 0.00002, "{actual:?} != {expected:?}");
+    }
+}
+
+#[test]
+fn package_step_roundtrips_all_families_and_preserves_lands() {
+    use eda_engine::mechanical::{decode, package_model};
+    for (key, i) in [
+        ("electro", 0),
+        ("film", 0),
+        ("r", 0),
+        ("d", 0),
+        ("r", 1),
+        ("c", 0),
+        ("terminal", 1),
+        ("555", 0),
+        ("555", 1),
+        ("qfn", 0),
+    ] {
+        let plain = physical_spec(key, i).footprint().unwrap();
+        let fp = body_spec(key, i).footprint().unwrap();
+        assert_ne!(plain.id, fp.id);
+        assert_eq!(plain.details.pad_arrays, fp.details.pad_arrays);
+        assert_eq!(plain.details.courtyard, fp.details.courtyard);
+        for (a, b) in plain.pads.iter().zip(&fp.pads) {
+            let mut a = a.clone();
+            a.id = b.id;
+            assert_eq!(&a, b);
+        }
+        let m = package_model(fp.details.physical.as_ref().unwrap()).unwrap();
+        assert_eq!(m.solids.len(), 1 + fp.pads.len());
+        for shell in &m.solids {
+            let mut edges = std::collections::HashMap::new();
+            let mut volume = 0.;
+            for [a, b, c] in shell {
+                for (v, w) in [(a, b), (b, c), (c, a)] {
+                    let bits = |v: &[f64; 3]| v.map(|x| if x == 0. { 0 } else { x.to_bits() });
+                    *edges.entry((bits(v), bits(w))).or_insert(0) += 1;
+                }
+                volume += a[0] * (b[1] * c[2] - b[2] * c[1])
+                    + a[1] * (b[2] * c[0] - b[0] * c[2])
+                    + a[2] * (b[0] * c[1] - b[1] * c[0]);
+            }
+            assert!(volume > 0., "{key} inverted");
+            for (&(a, b), n) in &edges {
+                assert!(
+                    a != b && *n == 1 && edges.get(&(b, a)) == Some(&1),
+                    "{key} open shell"
+                );
+            }
+        }
+        let data = m.package_step(&fp.name).unwrap();
+        assert!(!data.contains("NaN"));
+        let step = eda_model::schematic::StepModel {
+            name: "part.step".into(),
+            contents: data,
+            placement: String::new(),
+        };
+        let loaded = decode(&step).unwrap_or_else(|e| panic!("{key} {i}: {e}"));
+        assert_eq!(loaded.solids.len(), m.solids.len());
+        close_bounds(loaded.bounds(), m.bounds());
+    }
+}
+
+#[test]
+fn package_step_mount_and_override_survive_reopen() {
+    use eda_engine::mechanical::{self, Scene};
+    use eda_model::{physical::*, stack::native_um as u};
+    let mut spec = body_spec("terminal", 1);
+    let r = spec.physical.as_mut().unwrap();
+    let Housing::Pattern(p) = &mut r.housing else {
+        unreachable!()
+    };
+    p.dimensions
+        .insert(Measure::Standoff, Dimension::nominal(750));
+    let f = spec.footprint().unwrap();
+    let model = mechanical::package_model(f.details.physical.as_ref().unwrap()).unwrap();
+    close_bounds(model.bounds(), [[-7.62, -5.5, -3.], [7.62, 3.5, 11.25]]);
+    let mut engine = Engine::new(fixture::empty_project("STEP"));
+    let component = add(&mut engine, spec.clone(), "J1");
+    let proposal = eco::propose(engine.snapshot(), engine.revision());
+    let enabled_row_ids = proposal.rows.iter().map(|r| r.id).collect();
+    engine
+        .execute(
+            engine.revision(),
+            Command::ApplyEco {
+                proposal,
+                enabled_row_ids,
+            },
+        )
+        .unwrap();
+    let id = engine.snapshot().pcb.components[0].id;
+    engine
+        .execute(
+            engine.revision(),
+            Command::MovePcbComponent {
+                component_id: id,
+                position: at(u(20000), u(20000)),
+                rotation: 90,
+                bottom: true,
+            },
+        )
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("step.edaproj");
+    save_all(&path, engine.snapshot()).unwrap();
+    let s = load_project(&path).unwrap();
+    let scene = Scene::build(&s, None).unwrap();
+    let expected = [[16.5, 12.38, -12.85], [25.5, 27.62, 1.4]];
+    assert_eq!(scene.parts[0].model, "Generated package");
+    close_bounds(scene.parts[0].bounds.unwrap(), expected);
+    let (contents, approx) = scene.step(&s).unwrap();
+    assert_eq!(approx, ["J1"]);
+    let assembly = eda_model::schematic::StepModel {
+        name: "assembly.step".into(),
+        placement: String::new(),
+        contents,
+    };
+    let parsed = mechanical::decode(&assembly).unwrap();
+    let housing = parsed
+        .solids
+        .iter()
+        .find(|s| s.iter().flatten().any(|v| v[2] < -12.))
+        .unwrap();
+    close_bounds(
+        mechanical::bounds(housing.iter().flatten().copied()),
+        [[16.5, 12.38, -12.85], [25.5, 27.62, -2.35]],
+    );
+    let step = eda_model::schematic::StepModel {
+        name: "override.step".into(),
+        contents: model.package_step("terminal").unwrap(),
+        placement: "(offset (xyz 1 0 0))".into(),
+    };
+    engine
+        .execute(
+            engine.revision(),
+            Command::SetStepModel {
+                footprint: f.id,
+                model: Some(step),
+            },
+        )
+        .unwrap();
+    save_all(&path, engine.snapshot()).unwrap();
+    let mut update = spec.clone();
+    update.value = "Field connector".into();
+    edit(&mut engine, update, component);
+    assert!(mechanical::linked(engine.snapshot(), f.id).is_some());
+    let review = generic::physical::review(engine.snapshot(), Some(component), &spec).unwrap();
+    assert!(review.changes.iter().any(|v| v.contains("override.step")));
+    let override_scene = Scene::build(&load_project(&path).unwrap(), None).unwrap();
+    assert_eq!(override_scene.parts[0].model, "override.step");
+    close_bounds(
+        override_scene.parts[0].bounds.unwrap(),
+        [[16.5, 11.38, -12.85], [25.5, 26.62, 1.4]],
+    );
+    engine
+        .execute(
+            engine.revision(),
+            Command::SetStepModel {
+                footprint: f.id,
+                model: None,
+            },
+        )
+        .unwrap();
+    close_bounds(
+        Scene::build(engine.snapshot(), None).unwrap().parts[0]
+            .bounds
+            .unwrap(),
+        expected,
+    );
+}
+
+#[test]
+fn generated_body_is_optional_and_custom_copy_freezes_step() {
+    let mut spec = body_spec("555", 1);
+    let custom = spec.custom_copy(false).unwrap();
+    assert!(custom.footprint.details.physical.is_none());
+    assert!(custom.footprint.details.step.is_some());
+    let r = spec.physical.as_mut().unwrap();
+    r.body.as_mut().unwrap().below_face_um = 1200;
+    assert!(generic::physical::generate(r).is_err());
+    r.body = None;
+    assert!(spec.validate().is_ok());
+    let f = body_spec("r", 0).footprint().unwrap();
+    let m = eda_engine::mechanical::package_model(f.details.physical.as_ref().unwrap()).unwrap();
+    close_bounds(m.bounds(), [[-5.38, -1.25, -3.], [5.38, 1.25, 2.5]]);
+}

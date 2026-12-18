@@ -104,6 +104,9 @@ pub struct Recipe {
     /// and courtyard available when returning to manual mode.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub calculation: Option<Calculation>,
+    /// Omitted on legacy and envelope-only variants.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<GeneratedBody>,
     pub courtyard_um: u32,
     pub silk_clearance_um: u32,
 }
@@ -134,6 +137,7 @@ impl Recipe {
             housing,
             lands,
             calculation: None,
+            body: None,
             courtyard_um: 250,
             silk_clearance_um: 200,
         }
@@ -280,4 +284,11 @@ impl Default for Calculation {
             override_size: None,
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GeneratedBody {
+    /// Through-hole lead length below the mounting face, including the board.
+    pub below_face_um: u32,
 }

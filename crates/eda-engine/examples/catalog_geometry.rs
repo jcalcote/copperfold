@@ -47,6 +47,7 @@ fn main() -> anyhow::Result<()> {
             sizing.push(json!({"name":f.name,"sizing":report,"courtyard":f.details.courtyard,"pads":f.pads.iter().map(|p|json!([p.number,p.position.x,p.position.y,p.width,p.height,p.drill,format!("{:?}",p.shape)])).collect::<Vec<_>>(),"legend":f.legend.iter().map(|l|json!([l.width,l.vertices.iter().map(|p|[p.x,p.y]).collect::<Vec<_>>()])).collect::<Vec<_>>() }));
         }
     }
+    let mut models = vec![];
     let mut radial = Vec::new();
     let mut physical = Vec::new();
     for key in ["r", "d", "film", "c", "terminal", "555", "qfn", "electro"] {
@@ -57,12 +58,28 @@ fn main() -> anyhow::Result<()> {
                 &mut physical
             };
             let f = eda_engine::generic::physical::generate(&recipe)?;
+            let mut physical = f.details.physical.as_deref().unwrap().clone();
+            physical.recipe.body = Some(eda_model::physical::GeneratedBody {
+                below_face_um: if f.pads[0].drill > 0 { 3000 } else { 0 },
+            });
+            let model = eda_engine::mechanical::package_model(&physical)?;
+            let triangles = model
+                .solids
+                .iter()
+                .map(|shell| {
+                    shell
+                        .iter()
+                        .map(|t| t.map(|v| v.map(|x| (x * 1000.).round() as i32)))
+                        .collect::<Vec<_>>()
+                })
+                .collect::<Vec<_>>();
+            models.push(json!({"name":format!("{key} · {}",f.name),"shells":triangles,"bounds":model.bounds(),"pads":f.pads.iter().map(|p|[p.position.x as f64*0.00254,p.position.y as f64*0.00254,0.]).collect::<Vec<_>>()}));
             list.push(json!({"name":f.name,"family":key,"windows":f.process_windows,"envelope":f.details.physical.as_ref().unwrap().envelope,"recipe":recipe,"pads":f.pads.iter().map(|p|json!([p.number,p.position.x,p.position.y,p.width,p.height,p.drill,format!("{:?}",p.shape)])).collect::<Vec<_>>(),"legend":f.legend.iter().map(|l|json!([l.width,l.vertices.iter().map(|p|[p.x,p.y]).collect::<Vec<_>>()])).collect::<Vec<_>>() }));
         }
     }
     println!(
         "{}",
-        json!({"families":families,"patterns":patterns,"guides":guides,"packages":packages,"radial":radial,"physical":physical,"sizing":sizing})
+        json!({"families":families,"patterns":patterns,"guides":guides,"packages":packages,"radial":radial,"physical":physical,"sizing":sizing,"models":models})
     );
     Ok(())
 }

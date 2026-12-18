@@ -193,20 +193,20 @@ impl Writer {
         Some((def, rep))
     }
 }
-impl Scene {
-    /// Returns STEP data and names of mesh approximations. Unmodelled parts are in report().
-    pub fn step(&self, s: &ProjectState) -> Result<(String, Vec<String>)> {
+impl Writer {
+    fn header(file: &str) -> Self {
         let mut w = Writer {
             n: 0,
-            text: "ISO-10303-21;
+            text: format!(
+                "ISO-10303-21;
 HEADER;
 FILE_DESCRIPTION(('Copperfold PCB'),'2;1');
-FILE_NAME('board.step','',('Copperfold'),('Copperfold'),'Copperfold','Copperfold','');
+FILE_NAME('{file}','',('Copperfold'),('Copperfold'),'Copperfold','Copperfold','');
 FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));
 ENDSEC;
 DATA;
 "
-            .into(),
+            ),
         };
         for item in [
             "APPLICATION_CONTEXT('automotive design')",
@@ -220,6 +220,37 @@ DATA;
         ] {
             w.add(item);
         }
+        w
+    }
+    fn triangles(&mut self, faces: &[Tri]) -> usize {
+        self.facets(&faces.iter().map(|t| vec![t.to_vec()]).collect::<Vec<_>>())
+    }
+}
+
+/// Single local product. No board rotation, placement or alignment is baked in.
+impl Model {
+    pub fn package_step(&self, name: &str) -> Result<String> {
+        ensure!(!self.solids.is_empty(), "No solids to export");
+        let mut w = Writer::header("package.step");
+        w.axis([0.; 3], [1., 0., 0.], [0., 0., 1.]);
+        let items = self
+            .solids
+            .iter()
+            .map(|s| w.triangles(s))
+            .collect::<Vec<_>>();
+        w.product(name, &items);
+        w.text.push_str("ENDSEC;\nEND-ISO-10303-21;\n");
+        ensure!(
+            w.text.len() <= 16 * 1024 * 1024,
+            "Generated package exceeds STEP import limit"
+        );
+        Ok(w.text)
+    }
+}
+impl Scene {
+    /// Returns STEP data and names of mesh approximations. Unmodelled parts are in report().
+    pub fn step(&self, s: &ProjectState) -> Result<(String, Vec<String>)> {
+        let mut w = Writer::header("board.step");
         let identity = w.axis([0.; 3], [1., 0., 0.], [0., 0., 1.]);
         let root = w.product(&s.manifest.name, &[]);
         let mut cache = HashMap::new();
@@ -279,14 +310,7 @@ DATA;
                 .surfaces
                 .iter()
                 .filter(|s| s.owner == Some(part.id))
-                .map(|a| {
-                    w.facets(
-                        &a.triangles
-                            .iter()
-                            .map(|t| vec![t.to_vec()])
-                            .collect::<Vec<_>>(),
-                    )
-                })
+                .map(|a| w.triangles(&a.triangles))
                 .collect::<Vec<_>>();
             let child = w.product(&part.name, &solids);
             w.place(root, child, &part.name, identity)

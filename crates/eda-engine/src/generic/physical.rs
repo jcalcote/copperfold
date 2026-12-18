@@ -22,6 +22,19 @@ fn check_source(s: &Source) -> Result<()> {
     Ok(())
 }
 pub fn generate(recipe: &Recipe) -> Result<Footprint> {
+    let mut fp = generate_lands(recipe)?;
+    if recipe.body.is_some() {
+        crate::mechanical::package_model(
+            fp.details
+                .physical
+                .as_ref()
+                .context("Missing physical package")?,
+        )?;
+        fp.name.push_str(" · 3D");
+    }
+    Ok(fp)
+}
+fn generate_lands(recipe: &Recipe) -> Result<Footprint> {
     ensure!(
         recipe.generator == 1,
         "Unknown generator revision. Keep the stored footprint."
@@ -270,7 +283,15 @@ pub fn review(state: &ProjectState, component: Option<Id>, spec: &Spec) -> Resul
     if limit == 0. {
         out.unknown.push("No board height limit configured".into());
     }
-    let h = crate::library::authoring::length(package.envelope.height + package.envelope.standoff);
+    let (_, model, placement) = crate::mechanical::footprint_model(state, &fp)?;
+    let vertices = || model.solids.iter().flatten().flatten().copied();
+    let h = crate::mechanical::bounds(vertices().map(|v| placement.apply(v)))[1][2];
+    if let Some(m) = crate::mechanical::linked(state, fp.id) {
+        out.changes.push(format!(
+            "Attached STEP {} takes precedence for board checks",
+            m.name
+        ));
+    }
     if limit > 0. && h > limit + 0.00001 {
         out.mechanical
             .push(format!("Mounted height {h:.3} exceeds {limit:.3} mm"));
@@ -390,15 +411,11 @@ pub fn review(state: &ProjectState, component: Option<Id>, spec: &Spec) -> Resul
             .iter()
             .find(|b| b.source_component_id == id)
         {
-            use crate::mechanical::{self, Placement};
+            use crate::mechanical;
             let scene = mechanical::Scene::build(state, None)?;
             let [thickness, _, gap] = scene.rules;
-            let proposed = mechanical::bounds(
-                crate::library::authoring::mesh(&package.envelope)
-                    .into_iter()
-                    .flatten()
-                    .map(|v| Placement::default().mounted(board, thickness, v)),
-            );
+            let proposed =
+                mechanical::bounds(vertices().map(|v| placement.mounted(board, thickness, v)));
             let mut missing = 0;
             for other in scene.parts.iter().filter(|o| o.fitted && o.id != board.id) {
                 if let Some(bounds) = other.bounds {

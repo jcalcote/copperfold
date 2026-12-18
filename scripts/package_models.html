@@ -1,0 +1,70 @@
+<style>
+#models{margin:16px 4vw;background:white;border-radius:10px;padding:14px 18px}
+#models summary{cursor:pointer;font-weight:600;color:#245e83}
+#models select{font:inherit;padding:6px;border:1px solid #ced9e0;border-radius:4px;max-width:100%;margin:14px 8px 14px 0}
+#models button{margin:3px}
+#bodyCanvas{display:block;background:#14283e;max-width:100%;margin:12px auto;border-radius:7px;touch-action:none;cursor:grab}
+#bodyCanvas:active{cursor:grabbing}
+@media print{#models{display:none}}
+</style>
+<details id="models"><summary>3D package models · inspect generated bodies and leads</summary>
+<select id="bodySelect" aria-label="Physical package"></select>
+<button id="bodyIso">Isometric</button><button id="bodyFront">Front</button><button id="bodyTop">Top</button>
+<canvas id="bodyCanvas" width="760" height="360" aria-label="Generated package preview"></canvas>
+<output id="bodySize"></output>
+<p>Drag to rotate. Gold crosses mark pad centers at the mounting face. The white ring marks pin 1. These simplified models use example dimensions.</p>
+</details>
+<script>
+{
+ const models=/*MODELS*/, select=document.getElementById('bodySelect'), canvas=document.getElementById('bodyCanvas');
+ const ctx=canvas.getContext('2d'), w=canvas.width,h=canvas.height,iso=Math.acos(1/Math.sqrt(3));
+ models.forEach(m=>select.add(new Option(m.name)));
+ let yaw=Math.PI/4,tilt=iso;
+ function drawBody(){
+   const {shells,bounds:[lo,hi],pads}=models[select.selectedIndex];
+   const dims=hi.map((x,i)=>x-lo[i]),center=hi.map((x,i)=>500*(x+lo[i]));
+   document.getElementById('bodySize').textContent=dims.map(n=>n.toFixed(3)).join(' × ')+' mm overall · Z '+lo[2].toFixed(3)+' to '+hi[2].toFixed(3)+' mm';
+   const c=Math.cos(yaw),s=Math.sin(yaw),k=Math.cos(tilt),d=Math.sin(tilt);
+   const [X,Y,Z]=dims, scale=.00084*Math.min(w/(X*Math.abs(c)+Y*Math.abs(s)),h/((X*Math.abs(s)+Y*Math.abs(c))*Math.abs(k)+Z*Math.abs(d)));
+   function project(v){
+     const [x,y,z]=v.map((a,i)=>(a-center[i])*scale);
+     return [w/2+c*x-s*y,h/2-k*(s*x+c*y)-d*z,k*z-d*(s*x+c*y)];
+   }
+   const img=ctx.createImageData(w,h),depth=new Float32Array(w*h).fill(-Infinity);
+   // Depth-test each triangle so leads stay behind the case when viewed from above.
+   shells.forEach((shell,i)=>shell.forEach(t=>{
+     const [a,b,c]=t.map(project),[x,y,z]=a;
+     const [bx,by,bz]=b.map((p,j)=>p-a[j]),[cx,cy,cz]=c.map((p,j)=>p-a[j]);
+     const det=bx*cy-by*cx;
+     if(Math.abs(det)<1e-7)return;
+     const nx=by*cz-bz*cy,ny=bz*cx-bx*cz;
+     const light=.48+.52*Math.abs((-.28*nx-.42*ny+.86*det)/Math.hypot(nx,ny,det));
+     const color=(i?[235,163,90]:[153,181,206]).map(v=>v*light);
+     const right=Math.min(w,Math.ceil(Math.max(x,b[0],c[0]))),bottom=Math.min(h,Math.ceil(Math.max(y,b[1],c[1])));
+     for(let row=Math.max(0,Math.floor(Math.min(y,b[1],c[1])));row<bottom;row++){
+       for(let col=Math.max(0,Math.floor(Math.min(x,b[0],c[0])));col<right;col++){
+         const px=col+.5-x,py=row+.5-y,u=(px*cy-py*cx)/det,v=(py*bx-px*by)/det;
+         if(u<0||v<0||u+v>1)continue;
+         const pos=row*w+col, value=z+u*bz+v*cz;
+         if(value<=depth[pos])continue;
+         depth[pos]=value;img.data.set(color,pos*4);img.data[pos*4+3]=255;
+       }
+     }
+   }));
+   ctx.putImageData(img,0,0);
+   pads.forEach((pad,i)=>{
+     const [x,y]=project(pad);
+     ctx.lineWidth=1.5;ctx.strokeStyle='#ffd056';ctx.beginPath();
+     ctx.moveTo(x-5,y);ctx.lineTo(x+5,y);ctx.moveTo(x,y-5);ctx.lineTo(x,y+5);ctx.stroke();
+     if(i===0){ctx.strokeStyle='#fff';ctx.beginPath();ctx.arc(x,y,8,0,Math.PI*2);ctx.stroke();}
+   });
+ }
+ select.onchange=drawBody;
+ canvas.onpointerdown=e=>canvas.setPointerCapture(e.pointerId);
+ canvas.onpointermove=e=>{if(canvas.hasPointerCapture(e.pointerId)){yaw+=e.movementX*.01;tilt+=e.movementY*.01;drawBody();}};
+ for(const [id,a,b] of [['bodyIso',Math.PI/4,iso],['bodyFront',0,Math.PI/2],['bodyTop',0,0]]){
+   document.getElementById(id).onclick=()=>{yaw=a;tilt=b;drawBody();};
+ }
+ drawBody();
+}
+</script>

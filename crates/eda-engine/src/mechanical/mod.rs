@@ -1,9 +1,11 @@
 //! Shared mechanical geometry, expressed in mm. The top face is at z=0.
 mod board;
 mod exchange;
+mod package;
 use crate::library::authoring::{length, mesh};
 use anyhow::{Context, Result, ensure};
 use eda_model::{BoardComponent, Id, ProjectState, schematic::StepModel};
+pub use package::package_model;
 use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, path::Path, sync::Arc};
 pub type V = [f64; 3];
@@ -266,6 +268,45 @@ pub fn linked(s: &ProjectState, fp: Id) -> Option<&StepModel> {
                 .find_map(|o| o.step_model.as_ref())
         })
 }
+pub(crate) fn footprint_model(
+    s: &ProjectState,
+    fp: &eda_model::Footprint,
+) -> Result<(String, Arc<Model>, Placement)> {
+    if let Some(m) = linked(s, fp.id) {
+        return Ok((m.name.clone(), decode(m)?, Placement::parse(&m.placement)?));
+    }
+    if let Some(p) = &fp.details.physical {
+        if p.recipe.body.is_some() {
+            return Ok((
+                "Generated package".into(),
+                Arc::new(package_model(p)?),
+                Placement::default(),
+            ));
+        }
+        return Ok((
+            "Package envelope".into(),
+            Arc::new(Model {
+                solids: vec![mesh(&p.envelope)],
+            }),
+            Placement::default(),
+        ));
+    }
+    let bodies = &s
+        .symbols
+        .symbols
+        .iter()
+        .filter_map(|s| s.import.as_ref())
+        .find(|o| o.footprint_id == fp.id && !o.bodies.is_empty())
+        .context("No 3D body")?
+        .bodies;
+    Ok((
+        "Custom".into(),
+        Arc::new(Model {
+            solids: bodies.iter().map(mesh).collect(),
+        }),
+        Placement::default(),
+    ))
+}
 impl Scene {
     pub fn build(s: &ProjectState, variant: Option<Id>) -> Result<Self> {
         let rules = rules(s);
@@ -306,35 +347,9 @@ impl Scene {
                 bounds: None,
             };
             if fitted {
-                let result = models.entry(fp.id).or_insert_with(|| -> Result<_> {
-                    if let Some(m) = linked(s, fp.id) {
-                        return Ok((m.name.clone(), decode(m)?, Placement::parse(&m.placement)?));
-                    }
-                    if let Some(p) = &fp.details.physical {
-                        return Ok((
-                            "Package envelope".into(),
-                            Arc::new(Model {
-                                solids: vec![mesh(&p.envelope)],
-                            }),
-                            Placement::default(),
-                        ));
-                    }
-                    let bodies = &s
-                        .symbols
-                        .symbols
-                        .iter()
-                        .filter_map(|s| s.import.as_ref())
-                        .find(|o| o.footprint_id == fp.id && !o.bodies.is_empty())
-                        .context("No 3D body")?
-                        .bodies;
-                    Ok((
-                        "Custom".into(),
-                        Arc::new(Model {
-                            solids: bodies.iter().map(mesh).collect(),
-                        }),
-                        Placement::default(),
-                    ))
-                });
+                let result = models
+                    .entry(fp.id)
+                    .or_insert_with(|| footprint_model(s, fp));
                 match result {
                     Err(e) => part.model = e.to_string(),
                     Ok((name, model, p)) => {

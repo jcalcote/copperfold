@@ -1442,3 +1442,12 @@ Workspace formatting, locked build, tests (544 passed, 19 ignored), all-target C
 | KiCad | Existing disposable project and library import tests passed. Preserve explicit lands and process windows. | No Copperfold density, tolerance or override policy inferred from imported pad geometry. |
 
 Locked workspace build, formatting, all-target Clippy with warnings denied, workspace tests (548 passed, 19 ignored), MCP smoke and Atlas checks passed.
+
+### P3 generated package bodies
+
+Linux, 2026-12-18 · [Altium footprint wizard](https://www.altium.com/documentation/altium-designer/components-libraries/creating-pcb-footprint) and [3D bodies](https://www.altium.com/documentation/altium-designer/pcb/3d-bodies). [Scope and deviations](parametric-packaging.md#generated-package-bodies--p3).
+
+- **Design result.** Generic tests checked ten package variants for unchanged lands, closed shells, positive volume and STEP round trips. A bottom-side three-pin terminal block rotated 90° with 0.75 mm standoff survived ECO and native reopen with housing Z −12.85 to −2.35 mm. Tested linked STEP precedence, value edit, restoration and custom copy. MCP exercised SOIC export and radial placement/edit. KiCad CLI 10.0.6 independently read nine generated models on a disposable board and exported all 55 expected solids without the board body. Imported KiCad model references retain the existing asset workflow. No parametric recipe is inferred from a mesh. Existing disposable import tests passed.
+- **Interaction.** Linux X11/Xvfb, disposable Bus Demo. Components → Resistor → Package from dimensions → Axial → Produce 3D / STEP model. Scrolled over preview, dragged to rotate, compared 2D, ISO and Front with pad markers, placed R1 by click, Esc, Save All, reopened and inspected Configure Generic. The 3D preview retained the case and leads. Standalone export tested through the engine and MCP. Native file chooser, PCB panel export gesture, alternate menu/context and shortcut paths, Windows, macOS and live Altium comparison unverified.
+
+Formatting, locked workspace build, all-target Clippy with warnings denied, workspace tests (551 passed, 19 ignored), MCP smoke and Atlas checks passed.

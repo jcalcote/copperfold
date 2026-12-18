@@ -39,6 +39,7 @@ pub(super) struct Browser {
     array_index: usize,
     show_ratings: bool,
     mil: bool,
+    model: mechanical::PackagePreview,
     review: Option<generic::physical::Review>,
     editing: Option<Id>,
     pin: Option<String>,
@@ -49,6 +50,7 @@ impl Browser {
     pub(super) fn edit(&mut self, spec: Spec, id: Option<Id>) {
         self.reselected_order = false;
         self.review = None;
+        self.model = Default::default();
         self.draft = Some(spec);
         self.array_index = 0;
         self.show_ratings = false;
@@ -251,7 +253,17 @@ impl DesktopApp {
                     &part.symbol,
                     spec.mode.iec(self.preferences.iec_symbols),
                 );
-                super::super::library::preview_models(ui, &display, &fp, &mut self.offline.pin);
+                if spec.physical.is_some()
+                    && let Some(m) = eda_engine::mechanical::linked(state, fp.id)
+                {
+                    ui.label(format!(
+                        "Board uses attached STEP {}. This preview shows the generated variant.",
+                        m.name
+                    ));
+                }
+                if !self.offline.model.show(ui, &fp, true) {
+                    super::super::library::preview_models(ui, &display, &fp, &mut self.offline.pin);
+                }
                 let pad = &fp.pads[0];
                 let mm = authoring::length;
                 ui.small(format!(

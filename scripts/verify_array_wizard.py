@@ -32,6 +32,15 @@ def main():
       check(result.textContent.includes(word),'can '+i);
       check(document.querySelectorAll('.canView:not([hidden]) svg').length===1,'can preview');
     }
+    const bodySelect=document.getElementById('bodySelect'), bodyCanvas=document.getElementById('bodyCanvas');
+    check(bodySelect.options.length===16,'body samples');
+    for(let i=0;i<16;i++){
+        bodySelect.selectedIndex=i;bodySelect.onchange();
+        const pixels=bodyCanvas.getContext('2d').getImageData(0,0,bodyCanvas.width,bodyCanvas.height).data;
+        check(pixels.some((v,j)=>j%4===0&&v>65&&v<190),'body render '+i);
+        check(document.getElementById('bodySize').textContent.includes('mm'),'body dimensions');
+    }
+    document.getElementById('bodyFront').click();
     const group=document.getElementById('sizingGroup'), density=document.getElementById('densityLevel');
     for (const [i,width] of [1024,924,824,633,593,553].entries()) {
         group.selectedIndex=Math.floor(i/3);density.selectedIndex=i%3;density.onchange();

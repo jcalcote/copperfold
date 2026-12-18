@@ -1,6 +1,6 @@
 # Parametric component packaging
 
-0.6.0 work in progress · P1 and P1B implemented 2026-12-17. [P2 surface land sizing](#calculated-surface-lands--p2) implemented 2026-12-18. See [additional families](#additional-package-families--p1b--2026-12-17).
+0.6.0 work in progress · P1 and P1B implemented 2026-12-17. [P2 surface land sizing](#calculated-surface-lands--p2) implemented 2026-12-18. See [additional families](#additional-package-families--p1b--2026-12-17). [P3 generated bodies](#generated-package-bodies--p3) implemented 2026-12-18.
 
 ## From schematic to purchasing
 
@@ -96,3 +96,15 @@ Calculated separately with floating-point square roots and final rounding. The R
 | SOIC A | 7326 / 3486 | 1920 × 633 | 5406 | 8326 × 6080 |
 | SOIC B | 6926 / 3686 | 1620 × 593 | 5306 | 7426 × 5580 |
 | SOIC C | 6526 / 3886 | 1320 × 553 | 5206 | 6726 × 5280 |
+
+## Generated package bodies · P3
+
+2026-12-18 · [Altium footprint creation](https://www.altium.com/documentation/altium-designer/components-libraries/creating-pcb-footprint) describes optional 3D/STEP generation, 2D and 3D preview, embedded models and external STEP. [3D bodies](https://www.altium.com/documentation/altium-designer/pcb/3d-bodies) describes placement and standoff. Copperfold embeds the dimensional recipe in the generic footprint and offers explicit export in the same form. Batch creation remains deferred.
+
+1. In Components choose a generic part and its package from dimensions. Enable **Produce 3D / STEP model**. For through-hole parts enter the lead length below the mounting face, including board thickness (default 3 mm, range 0.01–100 mm). Surface contacts use zero. Standoff controls the case above that face independently.
+2. Compare **2D** lands with **3D**. Drag to rotate or reset with Top, Front or ISO. Gold crosses locate pad centers and the ring identifies pad 1. Check the lead span and height against the drawing. Correct invalid dimensions or turn generation off to continue with the envelope alone.
+3. **Save STEP…** writes the standalone part in footprint coordinates. Placement and edits follow the existing generic review and PCB ECO. Generation changes the footprint revision without changing pads, drills or pin mapping. A linked model overrides the generated board model. Removing it restores generation. A custom copy retains standalone STEP geometry.
+
+Use the upper case envelope when available. Radial cans have round legs, axial resistors and diodes have horizontal cylinders with formed leads, and film packages and terminal blocks have rectangular housings. Chip contacts wrap the ends. DIP has flat leads, SOIC has gull wings and QFN includes the exposed pad when specified. These are clearance approximations. Bends are mitred, some contact thicknesses are estimated and case details such as screws and markings are omitted. Verify the manufacturer's drawing before relying on fit.
+
+For MCP set `spec.physical.body` to `{"below_face_um":3000}` for through-hole or `{"below_face_um":0}` for surface mount. `eda.generic_preview` returns `generated_model` with bounds in mm, solid count and optional STEP text requested with `include_step:true`. Requesting STEP without generation fails. Use the same spec with `eda.schematic_put_generic` to place or edit.

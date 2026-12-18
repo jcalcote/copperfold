@@ -331,6 +331,26 @@ pub(super) fn editor(
     if original != r.housing {
         r.source.confirmed = false;
     }
+    ui.horizontal_wrapped(|ui| {
+        let mut enabled = r.body.is_some();
+        let tht = !matches!(r.lands, Lands::Surface { .. });
+        if ui
+            .checkbox(&mut enabled, "Produce 3D / STEP model")
+            .on_hover_text(
+                "Embed the parametric body in this variant. Uncheck to retain the basic envelope.",
+            )
+            .changed()
+        {
+            r.body = enabled.then_some(GeneratedBody {
+                below_face_um: if tht { 3000 } else { 0 },
+            });
+        }
+        if tht && let Some(settings) = &mut r.body {
+            ui.label("Lead below face")
+                .on_hover_text("Measured from the mounting face, including PCB thickness");
+            number(ui, &mut settings.below_face_um, *mil);
+        }
+    });
     ui.collapsing("Package source and verification", |ui| {
         source(ui, &mut r.source)
     });

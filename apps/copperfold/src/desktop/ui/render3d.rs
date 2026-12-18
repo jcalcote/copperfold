@@ -9,6 +9,7 @@ pub(super) struct Camera {
     pub pan: Vec2,
     pub zoom: f64,
     pub perspective: bool,
+    pub embedded: bool,
     pub show: [bool; 5],
     pub selected: Option<Id>,
 }
@@ -20,6 +21,7 @@ impl Default for Camera {
             pan: Vec2::ZERO,
             zoom: 1.,
             perspective: false,
+            embedded: false,
             show: [true; 5],
             selected: None,
         }
@@ -51,6 +53,14 @@ impl Transform {
             * (w as f64 / x.max(span * 0.35)).min(h as f64 / y.max(z).max(span * 0.35));
         let (s, k) = c.yaw.sin_cos();
         let (a, d) = c.tilt.sin_cos();
+        // Embedded previews stay inside the document viewport as they orbit.
+        let scale = if c.embedded {
+            let dx = x * k.abs() + y * s.abs();
+            let dy = (x * s.abs() + y * k.abs()) * d.abs() + z * a.abs();
+            0.85 * c.zoom * (w as f64 / dx.max(0.01)).min(h as f64 / dy.max(0.01))
+        } else {
+            scale
+        };
         Self {
             center,
             origin: [
@@ -337,6 +347,9 @@ pub(super) fn canvas(
                     let d = *delta * scale;
                     if modifiers.ctrl || modifiers.command {
                         zoom += d.y / 32.
+                    } else if c.embedded {
+                        // The enclosing dialog owns wheel scrolling.
+                        continue;
                     } else if modifiers.shift {
                         c.pan.x += (d.y + d.x) * ratio
                     } else {

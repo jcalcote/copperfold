@@ -177,6 +177,8 @@ def render(data):
                      f'<p>Outer span {report["outer_um"]/1000:.3f} · inner gap {report["gap_um"]/1000:.3f} mm</p>'
                      f'<p>Courtyard excess {c["courtyard_um"]/1000:.3f} mm (green)</p></div></div>')
     radial += (ROOT / "scripts/density.html").read_text(encoding="utf8").replace("<!--cases-->", "".join(cases))
+    radial += (ROOT / "scripts/package_models.html").read_text(encoding="utf8").replace(
+        "/*MODELS*/", json.dumps(data["models"],separators=(",",":")).replace("<",r"\u003c"))
     wizard = (ROOT / "scripts/array_wizard.html").read_text(encoding="utf8")
     guides = {g["label"]: g["array"] for g in data["guides"]}
     wizard = wizard.replace("/*GUIDES*/", json.dumps(guides))

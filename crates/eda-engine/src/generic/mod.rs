@@ -100,6 +100,14 @@ impl Family {
         part.footprint = fp;
         part.footprint.details.pad_arrays.clear();
         if let Some(p) = part.footprint.details.physical.take() {
+            if p.recipe.body.is_some() && part.footprint.details.step.is_none() {
+                part.footprint.details.step = Some(eda_model::schematic::StepModel {
+                    name: "generated.step".into(),
+                    placement: String::new(),
+                    contents: crate::mechanical::package_model(&p)?
+                        .package_step(&part.footprint.name)?,
+                });
+            }
             part.symbol.import.as_mut().unwrap().bodies = vec![p.envelope];
         }
         part.alternates.clear();
@@ -419,15 +427,18 @@ pub(crate) fn put(
             "No alternate display mode for this symbol".into(),
         ));
     }
-    let part = spec.part().map_err(err)?;
+    let mut part = spec.part().map_err(err)?;
     let symbol_id = part.symbol.id;
     let selected = spec.footprint().map_err(err)?;
     let fp = selected.id;
     if let Some(recipe) = &spec.physical {
-        if let Some(saved) = state.footprints.footprints.iter().find(|f| f.id == fp)
-            && saved != &selected
-        {
-            return Err(EngineError::LibraryImport("Stored footprint has local changes. Choose a new package revision to regenerate separately.".into()));
+        if let Some(saved) = state.footprints.footprints.iter().find(|f| f.id == fp) {
+            // An attached STEP is a shared override. Editing a value must
+            // neither discard it nor force a new physical package.
+            part.footprint.details.step.clone_from(&saved.details.step);
+            if saved != &part.footprint {
+                return Err(EngineError::LibraryImport("Stored footprint has local changes. Choose a new package revision to regenerate separately.".into()));
+            }
         }
         if let Target::Edit { component_id, .. } = &target
             && !spec.ratings.reviewed

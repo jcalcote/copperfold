@@ -403,7 +403,12 @@ def main():
                 sizing = preview["review"]["sizing"]
                 assert sizing["applied"]["width_um"] == width and sizing["density"] == density
                 assert preview["footprint"]["details"]["physical"]["recipe"] == recipe
+        recipe["body"] = {"below_face_um":0}
+        generated = call("eda.generic_preview", {"spec":dict(family["spec"],physical=recipe),"include_step":True})["generated_model"]
+        assert generated["solids"] == 9 and generated["step"].startswith("ISO-10303-21;")
+        assert abs(generated["bounds_mm"][1][2]-1.75)<.00001
         short, tall, wide = row["physical_presets"]
+        short["body"] = tall["body"] = {"below_face_um":3000}
         can = dict(row["spec"], physical=short, value="470uF")
         can["ratings"]["voltage_mv"] = 25000
         placed_can = variant_call("eda.schematic_put_generic", updated["project_revision"], spec=can,

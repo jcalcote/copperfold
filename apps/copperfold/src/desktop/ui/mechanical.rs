@@ -450,6 +450,7 @@ fn distance(a: V, b: V) -> f64 {
         .sqrt()
 }
 pub(super) struct BodyEditor {
+    generated: PackagePreview,
     fp: Id,
     rev: ProjectRevision,
     pub model: Option<StepModel>,
@@ -463,6 +464,7 @@ impl BodyEditor {
     pub fn new(fp: Id, model: Option<StepModel>, rev: ProjectRevision) -> Self {
         Self {
             fp,
+            generated: Default::default(),
             model,
             rev,
             camera: Camera::default(),
@@ -498,7 +500,10 @@ impl BodyEditor {
         if !self.error.is_empty() {
             ui.colored_label(Color32::LIGHT_RED, &self.error);
         }
-        let Some(m) = &mut self.model else { return };
+        let Some(m) = &mut self.model else {
+            self.generated.show(ui, fp, false);
+            return;
+        };
         ui.label(&m.name);
         let model = match mech::decode(m) {
             Ok(m) => m,
@@ -605,6 +610,7 @@ impl BodyEditor {
                 .map(|t| t.map(|x| p.apply(x)))
                 .collect(),
         };
+        self.camera.embedded = true;
         let r = canvas(
             ui,
             &mut self.camera,
@@ -787,6 +793,123 @@ impl View3d {
     }
 }
 
+#[derive(Default)]
+pub(super) struct PackagePreview {
+    key: Option<Id>,
+    camera: Camera,
+    frame: Option<Frame>,
+    flat: bool,
+    message: String,
+}
+impl PackagePreview {
+    pub fn show(&mut self, ui: &mut egui::Ui, fp: &eda_model::Footprint, allow_flat: bool) -> bool {
+        let Some(package) = fp
+            .details
+            .physical
+            .as_ref()
+            .filter(|p| p.recipe.body.is_some())
+        else {
+            return false;
+        };
+        if self.key != Some(fp.id) {
+            self.frame = None;
+            self.message.clear();
+            self.key = Some(fp.id);
+        }
+        let model = match mech::package_model(package) {
+            Ok(m) => m,
+            Err(e) => {
+                ui.colored_label(Color32::LIGHT_RED, e.to_string());
+                return false;
+            }
+        };
+        ui.horizontal_wrapped(|ui| {
+            if allow_flat {
+                ui.selectable_value(&mut self.flat, true, "2D");
+                ui.selectable_value(&mut self.flat, false, "3D");
+            }
+            if !self.flat {
+                for (name, view) in [("Top", Top), ("Front", Front), ("ISO", Isometric)] {
+                    if ui.button(name).clicked() {
+                        let (yaw, tilt) = view.angles(&self.camera);
+                        self.camera = Camera {
+                            yaw,
+                            tilt,
+                            ..Default::default()
+                        };
+                    }
+                }
+            }
+            if ui.button("Save STEP…").clicked()
+                && let Some(path) = rfd::FileDialog::new()
+                    .add_filter("STEP", &["step", "stp"])
+                    .set_file_name("package.step")
+                    .save_file()
+            {
+                self.message = match model.package_step(&fp.name) {
+                    Ok(data) => match std::fs::write(&path, data) {
+                        Ok(()) => format!("Saved {}", path.display()),
+                        Err(e) => e.to_string(),
+                    },
+                    Err(e) => e.to_string(),
+                };
+            }
+        });
+        if !self.message.is_empty() {
+            ui.label(&self.message);
+        }
+        if self.flat {
+            return false;
+        }
+        let bounds = model.bounds();
+        let [a, b] = bounds;
+        ui.label(format!(
+            "Faceted preview · {:.3} × {:.3} mm · Z {:.3} to {:.3} mm",
+            b[0] - a[0],
+            b[1] - a[1],
+            a[2],
+            b[2]
+        ));
+        let surfaces = model
+            .solids
+            .into_iter()
+            .enumerate()
+            .map(|(i, triangles)| Surface {
+                layer: if i == 0 { Layer::Body } else { Layer::Copper },
+                owner: None,
+                triangles,
+            })
+            .collect::<Vec<_>>();
+        self.camera.embedded = true;
+        let r = canvas(
+            ui,
+            &mut self.camera,
+            &mut self.frame,
+            bounds,
+            &surfaces,
+            Vec2::new(ui.available_width(), 235.),
+            None,
+        );
+        let frame = self.frame.as_ref().unwrap();
+        let paint = ui
+            .painter()
+            .with_clip_rect(r.rect.intersect(ui.clip_rect()));
+        for pad in &fp.pads {
+            let pt = frame.project(r.rect, [length(pad.position.x), length(pad.position.y), 0.]);
+            for axis in [Vec2::X, Vec2::Y] {
+                paint.line_segment(
+                    [pt - axis * 4., pt + axis * 4.],
+                    Stroke::new(1.5, Color32::GOLD),
+                );
+            }
+            if pad.number == "1" {
+                paint.circle_stroke(pt, 7., Stroke::new(1., Color32::WHITE));
+            }
+        }
+        ui.weak("Drag to rotate · gold crosses mark pad centers · ring marks pad 1");
+        true
+    }
+}
 #[cfg(test)]
 mod orientation_tests {
     use super::*;
