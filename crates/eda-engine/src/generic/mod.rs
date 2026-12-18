@@ -243,8 +243,9 @@ impl Spec {
     pub fn footprint(&self) -> Result<eda_model::Footprint> {
         if let Some(p) = &self.physical {
             ensure!(
-                self.family == "electro" && self.arrays.is_empty(),
-                "Radial can requires a polarized electrolytic and no raw pad arrays"
+                self.arrays.is_empty()
+                    && family(&self.family).is_some_and(|f| f.accepts(&p.housing)),
+                "Incompatible physical package, pin count or raw pad arrays"
             );
             return physical::generate(p);
         }
@@ -670,7 +671,7 @@ impl Spec {
     ) -> Result<()> {
         use eda_model::schematic::ResistorMount;
         ensure!(
-            self.arrays.is_empty(),
+            self.arrays.is_empty() && self.physical.is_none(),
             "Verify custom land patterns manually"
         );
         ensure!(

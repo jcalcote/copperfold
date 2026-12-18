@@ -63,12 +63,20 @@ pub struct RadialCan {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "family", rename_all = "snake_case")]
 pub enum Housing {
-    RadialCan(RadialCan),
+    RadialCan(Box<RadialCan>),
+    Pattern(Pattern),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "method", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Lands {
+    /// Explicit copper dimensions. Span is measured between opposing land centers.
+    Surface {
+        span_um: u32,
+        length_um: u32,
+        width_um: u32,
+        exposed_um: u32,
+    },
     Calculated {
         diametral_allowance_um: u32,
         annular_ring_um: u32,
@@ -97,23 +105,30 @@ pub struct Recipe {
 }
 impl Recipe {
     pub fn radial(diameter: u32, height: u32) -> Self {
-        Self {
-            generator: 1,
-            designation: "Radial".into(),
-            revision: "1".into(),
-            source: Source::default(),
-            housing: Housing::RadialCan(RadialCan {
+        Self::new(
+            "Radial".into(),
+            Housing::RadialCan(Box::new(RadialCan {
                 diameter: Dimension::nominal(diameter),
                 height: Dimension::nominal(height),
                 standoff: Dimension::nominal(0),
                 pitch: Dimension::nominal(5000),
                 lead: Dimension::nominal(600),
                 positive_right: false,
-            }),
-            lands: Lands::Calculated {
+            })),
+            Lands::Calculated {
                 diametral_allowance_um: 300,
                 annular_ring_um: 400,
             },
+        )
+    }
+    pub fn new(designation: String, housing: Housing, lands: Lands) -> Self {
+        Self {
+            generator: 1,
+            designation,
+            revision: "1".into(),
+            source: Source::default(),
+            housing,
+            lands,
             courtyard_um: 250,
             silk_clearance_um: 200,
         }
@@ -135,6 +150,8 @@ pub struct Terminal {
 #[serde(tag = "shape", rename_all = "snake_case")]
 pub enum TerminalShape {
     RoundLead { diameter_um: u32 },
+    FlatLead { width_um: u32, thickness_um: u32 },
+    Contact { width_um: u32, depth_um: u32 },
 }
 
 /// A frozen package revision. The owning footprint supplies the stable ID
@@ -144,4 +161,78 @@ pub struct PhysicalPackage {
     pub recipe: Recipe,
     pub envelope: Body3d,
     pub terminals: Vec<Terminal>,
+}
+
+/// The dimension set is checked against the package kind before use. Keys are
+/// ordered so JSON field order cannot affect a regenerated variant's identity.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Pattern {
+    pub kind: Kind,
+    /// Perimeter pins only. The exposed pad is numbered pins + 1.
+    pub pins: u16,
+    pub dimensions: std::collections::BTreeMap<Measure, Dimension>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    Axial,
+    AxialDiode,
+    Film,
+    Chip,
+    Terminal,
+    Dip,
+    Soic,
+    Qfn,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Measure {
+    Width,
+    Depth,
+    Diameter,
+    Height,
+    Standoff,
+    Pitch,
+    Span,
+    Lead,
+    Thickness,
+    ContactLength,
+    Front,
+    Exposed,
+}
+impl Measure {
+    pub fn label(self) -> &'static str {
+        use Measure::*;
+        match self {
+            Width => "Body X",
+            Depth => "Body Y",
+            Diameter => "Body diameter",
+            Height => "Body height",
+            Standoff => "Standoff",
+            Pitch => "Pin pitch",
+            Span => "Terminal span",
+            Lead => "Lead width / Ø",
+            Thickness => "Lead thickness",
+            ContactLength => "Contact length",
+            Front => "Row to front",
+            Exposed => "Exposed side",
+        }
+    }
+}
+
+impl TerminalShape {
+    /// Minimum circumscribed diameter before adding diametral allowance.
+    pub fn lead_diameter(&self) -> Option<u32> {
+        match *self {
+            Self::RoundLead { diameter_um } => Some(diameter_um),
+            Self::FlatLead {
+                width_um,
+                thickness_um,
+            } => Some((width_um as f64).hypot(thickness_um as f64).ceil() as u32),
+            Self::Contact { .. } => None,
+        }
+    }
 }

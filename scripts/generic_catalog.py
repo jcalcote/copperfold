@@ -144,6 +144,24 @@ def render(data):
         f'<div class="canView" hidden data-d="{p["recipe"]["housing"]["diameter"]["nominal_um"]/1000}" '
         f'data-h="{p["recipe"]["housing"]["height"]["nominal_um"]/1000}">{footprint(p)}</div>'
         for p in data["radial"]))
+    options, views = [], []
+    for item in data["physical"]:
+        recipe, body = item["recipe"], item["envelope"]
+        label = f'{item["family"]} · {recipe["designation"]}'
+        options.append(f'<option>{escape(label)}</option>')
+        height = (body["height"]+body["standoff"])*.00254/1000
+        fields = recipe["housing"]["dimensions"]
+        dims = "".join(f'<tr><td>{k.replace("_", " ").title()}</td><td>{d["nominal_um"]/1000:g}</td></tr>'
+                       for k,d in fields.items())
+        _,_,_,w,h,drill,_ = item["pads"][0]
+        land = f'{w*.00254/1000:.3f} × {h*.00254/1000:.3f} mm'
+        hole = f'Ø {drill*.00254/1000:.3f} mm' if drill else 'SMD'
+        views.append(f'<div class="physicalView" hidden data-height="{height:.3f}">'
+                     f'<div class="landView">{footprint(item)}</div><div><strong>{escape(item["name"])}</strong>'
+                     f'<p>{len(item["pads"])} pads · land 1 {land} · {hole} · {len(item["windows"])} paste windows</p>'
+                     f'<table><caption>Nominal dimensions (mm)</caption>{dims}</table></div></div>')
+    radial += (ROOT / "scripts/physical_packages.html").read_text(encoding="utf8").replace(
+        "<!--choices-->", "".join(options)).replace("<!--views-->", "".join(views))
     wizard = (ROOT / "scripts/array_wizard.html").read_text(encoding="utf8")
     guides = {g["label"]: g["array"] for g in data["guides"]}
     wizard = wizard.replace("/*GUIDES*/", json.dumps(guides))

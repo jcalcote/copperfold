@@ -229,32 +229,7 @@ pub fn generate(p: &Package) -> Result<LibraryPart> {
             if p.exposed_um > 0 {
                 let size = u(p.exposed_um);
                 insert(None, 0, 0, size, size);
-                ensure!(
-                    (1..=12).contains(&p.windows) && p.web_um > 0,
-                    "Use 1–12 windows per axis and a positive web"
-                );
-                let ep = f.pads.last_mut().unwrap();
-                ep.process = Some(PadProcess {
-                    mask: Aperture::Land,
-                    paste: Aperture::Closed,
-                });
-                let web = u(p.web_um);
-                let cell = (size - web) / i64::from(p.windows);
-                let opening = cell - web;
-                ensure!(opening > 0, "Reduce paste web or window count");
-                let center = |i: u8| (2 * i64::from(i) + 1 - i64::from(p.windows)) * cell / 2;
-                for i in 0..p.windows {
-                    for j in 0..p.windows {
-                        f.process_windows.push(ProcessWindow {
-                            mask: false,
-                            paste: true,
-                            position: Point::new(center(i), center(j)),
-                            width: opening,
-                            height: opening,
-                            radius: 0,
-                        });
-                    }
-                }
+                exposed_windows(f, size, p.windows, p.web_um)?;
             }
         }
     }
@@ -297,4 +272,39 @@ pub fn generate(p: &Package) -> Result<LibraryPart> {
     });
     lib::validate(&part)?;
     Ok(part)
+}
+
+pub(crate) fn exposed_windows(
+    f: &mut eda_model::Footprint,
+    size: i64,
+    windows: u8,
+    web_um: u32,
+) -> Result<()> {
+    ensure!(
+        (1..=12).contains(&windows) && web_um > 0,
+        "Use 1–12 windows per axis and a positive web"
+    );
+    let ep = f.pads.last_mut().unwrap();
+    ep.process = Some(PadProcess {
+        mask: Aperture::Land,
+        paste: Aperture::Closed,
+    });
+    let web = eda_model::stack::native_um(web_um);
+    let cell = (size - web) / i64::from(windows);
+    let opening = cell - web;
+    ensure!(opening > 0, "Reduce paste web or window count");
+    let center = |i: u8| (2 * i64::from(i) + 1 - i64::from(windows)) * cell / 2;
+    for i in 0..windows {
+        for j in 0..windows {
+            f.process_windows.push(ProcessWindow {
+                mask: false,
+                paste: true,
+                position: Point::new(center(i), center(j)),
+                width: opening,
+                height: opening,
+                radius: 0,
+            });
+        }
+    }
+    Ok(())
 }

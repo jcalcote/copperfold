@@ -76,6 +76,7 @@ families! {
 "optotriac","Optotriac","U","Optotriac","A K NC NC MT1 MT2","DIP6","box";
 }
 "Analog and power"{
+"qfn","Generic QFN IC","U","QFN","*","QFN16","box";
 "555","555 timer","U","NE555","GND TRIG OUT RESET CTRL THR DIS VCC","DIP8 SOIC8","box";
 "opamp","Operational amplifier","U","Op amp","NC IN- IN+ V- NC OUT V+ NC","DIP8 SOIC8","amp";
 "dualamp","Dual operational amplifier","U","LM358","OUT1 IN1- IN1+ V- IN2+ IN2- OUT2 V+","DIP8 SOIC8","box";

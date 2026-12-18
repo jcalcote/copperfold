@@ -56,13 +56,26 @@ fn source(ui: &mut egui::Ui, s: &mut Source) {
     });
 }
 
-pub(super) fn editor(ui: &mut egui::Ui, r: &mut Recipe, mil: &mut bool, state: &ProjectState) {
+pub(super) fn editor(
+    ui: &mut egui::Ui,
+    r: &mut Recipe,
+    mil: &mut bool,
+    state: &ProjectState,
+    family: &generic::Family,
+    presets: Vec<Recipe>,
+) {
     ui.horizontal_wrapped(|ui| {
-        ui.strong("Radial electrolytic");
-        for (name, preset) in ["10 × 12.5", "10 × 20", "12.5 × 12.5"]
-            .into_iter()
-            .zip(Recipe::examples())
-        {
+        ui.strong(if family.key == "electro" {
+            "Radial electrolytic"
+        } else {
+            "Examples"
+        });
+        for (i, preset) in presets.into_iter().enumerate() {
+            let name = if family.key == "electro" {
+                ["10 × 12.5", "10 × 20", "12.5 × 12.5"][i]
+            } else {
+                &preset.designation
+            };
             if ui
                 .small_button(name)
                 .on_hover_text("Load example dimensions in mm, discarding draft changes")
@@ -82,7 +95,9 @@ pub(super) fn editor(ui: &mut egui::Ui, r: &mut Recipe, mil: &mut bool, state: &
         ui.menu_button("Project variants", |ui| {
             let mut found = false;
             for fp in &state.footprints.footprints {
-                if let Some(p) = &fp.details.physical {
+                if let Some(p) = &fp.details.physical
+                    && family.accepts(&p.recipe.housing)
+                {
                     found = true;
                     if ui
                         .button(&fp.name)
@@ -99,19 +114,62 @@ pub(super) fn editor(ui: &mut egui::Ui, r: &mut Recipe, mil: &mut bool, state: &
             }
         });
     });
-    let Housing::RadialCan(c) = &mut r.housing;
-    egui::Grid::new("case").striped(true).show(ui, |ui| {
-        for t in ["Dimension", "Minimum", "Nominal", "Maximum", "Source"] {
-            ui.strong(t);
-        }
-        ui.end_row();
-        for (name, d) in [
+    let original = r.housing.clone();
+    let fields: Vec<_> = match &mut r.housing {
+        Housing::RadialCan(c) => vec![
             ("Diameter", &mut c.diameter),
             ("Case height", &mut c.height),
             ("Standoff", &mut c.standoff),
             ("Lead pitch", &mut c.pitch),
             ("Lead diameter", &mut c.lead),
-        ] {
+        ],
+        Housing::Pattern(p) => {
+            ui.horizontal_wrapped(|ui| match p.kind {
+                Kind::Terminal => {
+                    ui.label("Poles");
+                    ui.add(egui::DragValue::new(&mut p.pins).range(2..=64));
+                    ui.weak("Adjust body X to fit. Front is −Y.");
+                }
+                Kind::Qfn => {
+                    ui.label("Pins per side");
+                    let mut side = p.pins / 4;
+                    if ui
+                        .add(egui::DragValue::new(&mut side).range(2..=32))
+                        .changed()
+                    {
+                        p.pins = side * 4;
+                    }
+                    ui.weak(format!(
+                        "EP = pin {} · 2 × 2 paste windows",
+                        u32::from(p.pins) + 1
+                    ));
+                }
+                Kind::AxialDiode => {
+                    ui.weak("Pin 1 is the cathode. Pitch is the formed lead spacing.");
+                }
+                Kind::Axial => {
+                    ui.weak("Pitch is the formed lead spacing.");
+                }
+                Kind::Dip | Kind::Soic => {
+                    ui.weak(format!(
+                        "{} pins · terminal span between row centers",
+                        p.pins
+                    ));
+                }
+                _ => {}
+            });
+            p.dimensions
+                .iter_mut()
+                .map(|(k, v)| (k.label(), v))
+                .collect()
+        }
+    };
+    egui::Grid::new("case").striped(true).show(ui, |ui| {
+        for t in ["Dimension", "Minimum", "Nominal", "Maximum", "Source"] {
+            ui.strong(t);
+        }
+        ui.end_row();
+        for (name, d) in fields {
             let old = d.clone();
             ui.label(name);
             let initial = d.nominal_um.or(d.max_um).or(d.min_um).unwrap_or_default();
@@ -160,14 +218,38 @@ pub(super) fn editor(ui: &mut egui::Ui, r: &mut Recipe, mil: &mut bool, state: &
         }
     });
     ui.horizontal(|ui| {
-        ui.checkbox(&mut c.positive_right, "Pad 1 (+) on right");
+        if let Housing::RadialCan(c) = &mut r.housing {
+            ui.checkbox(&mut c.positive_right, "Pad 1 (+) on right");
+        }
         ui.label("Courtyard");
         number(ui, &mut r.courtyard_um, *mil);
         ui.label("Silk gap");
         number(ui, &mut r.silk_clearance_um, *mil);
     });
     ui.horizontal_wrapped(|ui| {
+        if let Lands::Surface {
+            span_um,
+            length_um,
+            width_um,
+            exposed_um,
+        } = &mut r.lands
+        {
+            for (name, value) in [
+                ("Land span", span_um),
+                ("Length", length_um),
+                ("Width", width_um),
+            ] {
+                ui.label(name);
+                number(ui, value, *mil);
+            }
+            if matches!(&r.housing,Housing::Pattern(p) if p.kind==Kind::Qfn) {
+                ui.label("EP side");
+                number(ui, exposed_um, *mil);
+            }
+            return;
+        }
         let mut i = match r.lands {
+            Lands::Surface { .. } => unreachable!(),
             Lands::Calculated { .. } => 0,
             Lands::Manufacturer { .. } => 1,
             Lands::Custom { .. } => 2,
@@ -198,6 +280,7 @@ pub(super) fn editor(ui: &mut egui::Ui, r: &mut Recipe, mil: &mut bool, state: &
             };
         }
         let (a, b, x, y) = match &mut r.lands {
+            Lands::Surface { .. } => unreachable!(),
             Lands::Calculated {
                 diametral_allowance_um,
                 annular_ring_um,
@@ -221,6 +304,9 @@ pub(super) fn editor(ui: &mut egui::Ui, r: &mut Recipe, mil: &mut bool, state: &
         ui.label(b);
         number(ui, y, *mil);
     });
+    if original != r.housing {
+        r.source.confirmed = false;
+    }
     ui.collapsing("Package source and verification", |ui| {
         source(ui, &mut r.source)
     });

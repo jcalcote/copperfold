@@ -1,4 +1,4 @@
-mod radial;
+mod physical;
 use super::*;
 use eda_engine::{
     generic::{self, Spec, Target},
@@ -161,12 +161,21 @@ impl DesktopApp {
                         spec.arrays.clear();
                     }
                 });
-                if family.key == "electro" && spec.arrays.is_empty() {
+                if spec.arrays.is_empty() {
+                    let presets = family.physical_presets();
                     if let Some(recipe) = spec.physical.as_mut() {
-                        radial::editor(ui, recipe, &mut self.offline.mil, state);
-                    } else if ui.button("Radial package from dimensions…").clicked() {
-                        spec.physical =
-                            Some(Box::new(eda_model::physical::Recipe::radial(10000, 12500)));
+                        physical::editor(ui, recipe, &mut self.offline.mil, state, family, presets);
+                    } else if !presets.is_empty()
+                        && ui
+                            .button(if family.key == "electro" {
+                                "Radial package from dimensions…"
+                            } else {
+                                "Package from dimensions…"
+                            })
+                            .clicked()
+                    {
+                        let recipe = family.physical_example(&spec.package).unwrap();
+                        spec.physical = Some(Box::new(recipe));
                     }
                 }
                 if !spec.arrays.is_empty() {
@@ -337,7 +346,7 @@ impl DesktopApp {
                     let r = &mut spec.ratings;
                     ui.horizontal(|ui| {
                         ui.strong("Ordering · optional");
-                        if family.key == "r" && spec.arrays.is_empty() {
+                        if family.key == "r" && spec.arrays.is_empty() && spec.physical.is_none() {
                             resolve = ui.button("Match resistor…").clicked();
                         }
                     });
@@ -384,7 +393,7 @@ impl DesktopApp {
                         }
                     }
                     if let Some(check) = &self.offline.review {
-                        radial::review(ui, check);
+                        physical::review(ui, check);
                     }
                 }
                 let r = &mut spec.ratings;

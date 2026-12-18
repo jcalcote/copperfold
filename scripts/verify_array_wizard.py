@@ -32,9 +32,19 @@ def main():
       check(result.textContent.includes(word),'can '+i);
       check(document.querySelectorAll('.canView:not([hidden]) svg').length===1,'can preview');
     }
+    const physical=document.getElementById('physicalChoice');
+    check(physical.options.length===13,'package sample count');
+    for (const [i,label] of [...physical.options].entries()){
+        physical.selectedIndex=i; physical.onchange();
+        const view=document.querySelectorAll('.physicalView:not([hidden])');
+        check(view.length===1 && view[0].querySelector('svg') && view[0].textContent.includes(label.text.split(' · ')[1]),label.text);
+    }
+    const limit=document.getElementById('physicalLimit');
+    limit.value=.5;limit.oninput();
+    check(document.getElementById('physicalResult').textContent.includes('Exceeds'),'physical height check');
     check(document.querySelectorAll('article.package:not([hidden]) svg').length===8,'package examples');
     const visible=()=>[...document.querySelectorAll('article.pattern:not([hidden])')];
-    check(visible().length===21,'footprint group count');
+    check(visible().length===22,'footprint group count');
     const row=document.getElementById('Row2').closest('article');
     check(row===document.getElementById('Row20').closest('article'),'shared header card');
     const sizes=row.querySelector('select');

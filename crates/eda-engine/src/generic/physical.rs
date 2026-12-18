@@ -1,7 +1,9 @@
-//! Dimension-driven radial packages. No IPC compliance is implied by the
+//! Dimension-driven packages. No IPC compliance is implied by the
 //! editable diametral allowance and annular ring policy.
 use super::*;
+mod pattern;
 use eda_model::{Footprint, physical::*, schematic::Body3d, stack::native_um};
+pub(super) use pattern::perimeter;
 
 fn check_source(s: &Source) -> Result<()> {
     ensure!(
@@ -30,8 +32,7 @@ pub fn generate(recipe: &Recipe) -> Result<Footprint> {
         "Enter a short package designation and revision"
     );
     check_source(&recipe.source)?;
-    let Housing::RadialCan(c) = &recipe.housing;
-    for (name, d) in measurements(c) {
+    for (name, d) in measurements(&recipe.housing) {
         ensure!(
             d.ordered()
                 && [d.min_um, d.nominal_um, d.max_um]
@@ -44,6 +45,10 @@ pub fn generate(recipe: &Recipe) -> Result<Footprint> {
             check_source(s)?;
         }
     }
+    let c = match &recipe.housing {
+        Housing::Pattern(p) => return pattern::generate_pattern(recipe, p),
+        Housing::RadialCan(c) => c,
+    };
     let diameter = c
         .diameter
         .upper()
@@ -68,34 +73,7 @@ pub fn generate(recipe: &Recipe) -> Result<Footprint> {
         pitch > lead && pitch + lead <= diameter,
         "Check lead spacing against case diameter"
     );
-    let (hole, land) = match recipe.lands {
-        Lands::Calculated {
-            diametral_allowance_um: a,
-            annular_ring_um: r,
-        } => {
-            ensure!(a <= 50000 && r <= 50000, "Check allowance and ring");
-            let hole = lead + a;
-            (hole, hole + 2 * r)
-        }
-        Lands::Custom {
-            finished_hole_um,
-            land_um,
-        } => (finished_hole_um, land_um),
-        Lands::Manufacturer {
-            finished_hole_um,
-            land_um,
-        } => {
-            ensure!(
-                !recipe.source.document.trim().is_empty(),
-                "Identify the manufacturer's land drawing"
-            );
-            (finished_hole_um, land_um)
-        }
-    };
-    ensure!(
-        hole > lead,
-        "Finished hole must clear the specified lead diameter"
-    );
+    let (hole, land) = through_lands(recipe, lead)?;
     let array = PadArray {
         columns: 2,
         pitch_x_um: pitch,
@@ -114,11 +92,7 @@ pub fn generate(recipe: &Recipe) -> Result<Footprint> {
         }),
         ..Default::default()
     };
-    let key = format!(
-        "physical-v1-{:x}",
-        Sha256::digest(serde_json::to_vec(recipe)?)
-    );
-    let mut fp = arrays::materialize_keyed(&[array], None, Some(key))?;
+    let mut fp = materialize(recipe, &[array])?;
     fp.name = format!(
         "{} D{:.3} H{:.3} P{:.3} mm · {}",
         recipe.designation,
@@ -153,14 +127,56 @@ pub fn generate(recipe: &Recipe) -> Result<Footprint> {
     Ok(fp)
 }
 
-pub fn measurements(c: &RadialCan) -> [(&'static str, &Dimension); 5] {
-    [
-        ("Diameter", &c.diameter),
-        ("Case height", &c.height),
-        ("Standoff", &c.standoff),
-        ("Lead pitch", &c.pitch),
-        ("Lead diameter", &c.lead),
-    ]
+fn materialize(recipe: &Recipe, arrays: &[PadArray]) -> Result<Footprint> {
+    let key = format!(
+        "physical-v1-{:x}",
+        Sha256::digest(serde_json::to_vec(recipe)?)
+    );
+    arrays::materialize_keyed(arrays, None, Some(key))
+}
+fn through_lands(recipe: &Recipe, lead: u32) -> Result<(u32, u32)> {
+    let (hole, land) = match recipe.lands {
+        Lands::Surface { .. } => anyhow::bail!("Through-hole package requires drilled lands"),
+        Lands::Calculated {
+            diametral_allowance_um: a,
+            annular_ring_um: r,
+        } => {
+            ensure!(a <= 50000 && r <= 50000, "Check allowance and ring");
+            let hole = lead + a;
+            (hole, hole + 2 * r)
+        }
+        Lands::Custom {
+            finished_hole_um,
+            land_um,
+        } => (finished_hole_um, land_um),
+        Lands::Manufacturer {
+            finished_hole_um,
+            land_um,
+        } => {
+            ensure!(
+                !recipe.source.document.trim().is_empty(),
+                "Identify the manufacturer's land drawing"
+            );
+            (finished_hole_um, land_um)
+        }
+    };
+    ensure!(
+        hole > lead,
+        "Finished hole must clear the specified lead diameter"
+    );
+    Ok((hole, land))
+}
+pub fn measurements(h: &Housing) -> Vec<(&'static str, &Dimension)> {
+    match h {
+        Housing::Pattern(p) => p.dimensions.iter().map(|(k, d)| (k.label(), d)).collect(),
+        Housing::RadialCan(c) => vec![
+            ("Diameter", &c.diameter),
+            ("Case height", &c.height),
+            ("Standoff", &c.standoff),
+            ("Lead pitch", &c.pitch),
+            ("Lead diameter", &c.lead),
+        ],
+    }
 }
 
 #[derive(Default, Serialize)]
@@ -178,11 +194,11 @@ pub fn review(state: &ProjectState, component: Option<Id>, spec: &Spec) -> Resul
         .physical
         .as_ref()
         .context("Choose a physical package")?;
-    let Housing::RadialCan(c) = &package.recipe.housing;
+    let housing = &package.recipe.housing;
     let mut out = Review::default();
     let mut no_limit = Vec::new();
     let mut unverified = Vec::new();
-    for (name, d) in measurements(c) {
+    for (name, d) in measurements(housing) {
         if d.max_um.is_none() {
             no_limit.push(name);
         }
@@ -204,18 +220,39 @@ pub fn review(state: &ProjectState, component: Option<Id>, spec: &Spec) -> Resul
                 .push(format!("{heading} · {}", fields.join(", ")));
         }
     }
-    let pitch = c.pitch.nominal_um.context("Missing nominal lead pitch")?;
-    let lead = c.lead.upper().context("Missing lead diameter")?;
-    if [c.pitch.min_um, c.pitch.max_um]
-        .into_iter()
-        .flatten()
-        .any(|v| native_um(v.abs_diff(pitch) + lead) > fp.pads[0].drill)
-    {
-        out.mechanical.push(
-            "Lead pitch tolerance exceeds available hole clearance · review lead forming".into(),
-        );
+    if let Some(lead) = package.terminals[0].shape.lead_diameter() {
+        // Opposite endpoints see half the total span error. Compare the full
+        // span error to the diametral clearance, including both axes for DIP.
+        let deviation = |d: &Dimension| {
+            let nominal = d.nominal_um.unwrap_or_default();
+            [d.min_um, d.max_um]
+                .into_iter()
+                .flatten()
+                .map(|v| v.abs_diff(nominal))
+                .max()
+                .unwrap_or(0)
+        };
+        let error = match housing {
+            Housing::RadialCan(c) => deviation(&c.pitch),
+            Housing::Pattern(p) => {
+                let along = deviation(&p.dimensions[&Measure::Pitch]);
+                if p.kind == Kind::Dip {
+                    f64::from(along * u32::from(p.pins / 2 - 1))
+                        .hypot(f64::from(deviation(&p.dimensions[&Measure::Span])))
+                        .ceil() as u32
+                } else {
+                    along * u32::from(p.pins - 1)
+                }
+            }
+        };
+        if native_um(lead + error) > fp.pads[0].drill {
+            out.mechanical.push(
+                "Lead pitch tolerance exceeds available hole clearance · review lead forming"
+                    .into(),
+            );
+        }
     }
-    if spec.ratings.voltage_mv == 0 {
+    if spec.ratings.voltage_mv == 0 && matches!(spec.family.as_str(), "electro" | "c" | "film") {
         out.unknown.push("Rated voltage unknown".into());
     }
     let limit = crate::mechanical::rules(state)[1];
@@ -236,8 +273,27 @@ pub fn review(state: &ProjectState, component: Option<Id>, spec: &Spec) -> Resul
             .context("Unknown component")?;
         let old = Spec::from_component(state, part).context("Choose a generic component")?;
         ensure!(old.family == spec.family, "Different component family");
-        if crate::simulation::passive(&old.value)? != crate::simulation::passive(&spec.value)? {
-            out.electrical.push("Capacitance differs".into());
+        if matches!(spec.family.as_str(), "c" | "film" | "electro" | "r") {
+            if crate::simulation::passive(&old.value)? != crate::simulation::passive(&spec.value)? {
+                out.electrical.push(
+                    if spec.family == "r" {
+                        "Resistance differs"
+                    } else {
+                        "Capacitance differs"
+                    }
+                    .into(),
+                );
+            }
+        } else if old.value != spec.value {
+            out.electrical.push("Component value differs".into());
+        }
+        if spec.ratings.power_mw < old.ratings.power_mw {
+            out.electrical
+                .push("Power rating reduced or unspecified".into());
+        }
+        if spec.ratings.current_ma < old.ratings.current_ma {
+            out.electrical
+                .push("Current rating reduced or unspecified".into());
         }
         if spec.ratings.voltage_mv < old.ratings.voltage_mv {
             out.electrical
@@ -260,21 +316,43 @@ pub fn review(state: &ProjectState, component: Option<Id>, spec: &Spec) -> Resul
                 out.changes
                     .push("New project footprint variant · review ECO".into());
             }
+            if prior.pads.len() != fp.pads.len() {
+                out.changes
+                    .push("Pin count changed · replace component".into());
+            } else if prior
+                .pads
+                .iter()
+                .zip(&fp.pads)
+                .any(|(a, b)| a.position != b.position || a.number != b.number)
+            {
+                out.changes.push(
+                    "Pitch changed or pad positions differ · replace footprint and check routing"
+                        .into(),
+                );
+            }
             if prior
                 .pads
-                .first()
-                .is_some_and(|p| p.drill <= native_um(lead))
+                .iter()
+                .zip(&fp.pads)
+                .any(|(a, b)| (a.drill == 0) != (b.drill == 0))
             {
+                out.changes
+                    .push("Mounting technology changed · review holes and routing".into());
+            }
+            if prior.pads.iter().zip(&package.terminals).any(|(pad, t)| {
+                pad.drill > 0
+                    && t.shape
+                        .lead_diameter()
+                        .is_some_and(|v| pad.drill <= native_um(v))
+            }) {
                 out.mechanical
                     .push("Lead does not clear existing hole".into());
             }
             if let Some(p) = &prior.details.physical {
-                let Housing::RadialCan(prev) = &p.recipe.housing;
-                if c.pitch.nominal_um != prev.pitch.nominal_um {
-                    out.changes
-                        .push("Pitch changed · replace footprint and check routing".into());
-                }
-                if c.positive_right != prev.positive_right {
+                if let (Housing::RadialCan(c), Housing::RadialCan(prev)) =
+                    (housing, &p.recipe.housing)
+                    && c.positive_right != prev.positive_right
+                {
                     out.electrical
                         .push("Polarity reversed · verify pad 1 (+) and pad 2 (−)".into());
                 }

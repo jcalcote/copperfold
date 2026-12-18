@@ -125,7 +125,7 @@ SPST, SPDT and DPDT generic relays use the [magnetic symbol](#magnetic-symbols--
 ## Footprint Wizard
 See the [0.4.0 and 0.5.0 wizard milestones](../plans/footprint-wizards.md) for planned extensions and acceptance checks.
 
-Implemented 2026-12-16. [Design rationale and Altium references](../adr/0034-generic-pad-arrays.md). All 61 stock patterns can seed the wizard. The 213 catalog combinations count presets only.
+Implemented 2026-12-16. [Design rationale and Altium references](../adr/0034-generic-pad-arrays.md). The initial 61 stock patterns and 213 catalog combinations counted presets only. P1B adds a QFN16 stock pattern and [dimension-driven physical variants](parametric-packaging.md) outside the raw array editor.
 
 1. Open **Components → Generic Components → Pin header → Footprint Wizard**. Set Columns to 5, Rows to 2, both pitches to 2.54 mm and numbering to **By column**. Inspect pins 1, 3, 5, 7, 9 along the top. Selecting a pad highlights its pin. The pitch shortcuts change both spacings without resizing the land or drill.
 2. Choose **+ Array** to add a bank. Adjust the center, first designator and increment. One column and one row give a single pad. A non-plated hole bank adds mechanical holes without adding pins. SOT-23 variants use two banks. **Remove** drops the current bank. **Use standard package** drops the draft arrays. Cancel or Esc leaves the project unchanged.

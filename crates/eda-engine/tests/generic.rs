@@ -1767,17 +1767,25 @@ fn radial_checks_limits_drill_pitch_and_polarity() {
         finished_hole_um: 900,
         land_um: 1700,
     };
-    let Housing::RadialCan(c) = &mut r.housing;
+    let Housing::RadialCan(c) = &mut r.housing else {
+        unreachable!()
+    };
     c.lead.max_um = Some(950);
     assert!(generic::physical::generate(&r).is_err());
-    let Housing::RadialCan(c) = &mut r.housing;
+    let Housing::RadialCan(c) = &mut r.housing else {
+        unreachable!()
+    };
     c.lead.max_um = Some(550);
     assert!(generic::physical::generate(&r).is_err());
-    let Housing::RadialCan(c) = &mut r.housing;
+    let Housing::RadialCan(c) = &mut r.housing else {
+        unreachable!()
+    };
     c.lead.max_um = Some(650);
     c.standoff.nominal_um = None;
     assert!(generic::physical::generate(&r).is_err());
-    let Housing::RadialCan(c) = &mut r.housing;
+    let Housing::RadialCan(c) = &mut r.housing else {
+        unreachable!()
+    };
     c.standoff.max_um = Some(500);
     c.pitch = Dimension::nominal(7500);
     c.positive_right = true;
@@ -1816,7 +1824,9 @@ fn radial_drawing_history_and_tolerances_are_preserved() {
         confirmed: true,
         ..Default::default()
     };
-    let Housing::RadialCan(can) = &mut recipe.housing;
+    let Housing::RadialCan(can) = &mut recipe.housing else {
+        unreachable!()
+    };
     can.pitch.min_um = Some(4500);
     can.pitch.max_um = Some(5250);
     can.lead.max_um = Some(650);
@@ -1865,4 +1875,280 @@ fn radial_drawing_history_and_tolerances_are_preserved() {
     assert_eq!(*f, generic::physical::generate(&recipe).unwrap());
     recipe.revision = "B".into();
     assert_ne!(f.id, generic::physical::generate(&recipe).unwrap().id);
+}
+
+fn physical_spec(key: &str, i: usize) -> Spec {
+    let f = generic::family(key).unwrap();
+    let mut s = f.draft();
+    s.physical = Some(Box::new(f.physical_presets().remove(i)));
+    s
+}
+
+#[test]
+fn physical_families_roundtrip_eco_and_reconstruct() {
+    let mut engine = Engine::new(fixture::empty_project("Packages"));
+    let mut expected = vec![];
+    for (k, i, name, count) in [
+        ("r", 0, "R1", 2),
+        ("d", 0, "D1", 2),
+        ("film", 0, "C1", 2),
+        ("r", 1, "R2", 2),
+        ("c", 0, "C2", 2),
+        ("terminal", 1, "J1", 3),
+        ("555", 0, "U1", 8),
+        ("555", 1, "U2", 8),
+        ("qfn", 0, "U3", 17),
+        ("qfn", 1, "U4", 33),
+    ] {
+        let spec = physical_spec(k, i);
+        spec.validate().unwrap();
+        let fp = spec.footprint().unwrap();
+        assert_eq!(fp.pads.len(), count);
+        assert_eq!(fp.details.physical.as_ref().unwrap().terminals.len(), count);
+        assert!(
+            !fp.details.assembly.is_empty()
+                && !fp.details.courtyard.is_empty()
+                && !fp.legend.is_empty()
+        );
+        let id = add(&mut engine, spec.clone(), name);
+        assert!(
+            generic::physical::review(engine.snapshot(), Some(id), &spec)
+                .unwrap()
+                .changes
+                .is_empty()
+        );
+        expected.push((id, fp));
+    }
+    let proposal = eco::propose(engine.snapshot(), engine.revision());
+    let enabled_row_ids = proposal.rows.iter().map(|r| r.id).collect();
+    engine
+        .execute(
+            engine.revision(),
+            Command::ApplyEco {
+                proposal,
+                enabled_row_ids,
+            },
+        )
+        .unwrap();
+    let t = tempfile::tempdir().unwrap();
+    let path = t.path().join("packages.edaproj");
+    save_all(&path, engine.snapshot()).unwrap();
+    let s = load_project(&path).unwrap();
+    assert_eq!(s.pcb.components.len(), expected.len());
+    assert_eq!(
+        s.pcb.pads.len(),
+        expected.iter().map(|(_, fp)| fp.pads.len()).sum::<usize>()
+    );
+    for (id, fp) in expected {
+        let comp = s.schematic.components.iter().find(|c| c.id == id).unwrap();
+        assert_eq!(
+            Spec::from_component(&s, comp).unwrap().footprint().unwrap(),
+            fp
+        );
+        assert_eq!(
+            s.footprints.footprints.iter().find(|a| a.id == fp.id),
+            Some(&fp)
+        );
+    }
+    assert!(eco::propose(&s, engine.revision()).rows.is_empty());
+}
+
+#[test]
+fn physical_contacts_are_not_land_dimensions() {
+    use eda_model::{physical::*, stack::native_um as u};
+    let chip = physical_spec("r", 1).footprint().unwrap();
+    assert_eq!(chip.pads[0].position.x, -u(750));
+    assert_eq!(
+        chip.details.physical.unwrap().terminals[0].center.x,
+        -u(650)
+    );
+    let term = physical_spec("terminal", 1).footprint().unwrap();
+    assert_eq!(term.details.physical.unwrap().envelope.center.y, -u(1000));
+    assert_eq!(term.pads[0].drill, u(1432));
+    assert_eq!(term.pads[2].position.x, u(5080));
+    let dip = physical_spec("555", 0).footprint().unwrap();
+    assert_eq!(dip.pads[0].position, Point::new(-u(3810), u(3810)));
+    assert_eq!(dip.pads[7].position, Point::new(u(3810), u(3810)));
+    let soic = physical_spec("555", 1).footprint().unwrap();
+    assert_eq!(soic.pads[0].drill, 0);
+    assert_eq!(soic.pads[4].position, Point::new(u(2700), -u(1905)));
+    let q = physical_spec("qfn", 0).footprint().unwrap();
+    let terms = &q.details.physical.as_ref().unwrap().terminals;
+    for (i, x, y) in [
+        (0, -1500_i32, 750_i32),
+        (4, -750, -1500),
+        (8, 1500, -750),
+        (12, 750, 1500),
+        (16, 0, 0),
+    ] {
+        assert_eq!(
+            q.pads[i].position,
+            Point::new(
+                i64::from(x.signum()) * u(x.unsigned_abs()),
+                i64::from(y.signum()) * u(y.unsigned_abs())
+            )
+        );
+        assert_eq!(q.pads[i].number, (i + 1).to_string());
+    }
+    assert_eq!(terms[4].center.y, -u(1300));
+    assert_eq!(
+        terms[4].shape,
+        TerminalShape::Contact {
+            width_um: 250,
+            depth_um: 400
+        }
+    );
+    assert_eq!(q.process_windows.len(), 4);
+    assert_eq!(
+        q.pads[16].process.as_ref().unwrap().paste,
+        eda_model::schematic::Aperture::Closed
+    );
+    assert!(
+        q.process_windows
+            .iter()
+            .all(|w| w.paste && !w.mask && w.width == w.height && w.width.abs_diff(u(450)) <= 1)
+    );
+}
+
+#[test]
+fn physical_templates_reject_bad_geometry_and_cross_family_assignments() {
+    use eda_model::physical::*;
+    for f in generic::ALL {
+        for r in f.physical_presets() {
+            let mut spec = f.draft();
+            spec.physical = Some(Box::new(r));
+            spec.validate().unwrap_or_else(|e| panic!("{}: {e}", f.key));
+        }
+    }
+    for (k, i, key, value) in [
+        ("r", 0, Measure::Pitch, 6500),
+        ("film", 0, Measure::Width, 7000),
+        ("terminal", 0, Measure::Front, 10000),
+        ("555", 0, Measure::Span, 3000),
+        ("555", 1, Measure::Lead, 1300),
+        ("qfn", 0, Measure::Exposed, 2500),
+        ("c", 0, Measure::ContactLength, 900),
+    ] {
+        let mut spec = physical_spec(k, i);
+        let Housing::Pattern(p) = &mut spec.physical.as_mut().unwrap().housing else {
+            unreachable!()
+        };
+        p.dimensions.insert(key, Dimension::nominal(value));
+        assert!(spec.validate().is_err(), "{k} {key:?}");
+    }
+    let mut spec = physical_spec("qfn", 0);
+    let Housing::Pattern(p) = &mut spec.physical.as_mut().unwrap().housing else {
+        unreachable!()
+    };
+    p.dimensions.clear();
+    assert!(spec.validate().is_err());
+    let mut spec = physical_spec("r", 0);
+    spec.physical = physical_spec("d", 0).physical;
+    assert!(spec.validate().is_err());
+}
+
+#[test]
+fn physical_qfn_exports_windowed_paste_and_keeps_the_center_pad_electrical() {
+    use eda_model::stack::native_um as u;
+    let mut state = fixture::empty_project("Stencil");
+    state.output_job.gerber_layers = vec!["top_paste".into(), "top_copper".into()];
+    let mut e = Engine::new(state);
+    add(&mut e, physical_spec("qfn", 0), "U1");
+    let proposal = eco::propose(e.snapshot(), e.revision());
+    let enabled_row_ids = proposal.rows.iter().map(|r| r.id).collect();
+    e.execute(
+        e.revision(),
+        Command::ApplyEco {
+            proposal,
+            enabled_row_ids,
+        },
+    )
+    .unwrap();
+    e.execute(
+        e.revision(),
+        Command::MovePcbComponent {
+            component_id: e.snapshot().pcb.components[0].id,
+            position: at(u(15000), u(15000)),
+            rotation: 90,
+            bottom: false,
+        },
+    )
+    .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("stencil.edaproj");
+    save_all(&path, e.snapshot()).unwrap();
+    let state = load_project(&path).unwrap();
+    assert_eq!(state.pcb.pads.len(), 17);
+    let out = dir.path().join("cam");
+    export::generate(&state, e.revision(), &out).unwrap();
+    let paste = std::fs::read_to_string(out.join("top_paste.gbr")).unwrap();
+    let aperture = paste
+        .lines()
+        .find_map(|line| line.strip_prefix("%ADD")?.strip_suffix("R,0.450X0.450*%"))
+        .unwrap();
+    assert_eq!(paste.matches("D03*").count(), 20);
+    for x in [14675, 15325] {
+        for y in [14675, 15325] {
+            assert!(paste.contains(&format!("D{aperture}*\nX{x:07}Y{y:07}D03*")));
+        }
+    }
+    assert!(!paste.contains("X0015000Y0015000D03*"));
+}
+
+#[test]
+fn physical_substitutions_review_ratings_and_topology_without_mutation() {
+    let mut e = Engine::new(fixture::empty_project("Substitutes"));
+    let mut r = physical_spec("r", 0);
+    r.ratings.power_mw = 500;
+    let id = add(&mut e, r, "R1");
+    let mut smd = physical_spec("r", 1);
+    smd.value = "20k".into();
+    let check = generic::physical::review(e.snapshot(), Some(id), &smd).unwrap();
+    assert!(check.electrical.iter().any(|s| s.contains("Resistance")));
+    assert!(check.electrical.iter().any(|s| s.contains("Power")));
+    assert!(check.changes.iter().any(|s| s.contains("Mounting")));
+    edit(&mut e, smd, id);
+    let j = add(&mut e, physical_spec("terminal", 0), "J1");
+    let before = e.snapshot().clone();
+    let spec = physical_spec("terminal", 2);
+    let check = generic::physical::review(e.snapshot(), Some(j), &spec).unwrap();
+    assert!(check.changes.iter().any(|s| s.contains("Pin count")));
+    assert!(
+        e.execute(
+            e.revision(),
+            Command::PutGeneric {
+                spec: Box::new(spec),
+                target: Target::Edit {
+                    component_id: j,
+                    reselected_order: false
+                }
+            }
+        )
+        .is_err()
+    );
+    assert_eq!(e.snapshot(), &before);
+}
+
+#[test]
+fn physical_terminal_pitch_tolerance_accumulates_across_poles() {
+    use eda_model::physical::*;
+    let mut spec = physical_spec("terminal", 0);
+    let state = fixture::empty_project("Pitch");
+    let warning = |spec: &Spec| {
+        generic::physical::review(&state, None, spec)
+            .unwrap()
+            .mechanical
+            .iter()
+            .any(|s| s.contains("pitch tolerance"))
+    };
+    for n in [2, 4] {
+        let Housing::Pattern(p) = &mut spec.physical.as_mut().unwrap().housing else {
+            unreachable!()
+        };
+        p.pins = n;
+        p.dimensions
+            .insert(Measure::Width, Dimension::nominal(u32::from(n) * 5080));
+        p.dimensions.get_mut(&Measure::Pitch).unwrap().max_um = Some(5200);
+        assert_eq!(warning(&spec), n == 4);
+    }
 }

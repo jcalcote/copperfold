@@ -1418,3 +1418,15 @@ P1 covers radial electrolytic capacitors. Public references reviewed 2026-12-17 
 | Desktop interaction | Linux Xvfb, Components → search electro → Polarized electrolytic capacitor → Radial package from dimensions. Exercised preset selection, mm/mil, source entry, comparison, click placement, Esc, Save All and Properties → Configure Generic. Applied a wider case, undid and redid it during development. On the final build, cancelled a 12.5 mm draft with Esc and reopened the editor at the original 10 mm diameter. Headless Chromium exercised three Atlas cases and height and spacing controls. | Alternate menu, context and shortcut paths, Windows, macOS and direct Altium interaction unverified. |
 
 Formatting, locked workspace build and tests (538 passed, 19 ignored), all-target Clippy with warnings denied, MCP smoke and Atlas verification passed.
+
+### P1B · Additional physical packages · 2026-12-17
+
+Public [Altium footprint creation](https://www.altium.com/documentation/altium-designer/components-libraries/creating-pcb-footprint) reviewed 2026-12-17. The inline form, example dimensions, terminal conventions and substitution screening are [Copperfold decisions](parametric-packaging.md). Linux verification follows.
+
+| Check | Observed | Limits |
+| --- | --- | --- |
+| Design result | A disposable ten-part fixture transferred axial R and D, film C, chip R and C, a terminal block, DIP, SOIC and two QFNs through ECO. Native reopen reproduced each footprint and yielded an empty ECO. Tested incorrect dimensions, terminal contacts distinct from copper, asymmetric offset, cumulative pitch tolerance, incompatible substitutions and read-only comparison. A rotated QFN16 + EP exported 16 perimeter openings and four 0.45 mm square center flashes without a full center flash. | Internal Gerber command inspection only. No independent CAM, supplier drawing or IPC certification. |
+| Interaction | Linux Xvfb, Components → search QFN → Generic QFN IC → Package from dimensions → QFN-32 + EP. Inspected preview, comparison warnings, Place, sheet click, Esc, Save All and reopened Properties. Configure Generic blocked Apply for a change to QFN-16 + EP. Verified corrected package label and three-pole terminal block selection and placement. MCP previews exercised each group. Headless Chromium switched all 13 additional Atlas examples and checked height feedback, alongside the existing radial comparison and 62 stock patterns. | Other families tested through the shared engine and preview, individual desktop paths unverified. Alternate menu, context, default shortcut, Windows, macOS and direct Altium comparison unverified. |
+| KiCad | Disposable import tests for saved board land patterns, project-owned models and stacked pads with process windows passed. The importer retains geometry and process data where supported. | No Copperfold recipe inferred from KiCad geometry. Imported dimensions do not supply drawing provenance or tolerances. |
+
+Workspace formatting, locked build, tests (544 passed, 19 ignored), all-target Clippy with warnings denied, MCP smoke and Atlas verification passed.

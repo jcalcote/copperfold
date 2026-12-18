@@ -36,13 +36,21 @@ fn main() -> anyhow::Result<()> {
         packages.push(json!({"name":preset.name,"windows":f.process_windows,"pads":f.pads.iter().map(|p|json!([p.number,p.position.x,p.position.y,p.width,p.height,p.drill,format!("{:?}",p.shape)])).collect::<Vec<_>>(),"legend":f.legend.iter().map(|l|json!([l.width,l.vertices.iter().map(|p|[p.x,p.y]).collect::<Vec<_>>()])).collect::<Vec<_>>() }));
     }
     let mut radial = Vec::new();
-    for recipe in eda_model::physical::Recipe::examples() {
-        let f = eda_engine::generic::physical::generate(&recipe)?;
-        radial.push(json!({"name":f.name,"recipe":recipe,"pads":f.pads.iter().map(|p|json!([p.number,p.position.x,p.position.y,p.width,p.height,p.drill,format!("{:?}",p.shape)])).collect::<Vec<_>>(),"legend":f.legend.iter().map(|l|json!([l.width,l.vertices.iter().map(|p|[p.x,p.y]).collect::<Vec<_>>()])).collect::<Vec<_>>() }));
+    let mut physical = Vec::new();
+    for key in ["r", "d", "film", "c", "terminal", "555", "qfn", "electro"] {
+        for recipe in eda_engine::generic::family(key).unwrap().physical_presets() {
+            let list = if key == "electro" {
+                &mut radial
+            } else {
+                &mut physical
+            };
+            let f = eda_engine::generic::physical::generate(&recipe)?;
+            list.push(json!({"name":f.name,"family":key,"windows":f.process_windows,"envelope":f.details.physical.as_ref().unwrap().envelope,"recipe":recipe,"pads":f.pads.iter().map(|p|json!([p.number,p.position.x,p.position.y,p.width,p.height,p.drill,format!("{:?}",p.shape)])).collect::<Vec<_>>(),"legend":f.legend.iter().map(|l|json!([l.width,l.vertices.iter().map(|p|[p.x,p.y]).collect::<Vec<_>>()])).collect::<Vec<_>>() }));
+        }
     }
     println!(
         "{}",
-        json!({"families":families,"patterns":patterns,"guides":guides,"packages":packages,"radial":radial})
+        json!({"families":families,"patterns":patterns,"guides":guides,"packages":packages,"radial":radial,"physical":physical})
     );
     Ok(())
 }

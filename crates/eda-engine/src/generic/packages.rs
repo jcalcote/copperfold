@@ -64,6 +64,9 @@ fn strip(columns: u16, pitch: u32, w: u32, h: u32, drill: u32) -> PadArray {
 
 pub fn array_preset(name: &str) -> Result<Vec<PadArray>> {
     use PackageGuide::*;
+    if name == "QFN16" {
+        return physical::perimeter(16, 4000, 650, strip(1, 2540, 900, 350, 0), 0);
+    }
     let bank = if let Some(n) = name.strip_prefix("Row5x") {
         strip(count(n)?, 5080, 2200, 2200, 1100)
     } else if let Some(n) = name.strip_prefix("Row") {

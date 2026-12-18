@@ -1,0 +1,34 @@
+<style>
+#physical{margin:16px 4vw;background:white;border-radius:10px;padding:14px 18px}
+#physical summary{cursor:pointer;font-weight:600;color:#245e83}
+#physical label{display:inline-block;margin:14px 16px 14px 0}
+#physical input,#physical select{font:inherit;padding:5px;border:1px solid #ced9e0;border-radius:4px}
+#physical input{width:5em}
+.physicalView:not([hidden]){display:flex;align-items:center;flex-wrap:wrap;gap:24px}
+.landView{flex:1;min-width:210px;padding:10px;background:#14283e;border-radius:6px}
+.landView svg{width:100%;height:260px}
+.physicalView table{width:100%;max-width:340px}
+.physicalView td:last-child{text-align:right}
+.physicalView tr:nth-child(odd){background:#edf2f6}
+@media print{#physical{display:none}}
+</style>
+<details id="physical"><summary>Physical packages · compare component dimensions and land patterns</summary>
+<label>Generic / example <select id="physicalChoice"><!--choices--></select></label>
+<label>Height limit (mm) <input id="physicalLimit" type="number" min=".1" step=".1" value="5" required></label>
+<output id="physicalResult" aria-live="polite"></output>
+<!--views-->
+<p>Illustrative top views from the native generator. Check the manufacturer drawing and tolerances before use. The QFN center pad has four paste openings.</p>
+</details>
+<script>
+{
+ const choice=document.getElementById('physicalChoice'), limit=document.getElementById('physicalLimit'),
+       output=document.getElementById('physicalResult'), views=[...document.querySelectorAll('.physicalView')];
+ function drawPhysical(){
+   views.forEach((v,i)=>v.hidden=i!==choice.selectedIndex);
+   output.textContent=!limit.validity.valid?'Check height limit':
+      +views[choice.selectedIndex].dataset.height>limit.valueAsNumber?'Exceeds limit':'Within nominal height limit';
+   output.style.color=output.textContent.startsWith('Within')?'#196348':'#ab3717';
+ }
+ choice.onchange=limit.oninput=drawPhysical;drawPhysical();
+}
+</script>

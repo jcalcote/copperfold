@@ -2583,8 +2583,8 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                         ui.label(format!(
                             "{} · {}",
                             spec.value,
-                            if spec.physical.is_some() {
-                                "Radial can"
+                            if let Some(recipe) = &spec.physical {
+                                recipe.designation.as_str()
                             } else if spec.arrays.is_empty() {
                                 &spec.package
                             } else {

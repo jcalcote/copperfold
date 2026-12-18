@@ -820,6 +820,7 @@ pub fn draw(s: &mut Symbol, f: &Family, key: &str, n: usize) {
             "OUT" | "OUT1" | "OUT2" | "OUT3" | "OUT4" | "Y" | "1Y" | "2Y" | "3Y" | "4Y" | "Q1"
             | "Q2" | "/Q1" | "/Q2" => E::Output,
             "DIS" => E::OpenCollector,
+            _ if f.key == "qfn" => E::Passive,
             _ if f.prefix == "U" || f.key == "osc" => E::Input,
             _ => E::Passive,
         };

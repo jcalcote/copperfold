@@ -11,3 +11,9 @@ The reference plane is the mounting face. Terminal centers and body offsets use 
 Review a substitution before issuing a normal schematic change. The ECO controls when the board changes. This keeps undo, project history, the original board and other instances independent. Current screening uses conservative bounding boxes. It does not certify fit, manufacturer dimensions or IPC compliance.
 
 [Altium footprint creation](https://www.altium.com/documentation/altium-designer/components-libraries/creating-pcb-footprint) and [placement rules](https://www.altium.com/documentation/altium-designer/pcb-placement-rules) reviewed 2026-12-17. The local recipe format, radial examples and review workflow are Copperfold decisions. See [package contract](../specs/parametric-packaging.md).
+
+## Extension · 2026-12-17
+
+P1B keeps the radial recipe's serialized fields and keys intact. Other families share a pattern with a required, ordered set of named dimensions for each kind. Reject missing, extra and incompatible fields before layout. This keeps the measurement editor, sources, unit conversion and identity rules shared while each family controls the meaning of its measurements. Physical surface contacts have their own positions and sizes because a solder land can extend beyond its terminal. Flat through-hole leads need clearance for the diagonal. Mechanical checks use a conservative box for a horizontal cylinder until a horizontal solid is available.
+
+Expose a QFN thermal pad as an independently connectable last pin. Guessing a ground connection could change the circuit. The default four paste openings reuse the package wizard's window generator. The generic QFN symbol is a placeholder with passive numbered pins. It conveys no device function or guaranteed pin mapping.

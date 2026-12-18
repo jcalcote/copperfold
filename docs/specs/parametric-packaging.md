@@ -1,6 +1,6 @@
 # Parametric component packaging
 
-0.6.0 work in progress · P1 implemented 2026-12-17 for vertical radial electrolytic capacitors.
+0.6.0 work in progress · P1 and P1B implemented 2026-12-17. See [additional families](#additional-package-families--p1b--2026-12-17).
 
 ## From schematic to purchasing
 
@@ -44,3 +44,20 @@ Use **Package source and verification** for shared metadata or **Shared → Over
 4. Call `eda.schematic_put_generic` with the current revision, spec and place or edit target. Reopen with the normal project API. Recipes are project-owned. See [ADR 0063](../adr/0063-physical-package-recipes.md).
 
 The Atlas comparison uses the three generated land patterns and a simplified side view. It lets the reader vary neighbor distance and height limit. It is an illustration, independent of the project's PCB rules.
+
+## Additional package families · P1B · 2026-12-17
+
+[Altium's footprint documentation](https://www.altium.com/documentation/altium-designer/components-libraries/creating-pcb-footprint), reviewed 2026-12-17, describes choosing a pattern and then completing pattern-specific pages. Copperfold uses the existing **Components → Generic Components** form with inline dimension controls and a top view. **Footprint Wizard** remains the raw geometry path. For these families select **Package from dimensions…** instead. Example buttons replace the current draft. Inspect the dimensions even when starting from a named stock package. The examples illustrate a mounting style and are independent of the selected stock size.
+
+| Search | Editable measurements and conventions |
+| --- | --- |
+| Resistor or diode | Horizontal axial body length, diameter, standoff, formed pitch and round lead. Allow one lead diameter on each side for bending. Diode pad 1 is K. |
+| Film capacitor | Independent X, Y, Z, standoff, lead diameter and pitch. |
+| Resistor or capacitor | Chip body, termination length, independent copper land length, width and center span. The example starts at 0603. |
+| Screw terminal block | 2–64 poles, pitch, rectangular pin section, body and distance from row to front edge (negative Y). Adjust body length when changing count. |
+| 555 or compatible IC | DIP or SOIC as available for the symbol. Number down the left edge then up the right in top view. Span is the distance between terminal row centers. DIP uses flat leads. SOIC accepts separate contact and land dimensions. |
+| Generic QFN IC | Stock QFN16 has no exposed pad. Physical examples have 16 or 32 perimeter contacts plus one numbered exposed pad. Square bodies support 2–32 contacts per side. Number down the left, then across the bottom, up the right and across the top. The EP follows the perimeter pins. Verify the EP connection against the device drawing. |
+
+Use mm or mil and retain the source of each measurement. **Compare electrical ratings and board fit** identifies rating changes, movement of pad centers, mounting changes, and incompatible pin counts. Through-hole checks use the maximum lead diameter or rectangular diagonal and screen cumulative pitch tolerances. The fit check uses the body envelope. It does not model individual bends, component lead clearances or enclosure details. A change to pin count requires component replacement. Click **Place** then the sheet, or **Apply** for edits. Esc discards a draft. Use the normal ECO to transfer changes.
+
+In MCP select a compatible entry in `physical_presets` returned by `eda.generic_search` and pass it as `spec.physical`. For pattern housings edit `housing.dimensions` in µm. Keep all required keys. Count only perimeter pins in `housing.pins`. For surface mounting give the land center span, length along the contact and width across it. QFN requires an even span in µm and a square exposed land. Its full paste flash is disabled and replaced by two rows of two openings with 0.2 mm webs and margins. Check stencil requirements separately. These are editable engineering examples with explicit land dimensions. No IPC calculation, supplier match, automatic datasheet extraction or detailed STEP generation is implied.

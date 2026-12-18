@@ -389,6 +389,11 @@ def main():
         assert updated["error_code"] is None, updated
         row = next(r for r in call("eda.generic_search", {"query": "electro"})["parts"]
                    if r["spec"]["family"] == "electro")
+        for key, count in (("r", 2), ("d", 2), ("film", 2), ("c", 2), ("terminal", 2), ("555", 8), ("qfn", 17)):
+            family = next(f for f in call("eda.generic_search", {"query": key})["parts"] if f["spec"]["family"] == key)
+            spec = dict(family["spec"], physical=family["physical_presets"][0])
+            preview = call("eda.generic_preview", {"spec": spec})
+            assert len(preview["footprint"]["pads"]) == count and preview["review"]["unknown"]
         short, tall, wide = row["physical_presets"]
         can = dict(row["spec"], physical=short, value="470uF")
         can["ratings"]["voltage_mv"] = 25000
