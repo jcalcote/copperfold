@@ -38,7 +38,7 @@ Reviewed 2026-12-18 using only Altium’s public [PCB rule index](https://www.al
 | PCB28 | Package separation | Partial | DRC_PLACEMENT on same-side courtyard or fallback bounding boxes |
 | PCB29 | Allowed orientation | Deferred | Altium placement reference explicitly says DRC does not observe this rule |
 | PCB30 | Package height | Partial | DRC_PLACEMENT compares explicit heights against room limits |
-| PCB31 | Placement net exclusions | Deferred | No placement optimizer |
+| PCB31 | Placement net exclusions | Deferred | Placement alternatives lack a net exclusion rule for scoring |
 | PCB32 | Placement side restrictions | Partial | DRC_PLACEMENT on component-specific permitted sides |
 | PCB33 | Placement rooms | Partial | DRC_PLACEMENT checks member containment and exclusive rooms |
 | PCB34 | Coupled traces | Partial | DRC_DIFFERENTIAL_PAIR checks straight runs, gap, track width, mismatch and uncoupled length. Arcs require review |
@@ -119,8 +119,8 @@ Reviewed 2026-12-18 using only Altium’s public [PCB rule index](https://www.al
 | SCH39 | Implicit hidden supply net | Partial | Compilation only |
 | SCH40 | Hidden supply attachment | Partial | Compilation only |
 | SCH41 | Bus attached to bundle | Deferred | Harness and bus |
-| SCH42 | Reversed pair polarity | Deferred | Differential pairs |
-| SCH43 | Pair missing at device | Deferred | Differential pairs |
+| SCH42 | Reversed pair polarity | Deferred | Explicit positive and negative nets lack a separate expected device polarity declaration |
+| SCH43 | Pair missing at device | Deferred | No required device pair declarations to compare against net membership |
 | SCH44 | Invalid pair binding | Partial | ERC_PAIR_MEMBER on missing or reused explicit compiled members. No naming inference |
 | SCH45 | Repeated net identifiers | Partial | ERC_DUPLICATE_NET · Separate compiled nets sharing an exact name |
 | SCH46 | External name drift | Deferred | External net service |
