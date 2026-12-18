@@ -33,7 +33,7 @@ Know a workflow that behaves differently? Choose **Report a discrepancy** on the
 
 ## What’s in the download?
 
-[0.5.0 developer preview](https://github.com/jcalcote/copperfold/releases/tag/v0.5.0) adds schematic buses, multilayer boards, guided and automatic routing, differential pairs and length tuning. The download includes ngspice, five example projects and an offline catalog with 97 component families. [Release notes](docs/releases/0.5.0.md) · [Screenshots](docs/images/desktop/README.md)
+[0.6.0 developer preview](https://github.com/jcalcote/copperfold/releases/tag/v0.6.0) adds dimension-driven footprints and 3D package bodies, reusable component revisions, project-wide library updates, pin-mapped replacement and ActiveBOM. The download includes ngspice, five example projects and an offline component atlas. [Release notes](docs/releases/0.6.0.md) · [Screenshots](docs/images/desktop/README.md)
 
 ## Get started
 
@@ -143,9 +143,9 @@ To reproduce the header, search for `header`, select **Pin header**, open **Foot
 
 [Part providers](docs/specs/part-providers.md) · [Library import limits](docs/specs/library-import.md) · [Component editor](docs/specs/component-authoring.md) · [3D bodies and STEP export](docs/specs/mechanical.md)
 
-### Component management in development for 0.6.0
+### Component management
 
-In a source build, use **Configure Generic → Review datasheet dimensions** to check a package against a drawing. Use **Tools → Footprints Batch Generator** for related sizes. Save reusable generic designs as `.edarev` files and browse them in **Components → Component revisions**.
+Use **Configure Generic → Review datasheet dimensions** to check a package against a drawing. Use **Tools → Footprints Batch Generator** for related sizes. Save reusable generic designs as `.edarev` files and browse them in **Components → Component revisions**.
 
 From the schematic, **Tools → Update From Libraries** compares revisions across sheets. Review the selected changes, inspect pin mappings for replacement devices and transfer board changes through the PCB ECO.
 
