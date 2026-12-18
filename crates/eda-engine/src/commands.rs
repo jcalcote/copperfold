@@ -4391,7 +4391,10 @@ pub(crate) fn apply_with_options(
             let supported = supported || crate::checks::via::RULES.contains(&rule_id.as_str());
             let scoped = (scope_kind == "project" && scope_id == state.manifest.id)
                 || (scope_kind == "net"
-                    && rule_id == "DRC_TRACK_WIDTH"
+                    && matches!(
+                        rule_id.as_str(),
+                        "DRC_TRACK_WIDTH" | "TRACK_WIDTH_PREFERRED" | "DRC_TRACK_WIDTH_MAX"
+                    )
                     && state.pcb.nets.iter().any(|net| net.id == scope_id));
             if !supported
                 || !scoped
@@ -4411,6 +4414,44 @@ pub(crate) fn apply_with_options(
                 })
             {
                 return Err(EngineError::InvalidGeometry);
+            }
+            let width_ids = [
+                "DRC_TRACK_WIDTH",
+                "TRACK_WIDTH_PREFERRED",
+                "DRC_TRACK_WIDTH_MAX",
+            ];
+            if width_ids.contains(&rule_id.as_str()) {
+                let limits = width_ids.map(|id| {
+                    if id == rule_id {
+                        parse_length(&value, unit).ok()
+                    } else {
+                        state
+                            .manifest
+                            .constraints
+                            .iter()
+                            .find(|c| {
+                                c.scope_kind == scope_kind
+                                    && c.scope_id == scope_id
+                                    && c.rule_id == id
+                            })
+                            .and_then(|c| {
+                                parse_length(
+                                    &c.value,
+                                    if c.unit == "mil" {
+                                        Unit::Mil
+                                    } else {
+                                        Unit::Millimeter
+                                    },
+                                )
+                                .ok()
+                            })
+                    }
+                });
+                if !limits.into_iter().flatten().is_sorted() {
+                    return Err(EngineError::SlideBlocked(
+                        "Minimum, preferred and maximum source widths must be ordered",
+                    ));
+                }
             }
             if matches!(rule_id.as_str(), "DRC_MIN_HOLE_SIZE" | "DRC_MAX_HOLE_SIZE") {
                 let minimum = rule_id == "DRC_MIN_HOLE_SIZE";

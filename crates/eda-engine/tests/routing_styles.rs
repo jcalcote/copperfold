@@ -447,3 +447,31 @@ fn scoped_route_limits_control_preview_and_via_defaults_atomically() {
             .all(|v| (v.diameter, v.drill) == (mm("0.8"), mm("0.35")))
     );
 }
+
+#[test]
+fn applied_net_width_bounds_control_preview_and_commit_without_board_rules() {
+    for (name, limit, blocked) in [
+        ("DRC_TRACK_WIDTH_MAX", "0.499", true),
+        ("DRC_TRACK_WIDTH_MAX", "0.5", false),
+        ("DRC_TRACK_WIDTH", "0.501", true),
+        ("DRC_TRACK_WIDTH", "0.5", false),
+    ] {
+        let mut s = board();
+        s.pcb.tracks.clear();
+        s.pcb.vias.clear();
+        let net = s.pcb.nets[0].id;
+        s.pcb.applied_constraints.push(Constraint {
+            id: Id::new_v4(),
+            rule_id: name.into(),
+            scope_kind: "net".into(),
+            scope_id: net,
+            value: limit.into(),
+            unit: "mm".into(),
+        });
+        assert_eq!(preview_route_tracks(&s, route(net)).is_err(), blocked);
+        let mut e = Engine::new(s);
+        let rev = e.revision();
+        assert_eq!(e.execute(rev, route(net)).is_err(), blocked);
+        assert_eq!(e.revision() == rev, blocked);
+    }
+}

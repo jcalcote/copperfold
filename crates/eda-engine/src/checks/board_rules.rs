@@ -182,6 +182,10 @@ fn inspect_angles(
             let (first, x, y) = arm(a);
             for &b in &edges[..i] {
                 let (second, u, v) = arm(b);
+                // Coincident copper on the same ray has no angular corner.
+                if x * v == y * u && x * u + y * v > 0 {
+                    continue;
+                }
                 if changed.is_some_and(|c| !c.contains(&first) && !c.contains(&second)) {
                     continue;
                 }

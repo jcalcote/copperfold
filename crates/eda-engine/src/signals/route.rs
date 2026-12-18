@@ -141,9 +141,7 @@ fn section(
     let mut gap = checks::constraints(s).copper_clearance;
     for path in paths {
         let base = physical::settings(s, path.net, l.bit());
-        width = width.max(
-            checks::route_width(s, path.net, &base).max(base.preferred_track_width.unwrap_or(0)),
-        );
+        width = width.max(crate::planning::route_width(&base));
         gap = gap
             .max(base.copper_clearance)
             .max(physical::floor(&s.pcb, Some(path.net), l.bit()).0);

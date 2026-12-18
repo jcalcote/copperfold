@@ -1516,10 +1516,15 @@ Two project-owned fixtures split the acceptance example between a repeated relay
 
 ### R5–R8 · Additional board checks · 2026-12-18
 
-- [Public references and scope](rules.md#optional-board-checks--r5r8). Linux Power IO routed copy, Design → Constraint Manager → Clearance & Escape. Enabled all three checks, entered a deliberately restrictive 179° minimum, applied, saved and reopened via CLI. 59 angle violations, one unassigned pin and both previous width findings. There is no stack plane on this fixture. Alternate entries, direct placement-side UI and native Windows/macOS unverified.
+- [Public references and scope](rules.md#optional-board-checks--r5r8). Linux Power IO routed copy, Design → Constraint Manager → Clearance & Escape. Enabled all three checks, entered a deliberately restrictive 179° minimum, applied, saved and reopened via CLI. The first pass reported 59 angles. Excluding coincident rays removed two false corners. Reopened MCP review returned 57 angles, one unassigned pin and both previous width findings. There is no stack plane on this fixture. Alternate entries, direct placement-side UI and native Windows/macOS unverified.
 - Linux planning tests compare online, batch and preview at a 45° branch, including equality and a different layer. A four-layer fixture measures 5080 µm along a bent plane connection, fails at 5079 and reports a missing via. Placement restriction and unassigned-pad settings survive reopen. Disposable four-layer KiCad import preserved a singleton angle minimum and reported unsupported overlapping rules without widening. MCP schema checked for the new settings.
 
 ### R9 · Violation review · 2026-12-18
 
 - Linux Xvfb disposable routed Power IO. Tools → Design Rule Check, Run, filter width, select first, Waive Violation, enter reason and Return, Hide waived, Save All. Two width results became one visible result, raw total stayed 62 and the manifest contained one waiver. The checker identified the missing stack plane.
 - Engine tests cover raw evidence, changed measurement, stale revision, blank reason, save/reopen, revocation and undo. Context menu, Escape and non-Linux interactions unverified. [Public source and exact matching limits](rules.md#drc-review-and-waivers--r9).
+
+### R10 · Source width transfer · 2026-12-18
+
+- Linux routed Power IO copy. [Source widths and ECO](physical-rules.md#source-widths-and-eco--r10). Applied preferred 0.40 mm, then maximum 0.50 mm to IO_IN. The saved PCB reopened with top width limits 141732, 157480 and 196850 native units in eda.pcb_resolve_rules. Only the minimum came from Net override 1. Tests cover removing the source maximum, partial ECO dependencies and rejecting 0.5 mm routes outside explicit bounds by 1 µm. At equality both preview and commit passed.
+- Linux Xvfb. Design → Constraint Manager → Source Rules, select IO_IN, switch from Minimum to Preferred to Maximum without losing selection, type 0.5, Set Net Width. Applied stayed empty until transfer. Save Source Rules, close, Design → Update PCB Document, check the named net and maximum, Validate Changes, Execute Changes. Pass and Done, zero pending. Close, Save All. Use Inherited Width verified through the engine only. No alternate entry or other OS verified.

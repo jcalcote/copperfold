@@ -614,6 +614,46 @@ pub fn constraints(state: &ProjectState) -> RuleSettings {
     settings
 }
 
+pub fn applied_widths(s: &ProjectState, id: Id, base: &RuleSettings) -> [Option<i64>; 3] {
+    let p = &s.pcb;
+    let minimum = if let Some(imported) = &p.board.pours.imported_rules
+        && !p.applied_constraints.iter().any(|c| {
+            c.rule_id == "DRC_TRACK_WIDTH" && (c.scope_kind == "project" || c.scope_id == id)
+        }) {
+        imported.min_track
+    } else {
+        route_width(s, id, base)
+    };
+    let mut widths = [
+        Some(minimum),
+        base.preferred_track_width,
+        base.maximum_track_width,
+    ];
+    for c in s
+        .pcb
+        .applied_constraints
+        .iter()
+        .filter(|c| c.scope_kind == "net" && c.scope_id == id)
+    {
+        let slot = match c.rule_id.as_str() {
+            "TRACK_WIDTH_PREFERRED" => 1,
+            "DRC_TRACK_WIDTH_MAX" => 2,
+            _ => continue,
+        };
+        if let Ok(v) = parse_length(
+            &c.value,
+            if c.unit == "mil" {
+                Unit::Mil
+            } else {
+                Unit::Millimeter
+            },
+        ) {
+            widths[slot] = Some(v);
+        }
+    }
+    widths
+}
+
 pub fn route_width(state: &ProjectState, net_id: Id, rules: &RuleSettings) -> i64 {
     let net_name = state
         .pcb

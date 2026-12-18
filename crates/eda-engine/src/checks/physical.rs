@@ -89,23 +89,8 @@ pub(super) fn resolve_process(
     r.annular_ring = r
         .annular_ring
         .max(p.board.routing.via_ring_um.map(native_um));
-    r.default_track_width = if let Some(imported) = &p.board.pours.imported_rules
-        && !p.applied_constraints.iter().any(|c| {
-            c.rule_id == "DRC_TRACK_WIDTH" && (c.scope_kind == "project" || c.scope_id == net)
-        }) {
-        imported.min_track
-    } else {
-        super::route_width(s, net, base)
-    };
-    let mut sizes = [
-        [
-            Some(r.default_track_width),
-            r.preferred_track_width,
-            r.maximum_track_width,
-        ],
-        r.via_diameter,
-        r.via_drill,
-    ];
+    let widths = super::applied_widths(s, net, base);
+    let mut sizes = [widths, r.via_diameter, r.via_drill];
     let mut sources = [[None; 3]; 3];
     for (i, row) in
         p.board.routing.rules.iter().enumerate().filter(|(_, row)| {
@@ -233,20 +218,23 @@ pub(crate) fn guard(s: &ProjectState, ids: &[Id]) -> Result<(), crate::EngineErr
     {
         return Err(crate::EngineError::Signal(f.explanation.clone()));
     }
-    if policy.rules.is_empty() && policy.active.is_none() {
-        return Ok(());
-    }
     let base = constraints(s);
     for t in p.tracks.iter().filter(|t| ids.contains(&t.id)) {
         let r = resolve(s, t.net_id, t.layer.bit(), &base);
-        if (r.width.is_some() || policy.active.is_some())
-            && (t.width < r.settings.default_track_width
-                || r.settings
-                    .maximum_track_width
-                    .is_some_and(|hi| t.width > hi))
+        let explicit_minimum = p.applied_constraints.iter().any(|c| {
+            c.rule_id == "DRC_TRACK_WIDTH" && (c.scope_kind == "project" || c.scope_id == t.net_id)
+        });
+        if ((explicit_minimum || r.width.is_some() || policy.active.is_some())
+            && t.width < r.settings.default_track_width)
+            || r.settings
+                .maximum_track_width
+                .is_some_and(|hi| t.width > hi)
         {
             return Err(SlideBlocked("Track width outside effective routing limits"));
         }
+    }
+    if policy.rules.is_empty() && policy.active.is_none() {
+        return Ok(());
     }
     if policy.active.is_some() && p.vias.iter().any(|v| ids.contains(&v.id)) {
         let mut violations = super::lamination::review(p, &p.board.stack, false).warnings;

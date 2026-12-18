@@ -614,6 +614,7 @@ pub fn propose(state: &ProjectState, revision: ProjectRevision) -> EcoProposal {
             });
         }
     }
+    let first_rule = rows.len();
     for source in &state.manifest.constraints {
         let existing = state.pcb.applied_constraints.iter().find(|item| {
             item.rule_id == source.rule_id
@@ -672,6 +673,7 @@ pub fn propose(state: &ProjectState, revision: ProjectRevision) -> EcoProposal {
             });
         }
     }
+    order_width_updates(&mut rows[first_rule..], &state.pcb.applied_constraints);
     let mut proposal = EcoProposal {
         id: Id::new_v4(),
         project_revision: revision,
@@ -684,6 +686,75 @@ pub fn propose(state: &ProjectState, revision: ProjectRevision) -> EcoProposal {
     };
     crate::signals::propose(state, &mut proposal);
     proposal
+}
+
+// A partial ECO must never tighten one end of a range past an existing limit.
+// Arrange relaxations before tightening, depending only on conflicting values.
+fn order_width_updates(rows: &mut [EcoRow], applied: &[Constraint]) {
+    fn width(c: &Constraint) -> Option<(usize, i64)> {
+        let index = [
+            "DRC_TRACK_WIDTH",
+            "TRACK_WIDTH_PREFERRED",
+            "DRC_TRACK_WIDTH_MAX",
+        ]
+        .iter()
+        .position(|id| *id == c.rule_id)?;
+        let unit = if c.unit == "mil" {
+            eda_model::Unit::Mil
+        } else {
+            eda_model::Unit::Millimeter
+        };
+        Some((index, eda_model::units::parse_length(&c.value, unit).ok()?))
+    }
+    let changes: HashMap<_, _> = rows
+        .iter()
+        .filter_map(|r| match &r.operation {
+            EcoOperation::UpsertConstraint { constraint } => Some((constraint.id, r.id)),
+            EcoOperation::RemoveConstraint { constraint_id } => Some((*constraint_id, r.id)),
+            _ => None,
+        })
+        .collect();
+    for row in rows.iter_mut() {
+        let EcoOperation::UpsertConstraint { constraint: c } = &row.operation else {
+            continue;
+        };
+        let Some((index, value)) = width(c) else {
+            continue;
+        };
+        for old in applied
+            .iter()
+            .filter(|a| a.scope_id == c.scope_id && a.scope_kind == c.scope_kind)
+        {
+            if let Some((other, limit)) = width(old)
+                && ((other < index && limit > value) || (other > index && limit < value))
+            {
+                if let Some(id) = changes.get(&old.id) {
+                    row.dependencies.push(*id);
+                } else {
+                    row.valid = false;
+                    row.reason = Some("Conflicting applied width limits".into());
+                }
+            }
+        }
+    }
+    // In a valid range only the middle value can depend on another
+    // changing limit while itself being a prerequisite.
+    rows.sort_by_key(|r| match &r.operation {
+        EcoOperation::UpsertConstraint { constraint } if width(constraint).is_some() => {
+            if constraint.rule_id == "TRACK_WIDTH_PREFERRED" {
+                1
+            } else if r
+                .dependencies
+                .iter()
+                .any(|id| changes.values().any(|v| v == id))
+            {
+                2
+            } else {
+                0
+            }
+        }
+        _ => 0,
+    });
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -731,6 +802,11 @@ pub fn validate_rows(proposal: &EcoProposal, enabled: &[Id]) -> Vec<RowCheck> {
                                     "Requires the {} net update to be enabled and valid",
                                     net.name
                                 ),
+                                Some(
+                                    EcoOperation::UpsertConstraint { .. }
+                                    | EcoOperation::RemoveConstraint { .. },
+                                ) => "Requires the related width change to keep the range ordered"
+                                    .into(),
                                 _ => format!("Requires enabled and valid change {id}"),
                             }
                         })

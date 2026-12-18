@@ -251,3 +251,121 @@ fn waivers_require_a_live_unique_result_and_never_hide_raw_evidence() {
     .unwrap();
     assert_eq!(waivers(&e.snapshot().manifest)[&key], reason);
 }
+
+#[test]
+fn source_range_requires_review_and_drives_routing_after_reopen() {
+    let mut e = board();
+    let net = e
+        .snapshot()
+        .pcb
+        .nets
+        .iter()
+        .find(|n| n.name == "IO_IN")
+        .unwrap()
+        .id;
+    let set = |rule: &str, v: &str| Command::SetConstraint {
+        scope_kind: "net".into(),
+        scope_id: net,
+        rule_id: rule.into(),
+        value: v.into(),
+        unit: eda_model::Unit::Millimeter,
+    };
+    let before = settings(e.snapshot(), net, 1);
+    e.execute(e.revision(), set("TRACK_WIDTH_PREFERRED", "0.35"))
+        .unwrap();
+    assert!(
+        e.execute(e.revision(), set("DRC_TRACK_WIDTH_MAX", "0.34"))
+            .is_err()
+    );
+    e.execute(e.revision(), set("DRC_TRACK_WIDTH_MAX", "0.45"))
+        .unwrap();
+    assert_eq!(before, settings(e.snapshot(), net, 1));
+    let apply = |e: &mut Engine| {
+        let proposal = eda_engine::eco::propose(e.snapshot(), e.revision());
+        let enabled_row_ids = proposal.rows.iter().map(|r| r.id).collect();
+        e.execute(
+            e.revision(),
+            Command::ApplyEco {
+                proposal,
+                enabled_row_ids,
+            },
+        )
+        .unwrap();
+    };
+    apply(&mut e);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("net.edaproj");
+    eda_format::project_io::save_all(&path, e.snapshot()).unwrap();
+    let s = eda_format::project_io::load_project(&path).unwrap();
+    let limits = settings(&s, net, 1);
+    assert_eq!(eda_engine::planning::route_width(&limits), native_um(350));
+    assert_eq!(limits.maximum_track_width, Some(native_um(450)));
+    assert!(
+        eda_engine::reporting::unavailable(&s, &checks::constraints(&s), "DRC_TRACK_WIDTH_MAX")
+            .is_none()
+    );
+    let constraint_id = s
+        .manifest
+        .constraints
+        .iter()
+        .find(|c| c.scope_id == net && c.rule_id == "DRC_TRACK_WIDTH_MAX")
+        .unwrap()
+        .id;
+    e.execute(e.revision(), Command::RemoveConstraint { constraint_id })
+        .unwrap();
+    assert_eq!(settings(e.snapshot(), net, 1), limits);
+    apply(&mut e);
+    assert_eq!(
+        settings(e.snapshot(), net, 1).maximum_track_width,
+        before.maximum_track_width
+    );
+}
+
+#[test]
+fn tightening_preferred_width_requires_relaxing_the_old_maximum() {
+    let mut e = board();
+    let net = e.snapshot().pcb.nets[0].id;
+    let edit = |e: &mut Engine, rule: &str, value: &str| {
+        e.execute(
+            e.revision(),
+            Command::SetConstraint {
+                scope_kind: "net".into(),
+                scope_id: net,
+                rule_id: rule.into(),
+                value: value.into(),
+                unit: eda_model::Unit::Millimeter,
+            },
+        )
+        .unwrap();
+    };
+    edit(&mut e, "DRC_TRACK_WIDTH_MAX", "0.5");
+    let proposal = eda_engine::eco::propose(e.snapshot(), e.revision());
+    let enabled_row_ids = proposal.rows.iter().map(|r| r.id).collect();
+    e.execute(
+        e.revision(),
+        Command::ApplyEco {
+            proposal,
+            enabled_row_ids,
+        },
+    )
+    .unwrap();
+    edit(&mut e, "DRC_TRACK_WIDTH_MAX", "0.9");
+    edit(&mut e, "TRACK_WIDTH_PREFERRED", "0.8");
+    let proposal = eda_engine::eco::propose(e.snapshot(), e.revision());
+    let row=proposal.rows.iter().find(|r|matches!(&r.operation,eda_engine::eco::EcoOperation::UpsertConstraint{constraint} if constraint.rule_id=="TRACK_WIDTH_PREFERRED")).unwrap();
+    let checks = eda_engine::eco::validate_rows(&proposal, &[row.id]);
+    assert!(!checks.iter().find(|r| r.row_id == row.id).unwrap().valid);
+    let enabled_row_ids = proposal.rows.iter().map(|r| r.id).collect();
+    e.execute(
+        e.revision(),
+        Command::ApplyEco {
+            proposal,
+            enabled_row_ids,
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        settings(e.snapshot(), net, 1).preferred_track_width,
+        Some(native_um(800))
+    );
+}

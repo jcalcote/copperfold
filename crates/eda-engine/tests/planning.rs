@@ -266,6 +266,8 @@ fn track_angles_use_the_same_junctions_in_interactive_and_batch() {
     s.pcb.tracks[1].layer = Layer::BottomCopper;
     assert!(tagged(&s, key).is_empty());
     s.pcb.tracks[1].layer = Layer::TopCopper;
+    s.pcb.tracks[1].vertices[1] = p(25000, 15000);
+    assert!(tagged(&s, key).is_empty());
     s.pcb.tracks[1].vertices[1] = p(20000, 16000);
     assert!(tagged(&s, key).is_empty());
 }

@@ -290,12 +290,28 @@ pub fn unavailable(
     id: &str,
 ) -> Option<&'static str> {
     let b = &s.pcb.board;
+    if id == "DRC_TRACK_WIDTH_MAX"
+        && s.pcb
+            .applied_constraints
+            .iter()
+            .any(|c| c.scope_kind == "net" && c.rule_id == id)
+    {
+        return None;
+    }
     if !has_limit(base, id) && !b.routing.has_limit(id) {
         return Some("no limit set");
     }
     match id {
         "DRC_SMD_TO_PLANE" if !b.stack.iter().any(|l| l.plane.is_some()) => {
             Some("no assigned stack plane")
+        }
+        "DRC_HIGH_SPEED" if b.timing.paths.is_empty() => Some("no timing paths"),
+        "DRC_FABRICATION_SPAN"
+            if b.routing
+                .profile()
+                .is_some_and(|p| p.build == eda_model::routing::Build::Review) =>
+        {
+            Some("advisory build profile")
         }
         "DRC_DIFFERENTIAL_PAIR" if b.signals.pairs.is_empty() => Some("no pairs"),
         "DRC_FABRICATION_SPAN" if b.routing.profile().is_none() => Some("no fabrication profile"),

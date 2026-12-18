@@ -69,12 +69,19 @@ impl DesktopApp {
                     }
                 });
             ui.separator();
+            if self
+                .state
+                .as_ref()
+                .is_some_and(|s| s.pcb.board.routing == p)
+            {
+                ed.revision = self.revision;
+            }
             let stale = ed.revision != self.revision;
             let valid = p.validate(&state.pcb);
             if stale {
                 ui.colored_label(
                     Color32::ORANGE,
-                    "Board changed. Reload before applying PCB rules.",
+                    "Project changed. Reload before applying PCB rules.",
                 );
             } else if let Err(msg) = valid {
                 ui.colored_label(Color32::ORANGE, msg);

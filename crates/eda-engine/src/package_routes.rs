@@ -1,7 +1,7 @@
 //! Explicit dogbones, thermal arrays and parallel shields. Never silently skip a pad.
 use crate::{
     EngineError,
-    checks::{self, physical, via},
+    checks::{physical, via},
     geometry::{self, Shape},
     placement::Action,
 };
@@ -12,7 +12,7 @@ fn fail(t: &'static str) -> EngineError {
 }
 fn width(s: &ProjectState, n: Id, l: Layer) -> i64 {
     let r = physical::settings(s, n, l.bit());
-    checks::route_width(s, n, &r).max(r.preferred_track_width.unwrap_or(0))
+    crate::planning::route_width(&r)
 }
 fn track(s: &mut ProjectState, n: Id, l: Layer, a: Point, b: Point) -> Result<Id> {
     let w = width(s, n, l);

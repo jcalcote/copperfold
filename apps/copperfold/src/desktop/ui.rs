@@ -492,6 +492,7 @@ pub struct DesktopApp {
     pickup_width: bool,
     picked_width: bool,
     constraint_net: Option<Id>,
+    net_width_slot: usize,
     constraint_rule: String,
     constraint_value: String,
     grid: f32,
@@ -759,6 +760,7 @@ impl DesktopApp {
             pickup_width: false,
             picked_width: false,
             constraint_net: None,
+            net_width_slot: 0,
             constraint_rule: "DRC_CLEARANCE".into(),
             constraint_value: "0.20".into(),
             grid: 0.5,
@@ -3429,6 +3431,19 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
         });
         ui.separator();
         let rules = eda_engine::checks::constraints(state);
+        let labels = ["Minimum", "Preferred", "Maximum"];
+        let previous_slot = self.net_width_slot;
+        ui.horizontal(|ui| {
+            ui.label("Net track width");
+            for (i, title) in labels.iter().enumerate() {
+                ui.selectable_value(&mut self.net_width_slot, i, *title);
+            }
+        });
+        let rule_id = [
+            "DRC_TRACK_WIDTH",
+            "TRACK_WIDTH_PREFERRED",
+            "DRC_TRACK_WIDTH_MAX",
+        ][self.net_width_slot];
         egui::Grid::new("net_width_table")
             .striped(true)
             .show(ui, |ui| {
@@ -3438,15 +3453,16 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                 ui.end_row();
                 for net in &state.pcb.nets {
                     let source = state.manifest.constraints.iter().find(|c| {
-                        c.scope_kind == "net"
-                            && c.scope_id == net.id
-                            && c.rule_id == "DRC_TRACK_WIDTH"
+                        c.scope_kind == "net" && c.scope_id == net.id && c.rule_id == rule_id
                     });
-                    let applied =
-                        selection::width_mm(eda_engine::checks::route_width(state, net.id, &rules));
+                    let applied = eda_engine::checks::applied_widths(state, net.id, &rules)
+                        [self.net_width_slot]
+                        .map(selection::width_mm);
                     if ui
                         .selectable_label(self.constraint_net == Some(net.id), &net.name)
                         .clicked()
+                        || (previous_slot != self.net_width_slot
+                            && self.constraint_net == Some(net.id))
                     {
                         self.constraint_net = Some(net.id);
                         self.constraint_value = source
@@ -3462,7 +3478,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                                 .ok()
                             })
                             .map(selection::width_mm)
-                            .unwrap_or_else(|| applied.clone());
+                            .unwrap_or_else(|| applied.clone().unwrap_or_default());
                     }
                     ui.label(
                         source.map_or_else(
@@ -3470,7 +3486,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                             |c| format!("{} {}", c.value, c.unit),
                         ),
                     );
-                    ui.label(format!("{applied} mm"));
+                    ui.label(applied.map_or_else(|| "—".to_string(), |v| format!("{v} mm")));
                     ui.end_row();
                 }
             });
@@ -3478,7 +3494,10 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
         if let Some(id) = self.constraint_net
             && let Some(net) = state.pcb.nets.iter().find(|n| n.id == id)
         {
-            ui.strong(format!("{} · Minimum track width", net.name));
+            ui.strong(format!(
+                "{} · {} track width",
+                net.name, labels[self.net_width_slot]
+            ));
             ui.horizontal(|ui| {
                 ui.text_edit_singleline(&mut self.constraint_value);
                 ui.label("mm");
@@ -3488,14 +3507,17 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                     self.execute(Command::SetConstraint {
                         scope_kind: "net".into(),
                         scope_id: id,
-                        rule_id: "DRC_TRACK_WIDTH".into(),
+                        rule_id: rule_id.into(),
                         value: self.constraint_value.clone(),
                         unit: Unit::Millimeter,
                     });
                 }
-                if let Some(c) = state.manifest.constraints.iter().find(|c| {
-                    c.scope_kind == "net" && c.scope_id == id && c.rule_id == "DRC_TRACK_WIDTH"
-                }) && ui.button("Use Inherited Width").clicked()
+                if let Some(c) = state
+                    .manifest
+                    .constraints
+                    .iter()
+                    .find(|c| c.scope_kind == "net" && c.scope_id == id && c.rule_id == rule_id)
+                    && ui.button("Use Inherited Width").clicked()
                 {
                     self.execute(Command::RemoveConstraint {
                         constraint_id: c.id,

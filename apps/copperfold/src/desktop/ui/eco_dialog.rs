@@ -37,6 +37,22 @@ fn describe(
             .and_then(|s| s.pcb.components.iter().find(|p| p.id == id))
             .map_or_else(|| id.to_string(), |p| p.designator.clone())
     };
+    let rule = |c: &eda_model::Constraint| {
+        let scope = if c.scope_kind == "net" {
+            state
+                .and_then(|s| s.pcb.nets.iter().find(|n| n.id == c.scope_id))
+                .map_or_else(|| c.scope_id.to_string(), |n| n.name.clone())
+        } else {
+            "Project".into()
+        };
+        let label = match c.rule_id.as_str() {
+            "DRC_TRACK_WIDTH" => "Minimum width",
+            "TRACK_WIDTH_PREFERRED" => "Preferred width",
+            "DRC_TRACK_WIDTH_MAX" => "Maximum width",
+            other => other,
+        };
+        format!("{scope} · {label} · {} {}", c.value, c.unit)
+    };
     match operation {
         EcoOperation::AddComponent { component, .. } => {
             ("Add component", component.designator.clone())
@@ -123,9 +139,7 @@ fn describe(
                 .and_then(|s| s.pcb.nets.iter().find(|n| n.id == *net_id))
                 .map_or_else(|| net_id.to_string(), |n| n.name.clone()),
         ),
-        EcoOperation::UpsertConstraint { constraint } => {
-            ("Update rule", constraint.rule_id.clone())
-        }
+        EcoOperation::UpsertConstraint { constraint } => ("Update rule", rule(constraint)),
         EcoOperation::DifferentialPairs { pairs } => (
             "Update differential pairs",
             if pairs.is_empty() {
@@ -147,7 +161,7 @@ fn describe(
                         .iter()
                         .find(|c| c.id == *constraint_id)
                 })
-                .map_or_else(|| constraint_id.to_string(), |c| c.rule_id.clone()),
+                .map_or_else(|| constraint_id.to_string(), rule),
         ),
     }
 }
