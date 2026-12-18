@@ -55,14 +55,17 @@ pub fn capture(
     s: &ProjectState,
     mut spec: Spec,
     id: Option<Id>,
-    parent: Option<&RevisionRef>,
+    parent: Option<&Entry>,
 ) -> Result<Entry> {
     spec.validate()?;
     let previous = id
         .map(|id| local(s, id))
         .transpose()?
         .and_then(|c| c.part_options.library_revision.as_deref());
-    let base = parent.or(previous);
+    if let Some(entry) = parent {
+        entry.validate()?;
+    }
+    let base = parent.map(|entry| &entry.identity).or(previous);
     let fp = spec.footprint()?;
     if let Some(old) = s.footprints.footprints.iter().find(|p| p.id == fp.id) {
         ensure!(
@@ -71,12 +74,27 @@ pub fn capture(
         );
     }
     spec.ratings.invalidate();
-    let candidates = bom::group(s, design(&spec)?)
-        .into_iter()
-        .flat_map(|g| &g.choices)
-        .filter(|c| !c.project_only)
-        .map(|c| c.part.clone())
-        .collect();
+    let key = design(&spec)?;
+    // A file opened for editing may never have been placed in this project.
+    // An explicit local group (even empty) takes precedence over the file.
+    let mut candidates: Vec<_> = if let Some(group) = bom::group(s, key) {
+        group
+            .choices
+            .iter()
+            .filter(|c| !c.project_only)
+            .map(|c| c.part.clone())
+            .collect()
+    } else if let Some(entry) = parent
+        && design(&entry.spec)? == key
+    {
+        entry.candidates.clone()
+    } else {
+        Vec::new()
+    };
+    for part in &mut candidates {
+        part.fit_checked = false;
+        part.pin_map_checked = false;
+    }
     let mut entry = Entry {
         identity: RevisionRef {
             family_id: base.map_or_else(Id::new_v4, |p| p.family_id),

@@ -120,6 +120,12 @@ To reproduce the header, search for `header`, select **Pin header**, open **Foot
 
 [Part providers](docs/specs/part-providers.md) · [Library import limits](docs/specs/library-import.md) · [Component editor](docs/specs/component-authoring.md) · [3D bodies and STEP export](docs/specs/mechanical.md)
 
+### Component management in development for 0.6.0
+
+In a source build, use **Configure Generic → Review datasheet dimensions** to check a package against a drawing. Use **Tools → Footprints Batch Generator** for related sizes. Save reusable generic designs as `.edarev` files and browse them in **Components → Component revisions**.
+
+**Project → ActiveBOM** lets you review manufacturer alternatives, supplier offers and order quantities for the selected variant. Stock and price observations need manual refresh. See the [component workflow](docs/specs/component-management.md) and [package calculations](docs/specs/parametric-packaging.md).
+
 ## Import a KiCad project
 
 Choose **File → Import Wizard** and select a modern `.kicad_pro` with its matching schematic and board. Review the proposed files, connectivity comparison, manufacturing notices and optional repairs. **Finish** creates a new Copperfold project. Select **Schematics only** to start with an empty board.

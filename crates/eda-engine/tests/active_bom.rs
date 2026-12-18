@@ -160,6 +160,19 @@ fn portable_revisions_are_local_and_require_fresh_approval() {
     let mut spec = generic::family("electro").unwrap().draft();
     spec.physical = Some(Box::new(eda_model::physical::Recipe::radial(10000, 12500)));
     spec.value = "470uF".into();
+    spec = generic::evidence::propose(
+        &spec,
+        &generic::evidence::Evidence {
+            document: "Can drawing".into(),
+            page: 4,
+            drawing: "Case C".into(),
+            revision: "1".into(),
+            unit: "mm".into(),
+            table: "height = 12 ± 0.5".into(),
+        },
+    )
+    .unwrap()
+    .spec;
     let mut source = Engine::new(fixture::empty_project("source"));
     let place = |e: &Engine| Target::Place {
         sheet_id: e.snapshot().schematic.sheets[0].id,
@@ -205,6 +218,9 @@ fn portable_revisions_are_local_and_require_fresh_approval() {
     let text = serde_json::to_string(&first).unwrap();
     assert!(!text.contains("Local"));
     let mut dest = Engine::new(fixture::empty_project("consumer"));
+    let unplaced = capture(dest.snapshot(), spec.clone(), None, Some(&first)).unwrap();
+    assert_eq!(unplaced.candidates, first.candidates);
+    assert!(!unplaced.candidates[0].pin_map_checked && !unplaced.candidates[0].fit_checked);
     let result = dest
         .execute(
             dest.revision(),
@@ -225,6 +241,19 @@ fn portable_revisions_are_local_and_require_fresh_approval() {
     let path = tmp.path().join("consumer.edaproj");
     save_all(&path, dest.snapshot()).unwrap();
     let mut dest = Engine::new(load_project(&path).unwrap());
+    let state = dest.snapshot();
+    let restored = generic::Spec::from_component(state, &state.schematic.components[0]).unwrap();
+    assert_eq!(restored.physical, spec.physical);
+    let mut local = bom::group(state, key).unwrap().choices[0].clone();
+    local.part.fit_checked = true;
+    local.part.pin_map_checked = true;
+    run(&mut dest, key, save(Some(0), local));
+    run(&mut dest, key, Edit::Approve { index: 0 });
+    let selected = |e: &Engine| {
+        let state = e.snapshot();
+        bom::selected(state, &assembly::bill_of_materials(state)[0]).is_some()
+    };
+    assert!(selected(&dest));
     let mut altered = first.clone();
     altered.spec.value = "22uF".into();
     assert!(altered.validate().is_err());
@@ -259,6 +288,7 @@ fn portable_revisions_are_local_and_require_fresh_approval() {
         )
         .is_err()
     );
+    assert!(!selected(&dest));
     assert!(dest.snapshot().pcb.components.is_empty());
 }
 

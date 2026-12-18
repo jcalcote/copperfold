@@ -424,6 +424,7 @@ def main():
         dim = mapped["proposal"]["spec"]["physical"]["housing"]["height"]
         assert dim["max_um"] == 12500 and dim["source"]["method"] == "agent" and not dim["source"]["confirmed"]
         assert "diameter" in mapped["proposal"]["unchanged"]
+        can = mapped["proposal"]["spec"]
         placed_can = variant_call("eda.schematic_put_generic", updated["project_revision"], spec=can,
                                   target=dict(action="place", sheet_id=part["sheet_id"],
                                               position=dict(anchor, x="125"), designator="C72"))

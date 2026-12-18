@@ -620,7 +620,7 @@ impl Browser {
             state,
             spec.clone(),
             self.editing,
-            self.entry.as_ref().map(|r| &r.identity),
+            self.entry.as_ref(),
         )?;
         let Some(path) = rfd::FileDialog::new()
             .add_filter("Component revision", &["edarev"])

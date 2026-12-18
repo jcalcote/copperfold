@@ -1481,3 +1481,11 @@ Linux X11/Xvfb 2026-12-18 · [Acquisition reference and Copperfold extension](co
 
 - **Design result.** Tested tolerance expansion, outward rounding of mil limits, unconfirmed provenance, retained fields, ordering invalidation and malformed rows. Equivalent chip measurements preserve pad geometry while creating fresh recipe IDs. MCP mapped a height tolerance on a disposable project and checked source metadata.
 - **Interaction.** Reopened disposable Power IO with the P7 capacitor. Selected C4 → Properties → Configure Generic → Review datasheet dimensions. Entered fixture source and drawing, previewed height = 14 mm, inspected retained fields, used the draft and verified the Local source and 14.00 height. Applied and saved. No live Altium comparison, remote PDF acquisition, Windows or macOS test.
+
+### P10 · Integrated component workflow and local preview
+
+Linux x86-64, 2026-12-18 · [Reference audit and acceptance procedure](component-management.md).
+
+- **Design result.** A 470 µF can with mapped height limits survived revision transfer and native save/reopen with measurement evidence intact. Saving an unplaced successor retained reusable candidates. Project-only links, supplier offers, fit checks and approval did not transfer. Local approval selected the part. A taller successor removed that selection and left the PCB untouched. MCP placed the mapped proposal and exercised package change, approval, CSV, revision use and reopening on a disposable project.
+- **Interaction.** The Power IO desktop checks above exercised sourcing, revision browsing, placement, reopening and drawing review in separate passes. The full transfer and successor rejection were automated at engine level. Native file dialogs, alternate entries, live supplier services, Windows and macOS remain unverified in this run.
+- **Local package.** Locked debug and release builds, formatting, all-target Clippy with warnings denied and workspace tests passed (558 passed, 19 ignored). MCP smoke covered 164 advertised tools with selected workflows. Chromium matched 62 presets and ten guided packages. Gerbonara parsed both Power IO variants with 19 plated holes each and only top paste differing. The 0.6.0-p10 Linux archive passed five demo checks and the bundled ngspice AC sweep. No publication.
