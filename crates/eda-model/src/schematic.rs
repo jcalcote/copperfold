@@ -389,6 +389,8 @@ impl SymbolMode {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PartOptions {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub library_revision: Option<Box<crate::sourcing::RevisionRef>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub swap_groups: Option<Box<crate::signals::SwapGroups>>,
     #[serde(default, skip_serializing_if = "SymbolMode::is_default")]
     pub symbol_mode: SymbolMode,

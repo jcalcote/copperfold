@@ -439,6 +439,12 @@ def main():
                                    design_id=line["design_id"], edit=change)
             assert updated["error_code"] is None, updated
         assert "CAP-1" in call("eda.active_bom", {"boards":5})["csv"]
+        entry = call("eda.library_capture_revision", {"component_id":can_id})["entry"]
+        assert entry["candidates"][0]["mpn"] == "CAP-1"
+        assert call("eda.library_compare_revision", {"entry":entry,"component_id":can_id})["changes"]
+        updated = variant_call("eda.library_use_revision", updated["project_revision"],entry=entry,
+                               target=dict(action="edit",component_id=can_id))
+        assert updated["error_code"] is None, updated
         trunk = dict(sheet_id=part["sheet_id"], vertices=[anchor, dict(anchor, y="80")],
                      entry=False, width_um=450)
         bus = variant_call("eda.schematic_set_bus", updated["project_revision"], **trunk)

@@ -456,7 +456,7 @@ fn dispatch_editor(
             command,
         } => match engine.execute_with_options(
             expected_revision,
-            command,
+            *command,
             request.origin,
             !preserve_wire_segments,
         ) {

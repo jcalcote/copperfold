@@ -8,6 +8,7 @@ pub mod channels;
 pub mod checks;
 pub mod commands;
 mod component_drag;
+pub mod component_library;
 pub mod keepout;
 pub mod legend;
 pub mod mechanical;

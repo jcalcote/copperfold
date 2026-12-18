@@ -59,3 +59,10 @@ pub struct Solutions {
     pub revision: u64,
     pub choices: Vec<Choice>,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RevisionRef {
+    pub family_id: Id,
+    pub number: u32,
+    pub digest: String,
+}

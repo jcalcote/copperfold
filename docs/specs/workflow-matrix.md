@@ -1467,3 +1467,10 @@ Linux X11/Xvfb 2026-12-18 · [Public references and differences](component-manag
 
 - **Design result.** Power IO tests cover competing manufacturers, failed low-voltage approval, revision invalidation, withdrawal, undo, stock, MOQ, price, currency, native reopen and consolidated output. No board or schematic change from sourcing. Project-owned supplier observations are snapshots.
 - **Interaction.** On a disposable Power IO copy used Project → ActiveBOM, selected C1, entered an example manufacturer and source, checked the pin and fit controls, saved, observed Awaiting approval, approved separately, verified the MPN and missing quote warning, escaped and saved. Native export picker, networked supplier results and alternate entries unverified. No live reference comparison. Windows and macOS untested.
+
+### P7 · Portable generic design revisions
+
+Linux X11/Xvfb 2026-12-18 · [Component acquisition and revision references](component-management.md) and [local contract](component-management.md#p7--portable-generic-revisions).
+
+- **Design result.** Tests transferred a capacitor between independent native projects. The destination retained its candidate, omitted the project link, price and approval, reopened offline, and accepted only the direct successor for the taller can. A modified file and an old revision were rejected. MCP captured, compared and applied a 470 µF revision on a disposable Power IO copy.
+- **Interaction.** Used Components → Component revisions, entered a temporary library folder, clicked Refresh and opened the resulting file. Inspected revision 1, drawing reference, size and candidate. Clicked Place, clicked the schematic to create C4, pressed Esc and used Save All. The red placeholder required local review. Native file pickers, alternate keys and desktop revision update unverified. Custom and vendor library migration remains open.

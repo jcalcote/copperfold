@@ -242,3 +242,5 @@ Footprint record 30 field 7 optionally includes `physical.recipe.calculation` wi
 2026-12-18 · Footprint record 30 field 7 optionally includes `physical.recipe.body` with `below_face_um` in micrometres. Absence retains envelope-only behavior and omits the field from legacy identities. No generated mesh cache or external path is required. See [ADR 0065](../adr/0065-generated-package-bodies.md).
 
 2026-12-18 · Optional Symbols/Data record 24 stores one project solution group per design UUID as JSON in field 1. The record ID must match the group ID and be unique. Empty libraries write no extra records. Existing record 23 and schematic ratings keep their legacy meaning. See [component management](component-management.md).
+
+2026-12-18 · Optional schematic PartOptions.library_revision stores the originating family ID, sequence and digest. The external .edarev exchange file is independent of the saved project. Missing references need no online resolution. See [portable revisions](component-management.md#p7--portable-generic-revisions).

@@ -2170,6 +2170,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                 .hint_text("Search parts, 20k, 100nF…"),
         );
         ui.separator();
+        self.offline.library(ui, &state);
         if ui.button("Part Choices…").clicked() {
             self.bom = Some(Default::default());
         }
@@ -2179,6 +2180,11 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
             self.sourcing.start(&self.component_search);
         }
         ui.horizontal_wrapped(|ui| {
+            if ui.button("Open revision…").clicked()
+                && let Err(e) = self.offline.load_revision(&state, None)
+            {
+                self.status = e.to_string();
+            }
             if ui.button("New Component…").clicked() {
                 self.component_editor = Some(component_editor::Editor::new());
             }
@@ -3589,9 +3595,9 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                     spec.value = self.value.clone();
                     spec.ratings.invalidate();
                 }
-                Command::PutGeneric {
-                    spec: Box::new(spec),
-                    target: eda_engine::generic::Target::Place {
+                self.offline.command(
+                    spec,
+                    eda_engine::generic::Target::Place {
                         sheet_id: sheet.id,
                         position: coordinate(cut.map_or(point, |c| c.origin)),
                         cut_wire: cut.map(|c| c.wire_id),
@@ -3599,7 +3605,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                         rotation: self.preview_rotation,
                         designator: self.designator.clone(),
                     },
-                }
+                )
             } else {
                 Command::AddComponent {
                     catalog_part: self.placement_catalog,

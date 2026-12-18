@@ -150,3 +150,114 @@ fn offers_rank_by_available_extended_price_without_reapproval() {
             .is_err()
     );
 }
+
+#[test]
+fn portable_revisions_are_local_and_require_fresh_approval() {
+    use eda_engine::{
+        component_library::*,
+        generic::{self, Target},
+    };
+    let mut spec = generic::family("electro").unwrap().draft();
+    spec.physical = Some(Box::new(eda_model::physical::Recipe::radial(10000, 12500)));
+    spec.value = "470uF".into();
+    let mut source = Engine::new(fixture::empty_project("source"));
+    let place = |e: &Engine| Target::Place {
+        sheet_id: e.snapshot().schematic.sheets[0].id,
+        designator: "C7".into(),
+        position: eda_engine::Coordinate {
+            x: "50".into(),
+            y: "40".into(),
+            unit: eda_model::Unit::Millimeter,
+        },
+        rotation: 0,
+        mirrored: false,
+        cut_wire: None,
+    };
+    source
+        .execute(
+            source.revision(),
+            Command::PutGeneric {
+                spec: Box::new(spec.clone()),
+                target: place(&source),
+            },
+        )
+        .unwrap();
+    let l = assembly::bill_of_materials(source.snapshot()).remove(0);
+    let key = bom::design_id(&l);
+    let mut c = bom::blank(&l);
+    c.part.manufacturer = "Example".into();
+    c.part.mpn = "X".into();
+    c.part.document = "Fixture".into();
+    c.part.pin_map_checked = true;
+    c.part.fit_checked = true;
+    c.offers.push(Offer {
+        supplier: "Local".into(),
+        order_code: "Code".into(),
+        ..Default::default()
+    });
+    run(&mut source, key, save(None, c.clone()));
+    run(&mut source, key, Edit::Approve { index: 0 });
+    c.part.mpn = "Y".into();
+    c.project_only = true;
+    run(&mut source, key, save(None, c));
+    let first = capture(source.snapshot(), spec.clone(), None, None).unwrap();
+    assert_eq!(first.candidates.len(), 1);
+    let text = serde_json::to_string(&first).unwrap();
+    assert!(!text.contains("Local"));
+    let mut dest = Engine::new(fixture::empty_project("consumer"));
+    let result = dest
+        .execute(
+            dest.revision(),
+            Command::UseRevision {
+                entry: serde_json::from_str(&text).unwrap(),
+                target: place(&dest),
+            },
+        )
+        .unwrap();
+    let id = result.changed_object_ids[0];
+    let g = bom::group(dest.snapshot(), key).unwrap();
+    assert!(
+        g.choices[0].offers.is_empty()
+            && g.choices[0].approval.is_none()
+            && !g.choices[0].part.pin_map_checked
+    );
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("consumer.edaproj");
+    save_all(&path, dest.snapshot()).unwrap();
+    let mut dest = Engine::new(load_project(&path).unwrap());
+    let mut altered = first.clone();
+    altered.spec.value = "22uF".into();
+    assert!(altered.validate().is_err());
+    spec.physical = Some(Box::new(eda_model::physical::Recipe::radial(10000, 20000)));
+    let next = capture(dest.snapshot(), spec, Some(id), None).unwrap();
+    assert_eq!(next.identity.number, 2);
+    assert!(
+        next.compare(dest.snapshot(), Some(id))
+            .unwrap()
+            .iter()
+            .any(|msg| msg.contains("ECO"))
+    );
+    let target = Target::Edit {
+        component_id: id,
+        reselected_order: false,
+    };
+    dest.execute(
+        dest.revision(),
+        Command::UseRevision {
+            entry: Box::new(next),
+            target: target.clone(),
+        },
+    )
+    .unwrap();
+    assert!(
+        dest.execute(
+            dest.revision(),
+            Command::UseRevision {
+                entry: Box::new(first),
+                target
+            }
+        )
+        .is_err()
+    );
+    assert!(dest.snapshot().pcb.components.is_empty());
+}

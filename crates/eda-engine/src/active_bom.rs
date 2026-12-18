@@ -39,16 +39,10 @@ pub fn requirements(l: &BomLine<'_>) -> GenericRatings {
     r
 }
 pub fn design_id(l: &BomLine<'_>) -> Id {
-    let digest = Sha256::digest(
-        serde_json::to_vec(&(
-            "design/v1",
-            l.symbol_id,
-            l.footprint_id,
-            l.value,
-            requirements(l),
-        ))
-        .unwrap(),
-    );
+    key(l.symbol_id, l.footprint_id, l.value, requirements(l))
+}
+pub(crate) fn key(symbol: Id, fp: Option<Id>, value: &str, r: GenericRatings) -> Id {
+    let digest = Sha256::digest(serde_json::to_vec(&("design/v1", symbol, fp, value, r)).unwrap());
     Id::from_slice(&digest[..16]).unwrap()
 }
 pub fn group(s: &ProjectState, id: Id) -> Option<&Solutions> {
@@ -129,7 +123,7 @@ pub fn approved(s: &ProjectState, l: &BomLine<'_>, c: &Choice) -> bool {
         blockers(l, &c.part).is_empty() && stamp == &fingerprint(s, l, &c.part)
     })
 }
-fn valid(c: &Choice) -> Result<()> {
+pub(crate) fn valid(c: &Choice) -> Result<()> {
     let p = &c.part;
     ensure!(
         !p.manufacturer.trim().is_empty() && !p.mpn.trim().is_empty(),

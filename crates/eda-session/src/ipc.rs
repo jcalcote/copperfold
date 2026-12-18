@@ -61,7 +61,7 @@ pub enum Operation {
         #[serde(default)]
         preserve_wire_segments: bool,
         expected_revision: ProjectRevision,
-        command: Command,
+        command: Box<Command>,
     },
     EcoPropose,
     EcoValidate {
@@ -265,7 +265,7 @@ impl Client {
         self.request(Operation::Execute {
             preserve_wire_segments: !optimize_wires,
             expected_revision,
-            command,
+            command: Box::new(command),
         })
     }
 

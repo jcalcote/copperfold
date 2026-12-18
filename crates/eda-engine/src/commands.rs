@@ -437,6 +437,10 @@ pub enum Command {
         part: Box<crate::library::LibraryPart>,
         previous: Option<String>,
     },
+    UseRevision {
+        entry: Box<crate::component_library::Entry>,
+        target: crate::generic::Target,
+    },
     EditSolutions {
         design_id: Id,
         edit: Box<crate::active_bom::Edit>,
@@ -3253,6 +3257,10 @@ pub(crate) fn apply_with_options(
             crate::library::authoring::prepare_save(state, &part, previous.as_deref())
                 .map_err(|e| EngineError::LibraryImport(e.to_string()))?;
             apply(state, Command::ImportLibraryPart { part })
+        }
+        Command::UseRevision { entry, target } => {
+            crate::component_library::apply(state, *entry, target)
+                .map_err(|e| EngineError::LibraryImport(e.to_string()))
         }
         Command::EditSolutions { design_id, edit } => {
             crate::active_bom::apply(state, design_id, *edit)

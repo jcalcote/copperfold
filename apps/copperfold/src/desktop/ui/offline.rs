@@ -1,5 +1,6 @@
 mod physical;
 use super::*;
+use eda_engine::component_library::Entry;
 use eda_engine::{
     generic::{self, Spec, Target},
     library::authoring,
@@ -35,6 +36,13 @@ pub(super) fn mode(ui: &mut egui::Ui, spec: &mut Spec, default_iec: bool) -> boo
 pub(super) struct Browser {
     pub(super) pending: Option<(Spec, eda_model::Symbol)>,
     pub(super) reselected_order: bool,
+    directory: String,
+    files: Vec<std::path::PathBuf>,
+    library_status: String,
+    filter: String,
+    entry: Option<Entry>,
+    pending_entry: Option<Entry>,
+    summary: Vec<String>,
     draft: Option<Spec>,
     array_index: usize,
     show_ratings: bool,
@@ -48,6 +56,8 @@ pub(super) struct Browser {
 }
 impl Browser {
     pub(super) fn edit(&mut self, spec: Spec, id: Option<Id>) {
+        self.entry = None;
+        self.summary.clear();
         self.reselected_order = false;
         self.review = None;
         self.model = Default::default();
@@ -124,6 +134,7 @@ impl DesktopApp {
         };
         let family = generic::family(&spec.family).unwrap();
         let editing = self.offline.editing;
+        let mut load = false;
         let mut open = true;
         let (mut place, mut custom, mut resolve, mut cancel) = (false, false, false, false);
         egui::Window::new(format!("Generic Component · {}", family.name))
@@ -134,6 +145,18 @@ impl DesktopApp {
             .default_pos(egui::pos2(300., 80.))
             .vscroll(true)
             .show(ctx, |ui| {
+                ui.horizontal(|ui|{
+                    load=ui.button("Open revision…").clicked();
+                    if ui.button("Save new revision…").on_hover_text("Export a portable generic design and reusable Part Choices. Use a new file.").clicked(){
+                        self.offline.error.clear();
+                        if let Err(e)=self.offline.save_revision(state,&spec){self.offline.error=e.to_string();}
+                    }
+                });
+                if let Some(link)=editing.and_then(|id|state.schematic.components.iter().find(|c|c.id==id)).and_then(|c|c.part_options.library_revision.as_ref()){
+                    ui.small(format!("Based on revision {} · {}",link.number,link.family_id));
+                }
+                for line in &self.offline.summary{ui.label(line);}
+                if self.offline.entry.as_ref().is_some_and(|e|e.spec!=spec){ui.colored_label(Color32::ORANGE,"Changed draft · applying as a local edit without importing library choices.");}
                 mode(ui, &mut spec, self.preferences.iec_symbols);
                 let before = spec.clone();
                 ui.horizontal(|ui| {
@@ -440,6 +463,13 @@ impl DesktopApp {
         if !open || cancel || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             return;
         }
+        if load {
+            self.offline.draft = Some(spec);
+            if let Err(e) = self.offline.load_revision(state, editing) {
+                self.offline.error = e.to_string();
+            }
+            return;
+        }
         if resolve {
             self.sourcing.resolve(spec, editing);
             return;
@@ -458,13 +488,13 @@ impl DesktopApp {
         }
         if place {
             if let Some(component_id) = editing {
-                if self.execute_result(Command::PutGeneric {
-                    spec: Box::new(spec.clone()),
-                    target: Target::Edit {
+                if self.execute_result(self.offline.command(
+                    spec.clone(),
+                    Target::Edit {
                         component_id,
                         reselected_order: self.offline.reselected_order,
                     },
-                }) {
+                )) {
                     return;
                 }
                 self.offline.error = self.status.clone();
@@ -487,6 +517,7 @@ impl DesktopApp {
                 self.preview_rotation = 0;
                 self.preview_mirrored = false;
                 self.symbol = Some(symbol.id);
+                self.offline.pending_entry = self.offline.entry.take();
                 self.offline.pending = Some((spec, symbol));
                 self.selection.replace(None);
                 self.placement_paused = false;
@@ -496,5 +527,134 @@ impl DesktopApp {
             }
         }
         self.offline.draft = Some(spec);
+    }
+}
+impl Browser {
+    pub(super) fn library(&mut self, ui: &mut egui::Ui, state: &ProjectState) {
+        ui.collapsing("Component revisions", |ui| {
+            ui.add(egui::TextEdit::singleline(&mut self.directory).hint_text("Library directory"));
+            ui.horizontal(|ui| {
+                let choose = ui.button("Browse…").clicked();
+                if choose && let Some(p) = rfd::FileDialog::new().pick_folder() {
+                    self.directory = p.display().to_string();
+                }
+                if (ui.button("Refresh").clicked() || choose) && !self.directory.trim().is_empty() {
+                    self.files.clear();
+                    self.library_status.clear();
+                    match std::fs::read_dir(&self.directory) {
+                        Err(e) => self.library_status = e.to_string(),
+                        Ok(list) => {
+                            self.files = list
+                                .flatten()
+                                .map(|p| p.path())
+                                .filter(|p| {
+                                    p.extension().is_some_and(|ext| ext == "edarev") && p.is_file()
+                                })
+                                .collect();
+                            self.files.sort();
+                            self.library_status = format!("{} revisions", self.files.len());
+                        }
+                    }
+                }
+            });
+            ui.small(&self.library_status);
+            ui.add(egui::TextEdit::singleline(&mut self.filter).hint_text("Filter by file name"));
+            let mut selected = None;
+            egui::ScrollArea::vertical()
+                .id_salt("revision_list")
+                .max_height(128.)
+                .show(ui, |ui| {
+                    for p in &self.files {
+                        let name = p.file_name().unwrap_or_default().to_string_lossy();
+                        if name.to_lowercase().contains(&self.filter.to_lowercase())
+                            && ui.button(name.as_ref()).clicked()
+                        {
+                            selected = Some(p.clone());
+                        }
+                    }
+                });
+            if let Some(path) = selected
+                && let Err(e) = self.read_revision(state, None, &path)
+            {
+                self.library_status = e.to_string();
+            }
+        });
+    }
+    pub(super) fn load_revision(
+        &mut self,
+        state: &ProjectState,
+        id: Option<Id>,
+    ) -> anyhow::Result<()> {
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter("Component revision", &["edarev"])
+            .pick_file()
+        else {
+            return Ok(());
+        };
+        self.read_revision(state, id, &path)
+    }
+    fn read_revision(
+        &mut self,
+        state: &ProjectState,
+        id: Option<Id>,
+        path: &std::path::Path,
+    ) -> anyhow::Result<()> {
+        use std::io::Read;
+        let mut text = String::new();
+        let f = std::fs::File::open(path)?;
+        anyhow::ensure!(f.metadata()?.len() <= 4_000_000, "Revision exceeds 4 MB");
+        f.take(4_000_001).read_to_string(&mut text)?;
+        let entry: Entry = serde_json::from_str(&text)?;
+        let changes = entry.compare(state, id)?;
+        self.edit(entry.spec.clone(), id);
+        self.entry = Some(entry);
+        self.summary = changes;
+        Ok(())
+    }
+    fn save_revision(&mut self, state: &ProjectState, spec: &Spec) -> anyhow::Result<()> {
+        let entry = eda_engine::component_library::capture(
+            state,
+            spec.clone(),
+            self.editing,
+            self.entry.as_ref().map(|r| &r.identity),
+        )?;
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter("Component revision", &["edarev"])
+            .set_file_name(format!("{}-r{}.edarev", spec.family, entry.identity.number))
+            .save_file()
+        else {
+            return Ok(());
+        };
+        let bytes = serde_json::to_vec_pretty(&entry)?;
+        anyhow::ensure!(bytes.len() <= 4_000_000, "Revision exceeds 4 MB");
+        use std::io::Write;
+        let mut f = std::fs::File::create_new(&path)?;
+        f.write_all(&bytes)?;
+        self.summary = vec![format!(
+            "Saved revision {} · {}",
+            entry.identity.number,
+            path.display()
+        )];
+        Ok(())
+    }
+    pub(super) fn command(&self, spec: Spec, target: Target) -> Command {
+        let entry = if matches!(target, Target::Place { .. }) {
+            &self.pending_entry
+        } else {
+            &self.entry
+        };
+        if let Some(e) = entry
+            && e.spec == spec
+        {
+            Command::UseRevision {
+                entry: Box::new(e.clone()),
+                target,
+            }
+        } else {
+            Command::PutGeneric {
+                spec: Box::new(spec),
+                target,
+            }
+        }
     }
 }
