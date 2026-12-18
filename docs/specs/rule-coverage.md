@@ -1,6 +1,6 @@
 # Electrical and PCB rule coverage
 
-Reviewed 2026-12-14 using only Altium’s public [PCB rule index](https://www.altium.com/documentation/altium-designer/pcb/design-rule-types), [electrical rules](https://www.altium.com/documentation/altium-designer/pcb/design-rule-types/electrical), [manufacturing rules](https://www.altium.com/documentation/altium-designer/pcb/design-rule-types/manufacturing) and [schematic validation reference](https://www.altium.com/documentation/altium-designer/schematic/design-validation). The following IDs follow the index order and the named validation entries in the violation appendix. Titles describe the engineering intent. The snapshot includes constraints that drive layout rather than emit a separate violation. It excludes the separate harness-design editor. Recheck the indexes before each release. No live comparison has been performed.
+Reviewed 2026-12-18 using only Altium’s public [PCB rule index](https://www.altium.com/documentation/altium-designer/pcb/design-rule-types), [electrical rules](https://www.altium.com/documentation/altium-designer/pcb/design-rule-types/electrical), [manufacturing rules](https://www.altium.com/documentation/altium-designer/pcb/design-rule-types/manufacturing) and [schematic validation reference](https://www.altium.com/documentation/altium-designer/schematic/design-validation). The following IDs follow the index order and the named validation entries in the violation appendix. Titles describe the engineering intent. The snapshot includes constraints that drive layout rather than emit a separate violation. It excludes the separate harness-design editor. Recheck the indexes before each release. No live comparison has been performed.
 
 **Covered** means a tested local predicate for the supported scope. **Partial** identifies narrower behavior, alternate enforcement or missing interactions. **Gap** applies to an existing workflow and has no equivalent check. **Deferred** requires unsupported design constructs, advanced analysis or an external service. None of these states implies identical defaults, priorities, scoping or UI. A zero count covers enabled checks with applicable constraints only.
 
@@ -27,7 +27,7 @@ Reviewed 2026-12-14 using only Altium’s public [PCB rule index](https://www.al
 | PCB17 | Distance to perimeter | Partial | DRC_BOARD_EDGE and DRC_OUTSIDE_BOARD. No arbitrary object class scopes |
 | PCB18 | Bore limits | Covered | DRC_MIN_HOLE_SIZE and DRC_MAX_HOLE_SIZE use drill diameter |
 | PCB19 | Spacing between bores | Covered | DRC_HOLE_CLEARANCE covers plated, nonplated and slotted bores |
-| PCB20 | Allowed drill spans | Deferred | No multilayer stack |
+| PCB20 | Allowed drill spans | Partial | Via definitions, DRC_VIA_LAMINATION and DRC_FABRICATION_SPAN. No arbitrary layer-pair predicates |
 | PCB21 | Mask web | Partial | DRC_MASK_SLIVER across openings. No internal neck analysis |
 | PCB22 | Plated rim | Partial | DRC_ANNULAR_RING includes slot endpoints. Composite pad outline not measured |
 | PCB23 | Dangling copper | Partial | DRC_NET_ANTENNAE for free and via-ended track stubs. Arcs and arbitrary near contacts remain open |

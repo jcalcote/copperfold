@@ -5,6 +5,7 @@
 **RUL · Baseline review 2026-12-18. Scope limited to the tasks below.** Proposed review window — 0.7.0.
 
 ## Starting points
+[0.7.0 reconciliation and qualification plan](../plans/0.7.0.md)
 
 - Copperfold specifications — [rule coverage](../specs/rule-coverage.md) · [rules](../specs/rules.md) · [physical rules](../specs/physical-rules.md)
 - [Workflow matrix](../specs/workflow-matrix.md) — W04, W05, W09
