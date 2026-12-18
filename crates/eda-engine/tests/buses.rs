@@ -388,3 +388,47 @@ fn connector_bends_stagger_and_reverse_as_a_group() {
         assert_eq!(s.schematic.wires, original.wires);
     }
 }
+
+#[test]
+fn moving_connector_then_bus_carries_member_labels_to_straight_wires() {
+    for side in [0, 1] {
+        let mut s = fixture::local();
+        let part = s.schematic.components[side].clone();
+        let original = s.schematic.clone();
+        let delta = Point::new(0, -8 * 196850);
+        eda_engine::commands::move_schematic_component_with_grid(
+            &mut s,
+            part.id,
+            Point::new(part.position.x, part.position.y + delta.y),
+            0,
+            196850,
+        )
+        .unwrap();
+        s = reopen(&s);
+        let trunk = s.schematic.sheets[0].buses[0].id;
+        reposition(
+            &mut s,
+            &[trunk],
+            Transform {
+                anchor: Point::default(),
+                destination: delta,
+                rotation: 0,
+            },
+            true,
+        )
+        .unwrap();
+        for i in 4 * side..4 * side + 4 {
+            let mut expected = original.wires[i].clone();
+            for point in &mut expected.vertices {
+                point.y += delta.y;
+            }
+            assert_eq!(s.schematic.wires[i], expected);
+            let mut label = original.labels[if i < 4 { i } else { i + 1 }].clone();
+            label.position.y += delta.y;
+            assert!(s.schematic.labels.contains(&label));
+        }
+        let e = Engine::new(reopen(&s));
+        assert!(checks::erc(e.snapshot()).is_empty());
+        assert!(eco::propose(e.snapshot(), e.revision()).rows.is_empty());
+    }
+}

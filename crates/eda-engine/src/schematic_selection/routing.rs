@@ -727,7 +727,130 @@ pub(super) fn reflow(
         target.wires[run.index].vertices = result;
     }
     target.wires.retain(|w| !retired.contains(&w.id));
+    if options.optimize_wires {
+        straighten_labeled_leads(original, target, sheet, &tips, changed)?;
+    }
     Ok((bridges, retired))
+}
+
+/// A label on a free span should not be the only reason for a dogleg.
+/// Reuse the lead walk with ordinary labels omitted, retaining actual
+/// terminals, power objects and branches. Only shorten a clear, aligned run.
+fn straighten_labeled_leads(
+    original: &ProjectState,
+    target: &mut Schematic,
+    sheet: Id,
+    tips: &HashMap<(Id, bool), Point>,
+    changed: &mut Vec<Id>,
+) -> Result<(), EngineError> {
+    let labels: HashMap<_, _> = target
+        .labels
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| {
+            l.sheet_id == sheet
+                && l.power.is_none()
+                && !crate::bus::indexed(&l.name)
+                && !changed.contains(&l.id)
+        })
+        .map(|(i, l)| (l.id, (i, l.position)))
+        .collect();
+    if labels.is_empty() || tips.is_empty() {
+        return Ok(());
+    }
+    let fixed: HashSet<_> = anchors(original, target, sheet)
+        .into_iter()
+        .filter(|(_, id)| !labels.contains_key(id))
+        .map(|(p, _)| p)
+        .chain(
+            target
+                .labels
+                .iter()
+                .filter(|l| l.sheet_id == sheet && l.is_power_flag())
+                .map(|l| l.position),
+        )
+        .collect();
+    let (obstacles, _) = obstacles(original, target, sheet)?;
+
+    for index in 0..target.wires.len() {
+        let w = &target.wires[index];
+        if w.sheet_id != sheet || w.vertices.len() < 4 {
+            continue;
+        }
+        let reverse = tips.contains_key(&(w.id, false));
+        if !reverse && !tips.contains_key(&(w.id, true)) {
+            continue;
+        }
+        let mut path = w.vertices.clone();
+        if reverse {
+            path.reverse()
+        }
+        let leads = Leads {
+            fixed: fixed.clone(),
+            wires: target
+                .wires
+                .iter()
+                .filter(|v| v.sheet_id == sheet)
+                .collect(),
+            protected: HashSet::new(),
+            join: false,
+        };
+        leads.trim(w, &mut path, &mut HashSet::new());
+        let (a, b) = (path[0], path[1]);
+        if a == b || (a.x != b.x && a.y != b.y) || path.len() >= w.vertices.len() {
+            continue;
+        }
+
+        let mut occupied = Occupied::default();
+        for other in leads.wires.iter().filter(|v| v.id != w.id) {
+            occupied.reserve(&other.vertices)
+        }
+        occupied.reserve(&path[1..]);
+        if !occupied.clear(&[a, b]) || !obstacles.clear(&[a, b]) || obstacles.through_body(&[a, b])
+        {
+            continue;
+        }
+        let mut moves = Vec::new();
+        for &(i, pos) in labels.values() {
+            if !w.vertices.windows(2).any(|e| on_segment(pos, e[0], e[1]))
+                || path.windows(2).any(|e| on_segment(pos, e[0], e[1]))
+            {
+                continue;
+            }
+            let next = if a.x == b.x {
+                Point::new(a.x, pos.y)
+            } else {
+                Point::new(pos.x, a.y)
+            };
+            if next == a
+                || next == b
+                || !on_segment(next, a, b)
+                || obstacles.points.contains(&next)
+                || occupied
+                    .edges
+                    .iter()
+                    .any(|&(p, q)| on_segment(next, p, q) || on_segment(pos, p, q))
+            {
+                moves.clear();
+                break;
+            }
+            moves.push((i, next));
+        }
+        if moves.is_empty() {
+            continue;
+        }
+        if reverse {
+            path.reverse()
+        }
+        target.wires[index].vertices = path;
+        moves.sort_unstable_by_key(|m| m.0);
+        for (i, next) in moves {
+            let label = &mut target.labels[i];
+            label.position = next;
+            changed.push(label.id);
+        }
+    }
+    Ok(())
 }
 
 fn obstacles(

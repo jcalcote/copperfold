@@ -769,3 +769,50 @@ fn vertical_wire_group_uses_ordered_lanes_with_mixed_drawing_directions() {
         );
     }
 }
+
+#[test]
+fn realigning_ordinary_wire_ends_moves_only_free_labels() {
+    use eda_model::schematic::{
+        PortFacing::{Left, Right},
+        PowerPort, PowerStyle,
+    };
+    for case in ["free", "branch", "ground"] {
+        let mut s = sheet();
+        let a = port(&mut s, p(0, 0), Right);
+        let b = port(&mut s, p(24, 0), Left);
+        wire(&mut s, p(24, 0), p(0, 0));
+        label(&mut s, p(12, 0));
+        if case == "branch" {
+            wire(&mut s, p(12, 0), p(12, -8));
+        } else if case == "ground" {
+            s.schematic.labels[0].power = Some(PowerPort {
+                style: PowerStyle::Ground,
+                caption_offset: None,
+                rotation: 0,
+            });
+        }
+        let mut expected = s.schematic.labels[0].clone();
+        let mut e = Engine::new(s);
+        e.execute(e.revision(), drag(&[a], 0, 5)).unwrap();
+        let before = e.snapshot().schematic.clone();
+        let transaction_id = e
+            .execute(e.revision(), drag(&[b], 0, 5))
+            .unwrap()
+            .transaction_id
+            .unwrap();
+        let after = e.snapshot().schematic.clone();
+        if case == "free" {
+            expected.position = p(12, 5);
+            assert_eq!(after.wires[0].vertices, [p(24, 5), p(0, 5)]);
+        }
+        assert_eq!(after.labels[0], expected);
+        e.execute(e.revision(), Command::Undo { transaction_id })
+            .unwrap();
+        assert_eq!(e.snapshot().schematic.wires, before.wires);
+        assert_eq!(e.snapshot().schematic.labels, before.labels);
+        e.execute(e.revision(), Command::Redo { transaction_id })
+            .unwrap();
+        assert_eq!(e.snapshot().schematic.wires, after.wires);
+        assert_eq!(e.snapshot().schematic.labels, after.labels);
+    }
+}
