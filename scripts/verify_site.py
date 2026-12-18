@@ -58,9 +58,12 @@ def check_interactions():
         raise SystemExit("Chrome or Chromium is required")
     tests = {
         "index.html": """
-        document.querySelector('[data-image="rc-sweep"]').click();
-        expect(document.querySelector('#zoom').href.endsWith('rc-sweep.png'));
-        expect(document.querySelector('#screen').src.endsWith('rc-sweep.png'));
+        for (const button of document.querySelectorAll('.switch button')) {
+            button.click();
+            const path = 'assets/' + button.dataset.image + '.png';
+            expect(document.querySelector('#zoom').href.endsWith(path));
+            expect(document.querySelector('#screen').src.endsWith(path));
+        }
         """,
         "atlas/index.html": """
         expect(document.querySelector('.cf-logo').onclick === null);

@@ -98,11 +98,11 @@ cargo run --locked -p copperfold -- bus-demo/bus.edaproj
 2. Open **PCB1.edapcb**. Inspect the four copper layers in **Design → Layer Stack Manager**. Close the manager without making changes.
 3. Choose **Route → Auto Route → All…**, then **Route All in Scope**. Review the proposed copper and completion count. Choose **Apply reviewed routes** to commit the four routes to the design, or **Esc** to discard the preview. Run design-rule checks after applying.
 
-![Auto Route preview with 32 connections across three staggered headers on two copper layers](docs/images/desktop/auto-route.png)
-
-This larger example uses a four-layer test board with 16 signals and three connectors. The preview completed all 32 connections with 68 bends. To try it from source, run `cargo run --locked -p eda-engine --example routing_showcase -- routing-demo` and open `routing-demo/routing.edaproj`.
-
 The router protects existing copper and can return a partial solution. Check unresolved connections before accepting a result. For more control, select airwires and press **Shift+A** for ActiveRoute, or route individual traces with **Ctrl+W**.
+
+![Copperfold PCB editor showing the USB connector, controller and surrounding traces on HVACcine Rev A](docs/images/desktop/routing.png)
+
+*Routing detail on HVACcine Rev A. Polygon pours are hidden to show the traces.*
 
 | Board task | Guides |
 | --- | --- |
