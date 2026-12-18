@@ -86,6 +86,12 @@ The generic TRIAC shares one drawing across ANSI and IEC. Two opposing solid tri
 
 [IEEE 315 §8.6.15](https://standards.ieee.org/ieee/315/515/) informs the geometry. Copperfold omits the enclosure and draws the gate downward per project convention. [Altium symbol documentation](https://www.altium.com/documentation/altium-designer/components-libraries/creating-schematic-symbol) describes alternate display modes without prescribing this drawing. Verified the generated SVG in Chrome on Linux and tested the two modes and terminal mapping.
 
+### Graphical pin labels · 2026-12-17
+
+Where internal wiring identifies the terminals, show the numbers outside the body and retain names in pin data. The DIP4 transistor optocoupler uses this convention for the LED (1 A, 2 K) and isolated phototransistor (3 E, 4 C). The optical arrows are artwork. All four wire anchors and electrical types stay unchanged. Named block symbols still show names inside.
+
+[Altium pin visibility](https://www.altium.com/documentation/knowledge-base/altium-designer/toggle-pin-names-and-numbers-visibility-across-schematics) allows independent name and designator visibility. Copperfold sets this in the template. Verified the generated Atlas SVG in Chrome on Linux and tested the four leads, anchors, names and electrical types.
+
 ## Visual and dimensional review
 
 The [0.4.0 atlas](../verification/0.4.0/generic-atlas.pdf) pairs alternate drawings and shows each footprint from above. Run `python scripts/generic_catalog.py catalog.html` for the searchable version. The engine supplies the paths, pin anchors and pad geometry. The atlas fits each drawing separately and uses simplified labels. Variable-pin families show the default pin map. Consult the [dimension table](../verification/0.4.0/footprints.md) for scale.

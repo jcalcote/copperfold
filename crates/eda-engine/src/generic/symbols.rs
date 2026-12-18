@@ -339,6 +339,30 @@ impl Drawing<'_> {
                     self.line(&[(x - 3, 11), (x, 10), (x, 13)])
                 }
             }
+            "opto" => {
+                // Keep the original DIP4 anchors. The internal drawing identifies
+                // the terminals, so leave name text off the routed leads.
+                self.ends = vec![
+                    ((-30, -10), (-14, -10)),
+                    ((-30, 0), (-14, 0)),
+                    ((30, 0), (14, 0)),
+                    ((30, -10), (14, -10)),
+                ];
+                self.body(&[(-14, -14), (14, -14), (14, 4), (-14, 4), (-14, -14)]);
+                self.line(&[(-14, -10), (-8, -10), (-8, -8)]);
+                self.line(&[(-11, -8), (-5, -8), (-8, -2), (-11, -8)]);
+                self.line(&[(-11, -2), (-5, -2)]);
+                self.line(&[(-8, -2), (-8, 0), (-14, 0)]);
+                for y in [-9, -5] {
+                    self.line(&[(-3, y), (1, y + 3)]);
+                    self.line(&[(-1, y + 3), (1, y + 3), (0, y + 1)]);
+                }
+                self.line(&[(4, -9), (4, -1)]);
+                self.line(&[(4, -6), (10, -10), (14, -10)]);
+                self.line(&[(4, -4), (10, 0), (14, 0)]);
+                self.line(&[(6, -1), (10, 0), (8, -3), (6, -1)]);
+                self.lines.last_mut().unwrap().filled = true;
+            }
             "triac" => {
                 // Pin order MT1, MT2, G. The gate branches from the MT1 bar.
                 self.pair(5);

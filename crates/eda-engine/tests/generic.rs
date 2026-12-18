@@ -1546,3 +1546,34 @@ fn triac_has_opposed_solid_triangles_and_gate_on_mt1() {
         assert!(d.artwork.iter().any(|a| a.vertices == [p(5, 5), p(10, 10)]));
     }
 }
+
+#[test]
+fn optocoupler_shows_internal_paths_without_overprinting_pin_names() {
+    use eda_model::schematic::ElectricalType::*;
+    let s = generic::family("opto")
+        .unwrap()
+        .part("DIP4")
+        .unwrap()
+        .symbol;
+    assert_eq!(s.pin_name_offset, None);
+    for (pin, (name, kind, x, y)) in s.pins.iter().zip([
+        ("A", Passive, -30, -10),
+        ("K", Passive, -30, 0),
+        ("E", OpenEmitter, 30, 0),
+        ("C", OpenCollector, 30, -10),
+    ]) {
+        assert_eq!((&*pin.name, pin.electrical_type), (name, kind));
+        assert_eq!(pin.position, Point::new(x * 100_000, y * 100_000));
+        let lead = s
+            .artwork
+            .iter()
+            .find(|l| l.vertices.first() == Some(&pin.position))
+            .unwrap();
+        let shoulder = lead.vertices[1];
+        assert!(
+            s.artwork
+                .iter()
+                .any(|l| !l.filled && l.vertices.len() > 2 && l.vertices.contains(&shoulder))
+        );
+    }
+}
