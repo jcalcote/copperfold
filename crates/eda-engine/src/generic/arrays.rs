@@ -88,6 +88,13 @@ pub fn array_pattern(arrays: &[PadArray]) -> Result<Footprint> {
 }
 
 pub(super) fn materialize(arrays: &[PadArray], stock: Option<&str>) -> Result<Footprint> {
+    materialize_keyed(arrays, stock, None)
+}
+pub(super) fn materialize_keyed(
+    arrays: &[PadArray],
+    stock: Option<&str>,
+    physical_key: Option<String>,
+) -> Result<Footprint> {
     ensure!(
         (1..=MAX_ARRAYS).contains(&arrays.len()),
         "Use 1 to {MAX_ARRAYS} arrays"
@@ -118,7 +125,11 @@ pub(super) fn materialize(arrays: &[PadArray], stock: Option<&str>) -> Result<Fo
             name.to_owned()
         }
     } else {
-        let key = format!("array-v1-{:x}", Sha256::digest(serde_json::to_vec(arrays)?));
+        let key = if let Some(key) = physical_key {
+            key
+        } else {
+            format!("array-v1-{:x}", Sha256::digest(serde_json::to_vec(arrays)?))
+        };
 
         fp.id = id("fp", &key, 0);
         fp.details.pad_arrays = arrays.to_vec();

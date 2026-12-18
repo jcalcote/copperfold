@@ -1,0 +1,248 @@
+use super::*;
+use eda_model::physical::*;
+
+fn number(ui: &mut egui::Ui, v: &mut u32, mil: bool) {
+    let scale = if mil { 25.4 } else { 1000. };
+    let mut x = f64::from(*v) / scale;
+    if ui
+        .add(
+            egui::DragValue::new(&mut x)
+                .speed(10. / scale)
+                .max_decimals(3)
+                .range(0.0..=500000. / scale),
+        )
+        .changed()
+    {
+        *v = (x * scale).round() as u32;
+    }
+}
+fn source(ui: &mut egui::Ui, s: &mut Source) {
+    let old = s.clone();
+    ui.horizontal_wrapped(|ui| {
+        ui.label("Document");
+        ui.add(egui::TextEdit::singleline(&mut s.document).desired_width(180.));
+        ui.label("Rev");
+        ui.add(egui::TextEdit::singleline(&mut s.revision).desired_width(55.));
+        ui.label("Page");
+        let mut page = s.page.unwrap_or_default();
+        if ui
+            .add(egui::DragValue::new(&mut page))
+            .on_hover_text("0 for unspecified")
+            .changed()
+        {
+            s.page = (page > 0).then_some(page);
+        }
+    });
+    ui.horizontal_wrapped(|ui| {
+        ui.label("Drawing");
+        ui.add(egui::TextEdit::singleline(&mut s.drawing).desired_width(112.));
+        egui::ComboBox::from_id_salt("method")
+            .selected_text(format!("{:?}", s.method))
+            .show_ui(ui, |ui| {
+                for m in [
+                    Origin::Manual,
+                    Origin::Datasheet,
+                    Origin::Agent,
+                    Origin::Calculated,
+                    Origin::Reference,
+                ] {
+                    ui.selectable_value(&mut s.method, m, format!("{m:?}"));
+                }
+            });
+        if old != *s {
+            s.confirmed = false;
+        }
+        ui.checkbox(&mut s.confirmed, "Source checked");
+    });
+}
+
+pub(super) fn editor(ui: &mut egui::Ui, r: &mut Recipe, mil: &mut bool, state: &ProjectState) {
+    ui.horizontal_wrapped(|ui| {
+        ui.strong("Radial electrolytic");
+        for (name, preset) in ["10 × 12.5", "10 × 20", "12.5 × 12.5"]
+            .into_iter()
+            .zip(Recipe::examples())
+        {
+            if ui
+                .small_button(name)
+                .on_hover_text("Load example dimensions in mm, discarding draft changes")
+                .clicked()
+            {
+                *r = preset;
+            }
+        }
+        ui.selectable_value(mil, false, "mm");
+        ui.selectable_value(mil, true, "mil");
+    });
+    ui.horizontal(|ui| {
+        ui.label("Package");
+        ui.add(egui::TextEdit::singleline(&mut r.designation).desired_width(110.));
+        ui.label("Rev");
+        ui.add(egui::TextEdit::singleline(&mut r.revision).desired_width(45.));
+        ui.menu_button("Project variants", |ui| {
+            let mut found = false;
+            for fp in &state.footprints.footprints {
+                if let Some(p) = &fp.details.physical {
+                    found = true;
+                    if ui
+                        .button(&fp.name)
+                        .on_hover_text(format!("{} · {}", p.recipe.source.document, fp.id))
+                        .clicked()
+                    {
+                        *r = p.recipe.clone();
+                        ui.close();
+                    }
+                }
+            }
+            if !found {
+                ui.weak("No saved variants yet");
+            }
+        });
+    });
+    let Housing::RadialCan(c) = &mut r.housing;
+    egui::Grid::new("case").striped(true).show(ui, |ui| {
+        for t in ["Dimension", "Minimum", "Nominal", "Maximum", "Source"] {
+            ui.strong(t);
+        }
+        ui.end_row();
+        for (name, d) in [
+            ("Diameter", &mut c.diameter),
+            ("Case height", &mut c.height),
+            ("Standoff", &mut c.standoff),
+            ("Lead pitch", &mut c.pitch),
+            ("Lead diameter", &mut c.lead),
+        ] {
+            let old = d.clone();
+            ui.label(name);
+            let initial = d.nominal_um.or(d.max_um).or(d.min_um).unwrap_or_default();
+            for v in [&mut d.min_um, &mut d.nominal_um, &mut d.max_um] {
+                ui.horizontal(|ui| {
+                    let mut on = v.is_some();
+                    if ui
+                        .checkbox(&mut on, "")
+                        .on_hover_text("Unchecked means unknown")
+                        .changed()
+                    {
+                        *v = on.then_some(initial);
+                    }
+                    if let Some(x) = v {
+                        number(ui, x, *mil);
+                    }
+                });
+            }
+            if old != *d {
+                r.source.confirmed = false;
+                if let Some(src) = &mut d.source {
+                    src.confirmed = false;
+                }
+            }
+            ui.push_id(name, |ui| {
+                ui.menu_button(
+                    if d.source.is_some() {
+                        "Local"
+                    } else {
+                        "Shared"
+                    },
+                    |ui| {
+                        if let Some(src) = &mut d.source {
+                            source(ui, src);
+                            if ui.button("Use package source").clicked() {
+                                d.source = None;
+                                ui.close();
+                            }
+                        } else if ui.button("Override source").clicked() {
+                            d.source = Some(r.source.clone());
+                        }
+                    },
+                );
+            });
+            ui.end_row();
+        }
+    });
+    ui.horizontal(|ui| {
+        ui.checkbox(&mut c.positive_right, "Pad 1 (+) on right");
+        ui.label("Courtyard");
+        number(ui, &mut r.courtyard_um, *mil);
+        ui.label("Silk gap");
+        number(ui, &mut r.silk_clearance_um, *mil);
+    });
+    ui.horizontal_wrapped(|ui| {
+        let mut i = match r.lands {
+            Lands::Calculated { .. } => 0,
+            Lands::Manufacturer { .. } => 1,
+            Lands::Custom { .. } => 2,
+        };
+        let old = i;
+        let names = ["Calculated", "Manufacturer", "Custom"];
+        egui::ComboBox::from_id_salt("lands")
+            .selected_text(names[i])
+            .show_ui(ui, |ui| {
+                for (j, name) in names.into_iter().enumerate() {
+                    ui.selectable_value(&mut i, j, name);
+                }
+            });
+        if i != old {
+            r.lands = match i {
+                0 => Lands::Calculated {
+                    diametral_allowance_um: 300,
+                    annular_ring_um: 400,
+                },
+                1 => Lands::Manufacturer {
+                    finished_hole_um: 900,
+                    land_um: 1700,
+                },
+                _ => Lands::Custom {
+                    finished_hole_um: 900,
+                    land_um: 1700,
+                },
+            };
+        }
+        let (a, b, x, y) = match &mut r.lands {
+            Lands::Calculated {
+                diametral_allowance_um,
+                annular_ring_um,
+            } => (
+                "Hole allowance",
+                "Ring",
+                diametral_allowance_um,
+                annular_ring_um,
+            ),
+            Lands::Manufacturer {
+                finished_hole_um,
+                land_um,
+            }
+            | Lands::Custom {
+                finished_hole_um,
+                land_um,
+            } => ("Finished hole", "Land Ø", finished_hole_um, land_um),
+        };
+        ui.label(a);
+        number(ui, x, *mil);
+        ui.label(b);
+        number(ui, y, *mil);
+    });
+    ui.collapsing("Package source and verification", |ui| {
+        source(ui, &mut r.source)
+    });
+    if let Ok(fp) = generic::physical::generate(r) {
+        ui.strong(&fp.name);
+        ui.weak("Top view · H includes standoff · maximum where given, otherwise nominal");
+    }
+}
+
+pub(super) fn review(ui: &mut egui::Ui, check: &generic::physical::Review) {
+    for (title, list) in [
+        ("Electrical", &check.electrical),
+        ("Mechanical", &check.mechanical),
+        ("Changes", &check.changes),
+        ("Unknown", &check.unknown),
+    ] {
+        if !list.is_empty() {
+            ui.strong(title);
+            for message in list {
+                ui.label(message);
+            }
+        }
+    }
+    ui.weak("Screening only. Check the drawing, tolerances and unmodeled neighbors.");
+}

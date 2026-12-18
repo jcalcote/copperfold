@@ -26,6 +26,12 @@ def main():
     const select = document.getElementById('stock');
     const check = (condition, label) => {if (!condition) throw Error(label)};
     document.querySelector('button[onclick*="pcb"]').click();
+    const can=document.getElementById('canSize'), result=document.getElementById('canResult');
+    for(const [i,word] of ['Fits','Height','Neighbor'].entries()){
+      can.selectedIndex=i; can.onchange();
+      check(result.textContent.includes(word),'can '+i);
+      check(document.querySelectorAll('.canView:not([hidden]) svg').length===1,'can preview');
+    }
     check(document.querySelectorAll('article.package:not([hidden]) svg').length===8,'package examples');
     const visible=()=>[...document.querySelectorAll('article.pattern:not([hidden])')];
     check(visible().length===21,'footprint group count');

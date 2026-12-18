@@ -139,11 +139,16 @@ def render(data):
                                   len(data["patterns"][k]["pads"]), k))
         rows.append(pattern_card(title, names, data))
     presets = {k: v["array"] for k, v in data["patterns"].items() if v["array"]}
+    radial = (ROOT / "scripts/radial_package.html").read_text(encoding="utf8")
+    radial = radial.replace("<!--variants-->", "".join(
+        f'<div class="canView" hidden data-d="{p["recipe"]["housing"]["diameter"]["nominal_um"]/1000}" '
+        f'data-h="{p["recipe"]["housing"]["height"]["nominal_um"]/1000}">{footprint(p)}</div>'
+        for p in data["radial"]))
     wizard = (ROOT / "scripts/array_wizard.html").read_text(encoding="utf8")
     guides = {g["label"]: g["array"] for g in data["guides"]}
     wizard = wizard.replace("/*GUIDES*/", json.dumps(guides))
     version = tomllib.loads((ROOT / "Cargo.toml").read_text())["workspace"]["package"]["version"]
-    return (HTML.replace("<!--version-->", escape(version)).replace("<!--rows-->", "\n".join(rows))
+    return (HTML.replace("<!--radial-->", radial).replace("<!--version-->", escape(version)).replace("<!--rows-->", "\n".join(rows))
             .replace("<!--wizard-->", wizard.replace("/*PRESETS*/", json.dumps(presets))))
 
 
@@ -176,6 +181,7 @@ Compare both drawings or inspect the shared symbol. Select a package below a sym
 Diagrams fit each panel independently. Verify nominal dimensions and pin order before manufacture.</header>
 <nav><input id="filter" placeholder="Filter by family or package"> <button onclick="show('')">All</button>
 <button onclick="show('modes')">Compare styles</button> <button onclick="show('pcb')">Footprints</button> <button id="launch">Footprint Wizard</button> <span id="total"></span></nav>
+<!--radial-->
 <!--wizard-->
 <main><!--rows--></main>
 <script>

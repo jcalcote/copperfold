@@ -1602,3 +1602,267 @@ fn tri_state_enable_bubble_meets_lead_and_clears_body() {
         assert!(gap.abs() <= body.width as f64 / 2.0, "gap {gap}");
     }
 }
+
+fn radial_spec(recipe: eda_model::physical::Recipe) -> Spec {
+    let mut spec = generic::family("electro").unwrap().draft();
+    spec.ratings.voltage_mv = 25000;
+    spec.ratings.reviewed = true;
+    spec.value = "470uF".into();
+    spec.physical = Some(Box::new(recipe));
+    spec
+}
+
+#[test]
+fn radial_variants_compare_against_board_and_preserve_copper() {
+    use eda_model::{physical::Recipe, stack::native_um as u};
+    let mut state = fixture::empty_project("Radial");
+    state
+        .manifest
+        .extensions
+        .entry("extension.mechanical".into())
+        .or_default()
+        .insert("HeightUm".into(), "16000".into());
+    let mut e = Engine::new(state);
+    let [base, high, wide] = Recipe::examples().map(radial_spec);
+    let id = add(&mut e, base.clone(), "C1");
+    add(&mut e, base.clone(), "C2");
+    let apply = |e: &mut Engine| {
+        let proposal = eco::propose(e.snapshot(), e.revision());
+        let enabled_row_ids = proposal.rows.iter().map(|r| r.id).collect();
+        e.execute(
+            e.revision(),
+            Command::ApplyEco {
+                proposal,
+                enabled_row_ids,
+            },
+        )
+        .unwrap();
+    };
+    apply(&mut e);
+    for i in 0..2 {
+        let cid = e.snapshot().pcb.components[i].id;
+        e.execute(
+            e.revision(),
+            Command::MovePcbComponent {
+                component_id: cid,
+                position: at(u(15000 + 11000 * i as u32), u(15000)),
+                rotation: 0,
+                bottom: false,
+            },
+        )
+        .unwrap();
+    }
+    let saved = e.snapshot().clone();
+    let review = |s: &Spec| generic::physical::review(&saved, Some(id), s).unwrap();
+    assert!(review(&base).mechanical.is_empty());
+    assert!(
+        review(&high)
+            .mechanical
+            .iter()
+            .any(|m| m.contains("height"))
+    );
+    assert!(
+        review(&wide)
+            .mechanical
+            .iter()
+            .any(|m| m.contains("clearance"))
+    );
+    assert!(review(&wide).electrical.is_empty());
+    let mut low = high.clone();
+    low.ratings.voltage_mv = 16000;
+    assert!(!review(&low).electrical.is_empty());
+    assert_eq!(e.snapshot(), &saved);
+    let fp = base.footprint().unwrap();
+    assert_eq!(fp.pads[0].drill, u(900));
+    assert_eq!(fp.pads[0].position.x, -u(2500));
+    assert!(!fp.legend.is_empty() && !fp.details.courtyard.is_empty());
+    edit(&mut e, high.clone(), id);
+    assert_eq!(e.snapshot().pcb, saved.pcb);
+    assert_eq!(
+        e.snapshot().schematic.components[1],
+        saved.schematic.components[1]
+    );
+    assert_eq!(
+        e.snapshot().schematic.components[0].symbol_id,
+        saved.schematic.components[0].symbol_id
+    );
+    apply(&mut e);
+    assert_eq!(saved.pcb.pads.len(), e.snapshot().pcb.pads.len());
+    for a in &saved.pcb.pads {
+        let b = e.snapshot().pcb.pads.iter().find(|p| p.id == a.id).unwrap();
+        assert_eq!(a.id, b.id);
+        assert_eq!(a.net_id, b.net_id);
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("radial.edaproj");
+    save_all(&file, e.snapshot()).unwrap();
+    let mut reopened = load_project(&file).unwrap();
+    let cam = |s: &eda_model::ProjectState, name: &str| {
+        let out = tmp.path().join(name);
+        export::generate(s, e.revision(), &out).unwrap();
+        [
+            "top_copper.gbr",
+            "bottom_copper.gbr",
+            "plated.drl",
+            "top_silkscreen.gbr",
+        ]
+        .map(|f| std::fs::read_to_string(out.join(f)).unwrap())
+    };
+    let first = cam(&saved, "before");
+    let next = cam(&reopened, "after");
+    assert!(next[2].contains("C0.900"));
+    assert!(next[3].matches("D01*").count() > 40);
+    for (a, b) in first.iter().zip(&next) {
+        let geometry = |data: &str| {
+            let mut commands: Vec<_> = data
+                .lines()
+                .filter(|l| l.starts_with('X') || l.starts_with('T'))
+                .map(str::to_owned)
+                .collect();
+            commands.sort();
+            commands
+        };
+        assert_eq!(geometry(a), geometry(b));
+    }
+    let c = &reopened.schematic.components[0];
+    assert_eq!(Spec::from_component(&reopened, c).unwrap(), high);
+    assert_eq!(reopened.footprints, e.snapshot().footprints);
+    assert_eq!(
+        eda_engine::mechanical::Scene::build(&reopened, None)
+            .unwrap()
+            .missing(),
+        0
+    );
+    let fp_id = c.footprint_id.unwrap();
+    reopened
+        .footprints
+        .footprints
+        .iter_mut()
+        .find(|f| f.id == fp_id)
+        .unwrap()
+        .legend
+        .clear();
+    let mut e = Engine::new(reopened.clone());
+    assert!(
+        e.execute(
+            e.revision(),
+            Command::PutGeneric {
+                spec: Box::new(high),
+                target: Target::Edit {
+                    component_id: id,
+                    reselected_order: false
+                }
+            }
+        )
+        .is_err()
+    );
+    assert_eq!(e.snapshot(), &reopened);
+}
+
+#[test]
+fn radial_checks_limits_drill_pitch_and_polarity() {
+    use eda_model::physical::*;
+    let mut r = Recipe::radial(10000, 12500);
+    r.lands = Lands::Custom {
+        finished_hole_um: 900,
+        land_um: 1700,
+    };
+    let Housing::RadialCan(c) = &mut r.housing;
+    c.lead.max_um = Some(950);
+    assert!(generic::physical::generate(&r).is_err());
+    let Housing::RadialCan(c) = &mut r.housing;
+    c.lead.max_um = Some(550);
+    assert!(generic::physical::generate(&r).is_err());
+    let Housing::RadialCan(c) = &mut r.housing;
+    c.lead.max_um = Some(650);
+    c.standoff.nominal_um = None;
+    assert!(generic::physical::generate(&r).is_err());
+    let Housing::RadialCan(c) = &mut r.housing;
+    c.standoff.max_um = Some(500);
+    c.pitch = Dimension::nominal(7500);
+    c.positive_right = true;
+    let fp = generic::physical::generate(&r).unwrap();
+    assert_eq!(fp.pads[0].position.x, eda_model::stack::native_um(3750));
+    let mut e = Engine::new(fixture::empty_project("variant"));
+    let id = add(&mut e, radial_spec(Recipe::examples()[0].clone()), "C1");
+    let mut spec = radial_spec(r);
+    spec.ratings.reviewed = false;
+    let review = generic::physical::review(e.snapshot(), Some(id), &spec).unwrap();
+    assert!(review.changes.iter().any(|m| m.contains("Pitch")));
+    assert!(review.electrical.iter().any(|m| m.contains("Polarity")));
+    assert!(
+        e.execute(
+            e.revision(),
+            Command::PutGeneric {
+                spec: Box::new(spec),
+                target: Target::Edit {
+                    component_id: id,
+                    reselected_order: false
+                }
+            }
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn radial_drawing_history_and_tolerances_are_preserved() {
+    use eda_model::physical::*;
+    let mut recipe = Recipe::radial(10000, 12500);
+    recipe.source = Source {
+        document: "Illustrative example".into(),
+        page: Some(12),
+        method: Origin::Datasheet,
+        confirmed: true,
+        ..Default::default()
+    };
+    let Housing::RadialCan(can) = &mut recipe.housing;
+    can.pitch.min_um = Some(4500);
+    can.pitch.max_um = Some(5250);
+    can.lead.max_um = Some(650);
+    can.lead.source = Some(Source {
+        drawing: "Lead d".into(),
+        method: Origin::Agent,
+        ..Default::default()
+    });
+    recipe.lands = Lands::Manufacturer {
+        finished_hole_um: 900,
+        land_um: 1700,
+    };
+    let s = radial_spec(recipe.clone());
+    let mut e = Engine::new(fixture::empty_project("drawing"));
+    let id = add(&mut e, s.clone(), "C1");
+    let check = generic::physical::review(e.snapshot(), Some(id), &s).unwrap();
+    assert!(
+        check
+            .mechanical
+            .iter()
+            .any(|v| v.contains("pitch tolerance"))
+    );
+    assert!(
+        check
+            .unknown
+            .iter()
+            .any(|v| v.contains("Source unverified · Lead diameter"))
+    );
+    let t = tempfile::tempdir().unwrap();
+    let path = t.path().join("drawing.edaproj");
+    save_all(&path, e.snapshot()).unwrap();
+    let state = load_project(&path).unwrap();
+    let f = state
+        .footprints
+        .footprints
+        .iter()
+        .find(|f| Some(f.id) == state.schematic.components[0].footprint_id)
+        .unwrap();
+    let p = f.details.physical.as_ref().unwrap();
+    assert_eq!(p.recipe, recipe);
+    assert_eq!(
+        p.terminals[0].shape,
+        TerminalShape::RoundLead { diameter_um: 650 }
+    );
+    assert_eq!(p.terminals[0].center, f.pads[0].position);
+    assert_eq!(*f, generic::physical::generate(&recipe).unwrap());
+    recipe.revision = "B".into();
+    assert_ne!(f.id, generic::physical::generate(&recipe).unwrap().id);
+}

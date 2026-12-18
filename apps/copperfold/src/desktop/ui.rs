@@ -2583,7 +2583,9 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                         ui.label(format!(
                             "{} · {}",
                             spec.value,
-                            if spec.arrays.is_empty() {
+                            if spec.physical.is_some() {
+                                "Radial can"
+                            } else if spec.arrays.is_empty() {
                                 &spec.package
                             } else {
                                 "Pad array"

@@ -66,3 +66,4 @@ Each dated ADR records a decision, its reason, consequences, and the specificati
 | [0060](0060-swap-permissions.md) | Declare interchangeability separately from placement, routing and reviewed changes. |
 | [0061](0061-schematic-buses.md) | Resolve schematic buses as separate named signals across sheet boundaries. |
 | [0062](0062-portable-kicad-import.md) | Preserve drill processes, local dependencies and source review evidence on project import. |
+| [0063](0063-physical-package-recipes.md) | Freeze physical package recipes, lands and envelopes per footprint revision. |

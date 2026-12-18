@@ -387,6 +387,23 @@ def main():
         updated = variant_call("eda.schematic_put_generic", placed["project_revision"], spec=connector,
                                target=dict(action="edit", component_id=placed["result"]["changed_object_ids"][0]))
         assert updated["error_code"] is None, updated
+        row = next(r for r in call("eda.generic_search", {"query": "electro"})["parts"]
+                   if r["spec"]["family"] == "electro")
+        short, tall, wide = row["physical_presets"]
+        can = dict(row["spec"], physical=short, value="470uF")
+        can["ratings"]["voltage_mv"] = 25000
+        placed_can = variant_call("eda.schematic_put_generic", updated["project_revision"], spec=can,
+                                  target=dict(action="place", sheet_id=part["sheet_id"],
+                                              position=dict(anchor, x="125"), designator="C72"))
+        assert placed_can["error_code"] is None, placed_can
+        can_id = placed_can["result"]["changed_object_ids"][0]
+        can["physical"] = tall
+        trial = call("eda.generic_preview", {"spec": can, "component_id": can_id})
+        assert trial["review"]["changes"] and not trial["review"]["electrical"]
+        assert trial["footprint"]["details"]["physical"]["recipe"] == tall
+        updated = variant_call("eda.schematic_put_generic", placed_can["project_revision"],
+                               target=dict(action="edit", component_id=can_id), spec=can)
+        assert updated["error_code"] is None, updated
         trunk = dict(sheet_id=part["sheet_id"], vertices=[anchor, dict(anchor, y="80")],
                      entry=False, width_um=450)
         bus = variant_call("eda.schematic_set_bus", updated["project_revision"], **trunk)

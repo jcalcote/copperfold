@@ -10,6 +10,7 @@ pub use eda_model::schematic::{ArrayMount, ArrayOrder, PadArray};
 pub use eda_model::schematic::{PackageBody, PackageMark};
 mod catalog;
 mod packages;
+pub mod physical;
 mod symbols;
 use crate::{
     commands::{ApplyEffects, Command, Coordinate, EngineError, apply},
@@ -34,6 +35,8 @@ pub struct Spec {
     pub mode: SymbolMode,
     pub family: String,
     pub package: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub physical: Option<Box<eda_model::physical::Recipe>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub arrays: Vec<PadArray>,
     pub value: String,
@@ -75,6 +78,7 @@ impl Family {
         Spec {
             family: self.key.into(),
             mode: SymbolMode::Inherit,
+            physical: None,
             arrays: vec![],
             package: self.packages.split_whitespace().next().unwrap().into(),
             value: self.default.into(),
@@ -95,6 +99,9 @@ impl Family {
         }
         part.footprint = fp;
         part.footprint.details.pad_arrays.clear();
+        if let Some(p) = part.footprint.details.physical.take() {
+            part.symbol.import.as_mut().unwrap().bodies = vec![p.envelope];
+        }
         part.alternates.clear();
         let origin = part.symbol.import.as_mut().unwrap();
         origin.provider = crate::library::authoring::PROVIDER.into();
@@ -186,7 +193,10 @@ impl Spec {
         spec.ratings = c.part_options.generic.clone()?;
         // Old development patterns are retained on disk. Editing to the
         // corrected top view requires a fresh review and supplier selection.
-        if spec.arrays.is_empty() && packages::pattern_id(&spec.package) != footprint {
+        if spec.physical.is_none()
+            && spec.arrays.is_empty()
+            && packages::pattern_id(&spec.package) != footprint
+        {
             spec.ratings.invalidate();
         }
         Some(spec)
@@ -198,7 +208,9 @@ impl Spec {
             .footprints
             .iter()
             .find(|fp| fp.id == footprint)?;
-        if fp.details.pad_arrays.is_empty() {
+        if let Some(p) = &fp.details.physical {
+            spec.physical = Some(Box::new(p.recipe.clone()));
+        } else if fp.details.pad_arrays.is_empty() {
             spec.package = f
                 .packages
                 .split_whitespace()
@@ -211,6 +223,9 @@ impl Spec {
     }
     pub fn part(&self) -> Result<LibraryPart> {
         let f = family(&self.family).context("Unknown family")?;
+        if self.physical.is_some() {
+            return f.build(self.footprint()?, vec![]);
+        }
         if self.arrays.is_empty() {
             return f.part(&self.package);
         }
@@ -226,6 +241,13 @@ impl Spec {
         f.build(fp, vec![])
     }
     pub fn footprint(&self) -> Result<eda_model::Footprint> {
+        if let Some(p) = &self.physical {
+            ensure!(
+                self.family == "electro" && self.arrays.is_empty(),
+                "Radial can requires a polarized electrolytic and no raw pad arrays"
+            );
+            return physical::generate(p);
+        }
         if self.arrays.is_empty() {
             pattern(&self.package)
         } else {
@@ -245,7 +267,7 @@ impl Spec {
             f.packages.split_whitespace().any(|p| p == self.package),
             "Incompatible package"
         );
-        if !self.arrays.is_empty() {
+        if self.physical.is_some() || !self.arrays.is_empty() {
             self.part()?;
         }
         let r = &self.ratings;
@@ -400,6 +422,30 @@ pub(crate) fn put(
     let symbol_id = part.symbol.id;
     let selected = spec.footprint().map_err(err)?;
     let fp = selected.id;
+    if let Some(recipe) = &spec.physical {
+        if let Some(saved) = state.footprints.footprints.iter().find(|f| f.id == fp)
+            && saved != &selected
+        {
+            return Err(EngineError::LibraryImport("Stored footprint has local changes. Choose a new package revision to regenerate separately.".into()));
+        }
+        if let Target::Edit { component_id, .. } = &target
+            && !spec.ratings.reviewed
+            && let Some(old) = state
+                .schematic
+                .components
+                .iter()
+                .find(|c| c.id == *component_id)
+                .and_then(|c| Spec::from_component(state, c))
+                .and_then(|s| s.physical)
+            && let eda_model::physical::Housing::RadialCan(a) = &old.housing
+            && let eda_model::physical::Housing::RadialCan(b) = &recipe.housing
+            && a.positive_right != b.positive_right
+        {
+            return Err(EngineError::LibraryImport(
+                "Review reversed polarity and pin mapping before applying".into(),
+            ));
+        }
+    }
     let mut extra = ApplyEffects::default();
     if let Some(symbol) = state.symbols.symbols.iter_mut().find(|s| s.id == symbol_id) {
         // Bind another immutable variant without replacing project artwork or

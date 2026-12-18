@@ -1,6 +1,6 @@
 # Parametric footprint wizards · 0.4.0 through 0.6.0
 
-M1, M2 and M3a implemented and locally verified on Linux, 2026-12-16. The 0.5.0 cutoff below records the M3b subset. Next, implement [parametric component packaging](../specs/parametric-packaging.md) in 0.6.0. Check off a row only after recording evidence in the [workflow matrix](../specs/workflow-matrix.md). If a row misses the 0.4.0 cutoff, move it to the front of 0.5.0 with its remaining checks. Release notes describe verified behavior only.
+M1, M2 and M3a implemented and locally verified on Linux, 2026-12-16. The 0.5.0 cutoff below records the M3b subset. The 0.6.0 [physical package foundation](../specs/parametric-packaging.md) now covers radial electrolytics. See [P1 verification](../specs/workflow-matrix.md#physical-packages--2026-12-17). Check off a row only after recording evidence in the [workflow matrix](../specs/workflow-matrix.md). If a row misses the 0.4.0 cutoff, move it to the front of 0.5.0 with its remaining checks. Release notes describe verified behavior only.
 
 ## Starting point
 

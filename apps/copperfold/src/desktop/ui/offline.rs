@@ -1,3 +1,4 @@
+mod radial;
 use super::*;
 use eda_engine::{
     generic::{self, Spec, Target},
@@ -37,6 +38,8 @@ pub(super) struct Browser {
     draft: Option<Spec>,
     array_index: usize,
     show_ratings: bool,
+    mil: bool,
+    review: Option<generic::physical::Review>,
     editing: Option<Id>,
     pin: Option<String>,
     group: &'static str,
@@ -45,6 +48,7 @@ pub(super) struct Browser {
 impl Browser {
     pub(super) fn edit(&mut self, spec: Spec, id: Option<Id>) {
         self.reselected_order = false;
+        self.review = None;
         self.draft = Some(spec);
         self.array_index = 0;
         self.show_ratings = false;
@@ -133,7 +137,11 @@ impl DesktopApp {
                 ui.horizontal(|ui| {
                     ui.label("Value");
                     ui.add(egui::TextEdit::singleline(&mut spec.value).desired_width(128.));
-                    if spec.arrays.is_empty() {
+                    if spec.physical.is_some() {
+                        if ui.button("Use standard package").clicked() {
+                            spec.physical = None;
+                        }
+                    } else if spec.arrays.is_empty() {
                         ui.label("Package");
                         egui::ComboBox::from_id_salt("package")
                             .selected_text(&spec.package)
@@ -153,6 +161,14 @@ impl DesktopApp {
                         spec.arrays.clear();
                     }
                 });
+                if family.key == "electro" && spec.arrays.is_empty() {
+                    if let Some(recipe) = spec.physical.as_mut() {
+                        radial::editor(ui, recipe, &mut self.offline.mil, state);
+                    } else if ui.button("Radial package from dimensions…").clicked() {
+                        spec.physical =
+                            Some(Box::new(eda_model::physical::Recipe::radial(10000, 12500)));
+                    }
+                }
                 if !spec.arrays.is_empty() {
                     super::pad_arrays::editor(
                         ui,
@@ -185,7 +201,8 @@ impl DesktopApp {
                         }
                     });
                 }
-                if spec.package != before.package
+                if spec.physical != before.physical
+                    || spec.package != before.package
                     || spec.arrays != before.arrays
                     || spec.value != before.value
                 {
@@ -349,6 +366,26 @@ impl DesktopApp {
                                 }
                             }
                         });
+                }
+                if spec.physical.is_some() {
+                    if before != spec {
+                        self.offline.review = None;
+                    }
+                    if ui
+                        .button("Compare electrical ratings and board fit")
+                        .clicked()
+                    {
+                        match generic::physical::review(state, editing, &spec) {
+                            Ok(result) => {
+                                self.offline.review = Some(result);
+                                self.offline.error.clear();
+                            }
+                            Err(e) => self.offline.error = e.to_string(),
+                        }
+                    }
+                    if let Some(check) = &self.offline.review {
+                        radial::review(ui, check);
+                    }
                 }
                 let r = &mut spec.ratings;
                 ui.separator();

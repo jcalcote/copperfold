@@ -1019,6 +1019,8 @@ pub struct DrawingPath {
 }
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FootprintDetails {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub physical: Option<Box<crate::physical::PhysicalPackage>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub drawings: Vec<DrawingPath>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1036,7 +1038,8 @@ pub struct FootprintDetails {
 
 impl FootprintDetails {
     pub fn is_empty(&self) -> bool {
-        self.drawings.is_empty()
+        self.physical.is_none()
+            && self.drawings.is_empty()
             && self.assembly.is_empty()
             && self.courtyard.is_empty()
             && self.pad_arrays.is_empty()

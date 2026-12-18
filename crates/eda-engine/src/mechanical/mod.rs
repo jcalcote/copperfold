@@ -177,6 +177,11 @@ pub fn decode(m: &StepModel) -> Result<Arc<Model>> {
     }
     Ok(model)
 }
+pub(crate) fn possible_conflict(a: Bounds, b: Bounds, gap: f64) -> bool {
+    let d: V = std::array::from_fn(|i| (a[0][i] - b[1][i]).max(b[0][i] - a[1][i]));
+    d.iter().all(|x| *x < -1e-7) || d.iter().map(|x| x.max(0.).powi(2)).sum::<f64>().sqrt() < gap
+}
+
 pub fn bounds(points: impl Iterator<Item = V>) -> Bounds {
     points.fold([[f64::INFINITY; 3], [f64::NEG_INFINITY; 3]], |mut b, v| {
         for (i, x) in v.into_iter().enumerate() {
@@ -305,6 +310,15 @@ impl Scene {
                     if let Some(m) = linked(s, fp.id) {
                         return Ok((m.name.clone(), decode(m)?, Placement::parse(&m.placement)?));
                     }
+                    if let Some(p) = &fp.details.physical {
+                        return Ok((
+                            "Package envelope".into(),
+                            Arc::new(Model {
+                                solids: vec![mesh(&p.envelope)],
+                            }),
+                            Placement::default(),
+                        ));
+                    }
                     let bodies = &s
                         .symbols
                         .symbols
@@ -348,18 +362,13 @@ impl Scene {
                         }
                         for other in &parts {
                             let other: &Part = other;
-                            if let Some(a) = other.bounds {
-                                let d: V = std::array::from_fn(|i| {
-                                    (a[0][i] - b[1][i]).max(b[0][i] - a[1][i])
-                                });
-                                if d.iter().all(|x| *x < -1e-7)
-                                    || d.iter().map(|x| x.max(0.).powi(2)).sum::<f64>().sqrt() < gap
-                                {
-                                    issues.push(format!(
-                                        "{} / {} possible clearance conflict",
-                                        other.name, part.name
-                                    ))
-                                }
+                            if let Some(a) = other.bounds
+                                && possible_conflict(a, b, gap)
+                            {
+                                issues.push(format!(
+                                    "{} / {} possible clearance conflict",
+                                    other.name, part.name
+                                ));
                             }
                         }
                     }
