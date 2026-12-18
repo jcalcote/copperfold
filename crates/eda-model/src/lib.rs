@@ -9,6 +9,7 @@ pub mod routing;
 pub mod rules;
 pub mod schematic;
 pub mod signals;
+pub mod sourcing;
 pub mod stack;
 pub mod timing;
 pub mod units;

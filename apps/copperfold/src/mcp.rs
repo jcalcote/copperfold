@@ -504,6 +504,15 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
             json!({"type":"array","items":{"type":"string"},"minItems":1,"maxItems":256}),
         );
     }
+    if tool == "eda.active_bom" {
+        properties.insert(
+            "boards".into(),
+            json!({"type":"integer","minimum":1,"maximum":1000000}),
+        );
+    }
+    if tool == "eda.edit_solutions" {
+        properties.insert("edit".into(),json!({"type":"object","required":["action"],"properties":{"action":{"enum":["save","approve","withdraw","prefer","remove"]},"index":{"type":["integer","null"],"minimum":0},"choice":{"type":"object"}}}));
+    }
     if tool == "eda.generic_preview" {
         properties.insert("include_step".into(),json!({"type":"boolean","description":"Include standalone STEP text for a generated physical package."}));
         properties.insert("spec".into(), json!({"type":"object"}));
@@ -671,6 +680,8 @@ fn definitions() -> Vec<Tool> {
         ("eda.schematic_set_symbol_mode","Change only the display mode of a supported generic instance. Use inherit, ansi or iec.",vec!["expected_revision","component_id","mode"]),
         ("eda.footprint_batch_preview","Omit tables for CSV templates. Otherwise supply one CSV string per table in integer micrometres. Set calculation.density to all, most, nominal or least. Blank below_face_um disables generated solids. Reports create, reuse, linked STEP and error per output.",vec![]),
         ("eda.footprint_batch_generate","Generate previewed CSV tables in the project footprint library as one transaction. Existing variants are preserved. Errors block all changes.",vec!["expected_revision","tables"]),
+        ("eda.active_bom","Read current output variant, sourcing choices, compatibility blockers, recommended orders and CSV for optional boards count. Choices use zero-based indices. Prices in millionths.",vec![]),
+        ("eda.edit_solutions","Edit an ActiveBOM design_id. Save with edit={action:save,index:null,choice:{part:{manufacturer,mpn,document,value,package,ratings,pin_map_checked,fit_checked},project_only:false,offers:[{supplier,order_code}]}}. Set index to replace. Approve separately after human review. Prefer moves an approved choice first.",vec!["expected_revision","design_id","edit"]),
         ("eda.generic_preview","Preview a generic spec without placing. Use spec.physical from physical_presets or calculation_example (chip/SOIC). Set spec.physical.body to {below_face_um:3000} for through-hole or {below_face_um:0} for SMD. include_step=true requests STEP text. review.sizing reports calculated and applied dimensions in µm. Use optional component_id for substitution checks. Optional spec.arrays overrides the package geometry. Supply rows, columns, pitch_x_um, pitch_y_um and other fields from array_preset in generic_search. For guided layouts use a single guided_presets entry as the first and only array. Returns symbol and footprint in native units.",vec!["spec"]),
         ("eda.generic_search","Search offline families by query (empty for all). Returns editable spec, ordered pin names and package choices. Supported families include physical_presets and a calculation_example in micrometres. Set calculation.density to most, nominal or least.",vec!["query"]),
  ("eda.schematic_put_generic","Place or edit a generic spec from eda.generic_search. target action place requires sheet_id, position, designator, optional rotation, mirrored and cut_wire. Action edit requires component_id. spec.mode is inherit, ansi or iec. Explicit ratings.reviewed confirms value, package and pin map.",vec!["expected_revision","spec","target"]),
@@ -904,6 +915,11 @@ impl EdaMcp {
  let plan=batch::preview(&self.client.snapshot().map_err(|e|e.to_string())?,&tables).map_err(|e|e.to_string())?;
  return Ok(CallToolResult::structured(json!(plan)))
  },
+ "eda.active_bom"=>{
+ let boards=match args.get("boards"){None=>1,Some(v)=>v.as_u64().filter(|n|(1..=1_000_000).contains(n)).ok_or("Invalid board count")? as u32};
+ let state=self.client.snapshot().map_err(|e|e.to_string())?;
+ return Ok(CallToolResult::structured(json!({"lines":eda_engine::active_bom::report(&state,boards),"csv":eda_engine::active_bom::procurement(&state,boards)})))
+ },
  "eda.generic_preview"=>{
     let spec:eda_engine::generic::Spec=serde_json::from_value(args.remove("spec").ok_or("missing spec")?).map_err(|e|e.to_string())?;
     spec.validate().map_err(|e|e.to_string())?;
@@ -1051,6 +1067,7 @@ impl EdaMcp {
             _ => {
                 let command_name = match name {
                     "eda.footprint_batch_generate"=>"generate_footprints",
+                    "eda.edit_solutions"=>"edit_solutions",
                     "eda.variant_create"=>"create_variant",
                     "eda.variant_edit"=>"edit_variant",
                     "eda.variant_set_paste"=>"set_variant_paste",

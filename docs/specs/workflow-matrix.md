@@ -1460,3 +1460,10 @@ Linux, 2026-12-18 · [Altium PCB Libraries](https://www.altium.com/documentation
 - **Interaction.** Linux X11/Xvfb, disposable Bus Demo copy. Tools → Footprints Batch Generator → Add template → chip calculated → Preview → Generate → Save All. Reopened and verified all three densities showed reuse with Generate disabled. Duplicated a row and entered a nonzero surface tail. Preview highlighted the invalid row and prevented generation. Corrected Below face to zero, generated three 3D variants alongside the three originals, used toolbar Undo, Redo and Save All. Reopened and previewed both sets again with no new variants. Tested Escape. Native file pickers, alternate menu and keyboard entry, other platforms and live Altium comparison remain unverified. Separate library destinations, Excel and drag/drop remain open.
 
 Formatting, locked build, Clippy with warnings denied, locked workspace tests (553 passed, 19 ignored), MCP and Chromium Atlas checks passed.
+
+### P5–P6 and P8 · Part Choices and ActiveBOM
+
+Linux X11/Xvfb 2026-12-18 · [Public references and differences](component-management.md).
+
+- **Design result.** Power IO tests cover competing manufacturers, failed low-voltage approval, revision invalidation, withdrawal, undo, stock, MOQ, price, currency, native reopen and consolidated output. No board or schematic change from sourcing. Project-owned supplier observations are snapshots.
+- **Interaction.** On a disposable Power IO copy used Project → ActiveBOM, selected C1, entered an example manufacturer and source, checked the pin and fit controls, saved, observed Awaiting approval, approved separately, verified the MPN and missing quote warning, escaped and saved. Native export picker, networked supplier results and alternate entries unverified. No live reference comparison. Windows and macOS untested.

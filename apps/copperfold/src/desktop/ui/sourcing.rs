@@ -61,9 +61,12 @@ enum Source {
 
 #[derive(Default)]
 pub(super) struct Browser {
+    pub(super) candidate: Option<eda_model::sourcing::ManufacturerPart>,
+    pub(super) linking: bool,
+    pub(super) linked: Option<Product>,
     resolving: Option<(eda_engine::generic::Spec, Option<Id>)>,
     matched: bool,
-    open: bool,
+    pub(super) open: bool,
     query: Query,
     distributor: Source,
     mouser: mouser::Search,
@@ -83,6 +86,9 @@ pub(super) struct Browser {
     pending: Option<Receiver<Result<Page, String>>>,
 }
 impl Browser {
+    pub(super) fn set_query(&mut self, value: &str) {
+        self.query.text = value.to_owned();
+    }
     pub(super) fn resolve(&mut self, spec: eda_engine::generic::Spec, id: Option<Id>) {
         self.start(&spec.value);
         self.distributor = Source::Local;
@@ -409,7 +415,12 @@ impl Browser {
                     self.reset_results();
                 }
                 if self.distributor == Source::Datasheets {
+                    self.public.linking = self.linking;
                     self.public.show(ui, &mut self.query.text, can_place);
+                    if let Some(p) = self.public.linked.take() {
+                        self.candidate = Some(p);
+                    }
+
                     return;
                 }
                 if self.distributor == Source::Mouser {
@@ -524,10 +535,16 @@ impl Browser {
                 }
                 if let Some(p) = self.selected.map(|i| self.page.products[i].clone()) {
                     ui.separator();
-                    placement = self.models(ui, state, &p);
+                    if self.linking {
+                        if ui.button("Add Part Choice…").clicked() {
+                            self.linked = Some(p);
+                        }
+                    } else {
+                        placement = self.models(ui, state, &p);
+                    }
                 }
             });
-        self.open = open;
+        self.open = open && self.linked.is_none() && self.candidate.is_none();
         if !open {
             self.public = Default::default();
             self.mouser = Default::default();

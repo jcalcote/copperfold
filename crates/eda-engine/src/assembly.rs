@@ -337,11 +337,14 @@ pub fn bom_csv(state: &ProjectState) -> String {
         header.push("Fitted");
     }
     let lines = bill_of_materials(state);
-    let sourced = lines.iter().any(|l| {
-        l.catalog.is_some()
-            || l.generic
-                .is_some_and(|r| !r.mpn.is_empty() || !r.order_code.is_empty())
-    });
+    let sourced = lines
+        .iter()
+        .any(|l| crate::active_bom::selected(state, l).is_some())
+        || lines.iter().any(|l| {
+            l.catalog.is_some()
+                || l.generic
+                    .is_some_and(|r| !r.mpn.is_empty() || !r.order_code.is_empty())
+        });
     let generic = lines.iter().any(|l| l.generic.is_some());
     if generic {
         header.extend(GENERIC_COLUMNS);
@@ -368,7 +371,7 @@ pub fn bom_csv(state: &ProjectState) -> String {
             row.extend(fields.iter().map(String::as_str));
         }
         if sourced {
-            row.extend(sourcing_cells(line.catalog, line.generic));
+            row.extend(crate::active_bom::cells(state, &line));
         }
         csv_row(&mut out, &row);
     }

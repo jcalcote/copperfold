@@ -243,7 +243,7 @@ fn known_fields(kind: u8, stream: &str, tag: u16) -> Option<&'static [u16]> {
         (2, "Tracks/Data", 44) => Some(&[1, 2, 3, 4, 5]),
         (2, "Vias/Data", 45) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]),
         (2, "Rules/Data", 47) => Some(&[1, 2, 3, 4, 5]),
-        (3, "Symbols/Data", 23) => Some(&[1]),
+        (3, "Symbols/Data", 23 | 24) => Some(&[1]),
         (3, "Symbols/Data", 20) => Some(&[
             1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21,
         ]),
@@ -819,6 +819,10 @@ fn electrical_from_code(value: u16) -> Result<ElectricalType, FormatError> {
 pub fn encode_symbols(model: &SymbolLibrary) -> Result<NativeDocument, FormatError> {
     let mut doc = NativeDocument::new(3, model.id)?;
     doc.revision = model.revision;
+    for group in &model.solutions {
+        let json = serde_json::to_string(group).map_err(|e| FormatError::Invalid(e.to_string()))?;
+        stream_mut(&mut doc, "Symbols/Data").push(record(24, group.id, vec![text(1, &json)]));
+    }
     for part in &model.catalog_parts {
         let json = serde_json::to_string(part).map_err(|e| FormatError::Invalid(e.to_string()))?;
         stream_mut(&mut doc, "Symbols/Data").push(record(23, part.id, vec![text(1, &json)]));
@@ -1119,7 +1123,18 @@ pub fn decode_symbols(doc: &NativeDocument) -> Result<SymbolLibrary, FormatError
         }
         catalog_parts.push(part);
     }
+    let mut solutions = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for row in stream(doc, "Symbols/Data")?.iter().filter(|r| r.tag == 24) {
+        let group: eda_model::sourcing::Solutions = serde_json::from_str(&read_text(row, 1)?)
+            .map_err(|e| FormatError::Invalid(e.to_string()))?;
+        if group.id != row.id || !seen.insert(group.id) {
+            return Err(FormatError::Invalid("Invalid solution identity".into()));
+        }
+        solutions.push(group);
+    }
     Ok(SymbolLibrary {
+        solutions,
         swap_groups,
         catalog_parts,
         id: doc.id,

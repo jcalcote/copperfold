@@ -430,6 +430,15 @@ def main():
         updated = variant_call("eda.schematic_put_generic", placed_can["project_revision"],
                                target=dict(action="edit", component_id=can_id), spec=can)
         assert updated["error_code"] is None, updated
+        line = next(r for r in call("eda.active_bom", {})["lines"] if "C72" in r["designators"])
+        choice = dict(part=dict(manufacturer="Fixture", mpn="CAP-1", document="Test drawing",
+                                value=line["value"], package=line["package"], ratings={"voltage_mv":35000},
+                                fit_checked=True, pin_map_checked=True))
+        for change in [dict(action="save", index=None, choice=choice),dict(action="approve", index=0)]:
+            updated = variant_call("eda.edit_solutions", updated["project_revision"],
+                                   design_id=line["design_id"], edit=change)
+            assert updated["error_code"] is None, updated
+        assert "CAP-1" in call("eda.active_bom", {"boards":5})["csv"]
         trunk = dict(sheet_id=part["sheet_id"], vertices=[anchor, dict(anchor, y="80")],
                      entry=False, width_um=450)
         bus = variant_call("eda.schematic_set_bus", updated["project_revision"], **trunk)

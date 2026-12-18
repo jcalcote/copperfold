@@ -1,5 +1,6 @@
 use super::palette::{self, Palette, rgb};
 use eda_engine::alignment::symbol_body_corners;
+mod active_bom;
 mod assembly;
 mod board_nets;
 mod board_reports;
@@ -445,6 +446,7 @@ pub struct DesktopApp {
     part_change: Option<(Id, Id, ProjectRevision)>,
     placement_package: Option<Id>,
     placement_footprint: Option<Id>,
+    bom: Option<active_bom::Dialog>,
     sourcing: sourcing::Browser,
     placement_catalog: Option<Id>,
     preview_pin: Option<String>,
@@ -711,6 +713,7 @@ impl DesktopApp {
             placement_package: None,
             placement_footprint: None,
             placement_catalog: None,
+            bom: None,
             sourcing: Default::default(),
             preview_pin: None,
             designator: "U1".into(),
@@ -1458,6 +1461,7 @@ impl DesktopApp {
             ui.menu_button("File", |ui| {
                 if active && self.tab==Tab::Pcb {ui.menu_button("Export",|ui|{if ui.button("STEP 3D…").clicked(){self.export_step();ui.close();}});}
                 ui.menu_button("New", |ui| {
+                    if active && ui.button("ActiveBOM Document…").clicked(){self.bom=Some(Default::default());ui.close();}
                     if ui.button("Component…").clicked(){
                         self.component_editor=Some(component_editor::Editor::new());ui.close();
                     }
@@ -1618,6 +1622,7 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                 .map_or_else(|| "Update PCB Document".into(), |d| format!("Update PCB Document {}", file_name(&d.path)));
             ui.menu_button("Project", |ui| {
                 self.add_child_button(ui);
+                if active && ui.button("ActiveBOM…").clicked(){self.bom=Some(Default::default());ui.close();}
                 if ui.button("Variants…").clicked(){
                     self.variants.open_all();
                     ui.close();
@@ -1969,6 +1974,10 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                 }
 
                 self.add_child_button(ui);
+                if self.state.is_some() && ui.button("ActiveBOM…").clicked() {
+                    self.bom = Some(Default::default());
+                    ui.close();
+                }
                 if ui.button("Save Project").clicked() {
                     self.request(Operation::SaveDocument {
                         document_id: project_id,
@@ -2161,6 +2170,9 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                 .hint_text("Search parts, 20k, 100nF…"),
         );
         ui.separator();
+        if ui.button("Part Choices…").clicked() {
+            self.bom = Some(Default::default());
+        }
         if ui.button("Manufacturer Part Search…").clicked()
             || (field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
         {
@@ -5658,6 +5670,7 @@ impl DesktopApp {
             || self.speed.is_some()
             || self.signal_edit.is_some()
             || self.layout_tools.is_some()
+            || self.bom.is_some()
             || self.footprint_batch.is_some()
             || self.package_wizard.is_some()
             || self.route_edit.is_some()
@@ -6153,6 +6166,7 @@ impl eframe::App for DesktopApp {
         self.review_gate_swap(ui.ctx());
         self.back_annotation_dialog(ui.ctx());
         self.supplier_dialog(ui.ctx());
+        self.bom_dialog(ui.ctx());
         self.generic_dialog(ui.ctx());
         if self.library_browser.open
             && let Some((part, chosen, symbol_id)) = self.library_browser.show(ui.ctx())

@@ -1234,6 +1234,8 @@ pub struct CatalogPart {
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SymbolLibrary {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub solutions: Vec<crate::sourcing::Solutions>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub swap_groups: std::collections::BTreeMap<Id, crate::signals::SwapGroups>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

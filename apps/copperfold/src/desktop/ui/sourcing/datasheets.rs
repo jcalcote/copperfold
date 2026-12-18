@@ -64,6 +64,8 @@ struct Results {
 }
 #[derive(Default)]
 pub(super) struct Search {
+    pub(super) linking: bool,
+    pub(super) linked: Option<eda_model::sourcing::ManufacturerPart>,
     pub(super) submit_on_open: bool,
     page: Load<Results>,
     keyword: bool,
@@ -271,6 +273,22 @@ impl Search {
         }
         if let Load::Ready(d) = &sel.details {
             for m in &d.metadata {
+                if self.linking
+                    && ui
+                        .button(format!(
+                            "Add Part Choice · {} {}",
+                            m.manufacturer, m.part_number
+                        ))
+                        .clicked()
+                {
+                    self.linked = Some(eda_model::sourcing::ManufacturerPart {
+                        manufacturer: m.manufacturer.clone(),
+                        mpn: m.part_number.clone(),
+                        document: format!("https://app.datasheets.md/public/uuid/{id}"),
+                        notes: m.package.clone().unwrap_or_default(),
+                        ..Default::default()
+                    });
+                }
                 search_digikey_link(ui, &m.part_number);
                 if let Some(package) = &m.package {
                     ui.label(format!("Package · {package}"));
@@ -311,6 +329,9 @@ impl Search {
                     })
                 });
             }
+        }
+        if self.linking {
+            return;
         }
         sel.cad.poll(ui, "Checking CAD availability…");
         if matches!(sel.cad, Load::Idle | Load::Error(_))

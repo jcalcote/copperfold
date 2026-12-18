@@ -104,13 +104,14 @@ pub fn consolidated_bom(s: &ProjectState) -> String {
     ];
     header.extend(variants.iter().map(|(_, v)| v.name.as_str()));
     let mut out = String::new();
-    let sourced = s.schematic.components.iter().any(|c| {
-        c.part_options.catalog_part.is_some()
-            || c.part_options
-                .generic
-                .as_ref()
-                .is_some_and(|r| !r.mpn.is_empty() || !r.order_code.is_empty())
-    });
+    let sourced = !s.symbols.solutions.is_empty()
+        || s.schematic.components.iter().any(|c| {
+            c.part_options.catalog_part.is_some()
+                || c.part_options
+                    .generic
+                    .as_ref()
+                    .is_some_and(|r| !r.mpn.is_empty() || !r.order_code.is_empty())
+        });
     let generic = s
         .schematic
         .components
@@ -136,7 +137,7 @@ pub fn consolidated_bom(s: &ProjectState) -> String {
                 line.symbol_id,
                 line.footprint_id,
                 line.generic,
-                crate::assembly::sourcing_cells(line.catalog, line.generic),
+                crate::active_bom::cells(s, &line),
             );
             let (counts, designators) = groups.entry(key).or_insert_with(|| {
                 (
