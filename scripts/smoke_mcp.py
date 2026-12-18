@@ -27,7 +27,7 @@ def main():
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            text=True,
+            encoding="utf-8",
             bufsize=1,
         )
         replies = queue.Queue()
@@ -506,7 +506,7 @@ def main():
         process = subprocess.Popen(
             [process.args[0], "mcp", str(routed / "design.edaproj")],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            text=True, bufsize=1)
+            encoding="utf-8", bufsize=1)
         replies = queue.Queue()
         threading.Thread(target=read_replies, daemon=True).start()
         request("initialize", dict(protocolVersion="2025-06-18", capabilities={},
