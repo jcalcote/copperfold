@@ -2,6 +2,8 @@
 
 The design documents explain planned changes. Specifications will define behavior that implementations and tests must satisfy. Architecture decision records (ADRs) will record choices and their reasons.
 
+[Roadmap to 1.0](plans/road-to-1.0.md) · [Altium workflow parity inventory](parity/README.md)
+
 ## Designs
 
 | Document | Status | Scope |
