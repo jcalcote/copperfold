@@ -654,7 +654,7 @@ fn definitions() -> Vec<Tool> {
         ("eda.outputs_set_assembly","Enable or disable a supported assembly file in the Output Job.",vec!["expected_revision","output","enabled"]),
         ("eda.schematic_move_junction","Move an explicit schematic junction.",vec!["expected_revision","junction_id","position"]),
         ("eda.schematic_delete_junction","Remove an explicit schematic junction.",vec!["expected_revision","junction_id"]),
-        ("eda.project_set_erc_mode","Set one supported ERC rule to no_report, warning, error or fatal.",vec!["expected_revision","rule_id","mode"]),
+        ("eda.project_set_erc_mode","Set ERC rule or pair_Input_Output (alphabetical electrical type names) to no_report, warning, error, fatal or inherit.",vec!["expected_revision","rule_id","mode"]),
         ("eda.schematic_annotate","Assign available references to unannotated components and optionally duplicate designators in one transaction.",vec!["expected_revision","reset_duplicates"]),
         ("eda.schematic_break_wire","Open an interior gap in a wire segment using the specified center and positive half-gap in native units.",vec!["expected_revision","wire_id","segment_index","position","half_gap_native"]),
         ("eda.pcb_move_board_edge","Slide one edge of a rectangular board.",vec!["expected_revision","edge_index","position"]),

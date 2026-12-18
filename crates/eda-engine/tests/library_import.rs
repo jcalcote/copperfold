@@ -1227,8 +1227,8 @@ fn shared_switch_contacts_remain_distinct_and_follow_their_terminal_net() {
     let sheet_id = state.schematic.sheets[0].id;
     let mut engine = Engine::new(state);
     let at = |x: i64| Coordinate {
-        x: x.to_string(),
-        y: "0".into(),
+        x: (x + 8_000_000).to_string(),
+        y: "8000000".into(),
         unit: Unit::Native,
     };
     engine.execute(engine.revision(), import(&part)).unwrap();

@@ -1,3 +1,4 @@
+mod electrical;
 pub mod lamination;
 pub mod physical;
 pub mod planning;
@@ -22,10 +23,12 @@ fn finding(rule_id: &str, document_id: Id, object_ids: Vec<Id>, explanation: Str
 }
 
 pub fn erc(state: &ProjectState) -> Vec<Finding> {
+    let mut findings = electrical::source(state);
+    let mut pairs = Vec::new();
     let physical = crate::channels::expanded(state);
     let state = physical.as_ref();
     let document_id = state.schematic.id;
-    let mut findings = Vec::new();
+
     let mut designators: HashMap<String, Id> = HashMap::new();
     let mut seen_packages = HashSet::new();
     for component in &state.schematic.components {
@@ -184,6 +187,8 @@ pub fn erc(state: &ProjectState) -> Vec<Finding> {
         }
     }
     let nets = compile(state);
+    electrical::names(state, &nets, &mut findings);
+    electrical::directives(state, &nets, &mut findings);
     let sheets: HashMap<_, _> = state
         .schematic
         .components
@@ -398,39 +403,7 @@ pub fn erc(state: &ProjectState) -> Vec<Finding> {
             }
         }
 
-        let mut drivers_seen = HashSet::new();
-        let outputs: Vec<_> = net
-            .pins
-            .iter()
-            .filter(|pin| {
-                pin.electrical_type == ElectricalType::Output
-                    && drivers_seen.insert((physical[&pin.component_id], &pin.number))
-            })
-            .collect();
-        let power_outputs: Vec<_> = net
-            .pins
-            .iter()
-            .filter(|pin| {
-                pin.electrical_type == ElectricalType::PowerOutput
-                    && drivers_seen.insert((physical[&pin.component_id], &pin.number))
-            })
-            .collect();
-        if outputs.len() + power_outputs.len() > 1 {
-            let drivers: Vec<_> = [&outputs, &power_outputs]
-                .into_iter()
-                .flatten()
-                .copied()
-                .collect();
-            findings.push(located(
-                finding(
-                    "ERC_OUTPUT_CONFLICT",
-                    document_id,
-                    drivers.iter().map(|pin| pin.component_id).collect(),
-                    "multiple driving outputs on one net".into(),
-                ),
-                drivers[0].position,
-            ));
-        }
+        electrical::connections(state, &net, &physical, &mut pairs);
         for pin in &net.pins {
             if (pin.electrical_type == ElectricalType::NoConnect
                 || intentional.contains(&(pin.component_id, pin.number.as_str())))
@@ -560,6 +533,7 @@ pub fn erc(state: &ProjectState) -> Vec<Finding> {
             false
         }
     });
+    findings.extend(pairs);
     findings.sort_by(|a, b| {
         a.rule_id
             .cmp(&b.rule_id)

@@ -1,7 +1,29 @@
 use eda_model::{Manifest, Severity};
 use serde::{Deserialize, Serialize};
 
+pub const MATRIX_FINDING: &str = "ERC_PIN_CONFLICT";
 pub const ERC_RULES: &[(&str, &str)] = &[
+    ("ERC_PAIR_MEMBER", "Invalid or reused differential member"),
+    ("ERC_HIDDEN_NET", "Conflicting hidden supply assignments"),
+    (
+        "ERC_PIN_VISIBILITY",
+        "Inconsistent visibility across package units",
+    ),
+    (
+        "ERC_MULTIPLE_ROOTS",
+        "Multiple roots in a hierarchical project",
+    ),
+    ("ERC_SHEET_NAME", "Duplicate source sheet names"),
+    (
+        "ERC_DUPLICATE_NET",
+        "Separate compiled nets with identical names",
+    ),
+    (
+        "ERC_POWER_PORT_SCOPE",
+        "Power rails connected to sheet interfaces",
+    ),
+    ("ERC_OUTSIDE_SHEET", "Objects outside the drawing page"),
+    ("ERC_OFF_GRID", "Off-grid drawing anchors"),
     ("ERC_BUS", "Bus ranges, entries and member labels"),
     ("ERC_BUS_ORDER", "Mismatched bus label ordering"),
     ("ERC_FLOATING_WIRE", "Wires without a pin or terminal"),
@@ -26,6 +48,7 @@ pub const ERC_RULES: &[(&str, &str)] = &[
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ReportMode {
+    Inherit,
     NoReport,
     Warning,
     Error,
@@ -34,6 +57,7 @@ pub enum ReportMode {
 impl ReportMode {
     pub fn label(self) -> &'static str {
         match self {
+            Self::Inherit => "Inherit",
             Self::NoReport => "No Report",
             Self::Warning => "Warning",
             Self::Error => "Error",
@@ -42,7 +66,7 @@ impl ReportMode {
     }
     pub(crate) fn severity(self) -> Option<Severity> {
         match self {
-            Self::NoReport => None,
+            Self::Inherit | Self::NoReport => None,
             Self::Warning => Some(Severity::Warning),
             Self::Error => Some(Severity::Error),
             Self::Fatal => Some(Severity::Fatal),
@@ -51,10 +75,11 @@ impl ReportMode {
 }
 fn default_mode(rule: &str) -> ReportMode {
     match rule {
-        "ERC_UNUSED_SUBPART" | "ERC_UNDRIVEN_NET" => ReportMode::NoReport,
-        "ERC_BUS_ORDER" | "ERC_FLOATING_INPUT" | "ERC_SINGLE_PIN_NET" | "ERC_FLOATING_WIRE" => {
-            ReportMode::Warning
+        "ERC_OFF_GRID" | "ERC_POWER_PORT_SCOPE" | "ERC_UNUSED_SUBPART" | "ERC_UNDRIVEN_NET" => {
+            ReportMode::NoReport
         }
+        "ERC_OUTSIDE_SHEET" | "ERC_PIN_VISIBILITY" | "ERC_BUS_ORDER" | "ERC_FLOATING_INPUT"
+        | "ERC_SINGLE_PIN_NET" | "ERC_FLOATING_WIRE" => ReportMode::Warning,
         _ => ReportMode::Error,
     }
 }
@@ -71,7 +96,12 @@ pub(crate) fn set(
     rule: &str,
     mode: ReportMode,
 ) -> Result<(), crate::EngineError> {
-    if !ERC_RULES.iter().any(|(key, _)| *key == rule) {
+    let pair = rule.starts_with("pair_")
+        && PIN_TYPES
+            .iter()
+            .enumerate()
+            .any(|(i, &a)| PIN_TYPES[i..].iter().any(|&b| pair_key(a, b) == rule));
+    if !pair && !ERC_RULES.iter().any(|(key, _)| *key == rule) {
         return Err(crate::EngineError::UnknownId);
     }
     let section = manifest
@@ -79,7 +109,7 @@ pub(crate) fn set(
         .entry("extension.erc".into())
         .or_default();
     match mode {
-        value if value == default_mode(rule) => {
+        value if value == ReportMode::Inherit || (!pair && value == default_mode(rule)) => {
             section.remove(rule);
         }
         other => {
@@ -143,4 +173,43 @@ pub fn has_limit(s: &eda_model::RuleSettings, rule: &str) -> bool {
         "DRC_MASK_SLIVER" => s.mask_sliver.is_some(),
         _ => true,
     }
+}
+
+use eda_model::ElectricalType as PinType;
+pub const PIN_TYPES: &[PinType] = &[
+    PinType::Bidirectional,
+    PinType::Input,
+    PinType::Output,
+    PinType::Passive,
+    PinType::PowerInput,
+    PinType::PowerOutput,
+    PinType::OpenCollector,
+    PinType::OpenEmitter,
+    PinType::TriState,
+    PinType::Free,
+    PinType::Unspecified,
+];
+pub fn pair_key(a: PinType, b: PinType) -> String {
+    let mut names = [format!("{a:?}"), format!("{b:?}")];
+    names.sort();
+    format!("pair_{}_{}", names[0], names[1])
+}
+pub fn pair_mode(m: &Manifest, a: PinType, b: PinType) -> (ReportMode, bool) {
+    if let Some(mode) = m
+        .extensions
+        .get("extension.erc")
+        .and_then(|s| s.get(&pair_key(a, b)))
+        .and_then(|raw| serde_json::from_str(raw).ok())
+    {
+        return (mode, true);
+    }
+    let strong = |t| matches!(t, PinType::Output | PinType::PowerOutput);
+    (
+        if strong(a) && strong(b) {
+            mode(m, "ERC_OUTPUT_CONFLICT")
+        } else {
+            ReportMode::NoReport
+        },
+        false,
+    )
 }

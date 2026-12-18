@@ -1508,3 +1508,8 @@ Two project-owned fixtures split the acceptance example between a repeated relay
 
 - Design result on Linux. Disposable routed Power IO, top IO_IN minimum 250 → 360 µm, Apply PCB Rules, Save All, reopen via CLI. Exactly two DRC_TRACK_WIDTH results at 98425 against 141732 native units, attributed to Net override 1. Engine physical tests cover class inheritance, exclusions and stronger opposing clearance. A disposable four-layer KiCad import retained the VCC exclusion on reopen and reported an unmatched exclusion.
 - Interaction on Linux Xvfb. Used Design → Constraint Manager → Physical by Net, clicked the minimum cell, typed 360 and pressed Enter. Scoped replaced Inherited on IO_IN. Apply exposed Undo Edit physical constraints. Right-click reset is covered at the edit-helper level only. Alternate entry and OS paths remain unverified. [Public references, date and limitations](physical-rules.md#physical-by-net--070).
+
+### R4 · Connection Matrix · 2026-12-18
+
+- Linux disposable Power IO. Changed passive/passive to Warning, saved and reopened through CLI. Seven net-specific ERC_PIN_CONFLICT warnings. Integration tests cover all default pin orders, independent overrides, reset, multiple roots, drawing anchors, hidden pins, supply scope and duplicate identifiers.
+- Linux Xvfb. Project → Project Options → Connection Matrix, left-click the passive diagonal, close and Save All. Undo Set ERC mode became available. Reset tested via engine only. Port cells, context entry and other platforms remain unverified. [Reference and behavior](rules.md#070-schematic-validation).

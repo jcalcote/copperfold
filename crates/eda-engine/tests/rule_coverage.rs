@@ -533,3 +533,138 @@ fn a_remote_power_flag_drives_only_exactly_matching_supply_pins() {
         );
     }
 }
+
+#[test]
+fn connection_matrix_scopes_modes_and_reopens() {
+    let mut s = contacts(&[Input, Passive, Output, PowerOutput]);
+    let key = reporting::pair_key(Input, Passive);
+    assert_eq!(key, reporting::pair_key(Passive, Input));
+    mode(&mut s, &key, ReportMode::Fatal);
+    let drivers = reporting::pair_key(Output, PowerOutput);
+    mode(&mut s, &drivers, ReportMode::NoReport);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("matrix.edaproj");
+    eda_format::project_io::save_all(&path, &s).unwrap();
+    let mut s = eda_format::project_io::load_project(&path).unwrap();
+    let f = checks::erc(&s);
+    assert_eq!(f.len(), 1, "{f:?}");
+    assert_eq!(f[0].rule_id, "ERC_PIN_CONFLICT");
+    assert_eq!(f[0].severity, Severity::Fatal);
+    mode(&mut s, &drivers, ReportMode::Inherit);
+    mode(&mut s, &key, ReportMode::Inherit);
+    assert_eq!(checks::erc(&s)[0].rule_id, "ERC_OUTPUT_CONFLICT");
+    assert!(!s.manifest.extensions.contains_key("extension.erc"));
+}
+
+#[test]
+fn source_checks_distinguish_instances_and_geometry() {
+    let mut s = contacts(&[Passive, Passive]);
+    let has = |s: &ProjectState, key: &str| checks::erc(s).iter().any(|f| f.rule_id == key);
+    let mut page = s.schematic.sheets[0].clone();
+    page.id = Id::new_v4();
+    s.schematic.sheets.push(page);
+    assert!(has(&s, "ERC_SHEET_NAME"));
+    assert!(!has(&s, "ERC_MULTIPLE_ROOTS"));
+    s.schematic.sheets[1].name = "Child".into();
+    let mut third = s.schematic.sheets[0].clone();
+    third.id = Id::new_v4();
+    third.name = "Extra".into();
+    s.schematic.sheets.push(third);
+    let child = s.schematic.sheets[1].id;
+    s.schematic.sheets[0]
+        .symbols
+        .push(eda_model::schematic::SheetSymbol {
+            id: Id::new_v4(),
+            annotations: Default::default(),
+            channel: None,
+            child,
+            position: Point::default(),
+            size: None,
+            entries: vec![],
+        });
+    assert!(has(&s, "ERC_MULTIPLE_ROOTS"));
+    s.schematic.sheets.pop();
+    assert!(!has(&s, "ERC_MULTIPLE_ROOTS"));
+    let width = s.schematic.sheets[0].width;
+    s.schematic.components[0].position.x = width;
+    assert!(!has(&s, "ERC_OUTSIDE_SHEET"));
+    s.schematic.components[0].position.x += 1;
+    assert!(has(&s, "ERC_OUTSIDE_SHEET"));
+    s.schematic.components[0].position.x = 1234;
+    assert!(!has(&s, "ERC_OFF_GRID"));
+    mode(&mut s, "ERC_OFF_GRID", ReportMode::Warning);
+    assert!(has(&s, "ERC_OFF_GRID"));
+    let package = Some(Id::new_v4());
+    for c in &mut s.schematic.components {
+        c.package_id = package;
+    }
+    s.symbols.symbols[0].pins[0].hidden = true;
+    assert!(has(&s, "ERC_PIN_VISIBILITY"));
+    s.symbols.symbols[1].pins[0].hidden = true;
+    s.symbols.symbols[1].pins[0].hidden_net = Some("VCC".into());
+    assert!(has(&s, "ERC_HIDDEN_NET"));
+}
+
+#[test]
+fn separate_port_nets_and_power_scope_are_independent() {
+    use eda_model::schematic::{PowerPort, PowerStyle};
+    let mut s = contacts(&[Passive, Passive]);
+    s.schematic.wires.clear();
+    for c in &s.schematic.components {
+        s.schematic.sheets[0].ports.push(SheetTerminal {
+            facing: Default::default(),
+            id: Id::new_v4(),
+            name: "VCC".into(),
+            position: c.position,
+            io: Default::default(),
+        });
+    }
+    assert!(
+        checks::erc(&s)
+            .iter()
+            .any(|f| f.rule_id == "ERC_DUPLICATE_NET")
+    );
+    s.schematic.sheets[0].ports.pop();
+    s.schematic.labels.push(eda_model::NetLabel {
+        color: None,
+        id: Id::new_v4(),
+        sheet_id: s.schematic.sheets[0].id,
+        position: s.schematic.components[0].position,
+        name: "VCC".into(),
+        global: true,
+        power: Some(PowerPort {
+            caption_offset: None,
+            style: PowerStyle::Positive,
+            rotation: 0,
+        }),
+    });
+    mode(&mut s, "ERC_POWER_PORT_SCOPE", ReportMode::Warning);
+    let findings = checks::erc(&s);
+    assert!(findings.iter().any(|f| f.rule_id == "ERC_POWER_PORT_SCOPE"));
+    assert!(!findings.iter().any(|f| f.rule_id == "ERC_DUPLICATE_NET"));
+}
+
+#[test]
+fn pair_members_require_distinct_compiled_nets() {
+    let mut s = contacts(&[Passive, Passive]);
+    let id = s.schematic.wires[0].id;
+    s.schematic.sheets[0]
+        .pairs
+        .push(eda_model::signals::Directive {
+            name: "USB".into(),
+            positive: id,
+            negative: id,
+            class: String::new(),
+        });
+    let count = |s: &ProjectState| {
+        checks::erc(s)
+            .iter()
+            .filter(|f| f.rule_id == "ERC_PAIR_MEMBER")
+            .count()
+    };
+    assert_eq!(count(&s), 1);
+    s.schematic.sheets[0].pairs[0].negative = Id::new_v4();
+    assert_eq!(count(&s), 1);
+    s.schematic.sheets[0].pairs.clear();
+    assert_eq!(count(&s), 0);
+}

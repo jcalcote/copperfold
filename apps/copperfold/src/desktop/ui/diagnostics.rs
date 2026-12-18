@@ -38,6 +38,7 @@ struct Report {
 
 #[derive(Default)]
 pub(super) struct Diagnostics {
+    matrix: bool,
     reports: [Option<Report>; 2],
     omitted_batch_rules: HashSet<String>,
     active: Check,
@@ -509,7 +510,39 @@ impl DesktopApp {
             .vscroll(true)
             .open(&mut self.show_project_options)
             .show(ctx, |ui| {
-                ui.heading("Error Reporting");
+                ui.horizontal(|ui|{
+                    ui.selectable_value(&mut self.diagnostics.matrix,false,"Error Reporting");
+                    ui.selectable_value(&mut self.diagnostics.matrix,true,"Connection Matrix");
+                });
+                ui.separator();
+                if self.diagnostics.matrix {
+                    ui.label("Pin pairs · Click to cycle severity. Right-click to inherit. A dot marks a custom cell.");
+                    ui.small("No-connect pins use Connected no-connect pins under Error Reporting.");
+                    egui::Grid::new("pin_matrix").striped(true).spacing([4.,3.]).show(ui,|ui|{
+                        ui.strong("Pin type");
+                        for j in 0..reporting::PIN_TYPES.len() {ui.add_sized([28.,20.],egui::Label::new(egui::RichText::new((j+1).to_string()).strong()));}
+                        ui.end_row();
+                        for (i,&a) in reporting::PIN_TYPES.iter().enumerate(){
+                            ui.label(format!("{}  {a:?}",i+1));
+                            for &b in &reporting::PIN_TYPES[..=i] {
+                                let (current,custom)=reporting::pair_mode(&state.manifest,a,b);
+                                let (mark,color,next)=match current{
+                                    ReportMode::NoReport|ReportMode::Inherit=>("–",Color32::GRAY,ReportMode::Warning),
+                                    ReportMode::Warning=>("W",Color32::YELLOW,ReportMode::Error),
+                                    ReportMode::Error=>("E",Color32::LIGHT_RED,ReportMode::Fatal),
+                                    ReportMode::Fatal=>("F",Color32::from_rgb(255,90,130),ReportMode::NoReport),
+                                };
+                                let cell=ui.add_sized([28.,20.],egui::Button::new(egui::RichText::new(format!("{mark}{}",if custom{"·"}else{""})).color(color))).on_hover_text(format!("{a:?} × {b:?} · {}",current.label()));
+                                if cell.clicked()||cell.secondary_clicked(){
+                                    change=Some(Command::SetErcMode{rule_id:reporting::pair_key(a,b),mode:if cell.secondary_clicked(){ReportMode::Inherit}else{next}});
+                                }
+                            }
+                            ui.end_row();
+                        }
+                    });
+                    ui.small("– No Report     W Warning     E Error     F Fatal Error");
+                    return;
+                }
                 egui::Grid::new("report_modes")
                     .striped(true)
                     .show(ui, |ui| {

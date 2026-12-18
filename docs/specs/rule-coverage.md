@@ -94,8 +94,8 @@ Reviewed 2026-12-18 using only Altium’s public [PCB rule index](https://www.al
 | SCH14 | Reference uniqueness | Covered | ERC_DUPLICATE_DESIGNATOR across physical parts |
 | SCH15 | Extra alternate-view pin | Deferred | No display mode comparison |
 | SCH16 | Generic managed component | Partial | ERC_GENERIC_COMPONENT flags local placeholders until explicit review. Managed Workspace classification remains open |
-| SCH17 | Hidden connection mismatch | Gap | No cross-unit comparison |
-| SCH18 | Inconsistent visibility | Gap | No cross-unit comparison |
+| SCH17 | Hidden connection mismatch | Partial | ERC_HIDDEN_NET · Shared package pin hidden supply names |
+| SCH18 | Inconsistent visibility | Partial | ERC_PIN_VISIBILITY · Shared physical pin across placed units |
 | SCH19 | Part model unavailable | Partial | ERC_MISSING_FOOTPRINT. Mechanical and simulation review separate |
 | SCH20 | Absent alternate-view pin | Deferred | No display mode comparison |
 | SCH21 | Repeated entry on a sheet symbol | Covered | ERC_DUPLICATE_TERMINAL per symbol |
@@ -105,10 +105,10 @@ Reviewed 2026-12-18 using only Altium’s public [PCB rule index](https://www.al
 | SCH25 | Ambiguous shared sheet path | Deferred | No managed device sheets |
 | SCH26 | Recursive hierarchy | Partial | Hierarchy construction and file validation separate from ERC |
 | SCH27 | Missing subordinate document | Partial | Project loading checks references. No dedicated diagnostic in ERC |
-| SCH28 | Ambiguous hierarchy root | Gap | No separate root diagnostic |
+| SCH28 | Ambiguous hierarchy root | Partial | ERC_MULTIPLE_ROOTS · Hierarchical projects with multiple roots |
 | SCH29 | Child port missing parent | Covered | ERC_SHEET_INTERFACE includes direction |
 | SCH30 | Parent entry missing child | Covered | ERC_SHEET_INTERFACE includes direction |
-| SCH31 | Duplicate logical sheet name | Gap | No separate clash finding |
+| SCH31 | Duplicate logical sheet name | Partial | ERC_SHEET_NAME · Duplicate source sheet names |
 | SCH32 | Harness definition collision | Deferred | Harness |
 | SCH33 | Harness type spelling | Deferred | Harness |
 | SCH34 | Invalid harness endpoint | Deferred | Harness |
@@ -121,16 +121,16 @@ Reviewed 2026-12-18 using only Altium’s public [PCB rule index](https://www.al
 | SCH41 | Bus attached to bundle | Deferred | Harness and bus |
 | SCH42 | Reversed pair polarity | Deferred | Differential pairs |
 | SCH43 | Pair missing at device | Deferred | Differential pairs |
-| SCH44 | Invalid pair binding | Deferred | Differential pairs |
-| SCH45 | Repeated net identifiers | Gap | No standalone duplicate-net diagnosis |
+| SCH44 | Invalid pair binding | Partial | ERC_PAIR_MEMBER on missing or reused explicit compiled members. No naming inference |
+| SCH45 | Repeated net identifiers | Partial | ERC_DUPLICATE_NET · Separate compiled nets sharing an exact name |
 | SCH46 | External name drift | Deferred | External net service |
 | SCH47 | Unattached net name | Covered | ERC_FLOATING_NET_LABEL at anchor |
 | SCH48 | Unattached supply symbol | Partial | Only labels and modeled pins |
-| SCH49 | Supply scope change | Gap | No separate scope-change diagnosis |
+| SCH49 | Supply scope change | Partial | ERC_POWER_PORT_SCOPE · Optional warning on global rails reaching sheet interfaces. Global semantics remain unchanged |
 | SCH50 | Bundle attached to bus | Deferred | Harness and bus |
 | SCH51 | Bundle attached to scalar | Deferred | Harness |
-| SCH52 | Pair lacking minus | Deferred | Differential pairs |
-| SCH53 | Pair lacking plus | Deferred | Differential pairs |
+| SCH52 | Pair lacking minus | Partial | ERC_PAIR_MEMBER on missing or reused explicit compiled members. No naming inference |
+| SCH53 | Pair lacking plus | Partial | ERC_PAIR_MEMBER on missing or reused explicit compiled members. No naming inference |
 | SCH54 | Unnamed net property | Deferred | No net parameter objects |
 | SCH55 | Empty net property | Deferred | No net parameter objects |
 | SCH56 | Isolated input | Partial | ERC_FLOATING_INPUT or ERC_REQUIRED_PIN_UNCONNECTED |
@@ -138,9 +138,9 @@ Reviewed 2026-12-18 using only Altium’s public [PCB rule index](https://www.al
 | SCH58 | Conflicting net aliases | Partial | ERC_MULTIPLE_NET_NAMES for compiled labels |
 | SCH59 | Missing source | Partial | ERC_UNDRIVEN_NET opt-in. See policy below |
 | SCH60 | Single contact | Partial | ERC_SINGLE_PIN_NET for attached pins |
-| SCH61 | Incompatible connections | Partial | ERC_OUTPUT_CONFLICT and ERC_NO_CONNECT_WIRED. No configurable connection grid |
+| SCH61 | Incompatible connections | Partial | ERC_PIN_CONFLICT · Pin type matrix with separate output and no-connect rules. Port cells pending |
 | SCH62 | Port matching | Partial | Parent-child interfaces only |
-| SCH63 | Reused differential member | Deferred | Differential pairs |
+| SCH63 | Reused differential member | Partial | ERC_PAIR_MEMBER on missing or reused explicit compiled members. No naming inference |
 | SCH64 | Repeated port identifier | Covered | ERC_DUPLICATE_TERMINAL per sheet |
 | SCH65 | Disconnected electrical object | Partial | Required pins, optional inputs, wires and interfaces only |
 | SCH66 | Free wires | Partial | ERC_FLOATING_WIRE checks pinless wire networks without terminals |
@@ -148,8 +148,8 @@ Reviewed 2026-12-18 using only Altium’s public [PCB rule index](https://www.al
 | SCH68 | Alternate part addition | Partial | Variant editor checks separately |
 | SCH69 | Orphan directive | Deferred | No general directive object |
 | SCH70 | Broken variant reference | Partial | Variant validation outside ERC |
-| SCH71 | Object outside drawing page | Gap | No schematic boundary diagnostic |
-| SCH72 | Grid mismatch | Gap | Snap during edits only |
+| SCH71 | Object outside drawing page | Partial | ERC_OUTSIDE_SHEET · Electrical drawing anchors and wire or bus vertices |
+| SCH72 | Grid mismatch | Partial | ERC_OFF_GRID · Opt-in snap-grid anchor diagnostic |
 | SCH73 | Property type disagreement | Deferred | No typed parameter comparison |
 | SCH74 | Property value disagreement | Deferred | No parameter conflict policy |
 
@@ -213,6 +213,16 @@ Run `cargo test --workspace --locked` and `python3 scripts/verify_rule_coverage.
 | `ERC_FLOATING_INPUT` | `rule_coverage::pin_wire_and_mode_recovery` |
 | `ERC_BUS` | `buses::bus_diagnostics` |
 | `ERC_BUS_ORDER` | `buses::bus_diagnostics` |
+| `ERC_HIDDEN_NET` | `rule_coverage::source_checks_distinguish_instances_and_geometry` |
+| `ERC_PIN_VISIBILITY` | `rule_coverage::source_checks_distinguish_instances_and_geometry` |
+| `ERC_MULTIPLE_ROOTS` | `rule_coverage::source_checks_distinguish_instances_and_geometry` |
+| `ERC_SHEET_NAME` | `rule_coverage::source_checks_distinguish_instances_and_geometry` |
+| `ERC_DUPLICATE_NET` | `rule_coverage::separate_port_nets_and_power_scope_are_independent` |
+| `ERC_POWER_PORT_SCOPE` | `rule_coverage::separate_port_nets_and_power_scope_are_independent` |
+| `ERC_PAIR_MEMBER` | `rule_coverage::pair_members_require_distinct_compiled_nets` |
+| `ERC_PIN_CONFLICT` | `rule_coverage::connection_matrix_scopes_modes_and_reopens` |
+| `ERC_OUTSIDE_SHEET` | `rule_coverage::source_checks_distinguish_instances_and_geometry` |
+| `ERC_OFF_GRID` | `rule_coverage::source_checks_distinguish_instances_and_geometry` |
 | `ERC_FLOATING_NET_LABEL` | `rule_coverage::power_flags_drive_only_the_attached_net_without_joining_crossings` |
 | `ERC_FLOATING_NET_LABEL` | `reference_board::editing_net_labels_preserves_identity_and_checks_the_local_anchor` |
 | `ERC_FLOATING_WIRE` | `reference_board::editing_net_labels_preserves_identity_and_checks_the_local_anchor` |

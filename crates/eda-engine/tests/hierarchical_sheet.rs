@@ -57,7 +57,7 @@ fn split_routed_power_io_repair_interface_and_reopen() {
         Command::AddChildSheet {
             parent,
             name: "IO".into(),
-            position: mm(30, 154),
+            position: mm(30, 126),
         },
     );
     let child = added.changed_object_ids[0];
