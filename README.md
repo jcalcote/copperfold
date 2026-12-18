@@ -4,11 +4,32 @@
 
 Copperfold is a free, open-source schematic and PCB editor for Linux, Windows and macOS, written in Rust. Draw a circuit, simulate it, review changes before transferring them to the board, and generate manufacturing files. The desktop, command line and built-in MCP server work on the same project.
 
-Copperfold follows Altium Designer’s editing conventions. It uses its own project format and can import supported KiCad projects. Native Altium file import and export are still planned.
+Copperfold is an independent project. It is not affiliated with, sponsored by or endorsed by Altium. The editor follows familiar Altium Designer conventions. It uses its own project format and can import supported KiCad projects. Native Altium file import and export are still planned.
 
 [Download the latest preview](https://github.com/jcalcote/copperfold/releases/latest) · [Build your first board](docs/verification/logic-light/README.md) · [Join Discord](https://discord.gg/G2psDGFWH2) · [Report a bug](https://github.com/jcalcote/copperfold/issues)
 
 ![Power IO in split view, with its schematic on the left and the routed two-layer PCB on the right](docs/images/desktop/power-io.png)
+
+<!-- parity:start -->
+## Progress toward 1.0
+
+The development branch tracks **94 workflows in 13 areas**. The [latest download](https://github.com/jcalcote/copperfold/releases/latest) may have fewer features. The latest audit snapshot is dated 2026-12-18.
+
+| Workflow status | All tracked | Required for 1.0 |
+| --- | ---: | ---: |
+| Verified | 32 | 32 |
+| Implemented | 4 | 4 |
+| Partial | 42 | 42 |
+| Absent | 9 | 5 |
+| Deferred | 7 | 0 |
+| **Total** | **94** | **83** |
+
+Verified means the recorded example passed its design and interaction checks. Scope is still open for 4 workflows. Counts cover the inventoried tasks only.
+
+[Interactive dashboard](https://jcalcote.github.io/copperfold/) · [Guide for Altium users](docs/for-altium-users.md) · [Roadmap](docs/plans/road-to-1.0.md) · [Workflow inventory](docs/parity/README.md)
+
+Know a workflow that behaves differently? Choose **Report a discrepancy** on the dashboard or [open an issue](https://github.com/jcalcote/copperfold/issues/new) for a missing task.
+<!-- parity:end -->
 
 ## What’s in the download?
 

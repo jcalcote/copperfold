@@ -96,6 +96,7 @@ def main():
         for license_name in ("LICENSE-MIT", "LICENSE-APACHE"):
             shutil.copyfile(ROOT / license_name, stage / license_name)
         shutil.copyfile(ROOT / "fixtures/libraries/LibrePCB_Base.lplib/LICENSE.txt", stage / "LibrePCB-CC0.txt")
+        shutil.copyfile(ROOT / "docs/for-altium-users.md", stage / "Copperfold for Altium users.md")
         shutil.copyfile(ROOT / f"docs/releases/{version}.md", stage / "Release notes.md")
         subprocess.run([sys.executable, ROOT / "scripts/generic_catalog.py",
                         stage / "Generic Components.html"], check=True)

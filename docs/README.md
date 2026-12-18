@@ -4,6 +4,8 @@ The design documents explain planned changes. Specifications will define behavio
 
 [Roadmap to 1.0](plans/road-to-1.0.md) · [Altium workflow parity inventory](parity/README.md)
 
+[Copperfold for Altium Designer users](for-altium-users.md) explains differences, alternatives and limits.
+
 ## Designs
 
 | Document | Status | Scope |

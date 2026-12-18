@@ -1,0 +1,76 @@
+# Copperfold for Altium Designer users
+
+**0.6.0 preview guide** · Features marked **New in 0.6** require the 0.6.0 build. If you downloaded 0.5.0, you can still try the Power IO and Bus Demo exercises below.
+
+Copperfold is an independent project. It is not affiliated with, sponsored by or endorsed by Altium.
+
+This guide focuses on where Copperfold differs, how to complete common tasks and which results to check. For background on familiar concepts, see the [Altium Designer documentation](https://www.altium.com/documentation/altium-designer). Some commands described there are missing or have fewer options here.
+
+## Open a design
+
+Open **Power IO/power_io.edaproj** from a writable copy of the extracted download. Right-click the schematic tab, choose **Split Vertical**, open the PCB in the second pane and use **Tools → Cross Probe** on J3 pin 1. The corresponding +5V pad should come into view. Press **Esc** to finish.
+
+- **Starting fresh.** Choose **New Project**. The location is a parent directory. Copperfold creates a subdirectory using the project name and supplies an initial sheet and board.
+- **Moving a project.** Copy the project directory, including its libraries and setups. The `.edaproj` manifest refers to separate files. A spreadsheet, PDF or model linked by web address still needs network access.
+- **Existing designs.** Copperfold cannot open an Altium project or write Altium files. For modern KiCad projects use **File → Import Wizard**. Inspect the connectivity comparison, unresolved dependencies and manufacturing notices before using the new project. Keep the original.
+- **Saving.** Use **Save All** before handing off a revision. Documents save individually. If interrupted, review the recovery choices on reopening and compare the schematic and board before continuing.
+
+## Find a part
+
+The Components panel uses local definitions and independent catalogs. Your Altium Workspace credentials and managed libraries do not transfer.
+
+| You have | What to do |
+| --- | --- |
+| A resistance and package | Search Components for `20k` or `4k7 0603`. Inspect the physical package, ratings and pin map. A red placeholder needs review through **Properties → Configure Generic**. |
+| A manufacturer part number | Press **Enter** in Components to open **Manufacturer Part Search**. Datasheets.md can supply catalog results. Check which assets are actually present. A distributor listing alone does not supply a verified footprint. |
+| A downloaded symbol and footprint | Choose **Components → Import Library Part → Import from File** for supported KiCad ZIPs and folders, including SnapMagic downloads. Review the pad mapping and artwork before placement. |
+| A custom device | Choose **File → New → Component**. Create a single-unit symbol and footprint, set up optional bodies and simulation models, then check **Pin Mapping**. Choose **Save to Project**, followed by **Save All**. |
+
+## Reuse a component and review purchasing
+
+**New in 0.6.** For a radial capacitor, start from the package dimensions in **Configure Generic**. Under **Review datasheet dimensions**, identify the drawing and page, select the units and map the relevant rows. For example, `height = 12 ± 0.5` in mm gives an upper limit of 12.5 mm. Review every retained default. A person or agent must read the drawing. Copperfold checks the mapped values and generates a preview.
+
+**Save new revision** creates a portable `.edarev` file for a generic design. Browse the folder through **Components → Component revisions**. To update a placed generic, use **Configure Generic → Open revision** and review the comparison. Linked instances accept a direct successor. Saving a revision alone changes no placed instance. Project-wide selective library updates are still pending.
+
+Open **Project → ActiveBOM** to manage the selected population. Copperfold keeps this data in the project library. Use a **Part Choice** for a reusable candidate or a **Manufacturer Link** for a project-only alternative. The receiving project must review its own pin and mechanical fit, approve the candidate and enter supplier observations. Quotes and approvals stay local.
+
+Check the observation date, currency, board count and order multiples before exporting the order review. Refresh stock and prices manually. Copperfold places no orders. A different pinout or land pattern requires a design change and PCB review.
+
+## Edit and synchronize
+
+- **Wires.** To move a connected section, box-select it and drag a selected object. Dragging empty space begins another selection. With **Always Drag** enabled, hold **Ctrl** at pickup to reverse the mode. A red rejected preview means the proposed change would break the connection checks. Try including the attached labels and junctions.
+- **Power.** Power ports connect by exact global name. Keep distinct returns such as GND and AGND separate. A **PWR_FLAG** marks only its connected net as driven for the optional ERC check. It creates no board part.
+- **Buses.** Open **Bus Demo/bus.edaproj** and trace `D[0..3]` from J1 to J2. The trunk carries indexed member names. Group aliases and typed signal harnesses are outside this workflow.
+- **Engineering changes.** Choose **Design → Update PCB Document**. Validate the enabled changes and inspect each row before executing. Refresh the comparison after other edits. A successful ECO can still leave copper to repair. Check the nets and run DRC. Changing just one of several matching labels can split a net.
+
+## Route and inspect the board
+
+On **Bus Demo**, choose **Route → Auto Route → All** and **Route All in Scope**. Inspect the preview and count remaining connections. **Esc** discards it. **Apply reviewed routes** accepts the proposed copper, which may be incomplete.
+
+For manual routing use **Ctrl+W**. If a via refuses to move during Push or HugNPush, check **Allow Via Pushing** in Properties. It starts off. When no legal route is available the editor may retain the last valid preview. Try a different waypoint or layer.
+
+Press **3** from PCB layout to inspect the assembly and **2** to return. Missing bodies leave gaps in the view. Height and clearance screening uses bounding boxes and can flag separated solids. Verify tight fits in a mechanical tool using a STEP export with all required models present.
+
+## Simulate a circuit
+
+Use **Generic RC/rc.edaproj** from the archive. Keep the bundled simulation folder beside the executable. Source builds need ngspice available on PATH. Check model terminal order and the reference node. A symbol or footprint can exist without a usable SPICE model.
+
+Use **Simulate → Place Probe**, click a wire for voltage or a modeled pin for current, then press **F9**. An operating point gives individual readings. Choose a transient or AC analysis for a graph. Save the setup separately as an `.edasim` file. Only supported model syntax can be imported.
+
+## Check and release
+
+A clean ERC or DRC result covers the enabled checks Copperfold implements. Review the rule coverage for your process, particularly when migrating constraints. Check all supplier requirements independently.
+
+Open **fabrication.edaoutjob**, confirm the assembly variant and choose **Generate content**. Inspect Gerber, NC drill, BOM and placement data together. Silkscreen is clipped at the board outline during Gerber export. Overhanging artwork can remain visible in the editor. Inspect the generated plots for readability and edge clearance.
+
+Assembly drawings are generated SVG files. There is no interactive Draftsman editor, direct schematic printing or multipage schematic PDF export in this preview. Plan accordingly if you need a drawing package.
+
+## Work with others
+
+**Project → History & Version Control** uses your installed Git and local working tree. Save All before committing. Use **Show History** to compare revisions. A hosted Workspace is unnecessary. Object-linked review comments and simultaneous managed editing are unavailable.
+
+An MCP client can attach to the same project session as the desktop. Review changes on screen and use ordinary Undo when needed. If a client reports a stale revision, read the latest design before retrying the edit.
+
+## Report a difference
+
+Use the [workflow dashboard](https://jcalcote.github.io/copperfold/) to find a task and choose **Report a discrepancy**. Include the Copperfold version, OS, expected interaction, actual result and steps using a disposable example. Please omit credentials, confidential designs and proprietary assets.

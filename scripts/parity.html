@@ -6,7 +6,7 @@
 <style>
 *{box-sizing:border-box}
 body{margin:0;background:#f4f6f8;color:#192c41;font:15px/1.5 system-ui,sans-serif}
-header{background:#112538;color:white;border-top:5px solid #da8e59}
+header{background:#101E30;color:white;border-top:5px solid #C66B32}
 main,header>div{max-width:1260px;margin:auto;padding:24px 3%}
 header a{color:#ffd1ab}
 h1,h2,p{margin:0 0 10px}h1{font-size:clamp(26px,4vw,39px);letter-spacing:-1px}h2{font-size:20px}
@@ -19,7 +19,7 @@ section{background:white;border:1px solid #dce3e7;padding:20px;margin-bottom:20p
 strong{font-size:30px;display:block;font-variant-numeric:tabular-nums}
 .muted,small{color:#536478;font-size:13px}
 #legend,form{display:flex;flex-wrap:wrap;gap:10px 16px;align-items:center}
-#legend span:before{background:var(--tone);content:'';display:inline-block;width:10px;height:10px;margin-right:5px;border-radius:2px}
+#legend button:before{background:var(--tone);content:'';display:inline-block;width:10px;height:10px;margin-right:5px;border-radius:2px}
 #topics{margin:18px 0;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(435px,100%),1fr));gap:14px 35px}
 .bar{display:flex;height:12px;background:#eef1f4;border-radius:4px;overflow:hidden;margin-top:4px}
 .topline{display:flex;justify-content:space-between;align-items:center;gap:7px}
@@ -33,20 +33,32 @@ td a{display:inline-block;margin-right:7px}td small{display:block}
 .badge{font-weight:600;border-left:5px solid var(--tone);padding-left:6px}
 #activity{font-size:14px;margin-top:12px}
 @media(max-width:600px){section{padding:12px}body{font-size:14px}}
+header img{float:left;margin-right:18px}
+#history .bar{min-width:130px;margin:5px 0}
+#history td:first-child{min-width:155px}
+#legend button{border-bottom:3px solid var(--tone);padding:4px}
+#detail{scroll-margin-top:12px}
+.issue{margin-top:8px;font-size:13px}
+#build{color:#FFD095}
+.independent{font-size:14px;color:#d6e1ed}
+@media(max-width:600px){header img{width:44px;height:44px;margin-right:8px}h1{font-size:23px}}
 </style>
-<header><div><small>COPPERFOLD &nbsp; / &nbsp; ENGINEERING</small>
+<header><div><img width="68" height="68" alt="" src="data:image/png;base64,ICON_DATA"><small>COPPERFOLD</small>
 <h1>Workflow parity</h1>
-<p>Evidence for the 1.0 release decision · <a href="../docs/parity/README.md">Inventory</a> · <a href="../docs/plans/road-to-1.0.md">Roadmap</a> · <a href="../docs/verification/parity-baseline/README.md">Baseline notes</a></p>
+<p id="build"></p>
+<p class="independent">Copperfold is an independent project. It is not affiliated with, sponsored by or endorsed by Altium.</p>
+<p><a href="https://github.com/jcalcote/copperfold/releases/latest">Latest download</a> · <a href="../docs/for-altium-users.md">Guide for Altium users</a> · <a href="../docs/parity/README.md">Inventory</a> · <a href="../docs/plans/road-to-1.0.md">Roadmap</a> · <a href="../docs/verification/parity-baseline/README.md">Baseline notes</a></p>
 </div></header>
 <main>
 <section id="metrics"></section>
 <section><h2>Evidence by area</h2>
-<p class="muted">Each bar shows the status mix for all recorded tasks in that area. Select an area to inspect the evidence.</p>
+<p class="muted">Each bar shows the status mix for all recorded tasks in that area. Choose an area or status to inspect the evidence.</p>
 <div id="legend"></div><div id="topics"></div>
 <p class="muted">Verified covers the recorded scenario and platform. Qualified adds representative real-world use. Task counts do not measure the percentage of Altium implemented.</p>
 </section>
 <section><h2>Audit history</h2><div id="history" class="scroll"></div><div id="activity"></div></section>
 <section id="detail"><h2>Workflow evidence</h2>
+<p>Experienced a difference? Use the report link on the task. GitHub opens a draft for you to review. <a href="https://github.com/jcalcote/copperfold/issues/new">Suggest a missing workflow</a>.</p>
 <form><input type="search" id="query" placeholder="Find a task, ID or gap" aria-label="Search">
 <select id="area" aria-label="Area"><option value="">All areas</option></select>
 <select id="scope" aria-label="Scope"><option value="">All scopes</option><option value="Yes">Required for 1.0</option><option>Undecided</option><option value="No">Optional</option></select>
@@ -56,8 +68,10 @@ td a{display:inline-block;margin-right:7px}td small{display:block}
 <div class="scroll"><table><thead><tr><th>Task</th><th>Status</th><th>Required</th><th>Evidence</th><th>Scope and remaining work</th></tr></thead><tbody id="rows"></tbody></table></div>
 </section></main>
 <script>
-const [tasks, audits, states] = /*DATA*/;
+const [tasks, audits, states, base, commit] = /*DATA*/;
 const $ = id=>document.getElementById(id);
+const build=commit?'Development branch · '+commit.slice(0,8):'Local working tree';
+$('build').textContent=build+' · The latest release may differ.';
 const entries=Object.entries(tasks), areas=[...new Set(entries.map(([,r])=>r.topic))];
 const colors=['#125440','#278570','#527aa9','#db8a40','#ab4050','#8d759e','#a9b6c2'];
 function add(parent,tag,text=''){
@@ -70,7 +84,10 @@ for (const [value,label] of [[entries.length,'Recorded tasks'],[required.length,
  const card=add($('metrics'),'div');add(card,'strong',value);add(card,'small',label);
 }
 for (const [i,state] of states.entries()){
- add($('legend'),'span',state).style.setProperty('--tone',colors[i]);add($('status'),'option',state);
+ const pick=add($('legend'),'button',state);
+ pick.style.setProperty('--tone',colors[i]);
+ pick.onclick=()=>{form.reset();$('status').value=state;render();$('detail').scrollIntoView()};
+ add($('status'),'option',state);
 }
 for (const topic of areas){
  add($('area'),'option',topic);
@@ -89,18 +106,41 @@ for (const topic of areas){
 const current=Object.fromEntries(entries.map(([key,r])=>[key,[r.scope,r.status]]));
 const historyTable=add($('history'),'table');
 const headings=add(historyTable,'tr');
-for(const h of ['Review','Total','Required','Verified or qualified among required','Required still open','Undecided'])add(headings,'th',h);
-for(const [label,data] of [...audits,['Working tree',current]]){
+const timeline=[...audits,[build,current]];
+const peak=Math.max(1,...timeline.map(([,data])=>Object.keys(data).length));
+for(const h of ['Review','Total','Status by count','Required','Verified or qualified among required','Required still open','Undecided'])add(headings,'th',h);
+for(const [label,data] of timeline){
  const all=Object.values(data),must=all.filter(([scope])=>scope==='Yes');
  const n=must.filter(([,state])=>verified(state)).length;
  const line=add(historyTable,'tr');
- for(const item of [label,all.length,must.length,n,must.length-n,all.filter(([s])=>s==='Undecided').length])add(line,'td',item);
+ add(line,'td',label);add(line,'td',all.length);
+ const bar=add(add(line,'td'),'div');bar.className='bar';
+ const summary=[];
+ for(const [i,state] of states.entries()){
+  const count=all.filter(([,s])=>s===state).length;
+  if(!count)continue;
+  const seg=add(bar,'div');seg.style.width=(100*count/peak)+'%';seg.style.background=colors[i];
+  summary.push(state+' '+count);
+ }
+ bar.title=summary.join(' · ');bar.setAttribute('role','img');bar.setAttribute('aria-label',bar.title);
+ for(const item of [must.length,n,must.length-n,all.filter(([s])=>s==='Undecided').length])add(line,'td',item);
 }
 const previous=audits.at(-1);
 if(previous){
  const changes=entries.filter(([key])=>String(previous[1][key])!==String(current[key]));
  $('activity').textContent=changes.length?'Changes since '+previous[0]:'No scope or status changes since '+previous[0]+'.';
  for(const [key] of changes)add($('activity'),'div',key+' · '+(previous[1][key]?.join(' / ')||'New')+' → '+current[key].join(' / '));
+}
+function issueLink(key,r){
+ const url=new URL('https://github.com/jcalcote/copperfold/issues/new');
+ url.searchParams.set('title','['+key+'] '+r.name);
+ url.searchParams.set('body',[
+  'Workflow: '+key+' — '+r.name,'Dashboard: '+build+' · '+r.status,
+  'Copperfold version tested: ','Operating system: ','',
+  'Steps with a disposable example:','1. ','','Expected behavior: ','','Actual behavior: ','',
+  'Please remove private designs, credentials and proprietary material before submitting.'
+ ].join('\n'));
+ return url.href;
 }
 const form=document.querySelector('form');
 function render(){
@@ -111,17 +151,19 @@ function render(){
   if(state==='open'?r.scope!=='Yes'||verified(r.status):state&&r.status!==state)continue;
   if(![key,r.name,r.note,r.kind,r.topic].join(' ').toLowerCase().includes($('query').value.toLowerCase().trim()))continue;
   const tr=add($('rows'),'tr'), td=add(tr,'td');
-  add(td,'a',key).href='../docs/parity/'+r.file; add(td,'div',r.name);add(td,'small',r.topic);
+  add(td,'a',key).href=base+'docs/parity/'+r.file; add(td,'div',r.name);add(td,'small',r.topic);
   const status=add(tr,'td'),badge=add(status,'span',r.status);badge.className='badge';
   badge.style.setProperty('--tone',colors[states.indexOf(r.status)]);add(status,'small',r.kind);
   add(tr,'td',r.scope);
   const refs=add(tr,'td');
-  for(const [label,list] of [['Reference',r.source],['Design',r.design],['Interaction',r.interaction]]){
+  for(const [label,list] of [['Design',r.design],['Interaction',r.interaction]]){
    const group=add(refs,'div');add(group,'small',label);
-   for(const [name,href] of list)add(group,'a',name).href=href;
+   for(const [name,href] of list)add(group,'a',name).href=href.replace(/^\.\.\//,base);
    if(!list.length)add(group,'span','Unverified');
   }
-  add(tr,'td',r.note);
+  const note=add(tr,'td');add(note,'div',r.note);
+  const report=add(note,'a','Report a discrepancy');report.className='issue';
+  report.setAttribute('aria-label','Report a discrepancy for '+key);report.href=issueLink(key,r);
  }
  $('count').textContent=$('rows').children.length+' of '+entries.length+' tasks';
 }

@@ -1,0 +1,44 @@
+name: Workflow dashboard
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Check inventory and README and build public dashboard
+        run: python3 scripts/parity.py --pages "$GITHUB_SHA"
+      - name: Verify public and offline dashboards
+        run: python3 scripts/verify_parity.py
+      - uses: actions/upload-pages-artifact@v4
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        with:
+          path: target/pages
+
+  deploy:
+    if: github.repository == 'jcalcote/copperfold' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.publish.outputs.page_url }}
+    concurrency:
+      group: github-pages
+      cancel-in-progress: false
+    steps:
+      - name: Publish dashboard
+        id: publish
+        uses: actions/deploy-pages@v4

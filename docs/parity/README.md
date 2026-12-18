@@ -26,7 +26,11 @@ Each file owns its task IDs. Use the topic prefix and the next unused number, su
 
 ## Reports and recurring reviews
 
-From the repository root, run `python3 scripts/parity.py` and open `target/parity.html` locally. The report uses local evidence and links to public references. It needs no network connection to display. Filter by area, status, scope or text. Click a task ID for its source inventory. Regenerate after editing. CI checks the inventory, including historical task IDs, dated sources and local links. Human review determines whether linked evidence is sufficient.
+From the repository root, run `python3 scripts/parity.py` and open `target/parity.html` locally. The report links to Copperfold evidence. Keep dated third-party references in the engineering inventory. The [user guide](../for-altium-users.md) links once to the documentation home and explains differences without depending on specific external pages. It needs no network connection to display. Filter by area, status, scope or text. Click a task ID for its source inventory. Regenerate after editing. CI checks the inventory, including historical task IDs, dated sources and local links. Human review determines whether linked evidence is sufficient.
+
+Run `python3 scripts/parity.py --update-readme` when the counts or snapshot change. Commit the summary along with the underlying edits. CI checks it on pull requests. On main the [Pages workflow](../../.github/workflows/pages.yml) publishes just the generated dashboard. Public links to documentation, tests and evidence use the exact commit checked by the workflow. Report links open GitHub drafts and never submit them automatically.
+
+To preview the public build on a checkout, run `python3 scripts/parity.py --pages "$(git rev-parse HEAD)"`, then `python3 scripts/verify_parity.py` with Chrome or Chromium installed. Open `target/pages/index.html`. The public links resolve after that commit reaches GitHub.
 
 | Review | When | What to record |
 | --- | --- | --- |
@@ -34,7 +38,7 @@ From the repository root, run `python3 scripts/parity.py` and open `target/parit
 | Release | Before every release | Review changed tasks, ordinary follow-on edits, reported regressions and affected adjacent workflows. Reopen stale evidence. Compare the candidate with the previous snapshot. |
 | Comprehensive | Every three to four development releases, next around 0.9.0 or 0.10.0 | Revisit all public chapters, including new features, deferred areas and prior scope decisions. Update the roadmap and refresh evidence for critical workflows. |
 
-After reviewing the report, run `python3 scripts/parity.py --snapshot YYYY-MM-DD-label` with a dated release or audit label. Commit the new file in [history](history/) with the inventory and verification notes. Keep previous snapshots unchanged. Each preserves task IDs, scope and status. Git retains the corresponding source and evidence links. Compare the same IDs before interpreting changes in totals. A newly discovered requirement can increase the open count without any regression.
+After reviewing the report, run `python3 scripts/parity.py --snapshot YYYY-MM-DD-label --update-readme` with a dated release or audit label. Commit the new file in [history](history/) with the inventory and verification notes. Keep previous snapshots unchanged. Each preserves task IDs, scope and status. Git retains the corresponding source and evidence links. Compare the same IDs before interpreting changes in totals. A newly discovered requirement can increase the open count without any regression.
 
 The required denominator includes every **Yes** row. The verified count within it includes **Verified** and **Qualified**. Report other scopes separately. A required task can be incomplete or lack evidence. Neither passing tests alone nor the aggregate count satisfies [ADR 0068](../adr/0068-permanent-release-criterion.md). Scope assignments are working recommendations until reviewed for release.
 

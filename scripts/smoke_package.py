@@ -36,6 +36,8 @@ def verify(archive):
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)
         shutil.unpack_archive(archive, folder)
+        guide = (folder / "Copperfold for Altium users.md").read_text(encoding="utf-8")
+        assert "https://www.altium.com/documentation/altium-designer" in guide
         exe, = [p for p in folder.rglob("*") if p.name in ("copperfold", "copperfold.exe") and p.is_file()]
         assert hashlib.sha256(exe.read_bytes()).hexdigest() in (folder / "BUILD.txt").read_text()
         # No system solver or developer override can mask a broken installation.
