@@ -100,6 +100,7 @@ impl Command {
             Self::SetStepModel { .. } => "Change footprint STEP body",
             Self::MechanicalRules { .. } => "Change mechanical rules",
             Self::SaveCustomPart { .. } => "Save custom component",
+            Self::UpdateFromLibraries { .. } => "Update from libraries",
             Self::UseRevision { .. } => "Use component revision",
             Self::EditSolutions { .. } => "Edit Part Choices and Manufacturer Links",
             Self::GenerateFootprints { .. } => "Generate library footprints",

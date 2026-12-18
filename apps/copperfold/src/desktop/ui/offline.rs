@@ -37,7 +37,7 @@ pub(super) fn mode(ui: &mut egui::Ui, spec: &mut Spec, default_iec: bool) -> boo
 pub(super) struct Browser {
     pub(super) pending: Option<(Spec, eda_model::Symbol)>,
     pub(super) reselected_order: bool,
-    directory: String,
+    pub(super) directory: String,
     files: Vec<std::path::PathBuf>,
     library_status: String,
     filter: String,
@@ -603,12 +603,7 @@ impl Browser {
         id: Option<Id>,
         path: &std::path::Path,
     ) -> anyhow::Result<()> {
-        use std::io::Read;
-        let mut text = String::new();
-        let f = std::fs::File::open(path)?;
-        anyhow::ensure!(f.metadata()?.len() <= 4_000_000, "Revision exceeds 4 MB");
-        f.take(4_000_001).read_to_string(&mut text)?;
-        let entry: Entry = serde_json::from_str(&text)?;
+        let entry = read_entry(path)?;
         let changes = entry.compare(state, id)?;
         self.edit(entry.spec.clone(), id);
         self.entry = Some(entry);
@@ -661,4 +656,14 @@ impl Browser {
             }
         }
     }
+}
+
+pub(super) fn read_entry(path: &std::path::Path) -> anyhow::Result<Entry> {
+    use std::io::Read;
+    let mut text = String::new();
+    let f = std::fs::File::open(path)?;
+    anyhow::ensure!(f.metadata()?.len() <= 4_000_000, "Revision exceeds 4 MB");
+    f.take(4_000_001).read_to_string(&mut text)?;
+    let entry: Entry = serde_json::from_str(&text)?;
+    Ok(entry)
 }

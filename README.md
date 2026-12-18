@@ -17,10 +17,10 @@ The development branch tracks **94 workflows in 13 areas**. The [latest download
 
 | Workflow status | All tracked | Required for 1.0 |
 | --- | ---: | ---: |
-| Verified | 32 | 32 |
+| Verified | 34 | 34 |
 | Implemented | 4 | 4 |
 | Partial | 42 | 42 |
-| Absent | 9 | 5 |
+| Absent | 7 | 3 |
 | Deferred | 7 | 0 |
 | **Total** | **94** | **83** |
 
@@ -144,6 +144,8 @@ To reproduce the header, search for `header`, select **Pin header**, open **Foot
 ### Component management in development for 0.6.0
 
 In a source build, use **Configure Generic → Review datasheet dimensions** to check a package against a drawing. Use **Tools → Footprints Batch Generator** for related sizes. Save reusable generic designs as `.edarev` files and browse them in **Components → Component revisions**.
+
+From the schematic, **Tools → Update From Libraries** compares revisions across sheets. Review the selected changes, inspect pin mappings for replacement devices and transfer board changes through the PCB ECO.
 
 **Project → ActiveBOM** lets you review manufacturer alternatives, supplier offers and order quantities for the selected variant. Stock and price observations need manual refresh. See the [component workflow](docs/specs/component-management.md) and [package calculations](docs/specs/parametric-packaging.md).
 

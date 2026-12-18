@@ -7,6 +7,7 @@ use eda_model::sourcing::*;
 
 #[derive(Default)]
 pub(super) struct Dialog {
+    project: library_updates::ProjectView,
     selected: Option<Id>,
     boards: u32,
     query: String,
@@ -139,9 +140,7 @@ fn draft(ui: &mut egui::Ui, l: &assembly::BomLine<'_>, c: &mut Choice) {
 }
 impl DesktopApp {
     pub(super) fn bom_dialog(&mut self, ctx: &egui::Context) {
-        let (Some(mut d), Some(s), Some(rev)) =
-            (self.bom.take(), self.state.as_ref(), self.revision)
-        else {
+        let (Some(mut d), Some(rev)) = (self.bom.take(), self.revision) else {
             return;
         };
         if self.sourcing.open {
@@ -154,6 +153,10 @@ impl DesktopApp {
             self.sourcing.linked = None;
             self.sourcing.candidate = None;
         }
+        let Some(project) = d.project.get(self, rev) else {
+            return;
+        };
+        let s = project.as_ref();
         d.revision = Some(rev);
         d.boards = d.boards.max(1);
         let mut close = false;

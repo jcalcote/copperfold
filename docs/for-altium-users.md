@@ -30,7 +30,11 @@ The Components panel uses local definitions and independent catalogs. Your Altiu
 
 **New in 0.6.** For a radial capacitor, start from the package dimensions in **Configure Generic**. Under **Review datasheet dimensions**, identify the drawing and page, select the units and map the relevant rows. For example, `height = 12 ± 0.5` in mm gives an upper limit of 12.5 mm. Review every retained default. A person or agent must read the drawing. Copperfold checks the mapped values and generates a preview.
 
-**Save new revision** creates a portable `.edarev` file for a generic design. Browse the folder through **Components → Component revisions**. To update a placed generic, use **Configure Generic → Open revision** and review the comparison. Linked instances accept a direct successor. Saving a revision alone changes no placed instance. Project-wide selective library updates are still pending.
+**Save new revision** creates a portable `.edarev` file for a generic design. Browse the folder through **Components → Component revisions**. To update a placed generic, use **Configure Generic → Open revision** and review the comparison. Linked instances accept a direct successor. Saving a revision alone changes no placed instance.
+
+**New in 0.6** · Open **Tools → Update From Libraries** from a schematic and scan your revision folder. Check the affected references. Updating one repeated sheet definition changes every channel that uses it. **Select unmodified updates** includes filtered rows and skips local edits. Click a reference to choose which local values, ratings and symbol styles to keep. Use **Review Changes** before applying.
+
+To change devices, right-click the symbol and choose **Replace Component**. Choose an acquired project symbol, check its linked footprint and map every old pin to a new one. Only single-part devices with matching visible pin counts and no hidden or shared pins are supported. Check polarity and function yourself. Review the new requirements and **ActiveBOM**, then use **Review PCB ECO** to transfer changes to the board. Undo reverses the schematic batch in one step before any further edit.
 
 Open **Project → ActiveBOM** to manage the selected population. Copperfold keeps this data in the project library. Use a **Part Choice** for a reusable candidate or a **Manufacturer Link** for a project-only alternative. The receiving project must review its own pin and mechanical fit, approve the candidate and enter supplier observations. Quotes and approvals stay local.
 

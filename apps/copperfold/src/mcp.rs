@@ -522,6 +522,23 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
             properties.insert("component_id".into(), json!({"type":"string"}));
         }
     }
+    if matches!(
+        tool,
+        "eda.library_scan" | "eda.library_preview_updates" | "eda.library_apply_updates"
+    ) {
+        let entries = json!({"type":"array","items":{"type":"object"},"description":"Validated .edarev JSON entries. Successor indices are zero-based."});
+        if tool == "eda.library_scan" {
+            properties.insert("entries".into(), entries);
+        } else {
+            let id = json!({"type":"string","format":"uuid"});
+            let flag = json!({"type":"boolean"});
+            let action = json!({"oneOf":[
+                {"type":"object","additionalProperties":false,"required":["kind","entry"],"properties":{"kind":{"const":"update"},"entry":{"type":"integer","minimum":0},"keep_value":flag,"keep_ratings":flag,"keep_mode":flag}},
+                {"type":"object","additionalProperties":false,"required":["kind","symbol_id","footprint_id","value","pin_map"],"properties":{"kind":{"const":"replace"},"symbol_id":id,"footprint_id":id,"value":{"type":"string"},"pin_map":{"type":"object","additionalProperties":{"type":"string"}}}}
+            ]});
+            properties.insert("plan".into(),json!({"type":"object","additionalProperties":false,"required":["edits"],"properties":{"entries":entries,"edits":{"type":"array","minItems":1,"items":{"type":"object","additionalProperties":false,"required":["component_id","action"],"properties":{"component_id":id,"action":action}}}}}));
+        }
+    }
     if tool == "eda.datasheet_dimensions" {
         properties.insert("spec".into(), json!({"type":"object"}));
         properties.insert("component_id".into(), json!({"type":"string"}));
@@ -703,6 +720,9 @@ fn definitions() -> Vec<Tool> {
         ("eda.schematic_set_symbol_mode","Change only the display mode of a supported generic instance. Use inherit, ansi or iec.",vec!["expected_revision","component_id","mode"]),
         ("eda.footprint_batch_preview","Omit tables for CSV templates. Otherwise supply one CSV string per table in integer micrometres. Set calculation.density to all, most, nominal or least. Blank below_face_um disables generated solids. Reports create, reuse, linked STEP and error per output.",vec![]),
         ("eda.footprint_batch_generate","Generate previewed CSV tables in the project footprint library as one transaction. Existing variants are preserved. Errors block all changes.",vec!["expected_revision","tables"]),
+        ("eda.library_scan","Scan logical instances and physical channel references against .edarev entries. Missing originals, edits and conflicts require review.",vec!["entries"]),
+        ("eda.library_preview_updates","Preview selected updates or project library replacements. Map every old pin number to a new one. Reports before/after, ERC and project-wide PCB ECO impact without applying.",vec!["plan"]),
+        ("eda.library_apply_updates","Apply the reviewed plan at the preview revision as one undoable schematic change. Review ActiveBOM and propose PCB ECO separately.",vec!["expected_revision","plan"]),
         ("eda.library_capture_revision","Return a portable generic revision from a spec or placed component_id. Supply both to derive an updated draft.",vec![]),
         ("eda.library_compare_revision","Validate an entry and compare against optional component_id before applying.",vec!["entry"]),
         ("eda.library_use_revision","Apply a reviewed library entry using the same place/edit target as eda.schematic_put_generic. Choices require local approval.",vec!["expected_revision","entry","target"]),
@@ -942,6 +962,20 @@ impl EdaMcp {
  let plan=batch::preview(&self.client.snapshot().map_err(|e|e.to_string())?,&tables).map_err(|e|e.to_string())?;
  return Ok(CallToolResult::structured(json!(plan)))
  },
+ "eda.library_scan"|"eda.library_preview_updates"=>{
+ use eda_engine::component_library::updates;
+ let resp=self.client.request(Operation::Snapshot).map_err(|e|e.to_string())?;
+ let s=serde_json::from_value(resp.result.ok_or("Missing project")?).map_err(|e|e.to_string())?;
+ let out=if name=="eda.library_scan"{
+ let entries:Vec<eda_engine::component_library::Entry>=serde_json::from_value(args.remove("entries").ok_or("Missing entries")?).map_err(|e|e.to_string())?;
+ let rows=updates::scan(&s,&entries).map_err(|e|format!("{e:#}"))?;
+ json!({"project_revision":resp.project_revision,"rows":rows})
+ }else{
+ let plan=serde_json::from_value(args.remove("plan").ok_or("Missing plan")?).map_err(|e|e.to_string())?;
+ json!(updates::preview(&s,resp.project_revision,&plan).map_err(|e|format!("{e:#}"))?.0)
+ };
+ return Ok(CallToolResult::structured(out))
+ },
  "eda.library_capture_revision"|"eda.library_compare_revision"=>{
  use eda_engine::component_library as lib;
  let s=self.client.snapshot().map_err(|e|e.to_string())?;
@@ -1120,6 +1154,7 @@ impl EdaMcp {
                 let command_name = match name {
                     "eda.footprint_batch_generate"=>"generate_footprints",
                     "eda.edit_solutions"=>"edit_solutions",
+                    "eda.library_apply_updates"=>"update_from_libraries",
                     "eda.library_use_revision"=>"use_revision",
                     "eda.variant_create"=>"create_variant",
                     "eda.variant_edit"=>"edit_variant",

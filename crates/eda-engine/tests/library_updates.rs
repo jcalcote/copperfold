@@ -1,0 +1,407 @@
+use eda_engine::{
+    Command, CommandResult, Coordinate, Engine,
+    component_library::{Entry, capture, updates::*},
+    eco, fixture,
+    generic::{self, Target},
+};
+use eda_format::project_io::{load_project, save_all};
+use eda_model::{Id, Unit};
+
+fn mm(x: i32, y: i32) -> Coordinate {
+    Coordinate {
+        x: x.to_string(),
+        y: y.to_string(),
+        unit: Unit::Millimeter,
+    }
+}
+fn run(e: &mut Engine, c: Command) -> CommandResult {
+    e.execute(e.revision(), c).unwrap()
+}
+fn place(e: &mut Engine, sheet_id: Id, name: &str, x: i32, entry: &Entry) -> Id {
+    run(
+        e,
+        Command::UseRevision {
+            entry: Box::new(entry.clone()),
+            target: Target::Place {
+                sheet_id,
+                designator: name.into(),
+                position: mm(x, 40),
+                rotation: 0,
+                mirrored: false,
+                cut_wire: None,
+            },
+        },
+    )
+    .changed_object_ids[0]
+}
+fn change(component_id: Id) -> Edit {
+    Edit {
+        component_id,
+        action: Action::Update {
+            entry: 0,
+            keep_value: false,
+            keep_ratings: false,
+            keep_mode: false,
+        },
+    }
+}
+fn command(plan: &Plan) -> Command {
+    Command::UpdateFromLibraries {
+        plan: Box::new(plan.clone()),
+    }
+}
+#[test]
+fn selective_update_compares_source_instances_and_reopens() {
+    let mut e = Engine::new(fixture::empty_project("updates"));
+    let parent = e.snapshot().schematic.sheets[0].id;
+    let child = run(
+        &mut e,
+        Command::AddChildSheet {
+            parent,
+            name: "Channel".into(),
+            position: mm(30, 110),
+        },
+    )
+    .changed_object_ids[0];
+    run(
+        &mut e,
+        Command::PlaceSheetInstance {
+            parent,
+            child,
+            name: "Zone2".into(),
+            position: mm(80, 110),
+        },
+    );
+    let mut spec = generic::search("20k 0805").remove(0);
+    let first = capture(e.snapshot(), spec.clone(), None, None).unwrap();
+    let a = place(&mut e, parent, "R1", 35, &first);
+    let b = place(&mut e, child, "R2", 40, &first);
+    let skip = place(&mut e, parent, "R3", 65, &first);
+    spec.value = "22k".into();
+    spec.package = "0603".into();
+    let next = capture(e.snapshot(), spec.clone(), Some(a), None).unwrap();
+    let mut entries = vec![first.clone(), next.clone()];
+    let rows = scan(e.snapshot(), &entries).unwrap();
+    assert!(
+        rows.iter().all(|r| r.successor == Some(1) && !r.modified),
+        "{rows:?}"
+    );
+    assert_eq!(
+        rows.iter()
+            .find(|r| r.component_id == b)
+            .unwrap()
+            .references
+            .len(),
+        2
+    );
+    assert!(
+        scan(e.snapshot(), &[])
+            .unwrap()
+            .iter()
+            .all(|r| r.status == "Missing revision")
+    );
+    spec.value = "33k".into();
+    entries.push(capture(e.snapshot(), spec, Some(a), None).unwrap());
+    assert!(
+        scan(e.snapshot(), &entries)
+            .unwrap()
+            .iter()
+            .all(|r| r.status == "Conflicting successors" && r.successor.is_none())
+    );
+    let mut plan = Plan {
+        entries: vec![next],
+        edits: vec![change(a), change(b)],
+    };
+    let Action::Update { keep_value, .. } = &mut plan.edits[1].action else {
+        unreachable!()
+    };
+    *keep_value = true;
+    let prior = e.snapshot().clone();
+    let start = e.revision();
+    let mut bad = plan.clone();
+    bad.edits.push(change(b));
+    assert!(e.execute(start, command(&bad)).is_err());
+    assert_eq!(&prior, e.snapshot());
+    let (report, trial) = preview(e.snapshot(), start, &plan).unwrap();
+    assert_eq!(&prior, e.snapshot());
+    assert_eq!(report.changes.len(), 2);
+    let applied = run(&mut e, command(&plan));
+    assert!(applied.changed_document_ids.contains(&prior.schematic.id));
+    assert!(
+        applied
+            .changed_document_ids
+            .contains(&prior.schematic.sheets[1].file.unwrap().0)
+    );
+    assert_eq!(
+        trial.schematic.components,
+        e.snapshot().schematic.components
+    );
+    assert_eq!(prior.pcb, e.snapshot().pcb);
+    assert!(e.execute(start, command(&plan)).is_err());
+    assert!(e.execute(e.revision(), command(&plan)).is_err());
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("project.edaproj");
+    save_all(&path, e.snapshot()).unwrap();
+    let saved = load_project(&path).unwrap();
+    let rows = scan(&saved, &plan.entries).unwrap();
+    let row = |id| rows.iter().find(|r| r.component_id == id).unwrap();
+    assert_eq!(row(a).status, "Current");
+    assert!(row(b).modified);
+    assert_eq!(row(skip).revision, Some(1));
+    assert_eq!(
+        saved
+            .schematic
+            .components
+            .iter()
+            .find(|c| c.id == b)
+            .unwrap()
+            .value,
+        "20k"
+    );
+    run(
+        &mut e,
+        Command::Undo {
+            transaction_id: applied.transaction_id.unwrap(),
+        },
+    );
+    assert_eq!(
+        prior.schematic.components,
+        e.snapshot().schematic.components
+    );
+}
+#[test]
+fn replace_a_routed_device_by_explicit_terminal_mapping() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/catalog_power_io/design.edaproj");
+    let mut e = Engine::new(load_project(&root).unwrap());
+    let spec = generic::search("20k 0805").remove(0);
+    let part = spec.part().unwrap();
+    let symbol_id = part.symbol.id;
+    let footprint_id = part.footprint.id;
+    run(
+        &mut e,
+        Command::ImportLibraryPart {
+            part: Box::new(part),
+        },
+    );
+    let state = e.snapshot().clone();
+    let r = state
+        .schematic
+        .components
+        .iter()
+        .find(|c| c.designator == "R1")
+        .unwrap();
+    let mut plan = Plan {
+        entries: vec![],
+        edits: vec![Edit {
+            component_id: r.id,
+            action: Action::Replace {
+                symbol_id,
+                footprint_id,
+                value: "20k".into(),
+                pin_map: [("1".into(), "2".into()), ("2".into(), "2".into())].into(),
+            },
+        }],
+    };
+    assert!(e.execute(e.revision(), command(&plan)).is_err());
+    assert_eq!(e.snapshot(), &state);
+    let Action::Replace { pin_map, .. } = &mut plan.edits[0].action else {
+        unreachable!()
+    };
+    pin_map.insert("2".into(), "1".into());
+    let (review, _) = preview(e.snapshot(), e.revision(), &plan).unwrap();
+    assert!(review.eco_after > 0);
+    let applied = run(&mut e, command(&plan));
+    assert_eq!(state.pcb, e.snapshot().pcb);
+    let edited = e
+        .snapshot()
+        .schematic
+        .components
+        .iter()
+        .find(|c| c.id == r.id)
+        .unwrap();
+    assert_eq!(edited.symbol_id, symbol_id);
+    assert_eq!(edited.designator, r.designator);
+    assert_eq!(edited.value, "20k");
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("replaced.edaproj");
+    save_all(&path, e.snapshot()).unwrap();
+    let reopened = load_project(&path).unwrap();
+    let mapped = |s: &eda_model::ProjectState| {
+        eda_engine::connectivity::compile(s)
+            .into_iter()
+            .filter_map(|n| {
+                let pin = n.pins.iter().find(|p| p.component_id == r.id)?;
+                Some((pin.number.clone(), (pin.position, n.names, n.drawing_ids)))
+            })
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+    let old = mapped(&state);
+    let new = mapped(&reopened);
+    assert_eq!(old["1"], new["2"]);
+    assert_eq!(old["2"], new["1"]);
+    let mut board = Engine::new(reopened);
+    let proposal = eco::propose(board.snapshot(), board.revision());
+    let enabled_row_ids = proposal.rows.iter().map(|r| r.id).collect();
+    run(
+        &mut board,
+        Command::ApplyEco {
+            proposal,
+            enabled_row_ids,
+        },
+    );
+    assert!(
+        eco::propose(board.snapshot(), board.revision())
+            .rows
+            .is_empty()
+    );
+    assert_eq!(
+        eco::propose(e.snapshot(), e.revision()).rows.len(),
+        review.eco_after
+    );
+    run(
+        &mut e,
+        Command::Undo {
+            transaction_id: applied.transaction_id.unwrap(),
+        },
+    );
+    assert_eq!(
+        state.schematic.components,
+        e.snapshot().schematic.components
+    );
+    assert_eq!(state.schematic.bindings, e.snapshot().schematic.bindings);
+}
+
+#[test]
+fn replace_vertical_capacitor_from_horizontal_library_symbol() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/power_io/power_io.edaproj");
+    let mut e = Engine::new(load_project(&root).unwrap());
+    let mut spec = generic::family("electro").unwrap().draft();
+    spec.physical = Some(Box::new(eda_model::physical::Recipe::radial(10000, 20000)));
+    let part = spec.part().unwrap();
+    let symbol_id = part.symbol.id;
+    let footprint_id = part.footprint.id;
+    run(
+        &mut e,
+        Command::ImportLibraryPart {
+            part: Box::new(part),
+        },
+    );
+    let component_id = e
+        .snapshot()
+        .schematic
+        .components
+        .iter()
+        .find(|c| c.designator == "C1")
+        .unwrap()
+        .id;
+    let plan = Plan {
+        entries: vec![],
+        edits: vec![Edit {
+            component_id,
+            action: Action::Replace {
+                symbol_id,
+                footprint_id,
+                value: "10uF".into(),
+                pin_map: [("1".into(), "1".into()), ("2".into(), "2".into())].into(),
+            },
+        }],
+    };
+    let (review, _) = preview(e.snapshot(), e.revision(), &plan).unwrap();
+    assert_eq!(review.erc_before, 0);
+    assert_eq!(review.erc_after, 1);
+    assert!(
+        review.changes[0]
+            .notes
+            .iter()
+            .any(|line| line.contains("ERC_GENERIC_COMPONENT"))
+    );
+    run(&mut e, command(&plan));
+}
+
+#[test]
+fn corrected_relay_pitch_reaches_both_channels_but_skips_parent() {
+    let mut e = Engine::new(fixture::empty_project("relays"));
+    let parent = e.snapshot().schematic.sheets[0].id;
+    let child = run(
+        &mut e,
+        Command::AddChildSheet {
+            parent,
+            name: "Driver".into(),
+            position: mm(20, 100),
+        },
+    )
+    .changed_object_ids[0];
+    run(
+        &mut e,
+        Command::PlaceSheetInstance {
+            parent,
+            child,
+            name: "Second".into(),
+            position: mm(90, 100),
+        },
+    );
+    let mut spec = generic::family("relay").unwrap().draft();
+    spec.arrays = vec![generic::PadArray {
+        columns: 4,
+        rows: 1,
+        pitch_x_um: 5000,
+        ..Default::default()
+    }];
+    let old = capture(e.snapshot(), spec.clone(), None, None).unwrap();
+    let fixed = place(&mut e, parent, "K1", 40, &old);
+    let repeated = place(&mut e, child, "K2", 50, &old);
+    let synchronize = |e: &mut Engine| {
+        let proposal = eco::propose(e.snapshot(), e.revision());
+        let enabled_row_ids = proposal.rows.iter().map(|r| r.id).collect();
+        run(
+            e,
+            Command::ApplyEco {
+                proposal,
+                enabled_row_ids,
+            },
+        );
+    };
+    synchronize(&mut e);
+    let original = e.snapshot().pcb.clone();
+    spec.arrays[0].pitch_x_um = 5080;
+    let revised = capture(e.snapshot(), spec, Some(repeated), None).unwrap();
+    let plan = Plan {
+        entries: vec![revised],
+        edits: vec![change(repeated)],
+    };
+    let (report, _) = preview(e.snapshot(), e.revision(), &plan).unwrap();
+    assert_eq!(report.eco_before, 0);
+    assert_eq!(report.eco_after, 2);
+    assert_ne!(
+        report.changes[0].before.lands,
+        report.changes[0].after.lands
+    );
+    run(&mut e, command(&plan));
+    assert_eq!(&original, &e.snapshot().pcb);
+    synchronize(&mut e);
+    let reference = e
+        .snapshot()
+        .schematic
+        .components
+        .iter()
+        .find(|c| c.id == fixed)
+        .unwrap();
+    assert_eq!(
+        reference.part_options.library_revision.as_deref(),
+        Some(&old.identity)
+    );
+    let old_fp = reference.footprint_id.unwrap();
+    assert_eq!(
+        e.snapshot()
+            .pcb
+            .components
+            .iter()
+            .filter(|v| v.footprint_id == old_fp)
+            .count(),
+        1
+    );
+    assert_eq!(e.snapshot().pcb.components.len(), 3);
+    assert!(eco::propose(e.snapshot(), e.revision()).rows.is_empty());
+}

@@ -1,4 +1,5 @@
 //! Immutable, portable revisions of generic designs. Projects retain local copies.
+pub mod updates;
 use crate::{
     active_bom as bom,
     commands::ApplyEffects,
@@ -210,13 +211,22 @@ pub(crate) fn apply(s: &mut ProjectState, entry: Entry, target: Target) -> Resul
         .context("Component missing")?
         .part_options
         .library_revision = Some(Box::new(entry.identity));
+    merge_candidates(s, key, entry.candidates, &mut effects)?;
+    Ok(effects)
+}
+fn merge_candidates(
+    s: &mut ProjectState,
+    key: Id,
+    candidates: Vec<ManufacturerPart>,
+    effects: &mut ApplyEffects,
+) -> Result<()> {
     let mut g = bom::group(s, key).cloned().unwrap_or(Solutions {
         id: key,
         revision: 0,
         choices: vec![],
     });
     let before = g.choices.len();
-    for mut p in entry.candidates {
+    for mut p in candidates {
         if !g.choices.iter().any(|c| {
             c.part.manufacturer.eq_ignore_ascii_case(&p.manufacturer) && c.part.mpn == p.mpn
         }) {
@@ -241,5 +251,5 @@ pub(crate) fn apply(s: &mut ProjectState, entry: Entry, target: Target) -> Resul
             effects.1.push(s.symbols.id);
         }
     }
-    Ok(effects)
+    Ok(())
 }

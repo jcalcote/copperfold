@@ -72,3 +72,4 @@ Each dated ADR records a decision, its reason, consequences, and the specificati
 | [0066](0066-footprint-batches.md) | Preview and apply project footprint batches as one library change. |
 | [0067](0067-independent-component-infrastructure.md) | Preserve Altium engineering relationships and workflows across independent infrastructure. |
 | [0068](0068-permanent-release-criterion.md) | Require a complete professional single-board workflow through manufacturing and subsequent revisions for 1.0. |
+| [0069](0069-library-update-review.md) | Review logical component updates and physical consequences across the entire project. |

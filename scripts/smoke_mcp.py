@@ -452,6 +452,26 @@ def main():
         updated = variant_call("eda.library_use_revision", updated["project_revision"],entry=entry,
                                target=dict(action="edit",component_id=can_id))
         assert updated["error_code"] is None, updated
+        successor = call("eda.library_capture_revision", {"component_id":can_id,
+                         "spec":dict(entry["spec"],value="680uF")})["entry"]
+        rows = call("eda.library_scan", {"entries":[entry, successor]})["rows"]
+        assert next(r for r in rows if r["component_id"] == can_id)["successor"] == 1
+        plan = dict(entries=[successor], edits=[dict(component_id=can_id,action=dict(kind="update",entry=0))])
+        review = call("eda.library_preview_updates", {"plan":plan})
+        assert review["changes"][0]["after"]["value"] == "680uF", review
+        assert review["project_revision"] == updated["project_revision"]
+        updated = variant_call("eda.library_apply_updates", review["project_revision"],plan=plan)
+        assert updated["error_code"] is None, updated
+        assert "CAP-1" not in call("eda.active_bom", {})["csv"]
+        replacement = call("eda.generic_preview", {"spec": mapped["proposal"]["spec"]})
+        c1 = next(r for r in rows if "C1" in r["references"])
+        action = dict(kind="replace", symbol_id=replacement["symbol"]["id"],
+                      footprint_id=replacement["footprint"]["id"], value="10uF", pin_map={"1":"1","2":"2"})
+        plan = dict(edits=[dict(component_id=c1["component_id"],action=action)])
+        review = call("eda.library_preview_updates", {"plan":plan})
+        assert review["changes"][0]["after"]["value"] == "10uF", review
+        updated = variant_call("eda.library_apply_updates",review["project_revision"],plan=plan)
+        assert updated["error_code"] is None, updated
         trunk = dict(sheet_id=part["sheet_id"], vertices=[anchor, dict(anchor, y="80")],
                      entry=False, width_um=450)
         bus = variant_call("eda.schematic_set_bus", updated["project_revision"], **trunk)

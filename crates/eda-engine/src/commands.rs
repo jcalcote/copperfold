@@ -437,6 +437,9 @@ pub enum Command {
         part: Box<crate::library::LibraryPart>,
         previous: Option<String>,
     },
+    UpdateFromLibraries {
+        plan: Box<crate::component_library::updates::Plan>,
+    },
     UseRevision {
         entry: Box<crate::component_library::Entry>,
         target: crate::generic::Target,
@@ -1816,25 +1819,7 @@ pub fn transform_component_with_options(
         component.mirrored = mirrored;
         return Ok(vec![component_id]);
     }
-    let mut attachments = Vec::new();
-    for wire in &state.schematic.wires {
-        if wire.sheet_id != component.sheet_id || wire.vertices.len() < 2 {
-            continue;
-        }
-        for (&old_pin, &new_pin) in &moved_pins {
-            let pin_at_start = wire.vertices.first() == Some(&old_pin);
-            let pin_at_end = wire.vertices.last() == Some(&old_pin);
-            if pin_at_start || pin_at_end {
-                attachments.push(PinWireAttachment {
-                    wire_id: wire.id,
-                    vertices: wire.vertices.clone(),
-                    pin_at_start,
-                    old_pin,
-                    new_pin,
-                });
-            }
-        }
-    }
+    let attachments = pin_attachments(state, component.sheet_id, &moved_pins);
     let sheet_id = component.sheet_id;
     if options.optimize_wires
         && wiring == SchematicWiring::Drag
@@ -1892,6 +1877,82 @@ pub fn transform_component_with_options(
     component.position = position;
     component.rotation = rotation;
     component.mirrored = mirrored;
+    let changed = refit_pins(
+        state,
+        component_id,
+        sheet_id,
+        &moved_pins,
+        &attachments,
+        wiring,
+        snap_grid_native,
+    );
+    if crate::schematic_selection::islands(state, &Default::default()) != original_nets {
+        state.schematic = original_schematic;
+        return Err(EngineError::ConnectivityChanged);
+    }
+    Ok(changed)
+}
+
+fn pin_attachments(
+    state: &ProjectState,
+    sheet_id: Id,
+    moved_pins: &std::collections::HashMap<Point, Point>,
+) -> Vec<PinWireAttachment> {
+    let mut attachments = Vec::new();
+    for wire in &state.schematic.wires {
+        if wire.sheet_id != sheet_id || wire.vertices.len() < 2 {
+            continue;
+        }
+        for (&old_pin, &new_pin) in moved_pins {
+            let pin_at_start = wire.vertices.first() == Some(&old_pin);
+            let pin_at_end = wire.vertices.last() == Some(&old_pin);
+            if pin_at_start || pin_at_end {
+                attachments.push(PinWireAttachment {
+                    wire_id: wire.id,
+                    vertices: wire.vertices.clone(),
+                    pin_at_start,
+                    old_pin,
+                    new_pin,
+                });
+            }
+        }
+    }
+    attachments
+}
+
+pub(crate) fn refit_replacement(
+    state: &mut ProjectState,
+    component_id: Id,
+    sheet_id: Id,
+    moved_pins: &std::collections::HashMap<Point, Point>,
+) -> Vec<Id> {
+    let grid = state
+        .schematic
+        .sheets
+        .iter()
+        .find(|s| s.id == sheet_id)
+        .map_or(1, |s| s.snap_grid_native.max(1));
+    let attachments = pin_attachments(state, sheet_id, moved_pins);
+    refit_pins(
+        state,
+        component_id,
+        sheet_id,
+        moved_pins,
+        &attachments,
+        SchematicWiring::Drag,
+        grid,
+    )
+}
+
+fn refit_pins(
+    state: &mut ProjectState,
+    component_id: Id,
+    sheet_id: Id,
+    moved_pins: &std::collections::HashMap<Point, Point>,
+    attachments: &[PinWireAttachment],
+    wiring: SchematicWiring,
+    snap_grid_native: i64,
+) -> Vec<Id> {
     let mut changed = vec![component_id];
     for wire in &mut state.schematic.wires {
         if wire.sheet_id != sheet_id {
@@ -1946,7 +2007,7 @@ pub fn transform_component_with_options(
         changed.push(wire.id);
     }
     if wiring != SchematicWiring::AlternateBend {
-        reflow_parallel_pin_wires(state, &attachments, sheet_id, snap_grid_native);
+        reflow_parallel_pin_wires(state, attachments, sheet_id, snap_grid_native);
     }
     // Moving a pin out and back can create collinear detours. Drop those only
     // when the compiled net graph stays identical; a spur can touch another
@@ -1977,11 +2038,7 @@ pub fn transform_component_with_options(
             }
         }
     }
-    if crate::schematic_selection::islands(state, &Default::default()) != original_nets {
-        state.schematic = original_schematic;
-        return Err(EngineError::ConnectivityChanged);
-    }
-    Ok(changed)
+    changed
 }
 
 /// Move one orthogonal wire segment perpendicular to itself. Its previous
@@ -3257,6 +3314,10 @@ pub(crate) fn apply_with_options(
             crate::library::authoring::prepare_save(state, &part, previous.as_deref())
                 .map_err(|e| EngineError::LibraryImport(e.to_string()))?;
             apply(state, Command::ImportLibraryPart { part })
+        }
+        Command::UpdateFromLibraries { plan } => {
+            crate::component_library::updates::apply(state, &plan)
+                .map_err(|e| EngineError::LibraryImport(format!("{e:#}")))
         }
         Command::UseRevision { entry, target } => {
             crate::component_library::apply(state, *entry, target)

@@ -20,6 +20,8 @@ Version numbers describe successive releases. After 0.9.0 comes 0.10.0. Insert o
 
 ### P11 · Update From Libraries and replacement
 
+Implemented for local generic revisions and mapped project symbols on 2026-12-18. [Acceptance evidence and remaining differences](../specs/workflow-matrix.md#p11). Feature scope frozen for local 0.6.0 qualification.
+
 | Step | Intended result |
 | --- | --- |
 | P11A | Scan project-wide library links and revisions. Distinguish current, changed, missing and locally edited components. |

@@ -23,6 +23,7 @@ mod import_wizard;
 mod jump;
 mod layouts;
 mod library_units;
+mod library_updates;
 mod measure;
 mod mechanical;
 mod mouser_key;
@@ -447,6 +448,7 @@ pub struct DesktopApp {
     placement_package: Option<Id>,
     placement_footprint: Option<Id>,
     bom: Option<active_bom::Dialog>,
+    library_updates: Option<library_updates::Dialog>,
     sourcing: sourcing::Browser,
     placement_catalog: Option<Id>,
     preview_pin: Option<String>,
@@ -714,6 +716,7 @@ impl DesktopApp {
             placement_footprint: None,
             placement_catalog: None,
             bom: None,
+            library_updates: None,
             sourcing: Default::default(),
             preview_pin: None,
             designator: "U1".into(),
@@ -1786,6 +1789,7 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                 });
             }
             ui.menu_button("Tools", |ui| {
+ if active && self.tab.is_schematic() && self.documents.hierarchy.compiled.is_none() && ui.button("Update From Libraries…").clicked(){self.open_updates(None);ui.close();}
  if active && self.component_editor.is_none() && ui.button("Footprints Batch Generator…").clicked(){self.footprint_batch=Some(Default::default());ui.close();}
  if active && self.component_editor.is_none() && ui.button("Footprint Wizard…").clicked(){self.package_wizard=Some(layout_tools::Wizard(eda_engine::library::packages::Family::Bga.preset(),String::new()));ui.close();}
  if active&&(self.tab==Tab::Pcb||self.tab.is_schematic()){self.signal_button(ui,signal_tools::Page::Swap,"Configure Pin Swapping…");}
@@ -2637,6 +2641,10 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                         }
                     }
                     self.placed_part_picker(ui, &state, component);
+                    if component.package_id.is_none() && ui.button("Replace Component…").clicked()
+                    {
+                        self.open_updates(Some(component.id));
+                    }
                     self.component_colors(ui, component);
                     self.probe_component_pins(ui, &state, component);
                     let available = state
@@ -3838,6 +3846,14 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                 }
                 response.context_menu(|ui| {
                     self.wire_menu(ui, &state, &view);
+                    if self.documents.hierarchy.compiled.is_none()
+                        && let Some(pos) = self.selection.wire_context
+                        && let Some(id) = schematic_component_at(&state, &view, pos, 8.)
+                        && ui.button("Replace Component…").clicked()
+                    {
+                        self.open_updates(Some(id));
+                        ui.close();
+                    }
                     ui.menu_button("Sheet Actions", |ui| self.instance_menu(ui));
                     ui.menu_button("Place", |ui| {
                         if ui.button("Wire").clicked() {
@@ -5677,6 +5693,7 @@ impl DesktopApp {
             || self.signal_edit.is_some()
             || self.layout_tools.is_some()
             || self.bom.is_some()
+            || self.library_updates.is_some()
             || self.footprint_batch.is_some()
             || self.package_wizard.is_some()
             || self.route_edit.is_some()
@@ -6173,6 +6190,7 @@ impl eframe::App for DesktopApp {
         self.back_annotation_dialog(ui.ctx());
         self.supplier_dialog(ui.ctx());
         self.bom_dialog(ui.ctx());
+        self.library_update_dialog(ui.ctx());
         self.generic_dialog(ui.ctx());
         if self.library_browser.open
             && let Some((part, chosen, symbol_id)) = self.library_browser.show(ui.ctx())

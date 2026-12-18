@@ -6,7 +6,7 @@ These specifications turn the Altium Designer clone goal into observable behavio
 
 | Specification | Status | Scope |
 | --- | --- | --- |
-| [Component management](component-management.md) | P4A–P10 | Part Choices, library revisions, sourcing and evidence |
+| [Component management](component-management.md) | P4A–P11 | Part Choices, library revisions, sourcing and evidence |
 | [Reference sources and comparison boundary](reference-provenance.md) | Project research boundary | Public-document provenance and gate before any live Altium product/output use. |
 | [Desktop design environment](design-environment.md) | Chapter reviewed 2026-12-02 | Cross-editor gestures, document and panel lifecycle, selection, acceptance checks and later topic inventory. |
 | [Desktop workflow and interaction](ui.md) | Draft evidence baseline | Altium-documented first-board journey and first-slice desktop obligations. |

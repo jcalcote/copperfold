@@ -1,0 +1,640 @@
+//! Project-wide review. All edits target logical instances and run on one engine trial.
+use super::*;
+use crate::{commands, eco, schematic_selection};
+use eda_model::{Component, Footprint, ProjectRevision, Symbol};
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Row {
+    pub component_id: Id,
+    pub sheet: String,
+    pub references: Vec<String>,
+    pub revision: Option<u32>,
+    pub status: String,
+    pub successor: Option<usize>,
+    pub modified: bool,
+    pub selectable: bool,
+}
+fn symbol(s: &ProjectState, id: Id) -> Result<&Symbol> {
+    s.symbols
+        .symbols
+        .iter()
+        .find(|v| v.id == id)
+        .context("Symbol missing")
+}
+fn footprint(s: &ProjectState, id: Id) -> Result<&Footprint> {
+    s.footprints
+        .footprints
+        .iter()
+        .find(|v| v.id == id)
+        .context("Footprint missing")
+}
+fn same_symbol(old: &Symbol, new: &Symbol) -> bool {
+    old.id == new.id
+        && old.pins == new.pins
+        && old.artwork == new.artwork
+        && old.annotations == new.annotations
+        && old
+            .import
+            .as_ref()
+            .map(|i| (&i.spice_models, &i.bodies, &i.step_model))
+            == new
+                .import
+                .as_ref()
+                .map(|i| (&i.spice_models, &i.bodies, &i.step_model))
+}
+fn differs(s: &ProjectState, c: &Component, e: &Entry) -> Result<bool> {
+    let Some(mut current) = Spec::from_component(s, c) else {
+        return Ok(true);
+    };
+    current.ratings.invalidate();
+    let expected = e.spec.part()?;
+    Ok(current.value != e.spec.value
+        || current.mode != e.spec.mode
+        || current.ratings != e.spec.ratings
+        || !same_symbol(symbol(s, c.symbol_id)?, &expected.symbol)
+        || c.footprint_id.and_then(|id| footprint(s, id).ok()) != Some(&e.spec.footprint()?))
+}
+
+pub fn scan(s: &ProjectState, entries: &[Entry]) -> Result<Vec<Row>> {
+    let mut families = HashMap::<Id, Vec<(usize, &Entry)>>::new();
+    let mut seen = HashSet::new();
+    for (i, e) in entries.iter().enumerate() {
+        e.validate()
+            .with_context(|| format!("Library entry {}", i + 1))?;
+        if seen.insert(&e.identity.digest) {
+            families
+                .entry(e.identity.family_id)
+                .or_default()
+                .push((i, e));
+        }
+    }
+    let mut refs = HashMap::<Id, Vec<String>>::new();
+    for (c, _, name) in crate::channels::occurrences(&s.schematic) {
+        refs.entry(c.id).or_default().push(name);
+    }
+    let mut rows = vec![];
+    for c in &s.schematic.components {
+        let old = c.part_options.library_revision.as_deref();
+        let mut successor = None;
+        let mut modified = false;
+        let status = if let Some(r) = old {
+            let all = families.get(&r.family_id).map_or(&[][..], Vec::as_slice);
+            let base = all.iter().find(|(_, e)| e.identity == *r);
+            if let Some((_, e)) = base {
+                modified = differs(s, c, e)?;
+            }
+            let mut next = all.iter().filter(|(_, e)| {
+                e.parent.as_ref() == Some(&r.digest)
+                    && r.number.checked_add(1) == Some(e.identity.number)
+            });
+            if let Some((i, _)) = next.next() {
+                if next.next().is_some() {
+                    "Conflicting successors"
+                } else {
+                    successor = Some(*i);
+                    if base.is_none() {
+                        "Update · original missing"
+                    } else {
+                        "Update available"
+                    }
+                }
+            } else if all.iter().any(|(_, e)| e.identity.number > r.number) {
+                "Missing step or other branch"
+            } else if base.is_none() {
+                "Missing revision"
+            } else if modified {
+                "Local edits"
+            } else {
+                "Current"
+            }
+        } else if c.package_id.is_some() {
+            "Multi-part"
+        } else if c.part_options.generic.is_some() {
+            "Unlinked generic"
+        } else {
+            "Project library"
+        };
+        let selectable = c.package_id.is_none() && !c.part_options.lock_part;
+        if !selectable {
+            successor = None;
+        }
+        rows.push(Row {
+            selectable,
+            component_id: c.id,
+            sheet: s
+                .schematic
+                .sheets
+                .iter()
+                .find(|v| v.id == c.sheet_id)
+                .context("Missing sheet")?
+                .name
+                .clone(),
+            references: refs.remove(&c.id).unwrap_or_default(),
+            revision: old.map(|r| r.number),
+            status: if c.part_options.lock_part {
+                "Locked".into()
+            } else {
+                status.into()
+            },
+            successor,
+            modified,
+        });
+    }
+    rows.sort_by_key(|r| (r.successor.is_none(), r.sheet.clone(), r.references.clone()));
+    Ok(rows)
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Plan {
+    #[serde(default)]
+    pub entries: Vec<Entry>,
+    pub edits: Vec<Edit>,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Edit {
+    pub component_id: Id,
+    pub action: Action,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Action {
+    Update {
+        entry: usize,
+        #[serde(default)]
+        keep_value: bool,
+        #[serde(default)]
+        keep_ratings: bool,
+        #[serde(default)]
+        keep_mode: bool,
+    },
+    Replace {
+        symbol_id: Id,
+        footprint_id: Id,
+        value: String,
+        pin_map: BTreeMap<String, String>,
+    },
+}
+fn update(
+    s: &mut ProjectState,
+    c: &Component,
+    entry: &Entry,
+    keep_value: bool,
+    keep_ratings: bool,
+    keep_mode: bool,
+) -> Result<ApplyEffects> {
+    entry.compare(s, Some(c.id))?;
+    let mut spec = entry.spec.clone();
+    let generated = spec.part()?;
+    ensure!(
+        same_symbol(symbol(s, c.symbol_id)?, &generated.symbol),
+        "Project symbol or simulation data differs. Use Replace Component"
+    );
+    let fp = spec.footprint()?;
+    if let Ok(saved) = footprint(s, fp.id) {
+        ensure!(
+            saved == &fp,
+            "Local footprint differs from the proposed model"
+        );
+    }
+    if keep_value {
+        spec.value.clone_from(&c.value);
+    }
+    if keep_ratings {
+        spec.ratings = c
+            .part_options
+            .generic
+            .clone()
+            .context("Missing requirements")?;
+        spec.ratings.invalidate();
+    }
+    if keep_mode {
+        spec.mode = c.part_options.symbol_mode;
+    }
+    let import_choices = design(&spec)? == design(&entry.spec)?;
+    let mut effects = generic::put(
+        s,
+        spec,
+        Target::Edit {
+            component_id: c.id,
+            reselected_order: false,
+        },
+    )?;
+    let edited = s
+        .schematic
+        .components
+        .iter_mut()
+        .find(|v| v.id == c.id)
+        .context("Missing instance")?;
+    edited.part_options.library_revision = Some(Box::new(entry.identity.clone()));
+    if import_choices {
+        merge_candidates(
+            s,
+            design(&entry.spec)?,
+            entry.candidates.clone(),
+            &mut effects,
+        )?;
+    }
+    Ok(effects)
+}
+
+fn replace(
+    s: &mut ProjectState,
+    c: &Component,
+    symbol_id: Id,
+    footprint_id: Id,
+    value: &str,
+    map: &BTreeMap<String, String>,
+) -> Result<ApplyEffects> {
+    ensure!(
+        !value.trim().is_empty() && !value.contains(char::is_control),
+        "Enter a replacement value"
+    );
+    let old = symbol(s, c.symbol_id)?;
+    let new = symbol(s, symbol_id)?;
+    let fp = footprint(s, footprint_id)?;
+    ensure!(
+        old.unit.is_none() && new.unit.is_none(),
+        "Replace a complete multi-part package separately"
+    );
+    ensure!(
+        new.import
+            .as_ref()
+            .is_some_and(|origin| origin.footprint_id == fp.id
+                || origin.alternate_footprint_ids.contains(&fp.id)),
+        "Select a footprint linked to the replacement symbol"
+    );
+    ensure!(
+        !old.pins.is_empty()
+            && old.pins.len() == new.pins.len()
+            && old.pins.len() == map.len()
+            && map.values().collect::<HashSet<_>>().len() == map.len(),
+        "Map every pin exactly once"
+    );
+    ensure!(
+        old.pins
+            .iter()
+            .chain(&new.pins)
+            .all(|p| !p.hidden && !p.shared && p.hidden_net.is_none()),
+        "Hidden or shared pins require package review"
+    );
+    let mut ids = HashMap::new();
+    let mut sites = vec![];
+    for p in &old.pins {
+        let number = map.get(&p.number).context("Missing pin assignment")?;
+        let dest = new
+            .pins
+            .iter()
+            .find(|v| v.number == *number)
+            .context("Unknown replacement pin")?;
+        ids.insert(p.id, dest.id);
+        sites.push((
+            crate::connectivity::pin_position(c, p.position),
+            dest.position,
+        ));
+    }
+    ensure!(
+        ids.values().collect::<HashSet<_>>().len() == map.len(),
+        "Ambiguous terminal numbers"
+    );
+    let mut changed = vec![c.id];
+    let mut bindings = vec![];
+    commands::bind_library_pins(new, fp, c.id, &mut bindings, &mut changed)?;
+    let mut next = c.clone();
+    next.symbol_id = symbol_id;
+    next.value = value.trim().into();
+    next.footprint_id = Some(fp.id);
+    let options = &mut next.part_options;
+    options.library_revision = None;
+    options.swap_groups = None;
+    options.catalog_part = None;
+    options.generic = generic::family_of(new).map(|_| Default::default());
+    options.symbol_mode = Default::default();
+    for pin in &mut options.no_connect {
+        *pin = map.get(pin).context("Unmapped intentional open")?.clone();
+    }
+    // Minimize displacement of the mapped hot spots. Ties preserve the current orientation.
+    let mut best = (u128::MAX, c.rotation);
+    for turn in [0, 90, 180, 270] {
+        next.rotation = (c.rotation + turn) % 360;
+        let mut cost = 0u128;
+        for (from, local) in &sites {
+            let to = commands::translated_pin(next.position, *local, next.rotation, next.mirrored)?;
+            cost += u128::from(from.x.abs_diff(to.x)) + u128::from(from.y.abs_diff(to.y));
+        }
+        if cost < best.0 {
+            best = (cost, next.rotation);
+        }
+    }
+    next.rotation = best.1;
+    let mut moved = HashMap::new();
+    for (from, local) in sites {
+        let to = commands::translated_pin(next.position, local, next.rotation, next.mirrored)?;
+        if from != to {
+            ensure!(
+                moved.insert(from, to).is_none(),
+                "Coincident pins cannot move independently"
+            );
+        }
+    }
+    let mut before = schematic_selection::islands(s, &Default::default());
+    for (_, pins) in &mut before {
+        for (owner, pin) in pins.iter_mut() {
+            if *owner == c.id {
+                *pin = *ids.get(pin).context("Unmapped connected terminal")?;
+            }
+        }
+        pins.sort();
+    }
+    before.sort();
+    s.schematic.bindings.retain(|b| {
+        if b.component_id == c.id {
+            changed.push(b.id);
+            false
+        } else {
+            true
+        }
+    });
+    s.schematic.bindings.extend(bindings);
+    *s.schematic
+        .components
+        .iter_mut()
+        .find(|v| v.id == c.id)
+        .context("Missing component")? = next;
+    if let Some(spec) = Spec::from_component(s, local(s, c.id)?) {
+        spec.validate()?;
+    }
+    if !moved.is_empty() {
+        changed.extend(commands::refit_replacement(s, c.id, c.sheet_id, &moved));
+    }
+    ensure!(
+        before == schematic_selection::islands(s, &Default::default()),
+        "Mapping would change connectivity. Check pin order or move the surrounding wiring first"
+    );
+    Ok((changed, vec![s.schematic.id], vec![]))
+}
+
+pub(crate) fn apply(s: &mut ProjectState, plan: &Plan) -> Result<ApplyEffects> {
+    ensure!(!plan.edits.is_empty(), "Select components first");
+    let mut done = HashSet::new();
+    let mut effects = ApplyEffects::default();
+    for edit in &plan.edits {
+        let c = local(s, edit.component_id)?.clone();
+        ensure!(done.insert(c.id), "Duplicate edit for {}", c.designator);
+        ensure!(
+            c.package_id.is_none() && !c.part_options.lock_part,
+            "{} is locked or part of a multi-part package",
+            c.designator
+        );
+        let result = match &edit.action {
+            Action::Update {
+                entry,
+                keep_value,
+                keep_ratings,
+                keep_mode,
+            } => update(
+                s,
+                &c,
+                plan.entries.get(*entry).context("Missing library entry")?,
+                *keep_value,
+                *keep_ratings,
+                *keep_mode,
+            ),
+            Action::Replace {
+                symbol_id,
+                footprint_id,
+                value,
+                pin_map,
+            } => replace(s, &c, *symbol_id, *footprint_id, value, pin_map),
+        }
+        .with_context(|| c.designator.clone())?;
+        effects.0.extend(result.0);
+        effects.1.extend(result.1);
+    }
+    effects.0.sort();
+    effects.0.dedup();
+    effects.1.sort();
+    effects.1.dedup();
+    eda_format::project_io::validate_project(s)?;
+    Ok(effects)
+}
+
+#[derive(Debug, Serialize)]
+pub struct Summary {
+    pub symbol: String,
+    pub footprint: String,
+    pub value: String,
+    pub orientation: String,
+    pub mode: String,
+    pub ratings: Option<eda_model::schematic::GenericRatings>,
+    pub parameters: BTreeMap<String, String>,
+    pub terminals: Vec<String>,
+    pub lands: Vec<String>,
+    pub models: String,
+    pub sourcing: Vec<String>,
+}
+#[derive(Debug, Serialize)]
+pub struct Change {
+    pub component_id: Id,
+    pub notes: Vec<String>,
+    pub before: Summary,
+    pub after: Summary,
+}
+#[derive(Debug, Serialize)]
+pub struct Review {
+    pub project_revision: ProjectRevision,
+    pub changes: Vec<Change>,
+    pub eco_before: usize,
+    pub eco_after: usize,
+    pub routes_at_risk: Vec<Id>,
+    pub erc_before: usize,
+    pub erc_after: usize,
+    pub changed_wires: usize,
+}
+fn describe(
+    s: &ProjectState,
+    id: Id,
+    lines: &[bom::Line<'_>],
+    references: &HashSet<String>,
+) -> Result<Summary> {
+    let c = local(s, id)?;
+    let sym = symbol(s, c.symbol_id)?;
+    let fp = c.footprint_id.and_then(|i| footprint(s, i).ok());
+    let origin = sym.import.as_ref();
+    let mut terminals = vec![];
+    for p in &sym.pins {
+        let pads = eco::mapped_footprint_pads(s, id, p.id, &p.number);
+        let numbers = fp
+            .into_iter()
+            .flat_map(|f| &f.pads)
+            .filter(|pad| pads.contains(&pad.id))
+            .map(|pad| pad.number.as_str())
+            .collect::<Vec<_>>()
+            .join(",");
+        terminals.push(format!(
+            "{} {} · {:?} → {}",
+            p.number, p.name, p.electrical_type, numbers
+        ));
+    }
+    let sourcing = lines
+        .iter()
+        .filter(|l| l.designators.iter().any(|d| references.contains(d)))
+        .map(|l| {
+            format!(
+                "{} · {} {} {}",
+                l.designators
+                    .iter()
+                    .filter(|d| references.contains(*d))
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                l.manufacturer,
+                l.mpn,
+                l.warnings.join(", ")
+            )
+        })
+        .collect();
+    Ok(Summary {
+        symbol: sym.name.clone(),
+        footprint: fp.map_or_else(|| "Unassigned".into(), |f| f.name.clone()),
+        value: c.value.clone(),
+        orientation: format!(
+            "{}°{}",
+            c.rotation,
+            if c.mirrored { " mirrored" } else { "" }
+        ),
+        mode: format!("{:?}", c.part_options.symbol_mode),
+        ratings: c.part_options.generic.clone(),
+        parameters: origin.map(|i| i.parameters.clone()).unwrap_or_default(),
+        terminals,
+        lands: fp
+            .into_iter()
+            .flat_map(|f| &f.pads)
+            .map(|pad| {
+                let mm = crate::library::authoring::length;
+                format!(
+                    "{} · ({:.3}, {:.3}) · {:.3} × {:.3} · {}",
+                    pad.number,
+                    mm(pad.position.x),
+                    mm(pad.position.y),
+                    mm(pad.width),
+                    mm(pad.height),
+                    if pad.drill > 0 {
+                        format!("drill {:.3}", mm(pad.drill))
+                    } else {
+                        "SMD".into()
+                    }
+                )
+            })
+            .collect(),
+        models: format!(
+            "{} pads · {} bodies · {} SPICE · STEP {}",
+            fp.map_or(0, |f| f.pads.len()),
+            origin.map_or(0, |o| o.bodies.len()),
+            origin.map_or(0, |o| o.spice_models.len()),
+            if fp.is_some_and(|f| f.details.step.is_some())
+                || origin.is_some_and(|o| o.step_model.is_some())
+            {
+                "linked"
+            } else if fp
+                .and_then(|f| f.details.physical.as_ref())
+                .is_some_and(|p| p.recipe.body.is_some())
+            {
+                "generated"
+            } else {
+                "none"
+            }
+        ),
+        sourcing,
+    })
+}
+/// Return the trial project for the desktop's existing symbol and land pattern renderers.
+pub fn preview(
+    s: &ProjectState,
+    revision: ProjectRevision,
+    plan: &Plan,
+) -> Result<(Review, ProjectState)> {
+    let mut trial = s.clone();
+    apply(&mut trial, plan)?;
+    let mut refs = HashMap::<Id, HashSet<String>>::new();
+    for (c, _, name) in crate::channels::occurrences(&s.schematic) {
+        refs.entry(c.id).or_default().insert(name);
+    }
+    let before = bom::report(s, 1);
+    let after = bom::report(&trial, 1);
+    let findings = crate::checks::erc(&trial);
+    let mut changes = vec![];
+    for edit in &plan.edits {
+        let id = edit.component_id;
+        let references = refs
+            .get(&id)
+            .context("No physical instance for this sheet")?;
+        let mut notes = vec![];
+        let c = local(&trial, id)?;
+        if let Some(spec) = Spec::from_component(&trial, c)
+            && spec.physical.is_some()
+        {
+            let comparable =
+                Spec::from_component(s, local(s, id)?).is_some_and(|old| old.family == spec.family);
+            if !comparable {
+                notes.push(
+                    "Different source family. Verify ratings, polarity and board fit manually."
+                        .into(),
+                );
+            }
+            let comparison = generic::physical::review(s, comparable.then_some(id), &spec)?;
+            notes.extend(comparison.changes);
+            notes.extend(comparison.electrical);
+            notes.extend(comparison.mechanical);
+            notes.extend(comparison.unknown);
+        }
+        notes.extend(
+            findings
+                .iter()
+                .filter(|f| f.object_ids.contains(&id))
+                .map(|f| format!("{} · {}", f.rule_id, f.explanation)),
+        );
+        changes.push(Change {
+            notes,
+            component_id: id,
+            before: describe(s, id, &before, references)?,
+            after: describe(&trial, id, &after, references)?,
+        });
+    }
+    let eco = eco::propose(&trial, revision);
+    let mut routes = vec![];
+    for row in &eco.rows {
+        if let eco::EcoOperation::UpdateFootprint {
+            affected_route_ids, ..
+        } = &row.operation
+        {
+            routes.extend(affected_route_ids);
+        } else if let eco::EcoOperation::ReviewNets { change } = &row.operation {
+            for island in &change.islands {
+                routes.extend(&island.tracks);
+                routes.extend(&island.vias);
+            }
+        }
+    }
+    routes.sort();
+    routes.dedup();
+    let report = Review {
+        project_revision: revision,
+        changes,
+        eco_before: eco::propose(s, revision).rows.len(),
+        eco_after: eco.rows.len(),
+        routes_at_risk: routes,
+        erc_before: crate::checks::erc(s).len(),
+        erc_after: findings.len(),
+        changed_wires: s
+            .schematic
+            .wires
+            .iter()
+            .zip(&trial.schematic.wires)
+            .filter(|(a, b)| a != b)
+            .count(),
+    };
+    Ok((report, trial))
+}
