@@ -17,6 +17,7 @@ expect($('topics').children.length === areas.length);
 expect(Boolean(commit) === EXPECTED_PUBLIC);
 for(const anchor of document.links){
  const path=anchor.getAttribute('href');
+ if (commit && (anchor.closest('.cf-top,.cf-foot') || ['../guide/','../roadmap/'].includes(path))) continue;
  if(path.startsWith('https://github.com/jcalcote/copperfold/issues/new') ||
     path==='https://github.com/jcalcote/copperfold/releases/latest')continue;
  expect(path.startsWith(base) && !path.slice(base.length).includes('../'));
@@ -49,7 +50,7 @@ def main():
     assert "(https://www.altium.com/documentation/altium-designer)" in guide
     checks = CHECKS.replace("EXPECTED_COUNT", str(len(inventory())))
     with tempfile.TemporaryDirectory() as tmp:
-        for name, public in [("parity.html", False), ("pages/index.html", True)]:
+        for name, public in [("parity.html", False), ("pages/progress/index.html", True)]:
             page = (ROOT / "target" / name).read_text(encoding="utf-8")
             assert "altium.com/" not in page
             test = Path(tmp) / "check.html"

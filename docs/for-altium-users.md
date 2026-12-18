@@ -77,4 +77,4 @@ An MCP client can attach to the same project session as the desktop. Review chan
 
 ## Report a difference
 
-Use the [workflow dashboard](https://jcalcote.github.io/copperfold/) to find a task and choose **Report a discrepancy**. Include the Copperfold version, OS, expected interaction, actual result and steps using a disposable example. Please omit credentials, confidential designs and proprietary assets.
+Use the [workflow dashboard](https://jcalcote.github.io/copperfold/progress/) to find a task and choose **Report a discrepancy**. Include the Copperfold version, OS, expected interaction, actual result and steps using a disposable example. Please omit credentials, confidential designs and proprietary assets.

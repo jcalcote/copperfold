@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 620" preserveAspectRatio="xMidYMid slice">
+<defs>
+<pattern id="grid" width="24" height="24" patternUnits="userSpaceOnUse"><circle cx="1" cy="1" r="1" fill="#85b7d3" opacity=".15"/></pattern>
+<marker id="via" markerWidth="8" markerHeight="8" refX="4" refY="4"><circle cx="4" cy="4" r="2.8" fill="#101e30" stroke="#e99650" stroke-width="1.4"/></marker>
+<g id="pair" stroke="#e99650" stroke-width="1.5" fill="none" marker-end="url(#via)"><path d="M-100 0H210L308 98H402"/><path d="M-100 13H204L302 111H457"/></g>
+</defs>
+<path d="M0 0H1440V620H0Z" fill="url(#grid)"/>
+<g opacity=".53"><use href="#pair" transform="translate(1480 185) rotate(180)"/><use href="#pair" transform="translate(1490 158) rotate(180)"/><use href="#pair" transform="translate(1610 461) scale(-1 1)"/><use href="#pair" transform="translate(1630 488) scale(-1 1)"/><use href="#pair" transform="translate(-102 610) scale(.8 -.48)"/><use href="#pair" transform="translate(122 -25) scale(.9 .54)"/></g>
+</svg>

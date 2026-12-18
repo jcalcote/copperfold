@@ -6,7 +6,7 @@ Copperfold is a free, open-source schematic and PCB editor for Linux, Windows an
 
 Copperfold is an independent project. It is not affiliated with, sponsored by or endorsed by Altium. The editor follows familiar Altium Designer conventions. It uses its own project format and can import supported KiCad projects. Native Altium file import and export are still planned.
 
-[Download the latest preview](https://github.com/jcalcote/copperfold/releases/latest) · [Build your first board](docs/verification/logic-light/README.md) · [Join Discord](https://discord.gg/G2psDGFWH2) · [Report a bug](https://github.com/jcalcote/copperfold/issues)
+[Website](https://jcalcote.github.io/copperfold/) · [Component atlas](https://jcalcote.github.io/copperfold/atlas/) · [Download the latest preview](https://github.com/jcalcote/copperfold/releases/latest) · [Build your first board](docs/verification/logic-light/README.md) · [Join Discord](https://discord.gg/G2psDGFWH2) · [Report a bug](https://github.com/jcalcote/copperfold/issues)
 
 ![Power IO in split view, with its schematic on the left and the routed two-layer PCB on the right](docs/images/desktop/power-io.png)
 
@@ -26,7 +26,7 @@ The development branch tracks **94 workflows in 13 areas**. The [latest download
 
 Verified means the recorded example passed its design and interaction checks. Scope is still open for 4 workflows. Counts cover the inventoried tasks only.
 
-[Interactive dashboard](https://jcalcote.github.io/copperfold/) · [Guide for Altium users](docs/for-altium-users.md) · [Roadmap](docs/plans/road-to-1.0.md) · [Workflow inventory](docs/parity/README.md)
+[Interactive dashboard](https://jcalcote.github.io/copperfold/progress/) · [Guide for Altium users](docs/for-altium-users.md) · [Roadmap](docs/plans/road-to-1.0.md) · [Workflow inventory](docs/parity/README.md)
 
 Know a workflow that behaves differently? Choose **Report a discrepancy** on the dashboard or [open an issue](https://github.com/jcalcote/copperfold/issues/new) for a missing task.
 <!-- parity:end -->

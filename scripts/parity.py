@@ -88,7 +88,7 @@ The development branch tracks **{len(rows)} workflows in {areas} areas**. The [l
 
 Verified means the recorded example passed its design and interaction checks. Scope is still open for {undecided} workflows. Counts cover the inventoried tasks only.
 
-[Interactive dashboard](https://jcalcote.github.io/copperfold/) · [Guide for Altium users](docs/for-altium-users.md) · [Roadmap](docs/plans/road-to-1.0.md) · [Workflow inventory](docs/parity/README.md)
+[Interactive dashboard](https://jcalcote.github.io/copperfold/progress/) · [Guide for Altium users](docs/for-altium-users.md) · [Roadmap](docs/plans/road-to-1.0.md) · [Workflow inventory](docs/parity/README.md)
 
 Know a workflow that behaves differently? Choose **Report a discrepancy** on the dashboard or [open an issue](https://github.com/jcalcote/copperfold/issues/new) for a missing task."""
 
@@ -108,12 +108,12 @@ def sync_readme(rows, history, update):
 
 
 def render(rows, history, commit=None):
-    # Upload only this generated page. Source and test links point to the audited revision.
+    # Keep the offline report and the public dashboard independent. Source and test links point to the audited revision.
     public = commit is not None
     if public:
         check(re.fullmatch('[0-9a-f]{40}', commit), 'Supply the full Git commit SHA')
     base = f'https://github.com/jcalcote/copperfold/blob/{commit}/' if public else '../'
-    report = ROOT / ('target/pages/index.html' if public else 'target/parity.html')
+    report = ROOT / ('target/pages/progress/index.html' if public else 'target/parity.html')
     report.parent.mkdir(parents=True, exist_ok=True)
     icon = (ROOT / 'apps/copperfold/assets/icons/copperfold-128.png').read_bytes()
     template = Path(__file__).with_suffix('.html').read_text(encoding='utf-8')
@@ -127,7 +127,7 @@ def render(rows, history, commit=None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--snapshot', metavar='LABEL', help='record a dated audit once')
-    parser.add_argument('--pages', metavar='COMMIT', help='also build the GitHub Pages site')
+    parser.add_argument('--pages', metavar='COMMIT', help='also build the Pages dashboard')
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--update-readme', action='store_true')
     mode.add_argument('--check-readme', action='store_true')

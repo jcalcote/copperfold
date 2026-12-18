@@ -1,4 +1,4 @@
-name: Workflow dashboard
+name: Copperfold website
 
 on:
   push:
@@ -16,8 +16,16 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - name: Check inventory and README and build public dashboard
-        run: python3 scripts/parity.py --pages "$GITHUB_SHA"
+      - name: Install documentation renderer
+        run: |
+          python3 -m venv target/site-venv
+          target/site-venv/bin/pip install -r scripts/site/requirements.txt
+      - name: Generate website, workflow dashboard and native component atlas
+        run: target/site-venv/bin/python scripts/build_site.py
+      - name: Check site links and exercise the footprint wizard
+        run: |
+          python3 scripts/verify_site.py
+          python3 scripts/verify_array_wizard.py
       - name: Verify public and offline dashboards
         run: python3 scripts/verify_parity.py
       - uses: actions/upload-pages-artifact@v4
@@ -39,6 +47,6 @@ jobs:
       group: github-pages
       cancel-in-progress: false
     steps:
-      - name: Publish dashboard
+      - name: Publish Copperfold website
         id: publish
         uses: actions/deploy-pages@v4

@@ -2,7 +2,7 @@
 
 The design documents explain planned changes. Specifications will define behavior that implementations and tests must satisfy. Architecture decision records (ADRs) will record choices and their reasons.
 
-[Roadmap to 1.0](plans/road-to-1.0.md) · [Altium workflow parity inventory](parity/README.md)
+[Website build and maintenance](website.md) · [Roadmap to 1.0](plans/road-to-1.0.md) · [Altium workflow parity inventory](parity/README.md)
 
 [Copperfold for Altium Designer users](for-altium-users.md) explains differences, alternatives and limits.
 

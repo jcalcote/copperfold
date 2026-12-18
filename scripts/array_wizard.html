@@ -86,8 +86,10 @@ window.addEventListener('DOMContentLoaded',()=>{
    };
  }
 });
-window.addEventListener('load',()=>{if(location.hash==='#wizard')openWizard()});
-$('closeWizard').onclick=()=>{$('wizard').hidden=true;if(returnCard)returnCard.scrollIntoView();else window.scrollTo(0,0)};
+for(const event of ['load','hashchange'])window.addEventListener(event,()=>{
+ if(location.hash==='#wizard'){returnCard=null;openWizard()}
+});
+$('closeWizard').onclick=()=>{$('wizard').hidden=true;if(location.hash==='#wizard')history.replaceState(null,'',location.pathname+location.search);if(returnCard)returnCard.scrollIntoView();else window.scrollTo(0,0)};
 for(const [name,rows] of Object.entries(examples))button('templates',name,()=>load(rows));
 $('stock').add(new Option('Select a preset…',''));
 for(const name of Object.keys(stock))$('stock').add(new Option(name,name));

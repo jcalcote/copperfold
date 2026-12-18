@@ -1,4 +1,5 @@
 """Emit a standalone, printable visual review of the engine's generic templates."""
+import base64
 import json
 import re
 import subprocess
@@ -185,21 +186,24 @@ def render(data):
     guides = {g["label"]: g["array"] for g in data["guides"]}
     wizard = wizard.replace("/*GUIDES*/", json.dumps(guides))
     version = tomllib.loads((ROOT / "Cargo.toml").read_text())["workspace"]["package"]["version"]
-    return (HTML.replace("<!--radial-->", radial).replace("<!--version-->", escape(version)).replace("<!--rows-->", "\n".join(rows))
+    icon = base64.b64encode((ROOT / "apps/copperfold/assets/icons/copperfold-128.png").read_bytes()).decode()
+    return (HTML.replace("ICON_DATA", icon).replace("<!--radial-->", radial).replace("<!--version-->", escape(version)).replace("<!--rows-->", "\n".join(rows))
             .replace("<!--wizard-->", wizard.replace("/*PRESETS*/", json.dumps(presets))))
 
 
 HTML = """<!doctype html><html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:image/png;base64,ICON_DATA">
 <title>Copperfold · Generic component atlas</title>
 <style>
 *{box-sizing:border-box}body{margin:0;background:#eef2f5;font:15px system-ui;color:#172c43}
-header{background:#14283e;color:white;padding:25px 4vw}h1{margin:4px 0 10px}strong{color:#ffc08e}
+header{background:#101e30;color:white;padding:25px 4vw}h1{margin:4px 0 10px}strong{color:#ffc08e}
 nav{position:sticky;top:0;z-index:1;background:#23364b;padding:12px 4vw;color:white}
 input,button{font:inherit;padding:6px 12px;border:0;border-radius:5px}button{cursor:pointer}
 main{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(420px,100%),1fr));gap:16px;margin:18px 4vw}
-article{background:white;padding:16px;border-radius:10px;scroll-margin:80px;break-inside:avoid}
+article{min-width:0;overflow-wrap:anywhere;background:white;padding:16px;border-radius:10px;scroll-margin:80px;break-inside:avoid}
 article:target{outline:3px solid #bf632c}small,b{font:600 12px system-ui;color:#8a431f;text-transform:uppercase;letter-spacing:.08em}
-h2{font-size:21px;margin:4px 0 12px}section{display:flex;gap:6px}figure{margin:0;flex:1;background:#faf9f6;text-align:center;padding:4px}
+h2{font-size:21px;margin:4px 0 12px}section{display:flex;gap:6px}figure{min-width:0;margin:0;flex:1;background:#faf9f6;text-align:center;padding:4px}
 svg{display:block;width:100%;height:170px;font-family:Arial,sans-serif}.pcb{background:#14283e;padding:9px}
 p,footer{font-size:13px;margin:9px 0 0}a{color:#245e83;display:inline-block;padding:3px}
 .pattern-tools select{width:100%;padding:6px;font:inherit;border:1px solid #bac8d3;border-radius:5px;margin-bottom:10px}
@@ -209,14 +213,15 @@ footer summary{cursor:pointer;color:#245e83}
 @media print{.pattern-tools,footer summary{display:none}.pattern:not([hidden]){display:contents}
 .diagram{height:68mm;padding:6px;border:1px solid #ddd;break-inside:avoid}
 footer details::details-content{content-visibility:visible}}
+@media(max-width:720px){nav{position:static;display:flex;flex-wrap:wrap;gap:6px}#filter{width:100%}header img{width:45px;height:45px}header h1{font-size:22px}section{flex-wrap:wrap}.pattern-tools select{max-width:100%}}
 @page{size:A4;margin:10mm}
 @media print{body{background:white;print-color-adjust:exact}header,nav{display:none}main{grid-template-columns:1fr 1fr;margin:0;gap:0}
 article{height:68mm;padding:6px;border:1px solid #ddd}svg{height:34mm}h2{font-size:14px;margin:2px}small,b,p,footer{font-size:10px}a{padding:0}p,footer{margin-top:3px}}
 </style>
-<header><strong>COPPERFOLD / <!--version--></strong><h1>Generic component atlas</h1>
+<header><img alt="" src="data:image/png;base64,ICON_DATA" width="65" height="65" style="float:left;margin-right:16px"><strong>COPPERFOLD / <!--version--></strong><h1>Generic component atlas</h1>
 Compare both drawings or inspect the shared symbol. Select a package below a symbol to see its pads.
 Diagrams fit each panel independently. Verify nominal dimensions and pin order before manufacture.</header>
-<nav><input id="filter" placeholder="Filter by family or package"> <button onclick="show('')">All</button>
+<nav><input id="filter" aria-label="Filter by family or package" placeholder="Filter by family or package"> <button onclick="show('')">All</button>
 <button onclick="show('modes')">Compare styles</button> <button onclick="show('pcb')">Footprints</button> <button id="launch">Footprint Wizard</button> <span id="total"></span></nav>
 <!--radial-->
 <!--wizard-->
@@ -261,7 +266,7 @@ if(!item.hidden){
 }}
 document.querySelector('#total').textContent=n+' entries';window.scrollTo(0,0)}
 input.oninput=()=>show('',input.value);
-document.querySelectorAll('a').forEach(a=>a.onclick=e=>{
+document.querySelectorAll('main a[href^="#"]').forEach(a=>a.onclick=e=>{
     e.preventDefault();
     history.pushState(null,'',a.hash);
     reveal();

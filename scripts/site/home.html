@@ -1,0 +1,45 @@
+<main>
+<section class="hero">
+<div class="wrap showcase">
+<div>
+<div class="kicker">Open-source electronics design</div>
+<h1>From circuit<br>to <em>copper.</em></h1>
+<p>Copperfold brings schematic capture, SPICE simulation and PCB layout together in one free desktop application.</p>
+<div class="actions"><a class="primary" href="download/">Download Copperfold <span>↓</span></a><a href="start/">Get started →</a></div>
+<div class="platforms">Linux &nbsp; / &nbsp; Windows &nbsp; / &nbsp; macOS</div>
+</div>
+<div class="demo">
+<a href="assets/power-io.png" id="zoom" title="View full-size screenshot"><img id="screen" src="assets/power-io.png" alt="Power IO schematic and routed PCB in split view" width="1280" height="800"></a>
+<div class="switch" aria-label="Desktop screenshots">
+<button aria-pressed="true" data-image="power-io" data-alt="Power IO schematic and routed PCB in split view">Split view</button>
+<button aria-pressed="false" data-image="auto-route" data-alt="Four routed signals in the Bus Demo preview">Routing</button>
+<button aria-pressed="false" data-image="rc-sweep" data-alt="Simulation Dashboard with the RC frequency response">Simulation</button>
+</div>
+</div>
+</div>
+</section>
+<section class="wrap bench">
+<div class="kicker">Explore Copperfold</div>
+<h2>At the workbench</h2>
+<div class="features">
+<a href="start/logic-light/"><svg viewBox="0 0 64 44" aria-hidden="true"><path d="M3 22H13L16 15L22 29L28 15L34 29L40 15L46 29L49 22H61"/><circle cx="3" cy="22" r="2"/><circle cx="61" cy="22" r="2"/></svg>
+<h3>Build your first board →</h3><p>Wire a logic indicator, route the PCB and generate fabrication files in an illustrated walkthrough.</p></a>
+<a href="atlas/"><svg viewBox="0 0 64 44" aria-hidden="true"><rect x="17" y="9" width="30" height="26" rx="2"/><path d="M7 13h10 M7 22h10 M7 31h10 M47 13h10 M47 22h10 M47 31h10 M23 2v7 M32 2v7 M41 2v7 M23 35v7 M32 35v7 M41 35v7"/><circle cx="24" cy="16" r="2"/></svg>
+<h3>Component atlas →</h3><p>Compare ANSI and IEC symbols, inspect pad geometry and try the footprint wizard in your browser.</p></a>
+<a href="progress/"><svg viewBox="0 0 64 44" aria-hidden="true"><path d="M7 36V25h10v11z M27 36V16h10v20z M47 36V6h10v30z"/></svg>
+<h3>Progress toward 1.0 →</h3><p>Explore the workflow audit. See what’s been tested, what’s missing and where to report a difference.</p></a>
+</div>
+</section>
+<section class="band"><div class="wrap"><div><h2>Coming from Altium Designer?</h2><p>See where the workflows differ and which files Copperfold can open.</p></div><a href="guide/">Read the transition guide →</a></div></section>
+</main>
+<script>
+for (const button of document.querySelectorAll('.switch button')) {
+  button.onclick = () => {
+    const image = document.querySelector('#screen');
+    image.src = 'assets/' + button.dataset.image + '.png';
+    image.alt = button.dataset.alt;
+    document.querySelector('#zoom').href = image.src;
+    for (const other of button.parentElement.children) other.setAttribute('aria-pressed', other === button);
+  };
+}
+</script>
