@@ -432,3 +432,47 @@ fn moving_connector_then_bus_carries_member_labels_to_straight_wires() {
         assert!(eco::propose(e.snapshot(), e.revision()).rows.is_empty());
     }
 }
+
+#[test]
+fn moving_the_trunk_through_alignment_never_routes_via_old_labels() {
+    let mut s = fixture::local();
+    let part = s.schematic.components[0].clone();
+    let trunk = s.schematic.sheets[0].buses[0].id;
+    let step = 196850;
+    eda_engine::commands::move_schematic_component_with_grid(
+        &mut s,
+        part.id,
+        Point::new(part.position.x, part.position.y + 8 * step),
+        0,
+        step,
+    )
+    .unwrap();
+    let mut prior = 0;
+    for offset in [2, 4, 7, 8, 9, 14, 10, 8, 3, -2, 0] {
+        reposition(
+            &mut s,
+            &[trunk],
+            Transform {
+                anchor: Point::default(),
+                destination: Point::new(0, (offset - prior) * step),
+                rotation: 0,
+            },
+            true,
+        )
+        .unwrap();
+        prior = offset;
+        for (i, w) in s.schematic.wires.iter().enumerate() {
+            let label = &s.schematic.labels[if i < 4 { i } else { i + 1 }];
+            let v = &w.vertices;
+            assert_eq!(
+                v.len(),
+                if v[0].y == v.last().unwrap().y { 2 } else { 4 },
+                "{offset} {i} {v:?}"
+            );
+            assert!(v.windows(2).any(|e| e[0].y == label.position.y
+                && e[1].y == label.position.y
+                && (e[0].x.min(e[1].x)..=e[0].x.max(e[1].x)).contains(&label.position.x)));
+        }
+        assert!(checks::erc(&s).is_empty());
+    }
+}

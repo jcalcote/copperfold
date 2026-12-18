@@ -6,6 +6,8 @@ use eda_model::{Schematic, schematic::PortFacing};
 
 #[derive(Default)]
 struct Occupied {
+    pins: HashSet<Point>,
+    label_axes: Vec<(Point, bool)>,
     ports: HashMap<Point, PortFacing>,
     points: HashSet<Point>,
     edges: Vec<(Point, Point)>,
@@ -123,7 +125,23 @@ impl Occupied {
             let misses = usize::from(behind(a, path[1])) + usize::from(behind(b, end));
             let cost = if path.len() == 2 { 0 } else { wrong * 3 };
             let score = length + (misses * 16 + cost + path.len()) as u128 * step as u128;
-            candidates.push((score, path));
+            // Break ties in favor of a bend that leaves the label on a
+            // straight segment without losing its along-wire coordinate.
+            let displaced = self
+                .label_axes
+                .iter()
+                .filter(|&&(p, horizontal)| {
+                    !path.windows(2).any(|e| {
+                        let (a, b) = (e[0], e[1]);
+                        if horizontal {
+                            a.y == b.y && a.x.min(b.x) < p.x && p.x < a.x.max(b.x)
+                        } else {
+                            a.x == b.x && a.y.min(b.y) < p.y && p.y < a.y.max(b.y)
+                        }
+                    })
+                })
+                .count();
+            candidates.push((score + displaced as u128, path));
         };
         add(&[a, Point::new(b.x, a.y), b]);
         add(&[a, Point::new(a.x, b.y), b]);
@@ -426,6 +444,7 @@ fn parallel_bends(
     target: &Schematic,
     sheet: Id,
     step: i64,
+    riders: &HashMap<usize, Vec<RidingLabel>>,
 ) -> HashMap<usize, Vec<Point>> {
     let mut groups = BTreeMap::new();
     let mut planned = HashMap::new();
@@ -480,6 +499,30 @@ fn parallel_bends(
             };
             low = low.max((pin.min(stop) + reserve).div_euclid(step) + 1);
             high = high.min((pin.max(stop) - 1).div_euclid(step));
+        }
+        // Prefer one shared fanout corridor clear of the label text. Keep
+        // the bends on the component side even when dragging the bus end.
+        let (mut left, mut right) = (high, low);
+        for &(_, _, index, _, _, _) in &spans {
+            for rider in riders
+                .get(&index)
+                .into_iter()
+                .flatten()
+                .filter(|r| !r.corner)
+            {
+                let p = target.labels[rider.index].position;
+                let x = if horizontal { p.x } else { p.y };
+                let width = if horizontal { labels[&p] } else { 0 };
+                left = left.min(x.div_euclid(step) - 1);
+                right = right.max(x.saturating_add(width).div_euclid(step) + 1);
+            }
+        }
+        let need = spans.len() as i64 - 1;
+        let stationary_pin = occupied.pins.contains(&spans[0].4);
+        if left - low >= need && (forward != stationary_pin || high - right < need) {
+            high = left;
+        } else if high - right >= need {
+            low = right;
         }
         if high < low {
             continue;
@@ -594,7 +637,7 @@ pub(super) fn reflow(
         .iter()
         .find(|p| p.id == sheet)
         .ok_or(EngineError::UnknownId)?;
-    let leads = Leads {
+    let mut leads = Leads {
         fixed: anchors(original, &original.schematic, sheet)
             .into_iter()
             .map(|(p, _)| p)
@@ -621,6 +664,21 @@ pub(super) fn reflow(
             .collect(),
         join: options.optimize_wires,
     };
+    let riders = if options.optimize_wires && !tips.is_empty() {
+        riding_labels(
+            original,
+            sheet,
+            |id| tips.contains_key(&(id, true)) || tips.contains_key(&(id, false)),
+            changed,
+        )
+    } else {
+        HashMap::new()
+    };
+    for rider in riders.values().flatten() {
+        let p = original.schematic.labels[rider.index].position;
+        occupied.points.remove(&p);
+        leads.fixed.remove(&p);
+    }
     for (index, w) in original
         .schematic
         .wires
@@ -676,7 +734,7 @@ pub(super) fn reflow(
         occupied.points.insert(run.points[0]);
         occupied.points.insert(*run.points.last().unwrap());
     }
-    let mut planned = parallel_bends(&runs, &mut occupied, target, sheet, step);
+    let mut planned = parallel_bends(&runs, &mut occupied, target, sheet, step, &riders);
     // Short spans have fewer possible lanes. Reserve them first. Break ties
     // geometrically, independently of random UUIDs and selection order.
     runs.sort_by_key(|r| {
@@ -685,6 +743,17 @@ pub(super) fn reflow(
         (distance(a, b), a.x, a.y, b.x, b.y)
     });
     for run in runs {
+        occupied.label_axes.clear();
+        let attached = riders
+            .get(&run.index)
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        occupied.label_axes.extend(
+            attached
+                .iter()
+                .filter(|l| !l.corner)
+                .map(|l| (target.labels[l.index].position, l.horizontal)),
+        );
         let mut route = |a, b, axes| {
             planned
                 .remove(&run.index)
@@ -723,134 +792,250 @@ pub(super) fn reflow(
         if !valid_wire(&result) {
             return Err(EngineError::ConnectivityChanged);
         }
+        for rider in attached {
+            let label = &mut target.labels[rider.index];
+            let next = follow_lead(&result, label.position, rider, &occupied)?;
+            if next != label.position {
+                label.position = next;
+                changed.push(label.id);
+            }
+            occupied.points.insert(next);
+        }
         occupied.reserve(&result);
         target.wires[run.index].vertices = result;
     }
     target.wires.retain(|w| !retired.contains(&w.id));
-    if options.optimize_wires {
-        straighten_labeled_leads(original, target, sheet, &tips, changed)?;
-    }
     Ok((bridges, retired))
 }
 
-/// A label on a free span should not be the only reason for a dogleg.
-/// Reuse the lead walk with ordinary labels omitted, retaining actual
-/// terminals, power objects and branches. Only shorten a clear, aligned run.
-fn straighten_labeled_leads(
-    original: &ProjectState,
-    target: &mut Schematic,
+/// Only a label belonging to the interior of one moving wire rides that wire.
+/// Endpoints, shared sites, power symbols and explicit selections remain anchors.
+struct RidingLabel {
+    index: usize,
+    horizontal: bool,
+    corner: bool,
+}
+
+fn riding_labels(
+    state: &ProjectState,
     sheet: Id,
-    tips: &HashMap<(Id, bool), Point>,
-    changed: &mut Vec<Id>,
-) -> Result<(), EngineError> {
-    let labels: HashMap<_, _> = target
-        .labels
+    moving_wire: impl Fn(Id) -> bool,
+    changed: &[Id],
+) -> HashMap<usize, Vec<RidingLabel>> {
+    let sch = &state.schematic;
+    let mut riders = HashMap::<usize, Vec<RidingLabel>>::new();
+    let mut counts = HashMap::new();
+    for (p, _) in anchors(state, sch, sheet) {
+        *counts.entry(p).or_insert(0usize) += 1;
+    }
+    let moving: Vec<_> = sch
+        .wires
         .iter()
         .enumerate()
-        .filter(|(_, l)| {
-            l.sheet_id == sheet
-                && l.power.is_none()
-                && !crate::bus::indexed(&l.name)
-                && !changed.contains(&l.id)
-        })
-        .map(|(i, l)| (l.id, (i, l.position)))
+        .filter(|(_, w)| w.sheet_id == sheet && moving_wire(w.id))
         .collect();
-    if labels.is_empty() || tips.is_empty() {
-        return Ok(());
+    for flag in sch
+        .labels
+        .iter()
+        .filter(|l| l.sheet_id == sheet && l.is_power_flag())
+    {
+        *counts.entry(flag.position).or_default() += 1;
     }
-    let fixed: HashSet<_> = anchors(original, target, sheet)
-        .into_iter()
-        .filter(|(_, id)| !labels.contains_key(id))
-        .map(|(p, _)| p)
-        .chain(
-            target
-                .labels
-                .iter()
-                .filter(|l| l.sheet_id == sheet && l.is_power_flag())
-                .map(|l| l.position),
-        )
-        .collect();
-    let (obstacles, _) = obstacles(original, target, sheet)?;
-
-    for index in 0..target.wires.len() {
-        let w = &target.wires[index];
-        if w.sheet_id != sheet || w.vertices.len() < 4 {
-            continue;
-        }
-        let reverse = tips.contains_key(&(w.id, false));
-        if !reverse && !tips.contains_key(&(w.id, true)) {
-            continue;
-        }
-        let mut path = w.vertices.clone();
-        if reverse {
-            path.reverse()
-        }
-        let leads = Leads {
-            fixed: fixed.clone(),
-            wires: target
-                .wires
-                .iter()
-                .filter(|v| v.sheet_id == sheet)
-                .collect(),
-            protected: HashSet::new(),
-            join: false,
-        };
-        leads.trim(w, &mut path, &mut HashSet::new());
-        let (a, b) = (path[0], path[1]);
-        if a == b || (a.x != b.x && a.y != b.y) || path.len() >= w.vertices.len() {
-            continue;
-        }
-
-        let mut occupied = Occupied::default();
-        for other in leads.wires.iter().filter(|v| v.id != w.id) {
-            occupied.reserve(&other.vertices)
-        }
-        occupied.reserve(&path[1..]);
-        if !occupied.clear(&[a, b]) || !obstacles.clear(&[a, b]) || obstacles.through_body(&[a, b])
+    for (index, l) in sch.labels.iter().enumerate() {
+        let p = l.position;
+        if l.sheet_id != sheet
+            || l.power.is_some()
+            || crate::bus::indexed(&l.name)
+            || changed.contains(&l.id)
+            || counts.get(&p) != Some(&1)
         {
             continue;
         }
-        let mut moves = Vec::new();
-        for &(i, pos) in labels.values() {
-            if !w.vertices.windows(2).any(|e| on_segment(pos, e[0], e[1]))
-                || path.windows(2).any(|e| on_segment(pos, e[0], e[1]))
+        let Some(&(i, w)) = moving
+            .iter()
+            .find(|(_, w)| w.vertices.windows(2).any(|e| on_segment(p, e[0], e[1])))
+        else {
+            continue;
+        };
+        if w.vertices.first() == Some(&p)
+            || w.vertices.last() == Some(&p)
+            || sch.wires.iter().enumerate().any(|(j, other)| {
+                i != j
+                    && other.sheet_id == sheet
+                    && other.vertices.windows(2).any(|e| on_segment(p, e[0], e[1]))
+            })
+        {
+            continue;
+        }
+        // Two adjacent edges meeting at p describe one vertex. An unrelated
+        // crossing or a self-intersection at p has no unique attachment.
+        let mut hits = w.vertices.windows(2).filter(|e| on_segment(p, e[0], e[1]));
+        let Some(e) = hits.next() else { continue };
+        let horizontal = e[0].y == e[1].y;
+        if !horizontal && e[0].x != e[1].x {
+            continue;
+        }
+        let mut corner = false;
+        if let Some(next) = hits.next() {
+            if e[1] != p
+                || next[0] != p
+                || hits.next().is_some()
+                || (p.x != next[1].x && p.y != next[1].y)
             {
                 continue;
             }
-            let next = if a.x == b.x {
-                Point::new(a.x, pos.y)
+            corner = horizontal != (p.y == next[1].y);
+        }
+        riders.entry(i).or_default().push(RidingLabel {
+            index,
+            horizontal,
+            corner,
+        });
+    }
+    riders
+}
+
+/// Retain the position along the original axis whenever possible. If a span
+/// shrinks past its label, use an interior point on the nearest parallel leg.
+fn follow_lead(
+    path: &[Point],
+    pos: Point,
+    rider: &RidingLabel,
+    occupied: &Occupied,
+) -> Result<Point, EngineError> {
+    // Follow the intersection of the two legs, even when the old point
+    // remains somewhere on a newly lengthened leg.
+    let horizontal = rider.horizontal;
+    if rider.corner
+        && let Some(p) = path
+            .windows(3)
+            .filter(|v| {
+                let (a, b, c) = (v[0], v[1], v[2]);
+                if horizontal {
+                    a.y == b.y && b.x == c.x
+                } else {
+                    a.x == b.x && b.y == c.y
+                }
+            })
+            .map(|v| v[1])
+            .min_by_key(|&p| distance(p, pos))
+    {
+        return Ok(p);
+    }
+
+    if !path.contains(&pos) && path.windows(2).any(|e| on_segment(pos, e[0], e[1])) {
+        return Ok(pos);
+    }
+    path.windows(2)
+        .filter_map(|e| {
+            let (a, b) = (e[0], e[1]);
+            let along = a.y == b.y;
+            let (u, v, x) = if along {
+                (a.x, b.x, pos.x)
             } else {
-                Point::new(pos.x, a.y)
+                (a.y, b.y, pos.y)
             };
-            if next == a
-                || next == b
-                || !on_segment(next, a, b)
-                || obstacles.points.contains(&next)
+            if u.abs_diff(v) < 2 {
+                return None;
+            }
+            let t = if x > u.min(v) && x < u.max(v) {
+                x
+            } else {
+                u.midpoint(v)
+            };
+            let p = if along {
+                Point::new(t, a.y)
+            } else {
+                Point::new(a.x, t)
+            };
+            if !on_segment(p, a, b)
+                || occupied.points.contains(&p)
                 || occupied
                     .edges
                     .iter()
-                    .any(|&(p, q)| on_segment(next, p, q) || on_segment(pos, p, q))
+                    .any(|&(c, d)| (c, d) != (a, b) && on_segment(p, c, d))
             {
-                moves.clear();
-                break;
+                return None;
             }
-            moves.push((i, next));
+            Some((
+                (
+                    !rider.corner && horizontal != along,
+                    t != x,
+                    distance(p, pos),
+                ),
+                p,
+            ))
+        })
+        .min_by_key(|(score, _)| *score)
+        .map(|(_, p)| p)
+        .ok_or(EngineError::ConnectivityChanged)
+}
+
+/// Preview and commit the same interior vertex reshape. Explicit endpoint
+/// rewiring remains a separate edit with its original connectivity semantics.
+pub fn reshape_wire(
+    state: &mut ProjectState,
+    wire_id: Id,
+    path: Vec<Point>,
+) -> Result<Vec<Id>, EngineError> {
+    if !valid_wire(&path) {
+        return Err(EngineError::InvalidGeometry);
+    }
+    let sch = &state.schematic;
+    let index = sch
+        .wires
+        .iter()
+        .position(|w| w.id == wire_id)
+        .ok_or(EngineError::UnknownId)?;
+    let w = &sch.wires[index];
+    let mut changed = vec![wire_id];
+    if w.vertices.first() == path.first() && w.vertices.last() == path.last() {
+        let mut occupied = obstacles(state, sch, w.sheet_id)?.0;
+        let riders = riding_labels(state, w.sheet_id, |id| id == wire_id, &[]);
+        for other in sch
+            .wires
+            .iter()
+            .filter(|v| v.id != wire_id && v.sheet_id == w.sheet_id)
+        {
+            occupied.reserve(&other.vertices);
         }
-        if moves.is_empty() {
-            continue;
+        let mut moves = Vec::new();
+        for r in riders.get(&index).into_iter().flatten() {
+            let l = &sch.labels[r.index];
+            // Moving a vertex on both axes inserts one compensating
+            // elbow on either side. The original vertex remains between them.
+            let moved_vertex = w
+                .vertices
+                .iter()
+                .position(|&p| p == l.position)
+                .filter(|&i| {
+                    r.corner
+                        && path.len() == w.vertices.len() + 2
+                        && path[..i] == w.vertices[..i]
+                        && path[i + 3..] == w.vertices[i + 1..]
+                })
+                .map(|i| path[i + 1]);
+            let next = match moved_vertex {
+                Some(p) => p,
+                None => follow_lead(&path, l.position, r, &occupied)?,
+            };
+            if next != l.position {
+                if occupied.points.contains(&next)
+                    || occupied.edges.iter().any(|&(a, b)| on_segment(next, a, b))
+                {
+                    return Err(EngineError::ConnectivityChanged);
+                }
+                moves.push((r.index, next));
+                changed.push(l.id);
+            }
+            occupied.points.insert(next);
         }
-        if reverse {
-            path.reverse()
-        }
-        target.wires[index].vertices = path;
-        moves.sort_unstable_by_key(|m| m.0);
-        for (i, next) in moves {
-            let label = &mut target.labels[i];
-            label.position = next;
-            changed.push(label.id);
+        for (i, p) in moves {
+            state.schematic.labels[i].position = p;
         }
     }
-    Ok(())
+    state.schematic.wires[index].vertices = path;
+    Ok(changed)
 }
 
 fn obstacles(
@@ -866,6 +1051,11 @@ fn obstacles(
             .iter()
             .find(|sym| sym.id == part.symbol_id)
         {
+            occupied.pins.extend(
+                sym.pins
+                    .iter()
+                    .map(|pin| crate::connectivity::pin_position(part, pin.position)),
+            );
             let [a, _, b, _] = crate::alignment::symbol_body_corners(sym)
                 .map(|local| crate::connectivity::pin_position(part, local));
             occupied.bodies.push((

@@ -113,11 +113,13 @@ For parallel wires leaving a common pin row or column with the same displacement
 
 [Altium schematic preferences](https://www.altium.com/documentation/altium-designer/preferences/schematic) describe connected dragging and overlap prevention. The exact spacing policy follows the project’s J1/J2 visual review.
 
-### Labels on realigned leads · 2026-12-17
+### Labels during connected drag · 2026-12-17
 
-With wire optimization enabled, drag one end of an ordinary wire or bus member and then bring the other end into line. If the lead has a clear straight route, carry its free net labels onto that route, keeping their horizontal position on horizontal wires or vertical position on vertical wires. Stop at the nearest electrical attachment. Leave branches, shared labels, power symbols, flags and bus range labels anchored. Undo restores the previous route and labels together.
+With wire optimization enabled, plan each moving lead up to its next electrical attachment throughout the drag. Ordinary net labels on a single wire travel with the geometry. Keep their position along the wire axis where possible. For example, dragging J1 down and then moving the bus down halfway should leave just one pair of bends per lead. At alignment, the lead goes straight. Crossing alignment reverses the staircase.
 
-[Altium circuit connectivity](https://www.altium.com/documentation/altium-designer/schematic/creating-circuit-connectivity) and [placement and editing](https://www.altium.com/documentation/altium-designer/schematic/placement-editing-techniques) were reviewed on 2026-12-17. They describe attachment and connected dragging. The two-drag label rule is Copperfold’s interpretation pending direct user feedback.
+A label on a free elbow follows the intersection when either leg moves. If the elbow disappears, place the label on the remaining wire. Endpoint labels, shared contacts, junctions, power symbols, flags and bus range labels keep their existing attachment rules. Undo restores wire geometry and labels together.
+
+[Altium circuit connectivity](https://www.altium.com/documentation/altium-designer/schematic/creating-circuit-connectivity) and [placement and editing](https://www.altium.com/documentation/altium-designer/schematic/placement-editing-techniques) were reviewed on 2026-12-17. They describe attachment and connected dragging. The precise label movement rule is Copperfold’s interpretation pending direct user feedback.
 
 ## Schematic grid and light sheet, 2026-11-29
 

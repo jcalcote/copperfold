@@ -585,7 +585,7 @@ fn port_reroute_stops_at_an_interior_branch_and_rejects_a_short() {
 fn a_tap_protects_all_bends_beyond_it_in_either_wire_direction() {
     use eda_model::schematic::PortFacing::Left;
     for reverse in [true, false] {
-        for node in ["tee", "explicit", "label", "through"] {
+        for node in ["tee", "explicit", "shared_label", "through"] {
             let mut s = sheet();
             let at = p(8, 0);
             let id = port(&mut s, p(24, -4), Left);
@@ -607,7 +607,8 @@ fn a_tap_protects_all_bends_beyond_it_in_either_wire_direction() {
                 "through" => {
                     wire(&mut s, p(8, -6), p(8, 8));
                 }
-                "label" => {
+                "shared_label" => {
+                    wire(&mut s, p(8, -6), p(8, 8));
                     label(&mut s, at);
                 }
                 _ => s.schematic.junctions.push(eda_model::Junction {
@@ -815,4 +816,72 @@ fn realigning_ordinary_wire_ends_moves_only_free_labels() {
         assert_eq!(e.snapshot().schematic.wires, after.wires);
         assert_eq!(e.snapshot().schematic.labels, after.labels);
     }
+}
+
+#[test]
+fn corner_label_moves_with_either_leg_even_when_old_point_remains_on_wire() {
+    use eda_engine::commands::move_schematic_wire_segment;
+    for reverse in [false, true] {
+        for (segment, dest, expected) in [
+            (0, p(0, -3), p(10, -3)),
+            (0, p(0, 3), p(10, 3)),
+            (1, p(14, 0), p(14, 0)),
+            (1, p(6, 0), p(6, 0)),
+        ] {
+            let mut s = sheet();
+            let id = wire(&mut s, p(0, 0), p(10, 0));
+            s.schematic.wires[0].vertices.push(p(10, 10));
+            if reverse {
+                s.schematic.wires[0].vertices.reverse();
+            }
+            label(&mut s, p(10, 0));
+            move_schematic_wire_segment(
+                &mut s,
+                id,
+                if reverse { 1 - segment } else { segment },
+                dest,
+            )
+            .unwrap();
+            assert_eq!(s.schematic.labels[0].position, expected);
+            assert!(s.schematic.wires[0].vertices.contains(&expected));
+        }
+    }
+}
+
+#[test]
+fn dragging_a_port_carries_an_elbow_label_then_collapses_the_bend() {
+    use eda_model::schematic::PortFacing::{Left, Right};
+    let mut s = sheet();
+    let a = port(&mut s, p(0, 0), Right);
+    port(&mut s, p(24, 8), Left);
+    wire(&mut s, p(0, 0), p(24, 8));
+    s.schematic.wires[0].vertices = vec![p(0, 0), p(10, 0), p(10, 8), p(24, 8)];
+    label(&mut s, p(10, 0));
+    let mut e = Engine::new(s);
+    for dy in [2, 2, 2] {
+        e.execute(e.revision(), drag(&[a], 0, dy)).unwrap();
+        let sch = &e.snapshot().schematic;
+        assert_eq!(sch.wires[0].vertices.len(), 4);
+        assert_eq!(sch.labels[0].position, sch.wires[0].vertices[1]);
+    }
+    let old = e.snapshot().schematic.labels[0].position;
+    e.execute(e.revision(), drag(&[a], 0, 2)).unwrap();
+    let sch = &e.snapshot().schematic;
+    assert_eq!(sch.wires[0].vertices, [p(0, 8), p(24, 8)]);
+    assert_eq!(sch.labels[0].position, Point::new(old.x, p(0, 8).y));
+}
+
+#[test]
+fn direct_vertex_drag_keeps_label_on_grabbed_corner_between_new_bends() {
+    let mut s = sheet();
+    let id = wire(&mut s, p(0, 0), p(10, 0));
+    s.schematic.wires[0].vertices.push(p(10, 10));
+    label(&mut s, p(10, 0));
+    let dest = p(14, 3);
+    let path =
+        eda_engine::commands::orthogonal_wire_vertex_path(&s.schematic.wires[0].vertices, 1, dest)
+            .unwrap();
+    let changed = eda_engine::schematic_selection::reshape_wire(&mut s, id, path).unwrap();
+    assert_eq!(s.schematic.labels[0].position, dest);
+    assert!(changed.contains(&s.schematic.labels[0].id));
 }

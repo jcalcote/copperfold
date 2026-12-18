@@ -84,10 +84,15 @@ Initial reference review, 2026-12-04. The prior desktop supported component alig
 - **Design result.** Engine tests moved J1 and J2 separately through small offsets, one native unit below pitch, exact pitch, larger offsets, reversal and alignment. Checked uniform bend spacing, order, original straight paths, fixed labels and bus entries, and clean ERC. Five vertical ordinary wires drawn in alternate directions also kept ordered bends. Power IO J3 label-clearance and grid regressions passed.
 - **Interaction.** On a disposable single-sheet Bus Demo, zoomed with Page Up, dragged both connector bodies down near one pitch, then back past alignment. Both sides showed separate, evenly spaced turns in opposite order after reversal. Ctrl+S and CLI reopen yielded clean ERC and no ECO changes. This addresses the earlier scalar crossings for aligned parallel groups. Constrained paths that cannot share a corridor still use individual routing. Alternate move commands, other platforms and a live Altium comparison remain unverified.
 
-**Realigning labeled wires · Linux X11 · 2026-12-17.** [References and label policy](ui.md#labels-on-realigned-leads--2026-12-17).
+**Realigning labeled wires · Linux X11 · 2026-12-17.** [References and label policy](ui.md#labels-during-connected-drag--2026-12-17).
 
 - **Design result.** On a disposable single-sheet Bus Demo, saved with Ctrl+S and reopened via CLI. ERC and ECO were empty. Engine regressions cover both connector sides with a reopen between drags, ordinary port leads, a branch, ground and undo/redo.
 - **Interaction.** Zoomed with Page Up, dragged J1 upward by eight grid steps, then dragged the vertical bus by the same amount. D0–D3 followed four straight left leads, with separate bends on the right. Ordinary port drags were tested in the engine only. Alternate menu and keyboard entry and exact Altium behavior remain unverified.
+
+**Continuous label movement · Linux X11 · 2026-12-17.** [Public references and interpretation](ui.md#labels-during-connected-drag--2026-12-17).
+
+- **Design result.** Reopened a disposable Bus Demo via CLI after saving past alignment. ERC and ECO were empty. Engine tests step the trunk through eleven offsets, check all eight lead paths and labels, slide both legs of a labeled corner in both wire directions, drag the vertex and collapse a port lead. Branch and ground anchors stay in place.
+- **Interaction.** Used Page Up, dragged J1 down eight grid steps, then dragged the bus halfway, level and beyond. The left leads showed a single staggered set of turns, straightened and reversed cleanly. Saved with Ctrl+S. Direct corner gestures were checked in the engine only. Alternate entry points and exact Altium behavior remain unverified.
 
 ### W06-01
 

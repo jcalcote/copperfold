@@ -4061,17 +4061,8 @@ pub(crate) fn apply_with_options(
                 .iter()
                 .map(Coordinate::to_native)
                 .collect::<Result<Vec<_>, _>>()?;
-            if !crate::connectivity::valid_wire(&points) {
-                return Err(EngineError::InvalidGeometry);
-            }
-            let wire = state
-                .schematic
-                .wires
-                .iter_mut()
-                .find(|wire| wire.id == wire_id)
-                .ok_or(EngineError::UnknownId)?;
-            wire.vertices = points;
-            Ok((vec![wire_id], vec![state.schematic.id], vec![]))
+            let changed = crate::schematic_selection::reshape_wire(state, wire_id, points)?;
+            Ok((changed, vec![state.schematic.id], vec![]))
         }
         Command::MoveSchematicWireSegment {
             wire_id,

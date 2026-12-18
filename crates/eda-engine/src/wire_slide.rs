@@ -167,6 +167,29 @@ pub(crate) fn apply(
             }
         }
     }
+    // A free label at an interior elbow follows either adjoining leg,
+    // including extension where the previous elbow is still on the path.
+    for label in &mut candidate.labels {
+        let p = label.position;
+        if label.sheet_id == sheet
+            && label.power.is_none()
+            && !crate::bus::indexed(&label.name)
+            && ((p == a && index > 0) || (p == b && index + 2 < rail.vertices.len()))
+            && touches(&path, p)
+            && !candidate
+                .junctions
+                .iter()
+                .any(|j| j.sheet_id == sheet && j.position == p)
+            && !state
+                .schematic
+                .wires
+                .iter()
+                .any(|w| w.sheet_id == sheet && w.id != wire_id && touches(&w.vertices, p))
+        {
+            label.position = segment.project(p);
+            ids.push(label.id);
+        }
+    }
     for (id, sheet_id, position) in candidate
         .labels
         .iter_mut()

@@ -3998,18 +3998,16 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
             );
             if self.tab.is_schematic() {
                 if let Some((wire_id, vertex)) = self.wire_vertex_drag {
-                    if let Some(wire) = state
-                        .schematic
-                        .wires
-                        .iter_mut()
-                        .find(|wire| wire.id == wire_id)
+                    if let Some(wire) = state.schematic.wires.iter().find(|wire| wire.id == wire_id)
                         && let Ok(path) = eda_engine::commands::orthogonal_wire_vertex_path(
                             &wire.vertices,
                             vertex,
                             position,
                         )
+                        && let Err(error) =
+                            eda_engine::schematic_selection::reshape_wire(&mut state, wire_id, path)
                     {
-                        wire.vertices = path;
+                        rejected_wire_drag = Some((position, error));
                     }
                 } else if let Some((wire_id, segment_index)) = self.wire_segment_drag {
                     if let Err(error) = eda_engine::commands::move_schematic_wire_segment(
