@@ -437,6 +437,9 @@ pub enum Command {
         part: Box<crate::library::LibraryPart>,
         previous: Option<String>,
     },
+    GenerateFootprints {
+        tables: Vec<String>,
+    },
     PutGeneric {
         spec: Box<crate::generic::Spec>,
         target: crate::generic::Target,
@@ -3246,6 +3249,9 @@ pub(crate) fn apply_with_options(
             crate::library::authoring::prepare_save(state, &part, previous.as_deref())
                 .map_err(|e| EngineError::LibraryImport(e.to_string()))?;
             apply(state, Command::ImportLibraryPart { part })
+        }
+        Command::GenerateFootprints { tables } => {
+            crate::generic::batch::apply_batch(state, &tables)
         }
         Command::PutGeneric { spec, target } => crate::generic::put(state, *spec, target),
         Command::ImportLibraryPart { part } => {

@@ -1451,3 +1451,12 @@ Linux, 2026-12-18 · [Altium footprint wizard](https://www.altium.com/documentat
 - **Interaction.** Linux X11/Xvfb, disposable Bus Demo. Components → Resistor → Package from dimensions → Axial → Produce 3D / STEP model. Scrolled over preview, dragged to rotate, compared 2D, ISO and Front with pad markers, placed R1 by click, Esc, Save All, reopened and inspected Configure Generic. The 3D preview retained the case and leads. Standalone export tested through the engine and MCP. Native file chooser, PCB panel export gesture, alternate menu/context and shortcut paths, Windows, macOS and live Altium comparison unverified.
 
 Formatting, locked workspace build, all-target Clippy with warnings denied, workspace tests (551 passed, 19 ignored), MCP smoke and Atlas checks passed.
+
+### P4 project footprint batches
+
+Linux, 2026-12-18 · [Altium PCB Libraries](https://www.altium.com/documentation/altium-designer/components-libraries/file-based-libraries/pcb) · [Scope and CSV format](parametric-packaging.md#footprints-batch-generator--p4)
+
+- **Design result.** All eleven native templates yielded fifteen footprints matching single-package generation, with unchanged schematic and PCB. Native save/reopen preserved the library. Repeating the same batch reused all fifteen. A placed capacitor reused its generated footprint. Tests exercised undo, quoted CSV, duplicate rows, invalid dimensions, conflicting names and atomic rejection. MCP previewed and generated a mixed four-output batch and confirmed reuse. The Atlas exposes the same templates. Existing disposable KiCad import tests passed. No new PCB primitive or KiCad batch metadata is involved.
+- **Interaction.** Linux X11/Xvfb, disposable Bus Demo copy. Tools → Footprints Batch Generator → Add template → chip calculated → Preview → Generate → Save All. Reopened and verified all three densities showed reuse with Generate disabled. Duplicated a row and entered a nonzero surface tail. Preview highlighted the invalid row and prevented generation. Corrected Below face to zero, generated three 3D variants alongside the three originals, used toolbar Undo, Redo and Save All. Reopened and previewed both sets again with no new variants. Tested Escape. Native file pickers, alternate menu and keyboard entry, other platforms and live Altium comparison remain unverified. Separate library destinations, Excel and drag/drop remain open.
+
+Formatting, locked build, Clippy with warnings denied, locked workspace tests (553 passed, 19 ignored), MCP and Chromium Atlas checks passed.

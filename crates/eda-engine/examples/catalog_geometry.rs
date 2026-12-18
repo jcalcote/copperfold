@@ -79,7 +79,7 @@ fn main() -> anyhow::Result<()> {
     }
     println!(
         "{}",
-        json!({"families":families,"patterns":patterns,"guides":guides,"packages":packages,"radial":radial,"physical":physical,"sizing":sizing,"models":models})
+        json!({"families":families,"patterns":patterns,"guides":guides,"packages":packages,"radial":radial,"physical":physical,"sizing":sizing,"models":models,"batch":eda_engine::generic::batch::templates()})
     );
     Ok(())
 }

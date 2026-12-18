@@ -407,6 +407,13 @@ def main():
         generated = call("eda.generic_preview", {"spec":dict(family["spec"],physical=recipe),"include_step":True})["generated_model"]
         assert generated["solids"] == 9 and generated["step"].startswith("ISO-10303-21;")
         assert abs(generated["bounds_mm"][1][2]-1.75)<.00001
+        templates = call("eda.footprint_batch_preview", {})["templates"]
+        tables = [templates["soic_calc"], templates["radial"]]
+        plan = call("eda.footprint_batch_preview", {"tables": tables})
+        assert (plan["created"], plan["errors"]) == (4, 0), plan
+        updated = variant_call("eda.footprint_batch_generate", updated["project_revision"], tables=tables)
+        assert updated["error_code"] is None, updated
+        assert call("eda.footprint_batch_preview", {"tables": tables})["created"] == 0
         short, tall, wide = row["physical_presets"]
         short["body"] = tall["body"] = {"below_face_um":3000}
         can = dict(row["spec"], physical=short, value="470uF")

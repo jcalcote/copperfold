@@ -2597,3 +2597,111 @@ fn generated_body_is_optional_and_custom_copy_freezes_step() {
     let m = eda_engine::mechanical::package_model(f.details.physical.as_ref().unwrap()).unwrap();
     close_bounds(m.bounds(), [[-5.38, -1.25, -3.], [5.38, 1.25, 2.5]]);
 }
+
+#[test]
+fn batch_templates_reuse_wizard_and_reopen() {
+    use generic::batch::*;
+    let mut engine = Engine::new(fixture::empty_project("batch"));
+    let templates = templates();
+    assert_eq!(templates.len(), 11);
+    let tables: Vec<_> = templates.into_values().collect();
+    let plan = preview(engine.snapshot(), &tables).unwrap();
+    for row in &plan.rows {
+        assert_ne!(row.status, "error", "{}", row.message);
+    }
+    assert_eq!(plan.created, 15);
+    for fp in &plan.footprints {
+        let recipe = &fp.details.physical.as_ref().unwrap().recipe;
+        assert_eq!(fp, &generic::physical::generate(recipe).unwrap());
+    }
+    let before = engine.snapshot().clone();
+    let transaction = engine
+        .execute(
+            engine.revision(),
+            Command::GenerateFootprints {
+                tables: tables.clone(),
+            },
+        )
+        .unwrap();
+    assert_eq!(engine.snapshot().schematic, before.schematic);
+    assert_eq!(engine.snapshot().pcb, before.pcb);
+    let d = tempfile::tempdir().unwrap();
+    let path = d.path().join("batch.edaproj");
+    save_all(&path, engine.snapshot()).unwrap();
+    let loaded = load_project(&path).unwrap();
+    assert_eq!(loaded.footprints, engine.snapshot().footprints);
+    let next = preview(&loaded, &tables).unwrap();
+    assert_eq!(next.created, 0);
+    assert!(next.rows.iter().all(|r| r.status == "reuse"));
+    engine
+        .execute(
+            engine.revision(),
+            Command::Undo {
+                transaction_id: transaction.transaction_id.unwrap(),
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        engine.snapshot().footprints.footprints,
+        before.footprints.footprints
+    );
+    let mut reused = Engine::new(loaded);
+    let mut spec = generic::search("electro")
+        .into_iter()
+        .find(|s| s.family == "electro")
+        .unwrap();
+    spec.physical = Some(Box::new(eda_model::physical::Recipe::examples()[0].clone()));
+    let id = spec.footprint().unwrap().id;
+    add(&mut reused, spec, "C1");
+    assert_eq!(
+        reused
+            .snapshot()
+            .footprints
+            .footprints
+            .iter()
+            .filter(|p| p.id == id)
+            .count(),
+        1
+    );
+}
+#[test]
+fn batch_conflicts_and_recovery() {
+    use generic::batch::*;
+    let mut e = Engine::new(fixture::empty_project("reject"));
+    let t = &templates()["radial"];
+    let valid = t.replace("Radial", "\"Can, blue\"");
+    let mut tables = vec![
+        valid.clone(),
+        valid.clone(),
+        valid.replace(",600,", ",800,"),
+    ];
+    let plan = preview(e.snapshot(), &tables).unwrap();
+    assert_eq!(plan.rows[0].status, "create");
+    assert_eq!(plan.rows[1].status, "reuse");
+    assert_eq!(
+        plan.rows[2].status, "error",
+        "{} {valid}",
+        plan.rows[2].message
+    );
+    let revision = e.revision();
+    assert!(
+        e.execute(
+            revision,
+            Command::GenerateFootprints {
+                tables: tables.clone()
+            }
+        )
+        .is_err()
+    );
+    assert_eq!(e.revision(), revision);
+    tables[2] = tables[2].replace("blue", "green");
+    assert_eq!(preview(e.snapshot(), &tables).unwrap().created, 2);
+    for bad in [
+        t.replace("diameter.", "pitch."),
+        t.replace("10000", "100.0"),
+        t.replace("5000", "0"),
+        String::new(),
+    ] {
+        assert!(preview(e.snapshot(), &[bad]).unwrap().errors > 0);
+    }
+}

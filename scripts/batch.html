@@ -1,0 +1,23 @@
+<details style="margin:16px 4vw;background:white;border-radius:10px;padding:14px 18px">
+<summary style="cursor:pointer;font-weight:600;color:#245e83">Footprints Batch Generator · CSV templates</summary>
+<p>Open the CSV in a spreadsheet, duplicate the sample row and enter drawing measurements in µm. Keep the header. Import with Tools → Footprints Batch Generator → Add Files.</p>
+<label>Package <select id="batchKind"></select></label>
+<button id="batchSave">Download CSV</button>
+<pre style="overflow:auto;padding:1em;background:#eef2f5" id="batchCsv"></pre>
+<p>Use <b>all</b> for three calculated density levels or enter most, nominal or least. Leave below_face_um blank for the envelope alone. Check the example dimensions before use.</p>
+</details>
+<script>
+(()=>{
+ const tables=/*TABLES*/, kinds=document.querySelector('#batchKind'), csv=document.querySelector('#batchCsv');
+ for(const key of Object.keys(tables)) kinds.add(new Option(key.replace('_',' '),key));
+ kinds.onchange=()=>{csv.textContent=tables[kinds.value]};
+ kinds.onchange();
+ document.querySelector('#batchSave').onclick=()=>{
+   const link=document.createElement('a');
+   link.href=URL.createObjectURL(new Blob([csv.textContent],{type:'text/csv'}));
+   link.download=kinds.value+'.csv';
+   link.click();
+   setTimeout(()=>URL.revokeObjectURL(link.href),1000);
+ };
+})();
+</script>

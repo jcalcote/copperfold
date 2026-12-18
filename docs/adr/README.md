@@ -69,3 +69,4 @@ Each dated ADR records a decision, its reason, consequences, and the specificati
 | [0063](0063-physical-package-recipes.md) | Freeze physical package recipes, lands and envelopes per footprint revision. |
 | [0064](0064-calculated-surface-lands.md) | Preserve calculated surface land inputs, override status and applied geometry per footprint. |
 | [0065](0065-generated-package-bodies.md) | Generate local package solids from a project-owned recipe and preserve explicit STEP overrides. |
+| [0066](0066-footprint-batches.md) | Preview and apply project footprint batches as one library change. |

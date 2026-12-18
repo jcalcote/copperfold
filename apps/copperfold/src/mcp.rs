@@ -495,6 +495,15 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
     if tool == "eda.pcb_resolve_gate_swap" {
         properties.insert("back_annotate".into(), json!({"type":"boolean"}));
     }
+    if matches!(
+        tool,
+        "eda.footprint_batch_preview" | "eda.footprint_batch_generate"
+    ) {
+        properties.insert(
+            "tables".into(),
+            json!({"type":"array","items":{"type":"string"},"minItems":1,"maxItems":256}),
+        );
+    }
     if tool == "eda.generic_preview" {
         properties.insert("include_step".into(),json!({"type":"boolean","description":"Include standalone STEP text for a generated physical package."}));
         properties.insert("spec".into(), json!({"type":"object"}));
@@ -660,6 +669,8 @@ fn definitions() -> Vec<Tool> {
         ("eda.schematic_swap_package_units","Exchange the physical slots of two interchangeable placed gates.",vec!["expected_revision","first","second"]),
         ("eda.schematic_set_component_unit","Change a placed unit to another available unit within its package.",vec!["expected_revision","component_id","symbol_id"]),
         ("eda.schematic_set_symbol_mode","Change only the display mode of a supported generic instance. Use inherit, ansi or iec.",vec!["expected_revision","component_id","mode"]),
+        ("eda.footprint_batch_preview","Omit tables for CSV templates. Otherwise supply one CSV string per table in integer micrometres. Set calculation.density to all, most, nominal or least. Blank below_face_um disables generated solids. Reports create, reuse, linked STEP and error per output.",vec![]),
+        ("eda.footprint_batch_generate","Generate previewed CSV tables in the project footprint library as one transaction. Existing variants are preserved. Errors block all changes.",vec!["expected_revision","tables"]),
         ("eda.generic_preview","Preview a generic spec without placing. Use spec.physical from physical_presets or calculation_example (chip/SOIC). Set spec.physical.body to {below_face_um:3000} for through-hole or {below_face_um:0} for SMD. include_step=true requests STEP text. review.sizing reports calculated and applied dimensions in µm. Use optional component_id for substitution checks. Optional spec.arrays overrides the package geometry. Supply rows, columns, pitch_x_um, pitch_y_um and other fields from array_preset in generic_search. For guided layouts use a single guided_presets entry as the first and only array. Returns symbol and footprint in native units.",vec!["spec"]),
         ("eda.generic_search","Search offline families by query (empty for all). Returns editable spec, ordered pin names and package choices. Supported families include physical_presets and a calculation_example in micrometres. Set calculation.density to most, nominal or least.",vec!["query"]),
  ("eda.schematic_put_generic","Place or edit a generic spec from eda.generic_search. target action place requires sheet_id, position, designator, optional rotation, mirrored and cut_wire. Action edit requires component_id. spec.mode is inherit, ansi or iec. Explicit ratings.reviewed confirms value, package and pin map.",vec!["expected_revision","spec","target"]),
@@ -886,6 +897,13 @@ impl EdaMcp {
  let out=if let Some(raw)=args.remove("spec"){let spec=serde_json::from_value(raw).map_err(|e|e.to_string())?;json!({"part":packages::generate(&spec).map_err(|e|e.to_string())?})}else{json!({"presets":packages::FAMILIES.map(|f|f.preset())})};
  return Ok(CallToolResult::structured(out))
  },
+ "eda.footprint_batch_preview"=>{
+ use eda_engine::generic::batch;
+ let Some(raw)=args.remove("tables") else{return Ok(CallToolResult::structured(json!({"templates":batch::templates()})))};
+ let tables:Vec<String>=serde_json::from_value(raw).map_err(|e|e.to_string())?;
+ let plan=batch::preview(&self.client.snapshot().map_err(|e|e.to_string())?,&tables).map_err(|e|e.to_string())?;
+ return Ok(CallToolResult::structured(json!(plan)))
+ },
  "eda.generic_preview"=>{
     let spec:eda_engine::generic::Spec=serde_json::from_value(args.remove("spec").ok_or("missing spec")?).map_err(|e|e.to_string())?;
     spec.validate().map_err(|e|e.to_string())?;
@@ -1032,6 +1050,7 @@ impl EdaMcp {
             }
             _ => {
                 let command_name = match name {
+                    "eda.footprint_batch_generate"=>"generate_footprints",
                     "eda.variant_create"=>"create_variant",
                     "eda.variant_edit"=>"edit_variant",
                     "eda.variant_set_paste"=>"set_variant_paste",

@@ -58,6 +58,7 @@ mod batch;
 mod copper;
 mod designators;
 mod documents;
+mod footprint_batch;
 mod guided;
 mod layer_sets;
 mod layout_tools;
@@ -467,6 +468,7 @@ pub struct DesktopApp {
     speed: Option<timing::Editor>,
     signal_edit: Option<signal_tools::Edit>,
     layout_tools: Option<layout_tools::Layout>,
+    footprint_batch: Option<footprint_batch::Dialog>,
     package_wizard: Option<layout_tools::Wizard>,
     route_edit: Option<route_edit::Edit>,
     radius_mm: f64,
@@ -731,6 +733,7 @@ impl DesktopApp {
             speed: None,
             signal_edit: None,
             layout_tools: None,
+            footprint_batch: None,
             package_wizard: None,
             route_edit: None,
             radius_mm: 0.5,
@@ -1778,6 +1781,7 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                 });
             }
             ui.menu_button("Tools", |ui| {
+ if active && self.component_editor.is_none() && ui.button("Footprints Batch Generator…").clicked(){self.footprint_batch=Some(Default::default());ui.close();}
  if active && self.component_editor.is_none() && ui.button("Footprint Wizard…").clicked(){self.package_wizard=Some(layout_tools::Wizard(eda_engine::library::packages::Family::Bga.preset(),String::new()));ui.close();}
  if active&&(self.tab==Tab::Pcb||self.tab.is_schematic()){self.signal_button(ui,signal_tools::Page::Swap,"Configure Pin Swapping…");}
  if active&&self.tab==Tab::Pcb{ui.menu_button("Via Stitching / Shielding",|ui|{
@@ -5654,6 +5658,7 @@ impl DesktopApp {
             || self.speed.is_some()
             || self.signal_edit.is_some()
             || self.layout_tools.is_some()
+            || self.footprint_batch.is_some()
             || self.package_wizard.is_some()
             || self.route_edit.is_some()
             || self.unlock_copper.is_some()
@@ -6179,6 +6184,7 @@ impl eframe::App for DesktopApp {
         self.signal_dialog(ui.ctx());
         self.layout_dialog(ui.ctx());
         self.package_dialog(ui.ctx());
+        self.footprint_batch_dialog(ui.ctx());
         self.route_edit_dialog(ui.ctx());
         self.size_dialog(ui.ctx());
         self.unlock_dialog(ui.ctx());

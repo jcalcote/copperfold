@@ -26,6 +26,14 @@ def main():
     const select = document.getElementById('stock');
     const check = (condition, label) => {if (!condition) throw Error(label)};
     document.querySelector('button[onclick*="pcb"]').click();
+    const batch=document.querySelector('#batchKind');
+    check(batch.options.length===11,'batch templates');
+    for(const key of ['radial','chip_calc','soic_calc']){
+        batch.value=key; batch.onchange();
+        const csv=document.querySelector('#batchCsv').textContent;
+        check(csv.startsWith('package_v1,') && csv.includes('\\n'+key+','),'CSV '+key);
+        check(csv.includes(',all,')===(key!=='radial'),'density defaults');
+    }
     const can=document.getElementById('canSize'), result=document.getElementById('canResult');
     for(const [i,word] of ['Fits','Height','Neighbor'].entries()){
       can.selectedIndex=i; can.onchange();
