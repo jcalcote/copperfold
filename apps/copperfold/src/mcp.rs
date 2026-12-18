@@ -522,6 +522,11 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
             properties.insert("component_id".into(), json!({"type":"string"}));
         }
     }
+    if tool == "eda.datasheet_dimensions" {
+        properties.insert("spec".into(), json!({"type":"object"}));
+        properties.insert("component_id".into(), json!({"type":"string"}));
+        properties.insert("evidence".into(),json!({"type":"object","required":["document","drawing","page","unit","table"],"properties":{"document":{"type":"string"},"revision":{"type":"string"},"drawing":{"type":"string"},"page":{"type":"integer","minimum":1},"unit":{"enum":["mm","mil","in","um","µm"]},"table":{"type":"string"}}}));
+    }
     if tool == "eda.active_bom" {
         properties.insert(
             "boards".into(),
@@ -701,6 +706,7 @@ fn definitions() -> Vec<Tool> {
         ("eda.library_capture_revision","Return a portable generic revision from a spec or placed component_id. Supply both to derive an updated draft.",vec![]),
         ("eda.library_compare_revision","Validate an entry and compare against optional component_id before applying.",vec!["entry"]),
         ("eda.library_use_revision","Apply a reviewed library entry using the same place/edit target as eda.schematic_put_generic. Choices require local approval.",vec!["expected_revision","entry","target"]),
+        ("eda.datasheet_dimensions","Read-only. Pass a generic spec with physical package for field names. Map relevant datasheet rows into evidence.table, one field = nominal, field = nominal ± tolerance or field = min nominal max per line, - for missing. Identify document, drawing, page, unit and optional revision. Returns unconfirmed draft, retained fields and fit review. Inspect against source before placing.",vec!["spec"]),
         ("eda.active_bom","Read current output variant, sourcing choices, compatibility blockers, recommended orders and CSV for optional boards count. Choices use zero-based indices. Prices in millionths.",vec![]),
         ("eda.edit_solutions","Edit an ActiveBOM design_id. Save with edit={action:save,index:null,choice:{part:{manufacturer,mpn,document,value,package,ratings,pin_map_checked,fit_checked},project_only:false,offers:[{supplier,order_code}]}}. Set index to replace. Approve separately after human review. Prefer moves an approved choice first.",vec!["expected_revision","design_id","edit"]),
         ("eda.generic_preview","Preview a generic spec without placing. Use spec.physical from physical_presets or calculation_example (chip/SOIC). Set spec.physical.body to {below_face_um:3000} for through-hole or {below_face_um:0} for SMD. include_step=true requests STEP text. review.sizing reports calculated and applied dimensions in µm. Use optional component_id for substitution checks. Optional spec.arrays overrides the package geometry. Supply rows, columns, pitch_x_um, pitch_y_um and other fields from array_preset in generic_search. For guided layouts use a single guided_presets entry as the first and only array. Returns symbol and footprint in native units.",vec!["spec"]),
@@ -950,6 +956,16 @@ impl EdaMcp {
  json!({"changes":entry.compare(&s,id).map_err(|e|e.to_string())?})
  };
  return Ok(CallToolResult::structured(out))
+ },
+ "eda.datasheet_dimensions"=>{
+ use eda_engine::generic::{evidence,physical};
+ let spec=serde_json::from_value(args.remove("spec").ok_or("Missing spec")?).map_err(|e|e.to_string())?;
+ let Some(raw)=args.remove("evidence") else{return Ok(CallToolResult::structured(json!({"fields":evidence::keys(&spec).map_err(|e|e.to_string())?})))};
+ let evidence=serde_json::from_value(raw).map_err(|e|e.to_string())?;
+ let proposal=evidence::propose(&spec,&evidence).map_err(|e|format!("{e:#}"))?;
+ let id=args.contains_key("component_id").then(||arg_id(&args,"component_id")).transpose()?;
+ let review=physical::review(&self.client.snapshot().map_err(|e|e.to_string())?,id,&proposal.spec).map_err(|e|e.to_string())?;
+ return Ok(CallToolResult::structured(json!({"proposal":proposal,"review":review})))
  },
  "eda.active_bom"=>{
  let boards=match args.get("boards"){None=>1,Some(v)=>v.as_u64().filter(|n|(1..=1_000_000).contains(n)).ok_or("Invalid board count")? as u32};

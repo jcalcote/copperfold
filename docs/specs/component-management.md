@@ -36,3 +36,20 @@ Use **Configure Generic → Save new revision** to write a new .edarev file. Kee
 Each entry carries one generic specification, reusable manufacturer candidates, a lineage UUID, sequence, parent digest, and a digest of the generated models. On first adoption the family and pin topology must be compatible. Linked instances require a direct successor. Save from a linked instance or loaded revision to derive the next revision. A content hash guards against accidental changes and generator drift. It does not authenticate authorship. The project retains the applied geometry if a library disappears. Supplier offers, project-only links, approval stamps and review confirmations stay local. Existing manufacturer associations take priority on merge. Review new candidates in ActiveBOM. An unlinked generic can adopt its exported revision by opening it and applying. Saving a file alone does not change its link.
 
 This path covers generic recipes. Existing custom .edapart editing and third-party models remain separate. Linked STEP or edited footprint differences block portable capture. No hosted permissions, cross-project push, automatic merging or silent migration. MCP exposes eda.library_capture_revision, eda.library_compare_revision and eda.library_use_revision. File I/O remains with the calling client.
+
+## P9 · Drawing evidence
+
+In a physical generic choose **Review datasheet dimensions**. Identify document, revision if known, drawing, page and units. Paste the relevant table rows after mapping the drawing's symbols to the listed field names. For example, with millimetres selected:
+
+```
+diameter = 9.5 9.8 10
+height = 12 ± 0.5
+pitch = 5
+lead = - 0.55 0.6
+```
+
+**Preview dimensions** reports before and after limits and identifies untouched fields. Check every retained default. **Use in draft** replaces all three limits of each mapped dimension and clears ordering and review. Inspect package fit and preview as usual. Apply or Place commits. Esc cancels. Each changed dimension stores the document, page, drawing, source row and unit, marked unconfirmed. Copperfold conservatively tags these mapped rows as agent evidence even when pasted by hand. Do not treat them as approved artwork.
+
+For agent-assisted extraction call **eda.datasheet_dimensions** with a physical spec to discover field names. Inspect the relevant page of the user-provided or independently acquired datasheet. Map only unambiguous rows. Preserve min, nominal and max and use a dash for a blank cell. Do not infer standoff, tolerances, drill or pin functions. Submit the spec with evidence containing document, optional revision, page, drawing, unit and table. Include component_id for placed fit review. Return the proposal and uncertainties for inspection before normal generic placement or revision capture. No PDF upload or model subscription is required by Copperfold. The agent reads the document. Copperfold parses the mapped table, not arbitrary PDF layouts.
+
+Use one unit per proposal (mm, µm, mil or in). Lower limits round down, upper limits round up and nominals round to nearest µm. Mixed units, duplicate keys, unsupported dimensions, negative, unordered or excessive values and invalid generated geometry require correction. The workflow neither certifies the source nor changes the project during preview.

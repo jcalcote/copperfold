@@ -1,3 +1,4 @@
+mod evidence;
 mod physical;
 use super::*;
 use eda_engine::component_library::Entry;
@@ -41,6 +42,7 @@ pub(super) struct Browser {
     library_status: String,
     filter: String,
     entry: Option<Entry>,
+    evidence: evidence::Import,
     pending_entry: Option<Entry>,
     summary: Vec<String>,
     draft: Option<Spec>,
@@ -57,6 +59,7 @@ pub(super) struct Browser {
 impl Browser {
     pub(super) fn edit(&mut self, spec: Spec, id: Option<Id>) {
         self.entry = None;
+        self.evidence = Default::default();
         self.summary.clear();
         self.reselected_order = false;
         self.review = None;
@@ -159,6 +162,7 @@ impl DesktopApp {
                 if self.offline.entry.as_ref().is_some_and(|e|e.spec!=spec){ui.colored_label(Color32::ORANGE,"Changed draft · applying as a local edit without importing library choices.");}
                 mode(ui, &mut spec, self.preferences.iec_symbols);
                 let before = spec.clone();
+                self.offline.evidence.show(ui,&mut spec);
                 ui.horizontal(|ui| {
                     ui.label("Value");
                     ui.add(egui::TextEdit::singleline(&mut spec.value).desired_width(128.));

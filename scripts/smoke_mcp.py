@@ -418,6 +418,12 @@ def main():
         short["body"] = tall["body"] = {"below_face_um":3000}
         can = dict(row["spec"], physical=short, value="470uF")
         can["ratings"]["voltage_mv"] = 25000
+        assert "diameter" in call("eda.datasheet_dimensions", {"spec":can})["fields"]
+        mapped = call("eda.datasheet_dimensions", {"spec":can,"evidence":dict(
+            document="Test drawing", page=3, drawing="A", unit="mm",table="height = 12 ± 0.5")})
+        dim = mapped["proposal"]["spec"]["physical"]["housing"]["height"]
+        assert dim["max_um"] == 12500 and dim["source"]["method"] == "agent" and not dim["source"]["confirmed"]
+        assert "diameter" in mapped["proposal"]["unchanged"]
         placed_can = variant_call("eda.schematic_put_generic", updated["project_revision"], spec=can,
                                   target=dict(action="place", sheet_id=part["sheet_id"],
                                               position=dict(anchor, x="125"), designator="C72"))

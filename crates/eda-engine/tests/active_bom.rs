@@ -261,3 +261,142 @@ fn portable_revisions_are_local_and_require_fresh_approval() {
     );
     assert!(dest.snapshot().pcb.components.is_empty());
 }
+
+#[test]
+fn evidence_maps_limits_without_silent_confirmation() {
+    use eda_engine::generic::{self, evidence::*};
+    use eda_model::physical::{Housing, Origin};
+    let mut spec = generic::family("electro").unwrap().draft();
+    spec.physical = Some(Box::new(eda_model::physical::Recipe::radial(10000, 12500)));
+    spec.ratings.reviewed = true;
+    spec.ratings.manufacturer = "Old".into();
+    spec.ratings.mpn = "Old-1".into();
+    let mut evidence = Evidence {
+        document: "Test drawing".into(),
+        page: 2,
+        drawing: "Case A".into(),
+        revision: "B".into(),
+        unit: "mm".into(),
+        table: "diameter = 9.75 ± .25\nheight = - | 12 | 12.5\npitch = 5".into(),
+    };
+    let mapped = propose(&spec, &evidence).unwrap();
+    assert_eq!(mapped.unchanged, ["lead", "standoff"]);
+    assert!(
+        spec.ratings.reviewed
+            && !mapped.spec.ratings.reviewed
+            && mapped.spec.ratings.mpn.is_empty()
+    );
+    let Housing::RadialCan(h) = &mapped.spec.physical.as_ref().unwrap().housing else {
+        panic!()
+    };
+    assert_eq!(
+        (h.diameter.min_um, h.diameter.max_um),
+        (Some(9500), Some(10000))
+    );
+    let source = h.height.source.as_ref().unwrap();
+    assert_eq!(source.page, Some(2));
+    assert_eq!(source.method, Origin::Agent);
+    assert!(!source.confirmed);
+    assert_eq!(h.lead.source, None);
+    for bad in [
+        "",
+        "pitch = 1 2",
+        "pitch = 3 2 1",
+        "D = 5",
+        "height = - - -",
+        "pitch = 5\npitch = 6",
+        "lead = 2 +/- 3",
+        "height = 1e20",
+        "height = 1,25",
+    ] {
+        evidence.table = bad.into();
+        assert!(propose(&spec, &evidence).is_err(), "{bad}");
+    }
+    evidence.unit = "mil".into();
+    evidence.table = "height = 400.1 401 401.1".into();
+    let mapped = propose(&spec, &evidence).unwrap();
+    let Housing::RadialCan(c) = &mapped.spec.physical.as_ref().unwrap().housing else {
+        panic!()
+    };
+    assert_eq!(
+        (c.height.min_um, c.height.nominal_um, c.height.max_um),
+        (Some(10162), Some(10185), Some(10188))
+    );
+    evidence.unit = "mm".into();
+    evidence.table = "width = 1.5 1.6 1.7".into();
+    let mut chip = generic::family("r").unwrap().draft();
+    chip.physical =
+        generic::physical::calculation_example(generic::family("r").unwrap()).map(Box::new);
+    let mapped = propose(&chip, &evidence).unwrap();
+    let mut measured = mapped.spec.footprint().unwrap();
+    let original = chip.footprint().unwrap();
+    assert_ne!(measured.id, original.id);
+    for (a, b) in measured.pads.iter_mut().zip(&original.pads) {
+        a.id = b.id;
+    }
+    assert_eq!(measured.pads, original.pads);
+}
+#[test]
+fn variants_do_not_order_unfitted_or_different_value() {
+    use eda_model::project::{AssemblyVariant, PartVariation};
+    let (mut e, id, c) = example();
+    run(&mut e, id, save(None, c));
+    run(&mut e, id, Edit::Approve { index: 0 });
+    let mut state = e.snapshot().clone();
+    let r = state
+        .schematic
+        .components
+        .iter()
+        .find(|c| c.designator == "R1")
+        .unwrap()
+        .id;
+    let v = Id::new_v4();
+    state.manifest.variants.insert(
+        v,
+        AssemblyVariant {
+            name: "No resistor".into(),
+            description: String::new(),
+            vary_paste: false,
+            parts: [(
+                r,
+                PartVariation {
+                    not_fitted: true,
+                    comment: None,
+                },
+            )]
+            .into(),
+        },
+    );
+    state.output_job.variant_id = Some(v);
+    assert!(!bom::procurement(&state, 20).contains("Part-01"));
+    let part = state
+        .manifest
+        .variants
+        .get_mut(&v)
+        .unwrap()
+        .parts
+        .get_mut(&r)
+        .unwrap();
+    part.not_fitted = false;
+    part.comment = Some("22k".into());
+    assert!(!bom::procurement(&state, 20).contains("Part-01"));
+    state.output_job.variant_id = None;
+    assert!(bom::procurement(&state, 20).contains("Part-01"));
+    let fp = state
+        .schematic
+        .components
+        .iter()
+        .find(|c| c.id == r)
+        .unwrap()
+        .footprint_id
+        .unwrap();
+    state
+        .footprints
+        .footprints
+        .iter_mut()
+        .find(|p| p.id == fp)
+        .unwrap()
+        .pads[0]
+        .width += 1;
+    assert!(!bom::procurement(&state, 20).contains("Part-01"));
+}

@@ -2,6 +2,7 @@
 //! requirements are persisted. Search and preview never touch project state.
 mod arrays;
 pub mod batch;
+pub mod evidence;
 mod guides;
 pub use eda_model::schematic::PackageGuide;
 pub use guides::{follow_pitch, guide_examples, guide_name, guides};

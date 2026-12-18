@@ -1474,3 +1474,10 @@ Linux X11/Xvfb 2026-12-18 · [Component acquisition and revision references](com
 
 - **Design result.** Tests transferred a capacitor between independent native projects. The destination retained its candidate, omitted the project link, price and approval, reopened offline, and accepted only the direct successor for the taller can. A modified file and an old revision were rejected. MCP captured, compared and applied a 470 µF revision on a disposable Power IO copy.
 - **Interaction.** Used Components → Component revisions, entered a temporary library folder, clicked Refresh and opened the resulting file. Inspected revision 1, drawing reference, size and candidate. Clicked Place, clicked the schematic to create C4, pressed Esc and used Save All. The red placeholder required local review. Native file pickers, alternate keys and desktop revision update unverified. Custom and vendor library migration remains open.
+
+### P9 · Datasheet-assisted generic configuration
+
+Linux X11/Xvfb 2026-12-18 · [Acquisition reference and Copperfold extension](component-management.md#p9--drawing-evidence).
+
+- **Design result.** Tested tolerance expansion, outward rounding of mil limits, unconfirmed provenance, retained fields, ordering invalidation and malformed rows. Equivalent chip measurements preserve pad geometry while creating fresh recipe IDs. MCP mapped a height tolerance on a disposable project and checked source metadata.
+- **Interaction.** Reopened disposable Power IO with the P7 capacitor. Selected C4 → Properties → Configure Generic → Review datasheet dimensions. Entered fixture source and drawing, previewed height = 14 mm, inspected retained fields, used the draft and verified the Local source and 14.00 height. Applied and saved. No live Altium comparison, remote PDF acquisition, Windows or macOS test.
