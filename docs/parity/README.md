@@ -1,6 +1,6 @@
 # Altium workflow parity inventory
 
-Permanent inventory · 2026-12-18 · [Roadmap and 1.0 criteria](../plans/road-to-1.0.md)
+Permanent inventory · 2026-12-18 · [Permanent 1.0 release criterion](../adr/0068-permanent-release-criterion.md) · [Roadmap](../plans/road-to-1.0.md)
 
 The inventory answers which Altium tasks Copperfold must support and what remains. The initial audit is pending. Earlier informal coverage estimates are unsuitable as a baseline.
 

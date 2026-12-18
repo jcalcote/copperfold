@@ -6,6 +6,8 @@
 
 **Permanent design principle.** Follow Altium’s engineering domain model and user workflows wherever practical. Substitute independent infrastructure for proprietary services while preserving the relationships, terminology and interactions that Altium users expect. [ADR 0067](../adr/0067-independent-component-infrastructure.md)
 
+**[Permanent 1.0 release criterion](../adr/0068-permanent-release-criterion.md).** An experienced Altium Designer user must be able to complete and revise a conventional professional single-board design through manufacturing release in Copperfold without missing fundamental capabilities, extensive retraining or reliance on another EDA application.
+
 [Roadmap to 1.0](../plans/road-to-1.0.md) · [Altium workflow parity inventory](../parity/README.md)
 
 ## Overview

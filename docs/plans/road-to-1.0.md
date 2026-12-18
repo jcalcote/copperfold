@@ -2,13 +2,15 @@
 
 Proposed sequence · 2026-12-18 · Starting point [0.6.0 P10](../specs/component-management.md#p10--cross-project-acceptance)
 
-## What 1.0 means
+## Permanent release criterion for 1.0
+
+Accepted in [ADR 0068](../adr/0068-permanent-release-criterion.md).
 
 An experienced Altium Designer user should be able to undertake a conventional professional single-board electronics project in Copperfold, from initial schematic capture through manufacturing release and subsequent engineering revisions, without encountering a missing fundamental capability, requiring extensive retraining or depending on another EDA application to complete the work.
 
 Target broad Altium coverage and a familiar experience. Follow the [permanent design principle](../adr/0067-independent-component-infrastructure.md) when a proprietary service needs an independent counterpart. A user should still recognize the engineering objects, commands, feedback and recovery steps.
 
-Version numbers describe successive releases. After 0.9.0 comes 0.10.0. Insert or reorder development releases as evidence warrants. Only meeting the acceptance criteria below warrants 1.0.0.
+Version numbers describe successive releases. After 0.9.0 comes 0.10.0. Insert or reorder development releases as evidence warrants. Use the proposed checks below to gather evidence for the permanent criterion.
 
 ## Next steps, in order
 

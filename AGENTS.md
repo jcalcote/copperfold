@@ -4,6 +4,8 @@ This repository builds **Copperfold**, an **Altium Designer clone**. The reposit
 
 **Permanent design principle.** Follow Altium’s engineering domain model and user workflows wherever practical. Substitute independent infrastructure for proprietary services while preserving the relationships, terminology and interactions that Altium users expect. [ADR 0067](docs/adr/0067-independent-component-infrastructure.md)
 
+**[Permanent 1.0 release criterion](docs/adr/0068-permanent-release-criterion.md).** An experienced Altium Designer user must be able to complete and revise a conventional professional single-board design through manufacturing release in Copperfold without missing fundamental capabilities, extensive retraining or reliance on another EDA application.
+
 ## Decision rule
 
 - Before deciding a product function, workflow, menu, shortcut, interaction, feedback, or recovery behavior, inspect current Altium documentation or authorized observed behavior. Use Altium as the default reference. Record the source and date in the relevant specification or workflow matrix.

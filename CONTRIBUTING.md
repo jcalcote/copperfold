@@ -4,6 +4,8 @@ Copperfold is an **Altium Designer clone**. The goal is for an experienced Altiu
 
 **Permanent design principle.** Follow Altium’s engineering domain model and user workflows wherever practical. Substitute independent infrastructure for proprietary services while preserving the relationships, terminology and interactions that Altium users expect. [ADR 0067](docs/adr/0067-independent-component-infrastructure.md)
 
+**[Permanent 1.0 release criterion](docs/adr/0068-permanent-release-criterion.md).** An experienced Altium Designer user must be able to complete and revise a conventional professional single-board design through manufacturing release in Copperfold without missing fundamental capabilities, extensive retraining or reliance on another EDA application.
+
 ## Choosing behavior
 
 1. **Start with the Altium task.** Describe what the designer is trying to do and check the relevant Copperfold specification and workflow-matrix entry. Look up the behavior in public Altium Designer documentation. Record the source URL and date alongside the relevant spec or matrix row. [Specifications](docs/specs/README.md) · [Workflow matrix](docs/specs/workflow-matrix.md)
