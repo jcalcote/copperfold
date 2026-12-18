@@ -99,6 +99,16 @@ def main():
         shutil.copyfile(ROOT / f"docs/releases/{version}.md", stage / "Release notes.md")
         subprocess.run([sys.executable, ROOT / "scripts/generic_catalog.py",
                         stage / "Generic Components.html"], check=True)
+        # Generate outside staging so session metadata cannot enter the archive.
+        with tempfile.TemporaryDirectory() as tmp_bus:
+            source = Path(tmp_bus) / "demo"
+            subprocess.run(["cargo", "run", "--locked", "-q", "-p", "eda-engine",
+                            "--example", "bus_reference", "--", source], cwd=ROOT, check=True)
+            dest = stage / "Bus Demo"
+            dest.mkdir()
+            for document in source.glob("*.eda*"):
+                if document.is_file():
+                    shutil.copyfile(document, dest / document.name)
         rc = stage / "Generic RC"
         rc.mkdir()
         for name_rc in ("rc.edaproj", "rc.edasim", "Sheet1.edasch", "PCB1.edapcb",

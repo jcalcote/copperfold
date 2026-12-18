@@ -1,6 +1,6 @@
 # PCB workflows for 0.5.0
 
-The goal is for a designer to carry a board from schematic changes through routing, revisions, checks and manufacturing without having to switch tools. This is the PCB work programme for 0.5.0. The [footprint wizard work](footprint-wizards.md#050-continuation) continues alongside it. A release number alone does not establish equivalence.
+The goal is for a designer to carry a board from schematic changes through routing, revisions, checks and manufacturing without having to switch tools. This is the PCB work programme for 0.5.0. The [footprint wizard work](footprint-wizards.md#050-cutoff-and-follow-up) continues alongside it. A release number alone does not establish equivalence.
 
 ## How to close a gap
 

@@ -1,6 +1,6 @@
-# Parametric footprint wizards · 0.4.0 and 0.5.0
+# Parametric footprint wizards · 0.4.0 through 0.6.0
 
-M1, M2 and M3a implemented and locally verified on Linux, 2026-12-16. Continue with M3b in 0.5.0. Check off a row only after recording evidence in the [workflow matrix](../specs/workflow-matrix.md). If a row misses the 0.4.0 cutoff, move it to the front of 0.5.0 with its remaining checks. Release notes describe verified behavior only.
+M1, M2 and M3a implemented and locally verified on Linux, 2026-12-16. The 0.5.0 cutoff below records the M3b subset. Next, implement [parametric component packaging](../specs/parametric-packaging.md) in 0.6.0. Check off a row only after recording evidence in the [workflow matrix](../specs/workflow-matrix.md). If a row misses the 0.4.0 cutoff, move it to the front of 0.5.0 with its remaining checks. Release notes describe verified behavior only.
 
 ## Starting point
 
@@ -36,15 +36,18 @@ Public documentation reviewed 2026-12-16. [Creating a PCB footprint](https://www
 
 Each family should collect only relevant dimensions, preview the complete footprint and allow correction before placement. Preserve **Components → Generic Components → Footprint Wizard** and **Properties → Configure Generic**. Include these families in the offline atlas. See the [guided patterns](../specs/generic-library.md#guided-patterns) for behavior and limitations.
 
-## 0.5.0 continuation
+## 0.5.0 cutoff and follow-up
+
+2026-12-17 · Ship the verified M3b subset in W08-35. Carry remaining M3b work, M4 and M5 into the next planning cycle. The package starters are editable nominal geometry. There is no IPC compliance claim.
 
 ### M3b · Remaining package families and library entry
 
 2026-12-17 · [W08-35](../specs/workflow-matrix.md#w08-35) covers eight starting patterns, editable dimensions, omitted grid sites, slots, stencil windows, upper-left numbering checks, atlas examples and project library creation. Remaining items below include staggered patterns, leadless carriers, edge connectors, full asymmetric geometry checks and standalone library context access.
 
-- [ ] Finish any carried-over rows above. Add SOT and DPAK, then QFP, QFN and DFN with appropriate exposed-pad options.
-- [ ] Add BGA, PGA and LGA, including staggered variants where applicable. Cover edge connectors and leadless chip carriers. Test a deliberately asymmetric example per family to catch mirrored numbering.
-- [ ] Add the PCB footprint library editor's **Tools → Footprint Wizard** and matching context entry. Verify creation without a schematic instance, naming, destination, cancel and reuse. Track remaining differences against Altium's pattern list.
+- [x] Provide SOT, DPAK, QFP, QFN, DFN, BGA, PGA and LGA starting patterns and project library creation.
+- [ ] Complete the remaining exposed-pad variants and verify the additional package options.
+- [ ] Complete staggered variants where applicable. Cover edge connectors and leadless chip carriers. Test a deliberately asymmetric example per family to catch mirrored numbering.
+- [ ] Verify the matching context entry for **Tools → Footprint Wizard**. Verify creation without a schematic instance, naming, destination, cancel and reuse. Track remaining differences against Altium's pattern list.
 
 ### M4 · IPC land-pattern calculations
 

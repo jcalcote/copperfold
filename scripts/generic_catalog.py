@@ -3,6 +3,7 @@ import json
 import re
 import subprocess
 import sys
+import tomllib
 from html import escape
 from pathlib import Path
 
@@ -141,7 +142,8 @@ def render(data):
     wizard = (ROOT / "scripts/array_wizard.html").read_text(encoding="utf8")
     guides = {g["label"]: g["array"] for g in data["guides"]}
     wizard = wizard.replace("/*GUIDES*/", json.dumps(guides))
-    return (HTML.replace("<!--rows-->", "\n".join(rows))
+    version = tomllib.loads((ROOT / "Cargo.toml").read_text())["workspace"]["package"]["version"]
+    return (HTML.replace("<!--version-->", escape(version)).replace("<!--rows-->", "\n".join(rows))
             .replace("<!--wizard-->", wizard.replace("/*PRESETS*/", json.dumps(presets))))
 
 
@@ -169,7 +171,7 @@ footer details::details-content{content-visibility:visible}}
 @media print{body{background:white;print-color-adjust:exact}header,nav{display:none}main{grid-template-columns:1fr 1fr;margin:0;gap:0}
 article{height:68mm;padding:6px;border:1px solid #ddd}svg{height:34mm}h2{font-size:14px;margin:2px}small,b,p,footer{font-size:10px}a{padding:0}p,footer{margin-top:3px}}
 </style>
-<header><strong>COPPERFOLD / 0.4.0</strong><h1>Generic component atlas</h1>
+<header><strong>COPPERFOLD / <!--version--></strong><h1>Generic component atlas</h1>
 Compare both drawings or inspect the shared symbol. Select a package below a symbol to see its pads.
 Diagrams fit each panel independently. Verify nominal dimensions and pin order before manufacture.</header>
 <nav><input id="filter" placeholder="Filter by family or package"> <button onclick="show('')">All</button>

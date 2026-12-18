@@ -51,6 +51,8 @@ jobs:
           "${{ runner.temp }}/cam/bin/python" scripts/verify_timing.py
           "${{ runner.temp }}/cam/bin/python" scripts/verify_copper.py
           "${{ runner.temp }}/cam/bin/python" scripts/verify_planning.py
+          "${{ runner.temp }}/cam/bin/python" scripts/verify_signals.py
+          "${{ runner.temp }}/cam/bin/python" scripts/verify_layout.py
           "${{ runner.temp }}/cam/bin/python" scripts/verify_variant_release.py
       - uses: actions/setup-python@v5
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'

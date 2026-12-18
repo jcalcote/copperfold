@@ -10,10 +10,9 @@ Copperfold follows Altium Designer’s editing conventions. It uses its own proj
 
 ![Power IO in split view, with its schematic on the left and the routed two-layer PCB on the right](docs/images/desktop/power-io.png)
 
-## Which version should I try?
+## What’s in the download?
 
-- **[0.4.0 developer preview](https://github.com/jcalcote/copperfold/releases/tag/v0.4.0)** is the current download. It includes a simulator, worked examples, 97 offline component families, 61 footprint presets and ten footprint guides. [Release notes](docs/releases/0.4.0.md)
-- **`main`** includes unreleased work toward 0.5.0. Build from source for schematic buses, multilayer boards, guided and automatic routing, differential pairs and length tuning. The [screenshots](docs/images/desktop/README.md) show `main`.
+[0.5.0 developer preview](https://github.com/jcalcote/copperfold/releases/tag/v0.5.0) adds schematic buses, multilayer boards, guided and automatic routing, differential pairs and length tuning. The download includes ngspice, four example projects and an offline catalog with 97 component families. [Release notes](docs/releases/0.5.0.md) · [Screenshots](docs/images/desktop/README.md)
 
 ## Get started
 
@@ -25,6 +24,7 @@ Choose **New Project…** to start from scratch. The location you select is the 
 
 | To try… | Open in the extracted folder |
 | --- | --- |
+| Routing four signals across a four-layer board | **Bus Demo/bus.edaproj** |
 | A completed two-layer board | **Power IO/power_io.edaproj** |
 | A small LED circuit | **Catalog Power IO/design.edaproj** |
 | An AC simulation | **Generic RC/rc.edaproj** |
@@ -63,9 +63,9 @@ During placement or routing, press **Tab** over the canvas to pause for Properti
 
 To build a board yourself, follow the [illustrated Logic Light walkthrough](docs/verification/logic-light/README.md). It covers placing five parts, wiring, routing a via, and generating a bill of materials and fabrication files.
 
-## Try buses and routing on main
+## Try buses and routing
 
-Generate a disposable four-layer project with two connectors and a child sheet. Choose a directory that doesn’t already exist.
+Open **Bus Demo/bus.edaproj** from a writable copy of the download. To generate the same four-layer example from source, choose a directory that doesn’t already exist.
 
 ```sh
 cargo run --locked -p eda-engine --example bus_reference -- bus-demo
@@ -107,7 +107,7 @@ Open **Components** and search for `20k tht`, `4k7 0603`, `100nF`, `555` or `nan
 
 To reproduce the header, search for `header`, select **Pin header**, open **Footprint Wizard** and choose **Pattern → Pin header**. Set five columns and two rows. **Edit as arrays** exposes individual banks, circular placement, missing sites and custom numbering. Check dimensions and pin order against the actual part drawing.
 
-[Visual catalog](docs/verification/0.4.0/generic-atlas.pdf) · [Footprint dimensions](docs/verification/0.4.0/footprints.md) · [Generic library and wizard](docs/specs/generic-library.md)
+[0.4.0 visual catalog](docs/verification/0.4.0/generic-atlas.pdf) · [Footprint dimensions](docs/verification/0.4.0/footprints.md) · [Generic library and wizard](docs/specs/generic-library.md)
 
 | Starting point | Where to look |
 | --- | --- |
@@ -123,7 +123,7 @@ To reproduce the header, search for `header`, select **Pin header**, open **Foot
 
 Choose **File → Import Wizard** and select a modern `.kicad_pro` with its matching schematic and board. Review the proposed files, connectivity comparison, manufacturing notices and optional repairs. **Finish** creates a new Copperfold project. Select **Schematics only** to start with an empty board.
 
-Repeated child sheets share an editor and retain their physical references. On `main`, inspect imported multilayer stackups in **Design → Layer Stack Manager**. Indexed buses are supported, while grouped buses and aliases remain outside the import profile. [Supported designs and limitations](docs/specs/kicad-project-import.md)
+Repeated child sheets share an editor and retain their physical references. Inspect imported multilayer stackups in **Design → Layer Stack Manager**. Indexed buses are supported, while grouped buses and aliases remain outside the import profile. [Supported designs and limitations](docs/specs/kicad-project-import.md)
 
 ## Check a design and generate outputs
 

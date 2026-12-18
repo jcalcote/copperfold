@@ -53,6 +53,8 @@ def verify(archive):
         assert abs(volts["values"][30] - 0.84673) < 0.00001
         print("Bundled ngspice passed the Power IO AC sweep.")
         atlas = (folder / "Generic Components.html").read_text(encoding="utf8")
+        version = (folder / "BUILD.txt").read_text().split()[1].split("-")[0]
+        assert f"COPPERFOLD / {version}<" in atlas
         catalog = Atlas()
         catalog.feed(atlas)
         catalog.close()
@@ -76,13 +78,26 @@ def verify(archive):
                     assert reply["result"] == [], (design, action, reply)
                 if action == "eco":
                     assert reply["result"]["rows"] == [], (design, reply)
+        # This example deliberately starts unrouted. Require exactly four opens.
+        for action in ("erc", "save", "eco", "drc"):
+            raw = subprocess.check_output(
+                [exe, "cli", "Bus Demo/bus.edaproj", action], cwd=folder, timeout=45)
+            reply = json.loads(raw)
+            assert reply["error_code"] is None, reply
+            if action == "drc":
+                assert [f["rule_id"] for f in reply["result"]] == ["DRC_UNROUTED"] * 4, reply
+            if action == "erc":
+                assert not reply["result"], reply
+            if action == "eco":
+                assert not reply["result"]["rows"], reply
+        print("Bus Demo reopened with four open connections, clean ERC and empty ECO.")
         cam = folder / "rc-outputs"
         result = json.loads(subprocess.check_output(
             [exe, "cli", rc, "export", cam], cwd=folder, timeout=45))
         assert result["error_code"] is None, result
         for filename in ("top_copper.gbr", "plated.drl", "output_manifest.json"):
             assert (cam / filename).stat().st_size > 0
-    print("All three packaged designs passed ERC, DRC, save and reopen with an empty ECO.")
+    print("All three pre-routed designs passed ERC, DRC, save and reopen with an empty ECO.")
 
 
 if __name__ == "__main__":
