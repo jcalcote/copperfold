@@ -728,3 +728,44 @@ fn port_drag_respects_style_boundaries_and_disabled_record_merging() {
         assert_eq!(wires[1].vertices, [p(6, 0), p(6, 6), p(16, 6)]);
     }
 }
+
+#[test]
+fn vertical_wire_group_uses_ordered_lanes_with_mixed_drawing_directions() {
+    let mut s = sheet();
+    let mut ids = Vec::new();
+    for i in 0..5 {
+        let a = p(4 * i, 0);
+        let b = p(4 * i, 30);
+        if i % 2 == 0 {
+            wire(&mut s, a, b);
+        } else {
+            wire(&mut s, b, a);
+        }
+        ids.push(label(&mut s, b));
+    }
+    let mut e = Engine::new(s);
+    for dx in [2, 4, 7, -14] {
+        ids.reverse();
+        e.execute(e.revision(), drag(&ids, dx, 0)).unwrap();
+        let bends: Vec<_> = e
+            .snapshot()
+            .schematic
+            .wires
+            .iter()
+            .map(|w| {
+                assert_eq!(w.vertices.len(), 4);
+                assert_eq!(w.vertices[1].y, w.vertices[2].y);
+                w.vertices[1].y
+            })
+            .collect();
+        let diff = bends[1] - bends[0];
+        assert!(bends.windows(2).all(|w| w[1] - w[0] == diff));
+        assert_eq!(
+            diff.signum(),
+            match dx {
+                -14 => 1,
+                _ => -1,
+            }
+        );
+    }
+}

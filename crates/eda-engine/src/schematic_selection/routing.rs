@@ -417,6 +417,125 @@ struct Run {
     end: Option<[bool; 2]>,
 }
 
+/// Plan parallel elastic spans together before any one wire claims the middle
+/// of the corridor. Work in (along, across) coordinates from moving pin to
+/// fixed tap, irrespective of the order in which the wire was drawn.
+fn parallel_bends(
+    runs: &[Run],
+    occupied: &mut Occupied,
+    target: &Schematic,
+    sheet: Id,
+    step: i64,
+) -> HashMap<usize, Vec<Point>> {
+    let mut groups = BTreeMap::new();
+    let mut planned = HashMap::new();
+    for r in runs {
+        let last = r.points.len() - 1;
+        let (a, b, axes, reverse) = match (r.start, r.end) {
+            (Some(axes), None) => (r.points[0], r.points[1], axes, false),
+            (None, Some(axes)) => (r.points[last], r.points[last - 1], axes, true),
+            _ => continue,
+        };
+        if axes[0] != axes[1]
+            || a.x == b.x
+            || a.y == b.y
+            || occupied.ports.contains_key(&a)
+            || occupied.ports.contains_key(&b)
+        {
+            continue;
+        }
+        let horizontal = axes[0];
+        let (pin, stop, across, shift) = if horizontal {
+            (a.x, b.x, a.y, a.y - b.y)
+        } else {
+            (a.y, b.y, a.x, a.x - b.x)
+        };
+        groups
+            .entry((horizontal, pin, stop > pin, shift))
+            .or_insert_with(Vec::new)
+            .push((across, stop, r.index, a, b, reverse));
+    }
+    let labels: HashMap<_, _> = target
+        .labels
+        .iter()
+        .filter(|l| l.sheet_id == sheet)
+        .map(|l| (l.position, l.name.chars().count() as i64 * 393_701))
+        .collect();
+    for ((horizontal, pin, forward, shift), mut spans) in groups {
+        if spans.len() < 2 {
+            continue;
+        }
+        spans.sort_by_key(|s| s.0);
+        let pitch = spans.windows(2).map(|s| s[1].0 - s[0].0).min().unwrap();
+        if pitch == 0 {
+            continue;
+        }
+        let mut low = i64::MIN;
+        let mut high = i64::MAX;
+        for &(_, stop, _, _, b, _) in &spans {
+            let reserve = if horizontal && !forward {
+                labels.get(&b).copied().unwrap_or(0)
+            } else {
+                0
+            };
+            low = low.max((pin.min(stop) + reserve).div_euclid(step) + 1);
+            high = high.min((pin.max(stop) - 1).div_euclid(step));
+        }
+        if high < low {
+            continue;
+        }
+        let count = spans.len() as i64;
+        // Even a nearly touching pair of turns reads as a short at page
+        // scale. Keep distinct lanes for every nonzero displacement.
+        let preferred = (pitch / 3).min(eda_model::stack::native_um(1500));
+        let spacing = (preferred / step).max(1).min((high - low) / (count - 1));
+        let descending = forward != (shift > 0);
+        // Shift or compress the entire staircase around an obstruction.
+        'search: for gap in [spacing, spacing / 2, 1] {
+            if gap == 0 || gap > spacing {
+                continue;
+            }
+            let last = high - (count - 1) * gap;
+            let center = low + (last - low) / 2;
+            for offset in [0, -1, 1, -2, 2, -3, 3, -4, 4, low - center, last - center] {
+                let start = center + offset;
+                if !(low..=last).contains(&start) {
+                    continue;
+                }
+                let mut paths = Vec::new();
+                for (i, &(_, _, index, a, b, reverse)) in spans.iter().enumerate() {
+                    let rank = if descending {
+                        count - 1 - i as i64
+                    } else {
+                        i as i64
+                    };
+                    let lane = (start + rank * gap) * step;
+                    let mut path = if horizontal {
+                        vec![a, Point::new(lane, a.y), Point::new(lane, b.y), b]
+                    } else {
+                        vec![a, Point::new(a.x, lane), Point::new(b.x, lane), b]
+                    };
+                    if !occupied.clear(&path) || occupied.through_body(&path) {
+                        break;
+                    }
+                    if reverse {
+                        path.reverse()
+                    }
+                    paths.push((index, path));
+                }
+                if paths.len() == spans.len() {
+                    for (index, path) in paths {
+                        occupied.reserve(&path);
+                        planned.insert(index, path);
+                    }
+                    break 'search;
+                }
+            }
+        }
+    }
+    planned
+}
+
 pub(super) fn reflow(
     original: &ProjectState,
     target: &mut Schematic,
@@ -557,6 +676,7 @@ pub(super) fn reflow(
         occupied.points.insert(run.points[0]);
         occupied.points.insert(*run.points.last().unwrap());
     }
+    let mut planned = parallel_bends(&runs, &mut occupied, target, sheet, step);
     // Short spans have fewer possible lanes. Reserve them first. Break ties
     // geometrically, independently of random UUIDs and selection order.
     runs.sort_by_key(|r| {
@@ -565,6 +685,11 @@ pub(super) fn reflow(
         (distance(a, b), a.x, a.y, b.x, b.y)
     });
     for run in runs {
+        let mut route = |a, b, axes| {
+            planned
+                .remove(&run.index)
+                .unwrap_or_else(|| occupied.route(a, b, axes, step))
+        };
         let p = run.points;
         let last = p.len() - 1;
         let result = if last == 1 {
@@ -578,19 +703,19 @@ pub(super) fn reflow(
                 retired.insert(id);
                 continue;
             }
-            occupied.route(p[0], p[1], run.start.or(run.end), step)
+            route(p[0], p[1], run.start.or(run.end))
         } else {
             // The middle of this wire may contain arbitrary authored geometry.
             let split = if run.end.is_some() { last } else { p.len() };
             let mut path = if let Some(axes) = run.start {
-                let mut head = occupied.route(p[0], p[1], Some(axes), step);
+                let mut head = route(p[0], p[1], Some(axes));
                 occupied.join_at_node(&mut head, &p[2..split]);
                 head
             } else {
                 p[..split].to_vec()
             };
             if let Some(axes) = run.end {
-                let tail = occupied.route(p[last - 1], p[last], Some(axes), step);
+                let tail = route(p[last - 1], p[last], Some(axes));
                 occupied.join_at_node(&mut path, &tail[1..]);
             }
             path

@@ -339,3 +339,52 @@ fn original_demo_vertical_trunk_returns_to_one_segment() {
     }
     assert_eq!(s.schematic.sheets[0].buses, original);
 }
+
+#[test]
+fn connector_bends_stagger_and_reverse_as_a_group() {
+    for side in [0, 1] {
+        let mut s = fixture::local();
+        let part = s.schematic.components[side].clone();
+        let original = s.schematic.clone();
+        for dy in [
+            196_850, 1_200_000, 1_999_999, 2_000_000, 2_400_000, 6_200_000, -2_400_000, -1_200_000,
+            0,
+        ] {
+            eda_engine::commands::move_schematic_component_with_grid(
+                &mut s,
+                part.id,
+                Point::new(part.position.x, part.position.y + dy),
+                0,
+                196850,
+            )
+            .unwrap();
+            let mut bends = Vec::new();
+            for w in &s.schematic.wires[4 * side..4 * side + 4] {
+                if dy == 0 {
+                    assert_eq!(w.vertices.len(), 2);
+                    continue;
+                }
+                assert_eq!(w.vertices.len(), 4);
+                assert_eq!(w.vertices[1].x, w.vertices[2].x);
+                bends.push(w.vertices[1].x);
+            }
+            if dy != 0 {
+                let gap = bends[1] - bends[0];
+                assert!(
+                    bends.windows(2).all(|p| p[1] - p[0] == gap),
+                    "{side} {dy} {bends:?}"
+                );
+                assert!(gap.abs() >= 196_850);
+                assert_eq!(
+                    gap.signum(),
+                    if side == 0 { dy.signum() } else { -dy.signum() },
+                    "{bends:?}"
+                );
+            }
+            assert_eq!(s.schematic.labels, original.labels);
+            assert_eq!(s.schematic.sheets[0].buses, original.sheets[0].buses);
+            assert!(checks::erc(&s).is_empty());
+        }
+        assert_eq!(s.schematic.wires, original.wires);
+    }
+}

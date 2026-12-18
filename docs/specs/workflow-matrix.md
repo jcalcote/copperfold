@@ -79,6 +79,11 @@ Initial reference review, 2026-12-04. The prior desktop supported component alig
 - **Design result.** Generated fresh projects. Engine regressions check visible lead geometry, four independent two-pin nets, connector and trunk return drags, five successive sheet placements with save/reopen, the original vertical trunk, and an older extension chain ending at a tee. No existing projects are rewritten.
 - **Interaction.** On disposable desktop copies, zoomed with Page Up and dragged Receiver by its body five times. The fifth drop left one bend. In the single-sheet example checked visible numbered connector leads, paired diagonal entries and range label. Dragged J1, J2 and the trunk. Ctrl+S, close and CLI reopen on both produced empty ERC and ECO. Large vertical offsets can still cause avoidable scalar crossings. No claim of automatic repair of old loops or general segment editing. Context alternatives and other platforms unverified for this pass.
 
+**Parallel wire drag · Linux X11 · 2026-12-17.** [Interaction reference and spacing policy](ui.md#parallel-leads-during-connected-drag--2026-12-17).
+
+- **Design result.** Engine tests moved J1 and J2 separately through small offsets, one native unit below pitch, exact pitch, larger offsets, reversal and alignment. Checked uniform bend spacing, order, original straight paths, fixed labels and bus entries, and clean ERC. Five vertical ordinary wires drawn in alternate directions also kept ordered bends. Power IO J3 label-clearance and grid regressions passed.
+- **Interaction.** On a disposable single-sheet Bus Demo, zoomed with Page Up, dragged both connector bodies down near one pitch, then back past alignment. Both sides showed separate, evenly spaced turns in opposite order after reversal. Ctrl+S and CLI reopen yielded clean ERC and no ECO changes. This addresses the earlier scalar crossings for aligned parallel groups. Constrained paths that cannot share a corridor still use individual routing. Alternate move commands, other platforms and a live Altium comparison remain unverified.
+
 ### W06-01
 
 **Split and merge a routed net** · **Verified on Linux**, 2026-12-04.
