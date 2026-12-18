@@ -273,7 +273,7 @@ Linux CI compares the reference row sets, registry, engine literals, live scenar
 | `Polygon` | `voids thermal_angle relief surface pattern id name zone layer outline priority shelved clearance gap width spokes pads vias neck remove_dead min_area` |
 | `Schematic` | `id revision sheets components wires junctions labels bindings` |
 | `Footprint` | `details paste_artwork mask_artwork keepouts holes process_windows legend id name pads` |
-| `FootprintDetails` | `drawings assembly courtyard pad_arrays step slots copper top_legend` |
+| `FootprintDetails` | `drawings assembly courtyard pad_arrays physical step slots copper top_legend` |
 | `FootprintPad` | `clearance paste_expansion zone_connect thermal_angle footprint_only corner_radius process mask_expansion id number position width height drill layer_mask shape` |
 | `PadShape` | `Rectangle RoundedRectangle Obround Circle` |
 | `Aperture` | `Land Closed Window` |
@@ -292,3 +292,5 @@ Linux CI compares the reference row sets, registry, engine literals, live scenar
 2026-12-16 · Assembly and courtyard paths are mechanical references. The wizard clips body silk to pad and hole envelopes. Board-level DRC uses axis-aligned courtyard envelopes as of 2026-12-17. `array_mechanical_artwork_isolated_in_cam` checks separation from electrical and drill outputs.
 
 2026-12-16 · Track and via locks restrict editing. Locked copper participates in the same DRC, connectivity checks and manufacturing outputs as unlocked copper. See [W08-12](workflow-matrix.md#w08-12) and `copper_locks`.
+
+2026-12-18 · `FootprintDetails.physical` stores a package recipe and drawing evidence. The recipe drives generation and fit review. Board checks and plots use the applied geometry. See [generic tests](../../crates/eda-engine/tests/generic.rs), especially `radial_checks_limits_drill_pitch_and_polarity`, `density_change_reaches_cam_only_after_reviewed_eco` and `physical_qfn_exports_windowed_paste_and_keeps_the_center_pad_electrical`. A successful generation does not certify mechanical fit or add a new board rule.

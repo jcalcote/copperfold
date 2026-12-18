@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Copperfold · Workflow parity</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f4f6f8;color:#192c41;font:15px/1.5 system-ui,sans-serif}
+header{background:#112538;color:white;border-top:5px solid #da8e59}
+main,header>div{max-width:1260px;margin:auto;padding:24px 3%}
+header a{color:#ffd1ab}
+h1,h2,p{margin:0 0 10px}h1{font-size:clamp(26px,4vw,39px);letter-spacing:-1px}h2{font-size:20px}
+header small{color:#efaf7d;letter-spacing:3px;font-weight:bold}
+a,button{color:#165c82}
+button{cursor:pointer;border:0;background:none;text-align:left;padding:0;font:inherit;font-weight:600}
+button:hover{text-decoration:underline}
+section{background:white;border:1px solid #dce3e7;padding:20px;margin-bottom:20px;border-radius:10px}
+#metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:14px}
+strong{font-size:30px;display:block;font-variant-numeric:tabular-nums}
+.muted,small{color:#536478;font-size:13px}
+#legend,form{display:flex;flex-wrap:wrap;gap:10px 16px;align-items:center}
+#legend span:before{background:var(--tone);content:'';display:inline-block;width:10px;height:10px;margin-right:5px;border-radius:2px}
+#topics{margin:18px 0;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(435px,100%),1fr));gap:14px 35px}
+.bar{display:flex;height:12px;background:#eef1f4;border-radius:4px;overflow:hidden;margin-top:4px}
+.topline{display:flex;justify-content:space-between;align-items:center;gap:7px}
+input,select{border:1px solid #acbdca;padding:8px;border-radius:5px;font:inherit;max-width:100%;background:white;color:inherit}
+form{margin-bottom:15px}input{flex:auto;min-width:140px}
+table{width:100%;border-collapse:collapse;text-align:left;font-size:14px}
+td,th{border-bottom:1px solid #e3e8eb;vertical-align:top;padding:10px 8px}th{background:#f3f6f8}
+td:first-child{min-width:180px;font-weight:600}td:last-child{min-width:185px}
+.scroll{overflow-x:auto}
+td a{display:inline-block;margin-right:7px}td small{display:block}
+.badge{font-weight:600;border-left:5px solid var(--tone);padding-left:6px}
+#activity{font-size:14px;margin-top:12px}
+@media(max-width:600px){section{padding:12px}body{font-size:14px}}
+</style>
+<header><div><small>COPPERFOLD &nbsp; / &nbsp; ENGINEERING</small>
+<h1>Workflow parity</h1>
+<p>Evidence for the 1.0 release decision · <a href="../docs/parity/README.md">Inventory</a> · <a href="../docs/plans/road-to-1.0.md">Roadmap</a> · <a href="../docs/verification/parity-baseline/README.md">Baseline notes</a></p>
+</div></header>
+<main>
+<section id="metrics"></section>
+<section><h2>Evidence by area</h2>
+<p class="muted">Each bar shows the status mix for all recorded tasks in that area. Select an area to inspect the evidence.</p>
+<div id="legend"></div><div id="topics"></div>
+<p class="muted">Verified covers the recorded scenario and platform. Qualified adds representative real-world use. Task counts do not measure the percentage of Altium implemented.</p>
+</section>
+<section><h2>Audit history</h2><div id="history" class="scroll"></div><div id="activity"></div></section>
+<section id="detail"><h2>Workflow evidence</h2>
+<form><input type="search" id="query" placeholder="Find a task, ID or gap" aria-label="Search">
+<select id="area" aria-label="Area"><option value="">All areas</option></select>
+<select id="scope" aria-label="Scope"><option value="">All scopes</option><option value="Yes">Required for 1.0</option><option>Undecided</option><option value="No">Optional</option></select>
+<select id="status" aria-label="Status"><option value="">All statuses</option><option value="open">Required, awaiting verification</option></select>
+<button type="reset">Reset filters</button></form>
+<p id="count" aria-live="polite"></p>
+<div class="scroll"><table><thead><tr><th>Task</th><th>Status</th><th>Required</th><th>Evidence</th><th>Scope and remaining work</th></tr></thead><tbody id="rows"></tbody></table></div>
+</section></main>
+<script>
+const [tasks, audits, states] = /*DATA*/;
+const $ = id=>document.getElementById(id);
+const entries=Object.entries(tasks), areas=[...new Set(entries.map(([,r])=>r.topic))];
+const colors=['#125440','#278570','#527aa9','#db8a40','#ab4050','#8d759e','#a9b6c2'];
+function add(parent,tag,text=''){
+ const e=document.createElement(tag); e.textContent=text; parent.append(e);return e;
+}
+const verified=s=>s==='Verified'||s==='Qualified';
+const required=entries.filter(([,r])=>r.scope==='Yes');
+const done=required.filter(([,r])=>verified(r.status)).length;
+for (const [value,label] of [[entries.length,'Recorded tasks'],[required.length,'Required for 1.0'],[done,'Required verified or qualified'],[required.length-done,'Required awaiting verification'],[entries.filter(([,r])=>r.scope==='Undecided').length,'Scope undecided']]){
+ const card=add($('metrics'),'div');add(card,'strong',value);add(card,'small',label);
+}
+for (const [i,state] of states.entries()){
+ add($('legend'),'span',state).style.setProperty('--tone',colors[i]);add($('status'),'option',state);
+}
+for (const topic of areas){
+ add($('area'),'option',topic);
+ const group=entries.filter(([,r])=>r.topic===topic), panel=add($('topics'),'div');
+ const top=add(panel,'div');top.className='topline';
+ add(top,'button',topic).onclick=()=>{form.reset();$('area').value=topic;render();$('detail').scrollIntoView()};
+ add(top,'small',group.length+' tasks');
+ const bar=add(panel,'div');bar.className='bar';
+ let summary=[];
+ states.forEach((state,i)=>{
+  const n=group.filter(([,r])=>r.status===state).length;
+  if(n){const seg=add(bar,'div');seg.style.background=colors[i];seg.style.flex=n;summary.push(state+' '+n)}
+ });
+ add(panel,'small',summary.join(' · '));
+}
+const current=Object.fromEntries(entries.map(([key,r])=>[key,[r.scope,r.status]]));
+const historyTable=add($('history'),'table');
+const headings=add(historyTable,'tr');
+for(const h of ['Review','Total','Required','Verified or qualified among required','Required still open','Undecided'])add(headings,'th',h);
+for(const [label,data] of [...audits,['Working tree',current]]){
+ const all=Object.values(data),must=all.filter(([scope])=>scope==='Yes');
+ const n=must.filter(([,state])=>verified(state)).length;
+ const line=add(historyTable,'tr');
+ for(const item of [label,all.length,must.length,n,must.length-n,all.filter(([s])=>s==='Undecided').length])add(line,'td',item);
+}
+const previous=audits.at(-1);
+if(previous){
+ const changes=entries.filter(([key])=>String(previous[1][key])!==String(current[key]));
+ $('activity').textContent=changes.length?'Changes since '+previous[0]:'No scope or status changes since '+previous[0]+'.';
+ for(const [key] of changes)add($('activity'),'div',key+' · '+(previous[1][key]?.join(' / ')||'New')+' → '+current[key].join(' / '));
+}
+const form=document.querySelector('form');
+function render(){
+ $('rows').replaceChildren();
+ const state=$('status').value;
+ for(const [key,r] of entries){
+  if($('area').value && r.topic!==$('area').value || $('scope').value && r.scope!==$('scope').value)continue;
+  if(state==='open'?r.scope!=='Yes'||verified(r.status):state&&r.status!==state)continue;
+  if(![key,r.name,r.note,r.kind,r.topic].join(' ').toLowerCase().includes($('query').value.toLowerCase().trim()))continue;
+  const tr=add($('rows'),'tr'), td=add(tr,'td');
+  add(td,'a',key).href='../docs/parity/'+r.file; add(td,'div',r.name);add(td,'small',r.topic);
+  const status=add(tr,'td'),badge=add(status,'span',r.status);badge.className='badge';
+  badge.style.setProperty('--tone',colors[states.indexOf(r.status)]);add(status,'small',r.kind);
+  add(tr,'td',r.scope);
+  const refs=add(tr,'td');
+  for(const [label,list] of [['Reference',r.source],['Design',r.design],['Interaction',r.interaction]]){
+   const group=add(refs,'div');add(group,'small',label);
+   for(const [name,href] of list)add(group,'a',name).href=href;
+   if(!list.length)add(group,'span','Unverified');
+  }
+  add(tr,'td',r.note);
+ }
+ $('count').textContent=$('rows').children.length+' of '+entries.length+' tasks';
+}
+form.oninput=render;form.onreset=()=>queueMicrotask(render);form.onsubmit=e=>e.preventDefault();render();
+</script>
+</html>

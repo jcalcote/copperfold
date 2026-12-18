@@ -2,7 +2,7 @@
 
 [Parity inventory](README.md) · [Roadmap](../plans/road-to-1.0.md) · [Reference policy](../specs/reference-provenance.md)
 
-**ENV · Initial chapter audit pending.** Proposed review window — 0.14.0.
+**ENV · Baseline review 2026-12-18. Scope limited to the tasks below.** Proposed review window — 0.14.0.
 
 ## Starting points
 
@@ -13,7 +13,10 @@
 
 | ID and user task | Altium source and date | Required for 1.0 | Status | Counterpart | Design evidence | Interaction evidence | Gap, next release or deferral reason |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| ENV-001 Arrange and restore docked panels | Pending | Undecided | Unassessed | — | — | — | Initial audit |
-| ENV-002 Change document focus in a split view | Pending | Undecided | Unassessed | — | — | — | Initial audit |
-| ENV-003 Recover from an interrupted editing command | Pending | Undecided | Unassessed | — | — | — | Initial audit |
-| ENV-004 Customize shortcuts and restore defaults | Pending | Undecided | Unassessed | — | — | — | Initial audit |
+| ENV-001 Arrange and restore docked panels | [AD](https://www.altium.com/documentation/altium-designer/design-environment) 2026-12-18 | Yes | Verified | Native | [Walkthrough](../verification/paired-editors/README.md) | [Walkthrough](../verification/paired-editors/README.md) | Properties moved between docks and restored after restart. Two edge docks tested. |
+| ENV-002 Change document focus in a split view | [AD](https://www.altium.com/documentation/altium-designer/design-environment) 2026-12-18 | Yes | Verified | Native | [Walkthrough](../verification/paired-editors/README.md) | [Walkthrough](../verification/paired-editors/README.md) | Two panes and divider tested. Floating windows outside scope. |
+| ENV-003 Recover from an interrupted editing command | [AD](https://www.altium.com/documentation/altium-designer/pcb/routing/interactive) [AD2](https://www.altium.com/documentation/altium-designer/schematic/placement-editing-techniques) 2026-12-18 | Yes | Partial | Native | [Tests](../../crates/eda-engine/tests/route_edit.rs) | [Walkthrough](../verification/paired-editors/README.md) | Esc and paused placement exercised. Audit cancellation across modal edits. |
+| ENV-004 Customize shortcuts and restore defaults | [AD](https://www.altium.com/documentation/altium-designer/shortcut-keys) 2026-12-18 | Undecided | Absent | — | [Desktop](../../apps/copperfold/src/desktop/ui/preferences.rs) | Unverified | No general shortcut editor found. Inventory default bindings separately. |
+| ENV-005 Cross-probe a schematic pin and PCB pad | [AD](https://www.altium.com/documentation/altium-designer/sch-pcb/cross-probing-selecting) 2026-12-18 | Yes | Verified | Native | [Walkthrough](../verification/paired-editors/README.md) | [Walkthrough](../verification/paired-editors/README.md) | Power IO J3 probed both ways with applied binding. |
+| ENV-006 Find similar objects and edit a selection | [AD](https://www.altium.com/documentation/altium-designer/find-similar-objects-tools) 2026-12-18 | Yes | Partial | Native | [Desktop](../../apps/copperfold/src/desktop/ui/similar.rs) | [Walkthrough](../verification/power-io-test/README.md) | Check combined predicates and mixed values in both editors. |
+| ENV-007 Filter a design with a saved expression | [AD](https://www.altium.com/documentation/altium-designer/design-object-selection) 2026-12-18 | Yes | Partial | Native | [Tests](../../crates/eda-engine/tests/filter.rs) | [Walkthrough](../verification/power-io-test/README.md) | Power IO filter favorites exercised. Expand query language comparison. |

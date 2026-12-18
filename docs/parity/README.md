@@ -2,7 +2,7 @@
 
 Permanent inventory · 2026-12-18 · [Permanent 1.0 release criterion](../adr/0068-permanent-release-criterion.md) · [Roadmap](../plans/road-to-1.0.md)
 
-The inventory answers which Altium tasks Copperfold must support and what remains. The initial audit is pending. Earlier informal coverage estimates are unsuitable as a baseline.
+The inventory answers which Altium tasks Copperfold must support and what remains. The [first baseline](../verification/parity-baseline/README.md) reviews selected tasks across every topic. It identifies further areas to inventory. Earlier informal percentages are not comparable with these counts.
 
 ## Topic register
 
@@ -10,23 +10,35 @@ Each file owns its task IDs. Use the topic prefix and the next unused number, su
 
 | Topic | Prefix | Proposed review window | Chapter audit |
 | --- | --- | --- | --- |
-| [Design environment](design-environment.md) | ENV | 0.14.0 | Pending |
-| [Project management](project-management.md) | PRJ | 0.15.0 | Pending |
-| [Schematic editor](schematic-editor.md) | SCH | 0.8.0 | Pending |
-| [PCB editor](pcb-editor.md) | LAY | 0.11.0 | Pending |
-| [Component management](component-management.md) | CMP | 0.6.0 P11 | Pending |
-| [Design rules and constraints](design-rules.md) | RUL | 0.7.0 | Pending |
-| [Circuit simulation](simulation.md) | SIM | 0.12.0 | Pending |
-| [Manufacturing and assembly](manufacturing.md) | MFG | 0.10.0 | Pending |
-| [Technical documentation](documentation.md) | DOC | 0.9.0 | Pending |
-| [Mechanical integration](mechanical.md) | MEC | 0.15.0 | Pending |
-| [Design interoperability](interoperability.md) | IO | 0.13.0 | Pending |
-| [Collaboration and revision control](collaboration.md) | COL | 0.16.0 onward | Pending |
-| [Advanced systems](advanced-systems.md) | ADV | Specialist scope review | Pending |
+| [Design environment](design-environment.md) | ENV | 0.14.0 | Initial pass 2026-12-18 |
+| [Project management](project-management.md) | PRJ | 0.15.0 | Initial pass 2026-12-18 |
+| [Schematic editor](schematic-editor.md) | SCH | 0.8.0 | Initial pass 2026-12-18 |
+| [PCB editor](pcb-editor.md) | LAY | 0.11.0 | Initial pass 2026-12-18 |
+| [Component management](component-management.md) | CMP | 0.6.0 P11 | Initial pass 2026-12-18 |
+| [Design rules and constraints](design-rules.md) | RUL | 0.7.0 | Initial pass 2026-12-18 |
+| [Circuit simulation](simulation.md) | SIM | 0.12.0 | Initial pass 2026-12-18 |
+| [Manufacturing and assembly](manufacturing.md) | MFG | 0.10.0 | Initial pass 2026-12-18 |
+| [Technical documentation](documentation.md) | DOC | 0.9.0 | Initial pass 2026-12-18 |
+| [Mechanical integration](mechanical.md) | MEC | 0.15.0 | Initial pass 2026-12-18 |
+| [Design interoperability](interoperability.md) | IO | 0.13.0 | Initial pass 2026-12-18 |
+| [Collaboration and revision control](collaboration.md) | COL | 0.16.0 onward | Initial pass 2026-12-18 |
+| [Advanced systems](advanced-systems.md) | ADV | Specialist scope review | Initial pass 2026-12-18 |
 
-The initial rows are prompts for investigation. They do not assert Altium behavior, establish 1.0 requirements or measure Copperfold coverage. Replace Pending with a dated source during review. Update each chapter audit to In progress or Reviewed with the date and scope. Record subsequent changes when the reference evolves.
+## Reports and recurring reviews
 
-## Initial audit
+From the repository root, run `python3 scripts/parity.py` and open `target/parity.html` locally. The report uses local evidence and links to public references. It needs no network connection to display. Filter by area, status, scope or text. Click a task ID for its source inventory. Regenerate after editing. CI checks the inventory, including historical task IDs, dated sources and local links. Human review determines whether linked evidence is sufficient.
+
+| Review | When | What to record |
+| --- | --- | --- |
+| Baseline | Before P11 | Record current scope, evidence, gaps and unreviewed areas. |
+| Release | Before every release | Review changed tasks, ordinary follow-on edits, reported regressions and affected adjacent workflows. Reopen stale evidence. Compare the candidate with the previous snapshot. |
+| Comprehensive | Every three to four development releases, next around 0.9.0 or 0.10.0 | Revisit all public chapters, including new features, deferred areas and prior scope decisions. Update the roadmap and refresh evidence for critical workflows. |
+
+After reviewing the report, run `python3 scripts/parity.py --snapshot YYYY-MM-DD-label` with a dated release or audit label. Commit the new file in [history](history/) with the inventory and verification notes. Keep previous snapshots unchanged. Each preserves task IDs, scope and status. Git retains the corresponding source and evidence links. Compare the same IDs before interpreting changes in totals. A newly discovered requirement can increase the open count without any regression.
+
+The required denominator includes every **Yes** row. The verified count within it includes **Verified** and **Qualified**. Report other scopes separately. A required task can be incomplete or lack evidence. Neither passing tests alone nor the aggregate count satisfies [ADR 0068](../adr/0068-permanent-release-criterion.md). Scope assignments are working recommendations until reviewed for release.
+
+## Chapter review procedure
 
 1. Walk the [Altium Designer documentation](https://www.altium.com/documentation/altium-designer) by chapter under the [reference-use policy](../specs/reference-provenance.md). Record source URL, date and version when available.
 2. Expand the topic files as each area is audited. Cover design environment, project management, schematic editor, PCB editor, component management, design rules, simulation, manufacturing, documentation, mechanical integration, interoperability, collaboration and advanced systems.

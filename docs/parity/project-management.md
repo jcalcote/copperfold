@@ -2,7 +2,7 @@
 
 [Parity inventory](README.md) · [Roadmap](../plans/road-to-1.0.md) · [Reference policy](../specs/reference-provenance.md)
 
-**PRJ · Initial chapter audit pending.** Proposed review window — 0.15.0.
+**PRJ · Baseline review 2026-12-18. Scope limited to the tasks below.** Proposed review window — 0.15.0.
 
 ## Starting points
 
@@ -13,8 +13,10 @@
 
 | ID and user task | Altium source and date | Required for 1.0 | Status | Counterpart | Design evidence | Interaction evidence | Gap, next release or deferral reason |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| PRJ-001 Create a project and manage its documents | Pending | Undecided | Unassessed | — | — | — | Initial audit |
-| PRJ-002 Move a project with local dependencies | Pending | Undecided | Unassessed | — | — | — | Initial audit |
-| PRJ-003 Recover from an interrupted multi-document save | Pending | Undecided | Unassessed | — | — | — | Initial audit |
-| PRJ-004 Validate and selectively execute a schematic-to-PCB ECO | Pending | Undecided | Unassessed | — | — | — | Initial audit |
-| PRJ-005 Reopen a project from a previous release | Pending | Undecided | Unassessed | — | — | — | Initial audit |
+| PRJ-001 Create a project and manage its documents | [AD](https://www.altium.com/documentation/altium-designer/creating-projects-documents) 2026-12-18 | Yes | Partial | Native | [Spec](../specs/session.md) | [Walkthrough](../verification/document-selection/README.md) | Local creation and selective close. Verify adding and excluding arbitrary sources. |
+| PRJ-002 Move a project with local dependencies | [AD](https://www.altium.com/documentation/altium-designer/project-packager) 2026-12-18 | Yes | Partial | Alternative | [Matrix](../specs/workflow-matrix.md#i4--project-owned-component-data--2026-12-17) | Unverified | Imported local dependencies copied. Audit portable archive creation and missing paths. |
+| PRJ-003 Recover from an interrupted multi-document save | [AD](https://www.altium.com/documentation/altium-designer/saving-projects-documents) 2026-12-18 | Yes | Verified | Alternative | [Walkthrough](../verification/gate6/README.md) | [Walkthrough](../verification/gate6/README.md) | Per-document recovery on Linux with injected interruptions. Repeat on current builds and other platforms. |
+| PRJ-004 Validate and selectively execute a schematic-to-PCB ECO | [AD](https://www.altium.com/documentation/altium-designer/sch-pcb/keeping-synchronized) 2026-12-18 | Yes | Partial | Native | [Tests](../../crates/eda-engine/tests/net_change_eco.rs) | [Walkthrough](../verification/net-split-merge/README.md) | Row validation and split review work. Audit partial execution across dependent rows. |
+| PRJ-005 Reopen a project from a previous release | [AD](https://www.altium.com/documentation/altium-designer/saving-projects-documents) 2026-12-18 | Yes | Partial | Native | [Walkthrough](../verification/parity-baseline/README.md) | Unverified | Two shared fixtures across five tags. Need version-specific edited projects and desktop checks. |
+| PRJ-006 Add a test point to a routed design | [AD](https://www.altium.com/documentation/altium-designer/sch-pcb/keeping-synchronized) 2026-12-18 | Yes | Verified | Native | [Walkthrough](../verification/power-io-revision/README.md) | [Walkthrough](../verification/power-io-revision/README.md) | TP6 revision on Power IO. Verify equivalent alternate menu entries separately. |
+| PRJ-007 Navigate instances of a reused sheet | [AD](https://www.altium.com/documentation/altium-designer/sch-pcb/navigator-panel) 2026-12-18 | Yes | Partial | Native | [Desktop](../../apps/copperfold/src/desktop/ui/hierarchy.rs) | [Matrix](../specs/workflow-matrix.md#w03-03) | Explicit child channels supported. Expand nested instance checks. |

@@ -2,7 +2,7 @@
 
 [Parity inventory](README.md) · [Roadmap](../plans/road-to-1.0.md) · [Reference policy](../specs/reference-provenance.md)
 
-**IO · Initial chapter audit pending.** Proposed review window — 0.13.0.
+**IO · Baseline review 2026-12-18. Scope limited to the tasks below.** Proposed review window — 0.13.0.
 
 ## Starting points
 
@@ -14,8 +14,8 @@
 
 | ID and user task | Altium source and date | Required for 1.0 | Status | Counterpart | Design evidence | Interaction evidence | Gap, next release or deferral reason |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| IO-001 Import a hierarchical KiCad project | Pending | Undecided | Unassessed | — | — | — | Initial audit |
-| IO-002 Review unsupported objects and missing dependencies | Pending | Undecided | Unassessed | — | — | — | Initial audit |
-| IO-003 Migrate an Altium project under the reference policy | Pending | Undecided | Unassessed | — | — | — | Initial audit |
-| IO-004 Exchange PCB geometry with a mechanical editor | Pending | Undecided | Unassessed | — | — | — | Initial audit |
-| IO-005 Import an external component library | Pending | Undecided | Unassessed | — | — | — | Initial audit |
+| IO-001 Import a hierarchical KiCad project | [AD](https://www.altium.com/documentation/altium-designer/design-tools-interfacing/kicad-import) 2026-12-18 | Yes | Partial | Alternative | [Tests](../../crates/eda-engine/tests/kicad_project.rs) | [Matrix](../specs/workflow-matrix.md#i5--private-two-layer-import-acceptance--2026-12-17) | Native reopen after CLI conversion verified. Exercise end-to-end wizard with repeated instances. |
+| IO-002 Review unsupported objects and missing dependencies | [AD](https://www.altium.com/documentation/altium-designer/design-tools-interfacing/kicad-import) 2026-12-18 | Yes | Partial | Alternative | [Spec](../specs/kicad-project-import.md) | [Matrix](../specs/workflow-matrix.md#i4--project-owned-component-data--2026-12-17) | Local references and metadata reviewed. Audit loss reporting and recovery with missing assets. |
+| IO-003 Migrate an Altium project under the reference policy | [AD](https://www.altium.com/documentation/altium-designer/design-tools-interfacing) 2026-12-18 | Undecided | Absent | — | [Spec](../specs/reference-provenance.md) | Unverified | Copperfold migration goal. AD documentation covers its own import tools. No native Altium reader found. |
+| IO-004 Exchange PCB geometry with a mechanical editor | [AD](https://www.altium.com/documentation/altium-designer/design-tools-interfacing/mechanical-data-import-export) 2026-12-18 | Yes | Partial | Native | [Spec](../specs/mechanical.md) | [Matrix](../specs/workflow-matrix.md#mechanical-inspection-and-step--2026-12-14--linux) | STEP assembly export. General DXF exchange remains open. |
+| IO-005 Import an external component library | [AD](https://www.altium.com/documentation/altium-designer/design-tools-interfacing) [AD2](https://www.altium.com/documentation/altium-designer/components-libraries/searching-manufacturer-parts) 2026-12-18 | Yes | Partial | Alternative | [Tests](../../crates/eda-engine/tests/library_import.rs) | [Matrix](../specs/workflow-matrix.md#kicad-library-import-compatibility--2026-12-10) | Independent file adapters. Verify multi-part symbols and unsupported artwork feedback. |

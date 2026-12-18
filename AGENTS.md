@@ -15,7 +15,7 @@ This repository builds **Copperfold**, an **Altium Designer clone**. The reposit
 
 ## Milestone execution
 
-- Maintain the [permanent parity inventory](docs/parity/README.md) for affected workflows. Link stable task IDs to the specifications and workflow-matrix evidence. Update scope, gaps and verification status as work progresses.
+- Maintain the [permanent parity inventory](docs/parity/README.md) for affected workflows. Link stable task IDs to the specifications and workflow-matrix evidence. Update scope, gaps and verification status as work progresses. Follow the [audit schedule](docs/parity/README.md#reports-and-recurring-reviews) before releases and revisit the full inventory every three to four releases.
 
 - When the author authorizes a run of milestones, choose the next end-to-end workflow from the accepted specs and open workflow-matrix gaps. Prioritize gaps that interrupt ordinary work on Power IO.
 - Implement, exercise the desktop workflow on a fixture copy, run the quality gates, record evidence and commit locally. Give a brief progress update and proceed directly to the next in-scope milestone. The author can inspect any checkpoint on demand.

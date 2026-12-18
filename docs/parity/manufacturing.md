@@ -2,7 +2,7 @@
 
 [Parity inventory](README.md) · [Roadmap](../plans/road-to-1.0.md) · [Reference policy](../specs/reference-provenance.md)
 
-**MFG · Initial chapter audit pending.** Proposed review window — 0.10.0.
+**MFG · Baseline review 2026-12-18. Scope limited to the tasks below.** Proposed review window — 0.10.0.
 
 ## Starting points
 
@@ -13,8 +13,9 @@
 
 | ID and user task | Altium source and date | Required for 1.0 | Status | Counterpart | Design evidence | Interaction evidence | Gap, next release or deferral reason |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| MFG-001 Configure and rerun an output job | Pending | Undecided | Unassessed | — | — | — | Initial audit |
-| MFG-002 Inspect plots and drill spans independently | Pending | Undecided | Unassessed | — | — | — | Initial audit |
-| MFG-003 Generate variant-specific assembly and placement data | Pending | Undecided | Unassessed | — | — | — | Initial audit |
-| MFG-004 Reproduce a manufacturing release from a saved revision | Pending | Undecided | Unassessed | — | — | — | Initial audit |
-| MFG-005 Exchange a fabrication package with a CAM tool | Pending | Undecided | Unassessed | — | — | — | Initial audit |
+| MFG-001 Configure and rerun an output job | [AD](https://www.altium.com/documentation/altium-designer/preparing-for-manufacture/output-jobs) 2026-12-18 | Yes | Partial | Native | [Spec](../specs/outputs.md) | [Walkthrough](../verification/gate5-power-io/README.md) | Stored jobs and validation exist. Audit configurable destinations and output types. |
+| MFG-002 Inspect plots and drill spans independently | [AD](https://www.altium.com/documentation/altium-designer/preparing-for-manufacture/output-jobs/fabrication-data) 2026-12-18 | Yes | Verified | Native | [Walkthrough](../verification/gate5-power-io/README.md) | [W10](../specs/workflow-matrix.md) | Independent decoding on the two-layer fixture. Expand drill-span qualification. |
+| MFG-003 Generate variant-specific assembly and placement data | [AD](https://www.altium.com/documentation/altium-designer/preparing-for-manufacture/output-jobs/assembly-data) [AD2](https://www.altium.com/documentation/altium-designer/variant-manager) 2026-12-18 | Yes | Verified | Native | [Tests](../../crates/eda-engine/tests/assembly_variants.rs) | [Walkthrough](../verification/power-io-variants/README.md) | Economy and dim BOMs, placement and population stencil checked. |
+| MFG-004 Reproduce a manufacturing release from a saved revision | [AD](https://www.altium.com/documentation/altium-designer/preparing-for-manufacture/design-release/local) 2026-12-18 | Yes | Implemented | Alternative | [Tests](../../crates/eda-engine/tests/vcs.rs) | [Matrix](../specs/workflow-matrix.md#project-version-control) | Tagged Git release tested. Native release dialog completion unverified. |
+| MFG-005 Exchange a fabrication package with a CAM tool | [AD](https://www.altium.com/documentation/altium-designer/preparing-for-manufacture/output-jobs/fabrication-data) 2026-12-18 | Yes | Partial | Native | [Spec](../specs/outputs.md) | [Walkthrough](../verification/gate5-power-io/README.md) | Gerber and NC drill path. No ODB++ or IPC-2581 exchange found. |
+| MFG-006 Change fitted state without changing board copper | [AD](https://www.altium.com/documentation/altium-designer/variant-manager) 2026-12-18 | Yes | Verified | Native | [Tests](../../crates/eda-engine/tests/assembly_variants.rs) | [Walkthrough](../verification/power-io-variants/README.md) | Separate population and paste policies tested. |

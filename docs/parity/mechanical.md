@@ -2,7 +2,7 @@
 
 [Parity inventory](README.md) · [Roadmap](../plans/road-to-1.0.md) · [Reference policy](../specs/reference-provenance.md)
 
-**MEC · Initial chapter audit pending.** Proposed review window — 0.15.0.
+**MEC · Baseline review 2026-12-18. Scope limited to the tasks below.** Proposed review window — 0.15.0.
 
 ## Starting points
 
@@ -13,7 +13,7 @@
 
 | ID and user task | Altium source and date | Required for 1.0 | Status | Counterpart | Design evidence | Interaction evidence | Gap, next release or deferral reason |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| MEC-001 Attach and align a STEP body | Pending | Undecided | Unassessed | — | — | — | Initial audit |
-| MEC-002 Inspect a populated board from either face | Pending | Undecided | Unassessed | — | — | — | Initial audit |
-| MEC-003 Check enclosure height and body clearances | Pending | Undecided | Unassessed | — | — | — | Initial audit |
-| MEC-004 Export a fitted assembly for mechanical review | Pending | Undecided | Unassessed | — | — | — | Initial audit |
+| MEC-001 Attach and align a STEP body | [AD](https://www.altium.com/documentation/altium-designer/pcb/3d-bodies) 2026-12-18 | Yes | Verified | Native | [Tests](../../crates/eda-engine/tests/mechanical.rs) | [Matrix](../specs/workflow-matrix.md#mechanical-inspection-and-step--2026-12-14--linux) | Power IO vertex alignment and pad snapping. Face constraints excluded. |
+| MEC-002 Inspect a populated board from either face | [AD](https://www.altium.com/documentation/altium-designer/pcb/3d-view) 2026-12-18 | Yes | Verified | Native | [Tests](../../crates/eda-engine/tests/mechanical.rs) | [Matrix](../specs/workflow-matrix.md#standard-3d-angles-and-projection--2026-12-14--linux-x11) | Mode switch, rotation, projection and standard views on Linux. |
+| MEC-003 Check enclosure height and body clearances | [AD](https://www.altium.com/documentation/altium-designer/pcb/3d-bodies) 2026-12-18 | Yes | Partial | Native | [Spec](../specs/mechanical.md) | [Matrix](../specs/workflow-matrix.md#mechanical-inspection-and-step--2026-12-14--linux) | Envelope screening produced a documented false positive. Enclosure collision remains open. |
+| MEC-004 Export a fitted assembly for mechanical review | [AD](https://www.altium.com/documentation/altium-designer/design-tools-interfacing/mechanical-data-import-export) 2026-12-18 | Yes | Implemented | Native | [Tests](../../crates/eda-engine/tests/mechanical.rs) | [Matrix](../specs/workflow-matrix.md#mechanical-inspection-and-step--2026-12-14--linux) | Independent STEP readback with 140 solids. Desktop export picker unverified. |

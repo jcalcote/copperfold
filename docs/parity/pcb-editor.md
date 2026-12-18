@@ -2,7 +2,7 @@
 
 [Parity inventory](README.md) · [Roadmap](../plans/road-to-1.0.md) · [Reference policy](../specs/reference-provenance.md)
 
-**LAY · Initial chapter audit pending.** Proposed review window — 0.11.0.
+**LAY · Baseline review 2026-12-18. Scope limited to the tasks below.** Proposed review window — 0.11.0.
 
 ## Starting points
 
@@ -13,11 +13,21 @@
 
 | ID and user task | Altium source and date | Required for 1.0 | Status | Counterpart | Design evidence | Interaction evidence | Gap, next release or deferral reason |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| LAY-001 Edit a populated board outline | Pending | Undecided | Unassessed | — | — | — | Initial audit |
-| LAY-002 Change layer stack and via spans | Pending | Undecided | Unassessed | — | — | — | Initial audit |
-| LAY-003 Move a routed component | Pending | Undecided | Unassessed | — | — | — | Initial audit |
-| LAY-004 Route through constrained copper | Pending | Undecided | Unassessed | — | — | — | Initial audit |
-| LAY-005 Rebuild pours after an edit | Pending | Undecided | Unassessed | — | — | — | Initial audit |
-| LAY-006 Tune a differential pair | Pending | Undecided | Unassessed | — | — | — | Initial audit |
-| LAY-007 Inspect a dense board by net and layer | Pending | Undecided | Unassessed | — | — | — | Initial audit |
-| LAY-008 Review a partial batch route | Pending | Undecided | Unassessed | — | — | — | Initial audit |
+| LAY-001 Edit a populated board outline | [AD](https://www.altium.com/documentation/altium-designer/pcb/defining-board-shape) 2026-12-18 | Yes | Partial | Native | [Tests](../../crates/eda-engine/tests/primitives.rs) | [Matrix](../specs/workflow-matrix.md#w08-21) | Outline edits and cutouts exercised. Check preservation of populated edge features. |
+| LAY-002 Change layer stack and via spans | [AD](https://www.altium.com/documentation/altium-designer/pcb/defining-layer-stack) 2026-12-18 | Yes | Verified | Native | [Tests](../../crates/eda-engine/tests/stack.rs) | [Matrix](../specs/workflow-matrix.md#w08-24) | Four-layer preset and custom spans. Qualify larger stack edits separately. |
+| LAY-003 Move a routed component | [AD](https://www.altium.com/documentation/altium-designer/pcb/placing-components) 2026-12-18 | Yes | Verified | Native | [Tests](../../crates/eda-engine/tests/connected_component_drag.rs) | [Walkthrough](../verification/connected-component-drag/README.md) | Connected LED drag verified. More crowded escapes remain. |
+| LAY-004 Route through constrained copper | [AD](https://www.altium.com/documentation/altium-designer/pcb/routing/interactive) 2026-12-18 | Yes | Partial | Native | [Tests](../../crates/eda-engine/tests/hug_routing.rs) | [Matrix](../specs/workflow-matrix.md#w08-02) | Walkaround and push paths. Audit sliding around multiple obstacles. |
+| LAY-005 Rebuild pours after an edit | [AD](https://www.altium.com/documentation/altium-designer/pcb/signal-layer-polygons) 2026-12-18 | Yes | Partial | Native | [Tests](../../crates/eda-engine/tests/polygons.rs) | [Matrix](../specs/workflow-matrix.md#w08-42) | Derived pours and editing. Audit rebuild order and local exceptions. |
+| LAY-006 Tune a differential pair | [AD](https://www.altium.com/documentation/altium-designer/pcb/high-speed-design/length-tuning) 2026-12-18 | Yes | Verified | Native | [Tests](../../crates/eda-engine/tests/timing.rs) | [Matrix](../specs/workflow-matrix.md#w08-41) | Pair reached matched 43.823 mm lengths. Additional pattern styles need review. |
+| LAY-007 Inspect a dense board by net and layer | [AD](https://www.altium.com/documentation/altium-designer/pcb/your-view-of-the-board) 2026-12-18 | Yes | Partial | Native | [Walkthrough](../verification/paired-editors/README.md) | [Matrix](../specs/workflow-matrix.md#w14-01) | Layer sets and dimming. Repeat with a dense, many-layer assembly. |
+| LAY-008 Review a partial batch route | [AD](https://www.altium.com/documentation/altium-designer/pcb/routing/situs-topological-autorouter) 2026-12-18 | Yes | Verified | Alternative | [Tests](../../crates/eda-engine/tests/batch.rs) | [Matrix](../specs/workflow-matrix.md#w08-51) | Pause and stop retain partial preview. No claim of solver equivalence. |
+| LAY-009 Review via construction across a stack | [AD](https://www.altium.com/documentation/altium-designer/pcb/blind-buried-micro-vias) 2026-12-18 | Yes | Verified | Native | [Tests](../../crates/eda-engine/tests/stack.rs) | [Matrix](../specs/workflow-matrix.md#w08-27) | Check fabrication constraints separately from span geometry. |
+| LAY-010 Route a coupled differential pair | [AD](https://www.altium.com/documentation/altium-designer/pcb/high-speed-design/interactively-routing-differential-pairs) 2026-12-18 | Yes | Verified | Native | [Tests](../../crates/eda-engine/tests/signals.rs) | [Matrix](../specs/workflow-matrix.md#w08-38) | Two start polarities exercised. Escapes still need broader review. |
+| LAY-011 Define a split power plane | [AD](https://www.altium.com/documentation/altium-designer/pcb/internal-power-split-planes) 2026-12-18 | Yes | Verified | Native | [Tests](../../crates/eda-engine/tests/copper.rs) | [Matrix](../specs/workflow-matrix.md#w08-42) | Four-layer example with two rails. |
+| LAY-012 Stitch and shield a net | [AD](https://www.altium.com/documentation/altium-designer/pcb/via-stitching-via-shielding) 2026-12-18 | Yes | Verified | Native | [Tests](../../crates/eda-engine/tests/copper.rs) | [Matrix](../specs/workflow-matrix.md#w08-43) | Example placed 39 stitching and 30 shield vias. |
+| LAY-013 Restrict selected copper types with a keepout | [AD](https://www.altium.com/documentation/altium-designer/pcb/object-specific-keepouts) 2026-12-18 | Yes | Verified | Native | [Tests](../../crates/eda-engine/tests/primitives.rs) | [Matrix](../specs/workflow-matrix.md#w08-20) | Fill placement and restrictions exercised. |
+| LAY-014 Copy channel placement into another room | [AD](https://www.altium.com/documentation/altium-designer/pcb/layout-replication) [AD2](https://www.altium.com/documentation/altium-designer/pcb/rooms) 2026-12-18 | Yes | Partial | Native | [Tests](../../crates/eda-engine/tests/placement.rs) | [Matrix](../specs/workflow-matrix.md#w08-34) | Check routed replication and mismatched channels. |
+| LAY-015 Guide routing through a corridor | [AD](https://www.altium.com/documentation/altium-designer/pcb/routing/activeroute) 2026-12-18 | Yes | Partial | Alternative | [Tests](../../crates/eda-engine/tests/guided.rs) | [Matrix](../specs/workflow-matrix.md#w08-48) | Explicit hard guide. Compare interactive rerouting behavior. |
+| LAY-016 Review a permitted signal assignment swap | [AD](https://www.altium.com/documentation/altium-designer/sch-pcb/swapping-pins-pairs-parts) 2026-12-18 | Yes | Partial | Native | [Tests](../../crates/eda-engine/tests/signals.rs) | [Matrix](../specs/workflow-matrix.md#w08-60) | One reviewed exchange at a time. Recheck timing paths. |
+| LAY-017 Remove routing to the next connected pads | [AD](https://www.altium.com/documentation/altium-designer/pcb/routing/interactive) 2026-12-18 | Yes | Verified | Native | [Tests](../../crates/eda-engine/tests/route_edit.rs) | [Matrix](../specs/workflow-matrix.md#w08-15) | Check branches in a larger design. |
+| LAY-018 Add and revise teardrops | [AD](https://www.altium.com/documentation/altium-designer/pcb/removing-unused-pads-adding-teardrops) 2026-12-18 | Yes | Partial | Native | [Tests](../../crates/eda-engine/tests/route_edit.rs) | [Matrix](../specs/workflow-matrix.md#w08-33) | Compare removal and repour effects across pad types. |
