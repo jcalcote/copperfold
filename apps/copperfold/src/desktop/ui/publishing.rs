@@ -8,6 +8,7 @@ use eda_engine::publishing::{
 use egui::{DragValue, Ui};
 mod properties;
 mod rendering;
+mod sheets;
 use rendering::{Content, Job, Renderer};
 use std::sync::Arc;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -26,6 +27,7 @@ pub(super) struct Editor {
     index: usize,
     selected: Option<usize>,
     renderer: Renderer,
+    sheets: sheets::Sheets,
     creating: Option<Job<Drawing>>,
     refreshing: Option<Job<String>>,
     output: Option<Job<String>>,
@@ -57,7 +59,8 @@ impl DesktopApp {
             && let Some(sh) = self.state.as_ref().and_then(|s| s.schematic.sheets.first())
         {
             e.direct_sheets = Some(e.book.schematic.sheets.clone());
-            e.book.schematic.sheets = vec![sh.id];
+            e.book.schematic.sheets.clear();
+            e.sheets.open(sh.id);
             e.original = e.book.clone();
         }
     }
@@ -81,6 +84,7 @@ impl DesktopApp {
         let creating = (new || mode == Mode::Drawing && book.documents.is_empty())
             .then(|| rendering::standard(source.clone()));
         self.publisher = Some(Editor {
+            sheets: sheets::Sheets::new(&source, &book.schematic),
             features: None,
             creating,
             refreshing: None,
@@ -301,7 +305,15 @@ impl DesktopApp {
                                 e.zoom = 1.;
                             }
                         });
-                        e.canvas(ui, egui::vec2((size.x - 338.).max(120.), height - 52.));
+                        let schematic = e.mode == Mode::Schematic;
+                        let area = egui::vec2(
+                            (size.x - 338.).max(120.),
+                            height - if schematic { 90. } else { 52. },
+                        );
+                        ui.allocate_ui(area, |ui| e.canvas(ui, area));
+                        if schematic {
+                            e.sheets.pager(ui, &e.book.schematic.sheets);
+                        }
                     });
                 });
             });
@@ -350,16 +362,22 @@ impl Editor {
         self.error.clear();
     }
     fn canvas(&mut self, ui: &mut Ui, size: Vec2) {
+        let (view, preview_index) = self.sheets.preview(&self.book.schematic);
+        let index = if self.mode == Mode::Schematic {
+            preview_index
+        } else {
+            self.index
+        };
         let content = match self.mode {
             Mode::Board => Content::Board(&self.book.board),
-            Mode::Schematic => Content::Schematic(&self.book.schematic),
+            Mode::Schematic => Content::Schematic(&view),
             Mode::Drawing => Content::Drawing(&self.book.documents[self.doc]),
         };
         let Some(c) = self.renderer.show(
             ui,
             &self.source,
             content,
-            self.index,
+            index,
             self.drag.is_some(),
             &mut self.features,
         ) else {
@@ -481,6 +499,8 @@ impl Editor {
             });
         if self.pick.is_some() {
             ui.label("Click a highlighted feature in the linked view. Right-click to cancel.");
+        } else if c.warnings.is_empty() && self.mode == Mode::Schematic {
+            ui.label(format!("{w:.2} × {h:.2} mm"));
         } else if c.warnings.is_empty() {
             ui.label(format!("{w:.2} × {h:.2} mm   ·   Page {}", self.index + 1));
         } else {

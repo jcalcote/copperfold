@@ -93,7 +93,7 @@ Open **fabrication.edaoutjob**, confirm the assembly variant and choose **Genera
 
 ## Print and prepare drawings in 0.9.0 development builds
 
-The 0.8.0 download generates assembly SVGs. In a 0.9.0 development build, press **Ctrl+P** on a schematic, choose **All sheets** and use **Export PDF…**. For a physical board print, choose **PCB**, select layers, choose **1:1** and check the printer driver for additional scaling.
+The 0.8.0 download generates assembly SVGs. In a 0.9.0 development build, press **Ctrl+P** on a schematic, choose **All Pages** and use **Export PDF…**. For a physical board print, choose **PCB**, select layers, choose **1:1** and check the printer driver for additional scaling.
 
 Choose **File → New → Draftsman Document** to start with fabrication, assembly and parts sheets. Select a view on paper or an item in the list to edit it. Use **Place** to add a dimension and **Pick feature** to attach it. Check the preview after **Tools → Import Changes From PCB**. Replace broken references before publishing.
 

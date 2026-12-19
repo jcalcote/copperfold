@@ -124,61 +124,7 @@ impl Editor {
                 toggle(ui, &mut p.layers, name.clone(), &name.replace('_', " "));
             }
         } else {
-            let sheets = &self.source.schematic.sheets;
-            if ui
-                .selectable_label(p.sheets.is_empty(), "All sheets")
-                .clicked()
-            {
-                p.sheets.clear();
-                self.index = 0;
-            }
-            ui.label("Check sheets in print order");
-            let mut order = sheets.iter().collect::<Vec<_>>();
-            order.sort_by_key(|sh| sh.file.is_some());
-            for sh in &order {
-                let label = p
-                    .sheets
-                    .iter()
-                    .position(|v| *v == sh.id)
-                    .map_or_else(|| sh.name.clone(), |i| format!("{}  {}", i + 1, sh.name));
-                let all = p.sheets.is_empty();
-                let mut on = all || p.sheets.contains(&sh.id);
-                if ui
-                    .add_enabled(
-                        !(on && (sheets.len() == 1 || p.sheets.len() == 1)),
-                        egui::Checkbox::new(&mut on, &label),
-                    )
-                    .on_disabled_hover_text("Select another sheet first")
-                    .changed()
-                {
-                    if all {
-                        p.sheets = order.iter().map(|s| s.id).collect();
-                    }
-                    if on {
-                        p.sheets.push(sh.id);
-                    } else if let Some(i) = p.sheets.iter().position(|id| *id == sh.id) {
-                        p.sheets.remove(i);
-                        if i < self.index {
-                            self.index -= 1;
-                        }
-                    }
-                }
-            }
-            let count = if p.sheets.is_empty() {
-                sheets.len()
-            } else {
-                p.sheets.len()
-            };
-            self.index = self.index.min(count.saturating_sub(1));
-            ui.horizontal(|ui| {
-                if ui.button("Previous").clicked() {
-                    self.index = self.index.saturating_sub(1);
-                }
-                ui.label(format!("{} / {count}", self.index + 1));
-                if ui.button("Next").clicked() && self.index + 1 < count {
-                    self.index += 1;
-                }
-            });
+            self.sheets.controls(ui, &self.source, &mut p.sheets);
         }
     }
     pub(super) fn drawing_controls(&mut self, ui: &mut Ui) {
