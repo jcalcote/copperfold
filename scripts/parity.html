@@ -31,6 +31,7 @@ td:first-child{min-width:180px;font-weight:600}td:last-child{min-width:185px}
 .scroll{overflow-x:auto}
 td a{display:inline-block;margin-right:7px}td small{display:block}
 .badge{font-weight:600;border-left:5px solid var(--tone);padding-left:6px}
+#rules summary{cursor:pointer;color:#165c82;font-weight:600}#rules details{margin-top:12px}#rules details form{margin-top:14px}#rules td:first-child{min-width:80px}#rules td:nth-child(2){min-width:155px}#rules td:last-child{min-width:265px}#rule-list{max-height:460px;overflow:auto}#rules th{position:sticky;top:0}
 #activity{font-size:14px;margin-top:12px}
 @media(max-width:600px){section{padding:12px}body{font-size:14px}}
 header img{float:left;margin-right:18px}
@@ -56,6 +57,19 @@ header img{float:left;margin-right:18px}
 <div id="legend"></div><div id="topics"></div>
 <p class="muted">Verified covers the recorded scenario and platform. Qualified adds representative real-world use. Task counts do not measure the percentage of Altium implemented.</p>
 </section>
+<section id="rules"><h2>Electrical and board checks</h2>
+<p>One diagnostic can cover several reference entries. Partial means some cases or controls are still missing. Deferred checks require additional design or analysis features.</p>
+<div class="scroll"><table><thead><tr><th>Area</th><th>Covered</th><th>Partial</th><th>Deferred</th><th>Gap</th><th>Total</th></tr></thead><tbody id="rule-summary"></tbody></table></div>
+<details><summary>Explore individual checks and limitations</summary>
+<form id="rule-filter"><input type="search" id="rule-query" aria-label="Find checks" placeholder="Try clearance, daisy or ERC_BUS">
+<select id="rule-area" aria-label="Rule area"><option value="">Both areas</option><option value="SCH">Schematic ERC</option><option value="PCB">PCB DRC</option></select>
+<select id="rule-status" aria-label="Rule coverage"><option value="">All statuses</option><option>Covered</option><option>Partial</option><option>Deferred</option><option>Gap</option></select>
+<button type="reset">Reset checks</button></form>
+<p id="rule-count" class="muted" aria-live="polite"></p>
+<div class="scroll" id="rule-list"><table><thead><tr><th>ID</th><th>Check</th><th>Coverage</th><th>Scope and limitations</th></tr></thead><tbody id="rule-rows"></tbody></table></div>
+</details>
+<p class="muted"><a href="../docs/specs/rule-coverage.md">Rule inventory and tests</a> · <a href="../docs/verification/0.7.0-rules.md">Local verification</a></p>
+</section>
 <section><h2>Audit history</h2><div id="history" class="scroll"></div><div id="activity"></div></section>
 <section id="detail"><h2>Workflow evidence</h2>
 <p>Experienced a difference? Use the report link on the task. GitHub opens a draft for you to review. <a href="https://github.com/jcalcote/copperfold/issues/new">Suggest a missing workflow</a>.</p>
@@ -77,6 +91,27 @@ const colors=['#125440','#278570','#527aa9','#db8a40','#ab4050','#8d759e','#a9b6
 function add(parent,tag,text=''){
  const e=document.createElement(tag); e.textContent=text; parent.append(e);return e;
 }
+const ruleEntries=/*RULES*/;
+function ruleRow(target,fields){
+ const row=add($(target),'tr');
+ for(const value of fields) add(row,'td',value);
+}
+for(const [code,title] of [['SCH','Schematic ERC'],['PCB','PCB DRC']]){
+ const checks=ruleEntries.filter(([id])=>id.startsWith(code));
+ ruleRow('rule-summary',[title,...['Covered','Partial','Deferred','Gap'].map(status=>checks.filter(r=>r[2]===status).length),checks.length]);
+}
+function showRules(){
+ const area=$('rule-area').value, status=$('rule-status').value, term=$('rule-query').value.trim().toLowerCase();
+ const results=ruleEntries.filter(r=>r[0].startsWith(area)&&(!status||r[2]===status)&&r.join(' ').toLowerCase().includes(term));
+ $('rule-count').textContent=results.length+' of '+ruleEntries.length+' reference entries';
+ $('rule-rows').replaceChildren();
+ for(const r of results)ruleRow('rule-rows',r);
+ $('rule-list').scrollTop=0;
+}
+$('rule-filter').oninput=showRules;
+$('rule-filter').onreset=()=>queueMicrotask(showRules);
+$('rule-filter').onsubmit=e=>e.preventDefault();
+showRules();
 const verified=s=>s==='Verified'||s==='Qualified';
 const required=entries.filter(([,r])=>r.scope==='Yes');
 const done=required.filter(([,r])=>verified(r.status)).length;
@@ -142,7 +177,7 @@ function issueLink(key,r){
  ].join('\n'));
  return url.href;
 }
-const form=document.querySelector('form');
+const form=document.querySelector('#detail form');
 function render(){
  $('rows').replaceChildren();
  const state=$('status').value;

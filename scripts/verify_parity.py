@@ -12,6 +12,12 @@ CHECKS = """
 const expect = ok => {if (!ok) throw Error('Dashboard assertion failed')};
 const shown = () => $('rows').children.length;
 expect(shown() === EXPECTED_COUNT);
+expect($('rule-rows').children.length===139);
+$('rule-area').value='SCH';showRules();expect($('rule-rows').children.length===74);
+$('rule-area').value='PCB';$('rule-query').value='DRC_DAISY_STUB';showRules();
+expect($('rule-rows').children.length===1 && $('rule-rows').textContent.includes('PCB08'));
+$('rule-status').value='Deferred';showRules();expect(!$('rule-rows').children.length);
+$('rule-filter').reset();showRules();expect($('rule-rows').children.length===139);
 expect($('history').querySelectorAll('.bar').length === audits.length + 1);
 expect($('topics').children.length === areas.length);
 expect(Boolean(commit) === EXPECTED_PUBLIC);
