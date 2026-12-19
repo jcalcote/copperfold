@@ -6,6 +6,9 @@ use eda_engine::publishing::{
 };
 use egui::{DragValue, Ui};
 mod properties;
+mod rendering;
+use rendering::{Content, Job, Renderer};
+use std::sync::Arc;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Mode {
     Schematic,
@@ -13,7 +16,7 @@ pub(super) enum Mode {
     Drawing,
 }
 pub(super) struct Editor {
-    source: Box<ProjectState>,
+    source: Arc<ProjectState>,
     revision: Option<ProjectRevision>,
     mode: Mode,
     book: Book,
@@ -21,11 +24,14 @@ pub(super) struct Editor {
     doc: usize,
     index: usize,
     selected: Option<usize>,
-    cache: Option<Preview>,
+    renderer: Renderer,
+    creating: Option<Job<Drawing>>,
+    refreshing: Option<Job<String>>,
+    output: Option<Job<String>>,
     drag: Option<[f64; 2]>,
     error: String,
     confirm: bool,
-    features: Vec<Feature>,
+    features: Option<Vec<Feature>>,
     field: String,
     zoom: f32,
     print: bool,
@@ -33,7 +39,6 @@ pub(super) struct Editor {
     direct_sheets: Option<Vec<eda_model::Id>>,
 }
 struct Preview {
-    key: Vec<u8>,
     texture: egui::TextureHandle,
     size: [f64; 2],
     warnings: Vec<String>,
@@ -63,7 +68,7 @@ impl DesktopApp {
         if let Some(full) = &self.documents.full_schematic {
             source.schematic.clone_from(full);
         }
-        let mut book = match Book::read(&source) {
+        let book = match Book::read(&source) {
             Ok(b) => b,
             Err(e) => {
                 self.status = e.to_string();
@@ -71,11 +76,14 @@ impl DesktopApp {
             }
         };
         let original = book.clone();
-        if new || mode == Mode::Drawing && book.documents.is_empty() {
-            book.documents.push(Drawing::standard(&source));
-        }
+        let source: Arc<ProjectState> = source.into();
+        let creating = (new || mode == Mode::Drawing && book.documents.is_empty())
+            .then(|| rendering::standard(source.clone()));
         self.publisher = Some(Editor {
-            features: pubdoc::features(&source),
+            features: None,
+            creating,
+            refreshing: None,
+            output: None,
             source,
             revision: self.revision,
             mode,
@@ -84,7 +92,7 @@ impl DesktopApp {
             book,
             index: 0,
             selected: None,
-            cache: None,
+            renderer: Renderer::default(),
             drag: None,
             error: String::new(),
             confirm: false,
@@ -165,7 +173,9 @@ impl DesktopApp {
         let mut close = false;
         let mut apply = false;
         let mut reload = false;
+        e.poll_jobs(ctx);
         let stale = e.revision != self.revision;
+        let ready = !stale && e.refreshing.is_none() && e.creating.is_none() && e.output.is_none();
         let modal =
             egui::Modal::new(egui::Id::unique("drawing_workspace")).show(ctx, |ui| {
                 let size = ctx.content_rect().size() - egui::vec2(52., 62.);
@@ -177,29 +187,42 @@ impl DesktopApp {
                         (Mode::Board, "PCB"),
                         (Mode::Drawing, "Draftsman"),
                     ] {
-                        if ui.selectable_label(e.mode == mode, name).clicked() {
+                        if ui
+                            .add_enabled(
+                                e.creating.is_none() && e.refreshing.is_none(),
+                                egui::Button::selectable(e.mode == mode, name),
+                            )
+                            .clicked()
+                        {
+                            e.print = false;
                             e.mode = mode;
                             e.reset();
                             if mode == Mode::Drawing && e.book.documents.is_empty() {
-                                e.book.documents.push(Drawing::standard(&e.source));
+                                e.creating = Some(rendering::standard(e.source.clone()));
                             }
                         }
                     }
                     ui.separator();
                     if ui
-                        .add_enabled(!stale, egui::Button::new("Export PDF…"))
+                        .add_enabled(
+                            ready && e.creating.is_none(),
+                            egui::Button::new("Export PDF…"),
+                        )
                         .clicked()
                     {
                         e.publish(false);
                     }
                     if ui
-                        .add_enabled(!stale, egui::Button::new("Print…"))
+                        .add_enabled(ready && e.creating.is_none(), egui::Button::new("Print…"))
                         .clicked()
                     {
                         e.print = true;
                     }
                     if ui
-                        .add_enabled(!stale, egui::Button::new("Apply to Job"))
+                        .add_enabled(
+                            ready && e.creating.is_none(),
+                            egui::Button::new("Apply to Job"),
+                        )
                         .on_hover_text("Commit settings and drawings, then Save All to write them")
                         .clicked()
                     {
@@ -218,7 +241,7 @@ impl DesktopApp {
                         reload = ui.button("Reload").clicked();
                     });
                 }
-                if e.print {
+                if e.print && ready && e.creating.is_none() {
                     ui.horizontal_wrapped(|ui|{
  if cfg!(unix){ui.label("Print all selected pages at actual size on the default CUPS printer?");}
  else{ui.label("Open a saved PDF in the system viewer to select a printer.");}
@@ -238,8 +261,19 @@ impl DesktopApp {
                         }
                     });
                 }
+                if e.output.is_some() {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label("Preparing PDF from the selected pages…");
+                    });
+                }
                 if !e.error.is_empty() {
                     ui.label(&e.error);
+                }
+                if e.creating.is_some() || e.refreshing.is_some() {
+                    ui.set_min_height(size.y - 100.);
+                    rendering::loading(ui, "Preparing drawing sheets…");
+                    return;
                 }
                 ui.separator();
                 let height = (size.y - 105.).max(250.);
@@ -296,11 +330,11 @@ impl DesktopApp {
                 e.error = self.status.clone();
             }
         }
-        if reload {
+        if reload && e.output.is_none() {
             self.open_publication(e.mode, false);
             return;
         }
-        if close || modal.should_close() {
+        if (close || modal.should_close()) && e.output.is_none() {
             if e.original == e.book {
                 return;
             }
@@ -315,104 +349,27 @@ impl Editor {
         self.index = 0;
         self.selected = None;
         self.drag = None;
-        self.cache = None;
+
         self.zoom = 1.;
         self.error.clear();
     }
-    fn pages(&self) -> Result<Vec<Page>> {
-        match self.mode {
-            Mode::Schematic => pubdoc::schematics(&self.source, &self.book.schematic),
-            Mode::Board => pubdoc::pages(&self.source, "pcb", &self.book.board),
-            Mode::Drawing => {
-                let d = &self.book.documents[self.doc];
-                (0..d.sheets.len())
-                    .map(|i| d.render(&self.source, i))
-                    .collect()
-            }
-        }
-    }
-    fn publish(&mut self, print: bool) {
-        self.error = match self.output(print) {
-            Ok(text) => text,
-            Err(e) => format!("Cannot publish · {e:#}"),
-        };
-    }
-    fn output(&self, print: bool) -> Result<String> {
-        let pages = self.pages()?;
-        #[cfg(unix)]
-        if print {
-            let tmp = tempfile::tempdir()?;
-            let file = tmp.path().join("drawing.pdf");
-            pubdoc::save_pdf(&pages, &file)?;
-            let response = std::process::Command::new("lp")
-                .args(["-o", "print-scaling=none"])
-                .arg(&file)
-                .output()
-                .map_err(|e| {
-                    anyhow::anyhow!("CUPS lp failed ({e}). Export PDF to print from a viewer.")
-                })?;
-            anyhow::ensure!(
-                response.status.success(),
-                "{}",
-                String::from_utf8_lossy(&response.stderr)
-            );
-            return Ok(String::from_utf8_lossy(&response.stdout).into_owned());
-        }
-        let name = match self.mode {
-            Mode::Board => "PCB.pdf",
-            Mode::Drawing => "Drawings.pdf",
-            Mode::Schematic => "Schematics.pdf",
-        };
-        let Some(mut path) = rfd::FileDialog::new()
-            .add_filter("PDF", &["pdf"])
-            .set_file_name(name)
-            .save_file()
-        else {
-            return Ok("Export canceled".into());
-        };
-        path.set_extension("pdf");
-        pubdoc::save_pdf(&pages, &path)?;
-        #[cfg(windows)]
-        if print {
-            std::process::Command::new("explorer.exe")
-                .arg(&path)
-                .spawn()?;
-        }
-        Ok(format!("Saved {} pages · {}", pages.len(), path.display()))
-    }
     fn canvas(&mut self, ui: &mut Ui, size: Vec2) {
-        let key = serde_json::to_vec(&(self.mode as u8, self.doc, self.index, &self.book)).unwrap();
-        if !self.cache.as_ref().is_some_and(|v| v.key == key) && self.drag.is_none() {
-            let result = (|| -> Result<Preview> {
-                let page = if self.mode == Mode::Drawing {
-                    self.book.documents[self.doc].render(&self.source, self.index)?
-                } else {
-                    self.pages()?
-                        .into_iter()
-                        .nth(self.index)
-                        .ok_or_else(|| anyhow::anyhow!("Choose a page"))?
-                };
-                let (w, h, data) = pubdoc::preview(&page, 2150)?;
-                let img = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &data);
-                Ok(Preview {
-                    key,
-                    texture: ui
-                        .ctx()
-                        .load_texture("paper", img, egui::TextureOptions::LINEAR),
-                    size: page.size,
-                    warnings: page.warnings,
-                })
-            })();
-            match result {
-                Ok(v) => self.cache = Some(v),
-                Err(err) => {
-                    self.cache = None;
-                    ui.colored_label(Color32::LIGHT_RED, err.to_string());
-                    return;
-                }
-            }
-        }
-        let Some(c) = &self.cache else { return };
+        let content = match self.mode {
+            Mode::Board => Content::Board(&self.book.board),
+            Mode::Schematic => Content::Schematic(&self.book.schematic),
+            Mode::Drawing => Content::Drawing(&self.book.documents[self.doc]),
+        };
+        let Some(c) = self.renderer.show(
+            ui,
+            &self.source,
+            content,
+            self.index,
+            self.drag.is_some(),
+            &mut self.features,
+        ) else {
+            ui.set_min_size(size);
+            return;
+        };
         let [w, h] = c.size;
         let z = (size.x / w as f32).min(size.y / h as f32) * self.zoom;
         let paper_size = egui::vec2(w as f32 * z, h as f32 * z);
@@ -442,6 +399,8 @@ impl Editor {
                             if let Some(pos) = r.hover_pos() {
                                 let nearest = self
                                     .features
+                                    .as_deref()
+                                    .unwrap_or_default()
                                     .iter()
                                     .filter_map(|f| {
                                         if matches!(sh.items[i].kind, Kind::Diameter | Kind::Radius)

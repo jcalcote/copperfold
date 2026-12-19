@@ -36,3 +36,9 @@ Without a profile the CLI and MCP use job settings. An explicit JSON profile rep
 ## Limits and verification
 
 Native one-board drawing documents use a modal editor. Independent drawing files, managed template libraries, per-channel compiled prints, unconstrained view rotations, full GD&T, arbitrary section planes, collision-free annotation layout, full font coverage and driver-specific page setup remain open. Review text spacing and graphics in the PDF, particularly imported symbols and dense drill maps. Reproduce the independent page and reflection checks with `python3 scripts/verify_prints.py` after a debug build with Poppler tools and Pillow installed.
+
+## Background rendering
+
+Reviewed [Printed Data](https://www.altium.com/documentation/altium-designer/preparing-for-manufacture/output-jobs/printed-data) on 2026-12-19. Current Page and All are documented. Scheduling and the cache are Copperfold choices. Direct print opens on the active sheet. All sheets displays every check mark. Keep at least one selected and retain selection order.
+
+Show page number, total and a spinner on a cache miss. All three modes use an immutable project snapshot, one in-flight preview and up to four cached pages. Latest settings win. After an in-flight page finishes, service the current page before its neighbors. An obsolete completion cannot replace it. During a drag retain the last preview, then regenerate on release. Page-specific schematic rendering preserves the full print set's title block numbering. Stage layout creation and source refresh off the UI thread. An explicit export or confirmed print runs separately with its own settings snapshot. Later edits cannot silently alter that output.

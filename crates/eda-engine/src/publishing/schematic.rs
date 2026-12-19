@@ -5,6 +5,15 @@ use eda_model::{
 };
 const NET: &str = "#132a9c";
 pub fn schematics(s: &ProjectState, print: &Print) -> Result<Vec<Page>> {
+    render(s, print, None)
+}
+/// Render only the requested page, retaining the print set's numbering and total.
+pub fn schematic_page(s: &ProjectState, print: &Print, index: usize) -> Result<Page> {
+    render(s, print, Some(index))?
+        .pop()
+        .context("No such schematic page")
+}
+fn render(s: &ProjectState, print: &Print, only: Option<usize>) -> Result<Vec<Page>> {
     let sch = &s.schematic;
     let mut sheets = sch
         .sheets
@@ -23,6 +32,9 @@ pub fn schematics(s: &ProjectState, print: &Print) -> Result<Vec<Page>> {
     let colors = crate::appearance::resolved(s);
     let mut pages = vec![];
     for (i, sheet) in sheets.iter().enumerate() {
+        if only.is_some_and(|n| n != i) {
+            continue;
+        }
         let dims = [sheet.width as f64 * MM, sheet.height as f64 * MM];
         let (size, origin, z) = print.layout(dims)?;
         let mut p = Page::new(sheet.name.clone(), size, print.color);

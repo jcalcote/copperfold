@@ -132,14 +132,37 @@ impl Editor {
                 p.sheets.clear();
                 self.index = 0;
             }
-            ui.label("Select sheets in print order");
-            for sh in sheets {
+            ui.label("Check sheets in print order");
+            let mut order = sheets.iter().collect::<Vec<_>>();
+            order.sort_by_key(|sh| sh.file.is_some());
+            for sh in &order {
                 let label = p
                     .sheets
                     .iter()
                     .position(|v| *v == sh.id)
                     .map_or_else(|| sh.name.clone(), |i| format!("{}  {}", i + 1, sh.name));
-                toggle(ui, &mut p.sheets, sh.id, &label);
+                let all = p.sheets.is_empty();
+                let mut on = all || p.sheets.contains(&sh.id);
+                if ui
+                    .add_enabled(
+                        !(on && (sheets.len() == 1 || p.sheets.len() == 1)),
+                        egui::Checkbox::new(&mut on, &label),
+                    )
+                    .on_disabled_hover_text("Select another sheet first")
+                    .changed()
+                {
+                    if all {
+                        p.sheets = order.iter().map(|s| s.id).collect();
+                    }
+                    if on {
+                        p.sheets.push(sh.id);
+                    } else if let Some(i) = p.sheets.iter().position(|id| *id == sh.id) {
+                        p.sheets.remove(i);
+                        if i < self.index {
+                            self.index -= 1;
+                        }
+                    }
+                }
             }
             let count = if p.sheets.is_empty() {
                 sheets.len()
@@ -169,14 +192,11 @@ impl Editor {
             });
         ui.horizontal(|ui| {
             if ui.button("+ Blank").clicked() {
-                doc = self.book.documents.len();
-                self.book
-                    .documents
-                    .push(Drawing::new(&self.source, "Drawing"));
+                let s = self.source.clone();
+                self.creating = Some(Job::start(move || Ok(Drawing::new(&s, "Drawing"))));
             }
             if ui.button("+ Standard").clicked() {
-                doc = self.book.documents.len();
-                self.book.documents.push(Drawing::standard(&self.source));
+                self.creating = Some(rendering::standard(self.source.clone()));
             }
             if ui.button("Remove").clicked() {
                 self.book.documents.remove(self.doc);
@@ -199,8 +219,10 @@ impl Editor {
 
         ui.menu_button("Tools", |ui| {
             if ui.button("Import Changes From PCB").clicked() {
-                self.book.documents[doc].refresh(&self.source);
-                self.error = "Views updated. Check annotations before export.".into();
+                self.refreshing = Some(Self::refresh_job(
+                    self.source.clone(),
+                    self.book.documents[doc].clone(),
+                ));
                 ui.close();
             }
             if ui.button("Save as Template…").clicked() {
@@ -209,15 +231,14 @@ impl Editor {
                 ui.close();
             }
             if ui.button("New from Template…").clicked() {
-                match template_load(&self.source) {
-                    Ok(Some(v)) => {
-                        self.doc = self.book.documents.len();
-                        self.book.documents.push(v);
-                        self.index = 0;
-                        self.selected = None;
-                    }
-                    Ok(None) => (),
-                    Err(e) => self.error = e.to_string(),
+                if let Some(path) = rfd::FileDialog::new()
+                    .add_filter("Drawing template", &["edadtemplate"])
+                    .pick_file()
+                {
+                    let s = self.source.clone();
+                    self.creating = Some(Job::start(move || {
+                        Drawing::from_template(&s, &std::fs::read(path)?)
+                    }));
                 }
                 ui.close();
             }
@@ -249,7 +270,7 @@ impl Editor {
                     }
                 });
             if old != d.variant {
-                d.refresh(&self.source);
+                self.refreshing = Some(Self::refresh_job(self.source.clone(), d.clone()));
             }
             d.fields.retain(|k, v| {
                 let mut keep = true;
@@ -332,7 +353,13 @@ impl Editor {
                 sh.items.remove(i);
                 self.selected = None;
             } else {
-                properties(ui, sh, i, &self.features, &mut self.pick);
+                properties(
+                    ui,
+                    sh,
+                    i,
+                    self.features.as_deref().unwrap_or_default(),
+                    &mut self.pick,
+                );
             }
         }
     }
@@ -426,11 +453,4 @@ fn template_save(d: &Drawing) -> Result<String> {
     path.set_extension("edadtemplate");
     std::fs::write(path, d.template()?)?;
     Ok("Saved layout and note text. Project values cleared.".into())
-}
-fn template_load(s: &ProjectState) -> Result<Option<Drawing>> {
-    rfd::FileDialog::new()
-        .add_filter("Drawing template", &["edadtemplate"])
-        .pick_file()
-        .map(|path| Drawing::from_template(s, &std::fs::read(path)?))
-        .transpose()
 }

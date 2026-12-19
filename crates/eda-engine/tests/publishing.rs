@@ -204,3 +204,26 @@ fn view_gallery_and_associative_measurements() {
     assert!(p.svg.contains("90.00°"));
     assert!(p.warnings.is_empty());
 }
+
+#[path = "support/controller.rs"]
+mod controller;
+#[test]
+fn lazy_preview_matches_export_even_in_custom_order() {
+    let s = controller::build();
+    let mut profile = Print::default();
+    for _ in 0..2 {
+        let pages = schematics(&s, &profile).unwrap();
+        for (i, p) in pages.iter().enumerate() {
+            assert_eq!(schematic_page(&s, &profile, i).unwrap().svg, p.svg);
+        }
+        assert!(schematic_page(&s, &profile, pages.len()).is_err());
+        profile.sheets = s
+            .schematic
+            .sheets
+            .iter()
+            .rev()
+            .take(3)
+            .map(|sh| sh.id)
+            .collect();
+    }
+}
