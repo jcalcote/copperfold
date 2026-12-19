@@ -33,7 +33,9 @@ Know a workflow that behaves differently? Choose **Report a discrepancy** on the
 
 ## What’s in the download?
 
-[0.6.0 developer preview](https://github.com/jcalcote/copperfold/releases/tag/v0.6.0) adds dimension-driven footprints and 3D package bodies, reusable component revisions, project-wide library updates, pin-mapped replacement and ActiveBOM. The download includes ngspice, five example projects and an offline component atlas. [Release notes](docs/releases/0.6.0.md) · [Screenshots](docs/images/desktop/README.md)
+[0.7.0 developer preview](https://github.com/jcalcote/copperfold/releases/tag/v0.7.0) adds per-net design constraints, object-specific clearances, configurable schematic checks and reviewable PCB waivers. Trace a finding to its rule, inspect the measured value and rerun checks after a repair. The download includes ngspice, five example projects and an offline component atlas. [Release notes](docs/releases/0.7.0.md) · [Screenshots](docs/images/desktop/README.md)
+
+![Constraint Manager showing top-layer widths and clearances for Power IO](docs/images/desktop/constraint-grid.png)
 
 ## Get started
 

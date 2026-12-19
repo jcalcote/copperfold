@@ -14,3 +14,7 @@ Unless otherwise noted, captured on Linux using the debug desktop at `fe74f20` o
 The [Auto Route exercise](auto-route.png) is a separate test. Generate it with `cargo run --locked -p eda-engine --example routing_showcase -- routing-demo` and open `routing-demo/routing.edaproj`.
 
 The full windows measure 1280 × 800 pixels. The two component dialogs are matching 520 × 612 crops. These examples use project-owned fixtures and default preferences.
+
+## 0.7.0 constraint review
+
+[Physical by Net](constraint-grid.png) and [Applicable Rules](applicable-rules.png) were captured on Linux on 2026-12-18 with the d18544a debug desktop. Open a routed Power IO test copy with a 250 µm IO_IN top override and transferred preferred and maximum widths of 400 and 500 µm. Choose Design → Constraint Manager → Physical by Net, then click IO_IN. The shipped example starts with its own settings.

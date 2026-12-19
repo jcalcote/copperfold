@@ -63,6 +63,16 @@ Use **Simulate → Place Probe**, click a wire for voltage or a modeled pin for 
 
 ## Check and release
 
+Use **Project → Project Options → Error Reporting** to configure schematic findings. On the PCB, open **Design → Constraint Manager → Physical by Net**. Select the copper layer and click a net name to inspect the rule that supplied each value.
+
+![Power IO width limits and clearance by net in micrometers](images/desktop/constraint-grid.png)
+
+In this example the top-layer IO_IN width range is 0.25–0.50 mm with a preferred width of 0.40 mm. The clearance is inherited. The grid uses µm and **Applicable Rules** displays mm.
+
+![Applicable Rules showing the selected width override and inherited clearance](images/desktop/applicable-rules.png)
+
+Run **Tools → Design Rule Check** and review disabled or unavailable rules. Filter Messages and double-click a violation to locate it. **Edit Rule** opens the constraints. After edits rerun DRC to refresh stale results. **Waive Violation** records a reason against that finding. **Hide waived** changes visibility only. Use **Saved waivers** to revoke one.
+
 A clean ERC or DRC result covers the enabled checks Copperfold implements. Review the rule coverage for your process, particularly when migrating constraints. Check all supplier requirements independently.
 
 Open **fabrication.edaoutjob**, confirm the assembly variant and choose **Generate content**. Inspect Gerber, NC drill, BOM and placement data together. Silkscreen is clipped at the board outline during Gerber export. Overhanging artwork can remain visible in the editor. Inspect the generated plots for readability and edge clearance.
