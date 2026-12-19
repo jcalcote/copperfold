@@ -13,16 +13,16 @@ Copperfold is an independent project. It is not affiliated with, sponsored by or
 <!-- parity:start -->
 ## Progress toward 1.0
 
-The development branch tracks **94 workflows in 13 areas**. The [latest download](https://github.com/jcalcote/copperfold/releases/latest) may have fewer features. The latest audit snapshot is dated 2026-12-18.
+The development branch tracks **99 workflows in 13 areas**. The [latest download](https://github.com/jcalcote/copperfold/releases/latest) may have fewer features. The latest audit snapshot is dated 2026-12-18.
 
 | Workflow status | All tracked | Required for 1.0 |
 | --- | ---: | ---: |
-| Verified | 34 | 34 |
+| Verified | 37 | 37 |
 | Implemented | 4 | 4 |
-| Partial | 42 | 42 |
-| Absent | 7 | 3 |
+| Partial | 45 | 44 |
+| Absent | 6 | 3 |
 | Deferred | 7 | 0 |
-| **Total** | **94** | **83** |
+| **Total** | **99** | **88** |
 
 Verified means the recorded example passed its design and interaction checks. Scope is still open for 4 workflows. Counts cover the inventoried tasks only.
 

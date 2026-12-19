@@ -923,11 +923,26 @@ impl DesktopApp {
                 .find(|t| t.name.eq_ignore_ascii_case(&source.name))
         }) {
             let (tab, at) = (self.tab_for_object(t.id), t.position);
-            let channel = down && full.repeated(sym.child);
+            let channel = down
+                .then(|| {
+                    let views = eda_engine::channels::views(full, sym.child);
+                    if views.len() < 2 {
+                        return None;
+                    }
+                    let nested = self
+                        .documents
+                        .hierarchy
+                        .compiled
+                        .map(|parent| eda_engine::channels::scoped(parent, sym.id));
+                    Some(
+                        nested
+                            .filter(|id| views.iter().any(|(view, _)| view == id))
+                            .unwrap_or(sym.id),
+                    )
+                })
+                .flatten();
             self.select_tab(tab);
-            if channel {
-                self.documents.hierarchy.compiled = Some(sym.id);
-            }
+            self.documents.hierarchy.compiled = channel;
             self.focused = Some((tab, at));
             self.jump_marker = self.focused;
         } else {

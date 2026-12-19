@@ -1564,3 +1564,11 @@ Select +5V wire → Edit → Select → Physical Connection selected ten objects
 ### S9 · 2026-12-18
 
 [Sheet presentation and sources](schematic-reuse.md#s9--sheet-presentation). Linux Xvfb, disposable Other project from S8. Place → Drawing Tools → Rectangle, click opposing corners around R?, Place → Text String, type Bias, select Bold and Place, click within the box, Save All, exit and reopen. Both marks visible after restart. Routed Power IO regression exercises three shapes, rotated text, zero-length rejection, independent native reopen, identical connectivity and ERC, empty ECO and undo. Page template unit test verifies destination identity after JSON round trip. Native file chooser, alternate menu, redraw, edit and cancellation interactions unverified.
+
+### S10 · 2026-12-18
+
+[Controller](../../crates/eda-engine/tests/support/controller.rs) · [Sequence and references](../plans/0.8.0.md). Linux Xvfb, fresh generated project. Open Interfaces.edasch. J101–J102 carry D0 through D3 and J103–J104 carry MOSI, MISO, SCLK and CS on SPI1. Design → Update PCB Document, Validate Changes, Execute Changes. All 42 changes completed, zero pending or skipped. Close, Save All, exit. Fresh CLI reopen showed no ERC findings or ECO rows. The new footprints await placement and routing outside the original Power IO outline. This is an editing test. The connector pairs are independent of the eight driver channels. No functional controller, electrical suitability or production readiness claim.
+
+The hierarchical_sheet test checks the eight paths, shared supplies, eight independent interface nets, connected drags of both trunks after ECO, propagation of a revised driver to all eight BOM references, stable tracks and empty ECO after reopening. The separate MCP smoke exercised portable copy/paste, sheet graphics, signal harness placement and undo. Visible Linux session smoke passed. Other desktop operating systems, alternate gesture paths and live comparison remain unverified.
+
+Disposable private Rev A KiCad import repeated the earlier comparison with 160 matching groups, empty ECO and DRC, four known USB direction findings and the five 10 µm custom-pad outline strokes. Gerbonara matched 284 plated operations and five nonplated holes. No source files or native user projects changed.

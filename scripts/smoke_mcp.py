@@ -69,6 +69,12 @@ def main():
         tools = request("tools/list")["tools"]
         schema = next(t["inputSchema"] for t in tools if t["name"] == "eda.schematic_set_bus")
         assert schema["properties"]["vertices"]["items"]["required"] == ["x", "y", "unit"]
+        props = {t["name"]: t["inputSchema"]["properties"] for t in tools}
+        assert props["eda.schematic_annotate"]["numbering"]["type"] == "object"
+        assert props["eda.schematic_copy_selection"]["portable"]["type"] == "boolean"
+        assert props["eda.schematic_set_drawing"]["graphics"]["type"] == "array"
+        assert props["eda.schematic_place_signal_harness"]["harness"]["required"] == ["link", "kind", "members"]
+        assert "eda.schematic_synchronize_channel_entries" in props
         names = {tool["name"] for tool in tools}
         assert {
             "eda.project_get", "eda.constraints_set", "eda.document_save",
@@ -243,8 +249,23 @@ def main():
                         "transaction_id": changed["result"]["transaction_id"]})
         assert restored["error_code"] is None, restored
         revision = restored["project_revision"]
-        block = call("eda.schematic_copy_selection", {"object_ids": [part_id]})["block"]
+        block = call("eda.schematic_copy_selection", {"object_ids": [part_id], "portable": True})["block"]
+        assert block["dependencies"]
         part = block["components"][0]
+        for action, values in (
+            ("eda.schematic_set_drawing", {"notes": [], "graphics": [
+                {"kind": "rectangle", "start": {"x": 1, "y": 1}, "end": {"x": 500000, "y": 500000},
+                 "width_um": 250, "color": [34, 58, 107]}]}),
+            ("eda.schematic_place_signal_harness", {"width_um": 500,
+                "vertices": [{"x": x, "y": "120", "unit": "millimeter"} for x in ["50", "90"]],
+                "harness": {"kind": "SPI", "link": "SPI1", "members": ["CLK", "MISO", "MOSI"]}}),
+        ):
+            edit = call(action, {"expected_revision": revision, "sheet_id": part["sheet_id"], **values})
+            assert edit["error_code"] is None, edit
+            undo = call("eda.history_undo", {"expected_revision": edit["project_revision"],
+                         "transaction_id": edit["result"]["transaction_id"]})
+            assert undo["error_code"] is None, undo
+            revision = undo["project_revision"]
         transform = {"anchor": part["position"], "destination": {"x": 2000000, "y": 2000000}, "rotation": 90}
         pasted = call("eda.schematic_paste_selection", {"expected_revision": revision, "sheet_id": part["sheet_id"],
                       "block": block, "transform": transform, "reset_designators": True})

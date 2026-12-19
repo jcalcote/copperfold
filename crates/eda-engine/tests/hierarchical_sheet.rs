@@ -746,6 +746,12 @@ fn two_banks_four_drivers_revive_the_same_eight_channels() {
     let views = eda_engine::channels::views(&s.schematic, driver.sheet_id);
     assert_eq!(views.len(), 8);
     let nets = connectivity::compile(&s);
+    for name in ["D0", "D1", "D2", "D3", "MOSI", "MISO", "SCLK", "CS"] {
+        assert!(
+            nets.iter().any(|n| n.names == [name] && n.pins.len() == 2),
+            "{name}"
+        );
+    }
     let mut ids = std::collections::HashSet::new();
     for (view, _) in &views {
         let drawing = eda_engine::channels::display_channel(&s, *view).unwrap();
@@ -831,6 +837,32 @@ fn two_banks_four_drivers_revive_the_same_eight_channels() {
             proposal,
         },
     );
+    // Revise both reused interfaces after their footprint links exist.
+    let trunks: Vec<_> = s
+        .schematic
+        .sheets
+        .iter()
+        .flat_map(|p| &p.buses)
+        .filter(|b| !b.entry)
+        .map(|b| b.id)
+        .collect();
+    assert_eq!(trunks.len(), 2);
+    for id in trunks {
+        run(
+            &mut e,
+            Command::RepositionSchematicSelection {
+                object_ids: vec![id],
+                keep_connections: true,
+                transform: eda_engine::schematic_selection::Transform {
+                    anchor: eda_model::Point::default(),
+                    destination: eda_model::Point::new(1_000_000, 1_000_000),
+                    rotation: 0,
+                },
+            },
+        );
+        assert_eq!(checks::erc(e.snapshot()), []);
+        assert_eq!(connectivity::compile(e.snapshot()), nets);
+    }
     run(
         &mut e,
         Command::SetComponentValues {

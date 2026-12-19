@@ -237,11 +237,18 @@ pub(crate) fn analyze(state: &ProjectState) -> Analysis {
             continue;
         };
         if let Some(h) = &range.harness {
-            let (first, signature) = definitions
+            let (roots_for_type, signature, conflict) = definitions
                 .entry(h.kind.to_ascii_lowercase())
-                .or_insert_with(|| (i, h.signature()));
+                .or_insert_with(|| (Vec::new(), h.signature(), false));
+            roots_for_type.push(i);
+            if *conflict {
+                invalid.insert(i);
+            }
             if *signature != h.signature() {
-                invalid.extend([i, *first]);
+                if !*conflict {
+                    invalid.extend(roots_for_type.iter().copied());
+                    *conflict = true;
+                }
                 out.errors.push((
                     l.sheet_id,
                     l.id,

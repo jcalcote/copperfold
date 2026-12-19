@@ -1,6 +1,6 @@
 # Copperfold for Altium Designer users
 
-**0.6.0 preview guide** · Features marked **New in 0.6** require the 0.6.0 build. If you downloaded 0.5.0, you can still try the Power IO and Bus Demo exercises below.
+**Preview guide** · Items marked **0.8 development** require a development build. The released 0.7.0 preview includes the Power IO and Bus Demo exercises.
 
 Copperfold is an independent project. It is not affiliated with, sponsored by or endorsed by Altium.
 
@@ -44,7 +44,11 @@ Check the observation date, currency, board count and order multiples before exp
 
 - **Wires.** To move a connected section, box-select it and drag a selected object. Dragging empty space begins another selection. With **Always Drag** enabled, hold **Ctrl** at pickup to reverse the mode. A red rejected preview means the proposed change would break the connection checks. Try including the attached labels and junctions.
 - **Power.** Power ports connect by exact global name. Keep distinct returns such as GND and AGND separate. A **PWR_FLAG** marks only its connected net as driven for the optional ERC check. It creates no board part.
-- **Buses.** Open **Bus Demo/bus.edaproj** and trace `D[0..3]` from J1 to J2. The trunk carries indexed member names. Group aliases and typed signal harnesses are outside this workflow.
+- **Buses.** Open **Bus Demo/bus.edaproj** and trace `D[0..3]` from J1 to J2. The trunk carries indexed member names. Group aliases are unsupported.
+- **0.8 development · Signal harnesses.** For unrelated scalar names, choose **Place → Harness → Signal Harness**. Enter the link, type and member list. Wire individual labeled members to the trunk. Use the full declaration from trunk Properties on both ends of a sheet boundary. Copperfold stores the type inline.
+- **0.8 development · Reuse.** Press **Ctrl+R** to duplicate a selection repeatedly. Press **Esc** to stop. For another project, use **Edit → Design Reuse → Save Selection**. Place the snippet from the same folder. The new copy is independent. A conflicting library definition blocks placement.
+- **0.8 development · Channels.** Open the child sheet and select a physical tab to inspect a channel. Use **Editor** to revise the shared drawing. Preview the effects with **Design → Update PCB Document**.
+- **0.8 development · Sheet graphics.** Use **Place → Text String** or **Place → Drawing Tools**. Click empty space and open **Sheet text and drawings** in Properties to make changes. Templates copy page settings and keep the destination sheet’s own title and revision.
 - **Engineering changes.** Choose **Design → Update PCB Document**. Validate the enabled changes and inspect each row before executing. Refresh the comparison after other edits. A successful ECO can still leave copper to repair. Check the nets and run DRC. Changing just one of several matching labels can split a net.
 
 ## Route and inspect the board
