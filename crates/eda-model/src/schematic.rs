@@ -162,15 +162,60 @@ impl Schematic {
         None
     }
 
-    /// A package split across a channel boundary has no unambiguous number of copies.
-    pub fn package_crosses_channel(&self) -> bool {
-        let repeated: std::collections::HashSet<_> = self
+    /// Count compiled paths before materializing them. A small source tree can
+    /// otherwise expand exponentially when every level repeats its children.
+    pub fn channel_budget_ok(&self) -> bool {
+        use std::collections::{HashMap, HashSet};
+        let pages: HashMap<_, _> = self.sheets.iter().map(|p| (p.id, p)).collect();
+        let children: HashSet<_> = self
+            .sheets
+            .iter()
+            .flat_map(|p| p.symbols.iter().map(|s| s.child))
+            .collect();
+        let mut pending: Vec<_> = self
+            .sheets
+            .iter()
+            .filter(|p| !children.contains(&p.id))
+            .collect();
+        let mut remaining = self.sheets.len() + 4096;
+        while let Some(page) = pending.pop() {
+            if remaining == 0 {
+                return false;
+            }
+            remaining -= 1;
+            pending.extend(
+                page.symbols
+                    .iter()
+                    .filter_map(|s| pages.get(&s.child).copied()),
+            );
+            if pending.len() > remaining {
+                return false;
+            }
+        }
+        true
+    }
+    fn repeated_sheets(&self) -> std::collections::HashSet<Id> {
+        let mut ids = std::collections::HashSet::new();
+        let mut pending: Vec<_> = self
             .sheets
             .iter()
             .flat_map(|s| &s.symbols)
-            .filter(|sym| sym.channel.is_some())
-            .map(|sym| sym.child)
+            .filter(|s| s.channel.is_some())
+            .map(|s| s.child)
             .collect();
+        while let Some(id) = pending.pop() {
+            if ids.insert(id)
+                && let Some(p) = self.sheets.iter().find(|p| p.id == id)
+            {
+                pending.extend(p.symbols.iter().map(|sym| sym.child));
+            }
+        }
+        ids
+    }
+
+    /// A package split across a channel boundary has no unambiguous number of copies.
+    pub fn package_crosses_channel(&self) -> bool {
+        let repeated = self.repeated_sheets();
         if repeated.is_empty() {
             return false;
         }
@@ -193,7 +238,7 @@ impl Schematic {
             .filter(move |s| s.child == child)
     }
     pub fn repeated(&self, child: Id) -> bool {
-        self.instances(child).any(|s| s.channel.is_some())
+        self.repeated_sheets().contains(&child)
     }
 
     pub fn file_id(&self, sheet: &Sheet) -> Id {

@@ -173,6 +173,10 @@ pub enum Command {
         name: String,
         io: eda_model::schematic::PortDirection,
     },
+    SynchronizeChannelEntries {
+        source: Id,
+        target: Id,
+    },
     SynchronizeSheetTerminals {
         source: Id,
         target: Id,
@@ -1188,6 +1192,11 @@ impl Engine {
         }
         if optimize_wires && cleanup && inverse.is_none() {
             crate::wire_cleanup::normalize(&self.state, &mut next, &mut objects);
+        }
+        if documents.contains(&next.schematic.id) && !next.schematic.channel_budget_ok() {
+            return Err(EngineError::Hierarchy(
+                "Limit of 4096 additional compiled sheets exceeded".into(),
+            ));
         }
         if documents.contains(&next.schematic.id) && next.schematic.package_crosses_channel() {
             return Err(EngineError::Hierarchy(
@@ -2393,6 +2402,13 @@ pub(crate) fn apply_with_options(
             crate::hierarchy::face_port(state, terminal, facing)?;
             crate::hierarchy::edit_terminal(state, terminal, &name, io)?;
             Ok((vec![terminal], vec![state.schematic.id], vec![]))
+        }
+        Command::SynchronizeChannelEntries { source, target } => {
+            let targets = crate::hierarchy::matching_entries(&state.schematic, source, target)?;
+            for &id in &targets {
+                crate::hierarchy::synchronize(state, source, id)?;
+            }
+            Ok((targets, vec![state.schematic.id], vec![]))
         }
         Command::SynchronizeSheetTerminals { source, target } => {
             crate::hierarchy::synchronize(state, source, target)?;

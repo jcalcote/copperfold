@@ -25,9 +25,6 @@ pub(crate) fn add_child(
     name: &str,
     position: Point,
 ) -> Result<Id, EngineError> {
-    if s.schematic.repeated(parent) {
-        return Err(invalid("A repeated channel must remain a leaf sheet"));
-    }
     let name = name.trim();
     if let Some(error) = s.schematic.channel_designator_error(name) {
         return Err(invalid(error));
@@ -56,6 +53,8 @@ pub(crate) fn add_child(
     child.ports.clear();
     child.buses.clear();
     child.notes.clear();
+    child.pairs.clear();
+    child.net_colors.clear();
     let id = child.id;
     source.symbols.push(SheetSymbol {
         annotations: Default::default(),
@@ -91,8 +90,8 @@ pub(crate) fn place_instance(
         .schematic
         .sheets
         .iter()
-        .find(|p| p.id == child && p.symbols.is_empty())
-        .ok_or_else(|| invalid("Choose a child sheet without subsheets"))?;
+        .find(|p| p.id == child)
+        .ok_or_else(|| invalid("Choose a child sheet"))?;
     let entries = source
         .ports
         .iter()
@@ -224,6 +223,35 @@ pub(crate) fn edit_terminal(
     t.name = name.into();
     t.io = io;
     Ok(())
+}
+
+/// Match by the selected entry's old name, never its ordinal or position.
+pub fn matching_entries(
+    s: &eda_model::Schematic,
+    source: Id,
+    target: Id,
+) -> Result<Vec<Id>, EngineError> {
+    let child = s
+        .sheets
+        .iter()
+        .find(|p| p.ports.iter().any(|t| t.id == source))
+        .ok_or(EngineError::UnknownId)?;
+    let entry = s
+        .instances(child.id)
+        .flat_map(|p| &p.entries)
+        .find(|t| t.id == target)
+        .ok_or(EngineError::UnknownId)?;
+    s.instances(child.id)
+        .map(|p| {
+            p.entries
+                .iter()
+                .find(|t| t.name.eq_ignore_ascii_case(&entry.name))
+                .map(|t| t.id)
+                .ok_or_else(|| {
+                    invalid("A channel has no matching entry. Synchronize it individually first.")
+                })
+        })
+        .collect()
 }
 
 pub(crate) fn synchronize(s: &mut ProjectState, source: Id, target: Id) -> Result<(), EngineError> {

@@ -230,7 +230,7 @@ impl DesktopApp {
         };
         full.sheets
             .iter()
-            .filter(|c| c.symbols.is_empty() && page.symbols.iter().any(|s| s.child == c.id))
+            .filter(|c| page.symbols.iter().any(|s| s.child == c.id))
             .map(|c| {
                 (
                     c.id,
@@ -250,7 +250,7 @@ impl DesktopApp {
                 !choices.is_empty(),
                 egui::Button::new("Create Sheet Symbol From Sheet…"),
             )
-            .on_disabled_hover_text("Open a parent sheet with a child that has no subsheets")
+            .on_disabled_hover_text("Open a parent sheet with a child")
             .clicked()
         {
             let (id, name, _, count) = &choices[0];
@@ -317,15 +317,7 @@ impl DesktopApp {
             self.documents.hierarchy.compiled = None;
             return None;
         }
-        let choices: Vec<_> = full
-            .instances(page.id)
-            .map(|sym| {
-                (
-                    sym.id,
-                    sym.channel.clone().unwrap_or_else(|| page.name.clone()),
-                )
-            })
-            .collect();
+        let choices = eda_engine::channels::views(full, page.id);
         let old = self.documents.hierarchy.compiled;
         let mut selected = old.filter(|id| choices.iter().any(|c| c.0 == *id));
         egui::Panel::bottom("compiled channels")
@@ -583,6 +575,18 @@ impl DesktopApp {
                             command = Some(Command::SynchronizeSheetTerminals {
                                 source: entry,
                                 target: port,
+                            });
+                            review.draft = None;
+                        }
+                        if let Ok(ids) = eda_engine::hierarchy::matching_entries(full, port, entry)
+                            && ids.len() > 1
+                            && ui
+                                .button(format!("Apply Port to All {} Entries", ids.len()))
+                                .clicked()
+                        {
+                            command = Some(Command::SynchronizeChannelEntries {
+                                source: port,
+                                target: entry,
                             });
                             review.draft = None;
                         }

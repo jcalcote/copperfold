@@ -659,16 +659,23 @@ fn channel_undo_and_navigator_follow_physical_identity() {
                 .any(|c| c.id == part.id && c.designator == name)
         );
     }
-    assert!(
-        e.execute(
-            e.revision(),
-            Command::AddChildSheet {
-                parent: child,
-                name: "Nested".into(),
-                position: mm(12, 13)
-            }
-        )
-        .is_err()
+    let nested = run(
+        &mut e,
+        Command::AddChildSheet {
+            parent: child,
+            name: "Nested".into(),
+            position: mm(12, 13),
+        },
+    );
+    assert_eq!(
+        eda_engine::channels::views(&e.snapshot().schematic, nested.changed_object_ids[0]).len(),
+        2
+    );
+    run(
+        &mut e,
+        Command::Undo {
+            transaction_id: nested.transaction_id.unwrap(),
+        },
     );
     let transaction_id = added.transaction_id.unwrap();
     run(&mut e, Command::Undo { transaction_id });
@@ -721,4 +728,131 @@ fn rotating_a_port_preserves_hotspot_and_pin_map_on_disk() {
         assert_eq!((port.facing, port.position), (facing, t.position));
         assert_eq!(connectivity::compile(&new), net);
     }
+}
+
+#[path = "support/controller.rs"]
+mod controller;
+#[test]
+fn two_banks_four_drivers_revive_the_same_eight_channels() {
+    let s = controller::build();
+    assert_eq!(checks::erc(&s), []);
+    let driver = s
+        .schematic
+        .components
+        .iter()
+        .find(|c| c.designator == "U2")
+        .unwrap();
+    let source = driver.id;
+    let views = eda_engine::channels::views(&s.schematic, driver.sheet_id);
+    assert_eq!(views.len(), 8);
+    let nets = connectivity::compile(&s);
+    let mut ids = std::collections::HashSet::new();
+    for (view, _) in &views {
+        let drawing = eda_engine::channels::display_channel(&s, *view).unwrap();
+        let part = drawing.components.iter().find(|c| c.id == source).unwrap();
+        let id = if part.designator == "U2" {
+            source
+        } else {
+            eda_engine::channels::scoped(*view, source)
+        };
+        assert!(ids.insert(id));
+        assert_eq!(
+            eda_engine::channels::locate(&s.schematic, id).unwrap().2,
+            part.designator
+        );
+        assert!(
+            nets.iter()
+                .any(|n| n.pins.iter().any(|p| p.component_id == id))
+        );
+    }
+    for rail in ["+5V", "GND"] {
+        assert!(nets.iter().any(|net| {
+            net.names == [rail]
+                && net
+                    .pins
+                    .iter()
+                    .filter(|p| ids.contains(&p.component_id))
+                    .count()
+                    == 8
+        }));
+    }
+    let port = &s
+        .schematic
+        .sheets
+        .iter()
+        .find(|p| p.id == driver.sheet_id)
+        .unwrap()
+        .ports[0];
+    let target = s
+        .schematic
+        .instances(driver.sheet_id)
+        .next()
+        .unwrap()
+        .entries[0]
+        .id;
+    let mut e = Engine::new(s.clone());
+    run(
+        &mut e,
+        Command::EditSheetTerminal {
+            terminal: port.id,
+            name: "NewPort".into(),
+            facing: None,
+            io: port.io,
+        },
+    );
+    let result = run(
+        &mut e,
+        Command::SynchronizeChannelEntries {
+            source: port.id,
+            target,
+        },
+    );
+    assert_eq!(result.changed_object_ids.len(), 4);
+    assert!(
+        !checks::erc(e.snapshot())
+            .iter()
+            .any(|f| f.rule_id == "ERC_SHEET_INTERFACE")
+    );
+    let mut e = Engine::new(s.clone());
+    let proposal = eco::propose(&s, e.revision());
+    assert!(
+        proposal.rows.iter().all(|r| r.valid),
+        "{:?}",
+        proposal
+            .rows
+            .iter()
+            .filter_map(|r| r.reason.as_ref())
+            .collect::<Vec<_>>()
+    );
+    run(
+        &mut e,
+        Command::ApplyEco {
+            enabled_row_ids: proposal.rows.iter().map(|r| r.id).collect(),
+            proposal,
+        },
+    );
+    run(
+        &mut e,
+        Command::SetComponentValues {
+            component_ids: vec![source],
+            value: "Revised driver".into(),
+        },
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("controller.edaproj");
+    save_all(&path, e.snapshot()).unwrap();
+    let reopened = Engine::new(load_project(&path).unwrap());
+    let state = reopened.snapshot();
+    assert_eq!(connectivity::compile(state), nets);
+    assert_eq!(state.pcb.tracks, s.pcb.tracks);
+    assert_eq!(
+        eda_engine::assembly::bill_of_materials(state)
+            .iter()
+            .find(|r| r.value == "Revised driver")
+            .unwrap()
+            .designators
+            .len(),
+        8
+    );
+    assert!(eco::propose(state, reopened.revision()).rows.is_empty());
 }

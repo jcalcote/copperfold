@@ -23,14 +23,89 @@ fn reference(symbol: &eda_model::schematic::SheetSymbol, part: &Component, name:
         .cloned()
         .unwrap_or_else(|| physical_name(&part.designator, name))
 }
+struct Path<'a> {
+    instance: Id,
+    symbol: &'a eda_model::schematic::SheetSymbol,
+    name: String,
+    parent: Option<String>,
+}
+impl Path<'_> {
+    fn designator(&self, c: &Component) -> String {
+        if let Some(parent) = &self.parent
+            && let Some(name) = self.symbol.annotations.get(&c.physical_id())
+        {
+            return physical_name(name, parent);
+        }
+        reference(self.symbol, c, &self.name)
+    }
+}
+fn paths(s: &Schematic) -> Vec<Path<'_>> {
+    let mut paths: Vec<_> = s
+        .sheets
+        .iter()
+        .flat_map(|p| &p.symbols)
+        .filter_map(|symbol| {
+            Some(Path {
+                instance: symbol.id,
+                name: symbol.channel.clone()?,
+                symbol,
+                parent: None,
+            })
+        })
+        .collect();
+    let mut index = 0;
+    while index < paths.len() {
+        let path = &paths[index];
+        index += 1;
+        let Some(page) = s.sheets.iter().find(|p| p.id == path.symbol.child) else {
+            continue;
+        };
+        let parent = path.name.clone();
+        let scope = path.instance;
+        for symbol in &page.symbols {
+            // Native projects and transactions validate the path count. This
+            // bound also protects direct ERC calls on malformed in-memory data.
+            if paths.len() >= 4096 {
+                return paths;
+            }
+            let Some(child) = s.sheets.iter().find(|p| p.id == symbol.child) else {
+                continue;
+            };
+            let leaf = symbol.channel.as_ref().unwrap_or(&child.name);
+            paths.push(Path {
+                instance: scoped(scope, symbol.id),
+                symbol,
+                name: format!("{parent}_{leaf}"),
+                parent: Some(parent.clone()),
+            });
+        }
+    }
+    paths
+}
+pub fn views(s: &Schematic, child: Id) -> Vec<(Id, String)> {
+    let mut result = vec![];
+    if let Some(page) = s.sheets.iter().find(|p| p.id == child)
+        && let Some(base) = s.instances(child).find(|p| p.channel.is_none())
+    {
+        result.push((base.id, page.name.clone()));
+    }
+    result.extend(
+        paths(s)
+            .into_iter()
+            .filter(|p| p.symbol.child == child)
+            .map(|p| (p.instance, p.name)),
+    );
+    result
+}
 pub(crate) fn occurrences(s: &Schematic) -> impl Iterator<Item = (&Component, Id, String)> {
+    let paths = paths(s);
     s.components.iter().flat_map(move |c| {
         std::iter::once((c, c.physical_id(), c.designator.clone())).chain(
-            s.instances(c.sheet_id).filter_map(move |sym| {
-                sym.channel
-                    .as_ref()
-                    .map(|name| (c, scoped(sym.id, c.physical_id()), reference(sym, c, name)))
-            }),
+            paths
+                .iter()
+                .filter(|p| p.symbol.child == c.sheet_id)
+                .map(|p| (c, scoped(p.instance, c.physical_id()), p.designator(c)))
+                .collect::<Vec<_>>(),
         )
     })
 }
@@ -47,46 +122,52 @@ pub(crate) fn expanded(state: &ProjectState) -> Cow<'_, ProjectState> {
     }
     let mut result = state.clone();
     let sch = &mut result.schematic;
-    let mut copies = vec![];
-    for sym in sch.sheets.iter_mut().flat_map(|p| &mut p.symbols) {
-        let Some(name) = sym.channel.take() else {
-            continue;
-        };
-        let Some(child) = source.sheets.iter().find(|p| p.id == sym.child) else {
+    let paths = paths(source);
+    let mut targets = std::collections::HashMap::new();
+    for path in &paths {
+        targets.insert(
+            path.instance,
+            (scoped(path.instance, path.symbol.child), path.name.as_str()),
+        );
+    }
+    for path in &paths {
+        let name = &path.name;
+        let Some(child) = source.sheets.iter().find(|p| p.id == path.symbol.child) else {
             continue;
         };
         let mut copy = source
             .document(source.file_id(child))
             .expect("existing child document");
-        let id = |i| scoped(sym.id, i);
-        sym.child = id(child.id);
-        for entry in &mut sym.entries {
-            if !crate::bus::indexed(&entry.name) {
-                entry.name = physical_name(&entry.name, &name);
-            }
-        }
+        let id = |i| scoped(path.instance, i);
+        let sheet_id = id(child.id);
         for sheet in &mut copy.sheets {
+            for symbol in &mut sheet.symbols {
+                symbol.id = id(symbol.id);
+                for entry in &mut symbol.entries {
+                    entry.id = id(entry.id);
+                }
+            }
             for pair in &mut sheet.pairs {
-                pair.name = physical_name(&pair.name, &name);
+                pair.name = physical_name(&pair.name, name);
                 pair.positive = id(pair.positive);
                 pair.negative = id(pair.negative);
             }
             for bus in &mut sheet.buses {
-                bus.sheet_id = sym.child;
+                bus.sheet_id = sheet_id;
                 bus.id = id(bus.id);
             }
-            sheet.id = sym.child;
+            sheet.id = sheet_id;
             sheet.name = name.clone();
             for t in &mut sheet.ports {
                 t.id = id(t.id);
                 if !crate::bus::indexed(&t.name) {
-                    t.name = physical_name(&t.name, &name);
+                    t.name = physical_name(&t.name, name);
                 }
             }
         }
         for c in &mut copy.components {
-            c.designator = reference(sym, c, &name);
-            c.sheet_id = sym.child;
+            c.designator = path.designator(c);
+            c.sheet_id = sheet_id;
             c.id = id(c.id);
             c.package_id = c.package_id.map(id);
         }
@@ -96,25 +177,34 @@ pub(crate) fn expanded(state: &ProjectState) -> Cow<'_, ProjectState> {
         }
         for w in &mut copy.wires {
             w.id = id(w.id);
-            w.sheet_id = sym.child;
+            w.sheet_id = sheet_id;
         }
         for j in &mut copy.junctions {
             j.id = id(j.id);
-            j.sheet_id = sym.child;
+            j.sheet_id = sheet_id;
         }
         for l in &mut copy.labels {
             l.id = id(l.id);
-            l.sheet_id = sym.child;
+            l.sheet_id = sheet_id;
         }
-        copies.push(copy);
-    }
-    for copy in copies {
+
         sch.sheets.extend(copy.sheets);
         sch.components.extend(copy.components);
         sch.bindings.extend(copy.bindings);
         sch.labels.extend(copy.labels);
         sch.wires.extend(copy.wires);
         sch.junctions.extend(copy.junctions);
+    }
+    for symbol in sch.sheets.iter_mut().flat_map(|p| &mut p.symbols) {
+        if let Some(&(target, name)) = targets.get(&symbol.id) {
+            symbol.child = target;
+            symbol.channel = None;
+            for entry in &mut symbol.entries {
+                if !crate::bus::indexed(&entry.name) {
+                    entry.name = physical_name(&entry.name, name);
+                }
+            }
+        }
     }
     Cow::Owned(result)
 }
@@ -124,14 +214,13 @@ pub fn locate(s: &Schematic, component: Id) -> Option<(&Component, Option<Id>, S
     if let Some(part) = s.components.iter().find(|c| c.id == component) {
         return Some((part, None, part.designator.clone()));
     }
-    for symbol in s.sheets.iter().flat_map(|p| &p.symbols) {
-        if let Some(name) = &symbol.channel
-            && let Some(part) = s
-                .components
-                .iter()
-                .find(|c| c.sheet_id == symbol.child && scoped(symbol.id, c.id) == component)
+    for path in paths(s) {
+        if let Some(part) = s
+            .components
+            .iter()
+            .find(|c| c.sheet_id == path.symbol.child && scoped(path.instance, c.id) == component)
         {
-            return Some((part, Some(symbol.id), reference(symbol, part, name)));
+            return Some((part, Some(path.instance), path.designator(part)));
         }
     }
     None
@@ -139,12 +228,17 @@ pub fn locate(s: &Schematic, component: Id) -> Option<(&Component, Option<Id>, S
 
 /// Physical views use the project net names, including any parent overrides.
 pub fn display_channel(state: &ProjectState, instance: Id) -> Option<Schematic> {
-    let symbol = state
-        .schematic
-        .sheets
-        .iter()
-        .flat_map(|p| &p.symbols)
-        .find(|sym| sym.id == instance)?;
+    let path = paths(&state.schematic)
+        .into_iter()
+        .find(|p| p.instance == instance);
+    let symbol = path.as_ref().map(|p| p.symbol).or_else(|| {
+        state
+            .schematic
+            .sheets
+            .iter()
+            .flat_map(|p| &p.symbols)
+            .find(|sym| sym.id == instance)
+    })?;
     let child = state
         .schematic
         .sheets
@@ -152,20 +246,21 @@ pub fn display_channel(state: &ProjectState, instance: Id) -> Option<Schematic> 
         .find(|s| s.id == symbol.child)?;
     let mut view = state.schematic.document(state.schematic.file_id(child))?;
     let id = |source| {
-        if symbol.channel.is_some() {
+        if path.is_some() {
             scoped(instance, source)
         } else {
             source
         }
     };
-    if let Some(name) = &symbol.channel {
+    if let Some(path) = &path {
+        let name = &path.name;
         for page in &mut view.sheets {
             if page.page.title == child.name {
                 page.page.title.clone_from(name);
             }
         }
         for c in &mut view.components {
-            c.designator = reference(symbol, c, name);
+            c.designator = path.designator(c);
         }
     }
     let mut names = std::collections::HashMap::new();

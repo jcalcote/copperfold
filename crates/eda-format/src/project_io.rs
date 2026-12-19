@@ -234,6 +234,9 @@ pub fn validate_project(state: &ProjectState) -> Result<(), FormatError> {
     for item in &state.manifest.constraints {
         unique(item.id)?;
     }
+    if !state.schematic.channel_budget_ok() {
+        return Err(FormatError::Invalid("Too many repeated sheets".into()));
+    }
     if state.schematic.package_crosses_channel() {
         return Err(FormatError::Invalid(
             "package spans repeated channels".into(),
@@ -260,11 +263,7 @@ pub fn validate_project(state: &ProjectState) -> Result<(), FormatError> {
                         .symbols
                         .iter()
                         .any(|s| s.channel.is_none() && s.child == symbol.child)
-                    || !state
-                        .schematic
-                        .sheets
-                        .iter()
-                        .any(|s| s.id == symbol.child && s.symbols.is_empty())
+                    || !state.schematic.sheets.iter().any(|s| s.id == symbol.child)
                 {
                     return Err(FormatError::Invalid("invalid repeated channel".into()));
                 }

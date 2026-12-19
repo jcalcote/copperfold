@@ -37,7 +37,9 @@ impl Command {
             Self::TransferToSheet { .. } => "Move selection to child sheet",
             Self::PlaceSheetTerminal { .. } => "Place sheet terminal",
             Self::EditSheetTerminal { .. } => "Edit sheet terminal",
-            Self::SynchronizeSheetTerminals { .. } => "Synchronize sheet entry and port",
+            Self::SynchronizeChannelEntries { .. } | Self::SynchronizeSheetTerminals { .. } => {
+                "Synchronize sheet entry and port"
+            }
             Self::RestoreBoard { .. } => "Restore board",
             Self::RestoreSchematic { .. } => "Restore schematic",
             Self::SetPadProbeAccess { .. } => "Set assembly probe access",
