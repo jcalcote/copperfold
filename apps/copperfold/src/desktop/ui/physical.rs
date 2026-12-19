@@ -353,6 +353,31 @@ impl Editor {
                 }
             });
         });
+        egui::CollapsingHeader::new(format!("Minimum Clearance Matrix ({} overrides)",r.pair_um.len())).id_salt("physical_clearances").show(ui,|ui|{
+            use eda_model::routing::{OBJECTS,pair_name};
+            ui.small("Additional spacing in µm. Click + to set a pair. Right-click to inherit. The larger floor applies.");
+            pick(ui,"Opposing net (matrix only)", &mut r.opposing_net,s.pcb.nets.iter().map(|n|(n.id,n.name.clone())));
+            egui::Grid::new("pair_clearances").striped(true).show(ui,|ui|{
+                ui.label("");
+                for name in OBJECTS {ui.label(name);}
+                ui.end_row();
+                for (i,name) in OBJECTS.iter().enumerate(){
+                    ui.label(*name);
+                    for j in 0..=i {
+                        let key=pair_name(i,j);
+                        if let Some(value)=r.pair_um.get_mut(key){
+                            if ui.add(egui::DragValue::new(value).range(1..=100000)).on_hover_text("Right-click to inherit").secondary_clicked(){
+                                r.pair_um.remove(key);
+                                if r.pair_um.is_empty(){r.opposing_net=None;}
+                            }
+                        }else if ui.small_button("+").clicked(){
+                            r.pair_um.insert(key.into(),r.clearance.unwrap_or(250));
+                        }
+                    }
+                    ui.end_row();
+                }
+            });
+        });
         egui::Grid::new("limits").striped(true).show(ui, |ui| {
             for h in ["Constraint", "Minimum", "Preferred", "Maximum"] {
                 ui.strong(h);

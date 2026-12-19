@@ -206,8 +206,41 @@ fn custom(
     if n.children("severity").next().is_some() {
         ensure!(n.value("severity")? == "error", "unsupported severity")
     }
+    // Translate exact symmetric object pairs only. A net qualified on one
+    // side of a mixed pair cannot be represented by an unordered cell.
+    let mut pair = None;
+    if let Some(cond) = n.children("condition").next() {
+        let mut sides = [None; 2];
+        let mut exact = true;
+        for term in cond.atom(1)?.split("&&") {
+            let Some((attr, val)) = term.split_once("==") else {
+                exact = false;
+                break;
+            };
+            let idx = match attr.trim() {
+                "A.Type" => 0,
+                "B.Type" => 1,
+                _ => {
+                    exact = false;
+                    break;
+                }
+            };
+            ensure!(sides[idx].is_none(), "repeated object type");
+            sides[idx] = match quoted(val)? {
+                "Pad" => Some(1),
+                "Via" => Some(2),
+                _ => {
+                    exact = false;
+                    break;
+                }
+            };
+        }
+        if exact && let [Some(a), Some(b)] = sides {
+            pair = Some(eda_model::routing::pair_name(a, b));
+        }
+    }
     let mut via_only = false;
-    if n.children("condition").next().is_some() {
+    if pair.is_none() && n.children("condition").next().is_some() {
         for term in n.value("condition")?.split("&&").map(str::trim) {
             if let Some((attr, rhs)) = term.split_once("!=")
                 && attr.trim() == "A.NetName"
@@ -252,6 +285,17 @@ fn custom(
     );
     for c in n.children("constraint") {
         let kind = c.atom(1)?;
+        if let Some(key) = pair {
+            ensure!(
+                kind == "clearance"
+                    && row.pair_um.is_empty()
+                    && c.children("max").next().is_none()
+                    && c.children("opt").next().is_none(),
+                "unsupported object pair constraint"
+            );
+            row.pair_um.insert(key.into(), dimension(c.value("min")?)?);
+            continue;
+        }
         match kind {
             "track_angle" if p.planning.min_angle_deg.is_some() => {}
             "length" | "via_count" => {}
@@ -267,7 +311,8 @@ fn custom(
             }
         }
     }
-    if row.width.is_none()
+    if row.pair_um.is_empty()
+        && row.width.is_none()
         && row.clearance.is_none()
         && row.diameter.is_none()
         && row.drill.is_none()

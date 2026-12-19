@@ -178,6 +178,8 @@ Run `cargo test --workspace --locked` and `python3 scripts/verify_rule_coverage.
 | `DRC_CLEARANCE` | `reference_board::board_graphics_persist_plot_on_the_selected_layer_and_check_clearance` |
 | `DRC_CLEARANCE` | `reference_board::routed_power_io_reports_exact_faults_and_clears_after_repair` |
 | `DRC_CLEARANCE` | `rule_coverage::all_copper_and_mechanical_pairs_detect_overlap_and_repair` |
+| `DRC_CLEARANCE` | `planning::scoped_pair_floor_is_symmetric_and_agrees_with_preview` |
+| `DRC_CLEARANCE` | `planning::region_pair_broad_phase_and_preview_use_scoped_reach` |
 | `DRC_DRILL_COPPER` | `reference_board::mounting_hole_checks_copper_and_failed_drill_leaves_no_output_set` |
 | `DRC_DRILL_COPPER` | `rule_coverage::all_copper_and_mechanical_pairs_detect_overlap_and_repair` |
 | `DRC_BOARD_KEEPOUT` | `primitives::selective_keepout_uses_layer_and_object_type` |
@@ -270,7 +272,7 @@ Linux CI compares the reference row sets, registry, engine literals, live scenar
 | `Board` | `timing signals placement primitives fixed_copper graphics legend id outline routing stack copper_layers pours via_tenting mounting_holes` |
 | `NetClass` | `name nets` |
 | `Policy` | `via_ring_um import_notes planning generated classes rules profiles active` |
-| `Rule` | `laser name disabled class net exclude_nets component layer width diameter drill clearance` |
+| `Rule` | `laser name disabled class net exclude_nets component layer width diameter drill clearance pair_um opposing_net` |
 | `Profile` | `name width clearance drill ring build` |
 | `Build` | `Review Standard Reversed ThroughOnly` |
 | `StackLayer` | `via_types layer name copper_um dielectric_um material dk_milli plane` |

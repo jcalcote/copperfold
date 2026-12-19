@@ -735,6 +735,7 @@ pub fn route_preview_warning(
         .map(P::from)
         .collect();
     let shapes = copper(state);
+    let art = crate::artwork::placed(state);
     let mut from = start;
     for &to in bends {
         let track = Shape::Capsule(from.into(), to.into(), width as f64 / 2.0);
@@ -748,16 +749,36 @@ pub fn route_preview_warning(
         {
             return Some("Board edge clearance");
         }
+        let candidate = crate::geometry::Copper {
+            object_id: Id::nil(),
+            net_id: Some(net),
+            layers: mask,
+            shape: track,
+            drill: None,
+            clearance: 0,
+        };
+        if physical::blocked_by_art(&state.pcb, candidate, &art, rules.copper_clearance) {
+            return Some("Copper clearance");
+        }
         if shapes.iter().any(|other| {
             if other.layers & mask == 0 || other.net_id == Some(net) {
                 return false;
             }
-            let required = physical::gap(
+            if let Some((center, radius)) = other.drill
+                && physical::violates_clearance(
+                    separation(track, art.bore(other.object_id, center, radius)),
+                    rules.drill_copper_clearance,
+                )
+            {
+                return true;
+            }
+            let required = physical::object_gap(
                 &state.pcb,
                 Some(net),
                 other.net_id,
                 mask,
                 rules.copper_clearance.max(other.clearance),
+                || [physical::TRACK, physical::kind(&state.pcb, other)],
             )
             .0;
             physical::violates_clearance(separation(track, other.shape), required)
@@ -787,6 +808,8 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
         .collect();
     let track_ids: HashSet<_> = state.pcb.tracks.iter().map(|track| track.id).collect();
     let via_ids: HashSet<_> = state.pcb.vias.iter().map(|via| via.id).collect();
+    let largest_override = physical::max_gap(&state.pcb);
+    let search_gap = rules.copper_clearance.max(largest_override);
     let mut findings = surface::findings(state, &rules, &shapes);
     board_rules::batch(state, &shapes, &mut findings);
     for row in crate::signals::timing::reports(state) {
@@ -915,12 +938,10 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
                     ));
                 }
             }
-            let left = region.points.iter().map(|p| p.x).min().unwrap()
-                - rules.copper_clearance
-                - region.width / 2;
-            let right = region.points.iter().map(|p| p.x).max().unwrap()
-                + rules.copper_clearance
-                + region.width / 2;
+            let left =
+                region.points.iter().map(|p| p.x).min().unwrap() - search_gap - region.width / 2;
+            let right =
+                region.points.iter().map(|p| p.x).max().unwrap() + search_gap + region.width / 2;
             for r in regions_by_owner
                 .iter()
                 .filter(|&(&(id, bit), _)| bit == region.bit && id < region.id)
@@ -951,14 +972,15 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
                         .map(|(&a, &b)| distance(Shape::Capsule(a, b, r.width as f64 / 2.)))
                         .fold(f64::INFINITY, f64::min)
                 };
-                let (required, source) = physical::gap(
+                let (required, source) = physical::object_gap(
                     &state.pcb,
                     region.net,
                     r.net,
                     region.bit,
                     rules.copper_clearance,
+                    || [physical::REGION, physical::REGION],
                 );
-                if gap < required.max(1) as f64 {
+                if physical::violates_clearance(gap, required) {
                     reported.insert((region.id, r.id));
                     findings.push(located(
                         measured_finding(
@@ -1000,12 +1022,13 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
                 ));
             }
             let gap = distance(other.shape);
-            let (required, source) = physical::gap(
+            let (required, source) = physical::object_gap(
                 &state.pcb,
                 region.net,
                 other.net_id,
                 region.bit,
                 rules.copper_clearance.max(other.clearance),
+                || [physical::REGION, physical::kind(&state.pcb, other)],
             );
             if (gap.round() < required as f64 || gap <= 0.)
                 && reported.insert((region.id, other.object_id))
@@ -1410,13 +1433,6 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
     let fab_gap = routing
         .profile()
         .map_or(0, |p| eda_model::stack::native_um(p.clearance));
-    let largest_override = routing
-        .rules
-        .iter()
-        .filter(|r| !r.disabled)
-        .filter_map(|r| r.clearance)
-        .max()
-        .map_or(0, eda_model::stack::native_um);
     for (i, a) in shapes.iter().enumerate() {
         for b in shapes.iter().skip(i + 1) {
             if a.layers & b.layers == 0
@@ -1449,12 +1465,13 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
                 && largest_override > clearance
                 && gap.round() < largest_override as f64
             {
-                physical::gap(
+                physical::object_gap(
                     &state.pcb,
                     a.net_id,
                     b.net_id,
                     a.layers & b.layers,
                     clearance,
+                    || [physical::kind(&state.pcb, a), physical::kind(&state.pcb, b)],
                 )
             } else {
                 (clearance, None)

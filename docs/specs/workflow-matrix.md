@@ -1528,3 +1528,8 @@ Two project-owned fixtures split the acceptance example between a repeated relay
 
 - Linux routed Power IO copy. [Source widths and ECO](physical-rules.md#source-widths-and-eco--r10). Applied preferred 0.40 mm, then maximum 0.50 mm to IO_IN. The saved PCB reopened with top width limits 141732, 157480 and 196850 native units in eda.pcb_resolve_rules. Only the minimum came from Net override 1. Tests cover removing the source maximum, partial ECO dependencies and rejecting 0.5 mm routes outside explicit bounds by 1 µm. At equality both preview and commit passed.
 - Linux Xvfb. Design → Constraint Manager → Source Rules, select IO_IN, switch from Minimum to Preferred to Maximum without losing selection, type 0.5, Set Net Width. Applied stayed empty until transfer. Save Source Rules, close, Design → Update PCB Document, check the named net and maximum, Validate Changes, Execute Changes. Pass and Done, zero pending. Close, Save All. Use Inherited Width verified through the engine only. No alternate entry or other OS verified.
+
+### R12–R13 · 2026-12-18
+
+- Linux Xvfb, routed Power IO copy. Design → Constraint Manager → Physical Rules → Minimum Clearance Matrix. The first + click collapsed the panel. Fixed unstable panel identity and retested +, click, Ctrl+A, 5000, Enter for Track/Pad under IO_IN top, Apply PCB Rules and Save All. Reopened stdio confirmed track_pad 5000 and 49 clearance findings. Right-click reset and alternate routes unverified.
+- [Scope and references](physical-rules.md#r12r13-object-spacing). On Linux the planning suite confirms symmetric object order, opposing-net filtering, preview, widened region search and exact native spacing. A disposable KiCad copy transferred 420 µm Pad/Via through reopen and reported Via/Text for review.

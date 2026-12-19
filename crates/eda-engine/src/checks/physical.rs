@@ -65,7 +65,77 @@ pub fn gap(p: &Pcb, a: Option<Id>, b: Option<Id>, mask: u64, base: i64) -> (i64,
     best
 }
 pub fn between(p: &Pcb, a: &Copper, b: &Copper, base: i64) -> i64 {
-    gap(p, a.net_id, b.net_id, a.layers & b.layers, base).0
+    object_gap(p, a.net_id, b.net_id, a.layers & b.layers, base, || {
+        [kind(p, a), kind(p, b)]
+    })
+    .0
+}
+pub(crate) const TRACK: usize = 0;
+pub(crate) const PAD: usize = 1;
+pub(crate) const VIA: usize = 2;
+pub(crate) const REGION: usize = 3;
+pub(crate) const POLYGON: usize = 4;
+pub(crate) fn kind(p: &Pcb, c: &Copper) -> usize {
+    use eda_model::primitive::Kind;
+    if let Some(o) = p.board.primitives.iter().find(|o| o.id == c.object_id) {
+        return match o.kind {
+            Kind::Pad => PAD,
+            Kind::Via => VIA,
+            _ => TRACK,
+        };
+    }
+    if p.pads.iter().any(|pad| pad.id == c.object_id) {
+        PAD
+    } else if c.drill.is_some() || p.vias.iter().any(|v| v.id == c.object_id) {
+        VIA
+    } else {
+        TRACK
+    }
+}
+pub(crate) fn max_gap(p: &Pcb) -> i64 {
+    p.board
+        .routing
+        .rules
+        .iter()
+        .filter(|r| !r.disabled)
+        .flat_map(|r| r.clearance.into_iter().chain(r.pair_um.values().copied()))
+        .max()
+        .map_or(0, native_um)
+}
+pub(crate) fn object_gap(
+    p: &Pcb,
+    a: Option<Id>,
+    b: Option<Id>,
+    mask: u64,
+    base: i64,
+    kinds: impl FnOnce() -> [usize; 2],
+) -> (i64, Option<usize>) {
+    let mut best = gap(p, a, b, mask, base);
+    let rows = &p.board.routing.rules;
+    if !rows.iter().any(|r| !r.disabled && !r.pair_um.is_empty()) {
+        return best;
+    }
+    let [first, second] = kinds();
+    let key = eda_model::routing::pair_name(first, second);
+    let mut bits = mask;
+    while bits != 0 {
+        let bit = 1 << bits.trailing_zeros();
+        bits &= bits - 1;
+        for (net, opposite) in [(a, b), (b, a)] {
+            for (i, row) in rows.iter().enumerate() {
+                if let Some(&value) = row.pair_um.get(key)
+                    && row.opposing_net.is_none_or(|n| Some(n) == opposite)
+                    && matches(p, row, net, bit)
+                {
+                    if native_um(value) > best.0 {
+                        best = (native_um(value), Some(i));
+                    }
+                    break;
+                }
+            }
+        }
+    }
+    best
 }
 pub fn apply_profile(p: &Pcb, r: &mut RuleSettings) {
     if let Some(profile) = p.board.routing.profile() {
@@ -247,8 +317,11 @@ pub(crate) fn guard(s: &ProjectState, ids: &[Id]) -> Result<(), crate::EngineErr
         }
     }
     let shapes = copper(s);
+    let art = crate::artwork::placed(s);
     for a in shapes.iter().filter(|c| ids.contains(&c.object_id)) {
-        if crate::fixed_copper::obstructs(s, *a, &base) {
+        if blocked_by_art(&s.pcb, *a, &art, base.copper_clearance)
+            || crate::fixed_copper::obstructs(s, *a, &base)
+        {
             return Err(SlideBlocked("Fixed copper clearance"));
         }
         for b in shapes
@@ -267,6 +340,35 @@ pub(crate) fn guard(s: &ProjectState, ids: &[Id]) -> Result<(), crate::EngineErr
         }
     }
     Ok(())
+}
+
+pub(super) fn blocked_by_art(p: &Pcb, c: Copper, art: &crate::artwork::Artwork, base: i64) -> bool {
+    art.regions
+        .iter()
+        .filter(|r| {
+            !r.legend
+                && r.bit & c.layers != 0
+                && r.id != c.object_id
+                && (r.net.is_none() || r.net != c.net_id)
+        })
+        .any(|r| {
+            let floor = object_gap(p, c.net_id, r.net, r.bit, base.max(c.clearance), || {
+                [kind(p, &c), REGION]
+            })
+            .0;
+            let poly: Vec<P> = r.points.iter().copied().map(Into::into).collect();
+            r.filled && crate::geometry::inside_polygon(c.shape.center().into(), &poly)
+                || poly
+                    .iter()
+                    .zip(poly.iter().cycle().skip(1))
+                    .take(poly.len().saturating_sub(usize::from(!r.filled)))
+                    .any(|(&a, &b)| {
+                        violates_clearance(
+                            separation(c.shape, Shape::Capsule(a, b, r.width as f64 / 2.)),
+                            floor,
+                        )
+                    })
+        })
 }
 
 pub(super) fn violates_clearance(gap: f64, required: i64) -> bool {

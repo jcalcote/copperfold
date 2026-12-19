@@ -512,12 +512,13 @@ fn generate(s: &mut ProjectState, action: &Action) -> Result<Summary> {
                 <= if c.net_id == Some(net) {
                     0.
                 } else {
-                    physical::gap(
+                    physical::object_gap(
                         &s.pcb,
                         Some(net),
                         c.net_id,
                         c.layers,
                         rules.copper_clearance,
+                        || [physical::VIA, physical::kind(&s.pcb, c)],
                     )
                     .0
                     .max(c.clearance) as f64

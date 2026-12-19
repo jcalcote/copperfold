@@ -356,3 +356,20 @@ fn only_a_single_global_angle_minimum_can_transfer() {
         }
     }
 }
+
+#[test]
+fn exact_pair_clearance_import_preserves_scope_and_reports_unsupported_pairs() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = copy(dir.path());
+    fs::write(file.with_extension("kicad_dru"),r#"(version 1)
+ (rule "PV" (condition "A.Type == 'Via' && B.Type == 'Pad'") (constraint clearance (min 0.42mm)))
+ (rule "Unmapped" (condition "A.Type == 'Via' && B.Type == 'Text'") (constraint clearance (min 2mm)))"#).unwrap();
+    let (s, report) = convert_project(&file).unwrap();
+    let path = dir.path().join("pairs.edaproj");
+    save_all(&path, &s).unwrap();
+    let policy = load_project(&path).unwrap().pcb.board.routing;
+    let rule = policy.rules.iter().find(|r| r.name == "PV").unwrap();
+    assert_eq!(rule.pair_um["pad_via"], 420);
+    assert!(rule.clearance.is_none());
+    assert!(report.notices.iter().any(|n| n.contains("Unmapped")));
+}

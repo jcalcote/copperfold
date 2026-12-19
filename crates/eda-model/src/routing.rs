@@ -3,6 +3,29 @@ use crate::{Id, Layer, Pcb};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
+pub const OBJECTS: [&str; 5] = ["Track", "Pad", "Via", "Region", "Polygon"];
+pub const PAIRS: [&str; 15] = [
+    "track_track",
+    "track_pad",
+    "pad_pad",
+    "track_via",
+    "pad_via",
+    "via_via",
+    "track_region",
+    "pad_region",
+    "via_region",
+    "region_region",
+    "track_polygon",
+    "pad_polygon",
+    "via_polygon",
+    "region_polygon",
+    "polygon_polygon",
+];
+pub fn pair_name(a: usize, b: usize) -> &'static str {
+    let high = a.max(b);
+    PAIRS[high * (high + 1) / 2 + a.min(b)]
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NetClass {
@@ -25,6 +48,10 @@ pub struct Rule {
     pub layer: Option<Layer>,
     pub width: Option<[Option<u32>; 3]>,
     pub clearance: Option<u32>,
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub pair_um: std::collections::BTreeMap<String, u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub opposing_net: Option<Id>,
     pub diameter: Option<[Option<u32>; 3]>,
     pub drill: Option<[Option<u32>; 3]>,
 }
@@ -115,7 +142,18 @@ impl Policy {
             {
                 return Err("Rule refers to a missing net, class, layer or component");
             }
-            if [r.width, r.diameter, r.drill].iter().all(Option::is_none) && r.clearance.is_none() {
+            if r.pair_um
+                .iter()
+                .any(|(k, v)| !PAIRS.contains(&k.as_str()) || !(1..=100000).contains(v))
+                || r.opposing_net
+                    .is_some_and(|n| !on_board(n) || r.net == Some(n) || r.pair_um.is_empty())
+            {
+                return Err("Choose a different existing opposing net and valid object clearances");
+            }
+            if r.pair_um.is_empty()
+                && [r.width, r.diameter, r.drill].iter().all(Option::is_none)
+                && r.clearance.is_none()
+            {
                 return Err("Enable at least one physical constraint per rule");
             }
             if r.clearance.is_some_and(|d| !(1..=100000).contains(&d))

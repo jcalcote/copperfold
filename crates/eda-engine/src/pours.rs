@@ -257,17 +257,26 @@ fn build(s: &ProjectState) -> Vec<Island> {
     for z in &zones {
         let Zone::Pour(net) = z.zone else { continue };
         let bit = z.bit();
-        let spacing = |other| {
-            crate::checks::physical::gap(
+        use crate::checks::physical as phys;
+        let spacing = |other, kind| {
+            phys::object_gap(
                 pcb,
                 Some(net),
                 other,
                 bit,
                 rules.copper_clearance.max(z.clearance),
+                || [phys::POLYGON, kind],
             )
             .0 as f64
         };
-        let clearance = spacing(None);
+        let clearance = phys::gap(
+            pcb,
+            Some(net),
+            None,
+            bit,
+            rules.copper_clearance.max(z.clearance),
+        )
+        .0 as f64;
         let mut body = if z.pattern.mode == eda_model::pcb::PourMode::Solid {
             board.overlay(&ring(&z.outline), Intersect, FillRule::NonZero)
         } else {
@@ -283,7 +292,7 @@ fn build(s: &ProjectState) -> Vec<Island> {
             let distance = if net == island.net {
                 0.
             } else {
-                spacing(Some(island.net)).max(
+                spacing(Some(island.net), phys::POLYGON).max(
                     zones
                         .iter()
                         .find(|p| p.id == island.polygon)
@@ -320,7 +329,7 @@ fn build(s: &ProjectState) -> Vec<Island> {
         {
             cuts.extend(offset(
                 &vec![vec![ring(&r.points)]],
-                spacing(r.net) + r.width as f64 / 2.,
+                spacing(r.net, phys::REGION) + r.width as f64 / 2.,
             ));
         }
         for h in &geometry::nonplated_holes(s) {
@@ -330,7 +339,21 @@ fn build(s: &ProjectState) -> Vec<Island> {
             )]);
         }
         for c in all.iter().filter(|c| c.layers & bit != 0) {
-            let gap = spacing(c.net_id).max(c.clearance as f64);
+            let gap = spacing(
+                c.net_id,
+                if pcb
+                    .board
+                    .routing
+                    .rules
+                    .iter()
+                    .any(|r| !r.pair_um.is_empty())
+                {
+                    phys::kind(pcb, c)
+                } else {
+                    phys::TRACK
+                },
+            )
+            .max(c.clearance as f64);
             if c.net_id != Some(net) {
                 cuts.push(vec![envelope(c.shape, gap)]);
                 if let Some((p, r)) = c.drill {
@@ -525,12 +548,18 @@ pub(crate) fn clearance_errors(
             .map(|c| {
                 envelope(
                     c.shape,
-                    (crate::checks::physical::gap(
+                    (crate::checks::physical::object_gap(
                         &s.pcb,
                         Some(net),
                         c.net_id,
                         z.bit(),
                         rules.copper_clearance.max(z.clearance).max(c.clearance),
+                        || {
+                            [
+                                crate::checks::physical::POLYGON,
+                                crate::checks::physical::kind(&s.pcb, c),
+                            ]
+                        },
                     )
                     .0 - 1)
                         .max(0) as f64,

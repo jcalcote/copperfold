@@ -233,6 +233,7 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
         let triple = json!({"type":["array","null"],"minItems":3,"maxItems":3,"items":{"anyOf":[dim,{"type":"null"}]}});
         let class = json!({"type":"object","additionalProperties":false,"required":["name","nets"],"properties":{"name":text,"nets":{"type":"array","uniqueItems":true,"items":id}}});
         let rule = json!({"type":"object","additionalProperties":false,"required":["name"],"properties":{
+            "pair_um":{"type":"object","propertyNames":{"enum":eda_model::routing::PAIRS},"additionalProperties":dim},"opposing_net":{"type":["string","null"],"format":"uuid"},
             "name":text,"exclude_nets":{"type":"array","uniqueItems":true,"items":id},"laser":{"type":["boolean","null"]},"disabled":{"type":"boolean"},"class":{"type":["string","null"]},"net":{"type":["string","null"],"format":"uuid"},"component":{"type":["string","null"],"format":"uuid"},
             "layer":{"anyOf":[layer,{"type":"null"}]},"width":triple,"diameter":triple,"drill":triple,"clearance":{"anyOf":[dim,{"type":"null"}]}
         }});

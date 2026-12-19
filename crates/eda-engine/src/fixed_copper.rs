@@ -136,12 +136,18 @@ pub(crate) fn obstructs(s: &ProjectState, c: Copper, rules: &eda_model::RuleSett
         }
         let ring = outline(item);
         gap(&ring, c.shape)
-            < crate::checks::physical::gap(
+            < crate::checks::physical::object_gap(
                 &s.pcb,
                 c.net_id,
                 item.net_id,
                 item.bit(),
                 rules.copper_clearance.max(c.clearance),
+                || {
+                    [
+                        crate::checks::physical::kind(&s.pcb, &c),
+                        crate::checks::physical::REGION,
+                    ]
+                },
             )
             .0
             .max(1) as f64

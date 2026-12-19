@@ -356,3 +356,108 @@ fn plane_reach_counts_bends_and_requires_actual_contact() {
     s.pcb.board.routing.planning.max_plane_um = Some(5079);
     assert_eq!(bad(&s).unwrap().measured, Some(u(5080)));
 }
+
+#[test]
+fn scoped_pair_floor_is_symmetric_and_agrees_with_preview() {
+    let mut s = fixture::build(4, false);
+    let a = s.pcb.nets[0].id;
+    let b = s.pcb.nets[1].id;
+    let line = |y| vec![Point::new(u(15000), u(y)), Point::new(u(22000), u(y))];
+    let first = test_track(a, line(15000));
+    let second = test_track(b, line(15750));
+    let ids = [first.id, second.id];
+    s.pcb.tracks.push(first);
+    s.pcb.board.routing.rules.push(eda_model::routing::Rule {
+        name: "Pair".into(),
+        net: Some(b),
+        opposing_net: Some(a),
+        pair_um: [("track_track".into(), 501)].into(),
+        ..Default::default()
+    });
+    let preview = |s: &ProjectState| {
+        checks::route_preview_warning(
+            s,
+            b,
+            Layer::TopCopper,
+            u(250),
+            line(15750)[0],
+            &line(15750)[1..],
+        )
+    };
+    assert_eq!(preview(&s), Some("Copper clearance"));
+    s.pcb.tracks.push(second);
+    let hits = |s: &ProjectState| {
+        tagged(s, "DRC_CLEARANCE")
+            .into_iter()
+            .filter(|f| ids.iter().all(|i| f.object_ids.contains(i)))
+            .count()
+    };
+    assert_eq!(hits(&s), 1);
+    s.pcb.tracks.reverse();
+    assert_eq!(hits(&s), 1);
+    s.pcb.board.routing.rules[0].opposing_net = Some(s.pcb.nets[2].id);
+    assert_eq!(hits(&s), 0);
+    let r = &mut s.pcb.board.routing.rules[0];
+    r.opposing_net = Some(a);
+    r.pair_um.insert("track_track".into(), 500);
+    assert_eq!(hits(&s), 0);
+    s.pcb.tracks.remove(0);
+    assert_eq!(preview(&s), None);
+}
+
+#[test]
+fn region_pair_broad_phase_and_preview_use_scoped_reach() {
+    use eda_model::pcb::{CopperKind, FixedCopper};
+    let mut s = fixture::build(4, false);
+    let a = s.pcb.nets[0].id;
+    let b = s.pcb.nets[1].id;
+    let pt = |x, y| Point::new(u(x), u(y));
+    let region = |x, net| FixedCopper {
+        id: Id::new_v4(),
+        kind: CopperKind::Region,
+        layer: Layer::TopCopper,
+        net_id: Some(net),
+        vertices: FixedCopper::rectangle(pt(x, 13000), pt(x + 1000, 16000)),
+        locked: false,
+    };
+    let left = region(15000, a);
+    let mut right = region(17000, b);
+    let correction = u(16000) + u(1000) - u(17000);
+    for vertex in &mut right.vertices {
+        vertex.x += correction;
+    }
+    let ids = [left.id, right.id];
+    s.pcb.board.fixed_copper = vec![left, right];
+    s.pcb.board.routing.rules.push(eda_model::routing::Rule {
+        name: "Regions".into(),
+        pair_um: [
+            ("region_region".into(), 1001),
+            ("track_region".into(), 1001),
+        ]
+        .into(),
+        ..Default::default()
+    });
+    let hits = |s: &ProjectState| {
+        tagged(s, "DRC_CLEARANCE")
+            .into_iter()
+            .filter(|f| ids.iter().all(|i| f.object_ids.contains(i)))
+            .count()
+    };
+    assert_eq!(hits(&s), 1);
+    s.pcb.board.routing.rules[0]
+        .pair_um
+        .insert("region_region".into(), 1000);
+    assert_eq!(hits(&s), 0);
+    let preview = |x| {
+        checks::route_preview_warning(
+            &s,
+            b,
+            Layer::TopCopper,
+            u(250),
+            pt(x, 13000),
+            &[pt(x, 16000)],
+        )
+    };
+    assert_eq!(preview(13875), Some("Copper clearance"));
+    assert_eq!(preview(13874), None);
+}
