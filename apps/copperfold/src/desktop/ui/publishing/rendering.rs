@@ -13,7 +13,7 @@ impl<T: Send + 'static> Job<T> {
         });
         Self(rx)
     }
-    fn poll(&self, ctx: &egui::Context) -> Option<Result<T>> {
+    pub(super) fn poll(&self, ctx: &egui::Context) -> Option<Result<T>> {
         match self.0.try_recv() {
             Ok(v) => Some(v),
             Err(TryRecvError::Empty) => {
@@ -236,7 +236,7 @@ impl Editor {
             self.error = result.unwrap_or_else(|e| format!("Cannot publish · {e:#}"));
         }
     }
-    pub(super) fn publish(&mut self, print: bool) {
+    pub(super) fn publish(&mut self, print: Option<printer::Request>) {
         if self.output.is_some() {
             return;
         }
@@ -245,7 +245,7 @@ impl Editor {
             Mode::Drawing => "Drawings.pdf",
             Mode::Schematic => "Schematics.pdf",
         };
-        let path = if print && cfg!(unix) {
+        let path = if print.is_some() && cfg!(unix) {
             None
         } else {
             let Some(mut path) = rfd::FileDialog::new()
@@ -275,29 +275,18 @@ impl Editor {
             if let Some(path) = path {
                 pubdoc::save_pdf(&pages, &path)?;
                 #[cfg(windows)]
-                if print {
+                if print.is_some() {
                     std::process::Command::new("explorer.exe")
                         .arg(&path)
                         .spawn()?;
                 }
                 return Ok(format!("Saved {} pages · {}", pages.len(), path.display()));
             }
-            let tmp = tempfile::tempdir()?;
-            let file = tmp.path().join("drawing.pdf");
-            pubdoc::save_pdf(&pages, &file)?;
-            let response = std::process::Command::new("lp")
-                .args(["-o", "print-scaling=none"])
-                .arg(&file)
-                .output()
-                .map_err(|e| {
-                    anyhow::anyhow!("CUPS lp failed ({e}). Export PDF to print from a viewer.")
-                })?;
-            anyhow::ensure!(
-                response.status.success(),
-                "{}",
-                String::from_utf8_lossy(&response.stderr)
-            );
-            Ok(String::from_utf8_lossy(&response.stdout).into_owned())
+            #[cfg(unix)]
+            if let Some(request) = print {
+                return request.submit(&pages);
+            }
+            anyhow::bail!("Missing PDF destination")
         }));
     }
 }

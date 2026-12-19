@@ -8,7 +8,7 @@
 
 **PCB** composes selected Gerber layers in list selection order, with independent drill and horizontal reflection controls. The initial job uses A4 landscape at 1:1 and 8 mm margins. Colors, gray and monochrome apply to plotted artwork. A composite print is a review aid. Inspect the CAM files separately for fabrication.
 
-**Export PDF…** publishes the selected print set or current drawing document to a new file. Use another name if a file exists. **Print…** requires confirmation. Unix uses the default CUPS queue with print scaling disabled. Windows hands a saved PDF to the registered viewer. Paper stock, imageable area and driver settings remain the operator's responsibility. Use Export PDF if no queue is available.
+**Export PDF…** publishes the selected print set or current drawing document to a new file. Use another name if a file exists. **Print…** opens a separate confirmation dialog with the source and selected page count. On CUPS systems discover accepting queues in the background and offer Refresh. Preselect the default only if available. Otherwise require an explicit choice. Submit only on Print, with the selected destination, 1–999 copies and additional scaling disabled. Show the spooler response or failure. Cancel, Escape and the dialog close control return to preview. Queue and copies stay local to this operation. Windows offers Save and Open PDF for printing through the registered viewer. Paper stock, imageable area and driver settings remain the operator's responsibility. Use Export PDF if no queue is available.
 
 ## Editable drawings
 

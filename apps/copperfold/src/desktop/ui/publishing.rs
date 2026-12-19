@@ -6,6 +6,7 @@ use eda_engine::publishing::{
     self as pubdoc, Book, Color, Drawing, DrawingSheet, Feature, Kind, Object, Page,
 };
 use egui::{DragValue, Ui};
+mod printer;
 mod properties;
 mod rendering;
 mod sheets;
@@ -38,7 +39,7 @@ pub(super) struct Editor {
     features: Option<Vec<Feature>>,
     field: String,
     zoom: f32,
-    print: bool,
+    print: Option<printer::Dialog>,
     pick: Option<(eda_model::Id, usize)>,
     direct_sheets: Option<Vec<eda_model::Id>>,
 }
@@ -73,6 +74,7 @@ impl DesktopApp {
         if let Some(editor) = &mut self.publisher {
             editor.focus = true;
             if editor.creating.is_none() && editor.refreshing.is_none() {
+                editor.print = None;
                 editor.reset();
                 editor.mode = mode;
                 if new || mode == Mode::Drawing && editor.book.documents.is_empty() {
@@ -120,7 +122,7 @@ impl DesktopApp {
             confirm: false,
             field: String::new(),
             zoom: 1.,
-            print: false,
+            print: None,
             pick: None,
             direct_sheets: None,
         });
@@ -238,7 +240,7 @@ impl DesktopApp {
                             )
                             .clicked()
                         {
-                            e.print = false;
+                            e.print = None;
                             e.mode = mode;
                             e.reset();
                             if mode == Mode::Drawing && e.book.documents.is_empty() {
@@ -254,13 +256,13 @@ impl DesktopApp {
                         )
                         .clicked()
                     {
-                        e.publish(false);
+                        e.publish(None);
                     }
                     if ui
                         .add_enabled(ready && e.creating.is_none(), egui::Button::new("Print…"))
                         .clicked()
                     {
-                        e.print = true;
+                        e.print = Some(printer::Dialog::open());
                     }
                     if ui
                         .add_enabled(
@@ -287,14 +289,6 @@ impl DesktopApp {
                         );
                         reload = ui.button("Reload").clicked();
                     });
-                }
-                if e.print && ready && e.creating.is_none() {
-                    ui.horizontal_wrapped(|ui|{
- if cfg!(unix){ui.label("Print all selected pages at actual size on the default CUPS printer?");}
- else{ui.label("Open a saved PDF in the system viewer to select a printer.");}
- if ui.button("Continue").clicked(){e.print=false;e.publish(true);}
- if ui.button("Cancel").clicked(){e.print=false;}
- });
                 }
                 if e.confirm {
                     ui.horizontal(|ui| {
@@ -363,6 +357,11 @@ impl DesktopApp {
                         }
                     });
                 });
+                if ready && e.creating.is_none() && e.refreshing.is_none() {
+                    e.print_dialog(ui.ctx());
+                } else {
+                    e.print = None;
+                }
             },
         );
         if apply {
@@ -390,7 +389,9 @@ impl DesktopApp {
             self.open_publication(e.mode, false);
             return;
         }
-        if (close || requested) && e.output.is_none() {
+        if requested && e.print.is_some() {
+            e.print = None;
+        } else if (close || requested) && e.output.is_none() {
             if e.original == e.book {
                 ctx.request_repaint();
                 return;
