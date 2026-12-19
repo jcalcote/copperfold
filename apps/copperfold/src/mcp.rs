@@ -607,6 +607,9 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
         );
         properties.insert("harness".into(),json!({"type":"object","required":["link","kind","members"],"properties":{"link":{"type":"string"},"kind":{"type":"string"},"members":{"type":"array","minItems":1,"maxItems":1024,"uniqueItems":true,"items":{"type":"string"}}}}));
     }
+    if tool == "eda.schematic_copy_selection" {
+        properties.insert("portable".into(),json!({"type":"boolean","description":"Include referenced symbols, footprint definitions and embedded models for cross-project paste."}));
+    }
     if tool == "eda.schematic_set_bus" {
         properties.insert(
             "vertices".into(),
@@ -1048,7 +1051,8 @@ impl EdaMcp {
             "eda.schematic_copy_selection" => {
                 let ids:Vec<Id>=serde_json::from_value(args.remove("object_ids").ok_or("missing object_ids")?).map_err(|e|e.to_string())?;
                 let state=self.client.snapshot().map_err(|e|e.to_string())?;
-                let block=eda_engine::schematic_selection::Block::capture(&state,&ids).map_err(|e|e.to_string())?;
+                let portable:bool=serde_json::from_value(args.remove("portable").unwrap_or(Value::Bool(false))).map_err(|e|e.to_string())?;
+                let block=if portable{eda_engine::schematic_selection::Block::snippet(&state,&ids)}else{eda_engine::schematic_selection::Block::capture(&state,&ids)}.map_err(|e|e.to_string())?;
                 return Ok(CallToolResult::structured(json!({"block":block})));
             }
             "eda.project_open" => return Ok(CallToolResult::structured(json!({"project_id":self.client.record.project_id,"session_id":self.client.record.session_id,"manifest_path":self.client.record.manifest_path,"mode":self.client.record.mode}))),

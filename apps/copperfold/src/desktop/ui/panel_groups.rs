@@ -14,6 +14,7 @@ pub(super) enum PanelTab {
     Pcb,
     Properties,
     Components,
+    Reuse,
     View,
 }
 impl PanelTab {
@@ -28,6 +29,7 @@ impl PanelTab {
             Self::Navigator => "Navigator",
             Self::Pcb => "PCB",
             Self::Properties => "Properties",
+            Self::Reuse => "Design Reuse",
             Self::Components => "Components",
             Self::View => "View Configuration",
         }
@@ -40,7 +42,7 @@ pub(super) fn default_groups() -> [Vec<PanelTab>; 2] {
         vec![
             Projects, Navigator, SchFilter, PcbFilter, SchList, PcbList, Pcb, Violations,
         ],
-        vec![Properties, Components, View],
+        vec![Properties, Components, Reuse, View],
     ]
 }
 
@@ -52,6 +54,7 @@ pub(super) struct DockState {
     latched: [bool; 2],
     hold_until: [f64; 2],
     pub(super) width: [f32; 2],
+    pub reuse: bool,
     pub violations: bool,
     pub filters: [bool; 2],
     pub lists: [bool; 2],
@@ -69,6 +72,7 @@ impl Default for DockState {
             latched: [false; 2],
             hold_until: [0.; 2],
             width: [220., 260.],
+            reuse: false,
             violations: false,
             filters: [false; 2],
             lists: [false; 2],
@@ -117,7 +121,7 @@ impl DesktopApp {
             | PanelTab::Violations
             | PanelTab::View
             | PanelTab::Pcb => self.tab == Tab::Pcb,
-            PanelTab::SchFilter | PanelTab::SchList | PanelTab::Navigator => {
+            PanelTab::Reuse | PanelTab::SchFilter | PanelTab::SchList | PanelTab::Navigator => {
                 self.tab.is_schematic()
             }
             _ => true,
@@ -134,6 +138,7 @@ impl DesktopApp {
             PanelTab::Pcb => self.docks.pcb,
             PanelTab::Violations => self.docks.violations,
             PanelTab::Properties => self.show_properties,
+            PanelTab::Reuse => self.docks.reuse,
             PanelTab::Components => self.show_components,
             PanelTab::View => self.show_view_configuration,
         }
@@ -149,6 +154,7 @@ impl DesktopApp {
             PanelTab::Pcb => self.docks.pcb = open,
             PanelTab::Violations => self.docks.violations = open,
             PanelTab::Properties => self.show_properties = open,
+            PanelTab::Reuse => self.docks.reuse = open,
             PanelTab::Components => self.show_components = open,
             PanelTab::View => self.show_view_configuration = open,
         }
@@ -172,6 +178,7 @@ impl DesktopApp {
             PanelTab::Violations,
             PanelTab::Properties,
             PanelTab::Components,
+            PanelTab::Reuse,
             PanelTab::View,
         ] {
             if self.panel_available(t)
@@ -190,6 +197,7 @@ impl DesktopApp {
             PanelTab::Violations => self.violations_panel(ui),
             PanelTab::Properties => self.properties(ui),
             PanelTab::View => self.view_settings(ui),
+            PanelTab::Reuse => self.reuse_panel(ui),
             PanelTab::Components => self.component_browser(ui),
             PanelTab::Navigator | PanelTab::Pcb => {
                 if t == PanelTab::Pcb {

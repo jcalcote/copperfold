@@ -1,5 +1,6 @@
 //! Transform sheet objects as one edit. Clipboard geometry is captured at copy time.
 mod routing;
+mod snippets;
 use crate::EngineError;
 use crate::commands::DragOptions;
 use crate::connectivity::{compile_islands, on_segment, valid_wire};
@@ -11,6 +12,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Block {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    dependencies: Option<Box<snippets::Dependencies>>,
     pub components: Vec<Component>,
     #[serde(default)]
     pub buses: Vec<eda_model::schematic::Bus>,
@@ -102,6 +105,7 @@ impl Block {
             })
             .collect();
         let b = Self {
+            dependencies: None,
             components: sch
                 .components
                 .iter()
@@ -229,6 +233,9 @@ impl Block {
         t: Transform,
         reset_designators: bool,
     ) -> Result<Vec<Id>, EngineError> {
+        if self.portable() {
+            return self.paste_portable(s, sheet, t, reset_designators);
+        }
         if self.anchor().is_none() || !s.schematic.sheets.iter().any(|x| x.id == sheet) {
             return Err(EngineError::UnknownId);
         }

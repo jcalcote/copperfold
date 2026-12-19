@@ -20,6 +20,8 @@ pub(super) struct Layout {
     #[serde(default)]
     violations: bool,
     #[serde(default)]
+    reuse: bool,
+    #[serde(default)]
     filters: [bool; 2],
     #[serde(default)]
     lists: [bool; 2],
@@ -111,6 +113,7 @@ impl DesktopApp {
             pinned: self.docks.pinned,
             width: self.docks.width,
             floating: self.docks.float,
+            reuse: self.docks.reuse,
             violations: self.docks.violations,
             filters: self.docks.filters,
             lists: self.docks.lists,
@@ -130,6 +133,15 @@ impl DesktopApp {
         self.layouts.generation = self.layouts.generation.wrapping_add(1);
         self.docks = DockState::default();
         self.docks.groups = l.groups;
+        if !self
+            .docks
+            .groups
+            .iter()
+            .any(|g| g.contains(&PanelTab::Reuse))
+        {
+            self.docks.groups[1].push(PanelTab::Reuse);
+        }
+        self.docks.reuse = l.reuse;
         self.panes.vertical = l.split.map(|(v, _)| v);
         if let Some((_, ratio)) = l.split {
             self.panes.fraction = ratio.clamp(0.18, 0.82);
@@ -190,6 +202,7 @@ impl DesktopApp {
                         pinned: docks.pinned,
                         width: docks.width,
                         floating: None,
+                        reuse: false,
                         violations: false,
                         filters: [false; 2],
                         lists: [false; 2],
@@ -259,6 +272,7 @@ mod tests {
             pinned: [false, true],
             width: [240., 280.],
             floating: None,
+            reuse: false,
             violations: false,
             filters: [false; 2],
             lists: [false; 2],

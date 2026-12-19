@@ -1556,3 +1556,7 @@ Select +5V wire → Edit → Select → Physical Connection selected ten objects
 ### S7 · 2026-12-18
 
 [Reference and differences](schematic-reuse.md#s7--signal-harnesses). Linux Xvfb. On a disposable revised controller copy, Place → Harness → Signal Harness, accept SPI1 and SPI defaults, click two points, Esc twice, Save All. Blue trunk with compact SPI1 and SPI caption, one transaction. Fresh ERC empty. The buses suite separately exercises four unrelated nets across two sheets, native round trip, empty ECO and incompatible declarations breaking the link. Context entry and cross-sheet wiring by mouse unverified.
+
+### S8 · 2026-12-18
+
+[Public snippet workflow](../plans/0.8.0.md) · [Portable scope](schematic-reuse.md#s8--local-snippets). Linux Xvfb. Select Power IO R1, Edit → Design Reuse, name resistor and Save Selection. Close the source, open a different empty project, select resistor, Place Snippet and click the sheet. Save All. Fresh CLI ERC identified R? and its expected open pins. Engine test removes destination libraries first, checks footprint pin bindings, reuse, conflicts, undo and independent reopen. Panel menu, right-click entry and other platforms unverified.

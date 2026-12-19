@@ -540,6 +540,7 @@ pub struct DesktopApp {
     show_schematic_grid: bool,
     show_constraints: bool,
     physical_ui: physical::Editor,
+    snippets: schematic_blocks::Snippets,
     show_components: bool,
     show_view_configuration: bool,
     view_top_copper: bool,
@@ -811,6 +812,7 @@ impl DesktopApp {
             show_schematic_grid: true,
             show_constraints: false,
             physical_ui: Default::default(),
+            snippets: Default::default(),
             show_components: true,
             show_view_configuration: true,
             view_top_copper: true,
@@ -3894,6 +3896,10 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                         && ui.button("Replace Component…").clicked()
                     {
                         self.open_updates(Some(id));
+                        ui.close();
+                    }
+                    if ui.button("Create Snippet From Selected Objects…").clicked() {
+                        self.reveal(PanelTab::Reuse);
                         ui.close();
                     }
                     ui.menu_button("Sheet Actions", |ui| self.instance_menu(ui));

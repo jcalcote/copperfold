@@ -830,6 +830,8 @@ pub enum EngineError {
     ComponentDragBlocked(&'static str),
     #[error("invalid rotation")]
     InvalidRotation,
+    #[error("Snippet: {0}")]
+    Snippet(String),
     #[error("missing required library object")]
     MissingLibraryObject,
     #[error("undo requires the current tip transaction")]
@@ -844,6 +846,7 @@ impl EngineError {
     #[must_use]
     pub fn code(&self) -> &'static str {
         match self {
+            Self::Snippet(_) => "Snippet",
             Self::Hierarchy(_) => "Hierarchy",
             Self::InvalidVariant(_) => "InvalidVariant",
             Self::RouteEdit(_) => "RouteEdit",
@@ -3983,11 +3986,22 @@ pub(crate) fn apply_with_options(
             sheet_id,
             transform,
             reset_designators,
-        } => Ok((
-            block.paste(state, sheet_id, transform, reset_designators)?,
-            vec![state.schematic.id],
-            vec![],
-        )),
+        } => {
+            let libraries = block
+                .portable()
+                .then(|| (state.symbols.clone(), state.footprints.clone()));
+            let ids = block.paste(state, sheet_id, transform, reset_designators)?;
+            let mut docs = vec![state.schematic.id];
+            if let Some((symbols, footprints)) = libraries {
+                if state.symbols != symbols {
+                    docs.push(state.symbols.id);
+                }
+                if state.footprints != footprints {
+                    docs.push(state.footprints.id);
+                }
+            }
+            Ok((ids, docs, vec![]))
+        }
         Command::TransformSchematicComponent {
             component_id,
             position,
