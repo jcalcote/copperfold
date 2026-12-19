@@ -149,14 +149,14 @@ def main():
 
         review = call("eda.drc_review", {})
         assert review["matrix"]["pair_Output_PowerOutput"] == "error" and not review["waivers"]
-        assert {"DRC_ACUTE_ANGLE", "DRC_HIGH_SPEED"} <= review["unavailable"].keys()
+        assert {"DRC_ACUTE_ANGLE", "DRC_HIGH_SPEED", "DRC_DAISY_STUB", "DRC_PROCESS_OPENING", "DRC_PASTE_BRIDGE", "DRC_THERMAL_SPOKES"} <= review["unavailable"].keys()
         assert schemas["eda.drc_set_waiver"]["properties"]["enabled"]["type"] == "boolean"
         setter = "eda.pcb_set_routing_policy"
         policy = schemas[setter]["properties"]["policy"]["properties"]
         assert policy["rules"]["items"]["properties"]["width"]["minItems"] == 3
         assert policy["rules"]["items"]["properties"]["exclude_nets"]["uniqueItems"]
         assert len(policy["rules"]["items"]["properties"]["pair_um"]["propertyNames"]["enum"]) == 15
-        assert {"min_angle_deg","max_plane_um","check_unassigned"} <= policy["planning"]["properties"].keys()
+        assert {"min_angle_deg","max_plane_um","check_unassigned","check_thermals","check_apertures"} <= policy["planning"]["properties"].keys()
         assert "layer" in schemas["eda.pcb_resolve_rules"]["required"]
         pcb_id = next(doc["id"] for doc in project_result["result"]["documents"] if doc["kind"] == "pcb")
         board = call("eda.document_get", {"document_id": pcb_id})["result"]

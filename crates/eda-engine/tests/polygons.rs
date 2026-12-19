@@ -451,3 +451,22 @@ fn board_scene_preserves_mesh_openings() {
     assert!(covered(8.14, 9.17));
     assert!(!covered(9.13, 9.17));
 }
+
+#[test]
+fn thermal_spokes_detect_clipped_arm_after_repours() {
+    let mut s = board();
+    let hits = |s: &ProjectState| {
+        eda_engine::checks::drc(s)
+            .into_iter()
+            .filter(|f| f.rule_id == "DRC_THERMAL_SPOKES")
+            .count()
+    };
+    s.pcb.board.routing.planning.check_thermals = true;
+    s.pcb.board.pours.polygons[0].vias = Connect::Thermal;
+    assert_eq!(hits(&s), 0);
+    s.pcb.board.pours.polygons[0].outline = rect(5, 0, 30, 20);
+    s.pcb.vias[0].position.x += 100000;
+    assert_eq!(hits(&s), 1);
+    s.pcb.board.pours.polygons[0].vias = Connect::Direct;
+    assert_eq!(hits(&s), 0);
+}

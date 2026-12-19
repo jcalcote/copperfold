@@ -964,6 +964,15 @@ fn footprint_rules_and_process_artwork_follow_the_placed_component() {
     let areas = eda_engine::keepout::placed(&state);
     assert_eq!(areas.len(), 1);
     assert_eq!(areas[0].layers, 2);
+    let mut repaired = state.clone();
+    for f in &mut repaired.footprints.footprints {
+        f.keepouts.clear();
+    }
+    assert!(
+        !checks::drc(&repaired)
+            .iter()
+            .any(|f| f.rule_id == "DRC_FOOTPRINT_KEEPOUT")
+    );
     assert!(
         checks::drc(&state)
             .iter()

@@ -288,7 +288,7 @@ fn append_drawn_windows(
 }
 
 // A drawn process opening belongs to the footprint, independent of board-rule expansion.
-fn process_windows(state: &ProjectState, paste: bool) -> HashMap<Id, (Aperture, bool)> {
+pub(crate) fn process_windows(state: &ProjectState, paste: bool) -> HashMap<Id, (Aperture, bool)> {
     let models: HashMap<_, _> = state
         .footprints
         .footprints
@@ -386,7 +386,7 @@ fn offset_lands(
         .collect()
 }
 
-fn offset(shape: Shape, amount: f64) -> Option<Shape> {
+pub(crate) fn offset(shape: Shape, amount: f64) -> Option<Shape> {
     match shape {
         Shape::Circle(at, r) => (r + amount > 0.).then_some(Shape::Circle(at, r + amount)),
         Shape::Rect(a, b) | Shape::RoundedRect(a, b, _) => {

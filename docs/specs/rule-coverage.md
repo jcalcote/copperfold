@@ -8,19 +8,19 @@ Reviewed 2026-12-18 using only Altium’s public [PCB rule index](https://www.al
 
 | ID | Check or constraint | Status | Engine coverage or missing behavior |
 | --- | --- | --- | --- |
-| PCB01 | Spacing of conductors | Partial | DRC_CLEARANCE, DRC_DRILL_COPPER and DRC_POLYGON_CLEARANCE. See object limits below |
+| PCB01 | Spacing of conductors | Partial | DRC_CLEARANCE, DRC_DRILL_COPPER and DRC_POLYGON_CLEARANCE. Symmetric floors for 15 object pairs. Drill and internal package exceptions remain separate |
 | PCB02 | Surface leakage path | Deferred | No surface path solver |
 | PCB03 | Changed pour | Partial | Pours recomputed from state. No stale flag |
 | PCB04 | Electrical shorts | Partial | DRC_CLEARANCE also catches contact at zero configured gap. No permitted short scopes |
 | PCB05 | Unassigned pad | Partial | DRC_UNCONNECTED_PIN on component pads without a net or connecting track, opt-in |
-| PCB06 | Disconnected copper | Partial | DRC_UNROUTED by net groups. No independent region connectivity graph |
+| PCB06 | Disconnected copper | Partial | DRC_UNROUTED groups tracks, lands, continuous filled pad extensions, fixed copper and assigned pours. Detached custom pad fragments need review |
 | PCB07 | Vertical electrical separation | Deferred | No stack clearance solver |
-| PCB08 | Daisy chain branch distance | Deferred | Explicit timing legs exist. No daisy-chain stub limit |
+| PCB08 | Daisy chain branch distance | Partial | DRC_DAISY_STUB measures leaf to first junction on explicit daisy nets. No arc or via barrel length |
 | PCB09 | Total signal distance | Partial | DRC_HIGH_SPEED · Endpoint length including traversed barrels and supplied pin lengths |
 | PCB10 | Group length matching | Partial | DRC_HIGH_SPEED · Group range against length and delay budgets |
 | PCB11 | Backdrill stub | Deferred | Partial spans supported, no backdrill analysis |
 | PCB12 | Via budget | Partial | DRC_HIGH_SPEED · Traversed vias per path |
-| PCB13 | Parallel run coupling | Partial | DRC_HIGH_SPEED · Longest pairwise parallel segment overlap within a gap, excluding the declared mate |
+| PCB13 | Parallel run coupling | Partial | DRC_HIGH_SPEED joins collinear aggressor intervals per victim segment and excludes the declared mate. No field solver |
 | PCB14 | Reference continuity | Partial | DRC_HIGH_SPEED · Projected reference pour and return via checks |
 | PCB15 | Via beneath surface pad | Partial | DRC_ROUTING_PLAN optional overlap prohibition |
 | PCB16 | Sharp internal corner | Partial | DRC_ACUTE_ANGLE at straight track junctions including T branches |
@@ -33,25 +33,25 @@ Reviewed 2026-12-18 using only Altium’s public [PCB rule index](https://www.al
 | PCB23 | Dangling copper | Partial | DRC_NET_ANTENNAE for free and via-ended track stubs. Arcs and arbitrary near contacts remain open |
 | PCB24 | Legend spacing | Partial | DRC_SILK_CLEARANCE across owners |
 | PCB25 | Legend versus exposed areas | Partial | DRC_SILK_MASK includes filled artwork. No alternative reference modes |
-| PCB26 | Stencil sizing | Partial | Plot and preview offsets. No standalone paste check |
-| PCB27 | Mask sizing | Partial | Plot and preview offsets feed DRC. No separate expansion violation |
+| PCB26 | Stencil sizing | Partial | DRC_PROCESS_OPENING and DRC_PASTE_BRIDGE check collapsed component land openings and touching stencil owners. Confirm variants separately |
+| PCB27 | Mask sizing | Partial | DRC_PROCESS_OPENING checks collapsed land apertures. Explicit closed windows remain intentional |
 | PCB28 | Package separation | Partial | DRC_PLACEMENT on same-side courtyard or fallback bounding boxes |
 | PCB29 | Allowed orientation | Deferred | Altium placement reference explicitly says DRC does not observe this rule |
 | PCB30 | Package height | Partial | DRC_PLACEMENT compares explicit heights against room limits |
 | PCB31 | Placement net exclusions | Deferred | Placement alternatives lack a net exclusion rule for scoring |
 | PCB32 | Placement side restrictions | Partial | DRC_PLACEMENT on component-specific permitted sides |
 | PCB33 | Placement rooms | Partial | DRC_PLACEMENT checks member containment and exclusive rooms |
-| PCB34 | Coupled traces | Partial | DRC_DIFFERENTIAL_PAIR checks straight runs, gap, track width, mismatch and uncoupled length. Arcs require review |
+| PCB34 | Coupled traces | Partial | DRC_DIFFERENTIAL_PAIR checks straight runs, gap, track width, mismatch, via spans and uncoupled length. Arcs require review |
 | PCB35 | Escape routing | Partial | Explicit grouped pad offsets and via rules. Automatic planning open |
 | PCB36 | Bend style | Partial | Interactive corner modes only |
 | PCB37 | Routing layer permission | Partial | Per-net allowlist on signal layers. No class inheritance |
 | PCB38 | Local neck width | Partial | Threshold and narrow run length. No subminimum width waiver |
 | PCB39 | Net routing order | Partial | Preflight and batch passes respect net priority. No class inheritance |
-| PCB40 | Connection order | Partial | Airwire topology and explicit From-Tos. No routed daisy branch measurement |
+| PCB40 | Connection order | Partial | Airwire topology, explicit From-Tos and measured daisy stubs. No full physical path order check |
 | PCB41 | Via dimensions | Partial | Scoped routing diameter and drill limits, profile, hole and rim checks. Templates remain open |
 | PCB42 | Trace dimensions | Partial | DRC_TRACK_WIDTH and DRC_TRACK_WIDTH_MAX with scoped widths. Preferred width guides routing |
 | PCB43 | Wire bonds | Deferred | No die bonding editor |
-| PCB44 | Pour attachment | Partial | Direct and thermal generation. No independent spoke count audit |
+| PCB44 | Pour attachment | Partial | DRC_THERMAL_SPOKES checks requested centerlines against rebuilt contours. No minimum post-etch spoke width |
 | PCB45 | Negative plane spacing | Deferred | Positive pours only |
 | PCB46 | Negative plane attachment | Deferred | Positive pours only |
 | PCB47 | Falling signal delay | Deferred | No board SI solver |
@@ -83,13 +83,13 @@ Reviewed 2026-12-18 using only Altium’s public [PCB rule index](https://www.al
 | SCH03 | Invalid index limits | Partial | ERC_BUS bounds unsigned spans |
 | SCH04 | Conflicting index direction | Partial | ERC_BUS_ORDER on reversed declarations |
 | SCH05 | Bus size disagreement | Partial | ERC_BUS checks conflicting declarations and interface extents |
-| SCH06 | Scalar placed on vector or inverse | Partial | ERC_BUS checks detached ranges and unlabeled members |
+| SCH06 | Scalar placed on vector or inverse | Partial | ERC_BUS_SCALAR checks scalar sheet interfaces on a bus without a wire. ERC_BUS checks detached ranges and unlabeled members |
 | SCH07 | Mixed bus naming conventions | Partial | ERC_BUS rejects colon ranges. Other notation remains open |
 | SCH08 | Removed managed part | Deferred | Workspace catalog |
 | SCH09 | Model terminal mapping | Partial | ERC_UNMAPPED_PIN for footprint bindings. Simulation has separate preflight |
 | SCH10 | Disallowed component state | Deferred | Managed lifecycle |
 | SCH11 | Stale managed revision | Deferred | Managed lifecycle |
-| SCH12 | Repeated package unit | Partial | Placement guards. No standalone ERC |
+| SCH12 | Repeated package unit | Partial | ERC_PACKAGE_CONFLICT checks duplicate slots, overlapping nonshared pins and package consistency. Channel variations need review |
 | SCH13 | Repeated pin identifier | Partial | Conflicting bindings checked. Shared terminals require review |
 | SCH14 | Reference uniqueness | Covered | ERC_DUPLICATE_DESIGNATOR across physical parts |
 | SCH15 | Extra alternate-view pin | Deferred | No display mode comparison |
@@ -103,8 +103,8 @@ Reviewed 2026-12-18 using only Altium’s public [PCB rule index](https://www.al
 | SCH23 | Pending annotation | Covered | ERC_UNANNOTATED blank or question-mark suffix |
 | SCH24 | Unplaced units | Partial | ERC_UNUSED_SUBPART for recognized package families |
 | SCH25 | Ambiguous shared sheet path | Deferred | No managed device sheets |
-| SCH26 | Recursive hierarchy | Partial | Hierarchy construction and file validation separate from ERC |
-| SCH27 | Missing subordinate document | Partial | Project loading checks references. No dedicated diagnostic in ERC |
+| SCH26 | Recursive hierarchy | Partial | ERC_SHEET_REFERENCE detects recursive symbol paths in the loaded graph. File loading can reject invalid documents earlier |
+| SCH27 | Missing subordinate document | Partial | ERC_SHEET_REFERENCE locates unresolved child references in memory. Missing files may stop project loading first |
 | SCH28 | Ambiguous hierarchy root | Partial | ERC_MULTIPLE_ROOTS · Hierarchical projects with multiple roots |
 | SCH29 | Child port missing parent | Covered | ERC_SHEET_INTERFACE includes direction |
 | SCH30 | Parent entry missing child | Covered | ERC_SHEET_INTERFACE includes direction |
@@ -155,10 +155,20 @@ Reviewed 2026-12-18 using only Altium’s public [PCB rule index](https://www.al
 
 ## Executable evidence
 
-Run `cargo test --workspace --locked` and `python3 scripts/verify_rule_coverage.py`. These IDs are local diagnostics, not a percentage of Altium feature coverage. Each link below identifies an integration test in `crates/eda-engine/tests`. A test can cover several findings and may exercise only one direction. In particular the pour test checks the absence of spurious violations on clipped adjacent pours. The table is an index to inspect, not proof of exhaustive behavior.
+Run `python3 scripts/verify_rule_coverage.py --exercise` for the instrumented suite. For every registered diagnostic at least one linked test must pass and return that ID in one check and omit it in another check of the same domain. The guard fails on a missing result even when a test mentions the ID. A control may change enabled settings or exercise another object. These are observations of specific scenarios, not proof that every defect will be detected. The uninstrumented workspace and shipped binary do not enable the rule-audit feature.
+
+Tests live in crates/eda-engine/tests except for the pours unit test. It injects a stale island into a thread-local test cache, detects a foreign trace and verifies the fault clears on repour. See [0.7.0 verification](../verification/0.7.0-rules.md) and the [scope limits](rules.md#r14r16-validation-controls).
 
 | Engine identifier | Scenario |
 | --- | --- |
+| `DRC_PROCESS_OPENING` | `fabrication_rules::mask_and_paste_process_faults_recover_without_changing_copper` |
+| `DRC_PASTE_BRIDGE` | `fabrication_rules::mask_and_paste_process_faults_recover_without_changing_copper` |
+| `DRC_THERMAL_SPOKES` | `polygons::thermal_spokes_detect_clipped_arm_after_repours` |
+| `DRC_DAISY_STUB` | `planning::daisy_branch_length_follows_bends_and_stops_at_first_junction` |
+| `DRC_DIFFERENTIAL_PAIR` | `signals::partial_pair_gap_excess_is_not_masked_by_a_good_run` |
+| `ERC_PACKAGE_CONFLICT` | `rule_coverage::multipart_units_keep_distinct_slots_and_consistent_bindings` |
+| `ERC_SHEET_REFERENCE` | `buses::scalar_terminal_and_child_reference_faults_are_independent` |
+| `ERC_BUS_SCALAR` | `buses::scalar_terminal_and_child_reference_faults_are_independent` |
 | `DRC_ROUTING_VIA_STYLE` | `routing_styles::via_size_modes_and_existing_copper_use_the_same_limits` |
 | `DRC_VIA_LAMINATION` | `stack::lamination_checks_placed_spans_and_recovers` |
 | `DRC_FABRICATION_SPAN` | `physical::profile_rejects_blind` |
@@ -191,6 +201,7 @@ Run `cargo test --workspace --locked` and `python3 scripts/verify_rule_coverage.
 | `DRC_MAX_HOLE_SIZE` | `fabrication_rules::drill_range_includes_nonplated_holes_and_accepts_the_limits` |
 | `DRC_MIN_HOLE_SIZE` | `fabrication_rules::drill_range_includes_nonplated_holes_and_accepts_the_limits` |
 | `DRC_OUTSIDE_BOARD` | `reference_board::drc_rejects_track_crossing_outline_with_midpoint_inside` |
+| `DRC_POLYGON_CLEARANCE` | `pours::stale_pour_catches_foreign_track_and_repour_recovers` |
 | `DRC_POLYGON_CLEARANCE` | `polygons::same_net_neighbors_share_their_edge_and_clip_at_the_board` |
 | `DRC_SILK_CLEARANCE` | `fabrication_rules::filled_artwork_checks_separation_containment_faces_and_repair` |
 | `DRC_SILK_CLEARANCE` | `fabrication_rules::silk_checks_use_plotted_strokes_and_separate_board_faces` |
@@ -209,6 +220,7 @@ Run `cargo test --workspace --locked` and `python3 scripts/verify_rule_coverage.
 | `DRC_NET_ANTENNAE` | `polygons::net_antennae_follow_actual_pour_contacts_on_the_other_layer` |
 | `DRC_NET_ANTENNAE` | `routing_styles::net_antennae_measure_an_open_branch_through_bends_and_a_terminal_via` |
 | `DRC_NET_ANTENNAE` | `reference_board::routed_power_io_reports_exact_faults_and_clears_after_repair` |
+| `DRC_UNROUTED` | `rule_coverage::pad_extension_needs_continuous_copper_to_the_land` |
 | `DRC_UNROUTED` | `kicad_project::two_instances_use_their_saved_annotations_and_board_land_patterns` |
 | `DRC_UNROUTED` | `polygons::same_net_neighbors_share_their_edge_and_clip_at_the_board` |
 | `DRC_UNROUTED` | `reference_board::routed_power_io_reports_exact_faults_and_clears_after_repair` |
@@ -257,7 +269,7 @@ Run `cargo test --workspace --locked` and `python3 scripts/verify_rule_coverage.
 
 ### Pin and physical object matrices
 
-- `rule_coverage::every_pair_is_checked_in_both_orders` constructs two pins and a real wire for all 12 × 12 entries, including 78 unordered cases. The independent expected rows live in that test. Output and power output are strong drivers. Two such contacts conflict. NoConnect objects wired to anything report individually. The undriven advisory treats passive, free, unspecified and input-only combinations as lacking an explicit source. Open collectors, open emitters and tri-state pins can drive but are not assumed to be driving simultaneously. Other cells are silent under current policy. Port and sheet entry electrical pair checks, context-sensitive pull-ups and selectable per-cell severity remain open. This is Copperfold policy, not an observed Altium default matrix.
+- `rule_coverage::every_pair_is_checked_in_both_orders` constructs two pins and a real wire for all 12 × 12 entries, including 78 unordered cases. The independent expected rows live in that test. Output and power output are strong drivers. Two such contacts conflict. NoConnect objects wired to anything report individually. The undriven advisory treats passive, free, unspecified and input-only combinations as lacking an explicit source. Open collectors, open emitters and tri-state pins can drive but are not assumed to be driving simultaneously. Other cells are silent under current policy. Project Options can override individual pin pairs. Port and sheet entry electrical pair checks and context-sensitive pull-ups remain open. This is Copperfold policy, not an observed Altium default matrix.
 - Required disconnected contacts are errors. Isolated optional inputs, nets attached to only one physical contact and wire networks with no pin or terminal warn. Pin-only checks avoid duplicate shared contacts, intentional NCs and unresolved hierarchy boundaries. Unused units and undriven-net messages default to No Report. Enable them under Project Options → Error Reporting. The mode round trip covers every ERC registry entry. There is no equivalent per-rule DRC severity control.
 - `rule_coverage::all_copper_and_mechanical_pairs_detect_overlap_and_repair` covers all 21 pairs of tracks, vias, unassigned pads, footprint regions, board copper graphics and nonplated holes with touching interiors and spatial separation. Same-net exemptions, opposite faces, plated slots, pours, keepouts and silk/mask use additional targeted tests. The matrix does not claim every orientation, primitive shape, topology, route preview or same-net exception.
 - Surface checks compare distinct owners on the same side, including filled geometry, wide edges, label strokes and custom openings. They use the closest witness per owner pair before perimeter clipping. They do not compute a Boolean union of every aperture or check narrow webs within one graphic. A graphic that straddles the perimeter needs plot inspection. Post-edit copper and drill checks do not imply full interactive avoidance.

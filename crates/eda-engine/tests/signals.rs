@@ -290,6 +290,16 @@ fn via_bank_and_single_lane_review() {
             .iter()
             .all(|v| v.position.x.abs_diff(u(23000)) <= 1)
     );
+    let original = next.pcb.vias[0].layer_mask;
+    next.pcb.vias[0].layer_mask = 1 | Layer::Inner(1).bit();
+    let mismatch = |s: &ProjectState| {
+        checks::drc(s).iter().any(|f| {
+            f.rule_id == "DRC_DIFFERENTIAL_PAIR" && f.explanation.contains("different layer spans")
+        })
+    };
+    assert!(mismatch(&next));
+    next.pcb.vias[0].layer_mask = original;
+    assert!(!mismatch(&next));
     next.pcb.vias.remove(0);
     assert!(
         reports(&next)[0]
@@ -558,4 +568,37 @@ fn crossed_bank_replans_after_each_review_then_routes() {
     assert_eq!((r.completed, r.bends, r.vias.len()), (4, 0, 0));
     e.execute(e.revision(), r.command()).unwrap();
     assert!(checks::drc(&reopen(e.snapshot())).is_empty());
+}
+
+#[test]
+fn partial_pair_gap_excess_is_not_masked_by_a_good_run() {
+    let mut s = build(2, true);
+    let nets = s.pcb.board.signals.pairs[0].nets();
+    s.pcb.board.signals.rules.push(Rule {
+        name: "gap".into(),
+        uncoupled_um: Some(1000),
+        max_gap_um: Some(400),
+        ..Default::default()
+    });
+    let track = |net_id, x, length, y| Track {
+        id: Id::new_v4(),
+        net_id,
+        width: u(250),
+        layer: Layer::TopCopper,
+        locked: false,
+        vertices: vec![Point::new(u(x), u(y)), Point::new(u(x + length), u(y))],
+    };
+    s.pcb.tracks = vec![
+        track(nets[0], 10000, 20000, 15000),
+        track(nets[1], 10000, 10000, 15600),
+        track(nets[1], 20000, 10000, 15800),
+    ];
+    let bad = |s: &ProjectState| {
+        checks::drc(s).iter().any(|f| {
+            f.rule_id == "DRC_DIFFERENTIAL_PAIR" && f.explanation.contains("Uncoupled length")
+        })
+    };
+    assert!(bad(&s));
+    s.pcb.tracks[2] = track(nets[1], 20000, 10000, 15600);
+    assert!(!bad(&s));
 }

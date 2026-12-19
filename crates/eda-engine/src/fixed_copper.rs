@@ -102,6 +102,27 @@ pub(crate) fn contacts(s: &ProjectState, members: &[&Copper], net: Option<Id>) -
         }
         sets.push(joined);
     }
+    let regions = crate::artwork::extensions(s, members);
+    for (index, r) in regions.iter().enumerate() {
+        let contours = std::slice::from_ref(&r.ring);
+        let mut joined = HashSet::from([r.pad]);
+        for c in members {
+            if c.layers & r.bit != 0 && pours::touches(c.shape, contours) {
+                joined.insert(c.object_id);
+            }
+        }
+        for (f, ring) in &fixed {
+            if f.bit() == r.bit && meets(ring, contours) {
+                joined.insert(f.id);
+            }
+        }
+        for prev in &regions[..index] {
+            if prev.bit == r.bit && meets(&prev.ring, contours) {
+                joined.insert(prev.pad);
+            }
+        }
+        sets.push(joined);
+    }
     // Coalesce transitively. The physical-selection path may include shorts,
     // whereas net connectivity is evaluated with only members of that net.
     let mut groups: Vec<HashSet<Id>> = vec![];

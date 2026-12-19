@@ -122,6 +122,7 @@ pub(super) fn names(s: &ProjectState, nets: &[CompiledNet], out: &mut Vec<Findin
 pub(super) fn source(s: &ProjectState) -> Vec<Finding> {
     let mut out = vec![];
     let sch = &s.schematic;
+    structure(s, &mut out);
     let children: HashSet<_> = sch
         .sheets
         .iter()
@@ -279,5 +280,106 @@ pub(super) fn directives(s: &ProjectState, nets: &[CompiledNet], out: &mut Vec<F
                 ));
             }
         }
+    }
+}
+
+// Check definitions before channel expansion. Repeated instances are legal.
+fn structure(s: &ProjectState, out: &mut Vec<Finding>) {
+    let sch = &s.schematic;
+    let sheets: HashMap<_, _> = sch.sheets.iter().map(|p| (p.id, p)).collect();
+    for page in &sch.sheets {
+        let doc = sch.file_id(page);
+        for sym in &page.symbols {
+            let mut pending = vec![sym.child];
+            let mut seen = HashSet::new();
+            let mut issue = (!sheets.contains_key(&sym.child)).then_some("Missing child sheet");
+            while let Some(id) = pending.pop() {
+                if id == page.id {
+                    issue = Some("Recursive sheet reference");
+                    break;
+                }
+                if seen.insert(id)
+                    && let Some(p) = sheets.get(&id)
+                {
+                    pending.extend(p.symbols.iter().map(|q| q.child));
+                }
+            }
+            if let Some(message) = issue {
+                out.push(located(
+                    finding(
+                        "ERC_SHEET_REFERENCE",
+                        doc,
+                        vec![sym.id],
+                        format!("{} · {message}", page.name),
+                    ),
+                    sym.position,
+                ));
+            }
+        }
+        for t in page
+            .ports
+            .iter()
+            .chain(page.symbols.iter().flat_map(|sym| &sym.entries))
+        {
+            if !crate::bus::indexed(&t.name)
+                && let Some(bus) = page
+                    .buses
+                    .iter()
+                    .find(|b| !b.entry && crate::bus::hit(b, t.position))
+                && !sch.wires.iter().any(|w| {
+                    w.sheet_id == page.id
+                        && w.vertices
+                            .windows(2)
+                            .any(|v| crate::connectivity::on_segment(t.position, v[0], v[1]))
+                })
+            {
+                out.push(located(
+                    finding(
+                        "ERC_BUS_SCALAR",
+                        doc,
+                        vec![t.id, bus.id],
+                        format!("{} needs a scalar wire or a matching bus range", t.name),
+                    ),
+                    t.position,
+                ));
+            }
+        }
+    }
+    let symbols: HashMap<_, _> = s.symbols.symbols.iter().map(|sym| (sym.id, sym)).collect();
+    let mut packages = HashMap::<Id, Vec<&eda_model::Component>>::new();
+    for c in &sch.components {
+        let Some(id) = c.package_id else { continue };
+        let group = packages.entry(id).or_default();
+        for other in group.iter() {
+            let reason = if c.designator != other.designator
+                || c.footprint_id != other.footprint_id
+                || c.value != other.value
+            {
+                "inconsistent package designator, value or footprint"
+            } else if let (Some(a), Some(b)) =
+                (symbols.get(&c.symbol_id), symbols.get(&other.symbol_id))
+            {
+                if a.unit.map(|u| u.family) != b.unit.map(|u| u.family) {
+                    "incompatible symbol families"
+                } else if a.overlaps_unit(b) {
+                    "duplicate unit or overlapping non-shared pins"
+                } else {
+                    continue;
+                }
+            } else {
+                continue;
+            };
+            out.push(located(
+                finding(
+                    "ERC_PACKAGE_CONFLICT",
+                    sheets.get(&c.sheet_id).map_or(sch.id, |p| sch.file_id(p)),
+                    vec![c.id, other.id],
+                    format!("{} · {reason}", c.designator),
+                ),
+                c.position,
+            ));
+            break;
+        }
+        group.push(c);
     }
 }

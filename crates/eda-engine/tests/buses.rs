@@ -46,6 +46,7 @@ fn bus_diagnostics() {
         assert!(bus::parse(name).is_none())
     }
     let mut s = build();
+    assert!(!checks::erc(&s).iter().any(|f| f.rule_id == "ERC_BUS"));
     s.schematic.labels[0].name = "D4".into();
     let mut l = s.schematic.labels[4].clone();
     l.id = Id::new_v4();
@@ -542,4 +543,23 @@ fn whole_wire_drag_allows_sliding_past_its_entry_but_rejects_shorting_members() 
     assert_eq!(s.schematic.wires.len(), 9);
     assert!(checks::erc(&s).is_empty());
     assert_eq!(connectivity::compile(&s).len(), 4);
+}
+
+#[test]
+fn scalar_terminal_and_child_reference_faults_are_independent() {
+    let mut s = build();
+    let has = |s: &ProjectState, key: &str| checks::erc(s).iter().any(|f| f.rule_id == key);
+    let original = s.schematic.sheets[1].ports[0].name.clone();
+    s.schematic.sheets[1].ports[0].name = "D0".into();
+    assert!(has(&s, "ERC_BUS_SCALAR"));
+    s.schematic.sheets[1].ports[0].name = original;
+    assert!(!has(&s, "ERC_BUS_SCALAR"));
+    let root = s.schematic.sheets[0].id;
+    let child = s.schematic.sheets[0].symbols[0].child;
+    for target in [root, Id::new_v4()] {
+        s.schematic.sheets[0].symbols[0].child = target;
+        assert!(has(&s, "ERC_SHEET_REFERENCE"));
+    }
+    s.schematic.sheets[0].symbols[0].child = child;
+    assert!(checks::erc(&s).is_empty());
 }

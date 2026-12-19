@@ -141,7 +141,7 @@ Design → Constraint Manager → Clearance & Escape stores optional checks in b
 - max_plane_um measures the shortest routed centerline from surface lands on stack plane nets to a drilled land touching the filled plane. Count bends, ignore adjacent disconnected vias. A missing verifiable path is reported separately. Paths through off-center contacts, intermediate layers, arcs or area copper may need manual inspection. No assigned plane means no applicable net.
 - Rooms and Locks → Rooms stores required_bottom by component ID in board.placement. Select top, bottom or either. Batch placement review and automated placement screening use these limits. Altium documents permitted layers as a batch check and explicitly lists component orientation as inactive in DRC. Leave manual moves possible.
 
-Manual route preview now checks permitted layers and uses the batch native clearance rounding and zero-distance contact test. The existing differential, impedance, neck-down, timing and manufacturing checks retain the limitations in the rule inventory. Daisy-chain stub measurement remains open.
+Manual route preview now checks permitted layers and uses the batch native clearance rounding and zero-distance contact test. The existing differential, impedance, neck-down, timing and manufacturing checks retain the limitations in the rule inventory. See R16 below for the supported daisy-chain stub measurements.
 
 ## DRC review and waivers · R9
 
@@ -150,3 +150,24 @@ Manual route preview now checks permitted layers and uses the batch native clear
 Copperfold stores a reason under the digest of the raw finding in the project manifest. The digest includes the rule, document, sorted object IDs, position, severity, measurement, threshold and explanation where present. It describes the finding, not the entire geometry. Identical reported evidence may recur after edits. A new waiver requires a unique live match and a fresh project revision. Undo restores the prior record. Counts, raw DRC, routing and fabrication checks retain all evidence.
 
 Use eda.drc_review to list keys, reasons, unavailable checks, ERC modes and pin pairs. Use eda.drc_set_waiver with expected_revision, key, enabled and reason. Revoke with false and an empty reason. Standard eda.drc_run stays unfiltered.
+
+## R14–R16 validation controls
+
+Reviewed 2026-12-18 against Altium’s public [manufacturing](https://www.altium.com/documentation/altium-designer/pcb/design-rule-types/manufacturing), [mask](https://www.altium.com/documentation/altium-designer/pcb/design-rule-types/mask), [plane](https://www.altium.com/documentation/altium-designer/pcb/design-rule-types/plane), [schematic validation](https://www.altium.com/documentation/altium-designer/schematic/design-validation), [routing](https://www.altium.com/documentation/altium-designer/pcb/design-rule-types/routing) and [high-speed](https://www.altium.com/documentation/altium-designer/pcb/design-rule-types/high-speed) references. The controls and measurements below define Copperfold’s supported subset. No live comparison.
+
+### R14 · Fabrication
+
+In Design → Constraint Manager → Clearance & Escape, opt into either process check and Apply PCB Rules. Both are off on older boards. The native planning settings also travel through the shared routing policy.
+
+- `check_apertures` reports DRC_PROCESS_OPENING when plot expansion consumes the entire generated land opening. Check mask on the relevant faces and paste for undrilled single-sided lands. Respect explicit closed and custom windows. DRC_PASTE_BRIDGE detects touching same-face paste openings from distinct owners including process artwork. This does not qualify the minimum web within a single graphic or every assembly variant.
+- `check_thermals` reports DRC_THERMAL_SPOKES for interrupted expected spoke centerlines after pour reconstruction. Test the selected orientation and two or four arms from each eligible pad or via through the relief into the final copper, including island holes. Exclude shelved pours and centers outside the pour or in cutouts. Review intentional omissions near edges. This check cannot establish full spoke width or etch margin.
+
+### R15 · Schematic integrity
+
+Project → Project Options → Error Reporting controls three additional checks, initially Error. ERC_SHEET_REFERENCE checks reachable missing targets and cycles before repeated-channel expansion. Some missing files prevent loading altogether. ERC_PACKAGE_CONFLICT checks units sharing a package for disagreement in family, reference, value or footprint and repeated non-shared slots. ERC_BUS_SCALAR flags scalar ports or sheet entries on a bus trunk without a scalar wire. Normal wired taps remain valid. Run Validate PCB Project again after repair.
+
+### R16 · Topology and coupled routes
+
+In Routing Topology select a daisy topology and enable Maximum stub length (µm) on the net. With no limit the check is inactive. DRC_DAISY_STUB follows a free end or intermediate pad to the first branch, stopping at intervening pads and exempting chain endpoints according to the connection order. The measured path follows track bends and via transitions without barrel length. The same constraint applies during route review and batch DRC. Off-center contacts, arcs, pours and ambiguous loops need separate review.
+
+Pair checks compare via layer spans even at equal via counts. Parallel portions outside the coupling window contribute to the configured uncoupled-length check. Short escapes need no blanket spacing failure. Parallel exposure on one measured segment merges contiguous or overlapping projections from the same other net at the same lateral distance. This is a geometric approximation without electrical signal analysis.

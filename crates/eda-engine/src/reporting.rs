@@ -3,6 +3,15 @@ use serde::{Deserialize, Serialize};
 
 pub const MATRIX_FINDING: &str = "ERC_PIN_CONFLICT";
 pub const ERC_RULES: &[(&str, &str)] = &[
+    ("ERC_SHEET_REFERENCE", "Missing or recursive child sheet"),
+    (
+        "ERC_PACKAGE_CONFLICT",
+        "Duplicated or inconsistent multipart units",
+    ),
+    (
+        "ERC_BUS_SCALAR",
+        "Scalar terminal connected directly to a bus",
+    ),
     ("ERC_PAIR_MEMBER", "Invalid or reused differential member"),
     ("ERC_HIDDEN_NET", "Conflicting hidden supply assignments"),
     (
@@ -127,6 +136,10 @@ pub(crate) fn set(
 
 pub const DRC_RULES: &[&str] = &[
     "DRC_UNCONNECTED_PIN",
+    "DRC_PROCESS_OPENING",
+    "DRC_PASTE_BRIDGE",
+    "DRC_THERMAL_SPOKES",
+    "DRC_DAISY_STUB",
     "DRC_ACUTE_ANGLE",
     "DRC_SMD_TO_PLANE",
     "DRC_HIGH_SPEED",
@@ -162,7 +175,13 @@ pub const DRC_RULES: &[&str] = &[
 /// Optional numeric checks need an applied PCB constraint, even when selected in the dialog.
 pub fn has_limit(s: &eda_model::RuleSettings, rule: &str) -> bool {
     match rule {
-        "DRC_UNCONNECTED_PIN" | "DRC_ACUTE_ANGLE" | "DRC_SMD_TO_PLANE" => false,
+        "DRC_DAISY_STUB"
+        | "DRC_PROCESS_OPENING"
+        | "DRC_PASTE_BRIDGE"
+        | "DRC_THERMAL_SPOKES"
+        | "DRC_UNCONNECTED_PIN"
+        | "DRC_ACUTE_ANGLE"
+        | "DRC_SMD_TO_PLANE" => false,
         "DRC_ROUTING_VIA_STYLE" => [s.via_diameter, s.via_drill]
             .iter()
             .any(|v| v[0].is_some() || v[2].is_some()),

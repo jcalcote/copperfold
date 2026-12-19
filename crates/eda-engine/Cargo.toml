@@ -28,3 +28,7 @@ csv = "1.4.0"
 
 [lints]
 workspace = true
+
+[features]
+# Integration-test instrumentation only. Disabled for production builds.
+rule-audit = []

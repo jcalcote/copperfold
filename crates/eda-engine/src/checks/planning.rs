@@ -39,6 +39,7 @@ pub fn inspect(s: &ProjectState, changed: Option<&HashSet<Id>>) -> Vec<Finding> 
         return vec![];
     }
     let mut out = super::board_rules::angles(s, changed);
+    super::board_rules::stubs(s, changed, None, &mut out);
     let dirty = |id| changed.is_none_or(|set| set.contains(&id));
     let mut flag = |ids: Vec<Id>, pos, msg: String| {
         if ids.iter().any(|&id| dirty(id)) {

@@ -288,7 +288,7 @@ fn parallel(e: Edge, s: &ProjectState, net: Id, gap: u32) -> f64 {
         .pairs
         .iter()
         .find(|d| d.nets().contains(&net));
-    let mut longest: f64 = 0.;
+    let mut runs = HashMap::<(Id, i64), Vec<(f64, f64)>>::new();
     for t in s.pcb.tracks.iter().filter(|t| {
         Some(t.layer) == e.layer
             && t.net_id != net
@@ -305,8 +305,25 @@ fn parallel(e: Edge, s: &ProjectState, net: Id, gap: u32) -> f64 {
             if (h - k).abs() < 0.01
                 && h.abs() <= native_um(gap) as f64 + (e.width + t.width) as f64 / 2.
             {
-                longest = longest.max(a.max(b).min(len) - a.min(b).max(0.))
+                let bounds = (a.min(b).max(0.), a.max(b).min(len));
+                if bounds.1 > bounds.0 {
+                    runs.entry((t.net_id, h.round() as i64))
+                        .or_default()
+                        .push(bounds);
+                }
             }
+        }
+    }
+    let mut longest = 0_f64;
+    for ranges in runs.values_mut() {
+        ranges.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let (mut start, mut end) = (0., -2.);
+        for &(lo, hi) in ranges.iter() {
+            if lo > end + 0.01 {
+                start = lo;
+            }
+            end = end.max(hi);
+            longest = longest.max(end - start);
         }
     }
     longest * MM

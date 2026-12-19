@@ -46,7 +46,7 @@ pub(super) fn check(
             .collect(),
         None,
     );
-    let faces: Vec<_> = pours::fill(state)
+    let mut faces: Vec<_> = pours::fill(state)
         .iter()
         .filter(|f| f.net == net.id)
         .map(|f| (f.bit, f.outline()))
@@ -60,6 +60,11 @@ pub(super) fn check(
                 .map(|f| (f.bit(), vec![crate::fixed_copper::outline(f)])),
         )
         .collect();
+    faces.extend(
+        crate::artwork::extensions(state, members)
+            .into_iter()
+            .map(|r| (r.bit, vec![r.ring])),
+    );
     let poured = |shape: Shape, layers: u64| {
         faces
             .iter()

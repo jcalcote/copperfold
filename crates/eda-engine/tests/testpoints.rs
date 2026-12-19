@@ -125,6 +125,7 @@ fn transfer(s: &mut ProjectState) {
 fn usage_override_counts_distinct_sites_across_faces_and_detects_prohibition() {
     use eda_engine::probe_rules as rules;
     let mut s = board();
+    assert!(!drc(&s).iter().any(|f| f.rule_id == "DRC_TESTPOINT_USAGE"));
     let net = s.pcb.nets.iter().find(|n| n.name == "+5V").unwrap().id;
     let stage = Stage::Fabrication;
     rules::set_usage(&mut s, stage, None, Some(1)).unwrap();

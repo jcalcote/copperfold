@@ -24,6 +24,8 @@ pub enum Kind {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Intent {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_stub_um: Option<u32>,
     pub topology: Topology,
     /// Source first. Unlisted loads follow in stable document order.
     pub order: Vec<Id>,
@@ -79,6 +81,10 @@ impl Default for Costs {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Plan {
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub check_apertures: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub check_thermals: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub min_angle_deg: Option<u16>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -111,6 +117,14 @@ impl Plan {
                 .ok_or("Unknown planning net")?;
             let mut seen = HashSet::new();
             let mut edges = HashSet::new();
+            if i.max_stub_um.is_some()
+                && !matches!(
+                    i.topology,
+                    Topology::Daisy | Topology::MidDriven | Topology::Balanced
+                )
+            {
+                return Err("Stub length requires a daisy-chain topology");
+            }
             if i.priority > 100
                 || i.branches > 64
                 || !i.allowed.iter().all(signal)

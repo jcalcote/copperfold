@@ -26,6 +26,22 @@ pub(super) fn angles(s: &ProjectState, changed: Option<&HashSet<Id>>) -> Vec<Fin
 pub(super) fn batch(s: &ProjectState, shapes: &[Copper], out: &mut Vec<Finding>) {
     let p = &s.pcb;
     let plan = &p.board.routing.planning;
+    if plan.check_thermals {
+        for (polygon, id, pos, count, expected) in crate::pours::interrupted(s) {
+            out.push(located(
+                finding(
+                    "DRC_THERMAL_SPOKES",
+                    p.id,
+                    vec![polygon, id],
+                    format!("Only {count} of {expected} thermal spoke centerlines reach the pour"),
+                ),
+                pos,
+            ));
+        }
+    }
+    if plan.check_apertures {
+        super::surface::process(s, shapes, out);
+    }
     if plan.check_unassigned {
         let tracks: HashSet<_> = p
             .tracks
@@ -227,4 +243,118 @@ pub(super) fn preview(s: &ProjectState, t: eda_model::Track, limit: u16) -> bool
         &mut out,
     );
     !out.is_empty()
+}
+
+// Trace from leaves towards the first branch. Exempt the source and the
+// final load of each chain, using the same interleaving as the ratsnest.
+pub(super) fn stubs(
+    s: &ProjectState,
+    changed: Option<&HashSet<Id>>,
+    candidate: Option<&eda_model::Track>,
+    out: &mut Vec<Finding>,
+) {
+    use eda_model::planning::Topology;
+    let pcb = &s.pcb;
+    let plan = &pcb.board.routing.planning;
+    if !plan.nets.values().any(|i| i.max_stub_um.is_some()) {
+        return;
+    }
+    let lands = crate::geometry::lands(s);
+    for net in &pcb.nets {
+        let Some(intent) = plan.nets.get(&net.id) else {
+            continue;
+        };
+        let Some(limit) = intent.max_stub_um else {
+            continue;
+        };
+        let branches = match intent.topology {
+            Topology::Daisy => 1,
+            Topology::MidDriven => 2,
+            Topology::Balanced => intent.branches.max(2) as usize,
+            _ => continue,
+        };
+        let tracks: Vec<_> = pcb
+            .tracks
+            .iter()
+            .chain(candidate)
+            .filter(|t| t.net_id == net.id)
+            .collect();
+        if tracks.is_empty()
+            || changed.is_some_and(|set| !tracks.iter().any(|t| set.contains(&t.id)))
+        {
+            continue;
+        }
+        let mut order = intent.order.clone();
+        order.extend(
+            net.member_pad_ids
+                .iter()
+                .filter(|p| !intent.order.contains(p)),
+        );
+        let pads: HashSet<_> = order.iter().copied().collect();
+        let ends: HashSet<_> = order
+            .iter()
+            .rev()
+            .take(branches)
+            .chain(order.first())
+            .copied()
+            .collect();
+        let land = || lands.iter().filter(|a| a.net_id == Some(net.id));
+        let vias = land()
+            .filter(|a| !pads.contains(&a.object_id) && a.drill.is_some())
+            .map(|a| (a.shape.center(), a.layers))
+            .collect();
+        let graph = Network::build(&tracks, land(), vias, None);
+        let on_pad = |site: (Point, u64)| {
+            land().find(|a| {
+                pads.contains(&a.object_id) && a.layers & site.1 != 0 && a.shape.center() == site.0
+            })
+        };
+        for (&start, neighbors) in &graph.neighbors {
+            if neighbors.len() != 1 || on_pad(start).is_some_and(|a| ends.contains(&a.object_id)) {
+                continue;
+            }
+            let mut at = start;
+            let mut edge = neighbors[0];
+            let mut ids = Vec::new();
+            let mut length = 0.;
+            loop {
+                let piece = graph.pieces[edge];
+                let [a, b] = piece.ends;
+                length += (a.x.abs_diff(b.x) as f64).hypot(a.y.abs_diff(b.y) as f64);
+                ids.push(piece.track);
+                at = graph.site(if a == at.0 { b } else { a }, piece.layer);
+                let next = &graph.neighbors[&at];
+                if next.len() > 2 {
+                    if length.round() > native_um(limit) as f64
+                        && changed.is_none_or(|set| {
+                            ids.iter().any(|id| set.contains(id))
+                                || next.iter().any(|&i| set.contains(&graph.pieces[i].track))
+                        })
+                    {
+                        ids.sort_unstable();
+                        ids.dedup();
+                        out.push(located(
+                            measured_finding(
+                                "DRC_DAISY_STUB",
+                                pcb.id,
+                                ids,
+                                length,
+                                native_um(limit),
+                                &format!(
+                                    "{} daisy-chain branch exceeds maximum stub length",
+                                    net.name
+                                ),
+                            ),
+                            start.0,
+                        ));
+                    }
+                    break;
+                }
+                if next.len() != 2 || on_pad(at).is_some() {
+                    break;
+                }
+                edge = if next[0] == edge { next[1] } else { next[0] };
+            }
+        }
+    }
 }

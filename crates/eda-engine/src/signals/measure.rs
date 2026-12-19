@@ -78,6 +78,7 @@ fn report(s: &ProjectState, pair: &Pair) -> Report {
                 }
                 out.length_mm[i] += len * MM;
                 let mut ranges = vec![];
+                let mut projected = vec![];
                 for other in lanes[1 - i].iter().filter(|o| o.layer == t.layer) {
                     for v in other.vertices.windows(2) {
                         let gap = separation(capsule(edge, t), capsule(v, other)) * MM;
@@ -102,16 +103,19 @@ fn report(s: &ProjectState, pair: &Pair) -> Report {
                             || crate::checks::constraints(s).copper_clearance as f64 * MM,
                             |m| m as f64 / 1000.,
                         );
-                        if gap > limit + 0.00001 {
-                            if r.max_gap_um.is_some() {
-                                over = true;
-                            }
-                        } else {
+                        if r.max_gap_um.is_some() {
+                            projected.push((lo, hi));
+                        }
+                        if gap <= limit + 0.00001 {
                             ranges.push((lo, hi))
                         }
                     }
                 }
-                out.coupled_mm[i] += coverage(ranges) * MM;
+                let coupled = coverage(ranges);
+                // A nearby valid lane takes precedence over a more distant
+                // parallel segment of that same lane (e.g. a tuning loop).
+                over |= coverage(projected) > coupled + 1.;
+                out.coupled_mm[i] += coupled * MM;
             }
         }
         out.uncoupled_mm[i] = (out.length_mm[i] - out.coupled_mm[i]).max(0.);
@@ -126,6 +130,19 @@ fn report(s: &ProjectState, pair: &Pair) -> Report {
     }
     if lanes[0].is_empty() != lanes[1].is_empty() {
         problems.insert("One lane has no routed tracks".into());
+    }
+    let spans = nets.map(|net| {
+        let mut spans = pcb
+            .vias
+            .iter()
+            .filter(|v| v.net_id == net)
+            .map(|v| pcb.board.expand(v.layer_mask))
+            .collect::<Vec<_>>();
+        spans.sort_unstable();
+        spans
+    });
+    if out.vias[0] == out.vias[1] && spans[0] != spans[1] {
+        problems.insert("Pair vias use different layer spans".into());
     }
     if out.vias[0] != out.vias[1] {
         problems.insert("Unequal via counts".into());

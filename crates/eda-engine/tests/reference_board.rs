@@ -1293,6 +1293,11 @@ fn explicit_junction_connects_crossing_wires() {
             )
             .expect("label");
     }
+    assert!(
+        !checks::erc(engine.snapshot())
+            .iter()
+            .any(|f| f.rule_id == "ERC_MULTIPLE_NET_NAMES")
+    );
     let before = connectivity::compile(engine.snapshot());
     assert!(before.iter().any(|net| net.names == ["A"]));
     assert!(before.iter().any(|net| net.names == ["B"]));
@@ -1363,6 +1368,11 @@ fn drc_rejects_track_crossing_outline_with_midpoint_inside() {
             },
         )
         .expect("ECO");
+    assert!(
+        !checks::drc(engine.snapshot())
+            .iter()
+            .any(|f| f.rule_id == "DRC_OUTSIDE_BOARD")
+    );
     let net_id = engine
         .snapshot()
         .pcb
@@ -1793,6 +1803,11 @@ fn populated_board_exports_copper_silkscreen_drill_and_revision_report() {
 #[test]
 fn missing_footprint_stays_editable_and_ecos_partial_valid_rows() {
     let mut engine = Engine::new(fixture::power_io());
+    assert!(
+        !checks::erc(engine.snapshot())
+            .iter()
+            .any(|f| f.rule_id == "ERC_MISSING_FOOTPRINT")
+    );
     let source = engine
         .snapshot()
         .schematic

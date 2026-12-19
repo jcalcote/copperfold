@@ -19,7 +19,7 @@ jobs:
         run: cargo fmt --all -- --check
       - name: Verify ERC and DRC inventory
         if: runner.os == 'Linux'
-        run: python3 scripts/verify_rule_coverage.py
+        run: python3 scripts/verify_rule_coverage.py --exercise
       - name: Validate parity inventory and evidence links
         if: runner.os == 'Linux'
         run: python3 scripts/parity.py

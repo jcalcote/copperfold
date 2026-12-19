@@ -148,7 +148,21 @@ fn branch_loop_and_parallel() {
     let p = &mut s.pcb.board.timing.paths[0];
     p.proximity_um = Some(450);
     p.parallel_um = Some(10000);
-    assert!(reports(&s)[0].parallel_mm > 30.);
+    let before = reports(&s)[0].parallel_mm;
+    assert!(before > 30.);
+    let net = reports(&s)[0].nets[0];
+    for t in s.pcb.tracks.iter_mut().filter(|t| t.net_id != net) {
+        let old = t.vertices.clone();
+        t.vertices.clear();
+        for w in old.windows(2) {
+            t.vertices.push(w[0]);
+            if w[0].y == w[1].y {
+                t.vertices.push(Point::new((w[0].x + w[1].x) / 2, w[0].y));
+            }
+        }
+        t.vertices.push(*old.last().unwrap());
+    }
+    assert!((reports(&s)[0].parallel_mm - before).abs() < 0.0001);
 }
 #[test]
 fn import_path_limits() {

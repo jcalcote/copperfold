@@ -245,3 +245,117 @@ pub(super) fn findings(
     }
     result
 }
+
+pub(super) fn process(
+    s: &ProjectState,
+    shapes: &[crate::geometry::Copper],
+    out: &mut Vec<Finding>,
+) {
+    use crate::solder_mask::{offset, paste_openings, process_windows};
+    let rules = constraints(s);
+    for paste in [false, true] {
+        let process = process_windows(s, paste);
+        let pads: HashMap<_, _> = s
+            .pcb
+            .pads
+            .iter()
+            .map(|p| {
+                (
+                    p.id,
+                    if paste {
+                        p.paste_expansion
+                    } else {
+                        p.mask_expansion
+                    },
+                )
+            })
+            .collect();
+        for (bit, side, amount) in [
+            (
+                1,
+                "top",
+                if paste {
+                    rules.top_paste_expansion
+                } else {
+                    rules.top_mask_expansion
+                },
+            ),
+            (
+                2,
+                "bottom",
+                if paste {
+                    rules.bottom_paste_expansion
+                } else {
+                    rules.bottom_mask_expansion
+                },
+            ),
+        ] {
+            let default = amount.unwrap_or_default();
+            for shape in shapes
+                .iter()
+                .filter(|c| c.layers & bit != 0 && (!paste || c.layers == bit && c.drill.is_none()))
+            {
+                let Some(local) = pads.get(&shape.object_id) else {
+                    continue;
+                };
+                if process
+                    .get(&shape.object_id)
+                    .is_some_and(|(a, _)| !matches!(a, eda_model::schematic::Aperture::Land))
+                {
+                    continue;
+                }
+                let delta = local.unwrap_or(default);
+                if delta < 0 && offset(shape.shape, delta as f64).is_none() {
+                    let film = if paste { "paste" } else { "solder mask" };
+                    out.push(located(
+                        finding(
+                            "DRC_PROCESS_OPENING",
+                            s.pcb.id,
+                            vec![shape.object_id],
+                            format!("{side} {film} expansion closes the entire land aperture"),
+                        ),
+                        shape.shape.center(),
+                    ));
+                }
+            }
+            if !paste {
+                continue;
+            }
+            let mut marks: Vec<_> = paste_openings(s, shapes, bit, default)
+                .into_iter()
+                .map(|a| Mark::new(a.object_id, false, vec![a.shape], vec![]))
+                .collect();
+            marks.extend(
+                crate::solder_mask::process_artwork(s, bit, true, None)
+                    .into_iter()
+                    .map(|p| Mark::path(p.id, false, &p.vertices, p.width, p.filled)),
+            );
+            marks.sort_by(|a, b| a.bounds[0].total_cmp(&b.bounds[0]));
+            let mut seen = HashSet::new();
+            for (i, a) in marks.iter().enumerate() {
+                for b in &marks[i + 1..] {
+                    if b.bounds[0] > a.bounds[2] {
+                        break;
+                    }
+                    if a.owner == b.owner || b.bounds[1] > a.bounds[3] || b.bounds[3] < a.bounds[1]
+                    {
+                        continue;
+                    }
+                    let (distance, pos) = a.gap(b);
+                    let ids = [a.owner.min(b.owner), a.owner.max(b.owner)];
+                    if distance <= 0. && seen.insert(ids) {
+                        out.push(located(
+                            finding(
+                                "DRC_PASTE_BRIDGE",
+                                s.pcb.id,
+                                ids.to_vec(),
+                                format!("Touching {side} paste apertures"),
+                            ),
+                            pos,
+                        ));
+                    }
+                }
+            }
+        }
+    }
+}

@@ -668,3 +668,81 @@ fn pair_members_require_distinct_compiled_nets() {
     s.schematic.sheets[0].pairs.clear();
     assert_eq!(count(&s), 0);
 }
+
+#[test]
+fn multipart_units_keep_distinct_slots_and_consistent_bindings() {
+    let mut s = contacts(&[Passive, Passive]);
+    let package = Id::new_v4();
+    let family = Id::new_v4();
+    for (i, (part, def)) in s
+        .schematic
+        .components
+        .iter_mut()
+        .zip(&mut s.symbols.symbols)
+        .enumerate()
+    {
+        part.package_id = Some(package);
+        part.designator = "U1".into();
+        def.unit = Some(SymbolUnit {
+            style: 1,
+            number: 1,
+            locked_by_default: false,
+            family,
+        });
+        def.pins[0].number = (i + 1).to_string();
+    }
+    let bad = |s: &ProjectState| {
+        checks::erc(s)
+            .iter()
+            .any(|f| f.rule_id == "ERC_PACKAGE_CONFLICT")
+    };
+    assert!(bad(&s));
+    s.symbols.symbols[1].unit.as_mut().unwrap().number = 2;
+    assert!(!bad(&s));
+    s.schematic.components[1].footprint_id = None;
+    assert!(bad(&s));
+}
+
+#[test]
+fn pad_extension_needs_continuous_copper_to_the_land() {
+    use eda_model::schematic::{CopperRegion, SymbolStroke};
+    let mut s = fixture::empty_project("Extensions");
+    let pad = put(&mut s, Primitive::Pad, 4_000_000);
+    let track = put(&mut s, Primitive::Track, 5_000_000);
+    let net = s.pcb.tracks[0].net_id;
+    s.pcb.pads[0].net_id = Some(net);
+    s.pcb.nets.last_mut().unwrap().member_pad_ids.push(pad);
+    let extension = |a, b| CopperRegion {
+        pad: Some(s.pcb.pads[0].footprint_pad_id),
+        outline: SymbolStroke {
+            id: Id::new_v4(),
+            ink: Default::default(),
+            vertices: eda_model::pcb::FixedCopper::rectangle(
+                Point::new(a, -120000),
+                Point::new(b, 120000),
+            ),
+            filled: true,
+            width: 0,
+        },
+    };
+    let open = |s: &ProjectState| checks::drc(s).iter().any(|r| r.rule_id == "DRC_UNROUTED");
+    s.footprints
+        .footprints
+        .last_mut()
+        .unwrap()
+        .details
+        .copper
+        .push(extension(600000, 1100000));
+    assert!(open(&s));
+    s.footprints
+        .footprints
+        .last_mut()
+        .unwrap()
+        .details
+        .copper
+        .push(extension(100000, 700000));
+    assert!(!open(&s));
+    assert!(eda_engine::geometry::connected_copper(&s, pad).contains(&track));
+    s.pcb.tracks[0].layer = eda_model::Layer::BottomCopper;
+    assert!(open(&s));
+}

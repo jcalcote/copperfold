@@ -540,6 +540,8 @@ pub fn erc(state: &ProjectState) -> Vec<Finding> {
             .then(a.document_id.cmp(&b.document_id))
             .then(a.object_ids.cmp(&b.object_ids))
     });
+    #[cfg(feature = "rule-audit")]
+    audit_results("ERC", &findings);
     findings
 }
 
@@ -734,6 +736,28 @@ pub fn route_preview_warning(
         .copied()
         .map(P::from)
         .collect();
+    if plan.nets.get(&net).is_some_and(|i| i.max_stub_um.is_some()) {
+        let candidate = eda_model::Track {
+            id: Id::nil(),
+            net_id: net,
+            layer,
+            width,
+            vertices: std::iter::once(start)
+                .chain(bends.iter().copied())
+                .collect(),
+            locked: false,
+        };
+        let mut issues = vec![];
+        board_rules::stubs(
+            state,
+            Some(&HashSet::from([Id::nil()])),
+            Some(&candidate),
+            &mut issues,
+        );
+        if !issues.is_empty() {
+            return Some("Daisy-chain stub exceeds maximum");
+        }
+    }
     let shapes = copper(state);
     let art = crate::artwork::placed(state);
     let mut from = start;
@@ -1660,5 +1684,16 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
             .then(a.document_id.cmp(&b.document_id))
             .then(a.object_ids.cmp(&b.object_ids))
     });
+    #[cfg(feature = "rule-audit")]
+    audit_results("DRC", &findings);
     findings
+}
+
+#[cfg(feature = "rule-audit")]
+fn audit_results(domain: &str, findings: &[Finding]) {
+    let keys: std::collections::BTreeSet<_> = findings.iter().map(|f| f.rule_id.as_str()).collect();
+    eprintln!(
+        "COPPERFOLD_CHECK {domain} {}",
+        keys.into_iter().collect::<Vec<_>>().join(" ")
+    );
 }

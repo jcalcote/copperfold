@@ -353,7 +353,8 @@ impl Editor {
                 }
             });
         });
-        egui::CollapsingHeader::new(format!("Minimum Clearance Matrix ({} overrides)",r.pair_um.len())).id_salt("physical_clearances").show(ui,|ui|{
+        let title = format!("Minimum Clearance Matrix ({} overrides)", r.pair_um.len());
+        egui::CollapsingHeader::new(title).id_salt("physical_clearances").show(ui,|ui|{
             use eda_model::routing::{OBJECTS,pair_name};
             ui.small("Additional spacing in µm. Click + to set a pair. Right-click to inherit. The larger floor applies.");
             pick(ui,"Opposing net (matrix only)", &mut r.opposing_net,s.pcb.nets.iter().map(|n|(n.id,n.name.clone())));

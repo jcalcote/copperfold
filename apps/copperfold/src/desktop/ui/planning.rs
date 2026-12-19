@@ -52,6 +52,22 @@ impl Controls {
                 ui.add(egui::DragValue::new(&mut i.branches).range(2..=64));
             }
         });
+        if matches!(
+            i.topology,
+            Topology::Daisy | Topology::MidDriven | Topology::Balanced
+        ) {
+            ui.horizontal(|ui| {
+                let mut on = i.max_stub_um.is_some();
+                if ui.checkbox(&mut on, "Maximum stub length (µm)").changed() {
+                    i.max_stub_um = on.then_some(1000);
+                }
+                if let Some(v) = &mut i.max_stub_um {
+                    ui.add(egui::DragValue::new(v));
+                }
+            });
+        } else {
+            i.max_stub_um = None;
+        }
         ui.horizontal_wrapped(|ui| {
             ui.label("Permitted layers");
             if ui
@@ -228,6 +244,11 @@ pub(super) fn escape(ui: &mut egui::Ui, s: &ProjectState, p: &mut Plan) {
     }
     ui.separator();
     ui.strong("Electrical and manufacturing checks");
+    ui.checkbox(
+        &mut p.check_apertures,
+        "Collapsed solder mask or paste apertures and touching paste windows",
+    );
+    ui.checkbox(&mut p.check_thermals, "Interrupted thermal relief spokes");
     ui.checkbox(
         &mut p.check_unassigned,
         "Unconnected pins · no net and no connecting track",

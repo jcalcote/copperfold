@@ -59,7 +59,7 @@ pub fn fill(s: &ProjectState) -> Rc<Vec<Island>> {
         {
             return hit.result.clone();
         }
-        let result = Rc::new(build(s));
+        let result = Rc::new(build(s, None));
         *slot = Some(Cache {
             pcb: s.pcb.clone(),
             parts: s.footprints.clone(),
@@ -176,10 +176,62 @@ fn planes(s: &ProjectState) -> Vec<eda_model::pcb::Polygon> {
         })
         .collect()
 }
-fn build(s: &ProjectState) -> Vec<Island> {
+struct Probe {
+    polygon: Id,
+    object: Id,
+    center: Point,
+    rays: Vec<P>,
+}
+pub(crate) fn interrupted(s: &ProjectState) -> Vec<(Id, Id, Point, usize, usize)> {
+    let mut probes = vec![];
+    let islands = build(s, Some(&mut probes));
+    let mut out = vec![];
+    for probe in probes {
+        let start: P = probe.center.into();
+        let contours: Vec<_> = islands
+            .iter()
+            .filter(|i| i.polygon == probe.polygon && i.contacts.contains(&probe.object))
+            .map(Island::outline)
+            .collect();
+        let count = probe
+            .rays
+            .iter()
+            .filter(|&&end| {
+                contours.iter().any(|rings| {
+                    geometry::inside_polygon(start, &rings[0])
+                        && !rings
+                            .iter()
+                            .skip(1)
+                            .any(|h| geometry::inside_polygon(start, h))
+                        && !rings.iter().any(|ring| {
+                            ring.iter()
+                                .zip(ring.iter().cycle().skip(1))
+                                .any(|(&a, &b)| geometry::segments_intersect(start, end, a, b))
+                        })
+                })
+            })
+            .count();
+        if count < probe.rays.len() {
+            out.push((
+                probe.polygon,
+                probe.object,
+                probe.center,
+                count,
+                probe.rays.len(),
+            ));
+        }
+    }
+    out
+}
+fn build(s: &ProjectState, mut probes: Option<&mut Vec<Probe>>) -> Vec<Island> {
     let rules = crate::checks::constraints(s);
     let pcb = &s.pcb;
     let all = geometry::copper(s);
+    let extensions = if crate::artwork::has_extensions(s) {
+        crate::artwork::extensions(s, &all.iter().collect::<Vec<_>>())
+    } else {
+        vec![]
+    };
     let overrides: std::collections::HashMap<_, _> = s
         .footprints
         .footprints
@@ -398,6 +450,47 @@ fn build(s: &ProjectState) -> Vec<Island> {
                         .or(z.thermal_angle)
                         .map(f64::from)
                         .unwrap_or_else(|| angles.get(&c.object_id).copied().unwrap_or_default());
+                    if let Some(checks) = probes.as_deref_mut() {
+                        let center = P { x, y };
+                        let inside = |ring: &[Point]| {
+                            geometry::inside_polygon(
+                                center,
+                                &ring.iter().copied().map(Into::into).collect::<Vec<_>>(),
+                            )
+                        };
+                        if inside(&z.outline) && !z.voids.iter().any(|v| inside(v)) {
+                            let n = relief.map_or(z.spokes, |r| r.spokes);
+                            let boundary: Vec<_> = mask.iter().map(|&[x, y]| P { x, y }).collect();
+                            // Extend each ray just past the convex relief envelope.
+                            let rays = (0..n)
+                                .map(|i| {
+                                    let (sin, cos) = (angle + 360. * f64::from(i) / f64::from(n))
+                                        .to_radians()
+                                        .sin_cos();
+                                    let point = |d: f64| P {
+                                        x: x + cos * d,
+                                        y: y + sin * d,
+                                    };
+                                    let (mut lo, mut hi) = (0., span);
+                                    for _ in 0..32 {
+                                        let mid = (lo + hi) * 0.5;
+                                        if geometry::inside_polygon(point(mid), &boundary) {
+                                            lo = mid
+                                        } else {
+                                            hi = mid
+                                        }
+                                    }
+                                    point(hi + 1.)
+                                })
+                                .collect();
+                            checks.push(Probe {
+                                polygon: z.id,
+                                object: c.object_id,
+                                center: p,
+                                rays,
+                            });
+                        }
+                    }
                     let mut bars = vec![spoke(x, y, span, w, angle)];
                     if relief.map_or(z.spokes, |r| r.spokes) == 4 {
                         bars.push(spoke(x, y, span, w, angle + 90.));
@@ -431,6 +524,16 @@ fn build(s: &ProjectState) -> Vec<Island> {
             {
                 if crate::fixed_copper::meets(&crate::fixed_copper::outline(item), &outline) {
                     contacts.insert(item.id);
+                }
+            }
+            for r in &extensions {
+                if r.bit == bit
+                    && all
+                        .iter()
+                        .any(|c| c.object_id == r.pad && c.net_id == Some(net))
+                    && crate::fixed_copper::meets(&r.ring, &outline)
+                {
+                    contacts.insert(r.pad);
                 }
             }
             // A higher-priority polygon can supply a return path through a shared edge.
@@ -488,7 +591,8 @@ pub fn groups(state: &ProjectState, members: &[&Copper]) -> Vec<usize> {
     let Some(net) = members.first().and_then(|c| c.net_id) else {
         return groups;
     };
-    if !state.pcb.board.stack.iter().any(|r| r.plane == Some(net))
+    if !crate::artwork::has_extensions(state)
+        && !state.pcb.board.stack.iter().any(|r| r.plane == Some(net))
         && !state
             .pcb
             .board
@@ -576,4 +680,47 @@ pub(crate) fn clearance_errors(
         }
     }
     errors
+}
+
+// Fault injection is confined to the unit test. No command can install stale copper.
+#[test]
+fn stale_pour_catches_foreign_track_and_repour_recovers() {
+    use eda_model::{Layer, pcb::Polygon};
+    let mut s = crate::fixture::empty_project("Repour");
+    let board = &mut s.pcb.board;
+    let p = |x: i64, y: i64| Point::new(x * 400000, y * 400000);
+    board.outline = vec![p(0, 0), p(20, 0), p(20, 20), p(0, 20)];
+    let mut poly = Polygon::new(
+        Layer::TopCopper,
+        Zone::Pour(Id::new_v4()),
+        board.outline.clone(),
+    );
+    poly.remove_dead = false;
+    board.pours.polygons.push(poly);
+    let stale = fill(&s);
+    assert!(!stale.is_empty());
+    s.pcb.tracks.push(eda_model::Track {
+        id: Id::new_v4(),
+        net_id: Id::new_v4(),
+        layer: Layer::TopCopper,
+        width: 100000,
+        locked: false,
+        vertices: vec![p(3, 10), p(17, 10)],
+    });
+    LAST.with(|slot| {
+        *slot.borrow_mut() = Some(Cache {
+            pcb: s.pcb.clone(),
+            parts: s.footprints.clone(),
+            result: stale,
+        })
+    });
+    let count = || {
+        crate::checks::drc(&s)
+            .iter()
+            .filter(|f| f.rule_id == "DRC_POLYGON_CLEARANCE")
+            .count()
+    };
+    assert_eq!(count(), 1);
+    invalidate();
+    assert_eq!(count(), 0);
 }

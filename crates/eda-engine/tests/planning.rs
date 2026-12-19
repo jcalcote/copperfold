@@ -312,6 +312,7 @@ fn no_net_pin_requires_absent_copper_and_side_constraints_persist() {
 #[test]
 fn plane_reach_counts_bends_and_requires_actual_contact() {
     let mut s = fixture::build(4, false);
+    assert!(tagged(&s, "DRC_SMD_TO_PLANE").is_empty());
     let pad = s.pcb.pads[0].clone();
     let net = pad.net_id.unwrap();
     s.pcb.board.stack[1].plane = Some(net);
@@ -460,4 +461,48 @@ fn region_pair_broad_phase_and_preview_use_scoped_reach() {
     };
     assert_eq!(preview(13875), Some("Copper clearance"));
     assert_eq!(preview(13874), None);
+}
+
+#[test]
+fn daisy_branch_length_follows_bends_and_stops_at_first_junction() {
+    let mut s = fixture::build(4, false);
+    let net = s.pcb.nets[0].id;
+    let pos = |x, y| Point::new(u(x), u(y));
+    let joint = pos(20000, 15000);
+    // Use real pad centres for the trunk endpoints.
+    let pads: Vec<_> = eda_engine::geometry::lands(&s)
+        .iter()
+        .filter(|c| c.net_id == Some(net))
+        .map(|c| c.shape.center())
+        .collect();
+    s.pcb.tracks.push(test_track(
+        net,
+        vec![pads[0], pos(10000, 15000), pos(30000, 15000), pads[1]],
+    ));
+    let bend = Point::new(joint.x, joint.y + u(1000));
+    let end = Point::new(joint.x + u(1000), bend.y);
+    s.pcb.tracks.push(test_track(net, vec![joint, bend]));
+    let candidate = test_track(net, vec![bend, end]);
+    let dirty = [candidate.id].into_iter().collect();
+    for (limit, count) in [(2001, 0), (1999, 1)] {
+        s.pcb.board.routing.planning.nets.insert(
+            net,
+            Intent {
+                topology: Topology::Daisy,
+                max_stub_um: Some(limit),
+                ..Default::default()
+            },
+        );
+        let preview =
+            checks::route_preview_warning(&s, net, Layer::TopCopper, u(250), bend, &[end]);
+        assert_eq!(
+            preview == Some("Daisy-chain stub exceeds maximum"),
+            count == 1
+        );
+        s.pcb.tracks.push(candidate.clone());
+        let hits = tagged(&s, "DRC_DAISY_STUB");
+        assert_eq!(hits.len(), count);
+        assert_eq!(hits, checks::planning::inspect(&s, Some(&dirty)));
+        s.pcb.tracks.pop();
+    }
 }

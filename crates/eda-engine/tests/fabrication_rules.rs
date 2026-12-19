@@ -360,6 +360,11 @@ fn batch_reference_stroke_rejects_partial_edits_and_undo_restores_mixed_styles()
 #[test]
 fn maximum_track_width_reports_wide_copper_and_preferred_width_is_advisory() {
     let mut s = board();
+    assert!(
+        !checks::drc(&s)
+            .iter()
+            .any(|f| f.rule_id == "DRC_TRACK_WIDTH_MAX")
+    );
     let max = "0.30";
     let limit = eda_model::units::parse_length(max, eda_model::Unit::Millimeter).unwrap();
     let mut wide = s
@@ -533,4 +538,29 @@ fn hole_spacing_threshold_and_repair() {
     assert!(issues[0].position.is_some());
     s.pcb.board.mounting_holes[1].position.x += 1;
     assert!(check_rule(&mut s, "DRC_HOLE_CLEARANCE", "0.25").is_empty());
+}
+
+#[test]
+fn mask_and_paste_process_faults_recover_without_changing_copper() {
+    let mut s = board();
+    let shapes = eda_engine::geometry::copper(&s);
+    let id = eda_engine::solder_mask::paste_openings(&s, &shapes, 1, 0)[0].object_id;
+    let index = s.pcb.pads.iter().position(|p| p.id == id).unwrap();
+    let original = s.pcb.pads[index].clone();
+    let count = |s: &ProjectState, key: &str| {
+        checks::drc(s)
+            .into_iter()
+            .filter(|f| f.rule_id == key && f.object_ids.contains(&id))
+            .count()
+    };
+    s.pcb.pads[index].mask_expansion = Some(-4000000);
+    s.pcb.pads[index].paste_expansion = Some(-4000000);
+    assert_eq!(count(&s, "DRC_PROCESS_OPENING"), 0);
+    s.pcb.board.routing.planning.check_apertures = true;
+    assert_eq!(count(&s, "DRC_PROCESS_OPENING"), 2);
+    s.pcb.pads[index].paste_expansion = Some(4000000);
+    assert!(count(&s, "DRC_PASTE_BRIDGE") > 0);
+    s.pcb.pads[index] = original;
+    assert_eq!(count(&s, "DRC_PROCESS_OPENING"), 0);
+    assert_eq!(count(&s, "DRC_PASTE_BRIDGE"), 0);
 }

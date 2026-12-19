@@ -200,7 +200,12 @@ impl Policy {
 impl Policy {
     pub fn has_limit(&self, id: &str) -> bool {
         match id {
+            "DRC_PROCESS_OPENING" | "DRC_PASTE_BRIDGE" => return self.planning.check_apertures,
+            "DRC_THERMAL_SPOKES" => return self.planning.check_thermals,
             "DRC_UNCONNECTED_PIN" => return self.planning.check_unassigned,
+            "DRC_DAISY_STUB" => {
+                return self.planning.nets.values().any(|i| i.max_stub_um.is_some());
+            }
             "DRC_ACUTE_ANGLE" => return self.planning.min_angle_deg.is_some(),
             "DRC_SMD_TO_PLANE" => return self.planning.max_plane_um.is_some(),
             _ => {}

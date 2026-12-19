@@ -104,3 +104,94 @@ impl Artwork {
             .map_or(Shape::Circle(center, radius), |s| s.1)
     }
 }
+
+/// Positive filled pad extensions. A pad number alone cannot bridge a gap
+/// between the land and a disconnected piece of footprint artwork.
+pub(crate) fn has_extensions(s: &ProjectState) -> bool {
+    s.footprints.footprints.iter().any(|f| {
+        f.details
+            .copper
+            .iter()
+            .any(|r| r.pad.is_some() && r.outline.filled)
+    })
+}
+pub(crate) struct Extension {
+    pub pad: Id,
+    pub bit: u64,
+    pub ring: Vec<P>,
+}
+pub(crate) fn extensions(s: &ProjectState, members: &[&crate::geometry::Copper]) -> Vec<Extension> {
+    if !has_extensions(s) {
+        return vec![];
+    }
+    // Avoid placing every graphic on the board for every checked net.
+    use std::collections::{HashMap, HashSet};
+    let ids: HashSet<_> = members.iter().map(|c| c.object_id).collect();
+    let pads: HashMap<_, _> = s
+        .pcb
+        .pads
+        .iter()
+        .filter(|p| ids.contains(&p.id))
+        .map(|p| ((p.component_id, p.footprint_pad_id), p.id))
+        .collect();
+    let mut pending = Vec::new();
+    for c in &s.pcb.components {
+        let Some(fp) = s
+            .footprints
+            .footprints
+            .iter()
+            .find(|f| f.id == c.footprint_id)
+        else {
+            continue;
+        };
+        for region in &fp.details.copper {
+            let Some(&pad) = region.pad.and_then(|id| pads.get(&(c.id, id))) else {
+                continue;
+            };
+            let path = &region.outline;
+            if !path.filled || path.vertices.len() < 3 {
+                continue;
+            }
+            let ring = path
+                .vertices
+                .iter()
+                .map(|&v| {
+                    let delta = rotate(v, c.rotation, c.bottom);
+                    P::from(Point::new(c.position.x + delta.x, c.position.y + delta.y))
+                })
+                .collect();
+            pending.push(Extension {
+                pad,
+                bit: if c.bottom { 2 } else { 1 },
+                ring,
+            });
+        }
+    }
+    let mut attached = Vec::<Extension>::new();
+    loop {
+        let before = pending.len();
+        pending.retain_mut(|r| {
+            let rings = std::slice::from_ref(&r.ring);
+            if members.iter().any(|c| {
+                c.object_id == r.pad
+                    && c.layers & r.bit != 0
+                    && crate::pours::touches(c.shape, rings)
+            }) || attached.iter().any(|a| {
+                a.bit == r.bit && a.pad == r.pad && crate::fixed_copper::meets(&a.ring, rings)
+            }) {
+                attached.push(Extension {
+                    pad: r.pad,
+                    bit: r.bit,
+                    ring: std::mem::take(&mut r.ring),
+                });
+                false
+            } else {
+                true
+            }
+        });
+        if pending.len() == before {
+            break;
+        }
+    }
+    attached
+}

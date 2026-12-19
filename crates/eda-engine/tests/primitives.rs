@@ -166,6 +166,11 @@ fn arcs_preserve_radius_direction_and_net() {
 #[test]
 fn selective_keepout_uses_layer_and_object_type() {
     let mut e = board();
+    assert!(
+        !eda_engine::checks::drc(e.snapshot())
+            .iter()
+            .any(|f| f.rule_id == "DRC_BOARD_KEEPOUT")
+    );
     let net = e.snapshot().pcb.nets[0].id;
     let net_id = Some(net);
     let via = place(
