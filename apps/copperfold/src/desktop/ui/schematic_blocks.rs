@@ -1,4 +1,5 @@
 use super::*;
+use crate::desktop::surface;
 use eda_engine::schematic_selection::{Block, Transform, Translation};
 
 #[derive(Clone, Copy)]
@@ -259,8 +260,8 @@ impl DesktopApp {
             return;
         };
         let mut apply = None;
-        let modal = egui::Modal::new(egui::Id::unique("selection offset")).show(ctx, |ui| {
-            ui.heading("Move Selection by X, Y");
+        let modal = surface::dialog(ctx, "selection offset").show(ctx, |ui| {
+            surface::title(ui, "Move Selection by X, Y", surface::Size::Form);
             for (name, val) in ["ΔX (mm)", "ΔY (mm)"].into_iter().zip(fields.iter_mut()) {
                 ui.horizontal(|ui| {
                     ui.label(name);

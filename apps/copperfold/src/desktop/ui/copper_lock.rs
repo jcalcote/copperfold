@@ -1,5 +1,6 @@
 //! PCB track and via geometry locks.
 use super::*;
+use crate::desktop::surface;
 
 fn items(state: &ProjectState) -> impl Iterator<Item = (Id, &'static str, bool)> + '_ {
     state
@@ -87,7 +88,7 @@ impl DesktopApp {
         };
         let mut unlock = false;
         let mut cancel = false;
-        let modal = egui::Modal::new(egui::Id::unique("unlock copper")).show(ctx, |ui| {
+        let modal = surface::dialog(ctx, "unlock copper").show(ctx, |ui| {
             ui.heading(format!("{kind} is locked"));
             ui.label("Unlock this object and drag it again to move it.");
             ui.horizontal(|ui| {

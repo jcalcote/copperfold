@@ -1,3 +1,4 @@
+use crate::desktop::surface;
 mod evidence;
 mod physical;
 use super::*;
@@ -140,7 +141,7 @@ impl DesktopApp {
         let mut load = false;
         let mut open = true;
         let (mut place, mut custom, mut resolve, mut cancel) = (false, false, false, false);
-        egui::Window::new(format!("Generic Component · {}", family.name))
+        surface::tool(format!("Generic Component · {}", family.name))
             .id(egui::Id::unique("configure generic"))
             .open(&mut open)
             .default_width(520.)

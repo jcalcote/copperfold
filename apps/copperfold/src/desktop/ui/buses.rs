@@ -1,4 +1,5 @@
 use super::*;
+use crate::desktop::surface;
 use eda_model::schematic::Bus;
 const BLUE: [u8; 3] = [0, 0, 128];
 
@@ -94,8 +95,8 @@ impl DesktopApp {
             return;
         };
         let mut start = None;
-        let dialog = egui::Modal::new(egui::Id::unique("signal harness")).show(ctx, |ui| {
-            ui.heading("Signal Harness");
+        let dialog = surface::dialog(ctx, "signal harness").show(ctx, |ui| {
+            surface::title(ui, "Signal Harness", surface::Size::Form);
             ui.label("Link name");
             ui.text_edit_singleline(&mut draft.link);
             ui.label("Harness type");

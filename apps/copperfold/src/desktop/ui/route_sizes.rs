@@ -1,5 +1,6 @@
 //! Interactive routing size choices. A via choice belongs to the next transition.
 use super::*;
+use crate::desktop::surface;
 use eda_engine::{RouteVia, checks::via};
 use eda_model::units::parse_length;
 use route_pick::WidthMode;
@@ -255,7 +256,7 @@ impl DesktopApp {
         );
         let mut apply = false;
         let mut cancel = false;
-        let dialog = egui::Modal::new(egui::Id::unique("routing size")).show(ctx, |ui| {
+        let dialog = surface::dialog(ctx, "routing size").show(ctx, |ui| {
             ui.set_width(320.);
             let result = match &mut picker {
                 Picker::Width(value) => {

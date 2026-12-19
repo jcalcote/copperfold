@@ -1,4 +1,5 @@
 use super::*;
+use crate::desktop::surface;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum MatchRule {
@@ -63,8 +64,8 @@ impl DesktopApp {
             return;
         };
         let mut applied = None;
-        let dialog = egui::Modal::new(egui::Id::unique("similar_objects")).show(ctx, |ui| {
-            ui.heading("Find Similar Objects");
+        let dialog = surface::dialog(ctx, "similar_objects").show(ctx, |ui| {
+            surface::title(ui, "Find Similar Objects", surface::Size::Review);
             egui::Grid::new("match_fields").show(ui, |ui| {
                 for (index, field) in seed.fields.iter().enumerate() {
                     ui.label(*field);

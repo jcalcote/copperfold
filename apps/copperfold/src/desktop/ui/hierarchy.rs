@@ -1,3 +1,4 @@
+use crate::desktop::surface;
 mod editing;
 use super::*;
 use eda_engine::hierarchy::{ENTRY_PITCH, SYMBOL_WIDTH};
@@ -159,8 +160,8 @@ impl DesktopApp {
         };
         let source = state.schematic.sheets[0].id;
         let mut place = None;
-        let r = egui::Modal::new(egui::Id::unique("refactor destination")).show(ctx, |ui| {
-            ui.heading("Choose Destination Document");
+        let r = surface::dialog(ctx, "refactor destination").show(ctx, |ui| {
+            surface::title(ui, "Choose Destination Document", surface::Size::Form);
             for p in full.sheets.iter().filter(|p| p.id != source) {
                 let tab = p.file.map_or(Tab::Schematic, |f| Tab::Child(f.0));
                 let row = ui.selectable_value(
@@ -267,8 +268,8 @@ impl DesktopApp {
         };
         let choices = self.instance_sources();
         let mut place = false;
-        let popup = egui::Modal::new(egui::Id::unique("sheet instance")).show(ctx, |ui| {
-            ui.heading("Choose Document to Place");
+        let popup = surface::dialog(ctx, "sheet instance").show(ctx, |ui| {
+            surface::title(ui, "Choose Document to Place", surface::Size::Form);
             for (id, title, ports, count) in &choices {
                 if ui
                     .selectable_value(&mut child, *id, format!("{title}   ·   {ports} ports"))
@@ -406,7 +407,7 @@ impl DesktopApp {
         self.destination_dialog(ctx);
         if let Some((entry, mut name)) = self.documents.hierarchy.terminal_name.take() {
             let mut place = false;
-            let r = egui::Modal::new(egui::Id::unique("sheet terminal name")).show(ctx, |ui| {
+            let r = surface::dialog(ctx, "sheet terminal name").show(ctx, |ui| {
                 ui.heading(if entry {
                     "Place Sheet Entry"
                 } else {
@@ -437,8 +438,8 @@ impl DesktopApp {
         }
         if let Some(mut name) = self.documents.hierarchy.new_name.take() {
             let mut place = false;
-            let r = egui::Modal::new(egui::Id::unique("new child document")).show(ctx, |ui| {
-                ui.heading("Add Child Schematic");
+            let r = surface::dialog(ctx, "new child document").show(ctx, |ui| {
+                surface::title(ui, "Add Child Schematic", surface::Size::Form);
                 ui.label("Document name");
                 ui.text_edit_singleline(&mut name);
                 ui.horizontal(|ui| {
@@ -492,7 +493,7 @@ impl DesktopApp {
         let mut create = None;
         let mut locate = None;
         let mut open = true;
-        egui::Window::new("Synchronize Sheet Entries and Ports")
+        surface::tool("Synchronize Sheet Entries and Ports")
             .open(&mut open)
             .resizable(true)
             .show(ctx, |ui| {

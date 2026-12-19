@@ -1,4 +1,5 @@
 use super::*;
+use crate::desktop::surface;
 use eda_model::stack::{StackLayer, ViaType, estimate, preset};
 
 #[derive(Default)]
@@ -65,7 +66,7 @@ impl DesktopApp {
         let mut apply = false;
         let mut cancel = false;
         let stale = self.stack_ui.revision != self.revision;
-        egui::Window::new("Layer Stack Manager")
+        surface::tool("Layer Stack Manager")
             .default_width(860.)
             .open(&mut open)
             .show(ctx, |ui| {

@@ -1,0 +1,81 @@
+//! Shared window policy. See docs/specs/design-environment.md.
+use eframe::egui::{self, Context, Frame, Id, Modal, Ui, Vec2, Window};
+
+/// A floating tool allows access to the underlying editor while it is open.
+pub(super) fn tool<'a>(title: impl Into<String>) -> Window<'a> {
+    Window::new(title.into()).constrain(true).collapsible(false)
+}
+/// Detached panels belong to the dock layout and may fold up independently.
+pub(super) fn panel<'a>(title: impl Into<String>) -> Window<'a> {
+    tool(title).collapsible(true)
+}
+/// Modal tasks share the same foreground, dimming, centering and frame.
+pub(super) fn dialog(ctx: &Context, id: &'static str) -> Modal {
+    Modal::new(Id::unique(id)).frame(Frame::window(&ctx.global_style()).inner_margin(10))
+}
+pub(super) enum Size {
+    Form,
+    Review,
+    Workspace,
+}
+impl Size {
+    fn bounds(self, available: Vec2) -> Vec2 {
+        let usable = (available - Vec2::new(52., 62.)).max(Vec2::splat(1.));
+        let width = match self {
+            Self::Form => 360.,
+            Self::Review => 560.,
+            Self::Workspace => usable.x,
+        };
+        Vec2::new(width.min(usable.x), usable.y)
+    }
+}
+/// Use the dialog's normal cancellation path for the close button, Escape
+/// and backdrop clicks, including the editor's unsaved-work checks.
+pub(super) fn title(ui: &mut Ui, name: &str, size: Size) -> Vec2 {
+    let bounds = size.bounds(ui.ctx().content_rect().size());
+    ui.set_width(bounds.x);
+    ui.horizontal(|ui| {
+        ui.heading(name);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui.button("×").on_hover_text("Close (Esc)").clicked() {
+                ui.close_kind(egui::UiKind::Modal);
+            }
+        });
+    });
+    ui.separator();
+    bounds
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn dialog_width_is_limited_by_work_area() {
+        for size in [Size::Form, Size::Review, Size::Workspace] {
+            let bounds = size.bounds(Vec2::new(350., 440.));
+            assert!(bounds.x <= 300. && bounds.y <= 400.);
+        }
+    }
+    #[test]
+    fn keep_window_construction_in_one_module() {
+        fn check(dir: &std::path::Path) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let p = entry.unwrap().path();
+                if p.is_dir() {
+                    check(&p);
+                } else if p.extension().is_some_and(|e| e == "rs")
+                    && p.file_name().unwrap() != "surface.rs"
+                {
+                    let body = std::fs::read_to_string(&p).unwrap();
+                    for pattern in ["Window::new(", "Modal::new("] {
+                        assert!(
+                            !body.contains(pattern),
+                            "Use desktop::surface in {}",
+                            p.display()
+                        );
+                    }
+                }
+            }
+        }
+        check(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/desktop"));
+    }
+}

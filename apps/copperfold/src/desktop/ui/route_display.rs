@@ -1,4 +1,5 @@
 use super::*;
+use crate::desktop::surface;
 use eda_engine::geometry::{P, Shape};
 
 impl DesktopApp {
@@ -240,7 +241,7 @@ impl DesktopApp {
         let paused = self.placement_paused;
         let can_resume = self.can_resume();
         let mut chosen = None;
-        egui::Window::new("Interactive Shortcuts")
+        surface::tool("Interactive Shortcuts")
             .open(&mut self.command_help)
             .resizable(false)
             .show(ctx, |ui| {

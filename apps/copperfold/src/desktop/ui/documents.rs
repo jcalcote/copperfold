@@ -1,4 +1,5 @@
 use super::*;
+use crate::desktop::surface;
 use std::path::PathBuf;
 
 pub(super) enum CloseTarget {
@@ -224,63 +225,62 @@ impl DesktopApp {
         };
         let mut apply = false;
         let mut cancel = false;
-        let response =
-            egui::Modal::new(egui::Id::unique("close modified documents")).show(ctx, |ui| {
-                ui.heading("Save changes before closing?");
+        let response = surface::dialog(ctx, "close modified documents").show(ctx, |ui| {
+            ui.heading("Save changes before closing?");
+            let single = review.choices.len() == 1;
+            for (id, save) in &mut review.choices {
+                let name = self
+                    .state
+                    .as_ref()
+                    .and_then(|s| s.manifest.documents.iter().find(|r| r.id == *id))
+                    .map_or_else(
+                        || {
+                            file_name(
+                                self.client
+                                    .record
+                                    .manifest_path
+                                    .to_str()
+                                    .unwrap_or("Project"),
+                            )
+                        },
+                        |r| file_name(&r.path),
+                    );
+                if single {
+                    ui.label(name);
+                } else {
+                    ui.checkbox(save, name);
+                }
+            }
+            if let Some(error) = &review.error {
+                ui.colored_label(Color32::LIGHT_RED, error);
+            }
+            ui.horizontal(|ui| {
                 let single = review.choices.len() == 1;
-                for (id, save) in &mut review.choices {
-                    let name = self
-                        .state
-                        .as_ref()
-                        .and_then(|s| s.manifest.documents.iter().find(|r| r.id == *id))
-                        .map_or_else(
-                            || {
-                                file_name(
-                                    self.client
-                                        .record
-                                        .manifest_path
-                                        .to_str()
-                                        .unwrap_or("Project"),
-                                )
-                            },
-                            |r| file_name(&r.path),
-                        );
-                    if single {
-                        ui.label(name);
+                if ui
+                    .button(if single {
+                        "Save"
                     } else {
-                        ui.checkbox(save, name);
+                        "Save selected and discard others"
+                    })
+                    .clicked()
+                {
+                    if single {
+                        review.choices[0].1 = true;
                     }
+                    apply = true;
                 }
-                if let Some(error) = &review.error {
-                    ui.colored_label(Color32::LIGHT_RED, error);
+                if ui
+                    .button(if single { "Discard" } else { "Discard all" })
+                    .clicked()
+                {
+                    for (_, save) in &mut review.choices {
+                        *save = false;
+                    }
+                    apply = true;
                 }
-                ui.horizontal(|ui| {
-                    let single = review.choices.len() == 1;
-                    if ui
-                        .button(if single {
-                            "Save"
-                        } else {
-                            "Save selected and discard others"
-                        })
-                        .clicked()
-                    {
-                        if single {
-                            review.choices[0].1 = true;
-                        }
-                        apply = true;
-                    }
-                    if ui
-                        .button(if single { "Discard" } else { "Discard all" })
-                        .clicked()
-                    {
-                        for (_, save) in &mut review.choices {
-                            *save = false;
-                        }
-                        apply = true;
-                    }
-                    cancel = ui.button("Cancel").clicked();
-                });
+                cancel = ui.button("Cancel").clicked();
             });
+        });
         if cancel || response.should_close() {
             return;
         }

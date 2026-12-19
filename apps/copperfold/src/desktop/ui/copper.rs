@@ -1,5 +1,6 @@
 use super::signal_tools::choice;
 use super::*;
+use crate::desktop::surface;
 use Mode::*;
 use eda_engine::pours::{self, Action, Status, Summary};
 use eda_model::pcb::Zone;
@@ -414,7 +415,7 @@ impl DesktopApp {
         let Some(s) = &self.state else { return };
         let mut commit = None;
         let mut close = false;
-        let modal = egui::Modal::new(egui::Id::unique("copper-review")).show(ctx, |ui| {
+        let modal = surface::dialog(ctx, "copper-review").show(ctx, |ui| {
             ui.set_width(665.);
             ui.heading("Polygon Pours and Via Fields");
             ui.horizontal(|ui| {

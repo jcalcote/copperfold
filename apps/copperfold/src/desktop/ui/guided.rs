@@ -1,4 +1,5 @@
 use super::*;
+use crate::desktop::surface;
 use eda_engine::planning::{Job, guided::Request};
 type Edge = (Id, Point, Point);
 pub(super) struct Panel {
@@ -428,7 +429,7 @@ impl DesktopApp {
                 }
             }
         };
-        egui::Window::new("PCB ActiveRoute")
+        surface::tool("PCB ActiveRoute")
             .open(&mut open)
             .default_pos([24., 100.])
             .default_width(290.)

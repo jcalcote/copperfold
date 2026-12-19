@@ -1,4 +1,5 @@
 //! Prepare the proposed output in memory. Only Finish creates files.
+use crate::desktop::surface;
 use eda_engine::kicad_project::{Conversion, convert_schematic};
 use eda_model::ProjectState;
 use eframe::egui;
@@ -48,7 +49,7 @@ impl ImportWizard {
             return None;
         }
         let mut finished = None;
-        let dialog = egui::Modal::new(egui::Id::unique("KiCad import wizard")).show(ctx, |ui| {
+        let dialog = surface::dialog(ctx, "KiCad import wizard").show(ctx, |ui| {
             self.contents(ui, &mut finished);
         });
         if dialog.should_close() || finished.is_some() {
@@ -57,8 +58,7 @@ impl ImportWizard {
         finished
     }
     fn contents(&mut self, ui: &mut egui::Ui, finished: &mut Option<PathBuf>) {
-        ui.set_width(540.);
-        ui.heading("Import Wizard");
+        surface::title(ui, "Import Wizard", surface::Size::Review);
         ui.strong("KiCad Design Files");
         ui.label("Import schematics and linked library parts into a new project. Review board changes before finishing.");
         ui.separator();

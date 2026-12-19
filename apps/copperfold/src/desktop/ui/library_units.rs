@@ -1,4 +1,5 @@
 use super::*;
+use crate::desktop::surface;
 use eda_model::{Symbol, schematic::SymbolStroke, schematic::SymbolUnit};
 
 pub(super) struct UnitEditor {
@@ -107,7 +108,7 @@ impl DesktopApp {
         };
         let mut open = true;
         let mut apply = false;
-        egui::Window::new("Schematic Library · Parts")
+        surface::tool("Schematic Library · Parts")
             .open(&mut open)
             .vscroll(true)
             .default_width(480.)

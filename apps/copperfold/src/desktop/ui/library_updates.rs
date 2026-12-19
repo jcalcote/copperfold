@@ -1,4 +1,5 @@
 use super::*;
+use crate::desktop::surface;
 use eda_engine::{
     component_library::{Entry, updates::*},
     generic,
@@ -458,7 +459,7 @@ impl DesktopApp {
         let mut apply = false;
         let mut eco = false;
         let mut bom = false;
-        let modal=egui::Modal::new(egui::Id::unique("library updates")).show(ctx,|ui|{
+        let modal=surface::dialog(ctx,"library updates").show(ctx,|ui|{
             ui.set_width((ctx.content_rect().width()-80.).clamp(370.,930.));
             if !d.complete {ui.set_height((ctx.content_rect().height()-75.).clamp(300.,640.));}
             ui.horizontal(|ui|{

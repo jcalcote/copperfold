@@ -1,3 +1,4 @@
+use crate::desktop::surface;
 use eda_engine::library::{LibraryEntry, LibraryPart, PROVIDERS, SEARCH_LIMIT, open_source};
 use eda_model::{Footprint, Id, PadShape, Point, Symbol};
 use eframe::egui;
@@ -120,7 +121,7 @@ impl LibraryBrowser {
         self.poll();
         let mut open = self.open;
         let mut import = None;
-        egui::Window::new("Import Library Part")
+        surface::tool("Import Library Part")
             .open(&mut open)
             .default_pos(egui::pos2(220., 58.))
             .default_width(490.)

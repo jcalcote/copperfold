@@ -1,4 +1,5 @@
 use super::palette::{self, Palette, rgb};
+use crate::desktop::surface;
 use eda_engine::alignment::symbol_body_corners;
 mod active_bom;
 mod assembly;
@@ -3415,7 +3416,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
         }
         if let Some((name, result)) = &mut self.inspected_output {
             let mut open = true;
-            egui::Window::new(format!("Generated Output · {name}"))
+            surface::tool(format!("Generated Output · {name}"))
                 .id(egui::Id::unique("output_inspector"))
                 .open(&mut open)
                 .default_width(600.0)

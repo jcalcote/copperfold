@@ -1,4 +1,5 @@
 use super::*;
+use crate::desktop::surface;
 use eda_session::local_history::Version;
 pub(super) struct Versions {
     document_id: Id,
@@ -41,7 +42,7 @@ impl DesktopApp {
         };
         let mut operation = None;
         let mut refresh = false;
-        let dialog = egui::Modal::new(egui::Id::unique("local_history")).show(ctx, |ui| {
+        let dialog = surface::dialog(ctx, "local_history").show(ctx, |ui| {
             ui.set_min_width(350.);
             ui.heading("Local History");
             ui.label(&h.name);

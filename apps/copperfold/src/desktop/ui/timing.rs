@@ -1,5 +1,6 @@
 use super::signal_tools::{choice, dimension, layer, name};
 use super::*;
+use crate::desktop::surface;
 use eda_engine::signals::{
     self, Action, Tune,
     timing::{self, Measurement},
@@ -358,7 +359,7 @@ impl DesktopApp {
         let mut close = false;
         let mut highlight = None;
         let allow_highlight = e.tune.is_none() && e.plan == s.pcb.board.timing;
-        let modal=egui::Modal::new(egui::Id::unique("high-speed")).show(ctx,|ui|{
+        let modal=surface::dialog(ctx,"high-speed").show(ctx,|ui|{
  ui.set_width(745.);
  let tuning=e.tune.is_some();
  ui.heading(if tuning{"Interactive Length Tuning"}else{"xSignals"});

@@ -1,4 +1,5 @@
 use super::*;
+use crate::desktop::surface;
 use eda_engine::appearance::{self, Edit};
 use eda_model::schematic::{Rgb, SymbolStroke};
 
@@ -170,21 +171,20 @@ impl DesktopApp {
     }
     pub(super) fn recovery_dialog(&mut self, ctx: &egui::Context) {
         if let Some(c) = self.colors.enable_override.take() {
-            let response =
-                egui::Modal::new(egui::Id::unique("enable net colors")).show(ctx, |ui| {
-                    ui.heading("Net Color Override");
-                    ui.label("Enable net color display before highlighting wires?");
-                    ui.horizontal(|ui| {
-                        if ui.button("Yes").clicked() {
-                            self.colors.hide_sheet = false;
-                            self.start_net_color(Some(c));
-                            ui.close();
-                        }
-                        if ui.button("Cancel").clicked() {
-                            ui.close();
-                        }
-                    });
+            let response = surface::dialog(ctx, "enable net colors").show(ctx, |ui| {
+                surface::title(ui, "Net Color Override", surface::Size::Form);
+                ui.label("Enable net color display before highlighting wires?");
+                ui.horizontal(|ui| {
+                    if ui.button("Yes").clicked() {
+                        self.colors.hide_sheet = false;
+                        self.start_net_color(Some(c));
+                        ui.close();
+                    }
+                    if ui.button("Cancel").clicked() {
+                        ui.close();
+                    }
                 });
+            });
             if !response.should_close() {
                 self.colors.enable_override = Some(c);
             }
@@ -198,7 +198,7 @@ impl DesktopApp {
             draft.revision = None;
         }
         let mut apply = false;
-        let response = egui::Modal::new(egui::Id::unique("recover fills")).show(ctx, |ui| {
+        let response = surface::dialog(ctx, "recover fills").show(ctx, |ui| {
             ui.set_width(490.);
             ui.heading("Restore KiCad Symbol Fills");
             ui.label("Choose the original KiCad project, ZIP or package folder.");

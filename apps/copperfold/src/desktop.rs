@@ -1,5 +1,6 @@
 mod library;
 mod palette;
+mod surface;
 mod symbol_art;
 use anyhow::Result;
 use eda_session::host::{Host, HostError};

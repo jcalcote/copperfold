@@ -1,4 +1,5 @@
 use super::*;
+use crate::desktop::surface;
 use eda_engine::eco::{EcoRow, RowCheck};
 
 #[derive(Default)]
@@ -558,7 +559,7 @@ impl DesktopApp {
         let mut open = true;
         let mut close = false;
         let screen = ui.ctx().content_rect();
-        egui::Window::new("Engineering Change Order")
+        surface::tool("Engineering Change Order")
             .default_pos(
                 screen.min
                     + Vec2::new(
@@ -608,7 +609,7 @@ impl DesktopApp {
         }
         if let Some(report) = &self.eco_view.report {
             let mut visible = true;
-            egui::Window::new("Engineering Change Order Report")
+            surface::tool("Engineering Change Order Report")
                 .open(&mut visible)
                 .default_width(580.0)
                 .show(ui.ctx(), |ui| {

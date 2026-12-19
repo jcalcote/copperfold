@@ -1,4 +1,5 @@
 use super::*;
+use crate::desktop::surface;
 
 #[derive(Clone, Copy, PartialEq, Default)]
 pub(super) enum Destination {
@@ -33,8 +34,8 @@ impl DesktopApp {
             return;
         };
         let mut destination = None;
-        let dialog = egui::Modal::new(egui::Id::unique("jump_destination")).show(ctx, |ui| {
-            ui.heading("Jump");
+        let dialog = surface::dialog(ctx, "jump_destination").show(ctx, |ui| {
+            surface::title(ui, "Jump", surface::Size::Form);
             ui.horizontal(|ui| {
                 for (mode, title) in [
                     (Destination::Component, "Component"),

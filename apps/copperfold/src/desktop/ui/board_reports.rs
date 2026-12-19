@@ -1,4 +1,5 @@
 use super::*;
+use crate::desktop::surface;
 
 impl DesktopApp {
     pub(super) fn board_report_dialog(&mut self, ctx: &egui::Context) {
@@ -9,8 +10,8 @@ impl DesktopApp {
             return;
         };
         let text = eda_engine::board_report::board_information(state);
-        let modal = egui::Modal::new(egui::Id::unique("board_information")).show(ctx, |ui| {
-            ui.heading("Board Information");
+        let modal = surface::dialog(ctx, "board_information").show(ctx, |ui| {
+            surface::title(ui, "Board Information", surface::Size::Review);
             ui.monospace(&text);
             ui.horizontal(|ui| {
                 if ui.button("Copy Report").clicked() {
@@ -37,8 +38,8 @@ impl DesktopApp {
         };
         let mut follow = None;
         let old_units = self.report_mils;
-        let modal = egui::Modal::new(egui::Id::unique("net_status_report")).show(ctx, |ui| {
-            ui.heading("Netlist Status");
+        let modal = surface::dialog(ctx, "net_status_report").show(ctx, |ui| {
+            surface::title(ui, "Netlist Status", surface::Size::Review);
             ui.horizontal(|ui| {
                 ui.label("Planar track length");
                 ui.selectable_value(&mut self.report_mils, false, "mm");
@@ -109,8 +110,8 @@ impl DesktopApp {
             item.0 += 1;
             item.1 += eda_engine::board_report::track_length_mm(t);
         }
-        let modal = egui::Modal::new(egui::Id::unique("selected_length")).show(ctx, |ui| {
-            ui.heading("Measure Selected Objects");
+        let modal = surface::dialog(ctx, "selected_length").show(ctx, |ui| {
+            surface::title(ui, "Measure Selected Objects", surface::Size::Form);
             ui.horizontal(|ui| {
                 ui.selectable_value(&mut self.report_mils, false, "mm");
                 ui.selectable_value(&mut self.report_mils, true, "mil");

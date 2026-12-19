@@ -1,4 +1,5 @@
 use super::*;
+use crate::desktop::surface;
 
 fn preserve_control(ui: &mut egui::Ui, net: &eda_model::Net) -> Option<Command> {
     let mut enabled = net.preserve_loops;
@@ -170,7 +171,7 @@ impl DesktopApp {
             return;
         };
         let mut pick = None;
-        let dialog = egui::Modal::new(egui::Id::unique("select_net_name")).show(ctx, |ui| {
+        let dialog = surface::dialog(ctx, "select_net_name").show(ctx, |ui| {
             let components = self.tool == Tool::UnrouteComponent;
             ui.heading(if components { "Designator" } else { "Net Name" });
             let edit = ui.add(egui::TextEdit::singleline(query).hint_text(if components {

@@ -1,4 +1,5 @@
 use super::*;
+use crate::desktop::surface;
 use eda_model::routing::{Build, NetClass, Policy, Profile, Rule};
 #[derive(Default)]
 pub(super) struct Editor {
@@ -22,7 +23,7 @@ impl DesktopApp {
         });
         let mut apply = false;
         let mut reload = false;
-        let window = egui::Window::new("Constraint Manager")
+        let window = surface::tool("Constraint Manager")
             .open(&mut open)
             .default_width(860.);
         window.show(ctx, |ui| {

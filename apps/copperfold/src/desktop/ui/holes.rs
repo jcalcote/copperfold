@@ -1,4 +1,5 @@
 use super::*;
+use crate::desktop::surface;
 #[derive(Default)]
 pub(super) struct HoleEditor {
     open: bool,
@@ -30,8 +31,8 @@ impl DesktopApp {
         };
         let mut command = None;
         let h = &mut self.holes;
-        let modal = egui::Modal::new(egui::Id::unique("mounting_holes")).show(ctx, |ui| {
-            ui.heading("Nonplated Mounting Holes");
+        let modal = surface::dialog(ctx, "mounting_holes").show(ctx, |ui| {
+            surface::title(ui, "Nonplated Mounting Holes", surface::Size::Review);
             egui::ScrollArea::vertical()
                 .max_height(120.)
                 .show(ui, |ui| {
@@ -262,8 +263,8 @@ impl DesktopApp {
             return;
         };
         let mut cmd = None;
-        let modal = egui::Modal::new(egui::Id::unique("edit_via_group")).show(ctx, |ui| {
-            ui.heading("Edit Via Drill Size");
+        let modal = surface::dialog(ctx, "edit_via_group").show(ctx, |ui| {
+            surface::title(ui, "Edit Via Drill Size", surface::Size::Form);
             ui.label(format!(
                 "{} vias · current drill {} mm",
                 d.ids.len(),

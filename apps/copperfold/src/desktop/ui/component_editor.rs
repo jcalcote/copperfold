@@ -1,4 +1,5 @@
 use super::*;
+use crate::desktop::surface;
 use anyhow::{Result, ensure};
 use eda_engine::{
     library::{LibraryPart, authoring as lib},
@@ -855,7 +856,7 @@ impl DesktopApp {
             return;
         };
         let mut close = false;
-        let modal = egui::Modal::new(egui::Id::unique("custom_component"));
+        let modal = surface::dialog(ctx, "custom_component");
         modal.show(ctx,|ui|{
             ui.set_width((ctx.content_rect().width()-50.).clamp(300.,900.));
             let before=e.draft.clone();

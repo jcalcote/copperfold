@@ -1,4 +1,5 @@
 use super::*;
+use crate::desktop::surface;
 
 impl DesktopApp {
     pub(super) fn package_picker(
@@ -328,7 +329,7 @@ impl DesktopApp {
             return;
         };
         let nets = eda_engine::connectivity::compile(&state);
-        egui::Window::new("Change Component Part")
+        surface::tool("Change Component Part")
             .collapsible(false)
             .show(ctx, |ui| {
                 ui.heading(format!(
@@ -485,7 +486,7 @@ impl DesktopApp {
             return;
         };
         let mut apply = false;
-        egui::Window::new("Swap package gates").show(ctx, |ui| {
+        surface::tool("Swap package gates").show(ctx, |ui| {
             let left = sa.part_designator(&a.designator);
             let right = sb.part_designator(&b.designator);
             ui.heading(format!("{left} ↔ {right}"));
@@ -521,7 +522,7 @@ impl DesktopApp {
         };
         let mut open = true;
         let mut action = None;
-        egui::Window::new("Update Schematics · Engineering Change Order")
+        surface::tool("Update Schematics · Engineering Change Order")
             .open(&mut open)
             .show(ctx, |ui| {
                 let mut rows = 0;

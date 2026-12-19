@@ -1,5 +1,6 @@
 //! Project-only style edits. No provider lookup or footprint replacement.
 use super::*;
+use crate::desktop::surface;
 use eda_engine::appearance::{Edit, body_candidate};
 use eda_model::schematic::{Symbol, SymbolStroke};
 
@@ -133,7 +134,7 @@ impl DesktopApp {
         };
         let stale = Some(draft.revision) != self.revision;
         let mut apply = false;
-        let modal = egui::Modal::new(egui::Id::unique("project symbol styles")).show(ctx, |ui| {
+        let modal = surface::dialog(ctx,"project symbol styles").show(ctx, |ui| {
             ui.set_width((ctx.content_rect().width() - 50.).clamp(340., 850.));
             ui.heading(if draft.batch {
                 "Normalize Symbol Fills"

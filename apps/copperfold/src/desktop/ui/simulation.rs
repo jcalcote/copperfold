@@ -1,4 +1,5 @@
 use super::*;
+use crate::desktop::surface;
 mod analysis;
 mod markers;
 mod models;
@@ -74,7 +75,7 @@ impl DesktopApp {
         }
         d.focus_model();
         let mut open = d.open;
-        egui::Window::new("Simulation Dashboard")
+        surface::tool("Simulation Dashboard")
             .open(&mut open)
             .default_size([780., 685.])
             .min_width(540.)

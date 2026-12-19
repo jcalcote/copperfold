@@ -1,5 +1,6 @@
 //! Project-free desktop and shared local PCB project creation form.
 use super::{DesktopApp, preferences::Preferences, sheet_page::PageFormat};
+use crate::desktop::surface;
 use anyhow::{Context, Result, ensure};
 use eframe::egui;
 use std::path::{Path, PathBuf};
@@ -68,7 +69,7 @@ impl NewProject {
 
     pub(super) fn dialog(&mut self, ctx: &egui::Context, open: &mut bool) -> bool {
         let mut create = false;
-        egui::Window::new("Create Project")
+        surface::tool("Create Project")
             .open(open)
             .collapsible(false)
             .show(ctx, |ui| {

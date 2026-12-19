@@ -1,4 +1,5 @@
 use super::*;
+use crate::desktop::surface;
 use eda_engine::{
     active_bom::{self as bom, Edit},
     assembly,
@@ -172,7 +173,7 @@ impl DesktopApp {
                 .or(lines.first())
                 .map(bom::design_id);
         }
-        let modal = egui::Modal::new(egui::Id::unique("active_bom")).show(ctx, |ui| {
+        let modal = surface::dialog(ctx, "active_bom").show(ctx, |ui| {
             (edit, close) = d.contents(ui, s, &lines, &mut self.sourcing);
         });
         if d.search {

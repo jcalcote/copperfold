@@ -1,5 +1,6 @@
 //! User-level defaults. Drawing sheet overrides live in the schematic document.
 use super::*;
+use crate::desktop::surface;
 use serde::{Deserialize, Serialize};
 use std::{io::Write, path::PathBuf};
 
@@ -208,7 +209,7 @@ impl DesktopApp {
         let mut edit_sheet = false;
         let mut save = false;
         let mut cancel = false;
-        let response = egui::Modal::new(egui::Id::unique("preferences")).show(ctx, |ui| {
+        let response = surface::dialog(ctx,"preferences").show(ctx, |ui| {
             ui.set_width(500_f32.min(ctx.content_rect().width() - 32.).max(250.));
             ui.heading("Preferences");
             ui.separator();

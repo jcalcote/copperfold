@@ -1,5 +1,6 @@
 //! Page decoration never enters the schematic connectivity hit list.
 use super::*;
+use crate::desktop::surface;
 use eda_model::{
     Sheet,
     schematic::{DrawingKind, SheetGraphic, SymbolText, TextAnchor},
@@ -96,8 +97,8 @@ impl DesktopApp {
         }
         let mut place = false;
         let mut apply = false;
-        let result = egui::Modal::new(egui::Id::unique("sheet text")).show(ctx, |ui| {
-            ui.heading("Text String");
+        let result = surface::dialog(ctx, "sheet text").show(ctx, |ui| {
+            surface::title(ui, "Text String", surface::Size::Form);
             if ui.text_edit_singleline(&mut text.value).changed() {
                 text.spans.clear();
             }

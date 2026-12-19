@@ -1,4 +1,5 @@
 use super::*;
+use crate::desktop::surface;
 use eda_engine::testpoints::{Site, Stage, sites};
 
 #[derive(Default)]
@@ -95,7 +96,7 @@ impl DesktopApp {
         let mut command = None;
         let mut locate = None;
         let mut open = m.open;
-        egui::Window::new("Testpoint Manager")
+        surface::tool("Testpoint Manager")
             .open(&mut open)
             .default_width(570.)
             .show(ctx, |ui| {

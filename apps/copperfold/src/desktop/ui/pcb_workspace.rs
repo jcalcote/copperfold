@@ -1,4 +1,5 @@
 use super::*;
+use crate::desktop::surface;
 
 pub(super) const COPPER_LAYERS: [Layer; 2] = [Layer::TopCopper, Layer::BottomCopper];
 
@@ -476,7 +477,7 @@ impl DesktopApp {
     pub(super) fn workspace_dialogs(&mut self, ctx: &egui::Context) {
         if self.pcb_ui.layer_list {
             let mut open = true;
-            egui::Window::new("Choose Routing Layer")
+            surface::tool("Choose Routing Layer")
                 .open(&mut open)
                 .collapsible(false)
                 .resizable(false)
@@ -496,7 +497,7 @@ impl DesktopApp {
         if let Some((pos, items)) = &self.pcb_ui.picker {
             let mut open = true;
             let mut chosen = None;
-            let popup = egui::Window::new("Select Object")
+            let popup = surface::tool("Select Object")
                 .open(&mut open)
                 .fixed_pos(*pos)
                 .collapsible(false)

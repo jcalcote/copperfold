@@ -1,4 +1,5 @@
 use super::*;
+use crate::desktop::surface;
 
 pub(super) struct PositionDraft {
     id: Id,
@@ -127,8 +128,8 @@ impl DesktopApp {
         };
         let duplicates = eda_engine::route_nodes::duplicate_vias(&state.pcb);
         let mut remove = None;
-        let dialog = egui::Modal::new(egui::Id::unique("duplicate_vias")).show(ctx, |ui| {
-            ui.heading("Review Duplicate Vias");
+        let dialog = surface::dialog(ctx, "duplicate_vias").show(ctx, |ui| {
+            surface::title(ui, "Review Duplicate Vias", surface::Size::Review);
             ui.label(format!("{} exact duplicates", duplicates.len()));
             egui::ScrollArea::vertical()
                 .max_height(240.)

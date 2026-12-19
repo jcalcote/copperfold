@@ -1,6 +1,7 @@
 //! Docked panel groups and their auto-hide edge strips. A pop-out overlays
 //! the canvas so hovering a tab never pans or refits the board underneath it.
 use super::*;
+use crate::desktop::surface;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub(super) enum PanelTab {
@@ -461,17 +462,15 @@ impl DesktopApp {
             return;
         }
         let mut open = true;
-        egui::Window::new(t.label())
-            .open(&mut open)
-            .show(ctx, |ui| {
-                if ui.small_button("Dock").clicked() {
-                    self.docks.float = None;
-                    let side = usize::from(self.docks.groups[1].contains(&t));
-                    self.docks.pinned[side] = true;
-                    self.reveal(t);
-                }
-                self.panel_body(ui, t);
-            });
+        surface::panel(t.label()).open(&mut open).show(ctx, |ui| {
+            if ui.small_button("Dock").clicked() {
+                self.docks.float = None;
+                let side = usize::from(self.docks.groups[1].contains(&t));
+                self.docks.pinned[side] = true;
+                self.reveal(t);
+            }
+            self.panel_body(ui, t);
+        });
         if !open {
             self.set_panel_open(t, false);
             self.docks.float = None;

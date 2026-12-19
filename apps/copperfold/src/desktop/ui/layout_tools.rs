@@ -1,5 +1,6 @@
 use super::pad_arrays::{mm, offset};
 use super::*;
+use crate::desktop::surface;
 use eda_engine::{
     library::{
         authoring,
@@ -581,7 +582,7 @@ impl DesktopApp {
         let Some(s) = &self.state else { return };
         let mut apply = None;
         let mut cancel = false;
-        let modal = egui::Modal::new(egui::Id::unique("layout")).show(ctx, |ui| {
+        let modal = surface::dialog(ctx, "layout").show(ctx, |ui| {
             ui.set_width(615.);
             ui.heading("PCB layout");
             ui.set_min_height((ctx.content_rect().height() - 80.).clamp(
@@ -802,7 +803,7 @@ impl DesktopApp {
             return;
         };
         let mut cancel = false;
-        let modal = egui::Modal::new(egui::Id::unique("package")).show(ctx, |ui| {
+        let modal = surface::dialog(ctx, "package").show(ctx, |ui| {
             ui.set_width(540.);
             ui.heading("Footprint Wizard");
             ui.label("Starting dimensions in mm · check the package drawing before use");

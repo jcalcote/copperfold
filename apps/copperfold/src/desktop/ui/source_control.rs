@@ -1,4 +1,5 @@
 use super::*;
+use crate::desktop::surface;
 use eda_engine::vcs::{Action, Report, Status, compare::Diff, conflict};
 use std::thread::JoinHandle;
 
@@ -469,7 +470,7 @@ impl DesktopApp {
         let mut action = None;
         if g.open {
             let mut open = true;
-            egui::Window::new("History & Version Control")
+            surface::tool("History & Version Control")
                 .default_size([635., 680.])
                 .open(&mut open)
                 .vscroll(true)

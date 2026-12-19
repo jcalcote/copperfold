@@ -1,4 +1,5 @@
 use super::*;
+use crate::desktop::surface;
 use eda_engine::generic::batch;
 use std::io::Read;
 
@@ -175,7 +176,7 @@ impl DesktopApp {
         }
         let mut close = false;
         let mut apply = false;
-        let modal = egui::Modal::new(egui::Id::unique("footprint_batch")).show(ctx, |ui| {
+        let modal = surface::dialog(ctx, "footprint_batch").show(ctx, |ui| {
             (apply, close) = d.contents(ui, state, rev);
         });
         if apply {

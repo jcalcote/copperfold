@@ -1,4 +1,5 @@
 use super::*;
+use crate::desktop::surface;
 use eda_engine::drill_drawing::Plot;
 use eda_model::project::FabricationOutput as F;
 #[derive(Default)]
@@ -55,7 +56,7 @@ impl DesktopApp {
         };
         let mut jump = None;
         let mut open = true;
-        egui::Window::new("Drill Drawing")
+        surface::tool("Drill Drawing")
             .open(&mut open)
             .default_width(520.)
             .show(ctx, |ui| {

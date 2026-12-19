@@ -1,4 +1,5 @@
 use super::*;
+use crate::desktop::surface;
 use eda_engine::alignment::{Arrangement, Axis};
 pub(super) struct Draft {
     plan: Arrangement,
@@ -108,8 +109,8 @@ impl DesktopApp {
             return;
         }
         let mut apply = false;
-        let modal = egui::Modal::new(egui::Id::unique("placement_alignment")).show(ctx, |ui| {
-            ui.heading("Align Objects");
+        let modal = surface::dialog(ctx, "placement_alignment").show(ctx, |ui| {
+            surface::title(ui, "Align Objects", surface::Size::Form);
             ui.horizontal(|ui| {
                 for (x, mode) in [
                     (true, &mut d.plan.horizontal),

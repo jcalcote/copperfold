@@ -1,4 +1,5 @@
 use super::*;
+use crate::desktop::surface;
 use eda_engine::wire_edit::Span;
 
 pub(super) struct Vertices {
@@ -33,7 +34,7 @@ impl DesktopApp {
             .as_ref()
             .and_then(|s| s.schematic.wires.iter().find(|w| w.id == d.original.id));
         let mut command = None;
-        let dialog = egui::Modal::new(egui::Id::unique("wire_vertex_editor")).show(ctx, |ui| {
+        let dialog = surface::dialog(ctx, "wire_vertex_editor").show(ctx, |ui| {
             ui.set_min_width(360.0);
             ui.heading("Wire Vertices");
             if current != Some(&d.original) {

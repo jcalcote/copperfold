@@ -1,4 +1,5 @@
 use super::*;
+use crate::desktop::surface;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -220,8 +221,8 @@ impl DesktopApp {
         if !self.layouts.editing {
             return;
         }
-        let modal = egui::Modal::new(egui::Id::unique("save_desktop_layout")).show(ctx, |ui| {
-            ui.heading("Save Desktop Layout");
+        let modal = surface::dialog(ctx, "save_desktop_layout").show(ctx, |ui| {
+            surface::title(ui, "Save Desktop Layout", surface::Size::Form);
             ui.label("Layout name");
             ui.text_edit_singleline(&mut self.layouts.name);
             let name = self.layouts.name.trim().to_owned();

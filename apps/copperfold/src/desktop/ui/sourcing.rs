@@ -1,3 +1,4 @@
+use crate::desktop::surface;
 mod datasheets;
 mod mouser;
 use super::*;
@@ -369,7 +370,7 @@ impl Browser {
         }
         let mut open = true;
         let mut placement = None;
-        egui::Window::new("Manufacturer Part Search")
+        surface::tool("Manufacturer Part Search")
             .open(&mut open)
             .default_width(590.)
             .default_height(635.)

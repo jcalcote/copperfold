@@ -1,4 +1,5 @@
 use super::*;
+use crate::desktop::surface;
 use eda_engine::planning::{
     Graph, Job, Scope,
     batch::{Power, Request, Retry, Strategy},
@@ -858,7 +859,7 @@ impl DesktopApp {
         let Some(s) = &self.state else { return };
         let mut open = true;
         let mut apply = false;
-        egui::Window::new("Auto Route · Routing Strategies")
+        surface::tool("Auto Route · Routing Strategies")
             .default_pos([22., 98.])
             .default_height((ctx.content_rect().height() - 150.).clamp(260., 760.))
             .open(&mut open)

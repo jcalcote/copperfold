@@ -1,4 +1,5 @@
 use super::*;
+use crate::desktop::surface;
 use eda_engine::RouteAction::{self, *};
 
 pub(super) struct Edit {
@@ -139,7 +140,7 @@ impl DesktopApp {
         }
         let mut accept = false;
         let mut cancel = false;
-        let modal=egui::Modal::new(egui::Id::unique("edit tracks")).show(ctx,|ui|{
+        let modal=surface::dialog(ctx,"edit tracks").show(ctx,|ui|{
             ui.set_width(350.);
             if edit.action==Round{
                 ui.heading("Round Corners");

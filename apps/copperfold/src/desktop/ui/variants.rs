@@ -1,4 +1,5 @@
 use super::*;
+use crate::desktop::surface;
 use eda_engine::variants::{VariationEdit, effective, sorted};
 use eda_model::project::{AssemblyOutput, AssemblyVariant};
 
@@ -197,7 +198,7 @@ impl DesktopApp {
         let mut command = None;
         let mut select_created = None;
         let mut locate = None;
-        egui::Window::new("Variant Management")
+        surface::tool("Variant Management")
             .open(&mut open)
             .default_width(680.)
             .show(ctx, |ui| {

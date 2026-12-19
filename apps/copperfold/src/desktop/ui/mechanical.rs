@@ -1,5 +1,6 @@
 use super::render3d::{Camera, Frame, canvas};
 use super::*;
+use crate::desktop::surface;
 use eda_engine::{
     library::authoring::length,
     mechanical::{self as mech, Layer, Placement, Scene, Surface, V},
@@ -348,7 +349,7 @@ impl DesktopApp {
                 v.editor = None;
             } else if let Some(fp) = s.footprints.footprints.iter().find(|f| f.id == editor.fp) {
                 let mut open = true;
-                egui::Window::new("3D Body")
+                surface::tool("3D Body")
                     .open(&mut open)
                     .default_width(480.)
                     .show(ui.ctx(), |ui| {

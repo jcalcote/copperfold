@@ -1,4 +1,5 @@
 use super::*;
+use crate::desktop::surface;
 use eda_engine::signals::{self, Action, Bundle, Mode};
 use eda_model::{
     Layer,
@@ -835,7 +836,7 @@ impl DesktopApp {
         let mut apply = None;
         let mut cancel = false;
         let mut highlight = None;
-        let modal = egui::Modal::new(egui::Id::unique("signals")).show(ctx, |ui| {
+        let modal = surface::dialog(ctx, "signals").show(ctx, |ui| {
             ui.set_width(715.);
             ui.heading(match edit.page {
                 Sheet => "Differential Pair Directives",

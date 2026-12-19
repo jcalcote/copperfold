@@ -1,4 +1,5 @@
 use super::*;
+use crate::desktop::surface;
 
 #[derive(Default)]
 pub(super) struct ZoomHistory {
@@ -57,8 +58,8 @@ impl DesktopApp {
         if !self.zoom_open {
             return;
         }
-        let modal = egui::Modal::new(egui::Id::unique("zoom_choices")).show(ctx, |ui| {
-            ui.heading("Zoom");
+        let modal = surface::dialog(ctx, "zoom_choices").show(ctx, |ui| {
+            surface::title(ui, "Zoom", surface::Size::Form);
             self.zoom_menu(ui);
             if ui.button("Fit Document").clicked() {
                 self.fit_view = Some(FitTarget::Document);

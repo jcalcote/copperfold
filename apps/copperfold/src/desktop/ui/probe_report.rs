@@ -1,4 +1,5 @@
 use super::*;
+use crate::desktop::surface;
 use anyhow::Context as _;
 use eda_engine::testpoints::{ReportRow, Stage, report_csv, report_rows};
 use std::io::Write;
@@ -41,7 +42,7 @@ impl DesktopApp {
         let rows = &report.cache.as_ref().unwrap().1;
         let mut open = true;
         let mut locate = None;
-        egui::Window::new(format!("{:?} Test Point Report", report.stage))
+        surface::tool(format!("{:?} Test Point Report", report.stage))
             .open(&mut open)
             .default_width(520.)
             .show(ctx, |ui| {

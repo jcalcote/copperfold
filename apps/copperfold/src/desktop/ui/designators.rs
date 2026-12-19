@@ -1,4 +1,5 @@
 use super::*;
+use crate::desktop::surface;
 use eda_model::{BoardComponent, pcb::DesignatorStyle};
 
 pub(super) struct Editor {
@@ -46,7 +47,7 @@ impl DesktopApp {
             .and_then(|s| s.pcb.components.iter().find(|c| c.id == d.original.id));
         let current = part == Some(&d.original);
         let mut cmd = None;
-        let modal = egui::Modal::new(egui::Id::unique("pcb_designator_style")).show(ctx, |ui| {
+        let modal = surface::dialog(ctx, "pcb_designator_style").show(ctx, |ui| {
             ui.heading(format!("{} · Overlay Designator", d.original.designator));
             if !current {
                 ui.label("Component changed while editing.");

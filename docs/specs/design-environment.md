@@ -96,3 +96,18 @@ Edit → Align operates on a component-only selection in the current schematic o
 The checkpoint uses a reference designator chooser and a coordinate preview. Mixed primitives and clearance-constrained edge alignment remain open. Reference checked 2026-12-03. [PCB placement and editing](https://www.altium.com/documentation/altium-designer/pcb/placement-editing-techniques) and [schematic placement and editing](https://www.altium.com/documentation/altium-designer/schematic/placement-editing-techniques).
 
 [paired]: ../verification/paired-editors/README.md
+
+## Window policy
+
+Reviewed 2026-12-19. [Main UI elements](https://www.altium.com/documentation/altium-designer/design-environment#main-ui-elements) identifies the active design space and contextual panels. [Elements of the environment](https://www.altium.com/documentation/altium-designer/design-environment-elements) describes panel modes. [Printed data](https://www.altium.com/documentation/altium-designer/preparing-for-manufacture/output-jobs/printed-data) describes the print dialog. [Draftsman](https://www.altium.com/documentation/altium-designer/draftsman) treats drawings as documents. Screenshots can establish placement and grouping. They cannot by themselves establish modality or dismissal. The following defaults are Copperfold decisions under [ADR 0073](../adr/0073-desktop-windows.md).
+
+| Need | Reuse | Interaction |
+| --- | --- | --- |
+| Edit a persistent project document | Main document tabs | Switch editors, preserve selection, use document save and close. |
+| Inspect or control the active design | Existing panel groups | Dock, collapse, pop out or float through the same panel controls. |
+| Continue a task while inspecting or picking on the canvas | Modeless tool | Keep the canvas accessible. Use a movable constrained window with title and close control. |
+| Configure or confirm one operation | Modal dialog | Center over a dimmed owner. Use the Form, Review or Workspace size and shared heading. Close and Escape use cancellation. Preserve dirty-state prompts and let a nested popup handle Escape first. |
+
+Use [surface.rs](../../apps/copperfold/src/desktop/surface.rs) for all floating windows and dialogs. Its construction test catches direct constructors. Avoid new window frameworks, extra viewports and feature-specific title strips. In-canvas affordances and platform file choosers have separate roles. Slow previews must leave controls responsive and visibly report work in progress.
+
+The first pass centralizes 48 modal and 29 floating construction sites. Twenty-three dialog headings use the shared sizing and close control. Complex existing layouts and confirmation prompts still own their contents. Print uses the large dialog. Linked drawing editing still shares that dialog and the job's save boundary. Moving persistent Draftsman editing to a normal document tab is an open interaction difference.

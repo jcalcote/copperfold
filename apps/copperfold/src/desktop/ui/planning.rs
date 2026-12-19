@@ -1,5 +1,6 @@
 use super::*;
 use super::{physical::pick, signal_tools::choice};
+use crate::desktop::surface;
 use eda_engine::planning::{Job, Proposal, Scope};
 use eda_model::planning::{Kind, Matrix, Plan, Topology};
 
@@ -482,7 +483,7 @@ impl DesktopApp {
                 ui.small("Recheck discards the trial. Closing leaves copper untouched.");
             });
         };
-        let modal = egui::Modal::new(egui::Id::unique("routing-preflight")).show(ctx, contents);
+        let modal = surface::dialog(ctx, "routing-preflight").show(ctx, contents);
         if commit && let Some(spec) = e.proposal.take() {
             if self.execute_result(Command::ApplyRouteTrial { spec }) {
                 self.status = "Reviewed route applied · Ctrl+Z to undo".into()

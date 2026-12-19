@@ -1,5 +1,6 @@
 //! Print and linked drawing workspace. Changes are staged until Apply.
 use super::*;
+use crate::desktop::surface;
 use anyhow::Result;
 use eda_engine::publishing::{
     self as pubdoc, Book, Color, Drawing, DrawingSheet, Feature, Kind, Object, Page,
@@ -177,11 +178,9 @@ impl DesktopApp {
         let stale = e.revision != self.revision;
         let ready = !stale && e.refreshing.is_none() && e.creating.is_none() && e.output.is_none();
         let modal =
-            egui::Modal::new(egui::Id::unique("drawing_workspace")).show(ctx, |ui| {
-                let size = ctx.content_rect().size() - egui::vec2(52., 62.);
-                ui.set_width(size.x.max(420.));
+            surface::dialog(ctx, "drawing_workspace").show(ctx, |ui| {
+                let size = surface::title(ui, "Print & Draftsman", surface::Size::Workspace);
                 ui.horizontal_wrapped(|ui| {
-                    ui.heading("Print & Draftsman");
                     for (mode, name) in [
                         (Mode::Schematic, "Schematic"),
                         (Mode::Board, "PCB"),
@@ -228,9 +227,6 @@ impl DesktopApp {
                     {
                         apply = true;
                     }
-                    if ui.button("Close").clicked() {
-                        close = true;
-                    }
                 });
                 if stale {
                     ui.horizontal(|ui| {
@@ -276,7 +272,7 @@ impl DesktopApp {
                     return;
                 }
                 ui.separator();
-                let height = (size.y - 105.).max(250.);
+                let height = (size.y - 135.).max(250.);
                 ui.horizontal_top(|ui| {
                     ui.allocate_ui_with_layout(
                         egui::vec2(305., height),

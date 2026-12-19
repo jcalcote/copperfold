@@ -1,4 +1,5 @@
 use super::*;
+use crate::desktop::surface;
 use eda_engine::reporting::{finding_key, unavailable, waivers};
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -127,8 +128,8 @@ impl DesktopApp {
             return;
         }
         let mut run = false;
-        let modal = egui::Modal::new(egui::Id::unique("design_rule_checker")).show(ctx, |ui| {
-            ui.heading("Design Rule Checker");
+        let modal = surface::dialog(ctx, "design_rule_checker").show(ctx, |ui| {
+            surface::title(ui, "Design Rule Checker", surface::Size::Review);
             ui.label("Rules to check in this batch");
             let settings = self.state.as_ref().map(eda_engine::checks::constraints);
             ui.small("Set limits in Constraint Manager. Unavailable checks are marked below.");
@@ -589,7 +590,7 @@ impl DesktopApp {
         };
         use eda_engine::reporting::{self, ReportMode};
         let mut change = None;
-        egui::Window::new("Options for PCB Project")
+        surface::tool("Options for PCB Project")
             .vscroll(true)
             .open(&mut self.show_project_options)
             .show(ctx, |ui| {
@@ -679,8 +680,8 @@ impl DesktopApp {
         if let Some(sch) = &self.documents.full_schematic {
             full.schematic = sch.clone();
         }
-        let dialog = egui::Modal::new(egui::Id::unique("annotate_schematic")).show(ctx, |ui| {
-            ui.heading("Annotate Schematics");
+        let dialog = surface::dialog(ctx, "annotate_schematic").show(ctx, |ui| {
+            surface::title(ui, "Annotate Schematics", surface::Size::Review);
             ui.checkbox(
                 &mut self.numbering.renumber,
                 "Reset all unlocked designators",
@@ -930,8 +931,8 @@ impl DesktopApp {
         };
         let mut apply = false;
         let fresh = self.revision == Some(rev);
-        let modal = egui::Modal::new(egui::Id::unique("waiver")).show(ctx, |ui| {
-            ui.heading("Waive Violation");
+        let modal = surface::dialog(ctx, "waiver").show(ctx, |ui| {
+            surface::title(ui, "Waive Violation", surface::Size::Form);
             ui.label("Reason for accepting this exact result");
             let response = ui.text_edit_singleline(&mut reason);
             if !fresh {

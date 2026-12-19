@@ -1,4 +1,5 @@
 use super::*;
+use crate::desktop::surface;
 use eda_model::pcb::{Connect, Hatch, Polygon, PourMode, Zone};
 
 #[derive(Default)]
@@ -394,7 +395,7 @@ impl DesktopApp {
         let mut open = true;
         let mut action = "";
         let manager = &mut self.polygons;
-        egui::Window::new("Polygon Manager").vscroll(true)
+        surface::tool("Polygon Manager").vscroll(true)
             .open(&mut open)
             .default_width(440.)
             .resizable(true)

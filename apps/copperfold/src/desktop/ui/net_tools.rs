@@ -1,5 +1,6 @@
 //! Net-wide routing edits, with a revision-bound choice for locked copper.
 use super::*;
+use crate::desktop::surface;
 use eda_engine::unroute::{duplicates, routing};
 
 fn name(state: &ProjectState, net: Option<Id>) -> &str {
@@ -143,7 +144,7 @@ impl DesktopApp {
             return;
         }
         let mut choice = None;
-        let modal = egui::Modal::new(egui::Id::unique("locked_unroute")).show(ctx, |ui| {
+        let modal = surface::dialog(ctx, "locked_unroute").show(ctx, |ui| {
             ui.heading(format!("Un-Route {}", request.scope));
             ui.label(format!(
                 "{} of {} routing objects are locked.",

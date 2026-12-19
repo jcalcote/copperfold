@@ -1,5 +1,6 @@
 //! PCB image placement. Only positive, board-space geometry enters the project.
 use super::*;
+use crate::desktop::surface;
 use anyhow::{Result, ensure};
 use eda_model::pcb::{BoardGraphic, GraphicMaterial as Material};
 use std::path::Path;
@@ -376,7 +377,7 @@ impl DesktopApp {
         let mut save = false;
         let mut delete = false;
         let mut copy = false;
-        let modal = egui::Modal::new(egui::Id::unique("pcb_graphic")).show(ctx, |ui| {
+        let modal = surface::dialog(ctx,"pcb_graphic").show(ctx, |ui| {
             d.controls(ui);
             ui.horizontal(|ui| {
                 save = ui

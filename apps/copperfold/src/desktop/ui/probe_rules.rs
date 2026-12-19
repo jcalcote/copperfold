@@ -1,4 +1,5 @@
 use super::*;
+use crate::desktop::surface;
 use eda_engine::{
     probe_rules::{SearchOrder, Style, specified, style},
     testpoints::Stage,
@@ -82,7 +83,7 @@ impl DesktopApp {
         let mut scope = d.scope.unwrap_or(project);
         let current = style(source, d.stage, project);
         let applied = style(target, d.stage, project);
-        let modal = egui::Modal::new(egui::Id::unique("probe_rules")).show(ctx, |ui| {
+        let modal = surface::dialog(ctx, "probe_rules").show(ctx, |ui| {
             ui.heading(format!("{:?} Testpoint Rules", d.stage));
             egui::ScrollArea::vertical()
                 .max_height(430.)
