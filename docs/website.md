@@ -1,6 +1,6 @@
 # Copperfold website
 
-The [Pages workflow](../.github/workflows/pages.yml) builds a static website from this repository. Pull requests exercise the build and browser checks. Only main in the upstream repository can deploy. A push to main publishes the site independently of binary releases. No release tag or Discord announcement is created.
+The [Pages workflow](../.github/workflows/pages.yml) builds a static website from this repository. Pull requests exercise the build and browser checks. Only main in the upstream repository can deploy. A push to main publishes the site when its download buttons point to the latest published release. During release preparation, the workflow builds and tests the candidate and leaves the current site online. After publishing the release, run `gh workflow run pages.yml --ref main` and verify the live downloads. No release tag or Discord announcement is created.
 
 ## Preview locally
 

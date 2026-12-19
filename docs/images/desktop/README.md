@@ -18,3 +18,7 @@ The full windows measure 1280 × 800 pixels. The two component dialogs are match
 ## 0.7.0 constraint review
 
 [Physical by Net](constraint-grid.png) and [Applicable Rules](applicable-rules.png) were captured on Linux on 2026-12-18 with the d18544a debug desktop. Open a routed Power IO test copy with a 250 µm IO_IN top override and transferred preferred and maximum widths of 400 and 500 µm. Choose Design → Constraint Manager → Physical by Net, then click IO_IN. The shipped example starts with its own settings.
+
+## 0.8.0 schematic reuse
+
+[Channel view](channel-demo.png) and [SPI harness](spi-harness.png) were captured on Linux on 2026-12-19 using the 0.8.0 debug build and the packaged Channel Demo design. Select BankB_Zone4 on IO.edasch or zoom in on the lower connector pair on Interfaces.edasch. The second screenshot crops the lower part of the window.

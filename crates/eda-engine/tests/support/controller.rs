@@ -37,6 +37,55 @@ pub fn build() -> ProjectState {
         },
     );
     let mut s = e.snapshot().clone();
+    s.manifest.name = "Channel Demo".into();
+    // Leave room for the longest compiled reference and separate supply
+    // labels from the terminals on the shared driver drawing.
+    let tp = s
+        .schematic
+        .components
+        .iter_mut()
+        .find(|c| c.sheet_id == driver && c.designator == "TP4")
+        .unwrap();
+    let shift = 10_000_000;
+    tp.position.x -= shift;
+    let io = s
+        .schematic
+        .sheets
+        .iter_mut()
+        .find(|p| p.id == driver)
+        .unwrap();
+    for port in &mut io.ports {
+        let wire = s.schematic.wires.iter_mut().find(|w| {
+            w.sheet_id == driver
+                && w.vertices.len() == 2
+                && w.vertices[0].x.min(w.vertices[1].x) <= port.position.x
+                && w.vertices[0].x.max(w.vertices[1].x) >= port.position.x
+                && w.vertices[0].y.min(w.vertices[1].y) <= port.position.y
+                && w.vertices[0].y.max(w.vertices[1].y) >= port.position.y
+        });
+        let Some(wire) = wire else {
+            continue;
+        };
+        let label = s
+            .schematic
+            .labels
+            .iter_mut()
+            .find(|l| l.sheet_id == driver && l.position == port.position)
+            .unwrap();
+        if port.name == "IO_IN" {
+            wire.vertices[0].x -= shift;
+            port.position.x -= shift;
+            label.position.x -= shift;
+        } else {
+            let delta = if port.name == "GND" {
+                3_000_000
+            } else {
+                -3_000_000
+            };
+            port.position.y += delta;
+            wire.vertices[1] = port.position;
+        }
+    }
     let root = s
         .schematic
         .sheets

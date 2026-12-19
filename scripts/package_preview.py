@@ -99,17 +99,19 @@ def main():
         shutil.copyfile(ROOT / "docs/for-altium-users.md", stage / "Copperfold for Altium users.md")
         screenshots = stage / "images/desktop"
         screenshots.mkdir(parents=True)
-        for image in ("constraint-grid.png", "applicable-rules.png"):
+        for image in ("constraint-grid.png", "applicable-rules.png", "spi-harness.png", "channel-demo.png"):
             shutil.copyfile(ROOT / "docs/images/desktop" / image, screenshots / image)
         shutil.copyfile(ROOT / f"docs/releases/{version}.md", stage / "Release notes.md")
         subprocess.run([sys.executable, ROOT / "scripts/generic_catalog.py",
                         stage / "Generic Components.html"], check=True)
         # Generate outside staging so session metadata cannot enter the archive.
-        for demo, flags in (("Bus Demo", []), ("Hierarchical Bus", ["--hierarchical"])):
+        for demo, example, flags in (("Bus Demo", "bus_reference", []),
+                                     ("Hierarchical Bus", "bus_reference", ["--hierarchical"]),
+                                     ("Channel Demo", "controller", [])):
             with tempfile.TemporaryDirectory() as tmp_bus:
                 source = Path(tmp_bus) / "demo"
                 subprocess.run(["cargo", "run", "--locked", "-q", "-p", "eda-engine",
-                                "--example", "bus_reference", "--", source, *flags], cwd=ROOT, check=True)
+                                "--example", example, "--", source, *flags], cwd=ROOT, check=True)
                 dest = stage / demo
                 dest.mkdir()
                 for document in source.glob("*.eda*"):

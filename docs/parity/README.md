@@ -12,7 +12,7 @@ Each file owns its task IDs. Use the topic prefix and the next unused number, su
 | --- | --- | --- | --- |
 | [Design environment](design-environment.md) | ENV | 0.14.0 | Initial pass 2026-12-18 |
 | [Project management](project-management.md) | PRJ | 0.15.0 | Initial pass 2026-12-18 |
-| [Schematic editor](schematic-editor.md) | SCH | 0.8.0 | Initial pass 2026-12-18 |
+| [Schematic editor](schematic-editor.md) | SCH | 0.8.0 | [Release review](../verification/0.8.0-schematic.md) |
 | [PCB editor](pcb-editor.md) | LAY | 0.11.0 | Initial pass 2026-12-18 |
 | [Component management](component-management.md) | CMP | 0.6.0 P11 | [Release review 2026-12-18](../verification/0.6.0-p11.md) |
 | [Design rules and constraints](design-rules.md) | RUL | 0.7.0 | [Local review 2026-12-18](../verification/0.7.0-rules.md) |

@@ -83,6 +83,20 @@ def verify(archive):
                     assert reply["result"] == [], (design, action, reply)
                 if action == "eco":
                     assert reply["result"]["rows"] == [], (design, reply)
+        # The channel exercise starts before its first PCB update.
+        controller = "Channel Demo/controller.edaproj"
+        for sheet in ("Bank", "IO", "Interfaces"):
+            assert (folder / "Channel Demo" / f"{sheet}.edasch").is_file()
+        for action in ("save", "erc", "eco"):
+            reply = json.loads(subprocess.check_output(
+                [exe, "cli", controller, action], cwd=folder, timeout=45))
+            assert reply["error_code"] is None, reply
+            if action == "erc":
+                assert not reply["result"], reply
+            if action == "eco":
+                rows = reply["result"]["rows"]
+                assert len(rows) == 42 and all(row["valid"] for row in rows), rows
+        print("Channel Demo reopened with clean ERC and 42 valid ECO rows.")
         # Both bus projects intentionally start with four open connections.
         for demo in ("Bus Demo", "Hierarchical Bus"):
             assert (folder / demo / "Receiver.edasch").is_file() == (demo == "Hierarchical Bus")

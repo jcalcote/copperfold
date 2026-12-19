@@ -1,6 +1,6 @@
 # Copperfold for Altium Designer users
 
-**Preview guide** · Items marked **0.8 development** require a development build. The released 0.7.0 preview includes the Power IO and Bus Demo exercises.
+**0.8.0 preview guide** · Extract the full download to a writable folder before trying these examples.
 
 Copperfold is an independent project. It is not affiliated with, sponsored by or endorsed by Altium.
 
@@ -45,11 +45,21 @@ Check the observation date, currency, board count and order multiples before exp
 - **Wires.** To move a connected section, box-select it and drag a selected object. Dragging empty space begins another selection. With **Always Drag** enabled, hold **Ctrl** at pickup to reverse the mode. A red rejected preview means the proposed change would break the connection checks. Try including the attached labels and junctions.
 - **Power.** Power ports connect by exact global name. Keep distinct returns such as GND and AGND separate. A **PWR_FLAG** marks only its connected net as driven for the optional ERC check. It creates no board part.
 - **Buses.** Open **Bus Demo/bus.edaproj** and trace `D[0..3]` from J1 to J2. The trunk carries indexed member names. Group aliases are unsupported.
-- **0.8 development · Signal harnesses.** For unrelated scalar names, choose **Place → Harness → Signal Harness**. Enter the link, type and member list. Wire individual labeled members to the trunk. Use the full declaration from trunk Properties on both ends of a sheet boundary. Copperfold stores the type inline.
-- **0.8 development · Reuse.** Press **Ctrl+R** to duplicate a selection repeatedly. Press **Esc** to stop. For another project, use **Edit → Design Reuse → Save Selection**. Place the snippet from the same folder. The new copy is independent. A conflicting library definition blocks placement.
-- **0.8 development · Channels.** Open the child sheet and select a physical tab to inspect a channel. Use **Editor** to revise the shared drawing. Preview the effects with **Design → Update PCB Document**.
-- **0.8 development · Sheet graphics.** Use **Place → Text String** or **Place → Drawing Tools**. Click empty space and open **Sheet text and drawings** in Properties to make changes. Templates copy page settings and keep the destination sheet’s own title and revision.
+- **Signal harnesses.** For unrelated scalar names, choose **Place → Harness → Signal Harness**. Enter the link, type and member list. Wire individual labeled members to the trunk. Use the full declaration from trunk Properties on both ends of a sheet boundary. Copperfold stores the type inline.
+- **Reuse.** Press **Ctrl+R** to duplicate a selection repeatedly. Press **Esc** to stop. For another project, use **Edit → Design Reuse → Save Selection**. Place the snippet from the same folder. The new copy is independent. A conflicting library definition blocks placement.
+- **Channels.** Open the child sheet and select a physical tab to inspect a channel. Use **Editor** to revise the shared drawing. Preview the effects with **Design → Update PCB Document**.
+- **Sheet graphics.** Use **Place → Text String** or **Place → Drawing Tools**. Click empty space and open **Sheet text and drawings** in Properties to make changes. Templates copy page settings and keep the destination sheet’s own title and revision.
 - **Engineering changes.** Choose **Design → Update PCB Document**. Validate the enabled changes and inspect each row before executing. Refresh the comparison after other edits. A successful ECO can still leave copper to repair. Check the nets and run DRC. Changing just one of several matching labels can split a net.
+
+### Try the eight-channel example
+
+Open **Channel Demo/controller.edaproj** and double-click **IO.edasch**. Each physical tab shows the references for one occurrence of the source. Select **BankB_Zone4** and zoom in on the gate. Use **Editor** when you want to change the shared circuit.
+
+![The eighth channel with physical references and the shared Editor tab](images/desktop/channel-demo.png)
+
+Open **Interfaces.edasch** and compare the four numbered signals with the four SPI lines. The two connector pairs are separate exercises. For a PCB transfer, validate and execute the 42 changes in a fresh copy. The new footprints will need placement and routing.
+
+![SPI harness in the Interfaces sheet](images/desktop/spi-harness.png)
 
 ## Route and inspect the board
 

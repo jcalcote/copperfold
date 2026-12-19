@@ -13,7 +13,7 @@ Copperfold is an independent project. It is not affiliated with, sponsored by or
 <!-- parity:start -->
 ## Progress toward 1.0
 
-The development branch tracks **99 workflows in 13 areas**. The [latest download](https://github.com/jcalcote/copperfold/releases/latest) may have fewer features. The latest audit snapshot is dated 2026-12-18.
+The development branch tracks **99 workflows in 13 areas**. The [latest download](https://github.com/jcalcote/copperfold/releases/latest) may have fewer features. The latest audit snapshot is dated 2026-12-19.
 
 | Workflow status | All tracked | Required for 1.0 |
 | --- | ---: | ---: |
@@ -33,9 +33,9 @@ Know a workflow that behaves differently? Choose **Report a discrepancy** on the
 
 ## What’s in the download?
 
-[0.7.0 developer preview](https://github.com/jcalcote/copperfold/releases/tag/v0.7.0) adds per-net design constraints, object-specific clearances, configurable schematic checks and reviewable PCB waivers. Trace a finding to its rule, inspect the measured value and rerun checks after a repair. The download includes ngspice, five example projects and an offline component atlas. [Release notes](docs/releases/0.7.0.md) · [Screenshots](docs/images/desktop/README.md)
+[0.8.0 developer preview](https://github.com/jcalcote/copperfold/releases/tag/v0.8.0) adds nested schematic channels, typed signal harnesses, portable circuit snippets and sheet drawing tools. The archive includes ngspice, six projects and an offline component atlas. [Release notes](docs/releases/0.8.0.md) · [Screenshots](docs/images/desktop/README.md)
 
-![Constraint Manager showing top-layer widths and clearances for Power IO](docs/images/desktop/constraint-grid.png)
+![MOSI, MISO, SCLK and CS on a typed SPI harness between two connectors](docs/images/desktop/spi-harness.png)
 
 ## Get started
 
@@ -47,6 +47,7 @@ Choose **New Project…** to start from scratch. The location you select is the 
 
 | To try… | Open in the extracted folder |
 | --- | --- |
+| Comparing eight physical channels, a bus and an SPI harness | **Channel Demo/controller.edaproj** |
 | Routing four signals across a four-layer board | **Bus Demo/bus.edaproj** |
 | Following signals across Sheet1 and Receiver | **Hierarchical Bus/bus.edaproj** |
 | A completed two-layer board | **Power IO/power_io.edaproj** |
