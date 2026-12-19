@@ -323,6 +323,8 @@ pub enum Command {
     },
     AnnotateSchematic {
         #[serde(default)]
+        numbering: crate::annotation::Numbering,
+        #[serde(default)]
         sheet_id: Option<Id>,
         reset_duplicates: bool,
     },
@@ -2898,11 +2900,12 @@ pub(crate) fn apply_with_options(
             Ok((vec![state.manifest.id], vec![state.manifest.id], vec![]))
         }
         Command::AnnotateSchematic {
+            numbering,
             reset_duplicates,
             sheet_id,
         } => {
             let edits: std::collections::HashMap<_, _> =
-                crate::annotation::propose_in(state, reset_duplicates, sheet_id)
+                crate::annotation::plan(state, reset_duplicates, sheet_id, numbering)
                     .into_iter()
                     .map(|r| {
                         (

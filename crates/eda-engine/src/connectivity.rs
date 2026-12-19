@@ -174,6 +174,26 @@ pub(crate) fn name_key(name: &str, exact: &std::collections::HashSet<String>) ->
 }
 
 /// Physical islands keep disconnected runs separate even if their labels match.
+/// Select only the drawn connection. Equal names across gaps and remote
+/// sheet terminals must not pull another fragment into a physical edit.
+pub fn connected_drawing(state: &ProjectState, seed: Id) -> Vec<Id> {
+    let s = &state.schematic;
+    let mut ids = compile_islands(state, false)
+        .into_iter()
+        .find(|n| n.drawing_ids.contains(&seed))
+        .map(|n| n.drawing_ids)
+        .unwrap_or_default();
+    let valid: std::collections::HashSet<_> = s
+        .wires
+        .iter()
+        .map(|w| w.id)
+        .chain(s.labels.iter().map(|l| l.id))
+        .chain(s.junctions.iter().map(|j| j.id))
+        .collect();
+    ids.retain(|id| valid.contains(id));
+    ids
+}
+
 pub(crate) fn compile_islands(state: &ProjectState, join_labels: bool) -> Vec<CompiledNet> {
     let mut positions = HashMap::<(Id, Point), usize>::new();
     let mut nodes = Vec::<(Id, Point)>::new();

@@ -681,7 +681,19 @@ impl DesktopApp {
         }
         let dialog = egui::Modal::new(egui::Id::unique("annotate_schematic")).show(ctx, |ui| {
             ui.heading("Annotate Schematics");
-            ui.checkbox(&mut duplicates, "Reset duplicate designators");
+            ui.checkbox(
+                &mut self.numbering.renumber,
+                "Reset all unlocked designators",
+            );
+            ui.add_enabled_ui(!self.numbering.renumber, |ui| {
+                ui.checkbox(&mut duplicates, "Reset duplicate designators");
+            });
+            ui.horizontal(|ui| {
+                ui.label("Start at");
+                ui.add(egui::DragValue::new(&mut self.numbering.start).range(1..=u32::MAX));
+                ui.selectable_value(&mut self.numbering.columns_first, false, "Across then down");
+                ui.selectable_value(&mut self.numbering.columns_first, true, "Down then across");
+            });
             ui.checkbox(&mut self.pack_sheet_only, "Active sheet only");
             scope = self
                 .pack_sheet_only
@@ -714,7 +726,7 @@ impl DesktopApp {
                     }
                 });
             }
-            let rows = eda_engine::annotation::propose_in(&full, duplicates, scope);
+            let rows = eda_engine::annotation::plan(&full, duplicates, scope, self.numbering);
             ui.strong(format!("Proposed changes ({})", rows.len()));
             egui::ScrollArea::vertical()
                 .max_height(300.0)
@@ -777,6 +789,7 @@ impl DesktopApp {
         }
         if apply {
             self.execute(Command::AnnotateSchematic {
+                numbering: self.numbering,
                 sheet_id: scope,
                 reset_duplicates: duplicates,
             });

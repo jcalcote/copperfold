@@ -493,6 +493,9 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
     ) {
         properties.insert("sheet_id".into(),json!({"type":["string","null"],"description":"Optional schematic sheet UUID to scope the previewed change"}));
     }
+    if tool == "eda.schematic_annotate" {
+        properties.insert("numbering".into(),json!({"type":"object","additionalProperties":false,"properties":{"start":{"type":"integer","minimum":1,"maximum":u32::MAX},"columns_first":{"type":"boolean"},"renumber":{"type":"boolean","description":"Reassign all unlocked packages in scope"}}}));
+    }
     if tool == "eda.pcb_resolve_gate_swap" {
         properties.insert("back_annotate".into(), json!({"type":"boolean"}));
     }

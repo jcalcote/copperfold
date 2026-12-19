@@ -5,6 +5,7 @@ use eda_engine::schematic_selection::{Block, Transform, Translation};
 enum Action {
     Move { keep: bool },
     Paste,
+    Duplicate,
 }
 struct Gesture {
     revision: Option<ProjectRevision>,
@@ -122,7 +123,7 @@ impl DesktopApp {
     fn begin_block(&mut self, action: Action) {
         let Some(s) = &self.state else { return };
         let anchor = match action {
-            Action::Paste => self
+            Action::Paste | Action::Duplicate => self
                 .block_editor
                 .clipboard
                 .as_ref()
@@ -143,12 +144,35 @@ impl DesktopApp {
             self.status = "Click to place selection · Space rotates · Esc cancels".into();
         }
     }
+    fn duplicate_selection(&mut self) {
+        let Some(s) = &self.state else { return };
+        if self.documents.hierarchy.compiled.is_some() {
+            return;
+        }
+        match Block::capture(s, &self.selection.ids) {
+            Ok(block) => {
+                self.block_editor.clipboard = Some((s.manifest.id, block));
+                self.begin_block(Action::Duplicate);
+            }
+            Err(e) => self.status = format!("Cannot duplicate selection · {e}"),
+        }
+    }
     fn block_menu(&mut self, ui: &mut egui::Ui) {
         if ui
             .add_enabled(!self.selection.ids.is_empty(), egui::Button::new("Copy"))
             .clicked()
         {
             self.copy_schematic_selection(ui.ctx());
+            ui.close();
+        }
+        if ui
+            .add_enabled(
+                !self.selection.ids.is_empty(),
+                egui::Button::new("Duplicate").shortcut_text("Ctrl+R"),
+            )
+            .clicked()
+        {
+            self.duplicate_selection();
             ui.close();
         }
         let can_paste = self
@@ -303,6 +327,10 @@ impl DesktopApp {
             self.select_all_on_sheet();
             return;
         }
+        if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::R)) {
+            self.duplicate_selection();
+            return;
+        }
         let (copy, paste) = ui.input(|i| {
             let ctrl = i.modifiers.command || i.modifiers.ctrl;
             (
@@ -455,7 +483,7 @@ impl DesktopApp {
             None
         };
         let preview = match g.action {
-            Action::Paste => {
+            Action::Paste | Action::Duplicate => {
                 let Some((_, b)) = &self.block_editor.clipboard else {
                     return true;
                 };
@@ -507,6 +535,7 @@ impl DesktopApp {
             Action::Move { keep: true } => "Drag · connectivity OK",
             Action::Move { keep: false } => "Move selection",
             Action::Paste => "Paste",
+            Action::Duplicate => "Duplicate",
         };
         let tip = preview.as_ref().map_or_else(
             |e| {
@@ -533,6 +562,7 @@ impl DesktopApp {
         );
         self.status = tip;
         if finished {
+            let repeat = matches!(g.action, Action::Duplicate).then_some(g.rotation);
             self.block_editor.gesture = None;
             if let Ok(command) = preview {
                 let paste = matches!(&command, Command::PasteSchematicSelection { .. });
@@ -561,6 +591,12 @@ impl DesktopApp {
                         .collect();
                     ids.sort_unstable();
                     self.selection.ids = ids;
+                    if let Some(rotation) = repeat {
+                        self.begin_block(Action::Duplicate);
+                        if let Some(g) = &mut self.block_editor.gesture {
+                            g.rotation = rotation;
+                        }
+                    }
                 }
             }
         }

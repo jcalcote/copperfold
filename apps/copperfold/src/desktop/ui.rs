@@ -443,6 +443,7 @@ pub struct DesktopApp {
     gate_swap: Option<(Id, Id, ProjectRevision)>,
     review_back_annotation: bool,
     pack_sheet_only: bool,
+    numbering: eda_engine::annotation::Numbering,
     pack_strict: bool,
     part_change: Option<(Id, Id, ProjectRevision)>,
     placement_package: Option<Id>,
@@ -711,6 +712,7 @@ impl DesktopApp {
             gate_swap: None,
             review_back_annotation: false,
             pack_sheet_only: false,
+            numbering: Default::default(),
             pack_strict: false,
             part_change: None,
             placement_package: None,
@@ -1551,6 +1553,14 @@ impl DesktopApp {
                                 self.select_all_on_sheet();
                                 ui.close();
                             }
+                            if ui.add_enabled(self.selection.single().is_some(), egui::Button::new("Physical Connection")).on_hover_text("Select touching wires, labels and junctions from a selected wire or label").clicked(){
+                                if let Some(s)=&self.state && let Some(id)=self.selection.single(){
+                                    let ids=eda_engine::connectivity::connected_drawing(s,id);
+                                    if ids.is_empty(){self.status="Select one wire, label or junction first".into();}
+                                    else {self.status=format!("{} physically connected objects",ids.len());self.selection.ids=ids;}
+                                }
+                                ui.close();
+                            }
                             if ui.button("Connection").clicked() {
                                 self.reset_editor_interaction();
                                 self.tool = Tool::SelectConnection;
@@ -1804,7 +1814,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                 if self.tab.is_schematic() && active {
                     ui.menu_button("Annotation", |ui| {
                         if ui.button("Annotate Schematics…").clicked() {
-                            self.annotate = Some(false);
+                            self.numbering=Default::default();self.annotate = Some(false);
                             ui.close();
                         }
                     });

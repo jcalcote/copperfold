@@ -885,3 +885,31 @@ fn direct_vertex_drag_keeps_label_on_grabbed_corner_between_new_bends() {
     assert_eq!(s.schematic.labels[0].position, dest);
     assert!(changed.contains(&s.schematic.labels[0].id));
 }
+
+#[test]
+fn physical_selection_keeps_junction_but_excludes_crossing_and_remote_alias() {
+    let mut s = sheet();
+    let a = wire(&mut s, p(0, 0), p(10, 0));
+    let b = wire(&mut s, p(5, -5), p(5, 0));
+    let c = wire(&mut s, p(5, 0), p(5, 5));
+    let l = label(&mut s, p(2, 0));
+    wire(&mut s, p(7, -2), p(7, 2));
+    wire(&mut s, p(0, 10), p(10, 10));
+    label(&mut s, p(1, 10));
+    s.schematic.labels[1].name = s.schematic.labels[0].name.clone();
+    let ids = connectivity::connected_drawing(&s, b);
+    assert_eq!(
+        ids.iter().copied().collect::<HashSet<_>>(),
+        HashSet::from([a, b, c, l])
+    );
+    let mut e = Engine::new(s.clone());
+    let tx = e
+        .execute(e.revision(), drag(&ids, 0, 3))
+        .unwrap()
+        .transaction_id
+        .unwrap();
+    assert_eq!(connectivity::connected_drawing(e.snapshot(), b), ids);
+    e.execute(e.revision(), Command::Undo { transaction_id: tx })
+        .unwrap();
+    assert_eq!(e.snapshot().schematic.wires, s.schematic.wires);
+}
