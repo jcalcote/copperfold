@@ -1,4 +1,4 @@
-//! Print and linked drawing workspace. Changes are staged until Apply.
+//! Active Draftsman documents and snapshot-based print dialogs.
 use super::*;
 use crate::desktop::surface;
 use anyhow::Result;
@@ -6,6 +6,7 @@ use eda_engine::publishing::{
     self as pubdoc, Book, Color, Drawing, DrawingSheet, Feature, Kind, Object, Page,
 };
 use egui::{DragValue, Ui};
+mod draftsman;
 mod printer;
 mod properties;
 mod rendering;
@@ -39,80 +40,40 @@ pub(super) struct Editor {
     features: Option<Vec<Feature>>,
     field: String,
     zoom: f32,
-    print: Option<printer::Dialog>,
+    print: Option<printer::Printer>,
     pick: Option<(eda_model::Id, usize)>,
-    direct_sheets: Option<Vec<eda_model::Id>>,
+    job: bool,
+    editable: bool,
+    placing: Option<Kind>,
+    range: Option<(usize, usize)>,
 }
+#[derive(Clone)]
 struct Preview {
     texture: egui::TextureHandle,
     size: [f64; 2],
     warnings: Vec<String>,
 }
 impl DesktopApp {
-    pub(super) fn print_active(&mut self) {
-        if let Some(editor) = &mut self.publisher {
-            editor.focus = true;
-            return;
-        }
-        let mode = match self.tab {
-            Tab::Pcb => Mode::Board,
-            Tab::OutputJob => Mode::Drawing,
-            _ => Mode::Schematic,
-        };
-        self.open_publication(mode, false);
-        if mode == Mode::Schematic
-            && let Some(e) = &mut self.publisher
-            && let Some(sh) = self.state.as_ref().and_then(|s| s.schematic.sheets.first())
-        {
-            e.direct_sheets = Some(e.book.schematic.sheets.clone());
-            e.book.schematic.sheets.clear();
-            e.sheets.open(sh.id);
-            e.original = e.book.clone();
-        }
-    }
-    pub(super) fn open_publication(&mut self, mode: Mode, new: bool) {
-        if let Some(editor) = &mut self.publisher {
-            editor.focus = true;
-            if editor.creating.is_none() && editor.refreshing.is_none() {
-                editor.print = None;
-                editor.reset();
-                editor.mode = mode;
-                if new || mode == Mode::Drawing && editor.book.documents.is_empty() {
-                    editor.creating = Some(rendering::standard(editor.source.clone()));
-                }
-            }
-            return;
-        }
-        let Some(state) = self.state.as_ref() else {
-            return;
-        };
-        let mut source = Box::new(state.clone());
+    fn publication(&mut self, mode: Mode) -> Option<Editor> {
+        let mut source = Box::new(self.state.as_ref()?.clone());
         if let Some(full) = &self.documents.full_schematic {
             source.schematic.clone_from(full);
         }
-        let book = match Book::read(&source) {
-            Ok(b) => b,
-            Err(e) => {
-                self.status = e.to_string();
-                return;
-            }
-        };
-        let original = book.clone();
-        let source: Arc<ProjectState> = source.into();
-        let creating = (new || mode == Mode::Drawing && book.documents.is_empty())
-            .then(|| rendering::standard(source.clone()));
-        self.publisher = Some(Editor {
+        let book = Book::read(&source)
+            .map_err(|e| self.status = e.to_string())
+            .ok()?;
+        Some(Editor {
             sheets: sheets::Sheets::new(&source, &book.schematic),
             features: None,
-            creating,
+            creating: None,
             refreshing: None,
             output: None,
-            source,
+            source: source.into(),
             focus: true,
             revision: self.revision,
             mode,
-            original,
-            doc: book.documents.len().saturating_sub(1),
+            original: book.clone(),
+            doc: 0,
             book,
             index: 0,
             selected: None,
@@ -124,8 +85,66 @@ impl DesktopApp {
             zoom: 1.,
             print: None,
             pick: None,
-            direct_sheets: None,
-        });
+            job: false,
+            editable: false,
+            placing: None,
+            range: None,
+        })
+    }
+    pub(super) fn print_active(&mut self) {
+        let mode = match self.tab {
+            Tab::Drawing(_) => Mode::Drawing,
+            Tab::Pcb => Mode::Board,
+            Tab::OutputJob => {
+                self.status = "Choose a documentation output to configure in the Output Job".into();
+                return;
+            }
+            _ => Mode::Schematic,
+        };
+        self.open_publication(mode, false);
+    }
+    fn open_publication(&mut self, mode: Mode, job: bool) {
+        if !self.flush_drawing() {
+            return;
+        }
+        if let Some(e) = &mut self.publisher {
+            e.focus = true;
+            if e.output.is_some() || e.job && e.book != e.original {
+                self.status = "Finish the open print task first".into();
+                return;
+            }
+        }
+        let Some(mut e) = self.publication(mode) else {
+            return;
+        };
+        e.job = job;
+        if !job {
+            // Direct print must never inherit an OutJob's layer mask, mirror or range.
+            let defaults = Book::default();
+            e.book.board = defaults.board;
+            e.book.schematic = defaults.schematic;
+            e.sheets = sheets::Sheets::new(&e.source, &e.book.schematic);
+            e.print = Some(printer::Printer::open());
+            if mode == Mode::Schematic
+                && let Some(sh) = self.state.as_ref().and_then(|s| s.schematic.sheets.first())
+            {
+                e.sheets.open(sh.id);
+            }
+        }
+        if let Tab::Drawing(i) = self.tab
+            && mode == Mode::Drawing
+        {
+            let Some(d) = e.book.documents.get(i) else {
+                return;
+            };
+            e.doc = i;
+            e.index = self
+                .draftsman
+                .as_ref()
+                .map_or(0, |a| a.index)
+                .min(d.sheets.len() - 1);
+        }
+        self.publisher = Some(e);
     }
     pub(super) fn document_drawings(&mut self, ui: &mut Ui) {
         let Some(s) = &self.state else { return };
@@ -137,26 +156,8 @@ impl DesktopApp {
             return;
         }
         let Ok(b) = Book::read(s) else { return };
-        if !b.documents.is_empty() {
-            egui::CollapsingHeader::new("Documentation")
-                .default_open(true)
-                .show(ui, |ui| {
-                    for (i, d) in b.documents.iter().enumerate() {
-                        if ui
-                            .selectable_label(false, &d.title)
-                            .on_hover_text("Double-click to open Draftsman")
-                            .double_clicked()
-                        {
-                            self.open_publication(Mode::Drawing, false);
-                            if let Some(e) = &mut self.publisher
-                                && i < e.book.documents.len()
-                                && e.refreshing.is_none()
-                            {
-                                e.doc = i;
-                            }
-                        }
-                    }
-                });
+        for i in 0..b.documents.len() {
+            self.document_entry(ui, Tab::Drawing(i));
         }
     }
     pub(super) fn documentation_job(&mut self, ui: &mut Ui, state: &ProjectState) {
@@ -187,23 +188,38 @@ impl DesktopApp {
                         book: serde_json::json!(b),
                     });
                 }
-                if ui.small_button("Configure…").clicked() {
-                    self.open_publication(mode, false);
+                if ui
+                    .small_button(if mode == Mode::Drawing {
+                        "Edit Drawings…"
+                    } else {
+                        "Configure…"
+                    })
+                    .clicked()
+                {
+                    if mode == Mode::Drawing {
+                        if b.documents.is_empty() {
+                            self.new_drawing = Some(0);
+                        } else {
+                            self.select_tab(Tab::Drawing(0));
+                        }
+                    } else {
+                        self.open_publication(mode, true);
+                    }
                 }
             });
         }
     }
     pub(super) fn can_leave_publication(&mut self) -> bool {
         if let Some(editor) = &mut self.publisher
-            && (editor.book != editor.original
+            && (editor.job && editor.book != editor.original
                 || editor.output.is_some()
                 || editor.creating.is_some()
                 || editor.refreshing.is_some())
         {
             editor.focus = true;
-            editor.confirm = editor.book != editor.original;
+            editor.confirm = editor.job && editor.book != editor.original;
             self.status =
-                "Finish or discard the open print and drawing draft before leaving the project."
+                "Finish the print task or discard pending job settings before leaving the project."
                     .into();
             return false;
         }
@@ -214,195 +230,223 @@ impl DesktopApp {
         let Some(mut e) = self.publisher.take() else {
             return;
         };
+        e.poll_jobs(ctx);
+        let stale = e.revision != self.revision;
+        let idle = e.output.is_none();
         let mut close = false;
         let mut apply = false;
         let mut reload = false;
-        e.poll_jobs(ctx);
-        let stale = e.revision != self.revision;
-        let ready = !stale && e.refreshing.is_none() && e.creating.is_none() && e.output.is_none();
+        let title = if e.job { "Configure Output" } else { "Print" };
+        let name = match e.mode {
+            Mode::Drawing => &e.book.documents[e.doc].title,
+            Mode::Schematic => "Schematics",
+            Mode::Board => "PCB",
+        };
         let requested = surface::workspace(
             ctx,
-            "drawing_workspace",
-            &format!("Print & Draftsman · {}", e.source.manifest.name),
+            "print_preview",
+            &format!("{title} · {name} · {}", e.source.manifest.name),
             std::mem::take(&mut e.focus),
             |ui| {
-                let size = ui.available_size();
-                ui.horizontal_wrapped(|ui| {
-                    for (mode, name) in [
-                        (Mode::Schematic, "Schematic"),
-                        (Mode::Board, "PCB"),
-                        (Mode::Drawing, "Draftsman"),
-                    ] {
-                        if ui
-                            .add_enabled(
-                                e.creating.is_none() && e.refreshing.is_none(),
-                                egui::Button::selectable(e.mode == mode, name),
-                            )
-                            .clicked()
-                        {
-                            e.print = None;
-                            e.mode = mode;
-                            e.reset();
-                            if mode == Mode::Drawing && e.book.documents.is_empty() {
-                                e.creating = Some(rendering::standard(e.source.clone()));
-                            }
-                        }
-                    }
-                    ui.separator();
-                    if ui
-                        .add_enabled(
-                            ready && e.creating.is_none(),
-                            egui::Button::new("Export PDF…"),
-                        )
-                        .clicked()
-                    {
-                        e.publish(None);
-                    }
-                    if ui
-                        .add_enabled(ready && e.creating.is_none(), egui::Button::new("Print…"))
-                        .clicked()
-                    {
-                        e.print = Some(printer::Dialog::open());
-                    }
-                    if ui
-                        .add_enabled(
-                            ready && e.creating.is_none(),
-                            egui::Button::new("Apply to Job"),
-                        )
-                        .on_hover_text("Commit settings and drawings, then Save All to write them")
-                        .clicked()
-                    {
-                        apply = true;
-                    }
-                    if ui
-                        .add_enabled(e.output.is_none(), egui::Button::new("Close"))
-                        .clicked()
-                    {
-                        close = true;
-                    }
-                });
                 if stale {
                     ui.horizontal(|ui| {
                         ui.colored_label(
                             Color32::YELLOW,
-                            "Project changed. Reload discards this draft.",
+                            "Source changed. Reload resets settings and uses the active document.",
                         );
-                        reload = ui.button("Reload").clicked();
+                        reload = ui.add_enabled(idle, egui::Button::new("Reload")).clicked();
                     });
                 }
                 if e.confirm {
                     ui.horizontal(|ui| {
-                        ui.colored_label(Color32::YELLOW, "Discard unapplied changes?");
+                        ui.label("Discard unapplied job settings?");
                         if ui.button("Discard").clicked() {
-                            e.original = e.book.clone();
+                            e.confirm = false;
                             close = true;
+                            e.original = e.book.clone();
                         }
                         if ui.button("Keep editing").clicked() {
                             e.confirm = false;
                         }
                     });
                 }
-                if e.output.is_some() {
+                if !idle {
                     ui.horizontal(|ui| {
                         ui.spinner();
-                        ui.label("Preparing PDF from the selected pages…");
+                        ui.label("Preparing output…");
                     });
                 }
                 if !e.error.is_empty() {
                     ui.label(&e.error);
                 }
-                if e.creating.is_some() || e.refreshing.is_some() {
-                    ui.set_min_height(size.y - 100.);
-                    rendering::loading(ui, "Preparing drawing sheets…");
-                    return;
-                }
-                ui.separator();
-                let height = (ui.available_height() - 8.).max(250.);
-                ui.horizontal_top(|ui| {
-                    ui.allocate_ui_with_layout(
-                        egui::vec2(305., height),
-                        egui::Layout::top_down(egui::Align::Min),
-                        |ui| {
-                            egui::ScrollArea::vertical()
-                                .id_salt("print controls")
-                                .max_height(height)
-                                .show(ui, |ui| {
-                                    ui.set_width(286.);
-                                    ui.spacing_mut().item_spacing.y = 6.;
-                                    if e.mode == Mode::Drawing {
-                                        e.drawing_controls(ui);
-                                    } else {
-                                        e.print_controls(ui);
-                                    }
-                                });
-                        },
-                    );
-                    ui.separator();
-                    ui.vertical(|ui| {
-                        ui.horizontal(|ui| {
-                            ui.strong("Preview");
-                            ui.add(egui::Slider::new(&mut e.zoom, 1.0..=4.).text("Zoom"));
-                            if ui.small_button("Fit").clicked() {
-                                e.zoom = 1.;
+                let height = (ui.available_height() - 46.).max(200.);
+                let mut available = false;
+                ui.allocate_ui_with_layout(
+                    egui::vec2(ui.available_width(), height),
+                    egui::Layout::left_to_right(egui::Align::Min),
+                    |ui| {
+                        ui.set_min_height(height);
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(305., height),
+                            egui::Layout::top_down(egui::Align::Min),
+                            |ui| {
+                                egui::ScrollArea::vertical()
+                                    .id_salt("print controls")
+                                    .max_height(height)
+                                    .show(ui, |ui| {
+                                        ui.set_width(286.);
+                                        ui.spacing_mut().item_spacing.y = 6.;
+                                        ui.heading("General");
+                                        if let Some(printer) = &mut e.print {
+                                            available = printer.settings(ui);
+                                            ui.separator();
+                                        }
+                                        if e.mode == Mode::Drawing {
+                                            let count = e.book.documents[e.doc].sheets.len();
+                                            ui.strong("Print Range");
+                                            ui.radio_value(&mut e.range, None, "All Pages");
+                                            if ui.radio(e.range.is_some(), "Pages From").clicked() {
+                                                e.range = Some((1, count));
+                                            }
+                                            if let Some((a, b)) = &mut e.range {
+                                                ui.horizontal(|ui| {
+                                                    ui.add(DragValue::new(a).range(1..=count));
+                                                    ui.label("to");
+                                                    ui.add(DragValue::new(b).range(*a..=count));
+                                                    *b = (*b).max(*a);
+                                                });
+                                            }
+                                            ui.label("Actual size · Drawing sheet paper");
+                                            for (i, sh) in
+                                                e.book.documents[e.doc].sheets.iter().enumerate()
+                                            {
+                                                ui.selectable_value(
+                                                    &mut e.index,
+                                                    i,
+                                                    format!("{}   {}", i + 1, sh.name),
+                                                );
+                                            }
+                                        } else {
+                                            e.print_controls(ui);
+                                        }
+                                    });
+                            },
+                        );
+                        ui.separator();
+                        ui.vertical(|ui| {
+                            e.zoom_bar(ui);
+                            let area = egui::vec2(ui.available_width().max(100.), height - 90.);
+                            ui.allocate_ui(area, |ui| e.canvas(ui, area));
+                            if e.mode == Mode::Schematic {
+                                e.sheets.pager(ui, &e.book.schematic.sheets);
+                            } else if e.mode == Mode::Drawing {
+                                e.pager(ui);
                             }
                         });
-                        let schematic = e.mode == Mode::Schematic;
-                        let area = egui::vec2(
-                            (size.x - 338.).max(120.),
-                            height - if schematic { 90. } else { 52. },
-                        );
-                        ui.allocate_ui(area, |ui| e.canvas(ui, area));
-                        if schematic {
-                            e.sheets.pager(ui, &e.book.schematic.sheets);
+                    },
+                );
+                ui.separator();
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    close |= ui.add_enabled(idle, egui::Button::new("Cancel")).clicked();
+                    let ready = idle && !stale;
+                    if e.job {
+                        apply = ui
+                            .add_enabled(ready, egui::Button::new("Apply to Job"))
+                            .clicked();
+                    } else {
+                        let action = if cfg!(unix) {
+                            "Print"
+                        } else {
+                            "Save and Open PDF…"
+                        };
+                        if ui
+                            .add_enabled(ready && available, egui::Button::new(action))
+                            .clicked()
+                        {
+                            e.publish(e.print.as_ref().map(|p| p.request.clone()));
                         }
-                    });
+                    }
+                    if ui
+                        .add_enabled(ready, egui::Button::new("Export PDF…"))
+                        .clicked()
+                    {
+                        e.publish(None);
+                    }
                 });
-                if ready && e.creating.is_none() && e.refreshing.is_none() {
-                    e.print_dialog(ui.ctx());
-                } else {
-                    e.print = None;
-                }
             },
         );
-        if apply {
-            let mut job = e.book.clone();
-            if e.mode != Mode::Schematic
-                && e.original.schematic.sheets == e.book.schematic.sheets
-                && let Some(saved) = &e.direct_sheets
-            {
-                job.schematic.sheets.clone_from(saved);
-            } else {
-                e.direct_sheets = None;
-            }
-            if self.execute_result(Command::SetDocumentation {
-                book: serde_json::json!(job),
-            }) {
-                e.original = e.book.clone();
-                e.confirm = false;
-                e.revision = self.revision;
-                e.error = "Applied to Output Job · Save All to keep changes".into();
-            } else {
-                e.error = self.status.clone();
-            }
-        }
-        if reload && e.output.is_none() {
-            self.open_publication(e.mode, false);
+        if apply
+            && self.execute_result(Command::SetDocumentation {
+                book: serde_json::json!(e.book),
+            })
+        {
             return;
         }
-        if requested && e.print.is_some() {
-            e.print = None;
-        } else if (close || requested) && e.output.is_none() {
-            if e.original == e.book {
-                ctx.request_repaint();
+        if apply {
+            e.error = self.status.clone();
+        }
+        if reload {
+            if e.job {
+                self.open_publication(e.mode, true);
+            } else if self.tab == Tab::OutputJob {
+                self.status = "Select a source document and use Print again.".into();
+            } else {
+                self.print_active();
+            }
+            return;
+        }
+        if (close || requested) && idle {
+            ctx.request_repaint();
+            if !e.job || e.original == e.book {
                 return;
             }
             e.confirm = true;
-            ctx.request_repaint();
         }
         self.publisher = Some(e);
     }
 }
 impl Editor {
+    fn zoom_bar(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            ui.add(egui::Slider::new(&mut self.zoom, 1.0..=4.).text("Zoom"));
+            if ui.small_button("Fit").clicked() {
+                self.zoom = 1.;
+            }
+        });
+    }
+    fn pager(&mut self, ui: &mut Ui) {
+        let count = self.book.documents[self.doc].sheets.len();
+        ui.horizontal(|ui| {
+            if ui
+                .add_enabled(self.index > 0, egui::Button::new("◀"))
+                .clicked()
+            {
+                self.index -= 1;
+                self.clear_selection();
+            }
+            ui.label(format!("Page {} of {count}", self.index + 1));
+            if ui
+                .add_enabled(self.index + 1 < count, egui::Button::new("▶"))
+                .clicked()
+            {
+                self.index += 1;
+                self.clear_selection();
+            }
+            if self
+                .range
+                .is_some_and(|(a, b)| !(a..=b).contains(&(self.index + 1)))
+            {
+                ui.label("Excluded");
+            }
+        });
+    }
+    fn clear_selection(&mut self) {
+        self.pick = None;
+        self.selected = None;
+        self.drag = None;
+        self.placing = None;
+    }
+
     fn reset(&mut self) {
         self.pick = None;
         self.index = 0;
@@ -435,11 +479,12 @@ impl Editor {
             ui.set_min_size(size);
             return;
         };
+        let c = c.clone();
         let [w, h] = c.size;
         let z = (size.x / w as f32).min(size.y / h as f32) * self.zoom;
         let paper_size = egui::vec2(w as f32 * z, h as f32 * z);
         egui::ScrollArea::both()
-            .id_salt("paper")
+            .id_salt(("paper", self.editable, self.doc, index))
             .max_width(size.x)
             .max_height(size.y)
             .show(ui, |ui| {
@@ -447,7 +492,22 @@ impl Editor {
                     egui::Image::new((c.texture.id(), paper_size))
                         .sense(egui::Sense::click_and_drag()),
                 );
-                if self.mode == Mode::Drawing {
+                if self.editable {
+                    if r.dragged_by(egui::PointerButton::Secondary) {
+                        ui.scroll_with_delta(r.drag_delta());
+                        return;
+                    }
+                    if let Some(pos) = r.hover_pos() {
+                        let next = (self.zoom * ui.input(|i| i.zoom_delta())).clamp(1., 4.);
+                        if next != self.zoom {
+                            ui.scroll_with_delta((pos - r.rect.min) * (1. - next / self.zoom));
+                            self.zoom = next;
+                            ui.ctx().request_repaint();
+                        }
+                    }
+                    if self.interactive(ui, &r, z) {
+                        return;
+                    }
                     let sh = &mut self.book.documents[self.doc].sheets[self.index];
                     if let Some((id, n)) = self.pick {
                         if let Some(i) = self.selected.filter(|i| {

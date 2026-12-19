@@ -13,12 +13,13 @@ fn pair(ui: &mut Ui, label: &str, v: &mut [f64; 2], min: f64) {
     });
 }
 fn paper(ui: &mut Ui, size: &mut [f64; 2]) {
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         for (n, d) in [
             ("A4", [297., 210.]),
             ("A3", [420., 297.]),
             ("Letter", [279.4, 215.9]),
             ("A2", [594., 420.]),
+            ("ANSI B", [431.8, 279.4]),
         ] {
             if ui.small_button(n).clicked() {
                 *size = d;
@@ -74,7 +75,9 @@ impl Editor {
         } else {
             "Schematic Prints"
         });
-        ui.checkbox(enabled, "Include PDF in Output Job");
+        if self.job {
+            ui.checkbox(enabled, "Include PDF in Output Job");
+        }
         let mut auto = p.paper.is_none();
         if !pcb && ui.checkbox(&mut auto, "Use design size").changed() {
             p.paper = (!auto).then_some([297., 210.]);
@@ -127,68 +130,8 @@ impl Editor {
             self.sheets.controls(ui, &self.source, &mut p.sheets);
         }
     }
-    pub(super) fn drawing_controls(&mut self, ui: &mut Ui) {
-        let mut doc = self.doc;
-        egui::ComboBox::from_id_salt("document")
-            .selected_text(&self.book.documents[doc].title)
-            .show_ui(ui, |ui| {
-                for (i, d) in self.book.documents.iter().enumerate() {
-                    ui.selectable_value(&mut doc, i, &d.title);
-                }
-            });
-        ui.horizontal(|ui| {
-            if ui.button("+ Blank").clicked() {
-                let s = self.source.clone();
-                self.creating = Some(Job::start(move || Ok(Drawing::new(&s, "Drawing"))));
-            }
-            if ui.button("+ Standard").clicked() {
-                self.creating = Some(rendering::standard(self.source.clone()));
-            }
-            if ui.button("Remove").clicked() {
-                self.book.documents.remove(self.doc);
-                doc = 0;
-                self.reset();
-                if self.book.documents.is_empty() {
-                    self.book.drawing_pdf = false;
-                    self.mode = Mode::Board;
-                }
-            }
-        });
-        if self.book.documents.is_empty() {
-            return;
-        }
-        if doc != self.doc {
-            self.doc = doc;
-            self.reset();
-        }
-        ui.checkbox(&mut self.book.drawing_pdf, "Include drawings in Output Job");
-
-        ui.menu_button("Tools", |ui| {
-            if ui.button("Import Changes From PCB").clicked() {
-                self.refreshing = Some(Self::refresh_job(
-                    self.source.clone(),
-                    self.book.documents[doc].clone(),
-                ));
-                ui.close();
-            }
-            if ui.button("Save as Template…").clicked() {
-                self.error =
-                    template_save(&self.book.documents[doc]).unwrap_or_else(|e| e.to_string());
-                ui.close();
-            }
-            if ui.button("New from Template…").clicked() {
-                if let Some(path) = rfd::FileDialog::new()
-                    .add_filter("Drawing template", &["edadtemplate"])
-                    .pick_file()
-                {
-                    let s = self.source.clone();
-                    self.creating = Some(Job::start(move || {
-                        Drawing::from_template(&s, &std::fs::read(path)?)
-                    }));
-                }
-                ui.close();
-            }
-        });
+    pub(in crate::desktop::ui) fn drawing_controls(&mut self, ui: &mut Ui) {
+        ui.small("Save and history shared with Output Job");
         let d = &mut self.book.documents[self.doc];
         ui.collapsing("Document and title block", |ui| {
             for (label, v) in [
@@ -246,45 +189,14 @@ impl Editor {
             {
                 self.index = i;
                 self.selected = None;
+                self.pick = None;
+                self.placing = None;
             }
         }
-        ui.horizontal(|ui| {
-            if ui.button("+ Sheet").clicked() {
-                self.index = d.sheets.len();
-                d.sheets.push(DrawingSheet::blank("New sheet"));
-                self.selected = None;
-            }
-            if ui
-                .add_enabled(d.sheets.len() > 1, egui::Button::new("Delete sheet"))
-                .clicked()
-            {
-                d.sheets.remove(self.index);
-                self.index = 0;
-                self.selected = None;
-            }
-        });
         let sh = &mut d.sheets[self.index];
         ui.collapsing("Sheet properties", |ui| {
             ui.text_edit_singleline(&mut sh.name);
             paper(ui, &mut sh.size);
-        });
-        ui.menu_button("Place", |ui| {
-            for k in Kind::ALL {
-                if ui.button(format!("{k:?}")).clicked() {
-                    let mut o = Object::new(k, [18., 26.]);
-                    if k.targets() > 0 {
-                        o.view = sh.items.iter().find(|v| v.kind.planar()).map(|v| v.id);
-                        o.anchors = ["TL", if k == Kind::Vertical { "BL" } else { "TR" }, "BR"]
-                            .into_iter()
-                            .take(k.targets())
-                            .map(String::from)
-                            .collect();
-                    }
-                    self.selected = Some(sh.items.len());
-                    sh.items.push(o);
-                    ui.close();
-                }
-            }
         });
         for (i, o) in sh.items.iter().enumerate() {
             ui.selectable_value(
@@ -389,7 +301,7 @@ fn properties(
         ui.text_edit_multiline(&mut o.text);
     }
 }
-fn template_save(d: &Drawing) -> Result<String> {
+pub(super) fn template_save(d: &Drawing) -> Result<String> {
     let Some(mut path) = rfd::FileDialog::new()
         .set_file_name("Drawing.edadtemplate")
         .save_file()

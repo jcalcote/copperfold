@@ -1,0 +1,531 @@
+//! Draftsman uses the regular design space, document history and Properties panel.
+use super::*;
+impl DesktopApp {
+    pub(in crate::desktop::ui) fn remove_drawing(&mut self, i: usize) {
+        if !self.flush_drawing() {
+            return;
+        }
+        let Some(mut book) = self.state.as_ref().and_then(|s| Book::read(s).ok()) else {
+            return;
+        };
+        if i >= book.documents.len() {
+            return;
+        }
+        book.documents.remove(i);
+        if book.documents.is_empty() {
+            book.drawing_pdf = false;
+        }
+        if !self.execute_result(Command::SetDocumentation {
+            book: serde_json::json!(book),
+        }) {
+            return;
+        }
+        self.draftsman = None;
+        // Book v1 identifies documents by ordinal. Invalidate shifted slots
+        // instead of silently showing a different drawing under a live tab.
+        self.documents
+            .tabs
+            .retain(|t| !matches!(t,Tab::Drawing(n) if *n>=i));
+        self.documents
+            .selections
+            .retain(|t, _| !matches!(t,Tab::Drawing(n) if *n>=i));
+        if matches!(self.tab,Tab::Drawing(n) if n>=i) {
+            self.select_tab(Tab::OutputJob);
+        }
+        self.documents.focus = Some(self.tab);
+    }
+    pub(in crate::desktop::ui) fn drawing_title(&self, i: usize) -> String {
+        self.state
+            .as_ref()
+            .and_then(|s| Book::read(s).ok())
+            .and_then(|b| b.documents.get(i).map(|d| d.title.clone()))
+            .unwrap_or_else(|| "Removed drawing".into())
+    }
+    pub(in crate::desktop::ui) fn active_drawing(&mut self) -> Option<&mut Editor> {
+        let Tab::Drawing(i) = self.tab else {
+            return None;
+        };
+        self.draftsman.as_mut().filter(|e| {
+            e.doc == i
+                && i < e.book.documents.len()
+                && e.creating.is_none()
+                && e.refreshing.is_none()
+        })
+    }
+    pub(in crate::desktop::ui) fn ensure_drawing(&mut self) {
+        let Tab::Drawing(i) = self.tab else { return };
+        if let Some(e) = &self.draftsman
+            && (e.busy() || e.original != e.book || (e.doc == i && e.revision == self.revision))
+        {
+            return;
+        }
+        let Some(mut e) = self.publication(Mode::Drawing) else {
+            return;
+        };
+        if let Some(d) = e.book.documents.get(i) {
+            e.doc = i;
+            e.editable = true;
+            if let Some(old) = &self.draftsman
+                && old.doc == i
+            {
+                e.index = old.index.min(d.sheets.len() - 1);
+                e.zoom = old.zoom;
+            }
+            self.draftsman = Some(e);
+        } else {
+            self.draftsman = None;
+            self.documents.tabs.retain(|tab| *tab != Tab::Drawing(i));
+            self.select_tab(Tab::OutputJob);
+        }
+    }
+    pub(in crate::desktop::ui) fn flush_drawing(&mut self) -> bool {
+        let Some(mut e) = self.draftsman.take() else {
+            return true;
+        };
+        let ok = if e.busy() {
+            self.status = "Wait for the drawing task to finish".into();
+            false
+        } else if e.book == e.original {
+            true
+        } else if e.revision != self.revision {
+            self.status = "Project changed. Reload the drawing before continuing.".into();
+            false
+        } else if let Err(err) = e.book.check() {
+            self.status = err.to_string();
+            false
+        } else if self.execute_result(Command::SetDocumentation {
+            book: serde_json::json!(e.book),
+        }) {
+            e.original = e.book.clone();
+            e.revision = self.revision;
+            e.error.clear();
+            true
+        } else {
+            false
+        };
+        if !ok {
+            e.error = self.status.clone();
+        }
+        self.draftsman = Some(e);
+        ok
+    }
+    fn new_document(&mut self, ctx: &egui::Context, mut choice: usize) {
+        let mut create = false;
+        let mut cancel = false;
+        let dialog = surface::dialog(ctx, "new_draftsman").show(ctx, |ui| {
+            ui.heading("New Document");
+            if let Some(s) = &self.state {
+                ui.label(format!("Project   {}", s.manifest.name));
+            }
+            ui.label(format!("Source   {}", self.document_name(Tab::Pcb)));
+            ui.separator();
+            ui.strong("Document template");
+            ui.radio_value(&mut choice, 0, "[Default]   Blank A4");
+            ui.radio_value(
+                &mut choice,
+                1,
+                "Board documentation   ·   Fabrication and assembly",
+            );
+            ui.radio_value(&mut choice, 2, "Local template…");
+            ui.separator();
+            ui.horizontal(|ui| {
+                create = ui.button("OK").clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter));
+                cancel = ui.button("Cancel").clicked();
+            });
+        });
+        if cancel || dialog.should_close() {
+            self.new_drawing = None;
+            return;
+        }
+        self.new_drawing = Some(choice);
+        if !create || !self.flush_drawing() {
+            return;
+        }
+        let Some(mut e) = self.publication(Mode::Drawing) else {
+            return;
+        };
+        let s = e.source.clone();
+        let number = e.book.documents.len() + 1;
+        e.creating = Some(match choice {
+            1 => rendering::standard(s),
+            2 => {
+                let Some(path) = rfd::FileDialog::new()
+                    .add_filter("Drawing template", &["edadtemplate"])
+                    .pick_file()
+                else {
+                    return;
+                };
+                Job::start(move || Drawing::from_template(&s, &std::fs::read(path)?))
+            }
+            _ => Job::start(move || Ok(Drawing::new(&s, &format!("Drawing{number}")))),
+        });
+        e.editable = true;
+        self.draftsman = Some(e);
+        self.new_drawing = None;
+    }
+    pub(in crate::desktop::ui) fn drawing_frame(&mut self, ctx: &egui::Context) {
+        if let Some(choice) = self.new_drawing {
+            self.new_document(ctx, choice);
+        }
+        if let Some(e) = &mut self.draftsman {
+            let creating = e.creating.is_some();
+            e.poll_jobs(ctx);
+            if creating {
+                if e.creating.is_some() {
+                    surface::dialog(ctx, "draft_wait")
+                        .show(ctx, |ui| rendering::loading(ui, "Preparing drawing…"));
+                    return;
+                }
+                if e.book == e.original || !self.flush_drawing() {
+                    if let Some(failed) = self.draftsman.take() {
+                        self.status = failed.error;
+                    }
+                    return;
+                }
+                let i = self.draftsman.as_ref().unwrap().doc;
+                self.select_tab(Tab::Drawing(i));
+                ctx.request_repaint();
+            } else if !e.busy()
+                && e.drag.is_none()
+                && e.book != e.original
+                && !ctx.text_edit_focused()
+                && !ctx.input(|i| i.pointer.any_down())
+            {
+                self.flush_drawing();
+            }
+        }
+    }
+    pub(in crate::desktop::ui) fn drawing_keys(&mut self, ui: &mut Ui) {
+        if ui.ctx().text_edit_focused()
+            || egui::Popup::is_any_open(ui.ctx())
+            || self.new_drawing.is_some()
+            || !ui.memory(|m| m.is_above_modal_layer(ui.layer_id()))
+        {
+            return;
+        }
+        use egui::{Key, Modifiers};
+        for (key, redo) in [(Key::Z, false), (Key::Y, true)] {
+            if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, key)) && self.flush_drawing() {
+                self.change_history(redo);
+                return;
+            }
+        }
+        let Some(e) = self.active_drawing() else {
+            return;
+        };
+        if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+            if let (Some(at), Some(i)) = (e.drag, e.selected) {
+                e.book.documents[e.doc].sheets[e.index].items[i].at = at;
+            }
+            e.clear_selection();
+        }
+        if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Delete))
+            && let Some(i) = e.selected
+        {
+            e.book.documents[e.doc].sheets[e.index].items.remove(i);
+            e.clear_selection();
+        }
+        if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::PageDown)) {
+            e.zoom = 1.;
+        }
+        for (k, m) in [(Key::PageUp, 1.25), (Key::PageDown, 0.8)] {
+            if ui.input_mut(|i| i.consume_key(Modifiers::NONE, k)) {
+                e.zoom = (e.zoom * m).clamp(1., 4.);
+            }
+        }
+    }
+    pub(in crate::desktop::ui) fn draftsman_canvas(&mut self, ui: &mut Ui) {
+        self.ensure_drawing();
+        let rev = self.revision;
+        let Some(e) = self.active_drawing() else {
+            rendering::loading(ui, "Preparing drawing…");
+            return;
+        };
+        if !e.error.is_empty() || e.revision != rev {
+            let mut revert = false;
+            ui.horizontal_wrapped(|ui| {
+                ui.label(&e.error);
+                if e.original != e.book {
+                    revert = ui.button("Discard pending edit").clicked();
+                }
+            });
+            if revert {
+                self.draftsman = None;
+                return;
+            }
+            if e.revision != rev {
+                return;
+            }
+        }
+        if e.output.is_some() {
+            rendering::loading(ui, "Exporting drawing…");
+        }
+        let mut properties = false;
+        ui.horizontal_wrapped(|ui| {
+            ui.menu_button("Place", |ui| e.place_menu(ui));
+            properties = ui.button("Properties").clicked();
+            e.zoom_bar(ui);
+            e.pager(ui);
+        });
+        if let Some(k) = e.placing {
+            ui.label(format!(
+                "Place {k:?} · Click or Enter to place · Right-click or Esc to finish"
+            ));
+        }
+        let size = egui::vec2(
+            ui.available_width().max(100.),
+            (ui.available_height() - 35.).max(90.),
+        );
+        e.canvas(ui, size);
+        if properties
+            || (ui.rect_contains_pointer(ui.min_rect())
+                && ui.input(|i| {
+                    i.pointer
+                        .button_double_clicked(egui::PointerButton::Primary)
+                }))
+        {
+            self.reveal(PanelTab::Properties);
+        }
+    }
+}
+impl Editor {
+    fn busy(&self) -> bool {
+        self.creating.is_some() || self.refreshing.is_some() || self.output.is_some()
+    }
+    pub(in crate::desktop::ui) fn export(&mut self) {
+        if !self.busy() {
+            self.publish(None);
+        }
+    }
+    pub(in crate::desktop::ui) fn tools(&mut self, ui: &mut Ui) {
+        if ui.button("Import Changes From PCB").clicked() {
+            self.refreshing = Some(Self::refresh_job(
+                self.source.clone(),
+                self.book.documents[self.doc].clone(),
+            ));
+            ui.close();
+        }
+        if ui.button("Add New Sheet").clicked() {
+            self.insert_sheet();
+            ui.close();
+        }
+        if ui
+            .add_enabled(
+                self.book.documents[self.doc].sheets.len() > 1,
+                egui::Button::new("Remove Sheet"),
+            )
+            .clicked()
+        {
+            let sheets = &mut self.book.documents[self.doc].sheets;
+            sheets.remove(self.index);
+            self.index = self.index.min(sheets.len() - 1);
+            self.clear_selection();
+            ui.close();
+        }
+        if ui.button("Save as Template…").clicked() {
+            self.error = properties::template_save(&self.book.documents[self.doc])
+                .unwrap_or_else(|e| e.to_string());
+            ui.close();
+        }
+    }
+    fn insert_sheet(&mut self) {
+        let sheets = &mut self.book.documents[self.doc].sheets;
+        let mut sh = DrawingSheet::blank(&format!("Sheet {}", sheets.len() + 1));
+        sh.size = sheets[self.index].size;
+        self.index += 1;
+        sheets.insert(self.index, sh);
+        self.clear_selection();
+    }
+    pub(in crate::desktop::ui) fn view_menu(&mut self, ui: &mut Ui) {
+        for (label, key, multiplier) in [
+            ("Zoom In", "PgUp", 1.25),
+            ("Zoom Out", "PgDn", 0.8),
+            ("Fit Document", "Ctrl+PgDn", 0.),
+        ] {
+            if ui
+                .add(egui::Button::new(label).shortcut_text(key))
+                .clicked()
+            {
+                self.zoom = (self.zoom * multiplier).clamp(1., 4.);
+                ui.close();
+            }
+        }
+        ui.separator();
+    }
+    fn place_command(&mut self, ui: &mut Ui, k: Kind, label: &str) {
+        if ui.button(label).clicked() {
+            self.clear_selection();
+            self.placing = Some(k);
+            ui.close();
+        }
+    }
+    pub(in crate::desktop::ui) fn place_menu(&mut self, ui: &mut Ui) {
+        use Kind::*;
+        self.place_command(ui, Assembly, "Board Assembly View");
+        self.place_command(ui, Fabrication, "Board Fabrication View");
+        ui.menu_button("Additional Views", |ui| {
+            self.place_command(ui, Section, "Board Section View");
+            self.place_command(ui, Detail, "Board Detail View");
+            self.place_command(ui, Drill, "Drill Drawing View");
+            self.place_command(ui, Isometric, "Board Isometric View");
+            self.place_command(ui, Profile, "Board Profile");
+        });
+        self.place_command(ui, Stack, "Layer Stack Legend");
+        ui.separator();
+        self.place_command(ui, Horizontal, "Linear Dimension");
+        self.place_command(ui, Vertical, "Vertical Dimension");
+        self.place_command(ui, Aligned, "Aligned Dimension");
+        self.place_command(ui, Radius, "Radial Dimension");
+        self.place_command(ui, Diameter, "Diametral Dimension");
+        self.place_command(ui, Angular, "Angular Dimension");
+        self.place_command(ui, Ordinate, "Ordinate Dimension");
+        ui.menu_button("Annotations", |ui| {
+            self.place_command(ui, Leader, "Callout");
+            self.place_command(ui, Balloon, "BOM Balloon");
+            self.place_command(ui, Center, "Center Mark");
+            self.place_command(ui, Note, "Note");
+        });
+        ui.separator();
+        self.place_command(ui, Bom, "Bill Of Materials");
+        self.place_command(ui, DrillTable, "Drill Table");
+        self.place_command(ui, Custom, "Table");
+        self.place_command(ui, Variants, "Variants");
+        self.place_command(ui, Revisions, "Revisions");
+    }
+    fn place(&mut self, k: Kind, at: [f64; 2]) {
+        let sh = &mut self.book.documents[self.doc].sheets[self.index];
+        let mut o = Object::new(k, at);
+        if k.targets() > 0 {
+            o.view = sh.items.iter().find(|v| v.kind.planar()).map(|v| v.id);
+            o.anchors = ["TL", if k == Kind::Vertical { "BL" } else { "TR" }, "BR"]
+                .into_iter()
+                .take(k.targets())
+                .map(String::from)
+                .collect();
+        }
+        self.selected = Some(sh.items.len());
+        sh.items.push(o);
+        if k.planar() || matches!(k, Kind::Stack | Kind::Isometric | Kind::Section) {
+            self.placing = None;
+        }
+    }
+    pub(super) fn interactive(&mut self, ui: &mut Ui, r: &egui::Response, z: f32) -> bool {
+        if let Some(k) = self.placing {
+            if r.secondary_clicked() {
+                self.placing = None;
+                return true;
+            }
+            if let Some(pos) = r.hover_pos() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+                let at = (pos - r.rect.min) / z;
+                let [w, h] = Object::new(k, [0., 0.]).size;
+                ui.painter().rect_stroke(
+                    Rect::from_min_size(pos, egui::vec2(w as f32, h as f32) * z),
+                    1.,
+                    egui::Stroke::new(1., Color32::BLUE),
+                    egui::StrokeKind::Outside,
+                );
+                if r.clicked()
+                    || ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter))
+                {
+                    self.place(k, [at.x as f64, at.y as f64]);
+                }
+            }
+            return true;
+        }
+        if self.pick.is_none() {
+            r.context_menu(|ui| {
+                ui.menu_button("Place", |ui| self.place_menu(ui));
+                self.tools(ui);
+            });
+            if r.context_menu_opened() {
+                return true;
+            }
+        }
+        false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn project() -> (tempfile::TempDir, DesktopApp) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("drawing.edaproj");
+        let s = eda_engine::fixture::power_io();
+        eda_format::project_io::save_all(&path, &s).unwrap();
+        let host = Host::start(&path, SessionMode::Visible).unwrap();
+        let mut app = DesktopApp::new(Client::attach(&path).unwrap(), Some(host));
+        let mut book = Book {
+            documents: vec![Drawing::new(&s, "First"), Drawing::new(&s, "Second")],
+            ..Default::default()
+        };
+        book.board.mirror = true;
+        assert!(app.execute_result(Command::SetDocumentation {
+            book: serde_json::json!(book)
+        }));
+        app.select_tab(Tab::Drawing(1));
+        (dir, app)
+    }
+    #[test]
+    fn active_drawing_print_is_a_read_only_snapshot_and_save_reopens() {
+        let (dir, mut app) = project();
+        let editor = app.active_drawing().unwrap();
+        editor.insert_sheet();
+        editor.place(Kind::Assembly, [23., 35.]);
+        app.print_active();
+        let preview = app.publisher.as_mut().unwrap();
+        assert_eq!(
+            (preview.mode, preview.doc, preview.index),
+            (Mode::Drawing, 1, 1)
+        );
+        assert!(!preview.editable && !preview.job);
+        preview.index = 0;
+        preview.range = Some((1, 1));
+        assert_eq!(app.active_drawing().unwrap().index, 1);
+        app.save_tab(Tab::Drawing(1));
+        let reopened =
+            eda_format::project_io::load_project(&dir.path().join("drawing.edaproj")).unwrap();
+        let book = Book::read(&reopened).unwrap();
+        assert_eq!(book.documents[0].sheets.len(), 1);
+        assert_eq!(book.documents[1].sheets[1].items[0].at, [23., 35.]);
+        assert!(!book.drawing_pdf);
+        app.select_tab(Tab::Pcb);
+        app.print_active();
+        let preview = app.publisher.as_mut().unwrap();
+        assert_eq!(preview.mode, Mode::Board);
+        assert!(book.board.mirror);
+        assert!(!preview.book.board.mirror);
+        preview.book.board_pdf = true;
+        assert!(app.can_leave_publication());
+        assert_eq!(Book::read(app.state.as_ref().unwrap()).unwrap(), book);
+    }
+    #[test]
+    fn insert_after_current_inherits_paper_and_invalid_edit_cannot_leave() {
+        let (_dir, mut app) = project();
+        let e = app.active_drawing().unwrap();
+        e.book.documents[1].sheets[0].size = [210., 297.];
+        e.insert_sheet();
+        e.book.documents[1].sheets[1].name = "Last".into();
+        e.index = 0;
+        e.insert_sheet();
+        let doc = &mut e.book.documents[1];
+        assert_eq!(doc.sheets[1].size, [210., 297.]);
+        assert_eq!(doc.sheets[2].name, "Last");
+        doc.title.clear();
+        app.select_tab(Tab::Pcb);
+        assert_eq!(app.tab, Tab::Drawing(1));
+        app.active_drawing().unwrap().book.documents[1].title = "Revised".into();
+        assert!(app.flush_drawing());
+        app.change_history(false);
+        app.ensure_drawing();
+        assert_eq!(app.drawing_title(1), "Second");
+        app.change_history(true);
+        app.ensure_drawing();
+        assert_eq!(app.drawing_title(1), "Revised");
+        app.remove_drawing(0);
+        assert_eq!(app.tab, Tab::OutputJob);
+        assert_eq!(app.drawing_title(0), "Revised");
+        assert!(!app.documents.tabs.contains(&Tab::Drawing(1)));
+    }
+}

@@ -1,4 +1,4 @@
-//! Print confirmation belongs to the preview window. Printer settings are
+//! Printer selection in the Print dialog. Printer settings are
 //! local to this machine and never become part of a portable Output Job.
 use super::*;
 
@@ -91,8 +91,8 @@ impl Request {
         ))
     }
 }
-pub(super) struct Dialog {
-    request: Request,
+pub(super) struct Printer {
+    pub(super) request: Request,
     #[cfg(unix)]
     queues: Queues,
     #[cfg(unix)]
@@ -100,7 +100,7 @@ pub(super) struct Dialog {
     #[cfg(unix)]
     error: String,
 }
-impl Dialog {
+impl Printer {
     pub(super) fn open() -> Self {
         Self {
             #[cfg(unix)]
@@ -119,12 +119,12 @@ impl Dialog {
         }
     }
     #[cfg(not(unix))]
-    fn settings(&mut self, ui: &mut Ui) -> bool {
+    pub(super) fn settings(&mut self, ui: &mut Ui) -> bool {
         ui.label("Save the PDF, then choose Print in the viewer to select a printer and copies.");
         true
     }
     #[cfg(unix)]
-    fn settings(&mut self, ui: &mut Ui) -> bool {
+    pub(super) fn settings(&mut self, ui: &mut Ui) -> bool {
         if let Some(job) = &self.search
             && let Some(result) = job.poll(ui.ctx())
         {
@@ -148,7 +148,7 @@ impl Dialog {
                 rendering::loading(ui, "Looking for printers…");
             } else {
                 egui::ComboBox::from_id_salt("printer_queue")
-                    .width(305.)
+                    .width(138.)
                     .selected_text(if self.request.queue.is_empty() {
                         "Choose a printer…"
                     } else {
@@ -178,57 +178,6 @@ impl Dialog {
         self.search.is_none() && self.queues.names.contains(&self.request.queue)
     }
 }
-impl Editor {
-    pub(super) fn print_dialog(&mut self, ctx: &egui::Context) {
-        let Some(mut dialog) = self.print.take() else {
-            return;
-        };
-        let (name, count) = match self.mode {
-            Mode::Board => ("PCB", 1),
-            Mode::Schematic => (
-                "Schematic",
-                if self.book.schematic.sheets.is_empty() {
-                    self.source.schematic.sheets.len()
-                } else {
-                    self.book.schematic.sheets.len()
-                },
-            ),
-            Mode::Drawing => {
-                let d = &self.book.documents[self.doc];
-                (d.title.as_str(), d.sheets.len())
-            }
-        };
-        let mut send = false;
-        let response = surface::dialog(ctx, "print_destination").show(ctx, |ui| {
-            surface::title(ui, "Print", surface::Size::Review);
-            ui.strong(format!(
-                "{name} · {count} selected page{}",
-                if count == 1 { "" } else { "s" }
-            ));
-            let ready = dialog.settings(ui);
-            ui.separator();
-            ui.horizontal(|ui| {
-                let label = if cfg!(unix) {
-                    "Print"
-                } else {
-                    "Save and Open PDF…"
-                };
-                send = ui
-                    .add_enabled(ready && count > 0, egui::Button::new(label))
-                    .clicked();
-                if ui.button("Cancel").clicked() {
-                    ui.close();
-                }
-            });
-        });
-        if send {
-            self.publish(Some(dialog.request));
-        } else if !response.should_close() {
-            self.print = Some(dialog);
-        }
-    }
-}
-
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;

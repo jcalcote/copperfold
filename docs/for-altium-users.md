@@ -93,13 +93,13 @@ Open **fabrication.edaoutjob**, confirm the assembly variant and choose **Genera
 
 ## Print and prepare drawings in 0.9.0 development builds
 
-The 0.8.0 download generates assembly SVGs. In a 0.9.0 development build, press **Ctrl+P** on a schematic, choose **All Pages** and use **Export PDF…**. For a physical board print, choose **PCB**, select layers, choose **1:1** and check the printer driver for additional scaling.
+The 0.8.0 download generates assembly SVGs. In a 0.9.0 development build, press **Ctrl+P** on a schematic, choose **All Pages** and use **Export PDF…**. For a physical board print, open the PCB first, press **Ctrl+P**, select layers, choose **1:1** and check the printer driver for additional scaling.
 
-Drag the Print & Draftsman title bar to move the window to another monitor. Click a sheet name to preview it. Use the checkboxes to include or exclude sheets. Editing the source invalidates the open preview. Apply any drawing edits before changing the source because Reload discards unapplied changes.
+Move the Print window by its title bar. Click a sheet name to preview it. Schematic checkboxes change which sheets print. A drawing offers all pages or a page range. On CUPS systems, select the destination and copies before clicking **Print**. Windows uses a PDF viewer. Changing the source invalidates the preview. Reload resets temporary choices.
 
-Choose **File → New → Draftsman Document** to start with fabrication, assembly and parts sheets. Select a view on paper or an item in the list to edit it. Use **Place** to add a dimension and **Pick feature** to attach it. Check the preview after **Tools → Import Changes From PCB**. Replace broken references before publishing.
+Choose **File → New → Draftsman Document**. Select **[Default]** for blank A4 or **Board documentation** for fabrication, assembly and parts sheets. Double-click a drawing under **Source Documents** to reopen its tab. Use **Place → Board Assembly View**, then click on paper. Edit the view in **Properties**. To dimension it, place a dimension and use **Pick feature** to attach it. Check **Tools → Import Changes From PCB** after edits. Replace broken references before publishing.
 
-**Apply to Job** and **Save All** store drawings in the Output Job. Reopen by double-clicking a title under **Documentation**. Direct export writes the active drawing. To include all drawings in the manufacturing package enable drawing output in the job. Check crowded labels, drill keys and continued table ranges manually.
+**Ctrl+S** on a drawing saves the shared Output Job file, including other drawings. **File → Export to PDF** writes the active drawing. To include all drawings in the manufacturing package enable Draftsman PDF in the job. Check crowded labels, drill keys and continued table ranges manually.
 
 ## Work with others
 

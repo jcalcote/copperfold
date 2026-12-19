@@ -212,7 +212,6 @@ impl Editor {
                     self.book.documents.push(d);
                 }
                 Err(e) => {
-                    self.mode = Mode::Board;
                     self.error = e.to_string();
                 }
             }
@@ -259,6 +258,7 @@ impl Editor {
             path.set_extension("pdf");
             Some(path)
         };
+        let range = self.range;
         let (s, mode, book, doc) = (self.source.clone(), self.mode, self.book.clone(), self.doc);
         self.error.clear();
         self.output = Some(Job::start(move || {
@@ -267,9 +267,12 @@ impl Editor {
                 Mode::Board => pubdoc::pages(&s, "pcb", &book.board)?,
                 Mode::Drawing => {
                     let d = &book.documents[doc];
-                    (0..d.sheets.len())
-                        .map(|i| d.render(&s, i))
-                        .collect::<Result<Vec<_>>>()?
+                    {
+                        let (a, b) = range.unwrap_or((1, d.sheets.len()));
+                        a - 1..b
+                    }
+                    .map(|i| d.render(&s, i))
+                    .collect::<Result<Vec<_>>>()?
                 }
             };
             if let Some(path) = path {

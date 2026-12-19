@@ -55,7 +55,7 @@ impl DesktopApp {
                 .map_or(s.schematic.id, |sch| sch.id),
             Tab::Child(id) => id,
             Tab::Pcb => s.pcb.id,
-            Tab::OutputJob => s.output_job.id,
+            Tab::OutputJob | Tab::Drawing(_) => s.output_job.id,
         })
     }
 
@@ -89,6 +89,12 @@ impl DesktopApp {
             self.select_tab(tab);
         }
         row.context_menu(|ui| {
+            if let Tab::Drawing(i) = tab
+                && ui.button("Remove from Project").clicked()
+            {
+                self.remove_drawing(i);
+                ui.close();
+            }
             ui.menu_button("History & Version Control", |ui| self.git.menu(ui));
             if ui.button("Open").clicked() {
                 self.select_tab(tab);
@@ -133,6 +139,9 @@ impl DesktopApp {
     }
 
     pub(super) fn start_close(&mut self, ctx: &egui::Context, target: CloseTarget) {
+        if !self.flush_drawing() {
+            return;
+        }
         if !matches!(target, CloseTarget::Tab(_)) && !self.can_leave_publication() {
             return;
         }

@@ -156,7 +156,11 @@ impl DesktopApp {
         );
     }
     fn active_canvas(&mut self, ui: &mut egui::Ui) {
-        if self.tab != Tab::OutputJob {
+        if matches!(self.tab, Tab::Drawing(_)) {
+            self.draftsman_canvas(ui);
+            return;
+        }
+        if self.tab.is_design() {
             let canvas = ui.available_rect_before_wrap();
             egui::Area::new(egui::Id::unique("active_bar"))
                 .order(egui::Order::Middle)
@@ -175,7 +179,7 @@ impl DesktopApp {
 
 impl DesktopApp {
     pub(super) fn split_menu(&mut self, ui: &mut egui::Ui, tab: Tab) {
-        if tab != Tab::OutputJob {
+        if tab.is_design() {
             for (name, vertical) in [("Split Vertical", true), ("Split Horizontal", false)] {
                 if ui.button(name).clicked() {
                     for doc in [Tab::Schematic, Tab::Pcb] {
@@ -208,7 +212,7 @@ impl DesktopApp {
 
     pub(super) fn split_visible(&self) -> bool {
         self.panes.vertical.is_some()
-            && self.tab != Tab::OutputJob
+            && self.tab.is_design()
             && [self.sheet_pane_tab(), Tab::Pcb]
                 .iter()
                 .all(|t| self.documents.tabs.contains(t))
@@ -384,7 +388,7 @@ impl DesktopApp {
         ui.horizontal(|ui| {
             for tab in self.documents.tabs.clone().into_iter().filter(|t| {
                 pane.is_none_or(|p| {
-                    *t == p || (p.is_schematic() && (*t == Tab::OutputJob || t.is_schematic()))
+                    *t == p || (p.is_schematic() && (!t.is_design() || t.is_schematic()))
                 })
             }) {
                 let name = self.document_label(tab);
@@ -401,7 +405,7 @@ impl DesktopApp {
                     self.start_close(ui.ctx(), CloseTarget::Tab(tab));
                 }
             }
-            if self.tab != Tab::OutputJob && pane.is_none_or(|p| p == self.tab) {
+            if self.tab.is_design() && pane.is_none_or(|p| p == self.tab) {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.button("Fit").on_hover_text("Fit Document").clicked() {
                         self.fit_view = Some(FitTarget::Document);
