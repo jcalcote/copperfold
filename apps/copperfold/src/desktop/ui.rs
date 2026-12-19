@@ -6191,16 +6191,13 @@ impl eframe::App for DesktopApp {
             && !self.closing()
             && self.preferences_dialog.draft.is_none()
         {
-            if self.publisher.is_none()
-                && !self.documents.tabs.is_empty()
+            if !self.documents.tabs.is_empty()
                 && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::P))
             {
                 self.print_active();
             }
-            if self.publisher.is_none() {
-                self.document_keys(ui);
-            }
-            if self.publisher.is_none() && !self.documents.tabs.is_empty() && !self.closing() {
+            self.document_keys(ui);
+            if !self.documents.tabs.is_empty() && !self.closing() {
                 self.editor_keys(ui);
             }
         }

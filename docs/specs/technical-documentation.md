@@ -35,7 +35,7 @@ Without a profile the CLI and MCP use job settings. An explicit JSON profile rep
 
 ## Limits and verification
 
-Native one-board drawing documents use a modal editor. Independent drawing files, managed template libraries, per-channel compiled prints, unconstrained view rotations, full GD&T, arbitrary section planes, collision-free annotation layout, full font coverage and driver-specific page setup remain open. Review text spacing and graphics in the PDF, particularly imported symbols and dense drill maps. Reproduce the independent page and reflection checks with `python3 scripts/verify_prints.py` after a debug build with Poppler tools and Pillow installed.
+Native one-board drawing documents share a [detached workspace](design-environment.md#window-policy) with print preview. Independent drawing files, managed template libraries, per-channel compiled prints, unconstrained view rotations, full GD&T, arbitrary section planes, collision-free annotation layout, full font coverage and driver-specific page setup remain open. Review text spacing and graphics in the PDF, particularly imported symbols and dense drill maps. Reproduce the independent page and reflection checks with `python3 scripts/verify_prints.py` after a debug build with Poppler tools and Pillow installed.
 
 ## Background rendering
 

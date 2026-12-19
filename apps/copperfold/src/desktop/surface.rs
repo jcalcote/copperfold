@@ -13,18 +13,55 @@ pub(super) fn panel<'a>(title: impl Into<String>) -> Window<'a> {
 pub(super) fn dialog(ctx: &Context, id: &'static str) -> Modal {
     Modal::new(Id::unique(id)).frame(Frame::window(&ctx.global_style()).inner_margin(10))
 }
+/// A detached design workspace shares the owner session but has its own OS
+/// title bar, keyboard focus and monitor. Its owner decides whether to close.
+pub(super) fn workspace(
+    ctx: &Context,
+    id: &str,
+    title: &str,
+    focus: bool,
+    mut contents: impl FnMut(&mut Ui),
+) -> bool {
+    let viewport = egui::ViewportId::from_hash_of(id);
+    let mut close = false;
+    ctx.show_viewport_immediate(
+        viewport,
+        egui::ViewportBuilder::default()
+            .with_title(title)
+            .with_inner_size([1080., 720.])
+            .with_min_inner_size([740., 520.])
+            .with_resizable(true),
+        |root, class| {
+            if class != egui::ViewportClass::EmbeddedWindow {
+                if focus {
+                    root.ctx().send_viewport_cmd(egui::ViewportCommand::Focus);
+                }
+                if root.input(|i| i.viewport().close_requested()) {
+                    root.ctx()
+                        .send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                    close = true;
+                }
+            }
+            let popup = egui::Popup::is_any_open(root.ctx());
+            egui::CentralPanel::default().show(root, |ui| contents(ui));
+            if !popup && root.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+            {
+                close = true;
+            }
+        },
+    );
+    close
+}
 pub(super) enum Size {
     Form,
     Review,
-    Workspace,
 }
 impl Size {
     fn bounds(self, available: Vec2) -> Vec2 {
         let usable = (available - Vec2::new(52., 62.)).max(Vec2::splat(1.));
-        let width = match self {
+        let width: f32 = match self {
             Self::Form => 360.,
             Self::Review => 560.,
-            Self::Workspace => usable.x,
         };
         Vec2::new(width.min(usable.x), usable.y)
     }
@@ -50,7 +87,7 @@ mod tests {
     use super::*;
     #[test]
     fn dialog_width_is_limited_by_work_area() {
-        for size in [Size::Form, Size::Review, Size::Workspace] {
+        for size in [Size::Form, Size::Review] {
             let bounds = size.bounds(Vec2::new(350., 440.));
             assert!(bounds.x <= 300. && bounds.y <= 400.);
         }
@@ -66,7 +103,12 @@ mod tests {
                     && p.file_name().unwrap() != "surface.rs"
                 {
                     let body = std::fs::read_to_string(&p).unwrap();
-                    for pattern in ["Window::new(", "Modal::new("] {
+                    for pattern in [
+                        "Window::new(",
+                        "Modal::new(",
+                        ".show_viewport_immediate(",
+                        ".show_viewport_deferred(",
+                    ] {
                         assert!(
                             !body.contains(pattern),
                             "Use desktop::surface in {}",

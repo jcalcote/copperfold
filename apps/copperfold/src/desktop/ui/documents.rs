@@ -133,6 +133,9 @@ impl DesktopApp {
     }
 
     pub(super) fn start_close(&mut self, ctx: &egui::Context, target: CloseTarget) {
+        if !matches!(target, CloseTarget::Tab(_)) && !self.can_leave_publication() {
+            return;
+        }
         if self.documents.review.is_some() || !self.finish_label_name() {
             return;
         }

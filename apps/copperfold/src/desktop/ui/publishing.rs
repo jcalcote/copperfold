@@ -19,6 +19,7 @@ pub(super) enum Mode {
 }
 pub(super) struct Editor {
     source: Arc<ProjectState>,
+    focus: bool,
     revision: Option<ProjectRevision>,
     mode: Mode,
     book: Book,
@@ -48,6 +49,10 @@ struct Preview {
 }
 impl DesktopApp {
     pub(super) fn print_active(&mut self) {
+        if let Some(editor) = &mut self.publisher {
+            editor.focus = true;
+            return;
+        }
         let mode = match self.tab {
             Tab::Pcb => Mode::Board,
             Tab::OutputJob => Mode::Drawing,
@@ -65,6 +70,17 @@ impl DesktopApp {
         }
     }
     pub(super) fn open_publication(&mut self, mode: Mode, new: bool) {
+        if let Some(editor) = &mut self.publisher {
+            editor.focus = true;
+            if editor.creating.is_none() && editor.refreshing.is_none() {
+                editor.reset();
+                editor.mode = mode;
+                if new || mode == Mode::Drawing && editor.book.documents.is_empty() {
+                    editor.creating = Some(rendering::standard(editor.source.clone()));
+                }
+            }
+            return;
+        }
         let Some(state) = self.state.as_ref() else {
             return;
         };
@@ -90,6 +106,7 @@ impl DesktopApp {
             refreshing: None,
             output: None,
             source,
+            focus: true,
             revision: self.revision,
             mode,
             original,
@@ -129,7 +146,10 @@ impl DesktopApp {
                             .double_clicked()
                         {
                             self.open_publication(Mode::Drawing, false);
-                            if let Some(e) = &mut self.publisher {
+                            if let Some(e) = &mut self.publisher
+                                && i < e.book.documents.len()
+                                && e.refreshing.is_none()
+                            {
                                 e.doc = i;
                             }
                         }
@@ -171,6 +191,23 @@ impl DesktopApp {
             });
         }
     }
+    pub(super) fn can_leave_publication(&mut self) -> bool {
+        if let Some(editor) = &mut self.publisher
+            && (editor.book != editor.original
+                || editor.output.is_some()
+                || editor.creating.is_some()
+                || editor.refreshing.is_some())
+        {
+            editor.focus = true;
+            editor.confirm = editor.book != editor.original;
+            self.status =
+                "Finish or discard the open print and drawing draft before leaving the project."
+                    .into();
+            return false;
+        }
+        self.publisher = None;
+        true
+    }
     pub(super) fn publication_window(&mut self, ctx: &egui::Context) {
         let Some(mut e) = self.publisher.take() else {
             return;
@@ -181,9 +218,13 @@ impl DesktopApp {
         e.poll_jobs(ctx);
         let stale = e.revision != self.revision;
         let ready = !stale && e.refreshing.is_none() && e.creating.is_none() && e.output.is_none();
-        let modal =
-            surface::dialog(ctx, "drawing_workspace").show(ctx, |ui| {
-                let size = surface::title(ui, "Print & Draftsman", surface::Size::Workspace);
+        let requested = surface::workspace(
+            ctx,
+            "drawing_workspace",
+            &format!("Print & Draftsman · {}", e.source.manifest.name),
+            std::mem::take(&mut e.focus),
+            |ui| {
+                let size = ui.available_size();
                 ui.horizontal_wrapped(|ui| {
                     for (mode, name) in [
                         (Mode::Schematic, "Schematic"),
@@ -231,6 +272,12 @@ impl DesktopApp {
                     {
                         apply = true;
                     }
+                    if ui
+                        .add_enabled(e.output.is_none(), egui::Button::new("Close"))
+                        .clicked()
+                    {
+                        close = true;
+                    }
                 });
                 if stale {
                     ui.horizontal(|ui| {
@@ -276,7 +323,7 @@ impl DesktopApp {
                     return;
                 }
                 ui.separator();
-                let height = (size.y - 135.).max(250.);
+                let height = (ui.available_height() - 8.).max(250.);
                 ui.horizontal_top(|ui| {
                     ui.allocate_ui_with_layout(
                         egui::vec2(305., height),
@@ -316,7 +363,8 @@ impl DesktopApp {
                         }
                     });
                 });
-            });
+            },
+        );
         if apply {
             let mut job = e.book.clone();
             if e.mode != Mode::Schematic
@@ -342,11 +390,13 @@ impl DesktopApp {
             self.open_publication(e.mode, false);
             return;
         }
-        if (close || modal.should_close()) && e.output.is_none() {
+        if (close || requested) && e.output.is_none() {
             if e.original == e.book {
+                ctx.request_repaint();
                 return;
             }
             e.confirm = true;
+            ctx.request_repaint();
         }
         self.publisher = Some(e);
     }
