@@ -567,6 +567,11 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         snap_grid_native: Option<i64>,
     },
+    SetSheetDrawing {
+        sheet_id: Id,
+        notes: Vec<eda_model::schematic::SymbolText>,
+        graphics: Vec<eda_model::schematic::SheetGraphic>,
+    },
     SetSchematicPage {
         sheet_id: Id,
         width_native: i64,
@@ -4050,6 +4055,28 @@ pub(crate) fn apply_with_options(
                 },
                 optimize_wires,
             )
+        }
+        Command::SetSheetDrawing {
+            sheet_id,
+            notes,
+            graphics,
+        } => {
+            if notes
+                .iter()
+                .any(|v| !v.valid() || v.value.trim().is_empty())
+                || graphics.iter().any(|g| !g.valid())
+            {
+                return Err(EngineError::InvalidGeometry);
+            }
+            let sheet = state
+                .schematic
+                .sheets
+                .iter_mut()
+                .find(|p| p.id == sheet_id)
+                .ok_or(EngineError::UnknownId)?;
+            sheet.notes = notes;
+            sheet.graphics = graphics;
+            Ok((vec![sheet_id], vec![state.schematic.id], vec![]))
         }
         Command::SetSchematicPage {
             sheet_id,

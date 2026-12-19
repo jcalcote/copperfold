@@ -61,6 +61,7 @@ fn optional_extensions_survive_model_edit_and_required_extensions_fail() {
         id: Id::new_v4(),
         revision: 0,
         sheets: vec![Sheet {
+            graphics: vec![],
             notes: vec![],
             buses: vec![],
             pairs: vec![],

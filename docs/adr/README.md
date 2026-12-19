@@ -74,3 +74,4 @@ Each dated ADR records a decision, its reason, consequences, and the specificati
 | [0068](0068-permanent-release-criterion.md) | Require a complete professional single-board workflow through manufacturing and subsequent revisions for 1.0. |
 | [0069](0069-library-update-review.md) | Review logical component updates and physical consequences across the entire project. |
 | [0070](0070-constraint-resolution.md) | Share physical rule resolution across the net grid and routing, preserve ECO review and keep waivers separate from raw checks. |
+| [0071](0071-schematic-reuse.md) | Separate shared schematic paths, portable copies and sheet presentation. |

@@ -12,6 +12,7 @@ fn empty_project() -> (ProjectState, Id, Id) {
         id: Id::new_v4(),
         revision: 0,
         sheets: vec![Sheet {
+            graphics: vec![],
             notes: vec![],
             buses: vec![],
             pairs: vec![],

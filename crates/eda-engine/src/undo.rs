@@ -127,6 +127,7 @@ impl Command {
             Self::PasteSchematicSelection { .. } => "Paste schematic selection",
             Self::TransformSchematicComponent { .. } => "Transform schematic component",
             Self::MoveSchematicComponent { .. } => "Move schematic component",
+            Self::SetSheetDrawing { .. } => "Edit sheet drawing",
             Self::SetSchematicPage { .. } => "Set schematic page",
             Self::SetSchematicGrid { .. } => "Set schematic grid",
             Self::DeleteSchematicSelection { .. } => "Delete schematic selection",

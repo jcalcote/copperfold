@@ -72,6 +72,7 @@ mod signal_tools;
 mod timing;
 use documents::{CloseTarget, Documents};
 mod alignment;
+mod drawing;
 mod drill_plots;
 mod pad_masks;
 mod panel_groups;
@@ -389,6 +390,7 @@ pub struct DesktopApp {
     views: layer_sets::LayerSets,
     preferences: preferences::Preferences,
     preferences_dialog: preferences::PreferencesDialog,
+    drawing: drawing::Editor,
     page_draft: Option<sheet_page::PageDraft>,
     schematic_camera: Option<Camera>,
     pcb_camera: Option<Camera>,
@@ -651,6 +653,7 @@ impl DesktopApp {
             clearance_visible: true,
             command_help: false,
             views: Default::default(),
+            drawing: Default::default(),
             page_draft: None,
             stack_ui: Default::default(),
             pcb_ui: PcbWorkspace::default(),
@@ -1084,6 +1087,7 @@ impl DesktopApp {
     }
 
     fn reset_editor_interaction(&mut self) {
+        self.drawing = Default::default();
         self.bus = None;
         self.harness = None;
         self.harness_dialog = None;
@@ -1636,6 +1640,7 @@ impl DesktopApp {
                         ui.close();
                     }
                     self.bus_menu(ui);
+                    self.drawing_menu(ui);
                     self.terminal_menu(ui);
                     self.power_menu(ui);
                     if ui.button("Net Label").clicked() {
@@ -3845,6 +3850,12 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                 self.paint_net_tool(ui, &response, &state, &view, color);
                 return;
             }
+            if self.documents.hierarchy.compiled.is_none()
+                && self.drawing_canvas(ui, &response, &view, &mut state)
+            {
+                self.paint_sheet(&ui.painter_at(rect), &state, &view, &Selection::default());
+                return;
+            }
             if self.documents.hierarchy.compiled.is_some() {
                 if let Some(view) = channel {
                     state.schematic = view;
@@ -3909,6 +3920,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                             ui.close();
                         }
                         self.bus_menu(ui);
+                        self.drawing_menu(ui);
                         self.power_menu(ui);
                         if ui.button("Net Label").clicked() {
                             self.bar_tool(Tool::Label);
@@ -6231,6 +6243,7 @@ impl eframe::App for DesktopApp {
         self.preferences_window(ui.ctx());
         self.styles_dialog(ui.ctx());
         self.recovery_dialog(ui.ctx());
+        self.text_dialog(ui.ctx());
         self.harness_dialog(ui.ctx());
         self.offset_dialog(ui.ctx());
         self.review_part_change(ui.ctx());
@@ -7544,6 +7557,7 @@ fn draw_schematic(
     let mut captions = Vec::new();
     let palette = Palette::get(painter);
     if let Some(sheet) = state.schematic.sheets.first() {
+        drawing::paint(painter, view, sheet);
         for note in &sheet.notes {
             super::symbol_art::draw_symbol_text(
                 painter,

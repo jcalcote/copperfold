@@ -43,6 +43,8 @@ pub struct Schematic {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Sheet {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub graphics: Vec<SheetGraphic>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<SymbolText>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub buses: Vec<Bus>,
@@ -1383,5 +1385,30 @@ impl Bus {
                     && p[0].x != p[1].x
                     && p[0].y != p[1].y
                     && p[0].x.abs_diff(p[1].x).abs_diff(p[0].y.abs_diff(p[1].y)) <= 1))
+    }
+}
+
+/// Decorative sheet geometry. These coordinates never enter the net graph.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DrawingKind {
+    Line,
+    Rectangle,
+    Ellipse,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SheetGraphic {
+    pub kind: DrawingKind,
+    pub start: Point,
+    pub end: Point,
+    pub width_um: u32,
+    pub color: Rgb,
+}
+impl SheetGraphic {
+    pub fn valid(self) -> bool {
+        (10..=5000).contains(&self.width_um)
+            && self.start != self.end
+            && (self.kind == DrawingKind::Line
+                || (self.start.x != self.end.x && self.start.y != self.end.y))
     }
 }

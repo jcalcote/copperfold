@@ -39,6 +39,22 @@ impl From<&Sheet> for PageFormat {
     }
 }
 impl PageFormat {
+    fn template(&self) -> Self {
+        let mut t = self.clone();
+        t.style.title.clear();
+        t.style.document_number.clear();
+        t.style.revision.clear();
+        t
+    }
+    fn apply_template(&mut self, mut style: Self) {
+        style.style.title.clone_from(&self.style.title);
+        style
+            .style
+            .document_number
+            .clone_from(&self.style.document_number);
+        style.style.revision.clone_from(&self.style.revision);
+        *self = style;
+    }
     pub fn valid(&self) -> bool {
         self.style.fits(self.width, self.height)
     }
@@ -168,6 +184,7 @@ pub(super) struct PageDraft {
 impl DesktopApp {
     pub(super) fn document_options(&mut self, ui: &mut egui::Ui, sheet: &Sheet) {
         ui.strong("Document Options");
+        self.drawing_controls(ui, sheet);
         ui.label("Page Options");
         let current = PageFormat::from(sheet);
         let d = self.page_draft.get_or_insert_with(|| PageDraft {
@@ -191,6 +208,41 @@ impl DesktopApp {
                 edited: current,
             };
         }
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("Load Template…").clicked()
+                && let Some(path) = rfd::FileDialog::new()
+                    .add_filter("Copperfold page template", &["edatemplate"])
+                    .pick_file()
+            {
+                match std::fs::read(path)
+                    .ok()
+                    .and_then(|b| serde_json::from_slice::<PageFormat>(&b).ok())
+                    .filter(PageFormat::valid)
+                {
+                    Some(style) => {
+                        d.edited.apply_template(style);
+                        self.status = "Template loaded · review then Apply Page Options".into();
+                    }
+                    None => self.status = "Cannot read a valid drawing sheet template".into(),
+                }
+            }
+            if ui
+                .add_enabled(d.edited.valid(), egui::Button::new("Save Template…"))
+                .clicked()
+                && let Some(path) = rfd::FileDialog::new()
+                    .set_file_name("Sheet.edatemplate")
+                    .save_file()
+            {
+                let template = d.edited.template();
+                self.status = match serde_json::to_vec_pretty(&template)
+                    .map_err(std::io::Error::other)
+                    .and_then(|data| std::fs::write(path, data))
+                {
+                    Ok(()) => "Saved sheet template".into(),
+                    Err(e) => e.to_string(),
+                };
+            }
+        });
         d.edited.controls(ui);
         if ui
             .add_enabled(
@@ -391,4 +443,23 @@ pub(super) fn draw(
             &format!("{} / {}", pagination.0, pagination.1),
         );
     }
+}
+
+#[test]
+fn template_keeps_destination_title_number_and_revision() {
+    let mut src = PageFormat::default();
+    src.style.title = "Source".into();
+    std::mem::swap(&mut src.width, &mut src.height);
+    let data = serde_json::to_string(&src.template()).unwrap();
+    assert!(!data.contains("Source"));
+    let mut dst = PageFormat::default();
+    dst.style.title = "Target".into();
+    dst.style.revision = "B".into();
+    dst.style.document_number = "11".into();
+    dst.apply_template(serde_json::from_str(&data).unwrap());
+    assert!(dst.valid());
+    assert_eq!(dst.width, src.width);
+    assert_eq!(dst.style.title, "Target");
+    assert_eq!(dst.style.revision, "B");
+    assert_eq!(dst.style.document_number, "11");
 }

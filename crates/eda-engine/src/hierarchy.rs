@@ -53,6 +53,7 @@ pub(crate) fn add_child(
     child.ports.clear();
     child.buses.clear();
     child.notes.clear();
+    child.graphics.clear();
     child.pairs.clear();
     child.net_colors.clear();
     let id = child.id;

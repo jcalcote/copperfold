@@ -1560,3 +1560,7 @@ Select +5V wire → Edit → Select → Physical Connection selected ten objects
 ### S8 · 2026-12-18
 
 [Public snippet workflow](../plans/0.8.0.md) · [Portable scope](schematic-reuse.md#s8--local-snippets). Linux Xvfb. Select Power IO R1, Edit → Design Reuse, name resistor and Save Selection. Close the source, open a different empty project, select resistor, Place Snippet and click the sheet. Save All. Fresh CLI ERC identified R? and its expected open pins. Engine test removes destination libraries first, checks footprint pin bindings, reuse, conflicts, undo and independent reopen. Panel menu, right-click entry and other platforms unverified.
+
+### S9 · 2026-12-18
+
+[Sheet presentation and sources](schematic-reuse.md#s9--sheet-presentation). Linux Xvfb, disposable Other project from S8. Place → Drawing Tools → Rectangle, click opposing corners around R?, Place → Text String, type Bias, select Bold and Place, click within the box, Save All, exit and reopen. Both marks visible after restart. Routed Power IO regression exercises three shapes, rotated text, zero-length rejection, independent native reopen, identical connectivity and ERC, empty ECO and undo. Page template unit test verifies destination identity after JSON round trip. Native file chooser, alternate menu, redraw, edit and cancellation interactions unverified.

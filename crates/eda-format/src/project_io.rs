@@ -292,6 +292,9 @@ pub fn validate_project(state: &ProjectState) -> Result<(), FormatError> {
                 unique(entry.id)?;
             }
         }
+        if item.graphics.iter().any(|g| !g.valid()) || item.notes.iter().any(|n| !n.valid()) {
+            return Err(FormatError::Invalid("Invalid sheet drawing".into()));
+        }
         for bus in &item.buses {
             unique(bus.id)?;
             if !bus.valid() || bus.sheet_id != item.id {
