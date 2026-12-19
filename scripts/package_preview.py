@@ -97,6 +97,10 @@ def main():
             shutil.copyfile(ROOT / license_name, stage / license_name)
         shutil.copyfile(ROOT / "fixtures/libraries/LibrePCB_Base.lplib/LICENSE.txt", stage / "LibrePCB-CC0.txt")
         shutil.copyfile(ROOT / "docs/for-altium-users.md", stage / "Copperfold for Altium users.md")
+        screenshots = stage / "images/desktop"
+        screenshots.mkdir(parents=True)
+        for image in ("constraint-grid.png", "applicable-rules.png"):
+            shutil.copyfile(ROOT / "docs/images/desktop" / image, screenshots / image)
         shutil.copyfile(ROOT / f"docs/releases/{version}.md", stage / "Release notes.md")
         subprocess.run([sys.executable, ROOT / "scripts/generic_catalog.py",
                         stage / "Generic Components.html"], check=True)
