@@ -72,7 +72,13 @@ impl DesktopApp {
         };
         format!(
             "{} · {}{} · {} · Shift+Space mode · Shift+E snap {} · Tab settings",
-            if self.bus.is_some() { "Bus" } else { "Wire" },
+            if self.harness.is_some() {
+                "Signal Harness"
+            } else if self.bus.is_some() {
+                "Bus"
+            } else {
+                "Wire"
+            },
             self.wire_mode.name(),
             sub,
             if self.path.is_empty() {

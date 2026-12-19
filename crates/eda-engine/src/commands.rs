@@ -584,6 +584,13 @@ pub enum Command {
     DeleteSchematicComponent {
         component_id: Id,
     },
+    PlaceSignalHarness {
+        sheet_id: Id,
+        vertices: Vec<Coordinate>,
+        harness: crate::bus::Harness,
+        width_um: u32,
+        color: Option<[u8; 3]>,
+    },
     SetSchematicBus {
         sheet_id: Id,
         bus_id: Option<Id>,
@@ -4109,6 +4116,46 @@ pub(crate) fn apply_with_options(
                 .bindings
                 .retain(|binding| binding.component_id != component_id);
             Ok((changed, vec![state.schematic.id], vec![]))
+        }
+        Command::PlaceSignalHarness {
+            sheet_id,
+            vertices,
+            harness,
+            width_um,
+            color,
+        } => {
+            if !harness.valid() {
+                return Err(EngineError::Hierarchy(
+                    "Specify a link, type and distinct entry names".into(),
+                ));
+            }
+            let position = vertices
+                .first()
+                .ok_or(EngineError::InvalidGeometry)?
+                .clone();
+            let (mut ids, docs, eco) = apply(
+                state,
+                Command::SetSchematicBus {
+                    sheet_id,
+                    vertices,
+                    bus_id: None,
+                    entry: false,
+                    width_um,
+                    color,
+                },
+            )?;
+            ids.extend(
+                apply(
+                    state,
+                    Command::PlaceNetLabel {
+                        sheet_id,
+                        position,
+                        name: harness.declaration(),
+                    },
+                )?
+                .0,
+            );
+            Ok((ids, docs, eco))
         }
         Command::SetSchematicBus {
             sheet_id,

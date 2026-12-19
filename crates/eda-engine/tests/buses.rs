@@ -563,3 +563,54 @@ fn scalar_terminal_and_child_reference_faults_are_independent() {
     s.schematic.sheets[0].symbols[0].child = child;
     assert!(checks::erc(&s).is_empty());
 }
+
+#[test]
+fn typed_harness_links_only_declared_members_across_pages() {
+    let mut s = build();
+    let declaration = "@SPI1:SPI{MOSI,MISO,SCLK,CS}";
+    let map = |name: &str| match name {
+        "D[0..3]" => declaration.to_owned(),
+        "D0" => "MOSI".into(),
+        "D1" => "MISO".into(),
+        "D2" => "SCLK".into(),
+        "D3" => "CS".into(),
+        _ => name.into(),
+    };
+    for label in &mut s.schematic.labels {
+        label.name = map(&label.name);
+    }
+    for page in &mut s.schematic.sheets {
+        for t in page
+            .ports
+            .iter_mut()
+            .chain(page.symbols.iter_mut().flat_map(|p| &mut p.entries))
+        {
+            t.name = map(&t.name);
+        }
+    }
+    for n in &mut s.pcb.nets {
+        n.name = map(&n.name);
+    }
+    let mut s = reopen(&s);
+    assert_eq!(checks::erc(&s), []);
+    let nets = connectivity::compile(&s);
+    assert_eq!(nets.len(), 4);
+    for name in ["MOSI", "MISO", "SCLK", "CS"] {
+        assert!(nets.iter().any(|n| n.names == [name] && n.pins.len() == 2));
+    }
+    let e = Engine::new(s.clone());
+    assert!(eco::propose(&s, e.revision()).rows.is_empty());
+    assert!(bus::parse("@SPI1:SPI{A,a}").is_none());
+    s.schematic
+        .labels
+        .iter_mut()
+        .find(|l| l.name == declaration)
+        .unwrap()
+        .name = "@SPI1:SPI{MOSI,MISO,SCLK,RESET}".into();
+    assert!(
+        checks::erc(&s)
+            .iter()
+            .any(|f| f.rule_id == "ERC_BUS" && f.explanation.contains("Inconsistent harness"))
+    );
+    assert!(connectivity::compile(&s).iter().all(|n| n.pins.len() <= 1));
+}

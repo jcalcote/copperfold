@@ -596,6 +596,17 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
         properties.insert("name".into(), json!({"type":"string"}));
         properties.insert("position".into(), json!({"type":"object"}));
     }
+    if tool == "eda.schematic_place_signal_harness" {
+        properties.insert(
+            "vertices".into(),
+            json!({"type":"array","minItems":2,"items":coordinate_schema("Harness vertex")}),
+        );
+        properties.insert(
+            "width_um".into(),
+            json!({"type":"integer","minimum":10,"maximum":5000}),
+        );
+        properties.insert("harness".into(),json!({"type":"object","required":["link","kind","members"],"properties":{"link":{"type":"string"},"kind":{"type":"string"},"members":{"type":"array","minItems":1,"maxItems":1024,"uniqueItems":true,"items":{"type":"string"}}}}));
+    }
     if tool == "eda.schematic_set_bus" {
         properties.insert(
             "vertices".into(),
@@ -748,6 +759,7 @@ fn definitions() -> Vec<Tool> {
         ("eda.schematic_set_page", "Set a sheet’s physical size in native units and its page style. Read the sheet with document_get and edit its page object.", vec!["expected_revision","sheet_id","width_native","height_native","page"]),
         ("eda.schematic_set_grid", "Set a schematic sheet's snap interval and visible grid; persists with the document.", vec!["expected_revision", "sheet_id", "snap_grid_native", "visible_grid"]),
         ("eda.schematic_delete_component", "Delete a placed schematic component and its pin bindings.", vec!["expected_revision", "component_id"]),
+        ("eda.schematic_place_signal_harness","Place a typed signal harness and declaration. Connect individually named wires directly or with entries.",vec!["expected_revision","sheet_id","vertices","harness","width_um"]),
         ("eda.schematic_set_bus","Create or replace a bus or diagonal entry (trunk end first). Place a separate range label such as D[0..7].",vec!["expected_revision","sheet_id","vertices","entry","width_um"]),
         ("eda.schematic_place_wire", "Place a wire with explicit-unit vertices and expected_revision.", vec!["expected_revision", "sheet_id", "vertices"]),
         ("eda.schematic_set_wire_vertices", "Reshape a schematic wire with ordered explicit-unit vertices.", vec!["expected_revision", "wire_id", "vertices"]),
@@ -1245,6 +1257,7 @@ impl EdaMcp {
                     "eda.schematic_set_page" => "set_schematic_page",
                     "eda.schematic_set_grid" => "set_schematic_grid",
                     "eda.schematic_delete_component" => "delete_schematic_component",
+                    "eda.schematic_place_signal_harness"=>"place_signal_harness",
                     "eda.schematic_set_bus" => "set_schematic_bus",
                     "eda.schematic_place_wire" => "place_wire",
                     "eda.schematic_set_wire_vertices" => "set_wire_vertices",

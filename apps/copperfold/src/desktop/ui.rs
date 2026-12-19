@@ -506,6 +506,8 @@ pub struct DesktopApp {
     route_legs: Vec<RouteLeg>,
     corner_style: CornerStyle,
     wire_forward: bool,
+    harness_dialog: Option<buses::HarnessDraft>,
+    harness: Option<eda_engine::bus::Harness>,
     bus: Option<buses::Draft>,
     wire_mode: wiring::Mode,
     wire_snap: bool,
@@ -775,6 +777,8 @@ impl DesktopApp {
             route_legs: Vec::new(),
             corner_style: CornerStyle::Track45,
             wire_forward: true,
+            harness_dialog: None,
+            harness: None,
             bus: None,
             wire_mode: Default::default(),
             wire_snap: true,
@@ -1079,6 +1083,8 @@ impl DesktopApp {
 
     fn reset_editor_interaction(&mut self) {
         self.bus = None;
+        self.harness = None;
+        self.harness_dialog = None;
         self.copper_edit = None;
         self.guided = None;
         self.batch = None;
@@ -1296,7 +1302,11 @@ impl DesktopApp {
                 .and_then(|state| state.schematic.sheets.first())
                 .map(|sheet| {
                     if let Some(bus) = self.bus {
-                        bus.command(sheet.id, &self.path)
+                        if let Some(harness) = &self.harness {
+                            bus.harness_command(sheet.id, &self.path, harness.clone())
+                        } else {
+                            bus.command(sheet.id, &self.path)
+                        }
                     } else {
                         Command::PlaceWire {
                             sheet_id: sheet.id,
@@ -2496,7 +2506,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
         }
         if self.tab.is_schematic() && self.tool == Tool::Wire {
             if let Some(b) = &mut self.bus {
-                b.options(ui);
+                b.options(ui, self.harness.as_ref());
             }
             if self.bus.is_none_or(|b| !b.entry) {
                 self.wire_options(ui);
@@ -6215,6 +6225,7 @@ impl eframe::App for DesktopApp {
         self.preferences_window(ui.ctx());
         self.styles_dialog(ui.ctx());
         self.recovery_dialog(ui.ctx());
+        self.harness_dialog(ui.ctx());
         self.offset_dialog(ui.ctx());
         self.review_part_change(ui.ctx());
         self.edit_library_units(ui.ctx());
@@ -7671,7 +7682,14 @@ fn draw_schematic(
             hit_rects.push((label.id, rect));
             continue;
         }
-        let text = sheet_text(painter, &label.name, 2. * view.camera.scale, label_color);
+        let harness =
+            eda_engine::bus::Harness::read(&label.name).map(|h| format!("{} · {}", h.link, h.kind));
+        let text = sheet_text(
+            painter,
+            harness.as_deref().unwrap_or(&label.name),
+            2. * view.camera.scale,
+            label_color,
+        );
         let size = text.size;
         // Leave the range text above the visible edge of a thick bus.
         let gap = if eda_engine::bus::indexed(&label.name) {

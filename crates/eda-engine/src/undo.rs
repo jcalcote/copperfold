@@ -131,6 +131,7 @@ impl Command {
             Self::SetSchematicGrid { .. } => "Set schematic grid",
             Self::DeleteSchematicSelection { .. } => "Delete schematic selection",
             Self::DeleteSchematicComponent { .. } => "Delete schematic component",
+            Self::PlaceSignalHarness { .. } => "Place signal harness",
             Self::SetSchematicBus { .. } => "Edit bus",
             Self::PlaceWire { .. } => "Place wire",
             Self::SetWireVertices { .. } => "Set wire vertices",

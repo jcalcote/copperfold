@@ -26,7 +26,25 @@ impl Draft {
             vertices: points.iter().copied().map(coordinate).collect(),
         }
     }
-    pub(super) fn options(&mut self, ui: &mut egui::Ui) {
+    pub(super) fn harness_command(
+        self,
+        sheet_id: Id,
+        points: &[Point],
+        harness: eda_engine::bus::Harness,
+    ) -> Command {
+        Command::PlaceSignalHarness {
+            sheet_id,
+            vertices: points.iter().copied().map(coordinate).collect(),
+            width_um: self.width,
+            color: Some(self.color),
+            harness,
+        }
+    }
+    pub(super) fn options(
+        &mut self,
+        ui: &mut egui::Ui,
+        harness: Option<&eda_engine::bus::Harness>,
+    ) {
         style(ui, self.entry, &mut self.width, &mut self.color);
         if self.entry {
             ui.add(
@@ -35,6 +53,8 @@ impl Draft {
                     .suffix(" grid steps"),
             );
             ui.label("Click the bus end · Space rotates · X/Y mirror");
+        } else if let Some(h) = harness {
+            ui.label(h.declaration());
         } else {
             ui.label(
                 "Place a Net Label on the bus, e.g. D[0..7]. Label the individual wires D0, D1, …",
@@ -69,7 +89,72 @@ pub(super) fn snap(s: &ProjectState, v: &View, p: Pos2, grid: f32) -> Option<Poi
         .map(|(_, at)| at)
 }
 impl DesktopApp {
+    pub(super) fn harness_dialog(&mut self, ctx: &egui::Context) {
+        let Some(mut draft) = self.harness_dialog.take() else {
+            return;
+        };
+        let mut start = None;
+        let dialog = egui::Modal::new(egui::Id::unique("signal harness")).show(ctx, |ui| {
+            ui.heading("Signal Harness");
+            ui.label("Link name");
+            ui.text_edit_singleline(&mut draft.link);
+            ui.label("Harness type");
+            ui.text_edit_singleline(&mut draft.kind);
+            ui.label("Entry names, separated by commas");
+            ui.text_edit_singleline(&mut draft.members);
+            let h = draft.value();
+            ui.label("Wire each entry with its own net label.");
+            if !h.valid() {
+                ui.label("Use distinct names with no spaces or commas inside a name.");
+            }
+            if ui
+                .add_enabled(h.valid(), egui::Button::new("Place Signal Harness"))
+                .clicked()
+            {
+                start = Some(h);
+                ui.close();
+            }
+            if ui.button("Cancel").clicked() {
+                ui.close();
+            }
+        });
+        if let Some(h) = start {
+            self.bar_tool(Tool::Wire);
+            self.wire_mode = wiring::Mode::Square;
+            self.bus = Some(Draft {
+                entry: false,
+                steps: 1,
+                dx: 1,
+                dy: 1,
+                width: 750,
+                color: [38, 128, 167],
+            });
+            self.harness = Some(h);
+            self.status = self.wire_status();
+        } else if !dialog.should_close() {
+            self.harness_dialog = Some(draft);
+        }
+    }
     pub(super) fn bus_menu(&mut self, ui: &mut egui::Ui) {
+        ui.menu_button("Harness", |ui| {
+            if ui.button("Signal Harness…").clicked() {
+                self.harness_dialog = Some(HarnessDraft::default());
+                ui.close();
+            }
+            if ui.button("Harness Entry").clicked() {
+                self.bar_tool(Tool::Wire);
+                self.bus = Some(Draft {
+                    entry: true,
+                    steps: (2.54 / self.grid).round().clamp(1., 100.) as i64,
+                    dx: 1,
+                    dy: 1,
+                    width: 200,
+                    color: [38, 128, 167],
+                });
+                self.status = self.wire_status();
+                ui.close();
+            }
+        });
         for (entry, title) in [(false, "Bus"), (true, "Bus Entry")] {
             if ui.button(title).clicked() {
                 self.bar_tool(Tool::Wire);
@@ -110,6 +195,18 @@ impl DesktopApp {
                 && eda_engine::bus::hit(b, l.position)
                 && let Some(r) = eda_engine::bus::parse(&l.name)
             {
+                if let Some(h) = r.harness {
+                    ui.strong(format!("{} · {}", h.link, h.kind));
+                    ui.label(h.members.join(", "));
+                    ui.label("To connect another sheet use this port and sheet entry name");
+                    ui.horizontal(|ui| {
+                        ui.monospace(h.declaration());
+                        if ui.button("Copy").clicked() {
+                            ui.ctx().copy_text(h.declaration());
+                        }
+                    });
+                    continue;
+                }
                 ui.label(format!(
                     "{} · {} signals",
                     l.name,
@@ -173,5 +270,33 @@ pub(super) fn paint(p: &egui::Painter, s: &ProjectState, v: &View, selection: &S
     }
     for (_, q) in eda_engine::connectivity::wire_junctions(&trunks) {
         p.circle_filled(v.screen(q), 4.5, rgb(BLUE));
+    }
+}
+
+pub(super) struct HarnessDraft {
+    link: String,
+    kind: String,
+    members: String,
+}
+impl Default for HarnessDraft {
+    fn default() -> Self {
+        Self {
+            link: "SPI1".into(),
+            kind: "SPI".into(),
+            members: "MOSI, MISO, SCLK, CS".into(),
+        }
+    }
+}
+impl HarnessDraft {
+    fn value(&self) -> eda_engine::bus::Harness {
+        eda_engine::bus::Harness {
+            link: self.link.trim().into(),
+            kind: self.kind.trim().into(),
+            members: self
+                .members
+                .split(',')
+                .map(|m| m.trim().to_owned())
+                .collect(),
+        }
     }
 }

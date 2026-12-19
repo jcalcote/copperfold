@@ -1552,3 +1552,7 @@ Select +5V wire → Edit → Select → Physical Connection selected ten objects
 ### S5–S6 · 2026-12-18
 
 [References](../plans/0.8.0.md) · [Channel paths](schematic-reuse.md#s5s6--channel-paths). Linux Xvfb, generated disposable controller. Double-click IO.edasch in Projects, select BankB_Zone4. Editor and eight physical tabs visible. U2_BankB_Zone4 and TP4_BankB_Zone4 visible. Long physical names crowd the narrow drawing. The first fixture exposed ten off-sheet findings. Repositioned banks and connected supply stubs. The revised eight-way automated test checks clean source ERC, shared rails, distinct physical IDs, synchronized port edits, BOM, retained tracks and empty ECO after reopen. The sibling apply button, alternate menu paths, other OSes and equivalent Altium behavior have not been directly exercised.
+
+### S7 · 2026-12-18
+
+[Reference and differences](schematic-reuse.md#s7--signal-harnesses). Linux Xvfb. On a disposable revised controller copy, Place → Harness → Signal Harness, accept SPI1 and SPI defaults, click two points, Esc twice, Save All. Blue trunk with compact SPI1 and SPI caption, one transaction. Fresh ERC empty. The buses suite separately exercises four unrelated nets across two sheets, native round trip, empty ECO and incompatible declarations breaking the link. Context entry and cross-sheet wiring by mouse unverified.

@@ -7,14 +7,74 @@ use std::collections::{HashMap, HashSet};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Range {
     pub base: String,
+    pub harness: Option<Harness>,
     pub first: u32,
     pub last: u32,
 }
+/// Inline declarations travel with ordinary clipboard and native records.
+/// Link identity is independent from the reusable connector type.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Harness {
+    pub link: String,
+    pub kind: String,
+    pub members: Vec<String>,
+}
+impl Harness {
+    pub fn declaration(&self) -> String {
+        format!("@{}:{}{{{}}}", self.link, self.kind, self.members.join(","))
+    }
+    pub fn valid(&self) -> bool {
+        let word = |s: &str| {
+            !s.is_empty()
+                && s.len() <= 128
+                && s.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "_-+./#".contains(c))
+        };
+        let mut seen = HashSet::new();
+        word(&self.link)
+            && word(&self.kind)
+            && (1..=1024).contains(&self.members.len())
+            && self
+                .members
+                .iter()
+                .all(|m| word(m) && seen.insert(m.to_ascii_lowercase()))
+    }
+    pub fn read(text: &str) -> Option<Self> {
+        let (head, body) = text.strip_prefix('@')?.strip_suffix('}')?.split_once('{')?;
+        let (link, kind) = head.split_once(':')?;
+        let h = Self {
+            link: link.into(),
+            kind: kind.into(),
+            members: body.split(',').map(String::from).collect(),
+        };
+        h.valid().then_some(h)
+    }
+    fn signature(&self) -> Vec<String> {
+        let mut members: Vec<_> = self
+            .members
+            .iter()
+            .map(|m| m.to_ascii_lowercase())
+            .collect();
+        members.sort();
+        members
+    }
+}
 pub fn indexed(name: &str) -> bool {
+    if name.starts_with('@') && name.contains('{') && name.contains(':') {
+        return true;
+    }
     name.split_once('[')
         .is_some_and(|(_, tail)| tail.contains("..") || tail.contains(':'))
 }
 pub fn parse(name: &str) -> Option<Range> {
+    if let Some(h) = Harness::read(name) {
+        return Some(Range {
+            base: h.link.clone(),
+            first: 0,
+            last: h.members.len() as u32 - 1,
+            harness: Some(h),
+        });
+    }
     let (base, range) = name.strip_suffix(']')?.rsplit_once('[')?;
     let (a, b) = range.split_once("..")?;
     let number = |s: &str| {
@@ -33,12 +93,16 @@ pub fn parse(name: &str) -> Option<Range> {
     }
     Some(Range {
         base: base.to_owned(),
+        harness: None,
         first,
         last,
     })
 }
 impl Range {
     pub fn contains(&self, name: &str) -> bool {
+        if let Some(h) = &self.harness {
+            return h.members.iter().any(|m| m.eq_ignore_ascii_case(name));
+        }
         name.to_lowercase()
             .strip_prefix(&self.base.to_lowercase())
             .is_some_and(|n| {
@@ -49,6 +113,17 @@ impl Range {
             })
     }
     fn same(&self, other: &Range) -> bool {
+        if self.harness.is_some() || other.harness.is_some() {
+            return self
+                .harness
+                .as_ref()
+                .zip(other.harness.as_ref())
+                .is_some_and(|(a, b)| {
+                    a.link.eq_ignore_ascii_case(&b.link)
+                        && a.kind.eq_ignore_ascii_case(&b.kind)
+                        && a.signature() == b.signature()
+                });
+        }
         self.base.eq_ignore_ascii_case(&other.base)
             && ((self.first, self.last) == (other.first, other.last)
                 || (self.first, self.last) == (other.last, other.first))
@@ -138,6 +213,7 @@ pub(crate) fn analyze(state: &ProjectState) -> Analysis {
     let mut ranges = HashMap::<usize, Range>::new();
     let mut invalid = HashSet::new();
     let mut globals = HashMap::new();
+    let mut definitions = HashMap::new();
     for l in sch.labels.iter().filter(|l| indexed(&l.name)) {
         let Some(i) = root_at(l.sheet_id, l.position) else {
             out.errors.push((
@@ -160,6 +236,21 @@ pub(crate) fn analyze(state: &ProjectState) -> Analysis {
             ));
             continue;
         };
+        if let Some(h) = &range.harness {
+            let (first, signature) = definitions
+                .entry(h.kind.to_ascii_lowercase())
+                .or_insert_with(|| (i, h.signature()));
+            if *signature != h.signature() {
+                invalid.extend([i, *first]);
+                out.errors.push((
+                    l.sheet_id,
+                    l.id,
+                    l.position,
+                    false,
+                    format!("Inconsistent harness entries for {}", h.kind),
+                ));
+            }
+        }
         if let Some(other) = ranges.get(&i) {
             if !range.same(other) {
                 invalid.insert(i);
@@ -303,7 +394,11 @@ pub(crate) fn analyze(state: &ProjectState) -> Analysis {
                     obj,
                     p,
                     false,
-                    format!("{name} is outside {}[{}..{}]", r.base, r.first, r.last),
+                    if let Some(h) = &r.harness {
+                        format!("{name} is not an entry of {}", h.kind)
+                    } else {
+                        format!("{name} is outside {}[{}..{}]", r.base, r.first, r.last)
+                    },
                 ));
                 continue;
             }
