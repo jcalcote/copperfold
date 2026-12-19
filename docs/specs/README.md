@@ -6,6 +6,7 @@ These specifications turn the Altium Designer clone goal into observable behavio
 
 | Specification | Status | Scope |
 | --- | --- | --- |
+| [Print and Draftsman](technical-documentation.md) | 0.9.0 | Direct printing, linked technical drawings, PDF output, templates and automation |
 | [Component management](component-management.md) | P4A–P11 | Part Choices, library revisions, sourcing and evidence |
 | [Reference sources and comparison boundary](reference-provenance.md) | Project research boundary | Public-document provenance and gate before any live Altium product/output use. |
 | [Desktop design environment](design-environment.md) | Chapter reviewed 2026-12-02 | Cross-editor gestures, document and panel lifecycle, selection, acceptance checks and later topic inventory. |

@@ -607,6 +607,17 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
         );
         properties.insert("harness".into(),json!({"type":"object","required":["link","kind","members"],"properties":{"link":{"type":"string"},"kind":{"type":"string"},"members":{"type":"array","minItems":1,"maxItems":1024,"uniqueItems":true,"items":{"type":"string"}}}}));
     }
+    if tool == "eda.documentation_set" {
+        properties.insert("book".into(),json!({"type":"object","description":"Complete version 1 book from documentation_get","required":["version","documents"],"properties":{"version":{"const":1},"documents":{"type":"array","items":{"type":"object"}},"schematic_pdf":{"type":"boolean"},"board_pdf":{"type":"boolean"},"drawing_pdf":{"type":"boolean"},"schematic":{"type":"object"},"board":{"type":"object"}}}));
+        properties.insert("refresh".into(),json!({"type":"boolean","description":"Explicitly accept the current source revision for all documents"}));
+    }
+    if tool == "eda.documentation_pdf" {
+        properties.insert(
+            "source".into(),
+            json!({"type":"string","enum":["schematics","pcb","drawings"]}),
+        );
+        properties.insert("profile".into(),json!({"type":"object","description":"Override job settings for this print. Paper, margins and drawing positions are mm."}));
+    }
     if tool == "eda.schematic_copy_selection" {
         properties.insert("portable".into(),json!({"type":"boolean","description":"Include referenced symbols, footprint definitions and embedded models for cross-project paste."}));
     }
@@ -813,6 +824,9 @@ fn definitions() -> Vec<Tool> {
         ("eda.history_get", "Read the current undo-tip transaction ID.", vec![]),
         ("eda.project_save_all", "Save dirty project documents sequentially.", vec![]),
         ("eda.document_save", "Save one document by persistent document_id.", vec!["document_id"]),
+        ("eda.documentation_get","Read print profiles, drawing documents, a suggested linked layout, feature IDs for dimensions, allowed kinds, and stale state.",vec![]),
+        ("eda.documentation_set","Replace the complete documentation book in the Output Job. Preserve other drawings. Use refresh true after reviewing board edits.",vec!["expected_revision","book"]),
+        ("eda.documentation_pdf","Publish schematics, pcb or drawings from the expected snapshot to a new .pdf file. Refuses stale drawing sources and broken references.",vec!["expected_revision","source","destination"]),
         ("eda.outputs_set", "Configure first-slice Gerber layers, drill, and DRC report with expected_revision.", vec!["expected_revision", "gerber_layers", "drill_enabled", "drc_enabled"]),
         ("eda.outputs_generate", "Generate Gerber, drill, DRC, and revision manifest into destination at expected_revision.", vec!["expected_revision", "destination"]),
     ].into_iter().map(|(name, description, required)| Tool::new(name, description, schema(name, &required))).collect()
@@ -1172,6 +1186,31 @@ impl EdaMcp {
             "eda.history_actions"=>self.client.request(Operation::HistoryActions),
             "eda.history_get" => self.client.request(Operation::HistoryGet),
             "eda.document_save" => self.client.request(Operation::SaveDocument { document_id: arg_id(&args, "document_id")? }),
+            "eda.documentation_set" | "eda.documentation_get" | "eda.documentation_pdf" => {
+                use eda_engine::publishing as docs;
+                let snapshot=self.client.request(Operation::Snapshot).map_err(|e|e.to_string())?;
+                let rev=snapshot.project_revision;
+                let s=serde_json::from_value(snapshot.result.ok_or("Missing project")?).map_err(|e|e.to_string())?;
+                let book=docs::Book::read(&s).map_err(|e|e.to_string())?;
+                if name=="eda.documentation_get"{
+                    let stale:Vec<_>=book.documents.iter().map(|d|d.stale(&s)).collect();
+                    return Ok(CallToolResult::structured(json!({"project_revision":rev,"book":book,"stale":stale,"standard":docs::Drawing::standard(&s),"features":docs::features(&s),"kinds":docs::Kind::ALL})));
+                }
+                let expected=arg_revision(&mut args)?;
+                if expected!=rev{return Err("Stale project revision".into());}
+                if name=="eda.documentation_pdf" {
+                    let path=std::path::PathBuf::from(args.get("destination").and_then(Value::as_str).ok_or("Missing path")?);
+                    if path.extension().is_none_or(|x| !x.eq_ignore_ascii_case("pdf")){return Err("Choose a new .pdf file".into());}
+                    let source=args.get("source").and_then(Value::as_str).ok_or("Missing source")?;
+                    let profile=if let Some(v)=args.get("profile"){serde_json::from_value(v.clone()).map_err(|e|e.to_string())?}else if source=="pcb"{book.board}else{book.schematic};
+                    let pages=docs::pages(&s,source,&profile).map_err(|e|e.to_string())?;
+                    docs::save_pdf(&pages,&path).map_err(|e|e.to_string())?;
+                    return Ok(CallToolResult::structured(json!({"project_revision":rev,"pages":pages.len(),"file":path})));
+                }
+                let mut next:docs::Book=serde_json::from_value(args.remove("book").ok_or("Missing documentation")?).map_err(|e|e.to_string())?;
+                if args.get("refresh").and_then(Value::as_bool)==Some(true){for d in &mut next.documents{d.refresh(&s);}}
+                self.client.execute(expected,Command::SetDocumentation{book:json!(next)})
+            }
             "eda.outputs_generate" => {
                 let checked_revision = arg_revision(&mut args)?;
                 let path = args.get("destination").and_then(Value::as_str).ok_or("missing destination")?;

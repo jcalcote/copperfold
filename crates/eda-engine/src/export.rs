@@ -11,6 +11,8 @@ use std::path::Path;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ExportError {
+    #[error("Documentation: {0}")]
+    Documentation(String),
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
     #[error("serialization error: {0}")]
@@ -118,7 +120,7 @@ fn size_mm(native: f64) -> Result<String, ExportError> {
 }
 
 #[derive(Clone)]
-enum Item {
+pub(crate) enum Item {
     Region(Vec<P>),
     Clear(Vec<P>),
     Flash {
@@ -557,6 +559,121 @@ pub fn drill_report(state: &ProjectState) -> Result<String, ExportError> {
     tool_report(&board_drills(state)?)
 }
 
+/// One geometry source for physical PCB prints and Gerber outputs.
+pub(crate) fn plot_items(
+    state: &ProjectState,
+    layer: &str,
+    art: &crate::artwork::Artwork,
+) -> Result<Vec<Item>, ExportError> {
+    let mut items = if layer == "mechanical_1" {
+        crate::legend::drawing(state, eda_model::primitive::Face::Mechanical)
+            .into_iter()
+            .map(|s| Item::Draw {
+                width: s.width,
+                from: s.from,
+                to: s.to,
+            })
+            .collect()
+    } else if layer == "board_outline" {
+        outline_items(state)
+    } else if matches!(layer, "top_silkscreen" | "bottom_silkscreen") {
+        crate::legend::strokes(state, layer == "bottom_silkscreen")
+            .into_iter()
+            .map(|s| {
+                if s.from.x == s.to.x && s.from.y == s.to.y {
+                    Item::Flash {
+                        shape: "C",
+                        width: s.width,
+                        height: s.width,
+                        at: s.from,
+                    }
+                } else {
+                    Item::Draw {
+                        width: s.width,
+                        from: s.from,
+                        to: s.to,
+                    }
+                }
+            })
+            .collect()
+    } else {
+        items_for_layer(state, layer)
+    };
+    let bit = eda_model::Layer::from_plot(layer).map_or_else(
+        || if layer.starts_with("top") { 1 } else { 2 },
+        eda_model::Layer::bit,
+    );
+    let silk = layer.ends_with("_silkscreen");
+    if silk || layer.ends_with("_copper") {
+        for r in art
+            .regions
+            .iter()
+            .filter(|r| r.legend == silk && r.bit == bit)
+        {
+            let mut path: Vec<P> = r.points.iter().copied().map(Into::into).collect();
+            if r.filled && !path.is_empty() {
+                path.push(path[0]);
+                items.push(Item::Region(path.clone()));
+            }
+            if r.width > 0 {
+                items.extend(path.windows(2).map(|p| Item::Draw {
+                    width: r.width as f64,
+                    from: p[0],
+                    to: p[1],
+                }));
+            }
+        }
+    }
+    if silk {
+        for fill in &state.pcb.board.graphics {
+            if fill.material == eda_model::pcb::GraphicMaterial::Overlay
+                && fill.bottom == (bit == 2)
+            {
+                items.extend(
+                    fill.triangles.iter().map(|&[a, b, c]| {
+                        Item::Region(vec![a.into(), b.into(), c.into(), a.into()])
+                    }),
+                );
+            }
+        }
+        items = silkscreen::clip(items, &state.pcb.board.outline)?;
+        for cut in state.pcb.board.primitives.iter().filter(|o| o.cut()) {
+            let mut path = cut.path();
+            path.push(path[0]);
+            items.push(Item::Clear(path.into_iter().map(Into::into).collect()));
+        }
+    }
+    if layer.ends_with("_copper") {
+        let fills = crate::pours::fill(state);
+        let mut rings: Vec<_> = fills
+            .iter()
+            .filter(|i| i.bit == bit)
+            .flat_map(|i| i.contours.iter().enumerate())
+            .collect();
+        rings.sort_by(|a, b| {
+            crate::pours::area(b.1)
+                .abs()
+                .total_cmp(&crate::pours::area(a.1).abs())
+        });
+        items.splice(
+            ..0,
+            rings.into_iter().map(|(hole, r)| {
+                let points = r
+                    .iter()
+                    .chain(r.first())
+                    .map(|&[x, y]| P { x, y })
+                    .collect();
+                if hole == 0 {
+                    Item::Region(points)
+                } else {
+                    Item::Clear(points)
+                }
+            }),
+        );
+    }
+
+    Ok(items)
+}
 pub fn generate(
     state: &ProjectState,
     revision: ProjectRevision,
@@ -611,112 +728,14 @@ pub fn generate(
             });
             Ok(())
         };
+        for (file, bytes) in crate::publishing::job_files(state)
+            .map_err(|e| ExportError::Documentation(e.to_string()))?
+        {
+            add(&file, &bytes)?;
+        }
         let art = crate::artwork::placed(state);
         for layer in &state.output_job.gerber_layers {
-            let mut items = if layer == "mechanical_1" {
-                crate::legend::drawing(state, eda_model::primitive::Face::Mechanical)
-                    .into_iter()
-                    .map(|s| Item::Draw {
-                        width: s.width,
-                        from: s.from,
-                        to: s.to,
-                    })
-                    .collect()
-            } else if layer == "board_outline" {
-                outline_items(state)
-            } else if matches!(layer.as_str(), "top_silkscreen" | "bottom_silkscreen") {
-                crate::legend::strokes(state, layer == "bottom_silkscreen")
-                    .into_iter()
-                    .map(|s| {
-                        if s.from.x == s.to.x && s.from.y == s.to.y {
-                            Item::Flash {
-                                shape: "C",
-                                width: s.width,
-                                height: s.width,
-                                at: s.from,
-                            }
-                        } else {
-                            Item::Draw {
-                                width: s.width,
-                                from: s.from,
-                                to: s.to,
-                            }
-                        }
-                    })
-                    .collect()
-            } else {
-                items_for_layer(state, layer)
-            };
-            let bit = eda_model::Layer::from_plot(layer).map_or_else(
-                || if layer.starts_with("top") { 1 } else { 2 },
-                eda_model::Layer::bit,
-            );
-            let silk = layer.ends_with("_silkscreen");
-            if silk || layer.ends_with("_copper") {
-                for r in art
-                    .regions
-                    .iter()
-                    .filter(|r| r.legend == silk && r.bit == bit)
-                {
-                    let mut path: Vec<P> = r.points.iter().copied().map(Into::into).collect();
-                    if r.filled && !path.is_empty() {
-                        path.push(path[0]);
-                        items.push(Item::Region(path.clone()));
-                    }
-                    if r.width > 0 {
-                        items.extend(path.windows(2).map(|p| Item::Draw {
-                            width: r.width as f64,
-                            from: p[0],
-                            to: p[1],
-                        }));
-                    }
-                }
-            }
-            if silk {
-                for fill in &state.pcb.board.graphics {
-                    if fill.material == eda_model::pcb::GraphicMaterial::Overlay
-                        && fill.bottom == (bit == 2)
-                    {
-                        items.extend(fill.triangles.iter().map(|&[a, b, c]| {
-                            Item::Region(vec![a.into(), b.into(), c.into(), a.into()])
-                        }));
-                    }
-                }
-                items = silkscreen::clip(items, &state.pcb.board.outline)?;
-                for cut in state.pcb.board.primitives.iter().filter(|o| o.cut()) {
-                    let mut path = cut.path();
-                    path.push(path[0]);
-                    items.push(Item::Clear(path.into_iter().map(Into::into).collect()));
-                }
-            }
-            if layer.ends_with("_copper") {
-                let fills = crate::pours::fill(state);
-                let mut rings: Vec<_> = fills
-                    .iter()
-                    .filter(|i| i.bit == bit)
-                    .flat_map(|i| i.contours.iter().enumerate())
-                    .collect();
-                rings.sort_by(|a, b| {
-                    crate::pours::area(b.1)
-                        .abs()
-                        .total_cmp(&crate::pours::area(a.1).abs())
-                });
-                items.splice(
-                    ..0,
-                    rings.into_iter().map(|(hole, r)| {
-                        let points = r
-                            .iter()
-                            .chain(r.first())
-                            .map(|&[x, y]| P { x, y })
-                            .collect();
-                        if hole == 0 {
-                            Item::Region(points)
-                        } else {
-                            Item::Clear(points)
-                        }
-                    }),
-                );
-            }
+            let items = plot_items(state, layer, &art)?;
             add(&format!("{layer}.gbr"), &gerber(&items, layer)?)?;
         }
         if state

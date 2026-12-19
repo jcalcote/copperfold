@@ -80,6 +80,7 @@ mod pcb_workspace;
 mod preferences;
 mod probe_report;
 mod probe_rules;
+mod publishing;
 mod query_panel;
 mod sheet_page;
 pub(super) mod startup;
@@ -390,6 +391,7 @@ pub struct DesktopApp {
     views: layer_sets::LayerSets,
     preferences: preferences::Preferences,
     preferences_dialog: preferences::PreferencesDialog,
+    publisher: Option<publishing::Editor>,
     drawing: drawing::Editor,
     page_draft: Option<sheet_page::PageDraft>,
     schematic_camera: Option<Camera>,
@@ -653,6 +655,7 @@ impl DesktopApp {
             clearance_visible: true,
             command_help: false,
             views: Default::default(),
+            publisher: None,
             drawing: Default::default(),
             page_draft: None,
             stack_ui: Default::default(),
@@ -1141,7 +1144,10 @@ impl DesktopApp {
 
     fn execute_result(&mut self, command: Command) -> bool {
         if self.documents.hierarchy.compiled.is_some()
-            && !matches!(command, Command::ApplyEco { .. })
+            && !matches!(
+                command,
+                Command::ApplyEco { .. } | Command::SetDocumentation { .. }
+            )
             && !matches!(&command,Command::SetSchematicAppearance{edits} if edits.iter().all(|e|matches!(e,eda_engine::appearance::Edit::Net{..}|eda_engine::appearance::Edit::ClearNets)))
         {
             self.status =
@@ -1483,7 +1489,9 @@ impl DesktopApp {
         egui::MenuBar::new().ui(ui, |ui| {
             ui.menu_button("File", |ui| {
                 if active && self.tab==Tab::Pcb {ui.menu_button("Export",|ui|{if ui.button("STEP 3D…").clicked(){self.export_step();ui.close();}});}
+                if active && ui.add(egui::Button::new("Print…").shortcut_text("Ctrl+P")).clicked(){self.print_active();ui.close();}
                 ui.menu_button("New", |ui| {
+                    if active && ui.button("Draftsman Document…").clicked(){self.open_publication(publishing::Mode::Drawing,true);ui.close();}
                     if active && ui.button("ActiveBOM Document…").clicked(){self.bom=Some(Default::default());ui.close();}
                     if ui.button("Component…").clicked(){
                         self.component_editor=Some(component_editor::Editor::new());ui.close();
@@ -1996,6 +2004,12 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                 self.documents.focus = None;
             }
             project.context_menu(|ui| {
+                ui.menu_button("Add New to Project", |ui| {
+                    if ui.button("Draftsman Document…").clicked() {
+                        self.open_publication(publishing::Mode::Drawing, true);
+                        ui.close();
+                    }
+                });
                 ui.menu_button("History & Version Control", |ui| self.git.menu(ui));
                 if ui.button("Validate Project").clicked() {
                     self.check(Operation::ErcRun);
@@ -2038,6 +2052,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                         }
                     }
                 });
+            self.document_drawings(ui);
             egui::CollapsingHeader::new("Settings")
                 .default_open(true)
                 .show(ui, |ui| {
@@ -3206,6 +3221,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
     }
     fn output_job_editor(&mut self, ui: &mut egui::Ui, state: &ProjectState) {
         ui.heading(&state.output_job.name);
+        self.documentation_job(ui, state);
         ui.separator();
         ui.heading("Fabrication Outputs");
         ui.label("Gerber Files");
@@ -5580,6 +5596,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
         self.styles = None;
         self.component_editor = None;
         self.git = Default::default();
+        self.publisher = None;
         self.client = client;
         self.mechanical = Default::default();
         self._host = host;
@@ -6173,8 +6190,16 @@ impl eframe::App for DesktopApp {
             && !self.closing()
             && self.preferences_dialog.draft.is_none()
         {
-            self.document_keys(ui);
-            if !self.documents.tabs.is_empty() && !self.closing() {
+            if self.publisher.is_none()
+                && !self.documents.tabs.is_empty()
+                && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::P))
+            {
+                self.print_active();
+            }
+            if self.publisher.is_none() {
+                self.document_keys(ui);
+            }
+            if self.publisher.is_none() && !self.documents.tabs.is_empty() && !self.closing() {
                 self.editor_keys(ui);
             }
         }
@@ -6243,6 +6268,7 @@ impl eframe::App for DesktopApp {
         self.preferences_window(ui.ctx());
         self.styles_dialog(ui.ctx());
         self.recovery_dialog(ui.ctx());
+        self.publication_window(ui.ctx());
         self.text_dialog(ui.ctx());
         self.harness_dialog(ui.ctx());
         self.offset_dialog(ui.ctx());

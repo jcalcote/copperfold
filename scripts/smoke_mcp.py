@@ -153,6 +153,15 @@ def main():
         def call(name, arguments):
             return request("tools/call", {"name": name, "arguments": arguments})["structuredContent"]
 
+        docs = call("eda.documentation_get", {})
+        assert docs["project_revision"] == revision and docs["book"]["documents"] == []
+        assert len(docs["standard"]["sheets"]) >= 3
+        assert schemas["eda.documentation_set"]["properties"]["book"]["type"] == "object"
+        path = pathlib.Path(temporary) / "schematics.pdf"
+        publish = {"expected_revision": revision, "source": "schematics", "destination": str(path)}
+        assert call("eda.documentation_pdf", publish)["pages"] == 1
+        assert path.read_bytes().startswith(b"%PDF")
+        assert call("eda.documentation_pdf", publish)["error_code"]
         review = call("eda.drc_review", {})
         assert review["matrix"]["pair_Output_PowerOutput"] == "error" and not review["waivers"]
         assert {"DRC_ACUTE_ANGLE", "DRC_HIGH_SPEED", "DRC_DAISY_STUB", "DRC_PROCESS_OPENING", "DRC_PASTE_BRIDGE", "DRC_THERMAL_SPOKES"} <= review["unavailable"].keys()

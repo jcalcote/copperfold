@@ -665,6 +665,9 @@ pub enum Command {
         value: String,
         unit: Unit,
     },
+    SetDocumentation {
+        book: serde_json::Value,
+    },
     SetOutputJob {
         gerber_layers: Vec<String>,
         drill_enabled: bool,
@@ -4614,6 +4617,11 @@ pub(crate) fn apply_with_options(
                 });
                 Ok((vec![id], vec![state.manifest.id], vec![]))
             }
+        }
+        Command::SetDocumentation { book } => {
+            crate::publishing::set_book(state, book)
+                .map_err(|e| EngineError::Signal(e.to_string()))?;
+            Ok((vec![state.output_job.id], vec![state.output_job.id], vec![]))
         }
         Command::SetOutputJob {
             gerber_layers,

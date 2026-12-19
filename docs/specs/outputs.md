@@ -7,6 +7,8 @@ Altium's Output Job stores output selections, settings, naming, and destinations
 
 ## Output-job document
 
+[Documentation outputs](technical-documentation.md#automation-and-output) add optional direct and job PDFs, stored print settings and linked drawings.
+
 The native `*.edaoutjob` is UTF-8 text using the same section/value grammar as the [project manifest](native-files.md). Required sections are `[job]`, `[gerber]`, `[drill]`, and `[drc]`. `[job]` stores `format_version = 1`, a persistent `id` UUID string, `document_revision = 0` initially, and `name`. `[gerber]` stores `enabled = 1`, `units = "mm"`, `precision = "4.3"`, `layers = "top_copper,bottom_copper,top_mask,bottom_mask,top_silkscreen,board_outline"`, and `mask_polarity = "openings"`. `[drill]` stores `enabled = 1`, `units = "mm"`, `precision = "4.3"`, `origin = "relative"`, and `separate_plating = 1`. `[drc]` stores `enabled = 1` and `report_format = "json"`. Boolean values are unsigned integers 0 or 1; layer lists are comma-separated identifiers in one quoted string, with no spaces or duplicates. Unknown keys outside `extension.*` fail; `extension.*` sections are retained.
 
 The GUI exposes an Altium-like OutJob list with fabrication outputs, validation output, and destination. CLI/MCP use the same saved job ID. A generated output set is placed in a newly created destination directory or an explicitly empty directory; generation does not overwrite an unrecognized file silently.

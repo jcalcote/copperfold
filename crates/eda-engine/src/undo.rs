@@ -147,6 +147,7 @@ impl Command {
             Self::DeleteNetLabel { .. } => "Delete net label",
             Self::RemoveConstraint { .. } => "Remove constraint",
             Self::SetConstraint { .. } => "Set constraint",
+            Self::SetDocumentation { .. } => "Edit technical documentation",
             Self::SetOutputJob { .. } => "Set output job",
             Self::DragPcbComponent { .. } => "Drag PCB component",
             Self::MovePcbComponent { .. } => "Move PCB component",

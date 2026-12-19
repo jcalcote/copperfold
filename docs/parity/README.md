@@ -18,7 +18,7 @@ Each file owns its task IDs. Use the topic prefix and the next unused number, su
 | [Design rules and constraints](design-rules.md) | RUL | 0.7.0 | [Local review 2026-12-18](../verification/0.7.0-rules.md) |
 | [Circuit simulation](simulation.md) | SIM | 0.12.0 | Initial pass 2026-12-18 |
 | [Manufacturing and assembly](manufacturing.md) | MFG | 0.10.0 | Initial pass 2026-12-18 |
-| [Technical documentation](documentation.md) | DOC | 0.9.0 | Initial pass 2026-12-18 |
+| [Technical documentation](documentation.md) | DOC | 0.9.0 | Workflow review 2026-12-19 |
 | [Mechanical integration](mechanical.md) | MEC | 0.15.0 | Initial pass 2026-12-18 |
 | [Design interoperability](interoperability.md) | IO | 0.13.0 | Initial pass 2026-12-18 |
 | [Collaboration and revision control](collaboration.md) | COL | 0.16.0 onward | Initial pass 2026-12-18 |

@@ -39,7 +39,7 @@ def inventory():
     }
     for file, names in groups.items():
         for name in names.split():
-            body = re.search(rf"^(?:pub )?(?:struct|enum) {name} \{{\n(.*?)^\}}", read(file), re.M | re.S)
+            body = re.search(rf"^(?:pub(?:\(crate\))? )?(?:struct|enum) {name} \{{\n(.*?)^\}}", read(file), re.M | re.S)
             require(body, f"missing declaration {name}")
             fields = re.findall(r"^    (?:pub )?(\w+)\b", body[1], re.M)
             require(fields, f"no members in {name}")

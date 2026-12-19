@@ -69,6 +69,25 @@ pub fn run(arguments: &[String]) -> Result<()> {
         }
         return Ok(());
     }
+    if action == "pdf" {
+        let [source, file, options @ ..] = rest else {
+            bail!(
+                "pdf requires schematics, pcb or drawings, output path and optional JSON print profile"
+            )
+        };
+        let s = client.snapshot()?;
+        let book = eda_engine::publishing::Book::read(&s)?;
+        let print = match options {
+            [] if source == "pcb" => book.board,
+            [] => book.schematic,
+            [json] => serde_json::from_str(json)?,
+            _ => bail!("Expected one print profile"),
+        };
+        let pages = eda_engine::publishing::pages(&s, source, &print)?;
+        eda_engine::publishing::save_pdf(&pages, Path::new(file))?;
+        println!("{}", serde_json::json!({"pages":pages.len(),"file":file}));
+        return Ok(());
+    }
     if matches!(action.as_str(), "mechanical" | "step-export") {
         let s = client.snapshot()?;
         let scene = eda_engine::mechanical::Scene::build(&s, s.output_job.variant_id)?;

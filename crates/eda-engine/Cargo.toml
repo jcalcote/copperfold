@@ -6,6 +6,10 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+svg2pdf = { version = "0.13", default-features = false, features = ["text"] }
+pdf-writer = "0.12"
+epaint_default_fonts = "=0.37.0"
+resvg = { version = "0.45", default-features = false, features = ["text"] }
 anyhow.workspace = true
 eda-model = { path = "../eda-model" }
 eda-format = { path = "../eda-format" }

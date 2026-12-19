@@ -91,7 +91,13 @@ A clean ERC or DRC result covers the enabled checks Copperfold implements. Revie
 
 Open **fabrication.edaoutjob**, confirm the assembly variant and choose **Generate content**. Inspect Gerber, NC drill, BOM and placement data together. Silkscreen is clipped at the board outline during Gerber export. Overhanging artwork can remain visible in the editor. Inspect the generated plots for readability and edge clearance.
 
-Assembly drawings are generated SVG files. There is no interactive Draftsman editor, direct schematic printing or multipage schematic PDF export in this preview. Plan accordingly if you need a drawing package.
+## Print and prepare drawings in 0.9.0 development builds
+
+The 0.8.0 download generates assembly SVGs. In a 0.9.0 development build, press **Ctrl+P** on a schematic, choose **All sheets** and use **Export PDF…**. For a physical board print, choose **PCB**, select layers, choose **1:1** and check the printer driver for additional scaling.
+
+Choose **File → New → Draftsman Document** to start with fabrication, assembly and parts sheets. Select a view on paper or an item in the list to edit it. Use **Place** to add a dimension and **Pick feature** to attach it. Check the preview after **Tools → Import Changes From PCB**. Replace broken references before publishing.
+
+**Apply to Job** and **Save All** store drawings in the Output Job. Reopen by double-clicking a title under **Documentation**. Direct export writes the active drawing. To include all drawings in the manufacturing package enable drawing output in the job. Check crowded labels, drill keys and continued table ranges manually.
 
 ## Work with others
 

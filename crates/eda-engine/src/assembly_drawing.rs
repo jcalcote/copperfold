@@ -9,6 +9,12 @@ use std::{collections::HashMap, fmt::Write};
 const MM: f64 = 0.00000254;
 
 pub fn drawing(state: &ProjectState, bottom: bool) -> String {
+    render(state, bottom, false)
+}
+pub(crate) fn fragment(state: &ProjectState, bottom: bool) -> String {
+    render(state, bottom, true)
+}
+fn render(state: &ProjectState, bottom: bool, fragment: bool) -> String {
     let outline = &state.pcb.board.outline;
     let xs = outline.iter().map(|p| p.x);
     let ys = outline.iter().map(|p| p.y);
@@ -35,6 +41,9 @@ pub fn drawing(state: &ProjectState, bottom: bool) -> String {
     let mut svg = format!(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width:.6}mm\" height=\"{height:.6}mm\" viewBox=\"{left:.6} {top:.6} {width:.6} {height:.6}\"><title>{title}</title>\n"
     );
+    if fragment {
+        svg.clear();
+    }
     let points = outline
         .iter()
         .map(|&at| {
@@ -48,6 +57,18 @@ pub fn drawing(state: &ProjectState, bottom: bool) -> String {
         "<polygon points=\"{points}\" fill=\"white\" stroke=\"#333\" stroke-width=\"0.16\"/>"
     )
     .unwrap();
+    for cutout in state.pcb.board.primitives.iter().filter(|p| p.cut()) {
+        let points = cutout
+            .path()
+            .into_iter()
+            .map(|p| {
+                let (x, y) = project(p);
+                format!("{x:.6},{y:.6}")
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+        writeln!(svg,r##"<polygon class="cutout" points="{points}" fill="white" stroke="#333" stroke-width="0.16"/>"##).unwrap();
+    }
     for hole in crate::geometry::nonplated_holes(state) {
         let (x, y) = project(hole.position);
         let radius = hole.diameter as f64 * MM / 2.;
@@ -188,6 +209,9 @@ pub fn drawing(state: &ProjectState, bottom: bool) -> String {
             writeln!(svg,"<path d=\"M{x0:.6} {y0:.6}L{x1:.6} {y1:.6}M{x0:.6} {y1:.6}L{x1:.6} {y0:.6}\" stroke=\"#b52231\" stroke-width=\"0.25\"/>").unwrap();
         }
         writeln!(svg,"<text x=\"{x0:.6}\" y=\"{:.6}\" font-family=\"sans-serif\" font-size=\"1.1\">{designator}</text></g>",y0-0.25).unwrap();
+    }
+    if fragment {
+        return svg;
     }
     // Fit even a long variant name into the margin without changing the artwork scale.
     let caption = format!("{side} assembly");

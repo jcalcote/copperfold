@@ -1,0 +1,496 @@
+use super::*;
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
+const EXT: &str = "extension.documentation";
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct Book {
+    pub version: u16,
+    pub schematic: Print,
+    pub board: Print,
+    pub schematic_pdf: bool,
+    pub board_pdf: bool,
+    pub drawing_pdf: bool,
+    pub documents: Vec<Drawing>,
+}
+impl Default for Book {
+    fn default() -> Self {
+        Self {
+            version: 1,
+            schematic: Print::default(),
+            board: Print {
+                paper: Some([297., 210.]),
+                margin: 8.,
+                scale: Some(1.),
+                ..Default::default()
+            },
+            schematic_pdf: false,
+            board_pdf: false,
+            drawing_pdf: false,
+            documents: vec![],
+        }
+    }
+}
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Drawing {
+    pub title: String,
+    pub number: String,
+    pub revision: String,
+    pub author: String,
+    pub source: String,
+    pub variant: Option<Id>,
+    pub fields: BTreeMap<String, String>,
+    pub sheets: Vec<DrawingSheet>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct DrawingSheet {
+    pub name: String,
+    pub size: XY,
+    pub items: Vec<Object>,
+}
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    Assembly,
+    Fabrication,
+    Profile,
+    Drill,
+    Detail,
+    Isometric,
+    Section,
+    Stack,
+    Bom,
+    DrillTable,
+    Variants,
+    Revisions,
+    Custom,
+    Note,
+    Horizontal,
+    Vertical,
+    Aligned,
+    Ordinate,
+    Angular,
+    Diameter,
+    Radius,
+    Center,
+    Leader,
+    Balloon,
+}
+impl Kind {
+    pub const ALL: [Self; 24] = [
+        Self::Assembly,
+        Self::Fabrication,
+        Self::Profile,
+        Self::Drill,
+        Self::Detail,
+        Self::Isometric,
+        Self::Section,
+        Self::Stack,
+        Self::Bom,
+        Self::DrillTable,
+        Self::Variants,
+        Self::Revisions,
+        Self::Custom,
+        Self::Note,
+        Self::Horizontal,
+        Self::Vertical,
+        Self::Aligned,
+        Self::Ordinate,
+        Self::Angular,
+        Self::Diameter,
+        Self::Radius,
+        Self::Center,
+        Self::Leader,
+        Self::Balloon,
+    ];
+    pub fn planar(self) -> bool {
+        matches!(
+            self,
+            Self::Assembly | Self::Fabrication | Self::Drill | Self::Profile | Self::Detail
+        )
+    }
+    pub fn table(self) -> bool {
+        matches!(
+            self,
+            Self::Bom
+                | Self::DrillTable
+                | Self::Variants
+                | Self::Revisions
+                | Self::Custom
+                | Self::Stack
+        )
+    }
+    pub fn targets(self) -> usize {
+        match self {
+            Self::Horizontal | Self::Vertical | Self::Aligned | Self::Ordinate => 2,
+            Self::Angular => 3,
+            Self::Diameter | Self::Radius | Self::Center | Self::Leader | Self::Balloon => 1,
+            _ => 0,
+        }
+    }
+}
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Object {
+    pub id: Id,
+    pub kind: Kind,
+    pub at: XY,
+    pub size: XY,
+    pub scale: Option<f64>,
+    pub bottom: bool,
+    pub text: String,
+    pub view: Option<Id>,
+    pub anchors: Vec<String>,
+    pub focus: XY,
+    pub start: usize,
+    pub rows: usize,
+}
+impl Object {
+    pub fn new(kind: Kind, at: XY) -> Self {
+        let (size, text) = match kind {
+            Kind::Note => ([90., 14.], "{Project}   ·   {Revision}"),
+            Kind::Custom => ([98., 50.], "Item | Requirement\nFinish | Specify"),
+            Kind::Revisions => ([100., 45.], "{Revision} | {Author} | Initial drawing"),
+            Kind::Stack => ([110., 55.], ""),
+            k if k.table() => ([142., 85.], ""),
+            k if k.targets() > 0 => ([28., 7.], ""),
+            _ => ([140., 100.], ""),
+        };
+        Self {
+            id: Id::new_v4(),
+            kind,
+            at,
+            size,
+            scale: None,
+            bottom: false,
+            text: text.into(),
+            view: None,
+            anchors: vec![],
+            focus: [0., 0.],
+            start: 0,
+            rows: 0,
+        }
+    }
+}
+impl DrawingSheet {
+    pub fn blank(name: &str) -> Self {
+        Self {
+            name: name.into(),
+            size: [297., 210.],
+            items: vec![],
+        }
+    }
+}
+impl Drawing {
+    pub fn new(s: &ProjectState, title: &str) -> Self {
+        let mut doc = Self {
+            title: title.into(),
+            number: String::new(),
+            revision: "A".into(),
+            author: String::new(),
+            source: String::new(),
+            variant: s.output_job.variant_id,
+            fields: BTreeMap::new(),
+            sheets: vec![DrawingSheet::blank("Sheet 1")],
+        };
+        doc.refresh(s);
+        doc
+    }
+    pub fn standard(s: &ProjectState) -> Self {
+        let mut d = Self::new(s, "Board documentation");
+        let mut fab = DrawingSheet::blank("Fabrication");
+        let mut view = Object::new(Kind::Profile, [22., 25.]);
+        view.size = [134., 108.];
+        for (k, pos, b) in [
+            (Kind::Horizontal, [88., 145.], "BR"),
+            (Kind::Vertical, [13., 80.], "TL"),
+        ] {
+            let mut dim = Object::new(k, pos);
+            dim.view = Some(view.id);
+            dim.anchors = vec!["BL".into(), b.into()];
+            fab.items.push(dim);
+        }
+        fab.items.insert(0, view);
+        let mut drill = Object::new(Kind::Drill, [165., 24.]);
+        drill.size = [117., 85.];
+        fab.items.push(drill);
+        let mut stack = Object::new(Kind::Stack, [14., 152.]);
+        stack.size = [138., 30.];
+        fab.items.push(stack);
+        let mut tools = Object::new(Kind::DrillTable, [164., 118.]);
+        tools.size = [118., 52.];
+        fab.items.push(tools);
+        let mut assembly = DrawingSheet::blank("Assembly");
+        for bottom in [false, true] {
+            let mut a = Object::new(Kind::Assembly, [if bottom { 153. } else { 13. }, 25.]);
+            a.size = [130., 108.];
+            a.bottom = bottom;
+            assembly.items.push(a);
+        }
+        assembly.items.push(Object::new(Kind::Note, [16., 151.]));
+        let mut bom = DrawingSheet::blank("Bill of materials");
+        let mut table = Object::new(Kind::Bom, [14., 25.]);
+        table.size = [268., 150.];
+        bom.items.push(table);
+        let mut pages = vec![fab, assembly, bom];
+        for (page, kind, title, limit) in [
+            (0, Kind::DrillTable, "Drill schedule", 10),
+            (0, Kind::Stack, "Layer stack", 5),
+            (2, Kind::Bom, "Bill of materials", 32),
+        ] {
+            for (start, rows) in tables::ranges(s, kind, limit) {
+                if start == 0 {
+                    pages[page]
+                        .items
+                        .iter_mut()
+                        .find(|o| o.kind == kind)
+                        .unwrap()
+                        .rows = rows;
+                } else {
+                    let mut continuation = DrawingSheet::blank(&format!("{title} · continued"));
+                    let mut table = Object::new(kind, [14., 25.]);
+                    table.size = [268., 150.];
+                    table.start = start;
+                    table.rows = rows;
+                    continuation.items.push(table);
+                    pages.push(continuation);
+                }
+            }
+        }
+        d.sheets = pages;
+        d
+    }
+    fn stamp(&self, s: &ProjectState) -> String {
+        let data = (
+            &s.pcb,
+            &s.footprints,
+            &s.schematic,
+            &s.manifest.variants,
+            self.variant,
+        );
+        format!(
+            "{:x}",
+            Sha256::digest(serde_json::to_vec(&data).expect("serializable source"))
+        )
+    }
+    pub fn refresh(&mut self, s: &ProjectState) {
+        self.source = self.stamp(s);
+    }
+    pub fn stale(&self, s: &ProjectState) -> bool {
+        self.source != self.stamp(s)
+    }
+    pub fn expand(&self, s: &ProjectState, text: &str, page: usize) -> String {
+        let mut v = text
+            .replace("{Project}", &s.manifest.name)
+            .replace("{Title}", &self.title)
+            .replace("{Author}", &self.author)
+            .replace("{Revision}", &self.revision)
+            .replace("{Number}", &self.number)
+            .replace("{Page}", &(page + 1).to_string())
+            .replace("{Pages}", &self.sheets.len().to_string());
+        for (k, value) in &self.fields {
+            if v.len() > 16384 {
+                break;
+            }
+            v = v.replace(&format!("{{{k}}}"), value);
+        }
+        v
+    }
+    pub fn render(&self, s: &ProjectState, index: usize) -> Result<Page> {
+        self.check()?;
+        let sh = self.sheets.get(index).context("No drawing sheet")?;
+        let [w, h] = sh.size;
+        let mut page = Page::new(
+            format!("{} · {}", self.title, sh.name),
+            sh.size,
+            Color::Color,
+        );
+        if self.stale(s) {
+            page.warnings
+                .push("Source changed — Import Changes before publishing".into());
+        }
+        if self
+            .variant
+            .is_some_and(|id| !s.manifest.variants.contains_key(&id))
+        {
+            page.warnings.push("Assembly variant missing".into());
+        }
+        let mut active;
+        let s = if self.variant == s.output_job.variant_id {
+            s
+        } else {
+            active = s.clone();
+            active.output_job.variant_id = self.variant;
+            &active
+        };
+        page.rect([6., 6.], [w - 12., h - 12.], INK, "none");
+        page.text([11., 15.], &sh.name, 4.6, INK);
+        let variant = crate::assembly::job_variant(s).map_or("Base design", |v| &v.name);
+        page.text(
+            [w - 98., 15.],
+            &format!("{}    /    {variant}", s.manifest.name),
+            3.,
+            INK,
+        );
+        page.rect([w - 108., h - 27.], [102., 21.], INK, "#edf3f7");
+        page.text([w - 105., h - 20.], &self.title, 4., INK);
+        page.text(
+            [w - 105., h - 14.],
+            &format!(
+                "{}    Rev {}    ·    {}",
+                self.number, self.revision, self.author
+            ),
+            2.8,
+            INK,
+        );
+        page.text(
+            [w - 105., h - 9.],
+            &format!(
+                "{} / {}      ·      mm      ·      {}",
+                index + 1,
+                self.sheets.len(),
+                variant
+            ),
+            2.6,
+            INK,
+        );
+        for o in sh.items.iter().filter(|o| o.kind.targets() == 0) {
+            let [x, y] = o.at;
+            if x < 0. || y < 0. || x + o.size[0] > w + 0.001 || y + o.size[1] > h + 0.001 {
+                page.warnings.push(format!("{:?} outside paper", o.kind));
+            }
+            if o.kind == Kind::Note {
+                for (j, t) in self.expand(s, &o.text, index).lines().enumerate() {
+                    page.text([x, y + 3. + j as f64 * 4.], t, 3., INK);
+                }
+            } else if o.kind.table() {
+                tables::draw(&mut page, s, o, &self.expand(s, &o.text, index))?;
+            } else {
+                views::draw(&mut page, s, o)?;
+            }
+        }
+        let targets = features(s);
+        for o in sh.items.iter().filter(|o| o.kind.targets() > 0) {
+            if let Err(e) = dimensions::draw(&mut page, s, sh, o, &targets) {
+                page.text(o.at, "?  Broken reference", 3., RED);
+                page.warnings.push(format!("{:?} — {e}", o.kind));
+            }
+        }
+        Ok(page.finish())
+    }
+    pub fn check(&self) -> Result<()> {
+        ensure!(
+            !self.title.trim().is_empty() && (1..=256).contains(&self.sheets.len()),
+            "Give the document a title and 1–256 sheets"
+        );
+        let mut seen = std::collections::HashSet::new();
+        for sh in &self.sheets {
+            ensure!(
+                paper(sh.size) && sh.size.iter().all(|v| *v >= 110.) && sh.items.len() <= 2048,
+                "Invalid drawing page"
+            );
+            for o in &sh.items {
+                ensure!(
+                    seen.insert(o.id)
+                        && o.at.iter().chain(&o.focus).all(|v| v.abs() <= 10000.)
+                        && o.size.iter().all(|v| (1.0..=3000.).contains(v))
+                        && o.scale.is_none_or(|v| (0.001..=100.).contains(&v))
+                        && o.text.len() <= 16384
+                        && o.rows <= 10000
+                        && o.start <= 1000000,
+                    "Invalid or duplicate drawing object"
+                );
+            }
+        }
+        Ok(())
+    }
+}
+impl Book {
+    pub fn read(s: &ProjectState) -> Result<Self> {
+        let Some(raw) = s.output_job.extensions.get(EXT).and_then(|e| e.get("book")) else {
+            return Ok(Self::default());
+        };
+        let b: Self = serde_json::from_str(&serde_json::from_str::<String>(raw)?)?;
+        b.check()?;
+        Ok(b)
+    }
+    pub fn check(&self) -> Result<()> {
+        ensure!(
+            self.version == 1 && self.documents.len() <= 64,
+            "Unsupported documentation format or too many drawings"
+        );
+        ensure!(
+            !self.drawing_pdf || !self.documents.is_empty(),
+            "Add a drawing before enabling drawing output"
+        );
+        self.schematic.check()?;
+        self.board.check()?;
+        for d in &self.documents {
+            d.check()?;
+        }
+        Ok(())
+    }
+    pub fn render(&self, s: &ProjectState) -> Result<Vec<Page>> {
+        ensure!(!self.documents.is_empty(), "Create a drawing first");
+        self.documents
+            .iter()
+            .flat_map(|d| (0..d.sheets.len()).map(move |i| d.render(s, i)))
+            .collect()
+    }
+}
+pub(crate) fn set_book(s: &mut ProjectState, value: serde_json::Value) -> Result<()> {
+    let b: Book = serde_json::from_value(value)?;
+    b.check()?;
+    let text = serde_json::to_string(&b)?;
+    s.output_job
+        .extensions
+        .entry(EXT.into())
+        .or_default()
+        .insert("book".into(), serde_json::to_string(&text)?);
+    Ok(())
+}
+pub(crate) fn job_files(s: &ProjectState) -> Result<Vec<(String, Vec<u8>)>> {
+    let b = Book::read(s)?;
+    let mut out = vec![];
+    if b.schematic_pdf {
+        out.push(("Schematics.pdf".into(), pdf(&schematics(s, &b.schematic)?)?));
+    }
+    if b.board_pdf {
+        out.push(("PCB.pdf".into(), pdf(&[board::print(s, &b.board)?])?));
+    }
+    if b.drawing_pdf {
+        out.push(("Drawings.pdf".into(), pdf(&b.render(s)?)?));
+    }
+    Ok(out)
+}
+impl Drawing {
+    pub fn template(&self) -> Result<Vec<u8>> {
+        self.check()?;
+        let mut d = self.clone();
+        d.source.clear();
+        d.author.clear();
+        d.number.clear();
+        d.revision.clear();
+        d.variant = None;
+        for v in d.fields.values_mut() {
+            v.clear();
+        }
+        for o in d.sheets.iter_mut().flat_map(|s| &mut s.items) {
+            for a in &mut o.anchors {
+                if !matches!(a.as_str(), "BL" | "BR" | "TL" | "TR") {
+                    a.clear();
+                }
+            }
+        }
+        Ok(serde_json::to_vec_pretty(&d)?)
+    }
+    pub fn from_template(s: &ProjectState, bytes: &[u8]) -> Result<Self> {
+        let mut d: Self = serde_json::from_slice(bytes)?;
+        d.check()?;
+        d.variant = None;
+        d.refresh(s);
+        Ok(d)
+    }
+}

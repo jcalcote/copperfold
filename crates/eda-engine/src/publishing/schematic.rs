@@ -1,0 +1,473 @@
+use super::*;
+use eda_model::{
+    Component, Sheet,
+    schematic::{DrawingKind, PortFacing, PowerStyle, SymbolText, TextAnchor, ZoneOrigin},
+};
+const NET: &str = "#132a9c";
+pub fn schematics(s: &ProjectState, print: &Print) -> Result<Vec<Page>> {
+    let sch = &s.schematic;
+    let mut sheets = sch
+        .sheets
+        .iter()
+        .filter(|p| print.sheets.is_empty() || print.sheets.contains(&p.id))
+        .collect::<Vec<_>>();
+    ensure!(
+        !sheets.is_empty() && (print.sheets.is_empty() || sheets.len() == print.sheets.len()),
+        "Selected sheet missing or repeated"
+    );
+    if !print.sheets.is_empty() {
+        sheets.sort_by_key(|p| print.sheets.iter().position(|id| *id == p.id));
+    } else {
+        sheets.sort_by_key(|p| p.file.is_some());
+    }
+    let colors = crate::appearance::resolved(s);
+    let mut pages = vec![];
+    for (i, sheet) in sheets.iter().enumerate() {
+        let dims = [sheet.width as f64 * MM, sheet.height as f64 * MM];
+        let (size, origin, z) = print.layout(dims)?;
+        let mut p = Page::new(sheet.name.clone(), size, print.color);
+        p.id = Some(sheet.id);
+        p.group(origin, z);
+        p.border(sheet, dims, i + 1, sheets.len());
+        for g in &sheet.graphics {
+            let [x, y] = xy(g.start);
+            let [a, b] = xy(g.end);
+            let c = p.tint(&rgb(g.color));
+            let w = g.width_um as f64 / 1000.;
+            match g.kind {
+                DrawingKind::Line => p.line([x, y], [a, b], &c, w),
+                DrawingKind::Rectangle => {
+                    p.path(&[[x, y], [a, y], [a, b], [x, b], [x, y]], &c, w, "none")
+                }
+                DrawingKind::Ellipse => {
+                    let _ = write!(
+                        p.svg,
+                        r#"<ellipse cx="{}" cy="{}" rx="{}" ry="{}" fill="none" stroke="{c}" stroke-width="{w}"/>"#,
+                        (x + a) / 2.,
+                        (y + b) / 2.,
+                        (a - x).abs() / 2.,
+                        (b - y).abs() / 2.
+                    );
+                }
+            }
+        }
+        for t in &sheet.notes {
+            p.note(t, xy(t.position), 0);
+        }
+        for b in &sheet.buses {
+            p.path(
+                &b.vertices.iter().copied().map(xy).collect::<Vec<_>>(),
+                &b.color.map(rgb).unwrap_or_else(|| NET.into()),
+                b.width_um as f64 / 1000.,
+                "none",
+            );
+        }
+        for wire in sch.wires.iter().filter(|w| w.sheet_id == sheet.id) {
+            let color = colors
+                .get(&wire.id)
+                .copied()
+                .or(wire.color)
+                .map(rgb)
+                .unwrap_or_else(|| NET.into());
+            p.path(
+                &wire.vertices.iter().copied().map(xy).collect::<Vec<_>>(),
+                &color,
+                0.25,
+                "none",
+            );
+        }
+        for j in sch.junctions.iter().filter(|j| j.sheet_id == sheet.id) {
+            p.circle(xy(j.position), 0.55, NET, NET);
+        }
+        for c in sch.components.iter().filter(|c| c.sheet_id == sheet.id) {
+            p.component(s, c)?;
+        }
+        for l in sch.labels.iter().filter(|l| l.sheet_id == sheet.id) {
+            let [x, y] = xy(l.position);
+            let mut at = [x, y - 0.45];
+            if let Some(power) = &l.power {
+                use PowerStyle::*;
+                let angle = power.rotation;
+                let _ = write!(
+                    p.svg,
+                    r#"<g transform="translate({x} {y}) rotate({angle})">"#
+                );
+                let up = matches!(power.style, Positive | Negative | Flag);
+                let v = if up { -3. } else { 3. };
+                p.line([0., 0.], [0., v], RED, 0.25);
+                match power.style {
+                    Positive | Negative => p.line([-2., v], [2., v], RED, 0.36),
+                    Flag => p.path(
+                        &[[0., v], [2., v - 1.], [0., v - 2.], [-2., v - 1.], [0., v]],
+                        RED,
+                        0.22,
+                        "none",
+                    ),
+                    AnalogGround => p.path(
+                        &[[-2., v], [2., v], [0., v + 2.], [-2., v]],
+                        RED,
+                        0.25,
+                        "none",
+                    ),
+                    Chassis => {
+                        p.line([-2., v], [2., v], RED, 0.25);
+                        for i in [-1.5, 0., 1.5] {
+                            p.line([i, v], [i - 0.8, v + 1.5], RED, 0.2);
+                        }
+                    }
+                    Ground | Earth => {
+                        for i in 0..3 {
+                            let w = 2. - i as f64 * 0.65;
+                            let y = v + i as f64 * 0.85;
+                            p.line([-w, y], [w, y], RED, 0.26);
+                        }
+                    }
+                }
+                p.end();
+                let theta = (angle as f64).to_radians();
+                at = [
+                    x - 2. - v * 2.2 * theta.sin(),
+                    y + 0.8 + v * 2.2 * theta.cos(),
+                ];
+                if let Some(d) = power.caption_offset {
+                    let [a, b] = xy(d);
+                    at = [x + a, y + b];
+                }
+            }
+            let text = crate::bus::Harness::read(&l.name)
+                .map(|h| format!("{} · {}", h.link, h.kind))
+                .unwrap_or_else(|| l.name.clone());
+            p.text(
+                at,
+                &text,
+                2.2,
+                &l.color.map(rgb).unwrap_or_else(|| RED.into()),
+            );
+        }
+        for sym in &sheet.symbols {
+            let [x, y] = xy(sym.position);
+            let [w, h] = xy(sym.dimensions());
+            p.rect([x, y], [w, h], "#385837", "#dbebbc");
+            let name = sym
+                .channel
+                .as_deref()
+                .or_else(|| {
+                    sch.sheets
+                        .iter()
+                        .find(|t| t.id == sym.child)
+                        .map(|t| t.name.as_str())
+                })
+                .unwrap_or("Missing");
+            p.text([x, y - 0.6], name, 2.5, INK);
+            p.links.push((
+                sym.child,
+                [origin[0] + x * z, origin[1] + y * z, w * z, h * z],
+            ));
+            for e in &sym.entries {
+                let [a, b] = xy(e.position);
+                p.text([a + 0.6, b + 0.6], &e.name, 1.9, INK);
+            }
+        }
+        for port in &sheet.ports {
+            let [x, y] = xy(port.position);
+            let w = port.name.chars().count() as f64 * 1.45 + 4.;
+            let a = match port.facing {
+                PortFacing::Left => 180,
+                PortFacing::Down => 90,
+                PortFacing::Up => 270,
+                _ => 0,
+            };
+            let _ = write!(p.svg, r#"<g transform="translate({x} {y}) rotate({a})">"#);
+            p.path(
+                &[
+                    [0., 0.],
+                    [1.6, -1.7],
+                    [w, -1.7],
+                    [w, 1.7],
+                    [1.6, 1.7],
+                    [0., 0.],
+                ],
+                INK,
+                0.18,
+                "#faf1ad",
+            );
+            if a == 180 {
+                let _ = write!(p.svg, r#"<g transform="translate({w} 0) rotate(180)">"#);
+            }
+            p.text([1.8, 0.72], &port.name, 2., INK);
+            if a == 180 {
+                p.end();
+            }
+            p.end();
+            if let Some(parent) = sch.sheets.iter().find(|pg| {
+                pg.symbols.iter().any(|sym| {
+                    sym.child == sheet.id && sym.entries.iter().any(|e| e.name == port.name)
+                })
+            }) {
+                let (u, v, dx, dy) = match a {
+                    180 => (x - w, y - 2., w, 4.),
+                    90 => (x - 2., y, 4., w),
+                    270 => (x - 2., y - w, 4., w),
+                    _ => (x, y - 2., w, 4.),
+                };
+                p.links.push((
+                    parent.id,
+                    [origin[0] + u * z, origin[1] + v * z, dx * z, dy * z],
+                ));
+            }
+        }
+        p.end();
+        pages.push(p.finish());
+    }
+    Ok(pages)
+}
+impl Page {
+    fn note(&mut self, n: &SymbolText, [x, y]: XY, rotation: u16) {
+        let anchor = match n.horizontal {
+            TextAnchor::Start => "start",
+            TextAnchor::Center => "middle",
+            _ => "end",
+        };
+        let h = n.height as f64 * MM;
+        let v = match n.vertical {
+            TextAnchor::Start => h,
+            TextAnchor::Center => h * 0.35,
+            _ => 0.,
+        };
+        let _ = write!(
+            self.svg,
+            r#"<g transform="translate({x} {y}) rotate({})" text-anchor="{anchor}" font-weight="{}" font-style="{}">"#,
+            (rotation + n.rotation) % 360,
+            if n.bold { "bold" } else { "normal" },
+            if n.italic { "italic" } else { "normal" }
+        );
+        self.text([0., v], &n.value, h, INK);
+        self.end();
+    }
+    fn border(&mut self, s: &Sheet, [w, h]: XY, i: usize, total: usize) {
+        let f = &s.page;
+        let [l, t, r, b] = f.margins.map(|n| n as f64 * MM);
+        let (x, y) = (w - r, h - b);
+        self.rect([l, t], [x - l, y - t], INK, "none");
+        if f.show_zones {
+            for n in 0..f.columns {
+                let k = if matches!(f.origin, ZoneOrigin::TopRight | ZoneOrigin::BottomRight) {
+                    f.columns - n
+                } else {
+                    n + 1
+                };
+                let cx = l + (x - l) * (n as f64 + 0.5) / f.columns as f64;
+                for cy in [t / 2., y + b / 2.] {
+                    self.text([cx - 0.8, cy + 0.75], &k.to_string(), 2.4, INK);
+                }
+            }
+            for n in 0..f.rows {
+                let k = if matches!(f.origin, ZoneOrigin::BottomRight | ZoneOrigin::BottomLeft) {
+                    f.rows - n - 1
+                } else {
+                    n
+                };
+                let cy = t + (y - t) * (n as f64 + 0.5) / f.rows as f64;
+                for cx in [l / 2., x + r / 2.] {
+                    self.text(
+                        [cx - 0.8, cy + 0.75],
+                        &((b'A' + k as u8) as char).to_string(),
+                        2.4,
+                        INK,
+                    );
+                }
+            }
+        }
+        if f.title_block {
+            let title = if f.title.is_empty() {
+                &s.name
+            } else {
+                &f.title
+            };
+            self.group(
+                [x - (x - l).min(77.), y - (y - t).min(14.)],
+                ((x - l) / 77.).min((y - t) / 14.).min(1.),
+            );
+            self.rect([0., 0.], [77., 14.], INK, "white");
+            self.line([0., 7.], [77., 7.], INK, 0.15);
+            self.text([1., 4.6], title, 3., INK);
+            self.text([60., 4.6], &format!("Rev {}", f.revision), 2.4, INK);
+            self.text(
+                [1., 11.6],
+                &format!("{}    {}", f.document_number, f.drawn_by),
+                2.4,
+                INK,
+            );
+            self.text([60., 11.6], &format!("{i} / {total}"), 2.4, INK);
+            self.end();
+        }
+    }
+    fn component(&mut self, s: &ProjectState, c: &Component) -> Result<()> {
+        let symbol = s
+            .symbols
+            .symbols
+            .iter()
+            .find(|v| v.id == c.symbol_id)
+            .context("Missing symbol")?;
+        let iec = c.part_options.symbol_mode.iec(false);
+        let symbol = crate::generic::display_symbol(symbol, iec);
+        let sym = symbol.as_ref();
+        let local = c.part_options.local_colors;
+        let ink = local.map(|v| rgb(v.lines)).unwrap_or_else(|| RED.into());
+        let fill = local
+            .map(|v| rgb(v.fill))
+            .unwrap_or_else(|| "#ffffba".into());
+        let at = |p| xy(crate::connectivity::pin_position(c, p));
+        let corners = crate::alignment::symbol_body_corners(sym);
+        let points = corners.map(at);
+        let bounds = |axis: usize| {
+            points
+                .iter()
+                .map(|p| p[axis])
+                .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), v| {
+                    (a.min(v), b.max(v))
+                })
+        };
+        let ((x, x1), (y, y1)) = (bounds(0), bounds(1));
+        let generated = sym.artwork.is_empty() && sym.annotations.is_empty();
+        let resistor = generated
+            && sym.pins.len() == 2
+            && (crate::appearance::resistor(sym)
+                || crate::appearance::resistor_reference(&c.designator));
+        if resistor {
+            let [a, b] = [at(sym.pins[0].position), at(sym.pins[1].position)];
+            let (u, v) = (b[0] - a[0], b[1] - a[1]);
+            let len = u.hypot(v).max(0.001);
+            let map = |t: f64, d: f64| [a[0] + t * u - v * d / len, a[1] + t * v + u * d / len];
+            let mut pts = vec![a, map(0.25, 0.)];
+            if iec {
+                pts.extend([
+                    map(0.25, 1.),
+                    map(0.75, 1.),
+                    map(0.75, -1.),
+                    map(0.25, -1.),
+                    map(0.25, 0.),
+                    map(0.25, 1.),
+                    map(0.75, 1.),
+                    map(0.75, 0.),
+                ]);
+            } else {
+                for k in 0..6 {
+                    pts.push(map(
+                        0.25 + (k as f64 + 0.5) / 12.,
+                        if k % 2 == 0 { 0.95 } else { -0.95 },
+                    ));
+                }
+            }
+            pts.extend([map(0.75, 0.), b]);
+            self.path(&pts, &ink, 0.25, "none");
+        } else if generated {
+            self.rect([x, y], [x1 - x, y1 - y], &ink, &fill);
+        }
+        for g in &sym.artwork {
+            let stroke = g.ink.line.map(rgb).unwrap_or_else(|| ink.clone());
+            let body = g.ink.fill.map(rgb).unwrap_or_else(|| {
+                if g.ink.background {
+                    fill.clone()
+                } else if g.filled {
+                    stroke.clone()
+                } else {
+                    "none".into()
+                }
+            });
+            self.path(
+                &g.vertices.iter().copied().map(at).collect::<Vec<_>>(),
+                &stroke,
+                (g.width as f64 * MM).max(0.08),
+                &body,
+            );
+        }
+        for t in &sym.annotations {
+            self.note(t, at(t.position), c.rotation);
+        }
+        for pin in sym.pins.iter().filter(|p| !p.hidden) {
+            let [a, b] = at(pin.position);
+            if let Some(q) = &pin.inversion {
+                self.circle(at(q.center), q.radius as f64 * MM, &ink, "white");
+            }
+            let lead = sym
+                .artwork
+                .iter()
+                .rev()
+                .find_map(|g| match g.vertices.as_slice() {
+                    [p, t] if !g.filled && *p == pin.position => Some(at(*t)),
+                    _ => None,
+                });
+            let [u, v] = lead.unwrap_or([a.clamp(x, x1), b.clamp(y, y1)]);
+            if generated && !resistor {
+                self.line([a, b], [u, v], &ink, 0.17);
+            }
+            let vert = (a - u).abs() < (b - v).abs();
+            let (tx, ty) = if vert {
+                (a - 0.4, b.max(v) - 0.25)
+            } else {
+                (a.min(u) + 0.25, b - 0.4)
+            };
+            let _ = write!(
+                self.svg,
+                r#"<g transform="translate({tx} {ty}) rotate({})">"#,
+                if vert { -90 } else { 0 }
+            );
+            self.text([0., 0.], &pin.number, 1.65, INK);
+            self.end();
+            if lead.is_some()
+                && !pin.name.is_empty()
+                && pin.name != "~"
+                && sym.pin_name_offset.is_some()
+            {
+                let width = pin.name.chars().count() as f64 * 1.05;
+                let d = sym.pin_name_offset.unwrap_or(0) as f64 * MM;
+                if vert {
+                    let _ = write!(
+                        self.svg,
+                        r#"<g transform="translate({} {}) rotate(-90)">"#,
+                        u + 0.65,
+                        if b < v { v + d + width } else { v - d }
+                    );
+                    self.text([0., 0.], &pin.name, 1.85, INK);
+                    self.end();
+                } else {
+                    self.text(
+                        [if a < u { u + d } else { u - d - width }, v + 0.65],
+                        &pin.name,
+                        1.85,
+                        INK,
+                    );
+                }
+            }
+        }
+        let (fit, value) =
+            crate::variants::effective(crate::assembly::job_variant(s), c.physical_id(), &c.value);
+        let pos = |offset: Option<Point>, default: XY| {
+            offset
+                .map(|d| {
+                    let [a, b] = xy(c.position);
+                    let [u, v] = xy(d);
+                    [a + u, b + v]
+                })
+                .unwrap_or(default)
+        };
+        self.text(
+            pos(c.part_options.designator_offset, [x, y - 1.]),
+            &c.designator,
+            2.5,
+            INK,
+        );
+        self.text(
+            pos(c.part_options.value_offset, [x, y1 + 2.4]),
+            value,
+            2.1,
+            INK,
+        );
+        if !fit {
+            self.line([x, y], [x1, y1], RED, 0.5);
+            self.line([x, y1], [x1, y], RED, 0.5);
+        }
+        Ok(())
+    }
+}

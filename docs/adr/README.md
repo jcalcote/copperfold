@@ -75,3 +75,4 @@ Each dated ADR records a decision, its reason, consequences, and the specificati
 | [0069](0069-library-update-review.md) | Review logical component updates and physical consequences across the entire project. |
 | [0070](0070-constraint-resolution.md) | Share physical rule resolution across the net grid and routing, preserve ECO review and keep waivers separate from raw checks. |
 | [0071](0071-schematic-reuse.md) | Separate shared schematic paths, portable copies and sheet presentation. |
+| [0072](0072-technical-drawing.md) | Version linked drawings in the Output Job and share physical vector pages across print and export. |

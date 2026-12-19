@@ -1,0 +1,208 @@
+//! Millimetre vector pages shared by the job, preview and direct printing.
+use crate::variants::escape_markup as escape;
+use anyhow::{Context, Result, ensure};
+use eda_model::{Id, Point, ProjectState};
+use serde::{Deserialize, Serialize};
+use std::fmt::Write;
+mod drawings;
+mod pdf;
+pub use drawings::*;
+mod dimensions;
+mod tables;
+pub use dimensions::{Feature, features};
+mod views;
+pub use pdf::{pdf, preview};
+const MM: f64 = 0.00000254;
+type XY = [f64; 2];
+fn xy(p: Point) -> XY {
+    [p.x as f64 * MM, p.y as f64 * MM]
+}
+const INK: &str = "#19334f";
+const RED: &str = "#a23326";
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Color {
+    #[default]
+    Color,
+    Gray,
+    Mono,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct Print {
+    pub paper: Option<XY>,
+    pub margin: f64,
+    pub scale: Option<f64>,
+    pub color: Color,
+    pub sheets: Vec<Id>,
+    pub layers: Vec<String>,
+    pub mirror: bool,
+    pub holes: bool,
+}
+impl Default for Print {
+    fn default() -> Self {
+        Self {
+            paper: None,
+            margin: 0.,
+            scale: None,
+            color: Color::Color,
+            sheets: vec![],
+            layers: vec![
+                "top_copper".into(),
+                "top_silkscreen".into(),
+                "board_outline".into(),
+            ],
+            mirror: false,
+            holes: true,
+        }
+    }
+}
+fn paper(size: XY) -> bool {
+    size.iter().all(|v| (10.0..=3000.).contains(v))
+}
+impl Print {
+    fn check(&self) -> Result<()> {
+        ensure!(
+            self.paper.is_none_or(paper)
+                && self.scale.is_none_or(|s| (0.001..=100.).contains(&s))
+                && (0.0..=500.).contains(&self.margin),
+            "Invalid scale, paper size or margins"
+        );
+        Ok(())
+    }
+    fn layout(&self, source: XY) -> Result<(XY, XY, f64)> {
+        self.check()?;
+        let size = self.paper.unwrap_or(source);
+        ensure!(
+            paper(size) && source.iter().all(|v| *v > 0.),
+            "Invalid page geometry"
+        );
+        let space = size.map(|v| v - 2. * self.margin);
+        let ratio = self
+            .scale
+            .unwrap_or_else(|| (space[0] / source[0]).min(space[1] / source[1]));
+        ensure!(
+            ratio > 0. && (0..2).all(|i| source[i] * ratio <= space[i] + 0.001),
+            "Content outside printable area. Choose Fit or larger paper."
+        );
+        Ok((
+            size,
+            [
+                (size[0] - source[0] * ratio) / 2.,
+                (size[1] - source[1] * ratio) / 2.,
+            ],
+            ratio,
+        ))
+    }
+}
+pub struct Page {
+    pub title: String,
+    pub size: XY,
+    pub svg: String,
+    pub warnings: Vec<String>,
+    id: Option<Id>,
+    links: Vec<(Id, [f64; 4])>,
+    color: Color,
+}
+impl Page {
+    fn new(title: String, size: XY, color: Color) -> Self {
+        let [w, h] = size;
+        let svg = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}" font-family="Ubuntu" stroke-linejoin="round" stroke-linecap="round"><rect width="100%" height="100%" fill="white"/>"#
+        );
+        Self {
+            title,
+            size,
+            svg,
+            warnings: vec![],
+            links: vec![],
+            id: None,
+            color,
+        }
+    }
+    fn finish(mut self) -> Self {
+        self.svg.push_str("</svg>");
+        self
+    }
+    fn tint(&self, c: &str) -> String {
+        if self.color == Color::Color || !c.starts_with('#') || c.len() != 7 {
+            return c.into();
+        }
+        let v = u32::from_str_radix(&c[1..], 16).unwrap_or(0);
+        let g = (299 * (v >> 16) + 587 * ((v >> 8) & 255) + 114 * (v & 255)) / 1000;
+        if self.color == Color::Mono {
+            return if g > 204 { "white" } else { "black" }.into();
+        }
+        format!("#{g:02x}{g:02x}{g:02x}")
+    }
+    fn path(&mut self, pts: &[XY], ink: &str, width: f64, fill: &str) {
+        let (ink, fill) = (self.tint(ink), self.tint(fill));
+        let _ = write!(
+            self.svg,
+            r#"<polyline stroke="{ink}" stroke-width="{width}" fill="{fill}" points=""#
+        );
+        for [x, y] in pts {
+            let _ = write!(self.svg, "{x:.5},{y:.5} ");
+        }
+        self.svg.push_str("\"/>");
+    }
+    fn line(&mut self, a: XY, b: XY, c: &str, w: f64) {
+        self.path(&[a, b], c, w, "none")
+    }
+    fn rect(&mut self, [x, y]: XY, [w, h]: XY, c: &str, fill: &str) {
+        self.path(
+            &[[x, y], [x + w, y], [x + w, y + h], [x, y + h], [x, y]],
+            c,
+            0.2,
+            fill,
+        )
+    }
+    fn circle(&mut self, [x, y]: XY, r: f64, c: &str, fill: &str) {
+        let (c, fill) = (self.tint(c), self.tint(fill));
+        let _ = write!(
+            self.svg,
+            r#"<circle cx="{x}" cy="{y}" r="{r}" stroke="{c}" stroke-width="0.16" fill="{fill}"/>"#
+        );
+    }
+    fn text(&mut self, [x, y]: XY, t: &str, h: f64, c: &str) {
+        let c = self.tint(c);
+        let _ = write!(
+            self.svg,
+            r#"<text x="{x}" y="{y}" font-size="{h}" fill="{c}">{}</text>"#,
+            escape(t)
+        );
+    }
+    fn group(&mut self, [x, y]: XY, s: f64) {
+        let _ = write!(self.svg, r#"<g transform="translate({x} {y}) scale({s})">"#);
+    }
+    fn end(&mut self) {
+        self.svg.push_str("</g>")
+    }
+}
+mod schematic;
+pub use schematic::schematics;
+fn rgb([r, g, b]: [u8; 3]) -> String {
+    format!("#{r:02x}{g:02x}{b:02x}")
+}
+mod board;
+pub fn pages(s: &ProjectState, source: &str, print: &Print) -> Result<Vec<Page>> {
+    match source {
+        "schematics" => schematics(s, print),
+        "pcb" => Ok(vec![board::print(s, print)?]),
+        "drawings" => Book::read(s)?.render(s),
+        _ => anyhow::bail!("Unknown print source {source}"),
+    }
+}
+pub fn save_pdf(pages: &[Page], file: &std::path::Path) -> Result<()> {
+    use std::io::Write;
+    let bytes = pdf(pages)?;
+    let mut temp = tempfile::NamedTempFile::new_in(
+        file.parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(std::path::Path::new(".")),
+    )?;
+    temp.write_all(&bytes)?;
+    temp.as_file().sync_all()?;
+    temp.persist_noclobber(file)?;
+    Ok(())
+}

@@ -14,6 +14,7 @@ The server advertises a stable `eda.*` tool namespace. Each tool description sta
 | --- | --- |
 | `eda.project_open` | Session attach/open with project path and requested visible/background mode; returns owner/session metadata. |
 | `eda.project_get`, `eda.document_get`, `eda.object_get`, `eda.object_find` | Corresponding read queries. |
+| `eda.documentation_get`, `eda.documentation_set`, `eda.documentation_pdf` | [Read, edit and publish](technical-documentation.md#automation-and-output) a versioned drawing book and print profiles. |
 | `eda.schematic_place_signal_harness`, `eda.schematic_synchronize_channel_entries`, `eda.schematic_set_drawing` | Place a typed trunk, propagate a port to matching sibling entries or replace a sheet’s decorative content. See [schematic reuse](schematic-reuse.md) for required objects and limits. |
 | `eda.schematic_copy_selection`, `eda.schematic_paste_selection` | Pass `portable: true` on copy for cross-project snippets. Paste the complete block with its dependencies. |
 | `eda.schematic_annotate` | Optional numbering object with start, columns_first and renumber. Locked packages retain their references. |
