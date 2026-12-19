@@ -101,12 +101,8 @@ pub fn run(path: &Path) -> Result<()> {
 }
 
 fn run_window(app: Box<dyn eframe::App>) -> Result<()> {
-    let icon =
-        eframe::icon_data::from_png_bytes(include_bytes!("../assets/icons/copperfold-256.png"))?;
     let options = eframe::NativeOptions {
-        viewport: eframe::egui::ViewportBuilder::default()
-            .with_app_id("Copperfold") // Matches the Linux Copperfold.desktop entry.
-            .with_icon(icon)
+        viewport: surface::native_window()
             .with_inner_size([1280.0, 800.0])
             .with_min_inner_size([900.0, 600.0]),
         ..Default::default()

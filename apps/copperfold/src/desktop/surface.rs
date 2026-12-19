@@ -1,6 +1,24 @@
 //! Shared window policy. See docs/specs/design-environment.md.
 use eframe::egui::{self, Context, Frame, Id, Modal, Ui, Vec2, Window};
 
+use std::sync::{Arc, LazyLock};
+
+/// Wayland resolves each top-level window through Copperfold.desktop. The
+/// application ID is not inherited when eframe copies the parent icon.
+pub(super) fn native_window() -> egui::ViewportBuilder {
+    static ICON: LazyLock<Arc<egui::IconData>> = LazyLock::new(|| {
+        Arc::new(
+            eframe::icon_data::from_png_bytes(include_bytes!(
+                "../../assets/icons/copperfold-256.png"
+            ))
+            .expect("valid bundled Copperfold icon"),
+        )
+    });
+    egui::ViewportBuilder::default()
+        .with_app_id("Copperfold")
+        .with_icon(Arc::clone(&ICON))
+}
+
 /// A floating tool allows access to the underlying editor while it is open.
 pub(super) fn tool<'a>(title: impl Into<String>) -> Window<'a> {
     Window::new(title.into()).constrain(true).collapsible(false)
@@ -26,7 +44,7 @@ pub(super) fn workspace(
     let mut close = false;
     ctx.show_viewport_immediate(
         viewport,
-        egui::ViewportBuilder::default()
+        native_window()
             .with_title(title)
             .with_inner_size([1080., 720.])
             .with_min_inner_size([740., 520.])
@@ -85,6 +103,20 @@ pub(super) fn title(ui: &mut Ui, name: &str, size: Size) -> Vec2 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn native_windows_share_the_registered_desktop_identity() {
+        let main = native_window();
+        let child = native_window().with_title("Print & Draftsman");
+        assert_eq!(child.app_id.as_deref(), Some("Copperfold"));
+        let icon = child.icon.unwrap();
+        assert_eq!((icon.width, icon.height), (256, 256));
+        assert!(Arc::ptr_eq(&icon, &main.icon.unwrap()));
+        assert!(
+            include_str!("../../assets/linux/Copperfold.desktop")
+                .lines()
+                .any(|l| l == "Icon=copperfold")
+        );
+    }
     #[test]
     fn dialog_width_is_limited_by_work_area() {
         for size in [Size::Form, Size::Review] {
