@@ -120,6 +120,7 @@ impl Content<'_> {
             let texture = ctx.load_texture("paper", img, egui::TextureOptions::LINEAR);
             let preview = Preview {
                 sheet,
+                titles: Arc::new(page.titles),
                 labels: Arc::new(labels),
                 board_extents: Arc::new(page.board_extents),
                 annotations: Arc::new(page.annotations),
@@ -152,6 +153,9 @@ impl Preview {
         };
         let old = Arc::make_mut(sheet);
         for (before, after) in old.items.iter_mut().zip(&current.items) {
+            if before.id == after.id && self.titles.contains_key(&before.id) {
+                before.title.clone_from(&after.title);
+            }
             if before.id != after.id
                 || before.at == after.at
                 || !self.labels.contains_key(&before.id)

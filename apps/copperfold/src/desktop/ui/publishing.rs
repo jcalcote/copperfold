@@ -57,6 +57,8 @@ pub(super) struct Editor {
     refreshing: Option<Job<String>>,
     output: Option<Job<String>>,
     grid_dialog: Option<f64>,
+    title_selection: Option<eda_model::Id>,
+    title_drag: Option<pubdoc::ViewTitle>,
     drag: Option<[f64; 2]>,
     error: String,
     confirm: bool,
@@ -76,6 +78,7 @@ pub(super) struct Editor {
 #[derive(Clone)]
 struct Preview {
     sheet: Option<Arc<DrawingSheet>>,
+    titles: Arc<std::collections::HashMap<eda_model::Id, pubdoc::TitleGeometry>>,
     labels: Arc<rendering::Labels>,
     board_extents: Arc<std::collections::HashMap<eda_model::Id, [[f64; 2]; 2]>>,
     annotations: Arc<std::collections::HashMap<eda_model::Id, pubdoc::Annotation>>,
@@ -109,6 +112,8 @@ impl DesktopApp {
             selected: None,
             renderer: Renderer::default(),
             grid_dialog: None,
+            title_selection: None,
+            title_drag: None,
             drag: None,
             error: String::new(),
             confirm: false,
@@ -475,6 +480,8 @@ impl Editor {
         });
     }
     fn clear_selection(&mut self) {
+        self.title_drag = None;
+        self.title_selection = None;
         self.pick = None;
         self.selected = None;
         self.drag = None;
@@ -554,8 +561,25 @@ impl Editor {
                             .get_mut(index)
                     {
                         let at = [x + delta.x as f64, y + delta.y as f64];
-                        o.at = grid.position(at);
+                        let at = grid.position(at);
+                        if self.title_drag.is_some() {
+                            o.title.location = pubdoc::TitleLocation::Manual;
+                            o.title.offset = [at[0] - o.at[0], at[1] - o.at[1]];
+                        } else {
+                            o.at = at;
+                        }
                     }
+                    let title_rect = |o: &Object| {
+                        let title = c.titles.get(&o.id)?;
+                        let [min, max] = title.bounds.map(screen);
+                        let shift = if o.title.location == pubdoc::TitleLocation::Manual {
+                            screen([o.at[0] + o.title.offset[0], o.at[1] + o.title.offset[1]])
+                                - screen(title.origin)
+                        } else {
+                            Vec2::ZERO
+                        };
+                        Some(Rect::from_min_max(min, max).translate(shift))
+                    };
                     // Composite the current label and strokes over the static sheet.
                     // No SVG parsing or document regeneration on pointer motion.
                     if !c.labels.is_empty() {
@@ -566,6 +590,15 @@ impl Editor {
                             let Some(texture) = c.labels.get(&o.id) else {
                                 continue;
                             };
+                            if let Some(bounds) = title_rect(o) {
+                                painter.image(
+                                    texture.id(),
+                                    bounds,
+                                    Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.)),
+                                    Color32::WHITE,
+                                );
+                                continue;
+                            }
                             let a = &c.annotations[&o.id];
                             let Some(linear) = a.linear else {
                                 continue;
@@ -694,7 +727,12 @@ impl Editor {
                         let label = sh.items.iter().rposition(|o| {
                             c.annotations.contains_key(&o.id) && rect(o).contains(pos)
                         });
-                        self.selected = label
+                        let title = sh.items.iter().rposition(|o| {
+                            title_rect(o).is_some_and(|b| b.expand(2.).contains(pos))
+                        });
+                        self.title_selection = title.map(|i| sh.items[i].id);
+                        self.selected = title
+                            .or(label)
                             .or_else(|| {
                                 sh.items.iter().rposition(|o| {
                                     c.annotations.get(&o.id).is_some_and(|a| {
@@ -717,7 +755,15 @@ impl Editor {
                                     sh.items[i].kind != Kind::Center
                                         && (label.is_some() || sh.items[i].kind.targets() == 0)
                                 })
-                                .map(|i| sh.items[i].at);
+                                .map(|i| {
+                                    let o = &sh.items[i];
+                                    if title == Some(i) {
+                                        self.title_drag = Some(o.title.clone());
+                                        c.titles[&o.id].origin
+                                    } else {
+                                        o.at
+                                    }
+                                });
                         }
                     }
                     if let Some(o) = self.selected.and_then(|i| sh.items.get_mut(i)) {
@@ -731,7 +777,11 @@ impl Editor {
                             }
                         }
                         ui.painter().rect_stroke(
-                            if c.annotations.contains_key(&o.id)
+                            if self.title_selection == Some(o.id)
+                                && let Some(bounds) = title_rect(o)
+                            {
+                                bounds.expand(2.)
+                            } else if c.annotations.contains_key(&o.id)
                                 && let Some(start) = self.drag
                             {
                                 rect(o).translate(screen(o.at) - screen(start))
@@ -744,6 +794,7 @@ impl Editor {
                         );
                     }
                     if r.drag_stopped() {
+                        self.title_drag = None;
                         self.drag = None;
                     }
                 }

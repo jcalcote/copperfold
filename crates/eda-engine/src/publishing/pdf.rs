@@ -10,6 +10,11 @@ fn tree(page: &Page) -> Result<usvg::Tree> {
     options
         .fontdb_mut()
         .load_font_data(epaint_default_fonts::UBUNTU_LIGHT.to_vec());
+    if page.svg.contains("font-family=\"Hack\"") {
+        options
+            .fontdb_mut()
+            .load_font_data(epaint_default_fonts::HACK_REGULAR.to_vec());
+    }
     options.fontdb_mut().set_sans_serif_family("Ubuntu");
     options.font_family = "Ubuntu".into();
     Ok(usvg::Tree::from_str(&page.svg, &options)?)
@@ -154,10 +159,22 @@ impl Frames {
                     _ => node,
                 };
                 let label = child.abs_bounding_box();
-                let annotation = page.annotations.entry(id).or_default();
-                if annotation.linear.is_some()
-                    && let Some(images) = labels.as_deref_mut()
-                {
+                let bounds = [
+                    [label.left() as f64, label.top() as f64],
+                    [label.right() as f64, label.bottom() as f64],
+                ];
+                let movable = if let Some(title) = page.titles.get_mut(&id) {
+                    title.bounds = bounds;
+                    // Manual titles use a start anchor. Convert centered and
+                    // right-aligned titles to a left baseline on pickup.
+                    title.origin[0] -= title.align * label.width() as f64;
+                    true
+                } else {
+                    let annotation = page.annotations.entry(id).or_default();
+                    annotation.bounds = bounds;
+                    annotation.linear.is_some()
+                };
+                if movable && let Some(images) = labels.as_deref_mut() {
                     // Rasterize just the shaped label once, including any rotation.
                     // Bound the longest side even for out-of-frame user suffixes.
                     use resvg::tiny_skia::{Pixmap, Transform};
@@ -175,10 +192,6 @@ impl Frames {
                     .context("Empty dimension label")?;
                     images.insert(id, image);
                 }
-                annotation.bounds = [
-                    [label.left() as f64, label.top() as f64],
-                    [label.right() as f64, label.bottom() as f64],
-                ];
             }
             if b.left() < *x as f32 - 0.01
                 || b.top() < *y as f32 - 0.01

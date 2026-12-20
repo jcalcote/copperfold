@@ -133,6 +133,9 @@ impl Editor {
     pub(in crate::desktop::ui) fn drawing_controls(&mut self, ui: &mut Ui) {
         ui.small("Save and history shared with Output Job");
         let d = &mut self.book.documents[self.doc];
+        ui.collapsing("Document font for view titles", |ui| {
+            title_font(ui, &mut d.title_font)
+        });
         ui.collapsing("Grid and snapping", |ui| {
             ui.checkbox(&mut d.grid.visible, "Show Grid");
             ui.checkbox(&mut d.grid.snap, "Snap to Grid");
@@ -231,6 +234,7 @@ impl Editor {
                     i,
                     self.features.as_deref().unwrap_or_default(),
                     &mut self.pick,
+                    d.title_font,
                 );
                 if self.pick.is_some() {
                     self.placing = None;
@@ -240,12 +244,80 @@ impl Editor {
         }
     }
 }
+fn title_font(ui: &mut Ui, f: &mut pubdoc::TitleFont) {
+    ui.horizontal_wrapped(|ui| {
+        ui.selectable_value(&mut f.mono, false, "Ubuntu");
+        ui.selectable_value(&mut f.mono, true, "Hack");
+        ui.add(
+            DragValue::new(&mut f.mm)
+                .range(0.5..=30.)
+                .speed(0.1)
+                .suffix(" mm"),
+        );
+        ui.color_edit_button_srgb(&mut f.color);
+    });
+    ui.horizontal(|ui| {
+        ui.toggle_value(&mut f.bold, egui::RichText::new("B").strong())
+            .on_hover_text("Bold");
+        ui.toggle_value(&mut f.italic, egui::RichText::new("I").italics())
+            .on_hover_text("Italic");
+        ui.toggle_value(&mut f.underline, egui::RichText::new("U").underline())
+            .on_hover_text("Underline");
+        ui.toggle_value(&mut f.strike, egui::RichText::new("S").strikethrough())
+            .on_hover_text("Strikeout");
+    });
+}
+fn view_title(ui: &mut Ui, o: &mut Object, font: pubdoc::TitleFont) {
+    use pubdoc::TitleLocation;
+    egui::CollapsingHeader::new("Title")
+        .default_open(true)
+        .show(ui, |ui| {
+            let t = &mut o.title;
+            let mut visible = !t.hidden;
+            if ui.checkbox(&mut visible, "Show title").changed() {
+                t.hidden = !visible;
+            }
+            let mut pattern = t.pattern(o.kind);
+            if ui.text_edit_singleline(&mut pattern).changed() {
+                t.template = Some(pattern);
+            }
+            ui.horizontal_wrapped(|ui| {
+                if ui.small_button("Default").clicked() {
+                    *t = Default::default();
+                }
+                for token in ["=ViewSide", "=ViewScale", "=ViewType"] {
+                    if ui.small_button(token).clicked() {
+                        t.template = Some(format!("{} {token}", t.pattern(o.kind)));
+                    }
+                }
+            });
+            let options = TitleLocation::OPTIONS;
+            egui::ComboBox::from_label("Location")
+                .selected_text(options.iter().find(|(l, _)| *l == t.location).unwrap().1)
+                .show_ui(ui, |ui| {
+                    for (location, label) in options {
+                        ui.selectable_value(&mut t.location, location, label);
+                    }
+                });
+            if t.location == TitleLocation::Manual {
+                pair(ui, "Offset", &mut t.offset, -3000.);
+            }
+            let mut inherit = t.font.is_none();
+            if ui.checkbox(&mut inherit, "Use Document Font").changed() {
+                t.font = (!inherit).then_some(font);
+            }
+            if let Some(f) = &mut t.font {
+                title_font(ui, f);
+            }
+        });
+}
 fn properties(
     ui: &mut Ui,
     sh: &mut DrawingSheet,
     i: usize,
     features: &[Feature],
     pick: &mut Option<(eda_model::Id, usize)>,
+    document_font: pubdoc::TitleFont,
 ) {
     let views: Vec<_> = sh
         .items
@@ -303,6 +375,9 @@ fn properties(
                 });
         }
     } else {
+        if o.kind.has_title() {
+            view_title(ui, o, document_font);
+        }
         pair(ui, "Size", &mut o.size, 1.);
         if o.kind.planar() {
             scale(ui, &mut o.scale);

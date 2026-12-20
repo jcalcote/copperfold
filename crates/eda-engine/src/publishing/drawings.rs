@@ -35,6 +35,8 @@ impl Default for Book {
 #[serde(deny_unknown_fields)]
 pub struct Drawing {
     #[serde(default)]
+    pub title_font: TitleFont,
+    #[serde(default)]
     pub grid: DrawingGrid,
     pub title: String,
     pub number: String,
@@ -107,6 +109,9 @@ impl Kind {
         Self::Leader,
         Self::Balloon,
     ];
+    pub fn has_title(self) -> bool {
+        self.planar() || matches!(self, Self::Section | Self::Isometric)
+    }
     pub fn planar(self) -> bool {
         matches!(
             self,
@@ -136,6 +141,8 @@ impl Kind {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Object {
+    #[serde(default, skip_serializing_if = "ViewTitle::is_default")]
+    pub title: ViewTitle,
     pub id: Id,
     pub kind: Kind,
     pub at: XY,
@@ -166,6 +173,7 @@ impl Object {
             _ => ([140., 100.], ""),
         };
         Self {
+            title: ViewTitle::default(),
             id: Id::new_v4(),
             kind,
             at,
@@ -229,6 +237,7 @@ impl DrawingGrid {
 impl Drawing {
     pub fn new(s: &ProjectState, title: &str) -> Self {
         let mut doc = Self {
+            title_font: TitleFont::default(),
             grid: DrawingGrid::default(),
             title: title.into(),
             number: String::new(),
@@ -463,6 +472,16 @@ impl Drawing {
                 views::draw(&mut page, s, o)?;
             }
         }
+        for o in sh.items.iter().filter(|o| o.kind.has_title()) {
+            let start = page.svg.len();
+            titles::draw(&mut page, self, s, index, o)?;
+            if page.svg.len() > start {
+                frames.annotation(o, &page.svg[start..], sh.size);
+                if labels.is_some() {
+                    page.svg.truncate(start);
+                }
+            }
+        }
         let targets = features(s);
         for o in sh.items.iter().filter(|o| o.kind.targets() > 0) {
             let start = page.svg.len();
@@ -485,7 +504,9 @@ impl Drawing {
     }
     pub fn check(&self) -> Result<()> {
         ensure!(
-            !self.title.trim().is_empty() && (1..=256).contains(&self.sheets.len()),
+            (0.5..=30.).contains(&self.title_font.mm)
+                && !self.title.trim().is_empty()
+                && (1..=256).contains(&self.sheets.len()),
             "Give the document a title and 1–256 sheets"
         );
         let mut seen = std::collections::HashSet::new();
@@ -500,6 +521,9 @@ impl Drawing {
                         && o.at.iter().chain(&o.focus).all(|v| v.abs() <= 10000.)
                         && o.size.iter().all(|v| (1.0..=3000.).contains(v))
                         && o.scale.is_none_or(|v| (0.001..=100.).contains(&v))
+                        && o.title.template.as_ref().is_none_or(|t| t.len() <= 4096)
+                        && o.title.offset.iter().all(|v| v.abs() <= 10000.)
+                        && o.title.font.is_none_or(|f| (0.5..=30.).contains(&f.mm))
                         && o.text.len() <= 16384
                         && o.rows <= 10000
                         && o.start <= 1000000,

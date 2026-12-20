@@ -226,14 +226,24 @@ impl DesktopApp {
         }
         if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
             if let (Some(at), Some(i)) = (e.drag, e.selected) {
-                e.book.documents[e.doc].sheets[e.index].items[i].at = at;
+                let item = &mut e.book.documents[e.doc].sheets[e.index].items[i];
+                if let Some(title) = e.title_drag.take() {
+                    item.title = title;
+                } else {
+                    item.at = at;
+                }
             }
             e.clear_selection();
         }
         if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Delete))
             && let Some(i) = e.selected
         {
-            e.book.documents[e.doc].sheets[e.index].items.remove(i);
+            let items = &mut e.book.documents[e.doc].sheets[e.index].items;
+            if e.title_selection == Some(items[i].id) {
+                items[i].title.hidden = true;
+            } else {
+                items.remove(i);
+            }
             e.clear_selection();
         }
         if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::PageDown)) {

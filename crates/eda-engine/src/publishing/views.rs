@@ -34,15 +34,6 @@ pub(super) fn draw(p: &mut Page, s: &ProjectState, o: &Object) -> Result<()> {
         p.board_extents
             .insert(o.id, [inset, [w - inset[0], h - inset[1]]]);
     }
-    let side = if o.bottom { "Bottom" } else { "Top" };
-    let caption = if o.kind == Kind::Drill {
-        format!("Drill · all spans · {z:.3} : 1")
-    } else if o.kind.planar() {
-        format!("{side} {:?}    ·    {:.3} : 1", o.kind, z)
-    } else {
-        format!("{:?}    ·    schematic view", o.kind)
-    };
-    p.text([x, y - 1.8], &caption, 2.7, INK);
     if o.kind == Kind::Isometric {
         return iso(p, s, o);
     }

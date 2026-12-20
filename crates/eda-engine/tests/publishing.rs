@@ -580,3 +580,47 @@ fn dimension_grid_aligns_lines_independently_of_feature_coordinates() {
         DrawingGrid::default()
     );
 }
+
+#[test]
+fn view_titles_follow_visible_board_and_manual_offsets_in_editor_and_pdf() {
+    let s = routed();
+    let mut d = Drawing::new(&s, "Titles");
+    let view = Object::new(Kind::Assembly, [30., 40.]);
+    let id = view.id;
+    d.sheets[0].items.push(view);
+    let page = d.render(&s, 0).unwrap();
+    let [x, y] = page.board_extents[&id][0];
+    assert_eq!(page.titles[&id].origin, [30. + x, 40. + y - 1.8]);
+    assert!(page.svg.contains("Top Assembly · 2.593 : 1"));
+    let o = &mut d.sheets[0].items[0];
+    o.title.template = Some("=ViewSide & =ViewType (=ViewScale) {Project}".into());
+    o.scale = Some(1.);
+    o.bottom = true;
+    o.title.font = Some(TitleFont {
+        mono: true,
+        bold: true,
+        mm: 4.,
+        ..Default::default()
+    });
+    for (location, _) in TitleLocation::OPTIONS {
+        d.sheets[0].items[0].title.location = location;
+        let page = d.render(&s, 0).unwrap();
+        assert!(
+            page.svg
+                .contains("Bottom &amp; Assembly (1.000 : 1) Power IO")
+        );
+        let (editor, labels) = d.editor_layers(&s, 0).unwrap();
+        assert!(!editor.svg.contains("Bottom &amp;"));
+        assert_eq!(editor.titles[&id].bounds, page.titles[&id].bounds);
+        assert!(labels[&id].width() > 1);
+        assert!(pdf(&[page]).unwrap().starts_with(b"%PDF"));
+    }
+    let o = &mut d.sheets[0].items[0];
+    o.title.offset = [10., -10.];
+    o.at = [80., 50.];
+    let copy: Drawing = serde_json::from_value(serde_json::json!(d)).unwrap();
+    assert_eq!(copy.render(&s, 0).unwrap().titles[&id].origin, [90., 40.]);
+    d.sheets[0].items[0].title.hidden = true;
+    let (page, labels) = d.editor_layers(&s, 0).unwrap();
+    assert!(!labels.contains_key(&id) && !page.titles.contains_key(&id));
+}

@@ -23,7 +23,7 @@ Cross-check [QuickNav](https://www.altium.com/documentation/altium-designer/quic
 
 | Public reference | Supported subset | Outstanding |
 |---|---|---|
-| [Views](https://www.altium.com/documentation/altium-designer/draftsman/views) | Linked PCB views, scale and captions | Full title controls and embedded arrays |
+| [Views](https://www.altium.com/documentation/altium-designer/draftsman/views) | Linked PCB views, scale and captions | Additional special strings, system fonts and embedded arrays |
 | [Board assembly](https://www.altium.com/documentation/altium-designer/draftsman/views/board-assembly) | Top and bottom, fitted variant data | Component-specific graphic sources, caption rules, hatching, display overrides and mechanical layer detail |
 | [Board fabrication](https://www.altium.com/documentation/altium-designer/draftsman/views/board-fabrication) | Planar fabrication and profile | Full layer selection, styles and per-layer view generation |
 | [Additional views](https://www.altium.com/documentation/altium-designer/draftsman/views/additional) | Section, detail, drill, isometric and stack | Arbitrary section planes, detail boundaries, component, region, realistic, counter-hole and via-type views. Verify stack and drill styling. |
@@ -65,7 +65,7 @@ Retrospective 2026-12-19 · [Walkthrough, lifecycle evidence and independent fin
 | DOC-006 | Guarded | NC programs drive keyed spans and slot schedules. Sections with slots block publication. |
 | DOC-007 | Defer to D12 | Independent drawing identity, source selection, files and Save As, rename, history, migration and individual discard. Existing shared storage is a temporary limitation. |
 | DOC-008 | Defer to D13 | Interactive geometry previews, common selection, transformations, clipboard, grid, snapping, search, formatting, defaults, keyboard paths, panels, sheet navigation and bookmarks. |
-| DOC-009 | Defer to D17 | Assembly and fabrication appearance including silkscreen positions, component overrides, mechanical and layer controls, arrays, view titles, variants and scale. |
+| DOC-009 | Defer to D17 | Assembly and fabrication appearance including silkscreen positions, component overrides, mechanical and layer controls, arrays, further title parameters, variants and scale. |
 | DOC-010 | Defer to D17 | Parent-linked sections and details, isometric orientation, component, region, realistic, counter-hole and via-type views. |
 | DOC-011 | Partial | Assembly and BOM identity checked. Pick sources, text and optional same-item projections before completion. |
 | DOC-011a | Defer to D16 | Broader source and projection controls, text styles, surface finish, datums, frames and geometric tolerances. |

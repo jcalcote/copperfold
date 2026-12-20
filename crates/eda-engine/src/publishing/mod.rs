@@ -11,6 +11,8 @@ mod dimensions;
 mod drills;
 mod tables;
 pub use dimensions::{Feature, Linear, features};
+mod titles;
+pub use titles::*;
 mod views;
 pub use pdf::{pdf, preview};
 const MM: f64 = 0.00000254;
@@ -104,6 +106,7 @@ pub struct Annotation {
     pub lines: Vec<[XY; 2]>,
 }
 pub struct Page {
+    pub titles: std::collections::HashMap<Id, TitleGeometry>,
     /// Printed board extent relative to the layout frame, in millimetres.
     pub board_extents: std::collections::HashMap<Id, [XY; 2]>,
     pub annotations: std::collections::HashMap<Id, Annotation>,
@@ -125,6 +128,7 @@ impl Page {
             title,
             size,
             svg,
+            titles: Default::default(),
             board_extents: Default::default(),
             annotations: Default::default(),
             warnings: vec![],
