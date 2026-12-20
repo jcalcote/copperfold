@@ -35,6 +35,7 @@ pub(super) struct Editor {
     creating: Option<Job<Drawing>>,
     refreshing: Option<Job<String>>,
     output: Option<Job<String>>,
+    grid_dialog: Option<f64>,
     drag: Option<[f64; 2]>,
     error: String,
     confirm: bool,
@@ -86,6 +87,7 @@ impl DesktopApp {
             index: 0,
             selected: None,
             renderer: Renderer::default(),
+            grid_dialog: None,
             drag: None,
             error: String::new(),
             confirm: false,
@@ -518,6 +520,8 @@ impl Editor {
                 );
                 if self.editable {
                     let screen = |[x, y]: [f64; 2]| r.rect.min + egui::vec2(x as f32, y as f32) * z;
+                    let grid = self.book.documents[self.doc].grid;
+                    annotation::paint_grid(ui, r.rect, z, grid);
                     if let (Some([x, y]), Some(index)) = (self.drag, self.selected)
                         && let Some(delta) = ui.input(|i| {
                             i.pointer
@@ -529,7 +533,8 @@ impl Editor {
                             .items
                             .get_mut(index)
                     {
-                        o.at = [x + delta.x as f64, y + delta.y as f64];
+                        let at = [x + delta.x as f64, y + delta.y as f64];
+                        o.at = grid.position(at);
                     }
                     // Composite the current label and strokes over the static sheet.
                     // No SVG parsing or document regeneration on pointer motion.

@@ -213,6 +213,17 @@ impl DesktopApp {
         let Some(e) = self.active_drawing() else {
             return;
         };
+        if e.grid_dialog.is_some() {
+            return;
+        }
+        let grid = &mut e.book.documents[e.doc].grid;
+        if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::G)) {
+            e.grid_dialog = Some(grid.spacing());
+            return;
+        }
+        if ui.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::E)) {
+            grid.snap = !grid.snap;
+        }
         if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
             if let (Some(at), Some(i)) = (e.drag, e.selected) {
                 e.book.documents[e.doc].sheets[e.index].items[i].at = at;
@@ -260,6 +271,26 @@ impl DesktopApp {
         if e.output.is_some() {
             rendering::loading(ui, "Exporting drawing…");
         }
+        if let Some(mut size) = e.grid_dialog {
+            let mut done = false;
+            let dialog = surface::dialog(ui.ctx(), "drawing_grid").show(ui.ctx(), |ui| {
+                ui.heading("Snap Grid");
+                ui.add(
+                    DragValue::new(&mut size)
+                        .speed(0.05)
+                        .range(0.01..=1000.)
+                        .suffix(" mm"),
+                );
+                ui.horizontal(|ui| {
+                    if ui.button("OK").clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        e.book.documents[e.doc].grid.mm = size;
+                        done = true;
+                    }
+                    done |= ui.button("Cancel").clicked();
+                });
+            });
+            e.grid_dialog = (!done && !dialog.should_close()).then_some(size);
+        }
         let mut properties = false;
         ui.horizontal_wrapped(|ui| {
             ui.menu_button("Place", |ui| e.place_menu(ui));
@@ -267,7 +298,20 @@ impl DesktopApp {
             e.zoom_bar(ui);
             e.pager(ui);
         });
-        ui.add(egui::Label::new(e.prompt()).truncate());
+        let grid = e.book.documents[e.doc].grid;
+        let status = if grid.visible && grid.snap {
+            "On"
+        } else {
+            "Off"
+        };
+        ui.add(
+            egui::Label::new(format!(
+                "Grid {} mm · Snap {status}   {}",
+                grid.spacing(),
+                e.prompt()
+            ))
+            .truncate(),
+        );
         let size = egui::vec2(
             ui.available_width().max(100.),
             (ui.available_height() - 35.).max(90.),
@@ -335,6 +379,27 @@ impl Editor {
         self.clear_selection();
     }
     pub(in crate::desktop::ui) fn view_menu(&mut self, ui: &mut Ui) {
+        let grid = &mut self.book.documents[self.doc].grid;
+        if ui
+            .add(egui::Button::new("Set Grid Size…").shortcut_text("G"))
+            .clicked()
+        {
+            self.grid_dialog = Some(grid.spacing());
+            ui.close();
+        }
+        ui.checkbox(&mut grid.visible, "Show Grid");
+        if ui
+            .add(
+                egui::Button::new("Toggle Snapping")
+                    .selected(grid.snap)
+                    .shortcut_text("Shift+E"),
+            )
+            .clicked()
+        {
+            grid.snap = !grid.snap;
+            ui.close();
+        }
+        ui.separator();
         for (label, key, multiplier) in [
             ("Zoom In", "PgUp", 1.25),
             ("Zoom Out", "PgDn", 0.8),

@@ -34,6 +34,8 @@ impl Default for Book {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Drawing {
+    #[serde(default)]
+    pub grid: DrawingGrid,
     pub title: String,
     pub number: String,
     pub revision: String,
@@ -190,9 +192,44 @@ impl DrawingSheet {
         }
     }
 }
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct DrawingGrid {
+    pub mm: f64,
+    pub visible: bool,
+    pub snap: bool,
+}
+impl Default for DrawingGrid {
+    fn default() -> Self {
+        Self {
+            mm: 1.,
+            visible: true,
+            snap: true,
+        }
+    }
+}
+impl DrawingGrid {
+    pub fn spacing(self) -> f64 {
+        if self.mm.is_finite() {
+            self.mm.clamp(0.01, 1000.)
+        } else {
+            1.
+        }
+    }
+    pub fn position(self, at: XY) -> XY {
+        if self.visible && self.snap {
+            let step = self.spacing();
+            at.map(|v| (v / step).round() * step)
+        } else {
+            at
+        }
+    }
+}
+
 impl Drawing {
     pub fn new(s: &ProjectState, title: &str) -> Self {
         let mut doc = Self {
+            grid: DrawingGrid::default(),
             title: title.into(),
             number: String::new(),
             revision: "A".into(),

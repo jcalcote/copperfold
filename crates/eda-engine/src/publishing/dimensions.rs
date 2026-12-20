@@ -277,7 +277,7 @@ pub struct Linear {
     normal: XY,
 }
 impl Linear {
-    fn new(kind: Kind, a: XY, d: XY) -> Self {
+    pub fn new(kind: Kind, a: XY, d: XY) -> Self {
         let length = (d[0] - a[0]).hypot(d[1] - a[1]);
         let normal = match kind {
             Kind::Horizontal => [0., 1.],

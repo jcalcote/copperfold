@@ -67,6 +67,52 @@ pub(super) fn nearest<'a, 'v>(
     })
 }
 
+pub(super) fn paint_grid(ui: &Ui, paper: egui::Rect, z: f32, grid: pubdoc::DrawingGrid) {
+    if !grid.visible {
+        return;
+    }
+    let painter = ui.painter_at(paper);
+    let clip = painter.clip_rect();
+    let mut step = grid.spacing() as f32 * z;
+    if !clip.is_positive() || !step.is_finite() || step <= 0. {
+        return;
+    }
+    while step < 5. {
+        step *= 10.;
+    }
+    for axis in 0..2 {
+        let start = ((clip.min[axis] - paper.min[axis]) / step).ceil() as i32;
+        let end = ((clip.max[axis] - paper.min[axis]) / step).floor() as i32;
+        for i in start..=end {
+            let mut line = [clip.min, clip.max];
+            for p in &mut line {
+                p[axis] = paper.min[axis] + i as f32 * step;
+            }
+            if i % 10 == 0 {
+                painter.line_segment(line, Stroke::new(0.7, Color32::from_black_alpha(26)));
+            } else {
+                painter.extend(egui::Shape::dotted_line(
+                    &line,
+                    Color32::from_black_alpha(26),
+                    5.,
+                    0.7,
+                ));
+            }
+        }
+    }
+}
+
+fn orientation(k: Kind, points: &[[f64; 2]]) -> Kind {
+    if k == Kind::Horizontal
+        && points.len() == 2
+        && (points[0][1] - points[1][1]).abs() > (points[0][0] - points[1][0]).abs()
+    {
+        Kind::Vertical
+    } else {
+        k
+    }
+}
+
 impl Editor {
     pub(super) fn prompt(&self) -> String {
         let Some(k) = self.placing else {
@@ -111,11 +157,7 @@ impl Editor {
         let Some(points) = p.keys.iter().map(point).collect::<Option<Vec<_>>>() else {
             return;
         };
-        if k == Kind::Horizontal
-            && (points[0][1] - points[1][1]).abs() > (points[0][0] - points[1][0]).abs()
-        {
-            k = Kind::Vertical;
-        }
+        k = orientation(k, &points);
         let mut o = Object::new(k, at);
         o.anchors = p.keys;
         o.view = p.view;
@@ -145,17 +187,35 @@ impl Editor {
         let items = &d.sheets[self.index].items;
         let features = self.features.as_deref().unwrap_or_default();
         let find = |key: &String| features.iter().find(|f| &f.key == key);
+        let positioning = p.keys.len() == k.targets() && p.label.is_none();
+        let at = if positioning { d.grid.position(at) } else { at };
         if let Some(view) = items.iter().find(|v| Some(v.id) == p.view) {
-            for key in &p.keys {
-                if let Some(q) = find(key).and_then(|f| f.target(view, k)) {
-                    ui.painter().line_segment(
-                        [screen(q), p.label.map(screen).unwrap_or(pos)],
-                        Stroke::new(1., Color32::DARK_BLUE),
-                    );
+            let points: Vec<_> = p
+                .keys
+                .iter()
+                .filter_map(|key| find(key)?.target(view, k))
+                .collect();
+            let stroke = Stroke::new(1., Color32::DARK_BLUE);
+            if positioning
+                && matches!(k, Kind::Horizontal | Kind::Vertical | Kind::Aligned)
+                && let [a, b] = points.as_slice()
+                && a != b
+            {
+                let linear = pubdoc::Linear::new(orientation(k, &points), *a, *b);
+                for line in linear.strokes(at) {
+                    ui.painter().line_segment(line.map(screen), stroke);
+                }
+            } else {
+                for q in points {
+                    ui.painter()
+                        .line_segment([screen(q), screen(p.label.unwrap_or(at))], stroke);
                 }
             }
+            if positioning {
+                ui.painter().circle_stroke(screen(at), 4., stroke);
+            }
         }
-        if p.keys.len() == k.targets() && p.label.is_none() {
+        if positioning {
             if clicked {
                 if k == Kind::Balloon {
                     p.label = Some(at);

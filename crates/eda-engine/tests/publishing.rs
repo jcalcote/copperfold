@@ -533,3 +533,50 @@ fn rubber_band_keeps_references_and_matches_printed_geometry() {
         d.sheets[0].items.pop();
     }
 }
+
+#[test]
+fn dimension_grid_aligns_lines_independently_of_feature_coordinates() {
+    let grid = DrawingGrid {
+        mm: 2.5,
+        ..Default::default()
+    };
+    for (kind, axis) in [(Kind::Horizontal, 1), (Kind::Vertical, 0)] {
+        for (x, at) in [(11.23, [25.2, 24.7]), (44.51, [24.3, 26.1])] {
+            let anchors = [[x, 2.54], [x + 5.08, 7.62]];
+            let linear = Linear::new(kind, anchors[0], anchors[1]);
+            let [first, second, line, ..] = linear.strokes(grid.position(at));
+            assert_eq!([first[0], second[0]], anchors);
+            assert_eq!(line.map(|p| p[axis]), [25., 25.]);
+            assert_eq!(
+                DrawingGrid {
+                    visible: false,
+                    ..grid
+                }
+                .position(at),
+                at
+            );
+            assert_eq!(
+                DrawingGrid {
+                    snap: false,
+                    ..grid
+                }
+                .position(at),
+                at
+            );
+        }
+    }
+    let mut drawing = Drawing::new(&routed(), "Grid");
+    drawing.grid = grid;
+    let mut json = serde_json::to_value(&drawing).unwrap();
+    assert_eq!(
+        serde_json::from_value::<Drawing>(json.clone())
+            .unwrap()
+            .grid,
+        grid
+    );
+    json.as_object_mut().unwrap().remove("grid");
+    assert_eq!(
+        serde_json::from_value::<Drawing>(json).unwrap().grid,
+        DrawingGrid::default()
+    );
+}

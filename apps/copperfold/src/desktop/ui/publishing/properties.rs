@@ -133,6 +133,19 @@ impl Editor {
     pub(in crate::desktop::ui) fn drawing_controls(&mut self, ui: &mut Ui) {
         ui.small("Save and history shared with Output Job");
         let d = &mut self.book.documents[self.doc];
+        ui.collapsing("Grid and snapping", |ui| {
+            ui.checkbox(&mut d.grid.visible, "Show Grid");
+            ui.checkbox(&mut d.grid.snap, "Snap to Grid");
+            ui.horizontal(|ui| {
+                ui.label("Grid Size");
+                ui.add(
+                    DragValue::new(&mut d.grid.mm)
+                        .speed(0.05)
+                        .range(0.01..=1000.)
+                        .suffix(" mm"),
+                );
+            });
+        });
         ui.collapsing("Document and title block", |ui| {
             for (label, v) in [
                 ("Title", &mut d.title),
