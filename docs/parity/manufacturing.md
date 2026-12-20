@@ -9,6 +9,10 @@
 - Copperfold specifications — [outputs](../specs/outputs.md) · [assembly variants](../specs/assembly-variants.md) · [version control](../specs/version-control.md)
 - [Workflow matrix](../specs/workflow-matrix.md) — W10
 
+## 0.10.0 chapter audit
+
+[Capability inventory and named deferrals](../specs/manufacturing-audit.md) · [Independent review](../verification/0.10.0-m1.md) · [Plan](../plans/0.10.0.md). The six rows describe their existing examples only. Track additional objects and follow-on edits by the inventory's subtask IDs.
+
 ## Tasks
 
 | ID and user task | Altium source and date | Required for 1.0 | Status | Counterpart | Design evidence | Interaction evidence | Gap, next release or deferral reason |
