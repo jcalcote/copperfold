@@ -4,6 +4,16 @@ pub mod authoring;
 pub mod datasheets;
 mod easyeda;
 pub(crate) mod kicad;
+
+/// KiCad's unpaired engineering drawing layers, including display aliases.
+/// Keep the original spelling on each DrawingPath for round trips.
+pub fn kicad_eco_layer(layer: &str) -> Option<u8> {
+    match layer {
+        "Eco1.User" | "User.Eco1" => Some(1),
+        "Eco2.User" | "User.Eco2" => Some(2),
+        _ => None,
+    }
+}
 mod librepcb;
 mod official;
 pub mod packages;

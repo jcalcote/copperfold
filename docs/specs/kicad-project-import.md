@@ -134,6 +134,8 @@ Record applied single-constraint internal pad exceptions without also claiming t
 
 Sheet text uses non-electrical, zoom-scaled annotations (Main record 1 field 24). Preserve the source anchor, font height, justification and quarter turn. Text boxes and unsupported styles still require review. Keep the filled interior and stroke of supported front silk polygons. Footprint technical paths stay in local coordinates for library preview. Assembly SVG uses front fabrication paths and placement uses courtyard extents. Arbitrary technical text styling is approximate.
 
+[IO-001.C4](cm5-c4.md) · 2026-12-20. In Components → Preview models, Eco1.User (User.Eco1) appears turquoise and Eco2.User (User.Eco2) pink. Both layers remain unpaired and excluded from manufacturing plots. The reader preserves the spelling and ordered local paths for each footprint. When repeated channels disagree on a path or its layer spelling, reconcile the footprint copies in the source before importing again.
+
 Enabled sheet placement areas become rooms with sheet-based membership. KiCad placement guidance does not impose containment. Clear **Allow members outside** for a strict room. Preserve group membership by mapping source object IDs to native components, straight tracks, vias, room names and expanded board legend strokes. The layout dialog lists imported groups and selects component members. Nested groups, general group manipulation and live repair of membership after object replacement remain open.
 
 ### I4 · Component parameters and attachments · 2026-12-17

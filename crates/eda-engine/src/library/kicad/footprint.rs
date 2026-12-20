@@ -612,6 +612,50 @@ fn keepout(zone: &Node) -> Result<eda_model::schematic::FootprintKeepout> {
     })
 }
 
+fn eco_line(node: &Node, layer: &str) -> Result<eda_model::schematic::DrawingPath> {
+    for field in &node.items()[1..] {
+        let tag = field.atom(0)?;
+        ensure!(
+            matches!(
+                tag,
+                "start" | "end" | "layer" | "width" | "stroke" | "uuid" | "tstamp" | "locked"
+            ),
+            "unsupported line field {tag}"
+        );
+    }
+    let point = |tag: &str| -> Result<Point> {
+        let field = node.one(tag)?;
+        ensure!(field.items().len() == 3, "invalid {tag} coordinates");
+        coord(field)
+    };
+    let start = point("start")?;
+    let end = point("end")?;
+    ensure!(start != end, "degenerate line");
+    let width = if node.children("stroke").next().is_some() {
+        ensure!(
+            node.children("width").next().is_none(),
+            "conflicting stroke and width"
+        );
+        let stroke = node.one("stroke")?;
+        let style = stroke.scalar("type")?;
+        ensure!(
+            matches!(style, "solid" | "default"),
+            "unsupported stroke type {style}"
+        );
+        ensure!(stroke.items().len() == 3, "invalid stroke fields");
+        mm(stroke.scalar("width")?)?
+    } else {
+        mm(node.scalar("width")?)?
+    };
+    ensure!(width > 0, "nonpositive line width after rounding");
+    Ok(eda_model::schematic::DrawingPath {
+        layer: layer.into(),
+        points: vec![start, end],
+        width,
+        ..Default::default()
+    })
+}
+
 fn drawing(node: &Node, layer: &str) -> Result<eda_model::schematic::DrawingPath> {
     let mut d = eda_model::schematic::DrawingPath {
         layer: layer.into(),
@@ -717,6 +761,15 @@ pub(super) fn footprint(
     let mask_margin = margin(fp, "solder_mask_margin")?;
     for node in fp.items().iter().skip(2) {
         let tag = node.atom(0)?;
+        // Validate before dispatch, including malformed layers beginning with F.Paste.
+        if tag.starts_with("fp_") {
+            node.scalar("layer")
+                .with_context(|| format!("Invalid {tag} layer"))?;
+            ensure!(
+                node.children("layers").next().is_none(),
+                "Unexpected {tag} layers"
+            );
+        }
         match tag {
             "sheetname" | "sheetfile" => notice(
                 notices,
@@ -931,20 +984,38 @@ pub(super) fn footprint(
             | "generator_version" | "model" | "uuid" => (),
             _ if tag.starts_with("fp_") || tag == "property" => {
                 let layer = node.value("layer")?;
+                let eco = crate::library::kicad_eco_layer(layer).is_some();
                 let technical = matches!(
                     layer,
-                    "F.Fab"
-                        | "B.Fab"
-                        | "F.CrtYd"
-                        | "B.CrtYd"
-                        | "Dwgs.User"
-                        | "Cmts.User"
-                        | "User.Drawings"
-                        | "User.Comments"
+                    "F.Fab" | "B.Fab" | "F.CrtYd" | "B.CrtYd" | "Dwgs.User" | "Cmts.User"
                 ) || layer.starts_with("User.");
-                if technical {
+                if technical || eco {
                     if tag == "property" {
+                        if eco {
+                            notice(notices, &format!("Review omitted property on {layer}"));
+                        }
                         continue;
+                    }
+                    if eco {
+                        notice(
+                            notices,
+                            &format!(
+                                "{layer} mapped to an unpaired technical drawing layer in footprint preview only. Excluded from fabrication and mechanical plots."
+                            ),
+                        );
+                        if tag == "fp_line" {
+                            details.drawings.push(
+                                eco_line(node, layer)
+                                    .with_context(|| format!("Invalid fp_line on {layer}"))?,
+                            );
+                            continue;
+                        }
+                        if node.children("stroke").next().is_some() {
+                            ensure!(
+                                matches!(node.one("stroke")?.scalar("type")?, "solid" | "default"),
+                                "Unsupported {tag} stroke on {layer}"
+                            );
+                        }
                     }
                     match drawing(node, layer) {
                         Ok(path) => details.drawings.push(path),

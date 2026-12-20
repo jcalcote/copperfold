@@ -732,7 +732,7 @@ fn graphic_polygons(
     let mut count = 0;
     for poly in parent.children(tag) {
         use eda_model::pcb::GraphicMaterial::*;
-        let (bottom, material) = match poly.value("layer")? {
+        let (bottom, material) = match poly.scalar("layer")? {
             "F.SilkS" => (false, Overlay),
             "B.SilkS" => (true, Overlay),
             "F.Cu" => (false, Copper),

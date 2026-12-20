@@ -4,6 +4,26 @@ use eda_model::{Footprint, Id, PadShape, Point, Symbol};
 use eframe::egui;
 use std::sync::mpsc::{self, Receiver};
 
+fn drawing_color(layer: &str) -> egui::Color32 {
+    use egui::Color32;
+    match layer {
+        "F.Fab" | "B.Fab" => Color32::LIGHT_BLUE,
+        "F.CrtYd" | "B.CrtYd" => Color32::LIGHT_GREEN,
+        _ => match eda_engine::library::kicad_eco_layer(layer) {
+            Some(1) => Color32::from_rgb(0, 210, 210),
+            Some(2) => Color32::from_rgb(250, 105, 205),
+            _ => Color32::GRAY,
+        },
+    }
+}
+
+fn drawing_bounds(d: &eda_model::schematic::DrawingPath) -> impl Iterator<Item = Point> {
+    let r = (d.width + 1) / 2;
+    d.points
+        .iter()
+        .flat_map(move |p| [Point::new(p.x - r, p.y - r), Point::new(p.x + r, p.y + r)])
+}
+
 enum Lookup {
     Matches(Vec<LibraryEntry>),
     Refreshed(usize),
@@ -418,6 +438,13 @@ pub(super) fn preview_models(
                             Point::new(h.position.x + r, h.position.y + r),
                         ]
                     }))
+                    .chain(
+                        fp.details
+                            .drawings
+                            .iter()
+                            .filter(|d| eda_engine::library::kicad_eco_layer(&d.layer).is_some())
+                            .flat_map(drawing_bounds),
+                    )
                     .chain(fp.details.courtyard.iter().copied())
                     .chain(fp.details.assembly.iter().copied())
                     .chain(fp.legend.iter().flat_map(|g| g.vertices.iter().copied()))
@@ -509,11 +536,7 @@ pub(super) fn preview_models(
                     }
                 }
                 for d in &fp.details.drawings {
-                    let color = match d.layer.as_str() {
-                        "F.Fab" | "B.Fab" => Color32::LIGHT_BLUE,
-                        "F.CrtYd" | "B.CrtYd" => Color32::LIGHT_GREEN,
-                        _ => Color32::GRAY,
-                    };
+                    let color = drawing_color(&d.layer);
                     if let Some(text) = &d.text
                         && let Some(at) = d.points.first()
                     {
@@ -738,4 +761,26 @@ pub(super) fn save_model(asset: &eda_model::schematic::SpiceAsset, message: &mut
         Ok(()) => format!("Saved SPICE source to {}", path.display()),
         Err(e) => format!("Cannot save model · {e}"),
     };
+}
+
+#[test]
+fn eco_preview_fits_strokes_and_distinguishes_layers() {
+    let path = eda_model::schematic::DrawingPath {
+        layer: "Eco1.User".into(),
+        points: vec![Point::new(-100, 30), Point::new(5, -12)],
+        width: 5,
+        ..Default::default()
+    };
+    assert_eq!(
+        drawing_bounds(&path).collect::<Vec<_>>(),
+        [
+            Point::new(-103, 27),
+            Point::new(-97, 33),
+            Point::new(2, -15),
+            Point::new(8, -9)
+        ]
+    );
+    assert_ne!(drawing_color("Eco1.User"), drawing_color("Eco2.User"));
+    assert_eq!(drawing_color("Eco1.User"), drawing_color("User.Eco1"));
+    assert_eq!(drawing_color("Eco2.User"), drawing_color("User.Eco2"));
 }

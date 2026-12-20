@@ -1376,3 +1376,172 @@ fn mounting_pair_moves_and_undoes_independently() {
         assert_eq!(nonplated_holes(engine.snapshot()), before);
     }
 }
+
+#[test]
+fn eco_drawings_follow_repeated_footprints_without_changing_the_board() {
+    use eda_model::Point;
+    let dir = tempfile::tempdir().unwrap();
+    let project = copy(dir.path());
+    let board = project.with_extension("kicad_pcb");
+    let template = fs::read_to_string(&board).unwrap().replace(
+        "(pad A",
+        "(fp_rect (start -2 -2)(end 2 2)(layer F.CrtYd)(width 0.05)) (pad A",
+    );
+    fs::write(&board, &template).unwrap();
+    let (control, _) = convert_project(&project).unwrap();
+    let lines =
+        "(fp_line(start -8.35 2.2)(end 8.4 -2.2)(stroke(width 0.05)(type solid))(layer Eco1.User))
+                 (fp_line(start 3 9)(end -4 0)(width 0.127)(layer User.Eco2))";
+    fs::write(
+        &board,
+        template.replace("(pad A", &format!("{lines}(pad A")),
+    )
+    .unwrap();
+    let (state, _) = convert_project(&project).unwrap();
+    let out = dir.path().join("Dual.edaproj");
+    save_all(&out, &state).unwrap();
+    let saved = load_project(&out).unwrap();
+    assert!(checks::drc(&saved).is_empty());
+    assert_eq!(
+        saved.pcb.board.primitives.len(),
+        control.pcb.board.primitives.len()
+    );
+    assert_eq!(saved.pcb.components.len(), 2);
+    for c in &saved.pcb.components {
+        assert_eq!(c.rotation, 90);
+        let f = saved
+            .footprints
+            .footprints
+            .iter()
+            .find(|f| f.id == c.footprint_id)
+            .unwrap();
+        assert_eq!(
+            f.details.courtyard,
+            control
+                .footprints
+                .footprints
+                .iter()
+                .find(|f| f.id == control.pcb.components[0].footprint_id)
+                .unwrap()
+                .details
+                .courtyard
+        );
+        let paths = &f.details.drawings;
+        assert_eq!(paths.len(), 3);
+        assert_eq!(paths[1].layer, "Eco1.User");
+        assert_eq!(paths[1].width, native_um(50));
+        assert_eq!(
+            paths[1].points,
+            [
+                Point::new(-native_um(8350), -native_um(2200)),
+                Point::new(native_um(8400), native_um(2200))
+            ]
+        );
+        assert_eq!(paths[2].layer, "User.Eco2");
+        assert_eq!(paths[2].width, native_um(127));
+        assert_eq!(
+            paths[2].points,
+            [
+                Point::new(native_um(3000), -native_um(9000)),
+                Point::new(-native_um(4000), 0)
+            ]
+        );
+    }
+    for other in [
+        lines.replace("8.35", "7.35"),
+        lines.replace("Eco1.User", "User.Eco1"),
+        String::new(),
+    ] {
+        let input = template
+            .replacen("(pad A", &format!("{other}(pad A"), 1)
+            .replacen(
+                "(property Reference D2 (layer F.SilkS))",
+                &format!("(property Reference D2 (layer F.SilkS)){lines}"),
+                1,
+            );
+        fs::write(&board, input).unwrap();
+        let err = convert_project(&project).err().unwrap();
+        assert!(format!("{err:#}").contains("Eco drawing"), "{err:#}");
+    }
+}
+
+#[test]
+fn invalid_eco_lines_block_inspection_and_conversion() {
+    use eda_engine::kicad_project::{PartCheck, inspect};
+    let dir = tempfile::tempdir().unwrap();
+    let project = copy(dir.path());
+    let board = project.with_extension("kicad_pcb");
+    let template = fs::read_to_string(&board).unwrap();
+    let line = "(fp_line(start 1 2)(end 1 4)(stroke(width 0.1)(type dash))(layer User.Eco2))";
+    for invalid in [
+        line.to_owned(),
+        line.replace("User.Eco2", "User.Eco1"),
+        line.replace("User.Eco2", "Eco1.User"),
+        line.replace("User.Eco2", "Eco2.User"),
+        line.replace("User.Eco2", "Eco3.User")
+            .replace("dash", "solid"),
+        line.replace("dash", "default")
+            .replace("(layer User.Eco2)", "(layer F.Paste)(layer User.Eco2)"),
+        line.replace("dash", "default")
+            .replace("(layer User.Eco2)", "(layer User.Eco2)(layer F.Paste)"),
+        line.replace("dash", "solid").replace("0.1", "0.0000001"),
+        line.replace("dash", "solid").replace("1 4", "1 2"),
+        line.replace("dash", "solid").replace("1 4", "1 4 2"),
+        line.replace("dash", "solid").replace("1 4", "NaN 4"),
+        line.replace("dash", "solid").replace("1 4", "1e20 4"),
+        line.replace("dash", "solid")
+            .replace("(stroke", "(width 0.2)(stroke"),
+        line.replace("dash", "solid extra"),
+        line.replace("dash", "solid").replace("0.1", "0.1 0.5"),
+    ] {
+        fs::write(
+            &board,
+            template.replace("(pad A", &format!("{invalid}(pad A")),
+        )
+        .unwrap();
+        let report = inspect(&project).unwrap();
+        assert_eq!(report.part_check.len(), 2);
+        assert!(
+            report
+                .part_check
+                .values()
+                .all(|check| matches!(check, PartCheck::Blocked(_))),
+            "{invalid}"
+        );
+        assert!(convert_project(&project).is_err(), "{invalid}");
+    }
+}
+
+#[test]
+fn ambiguous_graphic_layers_cannot_reach_manufacturing() {
+    use eda_engine::kicad_project::{PartCheck, inspect};
+    let dir = tempfile::tempdir().unwrap();
+    let project = copy(dir.path());
+    let board = project.with_extension("kicad_pcb");
+    let template = fs::read_to_string(&board).unwrap();
+    for (graphic, film) in [
+        ("fp_arc(start 1 0)(mid 0 1)(end -1 0)", "F.Paste"),
+        ("fp_rect(start 1 0)(end -1 2)(fill yes)", "F.Paste"),
+        ("fp_poly(pts(xy 0 0)(xy 2 0)(xy 1 1))(fill yes)", "F.Cu"),
+        ("fp_circle(center 0 0)(end 2 0)", "F.SilkS"),
+        ("fp_line(start 1 0)(end -1 0)", "F.Paste"),
+    ] {
+        for layer in [format!("{film} Eco1.User"), format!("Eco1.User {film}")] {
+            let invalid = format!("({graphic}(layer {layer})(stroke(width 0.12)(type solid)))");
+            fs::write(
+                &board,
+                template.replace("(pad A", &format!("{invalid}(pad A")),
+            )
+            .unwrap();
+            let report = inspect(&project).unwrap();
+            assert_eq!(report.part_check.len(), 2);
+            assert!(
+                report.part_check.values().all(
+                    |check| matches!(check, PartCheck::Blocked(reason) if reason.contains("layer"))
+                ),
+                "{invalid}"
+            );
+            assert!(convert_project(&project).is_err(), "{invalid}");
+        }
+    }
+}

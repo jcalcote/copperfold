@@ -1580,3 +1580,51 @@ fn library_bores_follow_source_version_and_survive_reopen() {
         );
     }
 }
+
+#[test]
+fn eco_layer_spellings_are_preserved_and_validated_in_library_parts() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("package");
+    copy_tree(
+        &fixture_path().with_file_name("copperfold-kicad-sample"),
+        &src,
+    );
+    let fp = src.join("CF-AXIAL.kicad_mod");
+    let template = fs::read_to_string(&fp).unwrap();
+    let resolve = |fields: &str| {
+        fs::write(&fp, template.replacen("(pad", &format!("{fields} (pad"), 1)).unwrap();
+        open_source("kicad", src.to_str().unwrap())
+            .unwrap()
+            .resolve("CF-D2")
+    };
+    for layer in ["Eco1.User", "Eco2.User", "User.Eco1", "User.Eco2"] {
+        let line = format!(
+            "(fp_line(start 1 2)(end -3 4)(stroke(width 0.127)(type default))(layer {layer}))"
+        );
+        let part = resolve(&line).unwrap();
+        let path = part
+            .footprint
+            .details
+            .drawings
+            .iter()
+            .find(|d| d.layer == layer)
+            .unwrap();
+        assert_eq!(path.width, mm("0.127"));
+        assert_eq!(
+            path.points,
+            [
+                Point::new(mm("1"), mm("-2")),
+                Point::new(mm("-3"), mm("-4"))
+            ]
+        );
+        assert!(
+            part.notices
+                .iter()
+                .any(|n| n.contains(layer) && n.contains("preview") && n.contains("plots"))
+        );
+        assert!(resolve(&line.replace("default", "dash")).is_err());
+        assert!(resolve(&line.replace("(layer", "(layer F.Paste)(layer")).is_err());
+        assert!(resolve(&line.replace("0.127", "-1")).is_err());
+    }
+    assert!(resolve("(fp_line(start 1 2)(end 3 4)(width 0.2)(layer User.Extra))").is_ok());
+}

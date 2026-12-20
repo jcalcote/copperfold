@@ -682,19 +682,21 @@ fn check_repeated_footprint(
             );
         }
     }
-    if shared.holes.is_empty()
-        && shared
-            .pads
+    fn eco_paths(
+        fp: &eda_model::Footprint,
+    ) -> impl Iterator<Item = &eda_model::schematic::DrawingPath> {
+        fp.details
+            .drawings
             .iter()
-            .all(|p| p.drill == 0 && p.package_um.is_none())
-        && !source.footprints[&fp.uuid].children("pad").any(|p| {
-            matches!(p.atom(2), Ok("np_thru_hole" | "thru_hole"))
-                || p.children("die_length").next().is_some()
-        })
-    {
-        return Ok(());
+            .filter(|d| crate::library::kicad_eco_layer(&d.layer).is_some())
     }
+    // Resolve even surface-mount repeats. A later occurrence can introduce
+    // invalid graphics or paths missing from the first definition.
     let part = source.resolve(&fp.uuid.to_string())?;
+    ensure!(
+        eco_paths(shared).eq(eco_paths(&part.footprint)),
+        "Repeated channels must share Eco drawing geometry and layer spelling"
+    );
     if shared.details.mounting_hole || part.footprint.details.mounting_hole {
         ensure!(
             shared.details.mounting_hole
