@@ -15,17 +15,18 @@ fn cells<'a>(s: &ProjectState, kind: Kind, text: &'a str) -> Result<(Vec<&'a str
             vec!["Layer", "Copper", "Material", "Below"]
         }
         Kind::DrillTable => {
-            for (program, tools) in crate::export::board_drills(s)? {
-                for (dia, points) in tools {
-                    rows.push(vec![
-                        (rows.len() + 1).to_string(),
-                        program.clone(),
-                        format!("{:.3}", dia as f64 / 1000.),
-                        points.len().to_string(),
-                    ]);
-                }
+            for group in drills::groups(s)? {
+                rows.push(vec![
+                    (rows.len() + 1).to_string(),
+                    group.program,
+                    format!("{:.3}", group.width),
+                    group
+                        .length
+                        .map_or_else(|| "Round".into(), |l| format!("Slot {l:.3}")),
+                    group.hits.len().to_string(),
+                ]);
             }
-            vec!["Key", "Program", "Ø mm", "Hits"]
+            vec!["Key", "Program", "Tool mm", "Shape / L mm", "Hits"]
         }
         Kind::Bom => {
             for (i, line) in crate::assembly::bom_for(s, crate::assembly::job_variant(s), true)
@@ -104,8 +105,52 @@ pub(super) fn ranges(s: &ProjectState, kind: Kind, first: usize) -> Vec<(usize, 
     ranges.push((start, 0));
     ranges
 }
-pub(super) fn draw(p: &mut Page, s: &ProjectState, o: &Object, text: &str) -> Result<()> {
+// A standalone table must cover the source, unless its author explicitly
+// labels it as an extract. Older paginated books have no ID, so use just
+// their ranged objects as the implicit series for that kind.
+fn complete(d: &Drawing, o: &Object, count: usize) -> bool {
+    if o.table_id == 0 && o.start == 0 && o.rows == 0 {
+        return true;
+    }
+    let mut ranges = Vec::new();
+    for t in d.sheets.iter().flat_map(|sh| &sh.items).filter(|t| {
+        t.kind == o.kind
+            && t.table_id == o.table_id
+            && !t.subset
+            && (t.table_id != 0 || t.start != 0 || t.rows != 0)
+            && (!matches!(o.kind, Kind::Custom | Kind::Revisions) || t.text == o.text)
+    }) {
+        ranges.push((
+            t.start,
+            if t.rows == 0 {
+                count
+            } else {
+                t.start.saturating_add(t.rows).min(count)
+            },
+        ));
+    }
+    ranges.sort_unstable();
+    let mut next = 0;
+    for (start, end) in ranges {
+        if start != next || end < start {
+            return false;
+        }
+        next = end;
+    }
+    next == count
+}
+pub(super) fn draw(
+    p: &mut Page,
+    s: &ProjectState,
+    o: &Object,
+    text: &str,
+    d: &Drawing,
+    frames: &mut pdf::Frames,
+) -> Result<()> {
     let (header, rows) = cells(s, o.kind, text)?;
+    if !o.subset && !complete(d, o, rows.len()) {
+        p.warnings.push(format!("{:?} table {} has missing or overlapping rows. Check ranges or mark an intentional subset.",o.kind,o.table_id));
+    }
     let [x, y] = o.at;
     let [w, h] = o.size;
     let n = header.len();
@@ -114,6 +159,9 @@ pub(super) fn draw(p: &mut Page, s: &ProjectState, o: &Object, text: &str) -> Re
         .skip(o.start)
         .take(if o.rows == 0 { usize::MAX } else { o.rows });
     let mut body = vec![header.into_iter().map(str::to_owned).collect::<Vec<_>>()];
+    if o.subset {
+        body[0][0].push_str(" (subset)");
+    }
     body.extend(table.flat_map(|row| wrap(row)));
     if body.iter().any(|r| r.len() != n) {
         p.warnings.push("Table column count mismatch".into());
@@ -162,12 +210,19 @@ pub(super) fn draw(p: &mut Page, s: &ProjectState, o: &Object, text: &str) -> Re
                 "white"
             };
             p.rect([left, top], [width, rh], "#a4b6c3", fill);
-            if let Some(t) = row.get(j) {
+            if let Some(t) = row.get(j).filter(|t| !t.trim().is_empty()) {
+                let start = p.svg.len();
                 p.text(
                     [left + font * 0.45, top + rh / 2. + font * 0.35],
                     t,
                     font,
                     if i == 0 { "white" } else { INK },
+                );
+                frames.add(
+                    &p.svg[start..],
+                    [left, top],
+                    [width, rh],
+                    format!("{:?} row {} column {}", o.kind, i + 1, j + 1),
                 );
             }
             left += width;

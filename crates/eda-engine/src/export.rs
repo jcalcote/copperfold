@@ -436,7 +436,7 @@ fn drill_tools(
 type SlotPaths = BTreeMap<(i64, usize), (P, P)>;
 /// Match the plated drill program by tool and ordinal, preserving pad identity
 /// even when multiple objects happen to share a center.
-fn slot_paths(
+pub(crate) fn slot_paths(
     state: &ProjectState,
     art: &crate::artwork::Artwork,
 ) -> Result<SlotPaths, ExportError> {
@@ -488,6 +488,12 @@ fn drill(slots: Option<&SlotPaths>, holes: &BTreeMap<i64, Vec<P>>) -> Result<Vec
 type DrillFiles = Vec<(String, BTreeMap<i64, Vec<P>>)>;
 
 pub(crate) fn board_drills(state: &ProjectState) -> Result<DrillFiles, ExportError> {
+    drill_programs(state).map(|(files, _)| files)
+}
+pub(crate) fn drill_programs(
+    state: &ProjectState,
+) -> Result<(DrillFiles, BTreeMap<String, u64>), ExportError> {
+    let mut spans = BTreeMap::from([("nonplated".to_owned(), state.pcb.board.mask())]);
     let mut plated = BTreeMap::<String, Vec<_>>::new();
     let board = &state.pcb.board;
     let lasers: std::collections::HashSet<_> = state
@@ -517,6 +523,10 @@ pub(crate) fn board_drills(state: &ProjectState) -> Result<DrillFiles, ExportErr
                 if micro { "micro" } else { "plated" }
             )
         };
+        spans.insert(
+            name.clone(),
+            if mask == 3 { board.mask() } else { c.layers },
+        );
         plated.entry(name).or_default().push((p, 2. * r));
     }
     let mut files = DrillFiles::new();
@@ -527,7 +537,7 @@ pub(crate) fn board_drills(state: &ProjectState) -> Result<DrillFiles, ExportErr
         .into_iter()
         .map(|h| (P::from(h.position), h.diameter as f64));
     files.push(("nonplated".into(), drill_tools(nonplated)?));
-    Ok(files)
+    Ok((files, spans))
 }
 
 fn tool_report(files: &DrillFiles) -> Result<String, ExportError> {

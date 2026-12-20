@@ -1,7 +1,28 @@
 use super::*;
 use board::Board;
+#[derive(Debug, Clone)]
+enum Source {
+    Bounds(bool),
+    Vertex,
+    Edge([XY; 2]),
+    Component {
+        bottom: bool,
+        linked: bool,
+        outline: Vec<[XY; 2]>,
+    },
+    Hole,
+    Land {
+        layers: u64,
+        side: Option<bool>,
+        drilled: bool,
+    },
+}
 #[derive(Debug, Serialize, Clone)]
 pub struct Feature {
+    #[serde(skip)]
+    source: Source,
+    #[serde(skip)]
+    board: Board,
     pub key: String,
     pub name: String,
     pub point: XY,
@@ -19,14 +40,50 @@ pub fn features(s: &ProjectState) -> Vec<Feature> {
         ("BR", b.size[0], b.size[1]),
     ] {
         out.push(Feature {
+            board: b,
+            source: Source::Bounds(
+                s.pcb
+                    .board
+                    .outline
+                    .iter()
+                    .any(|&pt| b.point(pt.into()) == [x, y]),
+            ),
             key: key.into(),
             name: format!("Bounds {key}"),
             point: [x, y],
             diameter: None,
         });
     }
-    let mut push = |key: String, name: String, pos: Point, diameter| {
+    let outline = &s.pcb.board.outline;
+    for (&a, &c) in outline.iter().zip(outline.iter().cycle().skip(1)) {
+        if a == c {
+            continue;
+        }
+        let start = b.point(a.into());
+        let end = b.point(c.into());
+        if !out.iter().take(4).any(|f| f.point == start) {
+            out.push(Feature {
+                board: b,
+                source: Source::Vertex,
+                key: format!("vertex:{},{}", a.x, a.y),
+                name: "Board vertex".into(),
+                point: start,
+                diameter: None,
+            });
+        }
         out.push(Feature {
+            board: b,
+            source: Source::Edge([start, end]),
+            key: format!("edge:{},{}:{},{}", a.x, a.y, c.x, c.y),
+            name: "Board edge".into(),
+            point: std::array::from_fn(|i| (start[i] + end[i]) / 2.),
+            diameter: None,
+        });
+    }
+    let mut push = |key: String, name: String, pos: Point, diameter, source| {
+        out.push(Feature {
+            board: b,
+            source,
             key,
             name,
             point: b.point(pos.into()),
@@ -39,24 +96,79 @@ pub fn features(s: &ProjectState) -> Vec<Feature> {
             "Hole".into(),
             h.position,
             Some(h.diameter as f64 * MM),
+            Source::Hole,
         );
     }
     let mut names = std::collections::HashMap::new();
+    let footprints: std::collections::HashMap<_, _> =
+        s.footprints.footprints.iter().map(|f| (f.id, f)).collect();
+    let mut sources = std::collections::HashMap::new();
+    for (_, id, name) in crate::channels::occurrences(&s.schematic) {
+        let entry = sources.entry(name).or_insert(Some(id));
+        if *entry != Some(id) {
+            *entry = None;
+        }
+    }
+    let slots: std::collections::HashSet<_> = crate::artwork::placed(s)
+        .slots
+        .into_iter()
+        .map(|s| s.0)
+        .collect();
     for c in &s.pcb.components {
-        names.insert(c.id, c.designator.as_str());
-        push(c.id.to_string(), c.designator.clone(), c.position, None);
+        let Some(fp) = footprints.get(&c.footprint_id) else {
+            continue;
+        };
+        let linked = sources.get(&c.designator) == Some(&Some(c.source_component_id));
+        let project = |&at: &Point| {
+            let offset = crate::geometry::rotate(at, c.rotation, c.bottom);
+            b.point(Point::new(c.position.x + offset.x, c.position.y + offset.y).into())
+        };
+        // Match the assembly renderer's body, fabrication and fallback legend paths.
+        let mut outline = Vec::new();
+        let mut path = |points: &[Point]| {
+            outline.extend(points.windows(2).map(|e| [project(&e[0]), project(&e[1])]))
+        };
+        path(&fp.details.assembly);
+        let mut has_fab = false;
+        for drawing in fp
+            .details
+            .drawings
+            .iter()
+            .filter(|d| d.layer == "F.Fab" && d.text.is_none())
+        {
+            path(&drawing.points);
+            has_fab = true;
+        }
+        if !has_fab && fp.details.assembly.is_empty() {
+            for line in fp.legend.iter().filter(|l| !l.bottom) {
+                path(&line.vertices);
+            }
+        }
+        names.insert(c.id, (c.designator.as_str(), c.bottom));
+        push(
+            c.id.to_string(),
+            c.designator.clone(),
+            c.position,
+            None,
+            Source::Component {
+                bottom: c.bottom,
+                linked,
+                outline,
+            },
+        );
     }
     let pads: std::collections::HashMap<_, _> =
         s.pcb.pads.iter().map(|pad| (pad.id, pad)).collect();
     let mut seen = std::collections::HashSet::new();
-    for land in crate::geometry::lands(s) {
+    // stack_land emits extra per-layer discs before the shared land owning the bore.
+    for land in crate::geometry::lands(s).into_iter().rev() {
         if !seen.insert(land.object_id) {
             continue;
         }
         let name = if let Some(pad) = pads.get(&land.object_id) {
             format!(
                 "{}.{}",
-                names.get(&pad.component_id).unwrap_or(&"?"),
+                names.get(&pad.component_id).map_or("?", |c| c.0),
                 pad.number
             )
         } else if land.drill.is_some() {
@@ -68,16 +180,86 @@ pub fn features(s: &ProjectState) -> Vec<Feature> {
             land.object_id.to_string(),
             name,
             land.shape.center(),
-            land.drill.map(|(_, r)| r * 2. * MM),
+            land.drill
+                .filter(|_| !slots.contains(&land.object_id))
+                .map(|(_, r)| r * 2. * MM),
+            Source::Land {
+                layers: land.layers,
+                side: pads
+                    .get(&land.object_id)
+                    .and_then(|p| names.get(&p.component_id))
+                    .map(|c| c.1),
+                drilled: land.drill.is_some(),
+            },
         );
     }
     out
 }
 impl Feature {
-    pub fn on_view(&self, s: &ProjectState, view: &Object) -> Option<XY> {
-        let b = Board::new(s, view.bottom).ok()?;
+    // Generated overall dimensions may deliberately reference the board
+    // envelope. Never present an empty envelope corner as picked geometry.
+    pub fn pickable(&self) -> bool {
+        !matches!(self.source, Source::Bounds(false))
+    }
+    pub fn target(&self, view: &Object, kind: Kind) -> Option<XY> {
+        match kind {
+            Kind::Leader | Kind::Center if !self.pickable() => return None,
+            Kind::Balloon if !matches!(self.source, Source::Component { linked: true, .. }) => {
+                return None;
+            }
+            Kind::Diameter | Kind::Radius if self.diameter.is_none() => return None,
+            _ => (),
+        }
+        self.on_view(view)
+    }
+    pub fn projection_edges<'a>(&'a self, view: &'a Object) -> impl Iterator<Item = [XY; 2]> + 'a {
+        let outline = match &self.source {
+            Source::Component { outline, .. } => outline.as_slice(),
+            _ => &[],
+        };
+        outline
+            .iter()
+            .filter_map(|s| Some([self.project(s[0], view)?, self.project(s[1], view)?]))
+    }
+    pub fn edge(&self, view: &Object) -> Option<[XY; 2]> {
+        let Source::Edge([a, b]) = self.source else {
+            return None;
+        };
+        Some([self.project(a, view)?, self.project(b, view)?])
+    }
+    pub fn on_view(&self, view: &Object) -> Option<XY> {
+        let visible = match self.source {
+            Source::Bounds(_) | Source::Vertex | Source::Edge(_) => view.kind.planar(),
+            Source::Component { bottom, .. } => {
+                view.kind == Kind::Assembly && bottom == view.bottom
+            }
+            Source::Hole => matches!(
+                view.kind,
+                Kind::Assembly | Kind::Drill | Kind::Detail | Kind::Fabrication
+            ),
+            Source::Land {
+                layers,
+                side,
+                drilled,
+            } => match view.kind {
+                Kind::Assembly => side == Some(view.bottom),
+                Kind::Fabrication | Kind::Detail => layers & if view.bottom { 2 } else { 1 } != 0,
+                Kind::Drill => drilled,
+                _ => false,
+            },
+        };
+        if !visible {
+            return None;
+        }
+        self.project(self.point, view)
+    }
+    fn project(&self, point: XY, view: &Object) -> Option<XY> {
+        let b = Board {
+            mirror: view.bottom,
+            ..self.board
+        };
         let (origin, z) = views::placement(b, view);
-        let [mut x, y] = self.point;
+        let [mut x, y] = point;
         if b.mirror {
             x = b.size[0] - x;
         }
@@ -108,7 +290,9 @@ pub(super) fn draw(
             .iter()
             .find(|f| &f.key == key)
             .context("Feature removed — reattach or delete dimension")?;
-        let q = f.on_view(s, view).context("Feature outside view")?;
+        let q = f
+            .target(view, o.kind)
+            .context("Feature hidden or incompatible with this view or annotation")?;
         Ok((f, q))
     };
     let (f, a) = get(0)?;
@@ -135,10 +319,24 @@ pub(super) fn draw(
                     f.diameter.context("Choose a drilled feature")? / 2.
                 ),
                 Balloon => {
-                    let label = crate::assembly::bom_for(s, crate::assembly::job_variant(s), true)
+                    let rows = crate::assembly::bom_for(s, crate::assembly::job_variant(s), true);
+                    let label = rows
                         .iter()
                         .position(|row| row.designators.contains(&f.name))
                         .context("Select an assembly component")?;
+                    for i in 1..o.anchors.len() {
+                        let (extra, pt) = get(i)?;
+                        ensure!(
+                            rows[label].designators.contains(&extra.name),
+                            "Callout sources must share a BOM item"
+                        );
+                        ensure!(
+                            !o.anchors[..i].contains(&extra.key),
+                            "Duplicate callout source"
+                        );
+                        line(p, pt, o.at);
+                        p.circle(pt, 0.38, color, color);
+                    }
                     p.circle(o.at, 3., color, "white");
                     p.text(
                         [x - 0.75 * (label + 1).to_string().len() as f64, y + 1.],

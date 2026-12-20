@@ -8,6 +8,7 @@ mod drawings;
 mod pdf;
 pub use drawings::*;
 mod dimensions;
+mod drills;
 mod tables;
 pub use dimensions::{Feature, features};
 mod views;

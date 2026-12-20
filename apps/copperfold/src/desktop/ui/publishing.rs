@@ -6,6 +6,7 @@ use eda_engine::publishing::{
     self as pubdoc, Book, Color, Drawing, DrawingSheet, Feature, Kind, Object, Page,
 };
 use egui::{DragValue, Ui};
+mod annotation;
 mod draftsman;
 mod printer;
 mod properties;
@@ -44,6 +45,7 @@ pub(super) struct Editor {
     pick: Option<(eda_model::Id, usize)>,
     job: bool,
     editable: bool,
+    pending: annotation::Picks,
     placing: Option<Kind>,
     range: Option<(usize, usize)>,
 }
@@ -87,6 +89,7 @@ impl DesktopApp {
             pick: None,
             job: false,
             editable: false,
+            pending: Default::default(),
             placing: None,
             range: None,
         })
@@ -444,11 +447,12 @@ impl Editor {
         self.pick = None;
         self.selected = None;
         self.drag = None;
+        self.pending = Default::default();
         self.placing = None;
     }
 
     fn reset(&mut self) {
-        self.pick = None;
+        self.clear_selection();
         self.index = 0;
         self.selected = None;
         self.drag = None;
@@ -521,42 +525,20 @@ impl Editor {
                                 self.pick = None;
                                 return;
                             }
-                            if let Some(pos) = r.hover_pos() {
-                                let nearest = self
-                                    .features
-                                    .as_deref()
-                                    .unwrap_or_default()
-                                    .iter()
-                                    .filter_map(|f| {
-                                        if matches!(sh.items[i].kind, Kind::Diameter | Kind::Radius)
-                                            && f.diameter.is_none()
-                                        {
-                                            return None;
-                                        }
-                                        let [x, y] = f.on_view(&self.source, view)?;
-                                        let pt = r.rect.min + egui::vec2(x as f32, y as f32) * z;
-                                        let dist = pt.distance(pos);
-                                        (dist <= 14.).then_some((dist, f, pt))
-                                    })
-                                    .min_by(|a, b| a.0.total_cmp(&b.0));
-                                if let Some((_, f, point)) = nearest {
-                                    ui.painter().circle_stroke(
-                                        point,
-                                        6.,
-                                        egui::Stroke::new(2., Color32::RED),
-                                    );
-                                    ui.painter().text(
-                                        point + egui::vec2(8., -8.),
-                                        egui::Align2::LEFT_BOTTOM,
-                                        &f.name,
-                                        egui::FontId::proportional(15.),
-                                        Color32::DARK_RED,
-                                    );
-                                    if r.clicked() {
-                                        sh.items[i].anchors[n].clone_from(&f.key);
-                                        self.pick = None;
-                                    }
-                                }
+                            if let Some(pos) = r.hover_pos()
+                                && let Some((_, f)) = annotation::nearest(
+                                    self.features.as_deref().unwrap_or_default(),
+                                    std::slice::from_ref(view),
+                                    &Default::default(),
+                                    sh.items[i].kind,
+                                    pos,
+                                    |[x, y]| r.rect.min + egui::vec2(x as f32, y as f32) * z,
+                                    ui.painter(),
+                                )
+                                && r.clicked()
+                            {
+                                sh.items[i].anchors[n].clone_from(&f.key);
+                                self.pick = None;
                             }
                             return;
                         }

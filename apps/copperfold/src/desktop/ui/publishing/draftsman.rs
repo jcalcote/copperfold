@@ -267,11 +267,7 @@ impl DesktopApp {
             e.zoom_bar(ui);
             e.pager(ui);
         });
-        if let Some(k) = e.placing {
-            ui.label(format!(
-                "Place {k:?} · Click or Enter to place · Right-click or Esc to finish"
-            ));
-        }
+        ui.add(egui::Label::new(e.prompt()).truncate());
         let size = egui::vec2(
             ui.available_width().max(100.),
             (ui.available_height() - 35.).max(90.),
@@ -380,8 +376,8 @@ impl Editor {
         self.place_command(ui, Angular, "Angular Dimension");
         self.place_command(ui, Ordinate, "Ordinate Dimension");
         ui.menu_button("Annotations", |ui| {
-            self.place_command(ui, Leader, "Callout");
-            self.place_command(ui, Balloon, "BOM Balloon");
+            self.place_command(ui, Balloon, "Callout");
+            self.place_command(ui, Leader, "Text Leader");
             self.place_command(ui, Center, "Center Mark");
             self.place_command(ui, Note, "Note");
         });
@@ -394,15 +390,8 @@ impl Editor {
     }
     fn place(&mut self, k: Kind, at: [f64; 2]) {
         let sh = &mut self.book.documents[self.doc].sheets[self.index];
-        let mut o = Object::new(k, at);
-        if k.targets() > 0 {
-            o.view = sh.items.iter().find(|v| v.kind.planar()).map(|v| v.id);
-            o.anchors = ["TL", if k == Kind::Vertical { "BL" } else { "TR" }, "BR"]
-                .into_iter()
-                .take(k.targets())
-                .map(String::from)
-                .collect();
-        }
+        debug_assert_eq!(k.targets(), 0);
+        let o = Object::new(k, at);
         self.selected = Some(sh.items.len());
         sh.items.push(o);
         if k.planar() || matches!(k, Kind::Stack | Kind::Isometric | Kind::Section) {
@@ -411,6 +400,10 @@ impl Editor {
     }
     pub(super) fn interactive(&mut self, ui: &mut Ui, r: &egui::Response, z: f32) -> bool {
         if let Some(k) = self.placing {
+            if k.targets() > 0 {
+                self.annotation(ui, r, z, k);
+                return true;
+            }
             if r.secondary_clicked() {
                 self.placing = None;
                 return true;
@@ -466,6 +459,20 @@ mod tests {
         }));
         app.select_tab(Tab::Drawing(1));
         (dir, app)
+    }
+    #[test]
+    fn normalized_template_is_never_overwritten() {
+        let (dir, mut app) = project();
+        let drawing = &app.active_drawing().unwrap().book.documents[0];
+        let dest = dir.path().join("Drawing.edadtemplate");
+        std::fs::write(&dest, b"preserve").unwrap();
+        assert!(properties::write_template(&dir.path().join("Drawing.other"), drawing).is_err());
+        assert_eq!(std::fs::read(&dest).unwrap(), b"preserve");
+        properties::write_template(&dir.path().join("New.other"), drawing).unwrap();
+        assert_eq!(
+            std::fs::read(dir.path().join("New.edadtemplate")).unwrap(),
+            drawing.template().unwrap()
+        );
     }
     #[test]
     fn active_drawing_print_is_a_read_only_snapshot_and_save_reopens() {

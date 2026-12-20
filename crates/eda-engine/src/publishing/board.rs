@@ -1,9 +1,9 @@
 use super::*;
 use crate::{
-    export::{Item, board_drills, plot_items},
+    export::{Item, plot_items},
     geometry::P,
 };
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 pub(super) struct Board {
     pub origin: XY,
     pub size: XY,
@@ -41,7 +41,7 @@ impl Board {
         p: &mut Page,
         s: &ProjectState,
         layers: &[String],
-        holes: bool,
+        holes: Option<u64>,
     ) -> Result<()> {
         ensure!(
             eda_model::OutputJob::valid_layers(layers),
@@ -101,22 +101,29 @@ impl Board {
                 }
             }
         }
-        if holes {
-            for (_, tools) in board_drills(s)? {
-                for (d, pts) in tools {
-                    for pt in pts {
-                        let [cx, cy] = self.point(pt);
+        if let Some(mask) = holes {
+            for group in drills::groups(s)?
+                .into_iter()
+                .filter(|g| g.layers & mask != 0)
+            {
+                for &(center, slot) in &group.hits {
+                    if let Some((a, b)) = slot {
+                        // SVG round caps describe the same swept tool as NC G85.
+                        p.line(self.point(a), self.point(b), "black", group.width + 0.05);
+                        p.line(
+                            self.point(a),
+                            self.point(b),
+                            "white",
+                            (group.width - 0.05).max(0.001),
+                        );
+                    } else {
+                        let [cx, cy] = self.point(center);
+                        let radius = group.width / 2.;
                         let _ = write!(
                             p.svg,
-                            r#"<circle cx="{cx}" cy="{cy}" r="{}" fill="white" stroke="black" stroke-width="0.05"/>"#,
-                            d as f64 / 2000.
+                            r#"<circle cx="{cx}" cy="{cy}" r="{radius}" fill="white" stroke="black" stroke-width="0.05"/>"#
                         );
                     }
-                }
-            }
-            for (_, shape) in art.slots {
-                if let crate::geometry::Shape::Capsule(a, b, r) = shape {
-                    p.line(self.point(a), self.point(b), "white", 2. * r * MM);
                 }
             }
         }
@@ -142,7 +149,27 @@ pub fn print(s: &ProjectState, settings: &Print) -> Result<Page> {
     let (size, origin, scale) = f.layout(b.size.map(|v| v + 0.2))?;
     let mut p = Page::new(format!("{} · PCB", s.manifest.name), size, f.color);
     p.group(origin.map(|v| v + 0.1 * scale), scale);
-    b.draw(&mut p, s, &f.layers, f.holes)?;
+    let mask = f
+        .layers
+        .iter()
+        .filter_map(|l| {
+            eda_model::Layer::from_plot(l).map(|v| v.bit()).or_else(|| {
+                if l.starts_with("top_") {
+                    Some(1)
+                } else if l.starts_with("bottom_") {
+                    Some(2)
+                } else {
+                    None
+                }
+            })
+        })
+        .fold(0, |a, b| a | b);
+    b.draw(
+        &mut p,
+        s,
+        &f.layers,
+        f.holes.then_some(if mask == 0 { u64::MAX } else { mask }),
+    )?;
     p.end();
     Ok(p.finish())
 }

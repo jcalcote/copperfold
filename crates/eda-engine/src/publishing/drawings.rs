@@ -146,6 +146,11 @@ pub struct Object {
     pub focus: XY,
     pub start: usize,
     pub rows: usize,
+    /// Positive IDs join continued tables of the same kind across sheets.
+    #[serde(default)]
+    pub table_id: u32,
+    #[serde(default)]
+    pub subset: bool,
 }
 impl Object {
     pub fn new(kind: Kind, at: XY) -> Self {
@@ -171,6 +176,8 @@ impl Object {
             focus: [0., 0.],
             start: 0,
             rows: 0,
+            table_id: 0,
+            subset: false,
         }
     }
 }
@@ -240,18 +247,22 @@ impl Drawing {
             (0, Kind::Stack, "Layer stack", 5),
             (2, Kind::Bom, "Bill of materials", 32),
         ] {
-            for (start, rows) in tables::ranges(s, kind, limit) {
+            let ranges = tables::ranges(s, kind, limit);
+            let table_id = u32::from(ranges.len() > 1);
+            for (start, rows) in ranges {
                 if start == 0 {
-                    pages[page]
+                    let first = pages[page]
                         .items
                         .iter_mut()
                         .find(|o| o.kind == kind)
-                        .unwrap()
-                        .rows = rows;
+                        .unwrap();
+                    first.rows = rows;
+                    first.table_id = table_id;
                 } else {
                     let mut continuation = DrawingSheet::blank(&format!("{title} · continued"));
                     let mut table = Object::new(kind, [14., 25.]);
                     table.size = [268., 150.];
+                    table.table_id = table_id;
                     table.start = start;
                     table.rows = rows;
                     continuation.items.push(table);
@@ -356,28 +367,61 @@ impl Drawing {
             2.6,
             INK,
         );
+        let mut frames = pdf::Frames::default();
         for o in sh.items.iter().filter(|o| o.kind.targets() == 0) {
             let [x, y] = o.at;
             if x < 0. || y < 0. || x + o.size[0] > w + 0.001 || y + o.size[1] > h + 0.001 {
                 page.warnings.push(format!("{:?} outside paper", o.kind));
             }
+            for (key, value) in &self.fields {
+                if value.trim().is_empty() && o.text.contains(&format!("{{{key}}}")) {
+                    page.warnings
+                        .push(format!("Fill in document field {key} before publishing"));
+                }
+            }
             if o.kind == Kind::Note {
-                for (j, t) in self.expand(s, &o.text, index).lines().enumerate() {
+                let expanded = self.expand(s, &o.text, index);
+                if !o.text.trim().is_empty() && expanded.trim().is_empty() {
+                    page.warnings.push("Note expands to empty text".into());
+                }
+                let start = page.svg.len();
+                for (j, t) in expanded.lines().enumerate() {
                     page.text([x, y + 3. + j as f64 * 4.], t, 3., INK);
                 }
+                frames.add(
+                    &page.svg[start..],
+                    o.at,
+                    o.size,
+                    format!("Note at ({x:.1}, {y:.1})"),
+                );
             } else if o.kind.table() {
-                tables::draw(&mut page, s, o, &self.expand(s, &o.text, index))?;
+                tables::draw(
+                    &mut page,
+                    s,
+                    o,
+                    &self.expand(s, &o.text, index),
+                    self,
+                    &mut frames,
+                )?;
             } else {
                 views::draw(&mut page, s, o)?;
             }
         }
         let targets = features(s);
         for o in sh.items.iter().filter(|o| o.kind.targets() > 0) {
+            let start = page.svg.len();
             if let Err(e) = dimensions::draw(&mut page, s, sh, o, &targets) {
                 page.text(o.at, "?  Broken reference", 3., RED);
                 page.warnings.push(format!("{:?} — {e}", o.kind));
             }
+            frames.add(
+                &page.svg[start..],
+                [0., 0.],
+                sh.size,
+                format!("{:?} at {:?}", o.kind, o.at),
+            );
         }
+        frames.check(&mut page)?;
         Ok(page.finish())
     }
     pub fn check(&self) -> Result<()> {
@@ -470,6 +514,7 @@ impl Drawing {
         self.check()?;
         let mut d = self.clone();
         d.source.clear();
+        d.title = "Drawing".into();
         d.author.clear();
         d.number.clear();
         d.revision.clear();
@@ -478,6 +523,12 @@ impl Drawing {
             v.clear();
         }
         for o in d.sheets.iter_mut().flat_map(|s| &mut s.items) {
+            if o.kind == Kind::Revisions {
+                o.text.clear();
+                o.start = 0;
+                o.rows = 0;
+                o.table_id = 0;
+            }
             for a in &mut o.anchors {
                 if !matches!(a.as_str(), "BL" | "BR" | "TL" | "TR") {
                     a.clear();
@@ -489,7 +540,8 @@ impl Drawing {
     pub fn from_template(s: &ProjectState, bytes: &[u8]) -> Result<Self> {
         let mut d: Self = serde_json::from_slice(bytes)?;
         d.check()?;
-        d.variant = None;
+        // Apply the same cleanup to templates written by older versions.
+        d = serde_json::from_slice(&d.template()?)?;
         d.refresh(s);
         Ok(d)
     }

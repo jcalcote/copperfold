@@ -123,7 +123,16 @@ fn render(state: &ProjectState, bottom: bool, fragment: bool) -> String {
                 PadShape::Obround | PadShape::Circle => w.min(h) / 2.,
             };
             writeln!(svg,"<rect data-pad=\"{}\" x=\"{x0:.6}\" y=\"{y0:.6}\" width=\"{w:.6}\" height=\"{h:.6}\" rx=\"{r:.6}\" fill=\"#dddddd\" stroke=\"#555\" stroke-width=\"0.09\"/>",escape_markup(&pad.number)).unwrap();
-            if pad.drill > 0 {
+            if let Some(slot) = fp.details.slots.iter().find(|s| s.pad == pad.id) {
+                let dx = (slot.width - pad.drill) / 2;
+                let dy = (slot.height - pad.drill) / 2;
+                let (ax, ay) = world(Point::new(pad.position.x - dx, pad.position.y - dy));
+                let (bx, by) = world(Point::new(pad.position.x + dx, pad.position.y + dy));
+                let width = pad.drill as f64 * MM;
+                for (color, w) in [("#777", width + 0.06), ("white", (width - 0.06).max(0.001))] {
+                    writeln!(svg,r#"<line class="slot" x1="{ax}" y1="{ay}" x2="{bx}" y2="{by}" stroke="{color}" stroke-width="{w}" stroke-linecap="round"/>"#).unwrap();
+                }
+            } else if pad.drill > 0 {
                 let radius = pad.drill as f64 * MM / 2.;
                 writeln!(svg,r##"<circle class="bore" cx="{x:.6}" cy="{y:.6}" r="{radius:.6}" fill="white" stroke="#777" stroke-width="0.06"/>"##).unwrap();
             }

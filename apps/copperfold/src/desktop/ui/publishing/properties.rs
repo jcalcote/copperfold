@@ -191,6 +191,7 @@ impl Editor {
                 self.selected = None;
                 self.pick = None;
                 self.placing = None;
+                self.pending = Default::default();
             }
         }
         let sh = &mut d.sheets[self.index];
@@ -218,6 +219,10 @@ impl Editor {
                     self.features.as_deref().unwrap_or_default(),
                     &mut self.pick,
                 );
+                if self.pick.is_some() {
+                    self.placing = None;
+                    self.pending = Default::default();
+                }
             }
         }
     }
@@ -234,7 +239,7 @@ fn properties(
         .iter()
         .enumerate()
         .filter(|(_, v)| v.kind.planar())
-        .map(|(n, v)| (v.id, format!("{}  {:?}", n + 1, v.kind)))
+        .map(|(n, v)| (v.clone(), format!("{}  {:?}", n + 1, v.kind)))
         .collect();
     let o = &mut sh.items[i];
     pair(ui, "Position", &mut o.at, -3000.);
@@ -243,15 +248,22 @@ fn properties(
             .selected_text(
                 views
                     .iter()
-                    .find(|v| Some(v.0) == o.view)
+                    .find(|v| Some(v.0.id) == o.view)
                     .map_or("Choose view", |v| &v.1),
             )
             .show_ui(ui, |ui| {
-                for (id, name) in views {
-                    ui.selectable_value(&mut o.view, Some(id), name);
+                for (v, name) in &views {
+                    ui.selectable_value(&mut o.view, Some(v.id), name);
                 }
             });
-        o.anchors.resize(o.kind.targets(), String::new());
+        let view = views.iter().find(|(v, _)| Some(v.id) == o.view);
+        let features: Vec<_> = features
+            .iter()
+            .filter(|f| view.is_some_and(|(v, _)| f.target(v, o.kind).is_some()))
+            .collect();
+        if o.anchors.len() < o.kind.targets() {
+            o.anchors.resize(o.kind.targets(), String::new());
+        }
         for (n, key) in o.anchors.iter_mut().enumerate() {
             if ui
                 .add_enabled(
@@ -267,11 +279,12 @@ fn properties(
                 .selected_text(
                     features
                         .iter()
+                        .copied()
                         .find(|f| f.key == *key)
                         .map_or_else(|| "Missing feature".into(), name),
                 )
                 .show_ui(ui, |ui| {
-                    for f in features {
+                    for f in &features {
                         ui.selectable_value(key, f.key.clone(), name(f));
                     }
                 });
@@ -289,6 +302,11 @@ fn properties(
         }
         if o.kind.table() {
             ui.horizontal(|ui| {
+                ui.label("Table ID");
+                ui.add(DragValue::new(&mut o.table_id).range(0..=9999));
+            });
+            ui.checkbox(&mut o.subset,"Intentional subset").on_hover_text("Label a partial table in the output. Otherwise use the same table ID on every continuation.");
+            ui.horizontal(|ui| {
                 ui.label("Skip");
                 ui.add(DragValue::new(&mut o.start).range(0..=1000000));
                 ui.label("Rows (0 all)");
@@ -302,13 +320,34 @@ fn properties(
     }
 }
 pub(super) fn template_save(d: &Drawing) -> Result<String> {
-    let Some(mut path) = rfd::FileDialog::new()
+    let Some(path) = rfd::FileDialog::new()
         .set_file_name("Drawing.edadtemplate")
         .save_file()
     else {
         return Ok("Canceled".into());
     };
-    path.set_extension("edadtemplate");
-    std::fs::write(path, d.template()?)?;
-    Ok("Saved layout and note text. Project values cleared.".into())
+
+    write_template(&path, d)?;
+    Ok("Saved layout including notes, manual tables and leaders. Cleared title metadata, revisions and field values.".into())
+}
+
+// The platform chooser may confirm a different extension. Publish only
+// to a new final path, just as for PDF export.
+pub(super) fn write_template(path: &std::path::Path, d: &Drawing) -> Result<()> {
+    use std::io::Write;
+    let path = path.with_extension("edadtemplate");
+    let path = path.as_path();
+    let bytes = d.template()?;
+    let mut tmp =
+        tempfile::NamedTempFile::new_in(path.parent().unwrap_or(std::path::Path::new(".")))?;
+    tmp.write_all(&bytes)?;
+    tmp.as_file().sync_all()?;
+    tmp.persist_noclobber(path).map_err(|e| {
+        anyhow::anyhow!(
+            "Cannot save {}. Choose a new template name. {}",
+            path.display(),
+            e.error
+        )
+    })?;
+    Ok(())
 }

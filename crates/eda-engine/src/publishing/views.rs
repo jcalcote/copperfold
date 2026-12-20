@@ -25,7 +25,9 @@ pub(super) fn draw(p: &mut Page, s: &ProjectState, o: &Object) -> Result<()> {
     let [w, h] = o.size;
     let (origin, z) = placement(b, o);
     let side = if o.bottom { "Bottom" } else { "Top" };
-    let caption = if o.kind.planar() {
+    let caption = if o.kind == Kind::Drill {
+        format!("Drill · all spans · {z:.3} : 1")
+    } else if o.kind.planar() {
         format!("{side} {:?}    ·    {:.3} : 1", o.kind, z)
     } else {
         format!("{:?}    ·    schematic view", o.kind)
@@ -35,6 +37,12 @@ pub(super) fn draw(p: &mut Page, s: &ProjectState, o: &Object) -> Result<()> {
         return iso(p, s, o);
     }
     if o.kind == Kind::Section {
+        if !crate::artwork::placed(s).slots.is_empty() {
+            p.warnings.push(
+                "Section views cannot represent slots. Remove the section or use a drill view."
+                    .into(),
+            );
+        }
         return section(p, s, o);
     }
     if o.kind != Kind::Detail && (b.size[0] * z > w + 0.001 || b.size[1] * z > h + 0.001) {
@@ -64,20 +72,21 @@ pub(super) fn draw(p: &mut Page, s: &ProjectState, o: &Object) -> Result<()> {
         _ => vec!["board_outline".into()],
     };
     if !layers.is_empty() {
-        b.draw(p, s, &layers, o.kind != Kind::Profile)?;
+        let mask = match o.kind {
+            Kind::Profile => None,
+            Kind::Drill => Some(u64::MAX),
+            _ => Some(if o.bottom { 2 } else { 1 }),
+        };
+        b.draw(p, s, &layers, mask)?;
     }
     if o.kind == Kind::Drill {
-        let mut i = 0;
-        for (_, tools) in crate::export::board_drills(s)? {
-            for (_, hits) in tools {
-                i += 1;
-                for at in hits {
-                    let [x, y] = b.point(at);
-                    let t = 0.7 / z;
-                    p.line([x - t, y], [x + t, y], INK, 0.15 / z);
-                    p.line([x, y - t], [x, y + t], INK, 0.15 / z);
-                    p.text([x + t, y - t], &i.to_string(), 1.7 / z, INK);
-                }
+        for (index, group) in drills::groups(s)?.iter().enumerate() {
+            for &(at, _) in &group.hits {
+                let [x, y] = b.point(at);
+                let t = 0.7 / z;
+                p.line([x - t, y], [x + t, y], INK, 0.15 / z);
+                p.line([x, y - t], [x, y + t], INK, 0.15 / z);
+                p.text([x + t, y - t], &(index + 1).to_string(), 1.7 / z, INK);
             }
         }
     }

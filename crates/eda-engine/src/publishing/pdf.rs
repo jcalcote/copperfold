@@ -103,3 +103,50 @@ pub fn pdf(pages: &[Page]) -> Result<Vec<u8>> {
     }
     Ok(out.finish())
 }
+
+// Shape all checked objects in one batch, using exactly the same SVG and
+// font as preview and print. This also accounts for rotated dimensions.
+#[derive(Default)]
+pub(super) struct Frames {
+    content: String,
+    limits: Vec<(XY, XY, String)>,
+}
+impl Frames {
+    pub fn add(&mut self, svg: &str, at: XY, size: XY, what: String) {
+        if svg.is_empty() {
+            return;
+        }
+        let id = self.limits.len();
+        let _ = write!(self.content, r#"<g id="check{id}">{svg}</g>"#);
+        self.limits.push((at, size, what));
+    }
+    pub fn check(self, page: &mut Page) -> Result<()> {
+        if self.limits.is_empty() {
+            return Ok(());
+        }
+        let mut probe = Page::new(String::new(), page.size, Color::Color);
+        probe.svg.push_str(&self.content);
+        let svg = tree(&probe.finish())?;
+        for node in svg.root().children() {
+            let Some(i) = node
+                .id()
+                .strip_prefix("check")
+                .and_then(|s| s.parse::<usize>().ok())
+            else {
+                continue;
+            };
+            let ([x, y], [w, h], what) = &self.limits[i];
+            let b = node.abs_bounding_box();
+            if b.left() < *x as f32 - 0.01
+                || b.top() < *y as f32 - 0.01
+                || b.right() > (x + w) as f32 + 0.01
+                || b.bottom() > (y + h) as f32 + 0.01
+            {
+                page.warnings.push(format!(
+                    "{what} exceeds its frame. Move, resize or split it before publishing."
+                ));
+            }
+        }
+        Ok(())
+    }
+}

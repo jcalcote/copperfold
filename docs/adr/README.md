@@ -79,3 +79,4 @@ Each dated ADR records a decision, its reason, consequences, and the specificati
 | [0073](0073-desktop-windows.md) | Centralize desktop window construction, sizing and cancellation. |
 | [0074](0074-draftsman-editor.md) | Use ordinary drawing tabs and isolate direct print from job configuration. |
 | [0075](0075-feature-conformance.md) | Require a source inventory, lifecycle checks, independent review and tutorial evidence for major subsystems. |
+| [0076](0076-drawing-publication.md) | Resolve visible drawing references and check geometry and content before publication. |

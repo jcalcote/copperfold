@@ -1,0 +1,242 @@
+//! Keep incomplete picks out of the drawing, undo history and output jobs.
+use super::*;
+use egui::{Pos2, Stroke};
+
+#[derive(Default)]
+pub(super) struct Picks {
+    view: Option<eda_model::Id>,
+    keys: Vec<String>,
+    label: Option<[f64; 2]>,
+    message: String,
+}
+
+pub(super) fn nearest<'a, 'v>(
+    features: &'a [Feature],
+    views: &'v [Object],
+    picks: &Picks,
+    k: Kind,
+    pos: Pos2,
+    screen: impl Fn([f64; 2]) -> Pos2,
+    painter: &egui::Painter,
+) -> Option<(&'v Object, &'a Feature)> {
+    let mut best = None;
+    let mut distance = 11.;
+    for v in views
+        .iter()
+        .rev()
+        .filter(|v| v.kind.planar() && picks.view.is_none_or(|id| id == v.id))
+    {
+        for f in features.iter().filter(|f| f.pickable()) {
+            let Some(at) = f.target(v, k) else {
+                continue;
+            };
+            let center = screen(at);
+            if pos.distance(center) < distance {
+                distance = pos.distance(center);
+                best = Some((v, f, None, center));
+            }
+            for edge in f.edge(v).into_iter().chain(f.projection_edges(v)) {
+                let [a, b] = edge.map(&screen);
+                let d = b - a;
+                let pt = a + d * ((pos - a).dot(d) / d.length_sq().max(0.001)).clamp(0., 1.);
+                if pos.distance(pt) < distance {
+                    distance = pos.distance(pt);
+                    best = Some((v, f, Some([a, b]), pt));
+                }
+            }
+        }
+    }
+    best.map(|(v, f, edge, pt)| {
+        let stroke = Stroke::new(2., Color32::from_rgb(232, 110, 10));
+        if let Some(e) = edge {
+            painter.line_segment(e, stroke);
+        }
+        painter.circle_stroke(pt, 5., stroke);
+        painter.text(
+            pt + egui::vec2(8., -8.),
+            egui::Align2::LEFT_BOTTOM,
+            &f.name,
+            egui::FontId::proportional(14.),
+            Color32::DARK_RED,
+        );
+        (v, f)
+    })
+}
+
+impl Editor {
+    pub(super) fn prompt(&self) -> String {
+        let Some(k) = self.placing else {
+            return String::new();
+        };
+        let p = &self.pending;
+        let step = if !p.message.is_empty() {
+            p.message.clone()
+        } else if p.label.is_some() {
+            "Pick another component of the same BOM item or right-click to finish callout".into()
+        } else if p.keys.len() < k.targets() {
+            format!(
+                "Pick visible feature {} of {}",
+                p.keys.len() + 1,
+                k.targets()
+            )
+        } else if k.targets() > 0 {
+            "Position text".into()
+        } else {
+            "Click or Enter to place".into()
+        };
+        let tool = match k {
+            Kind::Horizontal => "Linear Dimension".into(),
+            Kind::Balloon => "Callout".into(),
+            _ => format!("{k:?}"),
+        };
+        format!("{tool} · {step} · Esc to cancel")
+    }
+    fn finish_annotation(&mut self, mut k: Kind, at: [f64; 2]) {
+        let p = std::mem::take(&mut self.pending);
+        let items = &mut self.book.documents[self.doc].sheets[self.index].items;
+        let Some(view) = items.iter().find(|v| Some(v.id) == p.view) else {
+            return;
+        };
+        let point = |key: &String| {
+            self.features
+                .as_ref()?
+                .iter()
+                .find(|f| &f.key == key)?
+                .target(view, k)
+        };
+        let Some(points) = p.keys.iter().map(point).collect::<Option<Vec<_>>>() else {
+            return;
+        };
+        if k == Kind::Horizontal
+            && (points[0][1] - points[1][1]).abs() > (points[0][0] - points[1][0]).abs()
+        {
+            k = Kind::Vertical;
+        }
+        let mut o = Object::new(k, at);
+        o.anchors = p.keys;
+        o.view = p.view;
+        self.selected = Some(items.len());
+        items.push(o);
+    }
+    pub(super) fn annotation(&mut self, ui: &mut Ui, r: &egui::Response, z: f32, k: Kind) {
+        if r.secondary_clicked() {
+            if let Some(at) = self.pending.label {
+                self.finish_annotation(k, at);
+            } else {
+                self.clear_selection();
+            }
+            return;
+        }
+        let Some(pos) = r.hover_pos() else {
+            return;
+        };
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+        let screen = |[x, y]: [f64; 2]| r.rect.min + egui::vec2(x as f32, y as f32) * z;
+        let point = (pos - r.rect.min) / z;
+        let at = [point.x as f64, point.y as f64];
+        let clicked =
+            r.clicked() || ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+        let p = &mut self.pending;
+        let d = &self.book.documents[self.doc];
+        let items = &d.sheets[self.index].items;
+        let features = self.features.as_deref().unwrap_or_default();
+        let find = |key: &String| features.iter().find(|f| &f.key == key);
+        if let Some(view) = items.iter().find(|v| Some(v.id) == p.view) {
+            for key in &p.keys {
+                if let Some(q) = find(key).and_then(|f| f.target(view, k)) {
+                    ui.painter().line_segment(
+                        [screen(q), p.label.map(screen).unwrap_or(pos)],
+                        Stroke::new(1., Color32::DARK_BLUE),
+                    );
+                }
+            }
+        }
+        if p.keys.len() == k.targets() && p.label.is_none() {
+            if clicked {
+                if k == Kind::Balloon {
+                    p.label = Some(at);
+                } else {
+                    self.finish_annotation(k, at);
+                }
+            }
+            return;
+        }
+        let hit = nearest(features, items, p, k, pos, screen, ui.painter());
+        if !clicked {
+            return;
+        }
+        let Some((v, f)) = hit else {
+            p.message = "Choose highlighted geometry in the same view".into();
+            return;
+        };
+        if p.keys.contains(&f.key) {
+            p.message = "Choose a different feature".into();
+            return;
+        }
+        if p.label.is_some() {
+            let variant = d
+                .variant
+                .and_then(|id| self.source.manifest.variants.get(&id));
+            let rows = eda_engine::assembly::bom_for(&self.source, variant, true);
+            if !rows.iter().any(|row| {
+                row.designators.contains(&f.name)
+                    && find(&p.keys[0]).is_some_and(|a| row.designators.contains(&a.name))
+            }) {
+                p.message = "Different BOM item. Right-click to finish current callout".into();
+                return;
+            }
+        }
+        p.message.clear();
+        p.view = Some(v.id);
+        p.keys.push(f.key.clone());
+        if k == Kind::Center {
+            self.finish_annotation(k, at);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn tutorial_picks_edges_on_second_view_and_locks_to_that_view() {
+        let s = eda_format::project_io::load_project(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../fixtures/power_io_routed/power_io.edaproj"),
+        )
+        .unwrap();
+        let features = pubdoc::features(&s);
+        let views = [
+            Object::new(Kind::Fabrication, [10., 20.]),
+            Object::new(Kind::Assembly, [155., 20.]),
+        ];
+        let screen = |[x, y]: [f64; 2]| egui::pos2(x as f32 * 3., y as f32 * 3.);
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            let painter = ui.ctx().debug_painter();
+            let mut picks = Picks::default();
+            for v in [&views[1], &views[0]] {
+                let edge = features.iter().find_map(|f| f.edge(v)).unwrap();
+                let point = screen(edge[0]).lerp(screen(edge[1]), 0.28);
+                let hit = nearest(
+                    &features,
+                    &views,
+                    &picks,
+                    Kind::Horizontal,
+                    point,
+                    screen,
+                    &painter,
+                );
+                if picks.view.is_none() {
+                    let (view, f) = hit.unwrap();
+                    assert_eq!(view.id, views[1].id);
+                    assert_eq!(f.edge(v), Some(edge));
+                    picks.view = Some(view.id);
+                } else {
+                    assert!(hit.is_none());
+                }
+            }
+        });
+        output.textures_delta.clear();
+    }
+}

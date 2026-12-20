@@ -373,6 +373,37 @@ fn blind_and_buried_route_is_drilled_by_physical_span() {
         s.pcb.vias.iter().map(|v| v.layer_mask).collect::<Vec<_>>(),
         [5, 12]
     );
+    use eda_engine::publishing::{Drawing, Kind, Object, features};
+    let openings = |state: &ProjectState, bottom: bool| {
+        let mut drawing = Drawing::new(state, "Visible openings");
+        let mut view = Object::new(Kind::Fabrication, [10., 20.]);
+        view.bottom = bottom;
+        for via in &state.pcb.vias {
+            let targets = features(state);
+            let f = targets
+                .iter()
+                .find(|f| f.key == via.id.to_string())
+                .unwrap();
+            assert_eq!(
+                f.target(&view, Kind::Diameter).is_some(),
+                !bottom && via.layer_mask == 5
+            );
+        }
+        drawing.sheets[0].items.push(view);
+        let page = drawing.render(state, 0).unwrap();
+        assert!(page.warnings.is_empty());
+        page.svg.matches(r#"stroke-width="0.05""#).count()
+    };
+    let mut baseline = s.clone();
+    baseline.pcb.vias.clear();
+    assert_eq!(openings(s, true), openings(&baseline, true));
+    assert_eq!(openings(s, false), openings(&baseline, false) + 1);
+    let mut drawing = Drawing::new(s, "All spans");
+    drawing.sheets[0]
+        .items
+        .push(Object::new(Kind::DrillTable, [10., 20.]));
+    let table = drawing.render(s, 0).unwrap();
+    assert!(table.svg.contains("micro-L1-L2") && table.svg.contains("plated-L2-L3"));
     let lands = geometry::lands(s);
     let via = s.pcb.vias[0].id;
     assert!(

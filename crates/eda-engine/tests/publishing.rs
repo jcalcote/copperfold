@@ -102,6 +102,14 @@ fn drilled_targets_follow_moves_and_break_on_removal() {
     dim.view = Some(d.sheets[0].items[0].id);
     dim.anchors.push(id.to_string());
     d.sheets[0].items.push(dim);
+    assert!(pdf(&[d.render(&s, 0).unwrap()]).is_err());
+    let drill = d.sheets[0]
+        .items
+        .iter()
+        .find(|o| o.kind == Kind::Drill)
+        .unwrap()
+        .id;
+    d.sheets[0].items.last_mut().unwrap().view = Some(drill);
     let first = d.render(&s, 0).unwrap();
     assert!(first.svg.contains("Ø2.540"), "{:?}", first.warnings);
     s.pcb.board.mounting_holes.last_mut().unwrap().diameter = 1500000;
@@ -157,6 +165,19 @@ fn template_rebinds_geometry_and_requires_new_part_targets() {
     annotation.view = Some(d.sheets[0].items[0].id);
     annotation.anchors = vec![id.clone()];
     d.sheets[0].items.push(annotation);
+    assert!(pdf(&[d.render(&s, 0).unwrap()]).is_err());
+    let mut assembly = Object::new(Kind::Assembly, [150., 22.]);
+    assembly.bottom = !s.pcb.components[0].bottom;
+    let items = &mut d.sheets[0].items;
+    items.last_mut().unwrap().view = Some(assembly.id);
+    items.insert(0, assembly);
+    assert!(pdf(&[d.render(&s, 0).unwrap()]).is_err());
+    d.sheets[0].items[0].bottom = s.pcb.components[0].bottom;
+    let mut missing = s.clone();
+    missing.pcb.components.remove(0);
+    let mut check = d.clone();
+    check.refresh(&missing);
+    assert!(pdf(&[check.render(&missing, 0).unwrap()]).is_err());
     let bytes = d.template().unwrap();
     let text = std::str::from_utf8(&bytes).unwrap();
     assert!(!text.contains("private") && !text.contains(&id) && !text.contains(&d.source));
@@ -182,7 +203,7 @@ fn view_gallery_and_associative_measurements() {
     let mut view = Object::new(Kind::Profile, [15., 25.]);
     view.bottom = true;
     let f = features(&s);
-    assert!(f[0].on_view(&s, &view).unwrap()[0] > f[1].on_view(&s, &view).unwrap()[0]);
+    assert!(f[0].on_view(&view).unwrap()[0] > f[1].on_view(&view).unwrap()[0]);
     d.sheets[0].items = vec![view.clone()];
     for k in [
         Kind::Angular,
@@ -226,4 +247,185 @@ fn lazy_preview_matches_export_even_in_custom_order() {
             .map(|sh| sh.id)
             .collect();
     }
+}
+
+#[test]
+fn slot_schedule_tracks_nc() {
+    let mut s = routed();
+    let mut d = Drawing::new(&s, "Slots");
+    d.sheets[0].items = vec![Object::new(Kind::DrillTable, [12., 20.])];
+    let before = d.render(&s, 0).unwrap();
+    let fp = s
+        .footprints
+        .footprints
+        .iter_mut()
+        .find(|fp| {
+            fp.pads.iter().any(|p| p.drill > 0)
+                && s.pcb.components.iter().any(|c| c.footprint_id == fp.id)
+        })
+        .unwrap();
+    let p = fp.pads.iter().find(|p| p.drill > 0).unwrap();
+    fp.details.slots.push(eda_model::schematic::PlatedSlot {
+        pad: p.id,
+        width: p.drill + 100000,
+        height: p.drill,
+    });
+    d.refresh(&s);
+    let after = d.render(&s, 0).unwrap();
+
+    assert!(after.warnings.is_empty() && after.svg != before.svg);
+    assert!(after.svg.contains("Slot "));
+    let assembly = eda_engine::assembly_drawing::drawing(&s, false);
+    assert_eq!(assembly.matches(r#"class="slot""#).count(), 4);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("outputs");
+    export::generate(&s, Engine::new(s.clone()).revision(), &path).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(path.join("plated.drl"))
+            .unwrap()
+            .matches("G85")
+            .count(),
+        2
+    );
+    let row = after.svg.split_once("Slot ").unwrap().1;
+    assert!(
+        row.split_once("</text>")
+            .unwrap()
+            .1
+            .split_once("</text>")
+            .unwrap()
+            .0
+            .ends_with(">2")
+    );
+}
+#[test]
+fn notes_and_schedules_cannot_silently_drop_content() {
+    let s = routed();
+    let mut d = Drawing::new(&s, "Complete");
+    let mut note = Object::new(Kind::Note, [10., 190.]);
+    note.text = (1..=10).map(|i| format!("INSTRUCTION{i:02}\n")).collect();
+    d.sheets[0].items.push(note);
+    let check = |d: &Drawing| pdf(&[d.render(&s, 0).unwrap()]).is_ok();
+    assert!(!check(&d));
+    d.sheets[0].items[0].at = [10., 25.];
+    d.sheets[0].items[0].size[1] = 45.;
+    assert!(check(&d));
+    d.sheets[0].items[0].text = "W".repeat(150);
+    assert!(!check(&d));
+    let mut table = Object::new(Kind::Bom, [10., 25.]);
+    table.rows = 1;
+    d.sheets[0].items = vec![table.clone()];
+    assert!(!check(&d));
+    d.sheets[0].items[0].subset = true;
+    assert!(check(&d) && d.render(&s, 0).unwrap().svg.contains("(subset)"));
+    table.table_id = 7;
+    d.sheets[0].items = vec![table];
+    let mut rest = Object::new(Kind::Bom, [10., 25.]);
+    rest.start = 1;
+    rest.table_id = 7;
+    let mut sh = DrawingSheet::blank("continued");
+    sh.items.push(rest);
+    d.sheets.push(sh);
+    assert!(check(&d));
+    d.sheets[1].items[0].start = 0;
+    assert!(!check(&d));
+    d.sheets.pop();
+    assert!(!check(&d));
+    let count = eda_engine::assembly::bom_for(&s, None, true).len();
+    d.sheets[0].items[0].rows = count;
+    assert!(check(&d));
+    let mut more = s.clone();
+    let mut added = more.schematic.components[0].clone();
+    added.id = Id::new_v4();
+    added.designator = "NEW1".into();
+    added.value = "extra value".into();
+    more.schematic.components.push(added);
+    d.refresh(&more);
+    let page = d.render(&more, 0).unwrap();
+    assert!(
+        page.warnings
+            .iter()
+            .any(|w| w.contains("missing or overlapping"))
+    );
+}
+
+#[test]
+fn callouts_require_matching_source_identity_and_one_bom_item() {
+    let mut s = routed();
+    let mut d = Drawing::new(&s, "Sources");
+    let view = Object::new(Kind::Assembly, [10., 22.]);
+    let mut callout = Object::new(Kind::Balloon, [160., 32.]);
+    callout.view = Some(view.id);
+    let mut ids = vec![];
+    for name in ["J1", "J2"] {
+        let c = s
+            .pcb
+            .components
+            .iter()
+            .find(|c| c.designator == name)
+            .unwrap();
+        ids.push(c.source_component_id);
+        callout.anchors.push(c.id.to_string());
+    }
+    d.sheets[0].items = vec![view, callout];
+    let ok = |d: &Drawing, s: &ProjectState| pdf(&[d.render(s, 0).unwrap()]).is_ok();
+    assert!(!ok(&d, &s));
+    let first = s
+        .schematic
+        .components
+        .iter()
+        .find(|c| c.id == ids[0])
+        .unwrap()
+        .clone();
+    let second = s
+        .schematic
+        .components
+        .iter_mut()
+        .find(|c| c.id == ids[1])
+        .unwrap();
+    second.symbol_id = first.symbol_id;
+    second.value = first.value;
+    second.footprint_id = first.footprint_id;
+    second.part_options = first.part_options;
+    d.refresh(&s);
+    assert!(ok(&d, &s));
+    d.sheets[0].items[1].anchors.pop();
+    s.pcb
+        .components
+        .iter_mut()
+        .find(|c| c.designator == "J1")
+        .unwrap()
+        .source_component_id = ids[1];
+    d.refresh(&s);
+    assert!(!ok(&d, &s));
+}
+#[test]
+fn template_and_text_safety() {
+    let s = routed();
+    let mut d = Drawing::new(&s, "Previous title");
+    let mut history = Object::new(Kind::Revisions, [10., 20.]);
+    history.text = "B | old | previous change".into();
+    let mut note = Object::new(Kind::Note, [10., 102.]);
+    note.text = "{Finish}".into();
+    d.fields.insert("Finish".into(), "ENIG".into());
+    d.sheets[0].items = vec![history, note];
+    let bytes = d.template().unwrap();
+    let t = std::str::from_utf8(&bytes).unwrap();
+    assert!(!t.contains("previous change") && !t.contains("Previous title"));
+    let mut copy = Drawing::from_template(&s, &bytes).unwrap();
+    let ok = |d: &Drawing| pdf(&[d.render(&s, 0).unwrap()]).is_ok();
+    assert!(!ok(&copy));
+    copy.fields.insert("Finish".into(), "HASL".into());
+    assert!(ok(&copy));
+    let mut table = Object::new(Kind::Custom, [222., 20.]);
+    table.size[0] = 75.;
+    table.text = format!("Test\n{}", "W".repeat(52));
+    d.sheets[0].items = vec![table];
+    assert!(!ok(&d));
+    let view = Object::new(Kind::Profile, [10., 20.]);
+    let mut leader = Object::new(Kind::Leader, [296., 25.]);
+    leader.view = Some(view.id);
+    leader.anchors.push("TL".into());
+    d.sheets[0].items = vec![view, leader];
+    assert!(!ok(&d));
 }

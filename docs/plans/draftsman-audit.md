@@ -35,10 +35,10 @@ Cross-check [QuickNav](https://www.altium.com/documentation/altium-designer/quic
 
 ## Follow-up order after the conformance hold
 
-Address the [release risks](0.9.0.md#conformance-hold) first. The sequence below covers remaining depth.
+See the [release review](0.9.0.md#conformance-review) for the corrected cases. The sequence below covers remaining depth.
 
 1. Give drawings persistent identities, independent native documents and Save As with migration of existing books. Store output references separately. Verify save, discard, delete, undo and external edits with two open drawings.
-2. Finish the tutorial's placement loop, including feature-first dimensions, grid and snapping, selection, rotation, sheet navigation and drawing primitives. Test both menu and pointer paths before adding more view types.
+2. Finish the tutorial's placement loop, including single-edge dimensions, grid and snapping, selection, rotation, sheet navigation and drawing primitives. Test both menu and pointer paths before adding more view types.
 3. Expand display controls, templates, schedules and annotation coverage, then validate printed geometry and per-document output routing independently. Treat other project types as separate workflows.
 
 ## Small-window preview
@@ -49,7 +49,7 @@ To close this issue, compare horizontal and vertical line visibility at intermed
 
 ## Capability decisions
 
-Retrospective 2026-12-19 · [Walkthrough, lifecycle evidence and independent findings](../verification/0.9.0-draftsman.md). The IDs below cover the preceding reference rows. D12–D18 are proposed milestones. A decision to implement now is a recommendation for the next work, not a claim of completion or authorization to ship.
+Retrospective 2026-12-19 · [Walkthrough, lifecycle evidence and independent findings](../verification/0.9.0-draftsman.md). The IDs below cover the preceding reference rows. D12–D18 are proposed milestones. Guarded rows record specific publication checks. All broader claims still require workflow evidence.
 
 | ID | Disposition | Capability and user effect |
 |---|---|---|
@@ -58,19 +58,19 @@ Retrospective 2026-12-19 · [Walkthrough, lifecycle evidence and independent fin
 | DOC-002a | Defer to D18 | Project print profiles, paper overrides, preview grid, region, copy and print-to-file options, per-document routing, naming and containers. |
 | DOC-003 | Substitute | Local document templates for vendor-managed storage. Keep project and model references independent. |
 | DOC-003a | Defer to D18 | Sheet templates, per-layer expansion, separate formatting and parameter sets, revision and library selection. |
-| DOC-003b | Investigate | Verify the actual filename before template overwrite confirmation on each platform. Resolve before shipping if unsafe. |
-| DOC-004 | Implement now | D14. Choose references before positioning dimensions. Replace silent default bounds. Handle repeat, Escape and deleted geometry. |
+| DOC-003b | Guarded | Final template destination is create-only. Linux collision test passed. Native chooser behavior remains unverified. |
+| DOC-004 | Partial | D14. Feature-first picking, repeat, cancellation and missing references checked. Single-edge placement remains open. |
 | DOC-004a | Defer to D16 | Axis scales, tolerances, precision and dimension styling. |
 | DOC-005 | Investigate | Rehearse a real desktop ECO, validate stale-state feedback, explicit import, broken references, recovery and republished geometry. |
-| DOC-006 | Implement now | Make drill views, schedules and fabrication plots distinguish slots and physical spans, or reject unsupported output. Reconcile with NC paths. |
+| DOC-006 | Guarded | NC programs drive keyed spans and slot schedules. Sections with slots block publication. |
 | DOC-007 | Defer to D12 | Independent drawing identity, source selection, files and Save As, rename, history, migration and individual discard. Existing shared storage is a temporary limitation. |
 | DOC-008 | Defer to D13 | Interactive geometry previews, common selection, transformations, clipboard, grid, snapping, search, formatting, defaults, keyboard paths, panels, sheet navigation and bookmarks. |
 | DOC-009 | Defer to D17 | Assembly and fabrication appearance including silkscreen positions, component overrides, mechanical and layer controls, arrays, view titles, variants and scale. |
 | DOC-010 | Defer to D17 | Parent-linked sections and details, isometric orientation, component, region, realistic, counter-hole and via-type views. |
-| DOC-011 | Implement now | Validate target visibility in the selected view. Keep component callouts linked to BOM positions. Either support the documented gesture or prevent misleading output. |
-| DOC-011a | Defer to D16 | Multi-source callouts, text styles, surface finish, datums, frames and geometric tolerances. |
-| DOC-012 | Implement now | Measure expanded text before export. Flag overflow and distinguish intentional table ranges from missing continuations. |
-| DOC-012a | Defer to D18 | Linked table pagination, transmission line tables, cell structures, special strings and richer schedule styling. |
+| DOC-011 | Partial | Assembly and BOM identity checked. Pick sources, text and optional same-item projections before completion. |
+| DOC-011a | Defer to D16 | Broader source and projection controls, text styles, surface finish, datums, frames and geometric tolerances. |
+| DOC-012 | Guarded | Check shaped content, validate continued ranges and mark explicit extracts. |
+| DOC-012a | Defer to D18 | Automatic table reflow, transmission line tables, cell structures, special strings and richer schedule styling. |
 | DOC-013 | Defer to D15 | Place and edit lines, rectangles, circles, arcs, regions and images. |
 | DOC-014 | Defer to D15 | Drawing DXF import/export and round-trip checks. |
 | DOC-015 | Investigate | Separate multi-board and harness drawing scope, dependent source models and release priority. No equivalence inferred from PCB work. |

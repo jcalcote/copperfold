@@ -1620,3 +1620,13 @@ DOC-001 · 2026-12-19 · [Printed Data, General tab](https://www.altium.com/docu
 | DOC-005/009/010 | Top assembly and both fabrication faces exported at 2:1. Isometric rendered and was deleted. | T05–T08. Main menu and numerical scale worked. Front and isometric scale missing. Desktop ECO and full parent refresh unverified. |
 | DOC-006/012 | Two stack rows and 17 BOM items rendered. Bottom drill openings, slot distinction and note bounds failed independent checks. | T09/T12/T14 and F2/F4. Retried stack placement after rendering. Row limit allowed a subset. Slot and overflow cases were engine probes, not desktop interaction checks. |
 | DOC-001/002/013–015 | Prior print checks remain scoped to their fixtures. No drawing DXF, free graphics or other project type result established. | PDF job checkbox and CLI export exercised. Driver, interactive container routing and missing tool paths remain unverified or deferred in the inventory. |
+
+### Draftsman corrections
+
+2026-12-19 · Linux X11 · [Published tutorial, substitutions and independent review](../verification/0.9.0-draftsman.md#corrected-candidate) · [Public references](../plans/draftsman-audit.md). Supersedes the corresponding failures at 2deb885.
+
+| Workflow | Design result on a routed Power IO copy | Interaction and recovery |
+|---|---|---|
+| DOC-004/011 | Correct assembly ID despite fabrication first. One 30 mm height and 50 mm width. J1 and J2 point at BOM items 7 and 8. Invalid targets block PDF. | Main menu edge pairs, location, repeated placement, Escape, source highlighting, mismatched item feedback, right-click and undo exercised. Same-item additions engine only. Context menu and Enter unverified. |
+| DOC-006/012 | Slot hits reconcile to G85. No false bottom holes. Expanded text and full schedules checked at publication. | Placed BOM and stack in editor. Inspected saved PDF. Subset and continuation controls tested through engine only. Dense drill label collisions remain possible. |
+| DOC-003/007–010/016 | Ten objects reopened and exported. Template destination collision preserved bytes. | Project context, page size, scale, pan, fit, Delete, Ctrl+S and Ctrl+F4 exercised. Template collision tested below chooser. Save As, page templates, isometric controls and parent links remain open. |
