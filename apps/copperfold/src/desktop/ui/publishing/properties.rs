@@ -341,8 +341,10 @@ fn properties(
         .filter(|(_, v)| v.kind.planar())
         .map(|(n, v)| (v.clone(), format!("{}  {:?}", n + 1, v.kind)))
         .collect();
+    let mut at = sh.items[i].at;
+    pair(ui, "Position", &mut at, -3000.);
+    sh.move_item(i, at);
     let o = &mut sh.items[i];
-    pair(ui, "Position", &mut o.at, -3000.);
     if o.kind.targets() > 0 {
         egui::ComboBox::from_label("View")
             .selected_text(

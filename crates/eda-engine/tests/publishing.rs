@@ -495,6 +495,59 @@ fn selection_uses_board_extent_inside_layout_frame() {
 }
 
 #[test]
+fn moving_a_view_translates_only_its_attached_dimensions() {
+    let s = routed();
+    let mut d = Drawing::new(&s, "Move view");
+    let view = Object::new(Kind::Assembly, [35., 35.]);
+    let other = Object::new(Kind::Profile, [160., 35.]);
+    let owner = view.id;
+    let items = &mut d.sheets[0].items;
+    items.push(view);
+    for kind in [
+        Kind::Horizontal,
+        Kind::Vertical,
+        Kind::Aligned,
+        Kind::Leader,
+    ] {
+        let mut o = Object::new(kind, [100.25, 90.125]);
+        o.view = Some(owner);
+        o.anchors = vec!["TL".into(), "BR".into()];
+        o.anchors.truncate(kind.targets());
+        o.text = "Attached".into();
+        items.push(o);
+    }
+    let mut separate = Object::new(Kind::Horizontal, [190., 95.]);
+    separate.anchors = items[1].anchors.clone();
+    separate.view = Some(other.id);
+    items.extend([other, separate, Object::new(Kind::Note, [15., 10.])]);
+    let original = d.sheets[0].clone();
+    let before = d.render(&s, 0).unwrap();
+    d.sheets[0].move_item(0, [52., 24.]);
+    let after = d.render(&s, 0).unwrap();
+    assert_eq!(d.sheets[0].items[5..], original.items[5..]);
+    for item in &d.sheets[0].items[1..5] {
+        assert_eq!(item.at, [117.25, 79.125]);
+        let a = &before.annotations[&item.id];
+        let b = &after.annotations[&item.id];
+        assert_eq!(a.lines.len(), b.lines.len());
+        for (p, q) in a
+            .lines
+            .iter()
+            .flatten()
+            .chain(&a.bounds)
+            .zip(b.lines.iter().flatten().chain(&b.bounds))
+        {
+            assert!(
+                (q[0] - p[0] - 17.).abs() < 0.001 && (q[1] - p[1] + 11.).abs() < 0.001,
+                "{p:?} -> {q:?}"
+            );
+        }
+    }
+    d.sheets[0].move_item(0, [35., 35.]);
+    assert_eq!(d.sheets[0], original);
+}
+
+#[test]
 fn rubber_band_keeps_references_and_matches_printed_geometry() {
     let s = routed();
     let mut d = Drawing::new(&s, "Drag");

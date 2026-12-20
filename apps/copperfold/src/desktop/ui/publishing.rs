@@ -582,6 +582,26 @@ impl Editor {
                         z,
                         grid,
                     );
+                    // Preview linked strokes against the moving view outline.
+                    // Keep original positions intact until drop so Esc and
+                    // intermediate pointer samples cannot accumulate drift.
+                    let moving = self
+                        .drag
+                        .zip(self.selected)
+                        .filter(|_| self.title_drag.is_none())
+                        .and_then(|(start, i)| {
+                            let view = self.book.documents[self.doc].sheets[self.index]
+                                .items
+                                .get(i)?;
+                            view.kind
+                                .planar()
+                                .then(|| (view.id, screen(view.at) - screen(start)))
+                        });
+                    let translation = |owner| {
+                        moving
+                            .filter(|(id, _)| Some(*id) == owner)
+                            .map_or(Vec2::ZERO, |(_, delta)| delta)
+                    };
                     let title_rect = |o: &Object| {
                         let title = c.titles.get(&o.id)?;
                         let [min, max] = title.bounds.map(screen);
@@ -589,7 +609,7 @@ impl Editor {
                             screen([o.at[0] + o.title.offset[0], o.at[1] + o.title.offset[1]])
                                 - screen(title.origin)
                         } else {
-                            Vec2::ZERO
+                            translation(Some(o.id))
                         };
                         Some(Rect::from_min_max(min, max).translate(shift))
                     };
@@ -631,12 +651,15 @@ impl Editor {
                                 )
                             };
                             for segment in linear.strokes(o.at) {
-                                painter.line_segment(segment.map(screen), stroke);
+                                painter.line_segment(
+                                    segment.map(|pt| screen(pt) + translation(o.view)),
+                                    stroke,
+                                );
                             }
                             let [min, max] = a.bounds.map(screen);
                             painter.image(
                                 texture.id(),
-                                Rect::from_min_max(min, max).translate(shift),
+                                Rect::from_min_max(min, max).translate(shift + translation(o.view)),
                                 Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.)),
                                 Color32::WHITE,
                             );
@@ -827,6 +850,12 @@ impl Editor {
                         );
                     }
                     if r.drag_stopped() {
+                        if moving.is_some()
+                            && let (Some(start), Some(i)) = (self.drag, self.selected)
+                        {
+                            let at = std::mem::replace(&mut sh.items[i].at, start);
+                            sh.move_item(i, at);
+                        }
                         self.title_drag = None;
                         self.drag = None;
                     }

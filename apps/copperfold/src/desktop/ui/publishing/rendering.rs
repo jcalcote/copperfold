@@ -152,6 +152,16 @@ impl Preview {
         let Some(sheet) = self.sheet.as_mut() else {
             return;
         };
+        // Keep the retained board and its annotations in the same frame
+        // until the new board texture arrives, including undo and redo.
+        if sheet
+            .items
+            .iter()
+            .zip(&current.items)
+            .any(|(a, b)| a.kind.planar() && (a.id != b.id || a.at != b.at))
+        {
+            return;
+        }
         let old = Arc::make_mut(sheet);
         for (before, after) in old.items.iter_mut().zip(&current.items) {
             if before.id == after.id && self.titles.contains_key(&before.id) {

@@ -195,6 +195,24 @@ impl Object {
     }
 }
 impl DrawingSheet {
+    /// Linked annotations store their placement in sheet coordinates. Translate
+    /// them once with their view, preserving even off-grid text offsets.
+    pub fn move_item(&mut self, index: usize, at: [f64; 2]) {
+        let item = &mut self.items[index];
+        let prior = std::mem::replace(&mut item.at, at);
+        if !item.kind.planar() || prior == at {
+            return;
+        }
+        let owner = item.id;
+        for child in &mut self.items {
+            if child.view == Some(owner) && child.kind.targets() > 0 {
+                for axis in 0..2 {
+                    child.at[axis] += at[axis] - prior[axis];
+                }
+            }
+        }
+    }
+
     pub fn blank(name: &str) -> Self {
         Self {
             name: name.into(),

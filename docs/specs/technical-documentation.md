@@ -98,3 +98,9 @@ DOC-009, 2026-12-19. Public reference [Board Assembly View – Configuring Compo
 * Click overlapping labels and use View → Select Overlapped or Shift+Tab repeatedly. Ctrl-drag picks up the selected caption under the pointer.
 * Select designators or BOM positions per view. BOM positions follow the active drawing variant's BOM order. Components absent from that BOM have no numbered caption. Automatic positions use projected footprint bounds. Center/Fit estimates available text space. Silkscreen follows source visibility, anchor, rotation and height with drawing lettering. Assembly Drawing recognizes F.Fab reference placeholders and warns if absent. Templates keep defaults and strip component-specific IDs.
 * Remaining differences include arbitrary mechanical layer pairs, exact silkscreen glyph metrics, configurable min/max fit sizes, caption typefaces and full component display overrides. These controls apply to Draftsman assembly views only.
+
+### Moving a dimensioned view
+
+DOC-004/008, 2026-12-19. Altium describes [feature-linked dimensions](https://www.altium.com/documentation/altium-designer/draftsman/dimensioning-tolerances) and [object movement](https://www.altium.com/documentation/altium-designer/draftsman/placement-editing-techniques). The exact translation rule below is Copperfold's interpretation.
+
+Dragging a planar board view or editing its Position translates each linked annotation by the same sheet displacement. Snap the view once and preserve off-grid offsets, extension lengths, feature references and text placement. Page notes and other views stay put. The moving outline previews linear dimensions and the title. The rendered board and other linked graphics refresh on drop. Escape cancels the drag and a completed drag is one undo step. Existing drawings keep their stored layout until edited.
