@@ -1,7 +1,7 @@
 //! LibrePCB record reader. Decimal coordinates and identifiers retain their spelling.
 use anyhow::{Result, anyhow, bail, ensure};
 
-#[derive(Clone, serde::Serialize)]
+#[derive(Clone, PartialEq, serde::Serialize)]
 pub enum Node {
     Atom(String),
     List(Vec<Node>),

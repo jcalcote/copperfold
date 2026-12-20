@@ -796,3 +796,28 @@ pub(crate) fn placed_part(
     }
     Ok(part)
 }
+
+/// A mechanical BOM item has artwork but no library footprint or terminals.
+pub(crate) fn mechanical_symbol(def: &Node) -> Result<Symbol> {
+    ensure!(
+        def.children("pin").next().is_none()
+            && def
+                .children("symbol")
+                .all(|s| s.children("pin").next().is_none()
+                    && geometry::unit_style(s).is_ok_and(|(n, m)| n <= 1 && m <= 1)),
+        "Expected pinless single-unit hardware"
+    );
+    let id = Id::new_v4();
+    let drawing = geometry::symbol(def, &id.to_string(), 1, 1)?;
+    ensure!(!drawing.artwork.is_empty(), "Missing mechanical artwork");
+    Ok(Symbol {
+        id,
+        unit: None,
+        name: def.atom(1)?.into(),
+        pins: drawing.pins,
+        artwork: drawing.artwork,
+        annotations: drawing.annotations,
+        pin_name_offset: None,
+        import: None,
+    })
+}

@@ -282,7 +282,15 @@ pub(crate) fn compile_islands(state: &ProjectState, join_labels: bool) -> Vec<Co
             if crate::bus::indexed(&port.name) {
                 continue;
             }
-            terminals.push((add(sheet.id, port.position), port));
+            let node = add(sheet.id, port.position);
+            terminals.push((node, port));
+            if sheet.port_label_links {
+                for (label, owner, name, _) in &labels {
+                    if *owner == sheet.id && *name == port.name {
+                        terminal_pairs.push((node, *label));
+                    }
+                }
+            }
         }
         for symbol in &sheet.symbols {
             let child = state.schematic.sheets.iter().find(|s| s.id == symbol.child);

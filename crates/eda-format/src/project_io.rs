@@ -406,6 +406,17 @@ pub fn validate_project(state: &ProjectState) -> Result<(), FormatError> {
                 "placed component differs from catalog selection".into(),
             ));
         }
+        if item.part_options.mechanical.is_some()
+            && (item.footprint_id.is_some()
+                || !symbols.get(&item.symbol_id).is_some_and(|s| {
+                    s.import.is_none()
+                        && s.unit.is_none()
+                        && s.pins.is_empty()
+                        && !s.artwork.is_empty()
+                }))
+        {
+            return Err(FormatError::Invalid("invalid mechanical component".into()));
+        }
         let unit = symbols.get(&item.symbol_id).and_then(|s| s.unit);
         match (item.package_id, unit) {
             (Some(id), Some(unit)) => {
@@ -413,6 +424,8 @@ pub fn validate_project(state: &ProjectState) -> Result<(), FormatError> {
                     unit.family,
                     &item.designator,
                     &item.value,
+                    item.part_options.dnp,
+                    item.part_options.exclude_from_bom,
                     item.footprint_id,
                 );
                 if let Some(previous) = package_members.insert(id, properties) {

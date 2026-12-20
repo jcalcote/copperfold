@@ -147,7 +147,7 @@ fn drawing(
             "Unsupported schematic object {kind}"
         );
     }
-    for tag in ["text_box", "rectangle", "polyline", "image", "rule_area"] {
+    for tag in ["text_box", "rectangle", "image", "rule_area"] {
         if doc.children(tag).next().is_some() {
             notices.insert(format!("Omitted schematic {tag} objects"));
         }
@@ -159,6 +159,33 @@ fn drawing(
         .find(|p| p.id == id)
         .context("missing native sheet")?;
     page.auto_net_names = true;
+    page.port_label_links = true;
+    for line in doc.children("polyline") {
+        let stroke = line.one("stroke")?;
+        let width = stroke.scalar("width")?.parse::<f64>()?;
+        ensure!(width.is_finite() && width >= 0., "Invalid drawing width");
+        let width_um = if width == 0. {
+            150
+        } else {
+            (width * 1000.).round() as u32
+        };
+        let points = line
+            .one("pts")?
+            .children("xy")
+            .map(xy)
+            .collect::<Result<Vec<_>>>()?;
+        ensure!(points.len() > 1, "Empty schematic polyline");
+        notices.insert("Schematic polylines use native solid lines, default color and 0.15 mm for unspecified widths. Dash patterns and fills are omitted.".into());
+        for pair in points.windows(2) {
+            page.graphics.push(eda_model::schematic::SheetGraphic {
+                kind: eda_model::schematic::DrawingKind::Line,
+                start: pair[0],
+                end: pair[1],
+                width_um,
+                color: [0, 0, 128],
+            });
+        }
+    }
     for n in doc.children("text") {
         match kicad::sheet_note(n) {
             Ok(Some(note)) => page.notes.push(note),
@@ -390,7 +417,174 @@ impl PinAnchors {
     }
 }
 
+fn document_name(sheet: &SheetInstance) -> Result<String> {
+    let stem = sheet
+        .file
+        .file_stem()
+        .and_then(|n| n.to_str())
+        .context("Invalid sheet filename")?;
+    ensure!(
+        !stem.contains(['/', char::from(92), ':']),
+        "Invalid sheet name"
+    );
+    Ok(format!("{stem}.edasch"))
+}
+
+fn flag(node: &Node, key: &str, default: bool) -> Result<bool> {
+    if node.children(key).next().is_none() {
+        return Ok(default);
+    }
+    match node.scalar(key)? {
+        "yes" => Ok(true),
+        "no" => Ok(false),
+        _ => bail!("Invalid {key}"),
+    }
+}
+
 impl Source {
+    fn definition(&self, part: &PlacedSymbol) -> Result<&Node> {
+        let mut defs = self.sheets[&part.sheet_file]
+            .one("lib_symbols")?
+            .children("symbol")
+            .filter(|s| s.atom(1).ok() == Some(&part.embedded_symbol));
+        let def = defs.next().context("Missing embedded symbol")?;
+        ensure!(defs.next().is_none(), "Ambiguous embedded symbol");
+        Ok(def)
+    }
+
+    fn placement(
+        &self,
+        state: &mut ProjectState,
+        node: &Node,
+        part: &PlacedSymbol,
+        notices: &mut BTreeSet<String>,
+    ) -> Result<(Id, Option<Id>, Option<Id>)> {
+        if node.children("unit").next().is_some() {
+            ensure!(
+                node.scalar("unit")?.parse::<u32>()? == part.unit,
+                "Conflicting placed unit"
+            );
+        }
+        let def = self.definition(part)?;
+        let mut candidates = self
+            .report
+            .board
+            .iter()
+            .flat_map(|b| &b.footprints)
+            .filter(|f| f.reference == part.reference);
+        let fp = candidates.next();
+        ensure!(candidates.next().is_none(), "Ambiguous footprint claim");
+        if !part.on_board {
+            ensure!(
+                node.scalar("on_board")? == "no"
+                    && part.unit == 1
+                    && part.footprint.is_empty()
+                    && fp.is_none()
+                    && flag(node, "in_bom", true)?
+                    && node.children("pin").next().is_none(),
+                "Unsupported off-board component"
+            );
+            for source in [node, def] {
+                ensure!(
+                    !parameters(source)
+                        .keys()
+                        .any(|k| k.to_ascii_lowercase().starts_with("sim.")
+                            || k.to_ascii_lowercase().starts_with("spice"))
+                        && source.children("model").next().is_none(),
+                    "Unsupported electrical model on mechanical component"
+                );
+            }
+            let symbol = kicad::mechanical_symbol(def)?;
+            let id = symbol.id;
+            state.symbols.symbols.push(symbol);
+            notices.insert(format!("{}: pinless Mechanical component, BOM only. Simulation suppressed (exclude_from_sim {}).",part.reference,if flag(node,"exclude_from_sim",false)? {"yes"}else{"no"}));
+            return Ok((id, None, None));
+        }
+        let fp = fp.context("Missing footprint")?;
+        let linked = fp
+            .schematic_path
+            .as_ref()
+            .and_then(|p| self.report.symbols.get(p))
+            .context("Missing linked symbol")?;
+        ensure!(
+            linked.on_board
+                && linked.lib_id == part.lib_id
+                && linked.footprint == part.footprint
+                && linked.value == part.value
+                && linked.parameters == part.parameters
+                && linked.embedded_symbol == part.embedded_symbol
+                && self.definition(linked)? == def,
+            "Conflicting package definitions"
+        );
+        if !std::ptr::eq(linked, part) {
+            ensure!(
+                [linked, part].iter().all(|p| self
+                    .report
+                    .sheets
+                    .iter()
+                    .filter(|s| s.file == p.sheet_file)
+                    .count()
+                    == 1),
+                "Package spans repeated channels"
+            );
+            ensure!(
+                fp.library_id == part.footprint,
+                "Package footprint differs from board"
+            );
+        }
+        let library = self.resolve(&fp.uuid.to_string())?;
+        let symbol = std::iter::once(&library.symbol)
+            .chain(&library.other_units)
+            .find(|s| {
+                s.unit.map_or(part.unit == 1, |u| {
+                    u32::from(u.number) == part.unit && u.style == 1
+                })
+            })
+            .context("Unknown placed unit")?;
+        // KiCad can serialize all package pin UUIDs on each unit, even
+        // when only the current unit's pins are drawn on this sheet.
+        if node.children("pin").next().is_some() {
+            let mut declared = BTreeSet::new();
+            let mut ids = BTreeSet::new();
+            for pin in node.children("pin") {
+                let id = pin.scalar("uuid")?.parse::<Id>()?;
+                ensure!(
+                    !id.is_nil() && ids.insert(id) && declared.insert(pin.atom(1)?),
+                    "Invalid or duplicate placed pin"
+                );
+            }
+            let active: BTreeSet<_> = symbol.pins.iter().map(|pin| pin.number.as_str()).collect();
+            let package: BTreeSet<_> = std::iter::once(&library.symbol)
+                .chain(&library.other_units)
+                .filter(|s| s.unit.is_none_or(|u| u.style == 1))
+                .flat_map(|s| &s.pins)
+                .map(|pin| pin.number.as_str())
+                .collect();
+            ensure!(
+                declared == active || declared == package,
+                "Placed pins disagree with symbol definition"
+            );
+        }
+        let symbol_id = symbol.id;
+        let footprint_id = Some(library.footprint.id);
+        let package_id = state
+            .schematic
+            .components
+            .iter()
+            .find(|c| c.footprint_id == footprint_id)
+            .map(|c| c.physical_id());
+        if package_id.is_none() {
+            notices.extend(library.notices.iter().cloned());
+            apply(
+                state,
+                Command::ImportLibraryPart {
+                    part: Box::new(library),
+                },
+            )?;
+        }
+        Ok((symbol_id, footprint_id, package_id))
+    }
+
     fn populate(
         &self,
         state: &mut ProjectState,
@@ -406,38 +600,6 @@ impl Source {
             .collect::<Vec<_>>();
         let mut anchors = PinAnchors::default();
         drawing(state, id, doc, notices)?;
-        let page = state
-            .schematic
-            .sheets
-            .iter()
-            .find(|p| p.id == id)
-            .context("missing source sheet")?;
-        let file = state.schematic.file_id(page);
-        let stem = sheet
-            .file
-            .file_stem()
-            .and_then(|n| n.to_str())
-            .context("Invalid sheet filename")?;
-        ensure!(
-            !stem.contains(['/', char::from(92), ':']),
-            "Invalid sheet name"
-        );
-        let target = format!("{stem}.edasch");
-        ensure!(
-            !state
-                .manifest
-                .documents
-                .iter()
-                .any(|d| d.id != file && d.path.eq_ignore_ascii_case(&target)),
-            "Duplicate schematic filename {target}"
-        );
-        state
-            .manifest
-            .documents
-            .iter_mut()
-            .find(|d| d.id == file)
-            .context("Missing document")?
-            .path = target;
         let mut packages = BTreeMap::new();
         for node in doc.children("symbol") {
             let uuid = node.value("uuid")?.parse::<Id>()?;
@@ -491,25 +653,9 @@ impl Source {
                 });
                 continue;
             }
-            ensure!(
-                part.on_board && part.unit == 1,
-                "Unsupported off-board or multi-unit symbol {}",
-                part.reference
-            );
-            let fp = self
-                .report
-                .board
-                .as_ref()
-                .and_then(|b| {
-                    b.footprints
-                        .iter()
-                        .find(|f| f.schematic_path.as_ref() == Some(&path))
-                })
-                .with_context(|| format!("Missing footprint for {}", part.reference))?;
-            let library = self
-                .resolve(&fp.uuid.to_string())
+            let (symbol_id, footprint_id, package_id) = self
+                .placement(state, node, part, notices)
                 .with_context(|| format!("Reading {}", part.reference))?;
-            notices.extend(library.notices.iter().cloned());
             let angle = node
                 .one("at")?
                 .atom(3)
@@ -530,8 +676,8 @@ impl Source {
             }
             .rem_euclid(360) as u16;
             let add = Command::AddComponent {
-                symbol_id: library.symbol.id,
-                footprint_id: Some(library.footprint.id),
+                symbol_id,
+                footprint_id,
                 sheet_id: id,
                 designator: part.reference.clone(),
                 value: part.value.clone(),
@@ -542,22 +688,31 @@ impl Source {
                 },
                 rotation,
                 mirrored: mirror.is_some(),
-                package_id: None,
+                package_id,
                 catalog_part: None,
                 cut_wire: None,
             };
-            apply(
-                state,
-                Command::ImportLibraryPart {
-                    part: Box::new(library),
-                },
-            )?;
             apply(state, add).with_context(|| format!("Placing {}", part.reference))?;
             let c = state
                 .schematic
                 .components
-                .last()
+                .last_mut()
                 .context("missing placed component")?;
+            let dnp = flag(node, "dnp", false)?;
+            let exclude = !flag(node, "in_bom", true)?;
+            ensure!(
+                package_id.is_none()
+                    || (c.part_options.dnp == dnp && c.part_options.exclude_from_bom == exclude),
+                "Conflicting assembly flags on {}",
+                part.reference
+            );
+            c.part_options.dnp = dnp;
+            c.part_options.exclude_from_bom = exclude;
+            if !part.on_board {
+                let mut fields = parameters(self.definition(part)?);
+                fields.extend(part.parameters.clone());
+                c.part_options.mechanical = Some(fields);
+            }
             let symbol = state
                 .symbols
                 .symbols
@@ -780,6 +935,13 @@ pub fn convert_schematic(project: &Path) -> Result<(ProjectState, Conversion)> {
     let mut notices = BTreeSet::from([
         "Schematic only. PCB placement, copper and design rules have not been imported.".to_owned(),
     ]);
+    state
+        .manifest
+        .documents
+        .iter_mut()
+        .find(|d| d.id == state.schematic.id)
+        .context("Missing root document")?
+        .path = document_name(root)?;
     source.populate(&mut state, root, parent, &mut notices)?;
     let mut sources = BTreeMap::<PathBuf, (Id, BTreeMap<Id, Id>)>::new();
     // File serialization order is unrelated to the sheet designators.
@@ -823,7 +985,13 @@ pub fn convert_schematic(project: &Path) -> Result<(ProjectState, Conversion)> {
             notices
                 .insert("Repeated channels share the first occurrence's library geometry.".into());
         } else {
-            let id = hierarchy::add_child(&mut state, parent, name, position)?;
+            let id = hierarchy::add_child_document(
+                &mut state,
+                parent,
+                name,
+                position,
+                document_name(sheet)?,
+            )?;
             let packages = source.populate(&mut state, sheet, id, &mut notices)?;
             sources.insert(sheet.file.clone(), (id, packages));
         }
@@ -839,6 +1007,44 @@ pub fn convert_schematic(project: &Path) -> Result<(ProjectState, Conversion)> {
             .collect::<Result<_>>()?;
     }
 
+    // Native interface lookup is case insensitive. Reject a case-only
+    // substitution before it can join two distinct KiCad identifiers.
+    for page in &state.schematic.sheets {
+        for link in &page.symbols {
+            let child = state
+                .schematic
+                .sheets
+                .iter()
+                .find(|s| s.id == link.child)
+                .context("Missing child document")?;
+            for entry in &link.entries {
+                ensure!(
+                    !child.ports.iter().any(|port| port.name != entry.name
+                        && port.name.eq_ignore_ascii_case(&entry.name)),
+                    "Sheet entry {} differs from a port on {} only by case",
+                    entry.name,
+                    child.name
+                );
+            }
+        }
+    }
+    let exact = connectivity::power_names(&state);
+    let mut names = BTreeMap::new();
+    for label in state.schematic.labels.iter().filter(|l| !l.is_power_flag()) {
+        let key = connectivity::name_key(&label.name, &exact);
+        for scope in [Some(label.sheet_id), None]
+            .into_iter()
+            .take(if label.global { 2 } else { 1 })
+        {
+            if let Some(previous) = names.insert((scope, key.clone()), &label.name) {
+                ensure!(
+                    previous == &label.name,
+                    "Labels {previous} and {} would merge by case",
+                    label.name
+                );
+            }
+        }
+    }
     for finding in hierarchy::interface_findings(&state) {
         notices.insert(finding.explanation);
     }
@@ -850,12 +1056,14 @@ pub fn convert_schematic(project: &Path) -> Result<(ProjectState, Conversion)> {
         .iter()
         .map(|c| (c.id, c.designator.clone()))
         .collect();
+    let identities: BTreeMap<_, _> = physical
+        .schematic
+        .components
+        .iter()
+        .map(|c| (c.physical_id(), c.designator.to_lowercase()))
+        .collect();
     ensure!(
-        refs.values()
-            .map(|n| n.to_lowercase())
-            .collect::<BTreeSet<_>>()
-            .len()
-            == refs.len(),
+        identities.values().collect::<BTreeSet<_>>().len() == identities.len(),
         "Duplicate physical references"
     );
     let mut nets = vec![];
@@ -925,7 +1133,7 @@ pub fn convert_schematic(project: &Path) -> Result<(ProjectState, Conversion)> {
         pcb_groups: pcb.len(),
         documents: state.schematic.sheets.len(),
         occurrences: report.sheets.len(),
-        components: refs.len(),
+        components: identities.len(),
         nets,
         notices,
     };

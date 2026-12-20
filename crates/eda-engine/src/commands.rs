@@ -3716,6 +3716,7 @@ pub(crate) fn apply_with_options(
                 })
                 .map(|c| c.part_options.clone())
                 .unwrap_or_default();
+            part_options.no_connect.clear();
             part_options.designator_offset = None;
             part_options.value_offset = None;
             part_options.lock_part = locked_by_default;
@@ -3812,17 +3813,18 @@ pub(crate) fn apply_with_options(
                 .iter_mut()
                 .find(|c| c.id == component_id)
                 .ok_or(EngineError::UnknownId)?;
+
+            if options
+                .no_connect
+                .iter()
+                .any(|n| !c.part_options.no_connect.contains(n))
+            {
+                return Err(EngineError::InvalidGeometry);
+            }
+            c.part_options
+                .no_connect
+                .retain(|n| options.no_connect.contains(n));
             if c.package_id.is_none() {
-                if options
-                    .no_connect
-                    .iter()
-                    .any(|n| !c.part_options.no_connect.contains(n))
-                {
-                    return Err(EngineError::InvalidGeometry);
-                }
-                c.part_options
-                    .no_connect
-                    .retain(|n| options.no_connect.contains(n));
                 return Ok((vec![component_id], vec![state.schematic.id], vec![]));
             }
             let pkg = c.package_id;
@@ -4020,6 +4022,9 @@ pub(crate) fn apply_with_options(
                 .iter_mut()
                 .filter(|c| c.physical_id() == package)
             {
+                if component.part_options.mechanical.is_some() && footprint_id.flatten().is_some() {
+                    return Err(EngineError::InvalidGeometry);
+                }
                 if let Some(Some(fp)) = footprint_id
                     && (component.package_id.is_some() || component.part_options.generic.is_some())
                     && state

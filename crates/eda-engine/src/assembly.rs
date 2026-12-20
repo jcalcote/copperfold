@@ -6,6 +6,7 @@ use eda_model::{
 use std::collections::HashMap;
 
 pub struct Placement<'a> {
+    pub dnp: bool,
     pub footprint_id: Id,
     pub id: Id,
     pub designator: &'a str,
@@ -18,7 +19,7 @@ pub struct Placement<'a> {
 }
 pub fn placements(state: &ProjectState) -> Vec<Placement<'_>> {
     let parts: HashMap<_, _> = crate::channels::occurrences(&state.schematic)
-        .map(|(c, id, _)| (id, c.value.as_str()))
+        .map(|(c, id, _)| (id, c))
         .collect();
     let footprints: HashMap<_, _> = state
         .footprints
@@ -35,7 +36,12 @@ pub fn placements(state: &ProjectState) -> Vec<Placement<'_>> {
             footprint_id: c.footprint_id,
             source_id: c.source_component_id,
             designator: &c.designator,
-            value: parts.get(&c.source_component_id).copied().unwrap_or(""),
+            value: parts
+                .get(&c.source_component_id)
+                .map_or("", |p| p.value.as_str()),
+            dnp: parts
+                .get(&c.source_component_id)
+                .is_some_and(|p| p.part_options.dnp),
             footprint: footprints.get(&c.footprint_id).copied().unwrap_or(""),
             position: c.position,
             rotation: c.rotation,
@@ -97,6 +103,9 @@ pub fn placement_table(state: &ProjectState) -> PlacementTable {
         .collect();
     let mut rows = Vec::new();
     for p in placements(state) {
+        if p.dnp {
+            continue;
+        }
         let (fitted, value) = effective(variant, p.source_id, p.value);
         if !fitted
             || footprints
@@ -240,8 +249,10 @@ pub fn bom_for<'a>(
         crate::channels::occurrences(&state.schematic).filter(|(_, id, _)| seen.insert(*id))
     {
         let (fitted, comment) = effective(variant, id, &part.value);
-        if part.footprint_id.is_some_and(|id| excluded.contains(&id))
-            || (!fitted && !include_not_fitted)
+        let fitted = fitted && !part.part_options.dnp;
+        if part.part_options.exclude_from_bom
+            || part.footprint_id.is_some_and(|id| excluded.contains(&id))
+            || (!fitted && !include_not_fitted && !part.part_options.dnp)
         {
             continue;
         }
@@ -340,9 +351,11 @@ pub(crate) fn sourcing_cells<'a>(
 }
 pub fn bom_csv(state: &ProjectState) -> String {
     let mut out = String::new();
-    let annotated = state
-        .output_job
-        .assembly_enabled(AssemblyOutput::BomNotFitted);
+    let lines = bill_of_materials(state);
+    let annotated = lines.iter().any(|line| !line.fitted)
+        || state
+            .output_job
+            .assembly_enabled(AssemblyOutput::BomNotFitted);
     let mut header = vec![
         "Quantity",
         "Designators",
@@ -353,7 +366,6 @@ pub fn bom_csv(state: &ProjectState) -> String {
     if annotated {
         header.push("Fitted");
     }
-    let lines = bill_of_materials(state);
     let sourced = lines
         .iter()
         .any(|l| crate::active_bom::selected(state, l).is_some())

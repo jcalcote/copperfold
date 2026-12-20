@@ -86,10 +86,15 @@ fn document(path: &Path, kind: &str) -> Result<Node> {
 }
 
 fn property<'a>(node: &'a Node, name: &str) -> Result<&'a str> {
-    node.children("property")
-        .find(|p| p.atom(1).is_ok_and(|key| key.eq_ignore_ascii_case(name)))
+    let mut values = node
+        .children("property")
+        .filter(|p| p.atom(1).is_ok_and(|key| key.eq_ignore_ascii_case(name)));
+    let value = values
+        .next()
         .with_context(|| format!("missing property {name}"))?
-        .atom(2)
+        .atom(2)?;
+    ensure!(values.next().is_none(), "Ambiguous property {name}");
+    Ok(value)
 }
 
 fn parameters(node: &Node) -> BTreeMap<String, String> {
@@ -107,6 +112,7 @@ struct Reader<'a> {
     project: &'a str,
     documents: BTreeMap<PathBuf, Rc<Node>>,
     visiting: BTreeSet<PathBuf>,
+    document_ids: BTreeSet<Id>,
     report: Inspection,
 }
 
@@ -131,6 +137,14 @@ impl Reader<'_> {
             Some(node) => Rc::clone(node),
             None => {
                 let node = Rc::new(document(&file, "kicad_sch")?);
+                let id = node
+                    .scalar("uuid")
+                    .and_then(|raw| Ok(raw.parse::<Id>()?))
+                    .with_context(|| format!("Invalid sheet UUID in {}", relative.display()))?;
+                ensure!(
+                    !id.is_nil() && self.document_ids.insert(id),
+                    "Missing or duplicate schematic document UUID {id}"
+                );
                 self.documents.insert(file.clone(), Rc::clone(&node));
                 node
             }
@@ -147,7 +161,23 @@ impl Reader<'_> {
             instance_path: instance.clone(),
         });
         for symbol in sheet.children("symbol") {
-            let id = symbol.value("uuid")?.parse::<Id>()?;
+            let id = symbol.scalar("uuid")?.parse::<Id>()?;
+            ensure!(!id.is_nil(), "Invalid symbol UUID");
+            let mut keys = BTreeSet::new();
+            for property in symbol.children("property") {
+                ensure!(
+                    keys.insert(property.atom(1)?) && property.atom(2).is_ok(),
+                    "Invalid or duplicate symbol parameter on {id}"
+                );
+            }
+            for field in ["convert", "body_style"] {
+                if symbol.children(field).next().is_some() {
+                    ensure!(
+                        symbol.scalar(field)? == "1",
+                        "Unsupported alternate symbol body on {id}"
+                    );
+                }
+            }
             let source = symbol.value("lib_id")?;
             let instances = symbol.one("instances")?;
             let mut annotation = None;
@@ -172,7 +202,8 @@ impl Reader<'_> {
                     self.project
                 )
             })?;
-            let reference = path.value("reference")?;
+            let reference = path.scalar("reference")?;
+            ensure!(!reference.trim().is_empty(), "Empty component reference");
             let key = if board_prefix.is_empty() {
                 format!("/{id}")
             } else {
@@ -180,7 +211,7 @@ impl Reader<'_> {
             };
             let part = PlacedSymbol {
                 reference: reference.into(),
-                unit: path.value("unit")?.parse()?,
+                unit: path.scalar("unit")?.parse()?,
                 value: property(symbol, "Value")?.into(),
                 lib_id: source.into(),
                 embedded_symbol: symbol
@@ -201,17 +232,42 @@ impl Reader<'_> {
                 "duplicate symbol path {key}"
             );
         }
+        let mut children = BTreeSet::new();
         for child in sheet.children("sheet") {
-            let child_file = file
-                .parent()
-                .context("missing sheet directory")?
-                .join(property(child, "Sheetfile")?);
+            let id = child.scalar("uuid")?.parse::<Id>()?;
+            ensure!(
+                !id.is_nil() && children.insert(id),
+                "Invalid or duplicate sheet link {id}"
+            );
+            let link = property(child, "Sheetfile")?;
+            ensure!(
+                !link.is_empty()
+                    && !link.contains([':', char::from(92)])
+                    && Path::new(link)
+                        .components()
+                        .all(|c| matches!(c, std::path::Component::Normal(_))),
+                "Unsafe child sheet path {link}"
+            );
+            if child.children("instances").next().is_some() {
+                let links = child.one("instances")?;
+                let matches = links
+                    .children("project")
+                    .filter(
+                        |p| matches!(p.atom(1),Ok(name) if name==self.project || name.is_empty()),
+                    )
+                    .flat_map(|p| p.children("path"))
+                    .filter(|p| p.atom(1).ok() == Some(&instance))
+                    .count();
+                ensure!(matches == 1, "Missing or ambiguous sheet instance {id}");
+            }
+
+            let child_file = file.parent().context("missing sheet directory")?.join(link);
             let child_name = format!(
                 "{}/{}",
                 name.trim_end_matches('/'),
                 property(child, "Sheetname")?
             );
-            let path = format!("{instance}/{}", child.value("uuid")?.parse::<Id>()?);
+            let path = format!("{instance}/{id}");
             self.sheet(&child_file, &child_name, Some(&path))?;
         }
         self.visiting.remove(&file);
@@ -319,6 +375,7 @@ impl Source {
                 .context("invalid project name")?,
             documents: BTreeMap::new(),
             visiting: BTreeSet::new(),
+            document_ids: BTreeSet::new(),
             report: Inspection::default(),
         };
         reader.sheet(&project.with_extension("kicad_sch"), "/", None)?;

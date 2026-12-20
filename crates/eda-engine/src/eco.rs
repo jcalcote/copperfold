@@ -245,11 +245,10 @@ pub fn propose(state: &ProjectState, revision: ProjectRevision) -> EcoProposal {
         + GAP;
     let mut next_y = bottom;
     let mut column_width = 0;
-    for source in state
-        .schematic
-        .components
-        .iter()
-        .filter(|c| seen_packages.insert(c.physical_id()))
+    for source in
+        state.schematic.components.iter().filter(|c| {
+            c.part_options.mechanical.is_none() && seen_packages.insert(c.physical_id())
+        })
     {
         if let Some(existing_id) = source_to_pcb.get(&source.physical_id()) {
             let existing = state

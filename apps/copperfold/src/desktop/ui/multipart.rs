@@ -188,49 +188,67 @@ impl DesktopApp {
         state: &ProjectState,
         c: &eda_model::Component,
     ) {
-        if let Some(origin) = state
+        if c.part_options.mechanical.is_some() {
+            ui.label("Mechanical · BOM only");
+        }
+        if c.part_options.dnp {
+            ui.label("Not Fitted");
+        }
+        if c.part_options.exclude_from_bom {
+            ui.label("Excluded from BOM");
+        }
+        let origin = state
             .symbols
             .symbols
             .iter()
             .find(|s| s.id == c.symbol_id)
-            .and_then(|s| s.import.as_ref())
-            && (!origin.parameters.is_empty() || !origin.datasheet_pdf.is_empty())
+            .and_then(|s| s.import.as_ref());
+        let parameters = c
+            .part_options
+            .mechanical
+            .as_ref()
+            .or_else(|| origin.map(|o| &o.parameters));
+        let pdf = origin
+            .map(|o| o.datasheet_pdf.as_slice())
+            .unwrap_or_default();
+        if let Some(parameters) = parameters
+            && (!parameters.is_empty() || !pdf.is_empty())
         {
             ui.collapsing("Imported parameters", |ui| {
-                for (name, value) in &origin.parameters {
+                for (name, value) in parameters {
                     ui.label(format!("{name} · {value}"));
                 }
-                if !origin.datasheet_pdf.is_empty()
+                if !pdf.is_empty()
                     && ui.button("Save datasheet copy…").clicked()
                     && let Some(path) = rfd::FileDialog::new()
                         .set_file_name("datasheet.pdf")
                         .save_file()
                 {
-                    self.status = match std::fs::write(path, &origin.datasheet_pdf) {
+                    self.status = match std::fs::write(path, pdf) {
                         Ok(()) => "Saved datasheet copy".into(),
                         Err(e) => e.to_string(),
                     };
                 }
             });
         }
+        if !c.part_options.no_connect.is_empty() {
+            ui.collapsing("Imported no-connect pins", |ui| {
+                for number in &c.part_options.no_connect {
+                    ui.horizontal(|ui| {
+                        ui.label(format!("Pin {number}"));
+                        if ui.small_button("Remove mark").clicked() {
+                            let mut options = c.part_options.clone();
+                            options.no_connect.retain(|n| n != number);
+                            self.execute(Command::SetPartOptions {
+                                component_id: c.id,
+                                options,
+                            });
+                        }
+                    });
+                }
+            });
+        }
         if c.package_id.is_none() {
-            if !c.part_options.no_connect.is_empty() {
-                ui.collapsing("Imported no-connect pins", |ui| {
-                    for number in &c.part_options.no_connect {
-                        ui.horizontal(|ui| {
-                            ui.label(format!("Pin {number}"));
-                            if ui.small_button("Remove mark").clicked() {
-                                let mut options = c.part_options.clone();
-                                options.no_connect.retain(|n| n != number);
-                                self.execute(Command::SetPartOptions {
-                                    component_id: c.id,
-                                    options,
-                                });
-                            }
-                        });
-                    }
-                });
-            }
             return;
         }
         let mut options = c.part_options.clone();

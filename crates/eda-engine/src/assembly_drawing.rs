@@ -90,6 +90,7 @@ fn render(state: &ProjectState, bottom: bool, mut bodies: Option<&mut Bodies>) -
             continue; // Already shown with the nonplated bores.
         }
         let (fitted, comment) = effective(variant, p.source_id, p.value);
+        let fitted = fitted && !p.dnp;
         let world = |at| {
             let d = crate::geometry::rotate(at, p.rotation, p.bottom);
             project(Point::new(p.position.x + d.x, p.position.y + d.y))

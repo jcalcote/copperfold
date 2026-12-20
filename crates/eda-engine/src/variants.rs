@@ -207,7 +207,11 @@ pub fn detail_report(s: &ProjectState, v: Option<&AssemblyVariant>) -> String {
             escape_markup(&p.designator),
             escape_markup(&p.value),
             escape_markup(comment),
-            if fitted { "Fitted" } else { "Not Fitted" }
+            if fitted && !p.part_options.dnp {
+                "Fitted"
+            } else {
+                "Not Fitted"
+            }
         )
         .unwrap();
     }
@@ -253,7 +257,7 @@ pub fn placement_problems(s: &ProjectState, v: &AssemblyVariant) -> Vec<String> 
         .schematic
         .components
         .iter()
-        .filter(|c| seen.insert(c.physical_id()))
+        .filter(|c| c.part_options.mechanical.is_none() && seen.insert(c.physical_id()))
     {
         let pcb = physical.remove(&p.physical_id());
         if !effective(Some(v), p.physical_id(), &p.value).0

@@ -8,7 +8,7 @@ fn two_instances_use_their_saved_annotations_and_board_land_patterns() {
     let at = |name| temp.path().join(name);
     let project = at("Dual.kicad_pro");
     fs::write(&project, "{}").unwrap();
-    let [root, a, b, symbol, p1, p2, hole] = std::array::from_fn(|_| Id::new_v4());
+    let [root, a, b, symbol, p1, p2, hole, child_doc] = std::array::from_fn(|_| Id::new_v4());
     let child = |name, id, x| {
         format!(
             r#"(sheet (at {x} 30)(size 10 20)(uuid {id})(property "Sheetname" "{name}")(property "Sheetfile" "Channel.kicad_sch"))"#
@@ -29,7 +29,7 @@ fn two_instances_use_their_saved_annotations_and_board_land_patterns() {
     fs::write(
         at("Channel.kicad_sch"),
         format!(
-            r#"(kicad_sch (paper "User" 320.5 425) {embedded}
+            r#"(kicad_sch (uuid {child_doc})(paper "User" 320.5 425) {embedded}
        (text "Channel output" (at 7 12 90)(effects(font(size 1 1))(justify left)))
        (global_label "VCC" (at 3 0 0))
        (label "LOCAL_ALIAS" (at 3 0 0))
@@ -475,4 +475,190 @@ fn two_instances_use_their_saved_annotations_and_board_land_patterns() {
             .to_string()
             .contains("recursive")
     );
+}
+
+#[test]
+fn split_package_and_mechanical_hardware_roundtrip() {
+    use eda_engine::{assembly, checks, eco};
+    let tmp = tempfile::tempdir().unwrap();
+    let at = |file: &str| tmp.path().join(file);
+    let project = at("Split.kicad_pro");
+    fs::write(&project, "{}").unwrap();
+    let [root, a, b, u1, u2, m, fp] = std::array::from_fn(|_| Id::new_v4());
+    let main = format!(
+        r#"(kicad_sch (uuid {root})
+    (lib_symbols (symbol Screw (symbol Screw_1_1
+        (rectangle (start -1 -1)(end 1 1)(stroke(width 0.1))(fill(type none))))))
+    (symbol (lib_id Screw)(at 10 10 0)(uuid {m})(on_board no)(in_bom yes)(exclude_from_sim no)
+       (property Reference M1)(property Value Bolt)(property Finish Zinc)(property Footprint "")
+       (instances(project Split(path "/{root}" (reference M1)(unit 1)))))
+    (sheet (at 20 20)(size 20 20)(uuid {a})(property Sheetname "Z, (one)")(property Sheetfile First.kicad_sch)
+       (pin BUS input(at 20 30 180)))
+    (sheet (at 60 20)(size 20 20)(uuid {b})(property Sheetname "First")(property Sheetfile Second.kicad_sch)
+       (pin BUS input(at 60 30 180)))
+    (wire(pts(xy 20 30)(xy 60 30)))
+    (polyline(pts(xy 0 10)(xy 2 10))(stroke(width 0)(type dash))))"#
+    );
+    fs::write(at("Split.kicad_sch"), &main).unwrap();
+    let page = |sheet, id, unit, angle, x, y| {
+        format!(
+            r#"(kicad_sch (uuid {sheet})
+    (lib_symbols (symbol Gate (property Reference U)(property Footprint Lib:Gate)
+       (symbol Gate_1_1 (pin input line(at -2.54 0 0)(length 1)(name A)(number 1)))
+       (symbol Gate_2_2 (pin output line(at -2.54 0 180)(length 1)(name Y)(number 2)))
+       (symbol Gate_2_1 (pin output line(at 2.54 0 180)(length 1)(name Y)(number 2)))))
+    (hierarchical_label BUS(shape input)(at 30 30 0))
+    (label BUS(at {x} {y} 0))
+    (symbol(lib_id Gate)(at 12.7 12.7 {angle})(unit {unit})(uuid {id})(on_board yes)(in_bom yes)(dnp yes)
+       (property Reference U1)(property Value Pair)(property Footprint Lib:Gate)(property Color Red)
+       (instances(project Split(path "/{root}/{sheet}" (reference U1)(unit {unit}))))))"#
+        )
+    };
+    let first = page(a, u1, 1, 0, "10.16", "12.7");
+    let second = page(b, u2, 2, 90, "12.7", "10.16");
+    fs::write(at("First.kicad_sch"), &first).unwrap();
+    fs::write(at("Second.kicad_sch"), &second).unwrap();
+    fs::write(at("Split.kicad_pcb"),format!(r#"(kicad_pcb
+      (footprint Lib:Gate(layer F.Cu)(uuid {fp})(at 40 40 0)(path "/{a}/{u1}")(property Reference U1(layer F.SilkS))
+       (pad 1 smd rect(at -1 0)(size 1 1)(layers F.Cu F.Mask F.Paste)(net BUS))
+       (pad 2 smd rect(at 1 0)(size 1 1)(layers F.Cu F.Mask F.Paste)(net BUS))))"#)).unwrap();
+    let (state, report) = kicad_project::convert_schematic(&project).unwrap();
+    assert_eq!((report.matching_groups, report.components), (1, 2));
+    assert_eq!(state.schematic.sheets[0].graphics.len(), 1);
+    assert_eq!(state.schematic.sheets[2].name, "Z, (one)");
+    assert!(
+        report
+            .notices
+            .iter()
+            .any(|n| n.contains("Simulation suppressed"))
+    );
+    let mut engine = Engine::new(state);
+    let parts = &engine.snapshot().schematic.components;
+    let second_id = parts[1].id;
+    assert_eq!(parts[1].rotation, 270);
+    assert_eq!(parts[1].physical_id(), parts[2].physical_id());
+    let rename = |component_id, name: &str| Command::SetComponent {
+        component_id,
+        designator: Some(name.into()),
+        value: Some("New".into()),
+        footprint_id: None,
+    };
+    engine
+        .execute(engine.revision(), rename(parts[0].id, "M3"))
+        .unwrap();
+    engine
+        .execute(engine.revision(), rename(second_id, "U5"))
+        .unwrap();
+    engine
+        .execute(
+            engine.revision(),
+            Command::Undo {
+                transaction_id: engine.undo_tip().unwrap(),
+            },
+        )
+        .unwrap();
+    assert!(
+        engine.snapshot().schematic.components[1..]
+            .iter()
+            .all(|c| c.designator == "U1" && c.value == "Pair")
+    );
+    engine
+        .execute(
+            engine.revision(),
+            Command::Redo {
+                transaction_id: engine.redo_tip().unwrap(),
+            },
+        )
+        .unwrap();
+    let path = at("out/Split.edaproj");
+    eda_format::project_io::save_all(&path, engine.snapshot()).unwrap();
+    let state = eda_format::project_io::load_project(&path).unwrap();
+    let hardware = &state.schematic.components[0];
+    assert_eq!(
+        hardware.part_options.mechanical.as_ref().unwrap()["Finish"],
+        "Zinc"
+    );
+    assert!(hardware.footprint_id.is_none());
+    assert!(
+        state.schematic.components[1..]
+            .iter()
+            .all(|c| c.designator == "U5" && c.value == "New")
+    );
+    assert!(
+        !checks::erc(&state)
+            .iter()
+            .any(|f| f.rule_id == "ERC_MISSING_FOOTPRINT")
+    );
+    let lines = assembly::bill_of_materials(&state);
+    assert_eq!(lines.len(), 2);
+    assert_eq!(lines[0].designators, ["M3"]);
+    assert_eq!(lines[1].designators, ["U5"]);
+    assert!(!lines[1].fitted);
+    assert!(assembly::bom_csv(&state).contains("Not Fitted"));
+    let mut engine = Engine::new(state);
+    let proposal = eco::propose(engine.snapshot(), engine.revision());
+    assert!(proposal.rows.iter().all(|r| r.valid));
+    engine
+        .execute(
+            engine.revision(),
+            Command::ApplyEco {
+                enabled_row_ids: proposal.rows.iter().map(|r| r.id).collect(),
+                proposal,
+            },
+        )
+        .unwrap();
+    assert_eq!(engine.snapshot().pcb.components.len(), 1);
+    assert_eq!(engine.snapshot().pcb.nets.len(), 1);
+    assert!(assembly::placement_table(engine.snapshot()).rows.is_empty());
+    assert!(
+        eco::propose(engine.snapshot(), engine.revision())
+            .rows
+            .is_empty()
+    );
+    // A fitted PCB component need not be listed in the BOM either.
+    for (file, page) in [("First.kicad_sch", &first), ("Second.kicad_sch", &second)] {
+        fs::write(
+            at(file),
+            page.replace("in_bom yes", "in_bom no")
+                .replace("dnp yes", "dnp no"),
+        )
+        .unwrap();
+    }
+    let (fitted, _) = kicad_project::convert_schematic(&project).unwrap();
+    assert_eq!(assembly::bill_of_materials(&fitted).len(), 1);
+    assert!(!fitted.schematic.components[1].part_options.dnp);
+    fs::write(at("First.kicad_sch"), &first).unwrap();
+    for bad in [
+        second.replace("(unit 2)", "(unit 1)"),
+        second.replace("(lib_id Gate)", "(lib_id Gate)(convert 2)"),
+        second.replace(
+            "(lib_id Gate)",
+            &format!("(lib_id Gate)(pin 999(uuid {}))", Id::new_v4()),
+        ),
+        second.replace(&format!("(uuid {b})"), "(uuid bad)"),
+        second.replace(&format!("(uuid {b})"), ""),
+        second.replace(&format!("(uuid {b})"), &format!("(uuid {a})")),
+        second.replace("(label BUS", "(label bus(at 5 5 0))(label BUS"),
+        second.replace("dnp yes", "dnp no"),
+        second.replace("in_bom yes", "in_bom no"),
+        second.replace("Lib:Gate", "Lib:Other"),
+        second.replace("Color Red", "Color Blue"),
+        second.replace("Value Pair", "Value Solo"),
+        second.replace("number 2", "number 3"),
+    ] {
+        fs::write(at("Second.kicad_sch"), bad).unwrap();
+        assert!(kicad_project::convert_schematic(&project).is_err());
+    }
+    fs::write(at("Second.kicad_sch"), second).unwrap();
+    for bad in [
+        main.replace("Finish Zinc", "Sim.Device R"),
+        main.replace("Finish Zinc", "Spice_Model R"),
+        main.replace("Z, (one)", "First"),
+        main.replace("pin BUS", "pin bus"),
+        main.replace("First.kicad_sch", "../First.kicad_sch"),
+        main.replace(&a.to_string(), &b.to_string()),
+    ] {
+        fs::write(at("Split.kicad_sch"), bad).unwrap();
+        assert!(kicad_project::convert_schematic(&project).is_err());
+    }
 }

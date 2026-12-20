@@ -450,9 +450,15 @@ fn locating_holes_and_front_stencils_follow_linked_footprint() {
     let pro = copy(tmp.path());
     // Use independent child sheets so the second placement keeps its original package.
     let root = pro.with_extension("kicad_sch");
-    fs::copy(
-        tmp.path().join("Channel.kicad_sch"),
+    fs::write(
         tmp.path().join("Right.kicad_sch"),
+        fs::read_to_string(tmp.path().join("Channel.kicad_sch"))
+            .unwrap()
+            .replacen(
+                "78a13ac9-fe0a-44a2-9fa3-e3c402515dbb",
+                &eda_model::Id::new_v4().to_string(),
+                1,
+            ),
     )
     .unwrap();
     fs::write(

@@ -25,11 +25,21 @@ pub(crate) fn add_child(
     name: &str,
     position: Point,
 ) -> Result<Id, EngineError> {
+    add_child_document(s, parent, name, position, format!("{}.edasch", name.trim()))
+}
+
+pub(crate) fn add_child_document(
+    s: &mut ProjectState,
+    parent: Id,
+    name: &str,
+    position: Point,
+    path: String,
+) -> Result<Id, EngineError> {
     let name = name.trim();
     if let Some(error) = s.schematic.channel_designator_error(name) {
         return Err(invalid(error));
     }
-    let path = format!("{name}.edasch");
+
     if s.manifest
         .documents
         .iter()

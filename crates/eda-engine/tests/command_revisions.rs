@@ -17,6 +17,7 @@ fn empty_project() -> (ProjectState, Id, Id) {
             buses: vec![],
             pairs: vec![],
             net_colors: Default::default(),
+            port_label_links: false,
             auto_net_names: false,
             file: None,
             symbols: vec![],

@@ -226,7 +226,7 @@ fn known_fields(kind: u8, stream: &str, tag: u16) -> Option<&'static [u16]> {
     match (kind, stream, tag) {
         (1, "Main", 1) => Some(&[
             1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24,
-            25,
+            25, 26,
         ]),
         (1, "Main", 7) => Some(&[1, 2, 3, 4, 5, 6, 7, 8]),
         (1, "Main", 8 | 9) => Some(&[1, 2, 3, 4, 5, 6]),
@@ -465,6 +465,9 @@ pub fn encode_schematic(model: &Schematic) -> Result<NativeDocument, FormatError
         if let Some((id, _)) = sheet.file {
             fields.push(uuid(19, id));
         }
+        if sheet.port_label_links {
+            fields.push(boolean(26, true));
+        }
         if sheet.auto_net_names {
             fields.push(boolean(20, true));
         }
@@ -643,6 +646,7 @@ pub fn decode_schematic(doc: &NativeDocument) -> Result<Schematic, FormatError> 
                     buses: read_appearance(row, 23)?,
                     pairs: read_appearance(row, 22)?,
                     net_colors: read_appearance(row, 21)?,
+                    port_label_links: read_optional_bool(row, 26)?.unwrap_or(false),
                     auto_net_names: read_optional_bool(row, 20)?.unwrap_or(false),
                     file: read_optional_uuid(row, 19)?.map(|id| (id, doc.revision)),
                     symbols: vec![],

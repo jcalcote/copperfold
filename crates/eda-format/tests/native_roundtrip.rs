@@ -66,6 +66,7 @@ fn optional_extensions_survive_model_edit_and_required_extensions_fail() {
             buses: vec![],
             pairs: vec![],
             net_colors: Default::default(),
+            port_label_links: false,
             auto_net_names: false,
             file: None,
             symbols: vec![],

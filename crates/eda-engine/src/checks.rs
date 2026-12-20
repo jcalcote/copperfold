@@ -85,6 +85,9 @@ pub fn erc(state: &ProjectState) -> Vec<Finding> {
         let footprint = component
             .footprint_id
             .and_then(|id| state.footprints.footprints.iter().find(|f| f.id == id));
+        if component.part_options.mechanical.is_some() {
+            continue;
+        }
         if footprint.is_none() {
             findings.push(located(
                 finding(

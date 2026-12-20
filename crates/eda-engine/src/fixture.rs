@@ -505,6 +505,7 @@ fn build_power_io(starter_library: bool) -> ProjectState {
             buses: vec![],
             pairs: vec![],
             net_colors: Default::default(),
+            port_label_links: false,
             auto_net_names: false,
             file: None,
             symbols: vec![],

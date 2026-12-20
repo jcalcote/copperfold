@@ -56,6 +56,9 @@ pub struct Sheet {
     /// Compile unnamed pin groups with a pin-derived net name.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub auto_net_names: bool,
+    /// KiCad hierarchical labels also connect to like-named labels locally.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub port_label_links: bool,
     pub id: Id,
     /// Secondary native document identity and revision. The original document owns legacy sheets.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -145,11 +148,13 @@ impl Schematic {
         let name = name.trim();
         if name.is_empty()
             || name.len() > 72
-            || !name
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | ' '))
+            || !name.chars().all(|c| {
+                c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | ' ' | ',' | '(' | ')')
+            })
         {
-            return Some("Use 1–72 letters, digits, spaces, underscores or hyphens");
+            return Some(
+                "Use 1–72 letters, digits, spaces, commas, parentheses, underscores or hyphens",
+            );
         }
         if self.sheets.iter().any(|p| {
             p.name.eq_ignore_ascii_case(name)
@@ -450,7 +455,15 @@ pub struct PartOptions {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub value_offset: Option<Point>,
 
-    /// Intentional open pins on an imported single-unit part.
+    /// Pinless mechanical hardware carries parameters without a PCB library link.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mechanical: Option<std::collections::BTreeMap<String, String>>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub exclude_from_bom: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dnp: bool,
+
+    /// Intentional open pins local to this unit.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub no_connect: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
