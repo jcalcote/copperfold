@@ -228,6 +228,7 @@ impl DesktopApp {
         if e.grid_dialog.is_some() {
             return;
         }
+        e.edit_keys(ui);
         if ui.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::Tab)) {
             ui.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
             e.captions.cycle = true;
@@ -260,7 +261,7 @@ impl DesktopApp {
             } else if e.title_selection == Some(items[i].id) {
                 items[i].title.hidden = true;
             } else {
-                items.remove(i);
+                e.delete_selected(ui);
             }
             e.clear_selection();
         }
@@ -339,7 +340,11 @@ impl DesktopApp {
                 if e.captions.dragging {
                     "Space rotates · Esc cancels".into()
                 } else {
-                    e.prompt()
+                    if e.group.ids.len() > 1 {
+                        format!("{} selected", e.group.ids.len())
+                    } else {
+                        e.prompt()
+                    }
                 }
             ))
             .truncate(),
@@ -534,6 +539,7 @@ impl Editor {
         }
         if self.pick.is_none() {
             r.context_menu(|ui| {
+                ui.menu_button("Edit", |ui| self.edit_menu(ui));
                 ui.menu_button("Place", |ui| self.place_menu(ui));
                 self.tools(ui);
             });

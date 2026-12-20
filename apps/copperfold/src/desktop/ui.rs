@@ -1595,6 +1595,7 @@ impl DesktopApp {
                     ui.close();
                 }
             });
+            if let Some(e)=self.active_drawing(){ui.menu_button("Edit",|ui|e.edit_menu(ui));}
             if active && self.tab.is_design() {
                 ui.menu_button("Edit", |ui| {
                     self.align_menu(ui);

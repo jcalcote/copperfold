@@ -9,6 +9,7 @@ use egui::{DragValue, Ui};
 mod annotation;
 mod captions;
 mod draftsman;
+mod edit;
 mod printer;
 mod properties;
 mod rendering;
@@ -52,6 +53,7 @@ pub(super) struct Editor {
     doc: usize,
     index: usize,
     selected: Option<usize>,
+    group: edit::Group,
     renderer: Renderer,
     sheets: sheets::Sheets,
     creating: Option<Job<Drawing>>,
@@ -113,6 +115,7 @@ impl DesktopApp {
             book,
             index: 0,
             selected: None,
+            group: Default::default(),
             renderer: Renderer::default(),
             grid_dialog: None,
             captions: Default::default(),
@@ -484,6 +487,7 @@ impl Editor {
         });
     }
     fn clear_selection(&mut self) {
+        self.group.clear();
         self.captions = Default::default();
         self.title_drag = None;
         self.title_selection = None;
@@ -561,12 +565,15 @@ impl Editor {
                                 .zip(i.pointer.press_origin())
                                 .map(|(a, b)| (a - b) / z)
                         })
-                        && let Some(o) = self.book.documents[self.doc].sheets[self.index]
-                            .items
-                            .get_mut(index)
                     {
-                        let at = [x + delta.x as f64, y + delta.y as f64];
-                        let at = grid.position(at);
+                        let sheet = &mut self.book.documents[self.doc].sheets[self.index];
+                        let at = grid.position([x + delta.x as f64, y + delta.y as f64]);
+                        let at = if self.title_drag.is_none() {
+                            edit::snap(sheet, index, &self.group, at, z)
+                        } else {
+                            at
+                        };
+                        let o = &mut sheet.items[index];
                         if self.title_drag.is_some() {
                             o.title.location = pubdoc::TitleLocation::Manual;
                             o.title.offset = [at[0] - o.at[0], at[1] - o.at[1]];
@@ -759,7 +766,7 @@ impl Editor {
                             )
                         }
                     };
-                    if (r.clicked() || r.drag_started())
+                    if (r.clicked() || r.drag_started_by(egui::PointerButton::Primary))
                         && let Some(pos) = r.interact_pointer_pos()
                     {
                         let pos = ui.input(|i| i.pointer.press_origin()).unwrap_or(pos);
@@ -780,11 +787,13 @@ impl Editor {
                                 ui.input(|i| i.modifiers),
                             )
                         {
+                            self.group.clear();
                             self.selected = sh.items.iter().position(|o| o.id == view);
                             return;
                         }
                         self.captions = Default::default();
                         self.title_selection = title.map(|i| sh.items[i].id);
+                        let last = self.selected;
                         self.selected = title
                             .or(label)
                             .or_else(|| {
@@ -802,6 +811,27 @@ impl Editor {
                                     .iter()
                                     .rposition(|o| o.kind.targets() == 0 && rect(o).contains(pos))
                             });
+                        let additive = ui.input(|i| i.modifiers.shift);
+                        if title.is_some() {
+                            self.group.clear();
+                        } else if let Some(i) = self.selected {
+                            let id = sh.items[i].id;
+                            if additive {
+                                self.group.ids = self.group.collect(sh, last);
+                                self.group.ids.insert(id);
+                            } else if !self.group.ids.contains(&id) {
+                                self.group.clear();
+                            }
+                        } else {
+                            if additive {
+                                self.group.ids = self.group.collect(sh, last);
+                            } else {
+                                self.group.clear();
+                            }
+                            if r.drag_started() {
+                                self.group.marquee = Some(pos);
+                            }
+                        }
                         if r.drag_started() {
                             self.drag = self
                                 .selected
@@ -818,6 +848,46 @@ impl Editor {
                                         o.at
                                     }
                                 });
+                        }
+                    }
+                    let blue = egui::Stroke::new(1.4, Color32::from_rgb(16, 133, 210));
+                    if let Some(origin) = self.group.marquee
+                        && let Some(end) = r
+                            .interact_pointer_pos()
+                            .or_else(|| ui.input(|i| i.pointer.latest_pos()))
+                    {
+                        let area = Rect::from_two_pos(origin, end);
+                        ui.painter()
+                            .rect_stroke(area, 0., blue, egui::StrokeKind::Inside);
+                        if r.drag_stopped() {
+                            for o in &sh.items {
+                                if if origin.x <= end.x {
+                                    area.contains_rect(rect(o))
+                                } else {
+                                    area.intersects(rect(o))
+                                } {
+                                    self.group.ids.insert(o.id);
+                                }
+                            }
+                            self.selected =
+                                sh.items.iter().position(|o| self.group.ids.contains(&o.id));
+                            self.group.marquee = None;
+                        }
+                    }
+                    let shift = self
+                        .drag
+                        .zip(self.selected)
+                        .map_or(Vec2::ZERO, |(start, i)| {
+                            screen(sh.items[i].at) - screen(start)
+                        });
+                    for (i, o) in sh.items.iter().enumerate() {
+                        if self.group.ids.contains(&o.id) && Some(i) != self.selected {
+                            ui.painter().rect_stroke(
+                                rect(o).translate(shift),
+                                1.,
+                                blue,
+                                egui::StrokeKind::Outside,
+                            );
                         }
                     }
                     if let Some(o) = self.selected.and_then(|i| sh.items.get_mut(i))
@@ -850,11 +920,19 @@ impl Editor {
                         );
                     }
                     if r.drag_stopped() {
-                        if moving.is_some()
+                        if self.title_drag.is_none()
                             && let (Some(start), Some(i)) = (self.drag, self.selected)
                         {
                             let at = std::mem::replace(&mut sh.items[i].at, start);
-                            sh.move_item(i, at);
+                            if self.group.ids.is_empty() {
+                                sh.move_item(i, at);
+                            } else {
+                                edit::shift(
+                                    sh,
+                                    self.group.collect(sh, Some(i)),
+                                    [at[0] - start[0], at[1] - start[1]],
+                                );
+                            }
                         }
                         self.title_drag = None;
                         self.drag = None;

@@ -203,6 +203,7 @@ impl Editor {
                 .selectable_label(self.index == i, format!("{}   {}", i + 1, sh.name))
                 .clicked()
             {
+                self.group.clear();
                 self.index = i;
                 self.selected = None;
                 self.pick = None;
@@ -224,6 +225,7 @@ impl Editor {
                 )
                 .clicked()
             {
+                self.group.clear();
                 self.captions = Default::default();
                 self.title_selection = None;
             }
@@ -240,8 +242,7 @@ impl Editor {
                 return;
             }
             if ui.button("Delete object").clicked() {
-                sh.items.remove(i);
-                self.selected = None;
+                self.delete_selected(ui);
             } else {
                 properties(
                     ui,
