@@ -111,3 +111,6 @@ DOC-007, 2026-12-19. [Reference workflow](https://www.altium.com/documentation/a
 
 ### Drawing selections
 DOC-008, 2026-12-19. [Shortcut reference](https://www.altium.com/documentation/altium-designer/shortcut-keys/draftsman-editor). Drag from blank paper for enclosure going right or intersection going left. Shift-click adds objects. Arrows nudge one grid interval, Shift ten. Edit includes alignment to the first selected frame in drawing order and optional frame snapping. Clipboard objects stay within this editor across sheets. Paste creates an offset copy with new IDs. The system clipboard receives a text description. Cut, copy, duplication and deletion include dependent annotations. Full floating paste, OS object exchange and inter-document clipboard are deferred to D19.
+
+### Feature dimensions
+DOC-004, 2026-12-19. After a board edge pick, Linear Dimension measures the edge if the next click is empty paper. A second highlighted target instead measures between features. Angular Dimension accepts two nonparallel board edges and selects the sector containing the text. Legacy three-point dimensions remain readable. Radius and diameter recognize round drilled holes and distinguish exposed round copper rims in fabrication and detail views.

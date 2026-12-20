@@ -11,6 +11,7 @@ enum Source {
         outline: Vec<[XY; 2]>,
     },
     Hole,
+    Rim(u64),
     Land {
         layers: u64,
         side: Option<bool>,
@@ -176,6 +177,15 @@ pub fn features(s: &ProjectState) -> Vec<Feature> {
         } else {
             continue;
         };
+        if let crate::geometry::Shape::Circle(_, r) = land.shape {
+            push(
+                format!("rim:{}", land.object_id),
+                format!("{name} copper"),
+                land.shape.center(),
+                Some(2. * r * MM),
+                Source::Rim(land.layers),
+            );
+        }
         push(
             land.object_id.to_string(),
             name,
@@ -201,7 +211,29 @@ impl Feature {
     pub fn pickable(&self) -> bool {
         !matches!(self.source, Source::Bounds(false))
     }
+    pub fn rim(&self, view: &Object) -> Option<f64> {
+        self.diameter
+            .map(|d| d * views::placement(self.board, view).1 / 2.)
+    }
+    pub fn copper_rim(&self) -> bool {
+        matches!(self.source, Source::Rim(_))
+    }
+    pub fn ends(&self, features: &[Self]) -> Option<[String; 2]> {
+        let Source::Edge([a, b]) = self.source else {
+            return None;
+        };
+        let find = |p| {
+            features
+                .iter()
+                .find(|f| f.point == p && matches!(f.source, Source::Vertex | Source::Bounds(true)))
+                .map(|f| f.key.clone())
+        };
+        Some([find(a)?, find(b)?])
+    }
     pub fn target(&self, view: &Object, kind: Kind) -> Option<XY> {
+        if self.copper_rim() && !matches!(kind, Kind::Diameter | Kind::Radius) {
+            return None;
+        }
         match kind {
             Kind::Leader | Kind::Center if !self.pickable() => return None,
             Kind::Balloon if !matches!(self.source, Source::Component { linked: true, .. }) => {
@@ -232,6 +264,10 @@ impl Feature {
             Source::Bounds(_) | Source::Vertex | Source::Edge(_) => view.kind.planar(),
             Source::Component { bottom, .. } => {
                 view.kind == Kind::Assembly && bottom == view.bottom
+            }
+            Source::Rim(layers) => {
+                matches!(view.kind, Kind::Fabrication | Kind::Detail)
+                    && layers & if view.bottom { 2 } else { 1 } != 0
             }
             Source::Hole => matches!(
                 view.kind,
@@ -299,6 +335,23 @@ impl Linear {
         let tick = |[x, y]: XY| [[x - 0.9, y + 0.9], [x + 0.9, y - 0.9]];
         [[a, q], [d, r], [q, r], tick(q), tick(r)]
     }
+}
+/// Resolve the sector containing the label using the two supporting lines.
+pub fn angle_sector([a, b]: [XY; 2], [c, d]: [XY; 2], at: XY) -> Option<(XY, f64, f64)> {
+    let sub = |a: XY, b: XY| [a[0] - b[0], a[1] - b[1]];
+    let cross = |a: XY, b: XY| a[0] * b[1] - a[1] * b[0];
+    let (u, v) = (sub(b, a), sub(d, c));
+    let den = cross(u, v);
+    if den.abs() < 1e-8 {
+        return None;
+    }
+    let t = cross(sub(c, a), v) / den;
+    let center = [a[0] + u[0] * t, a[1] + u[1] * t];
+    let rel = sub(at, center);
+    let phi = rel[1].atan2(rel[0]);
+    let rays = [u, v].map(|r| (r[1].atan2(r[0]) - phi).rem_euclid(std::f64::consts::PI));
+    let start = phi + rays[0].max(rays[1]) - std::f64::consts::PI;
+    Some((center, start, phi + rays[0].min(rays[1]) - start))
 }
 pub(super) fn draw(
     p: &mut Page,
@@ -400,6 +453,40 @@ pub(super) fn draw(
             let len = dx.hypot(dy);
             ensure!(len > 0.000001, "Coincident features");
             match o.kind {
+                Angular if o.anchors.len() == 2 => {
+                    let (center, start, sweep) = angle_sector(
+                        f.edge(view).context("Choose first edge")?,
+                        g.edge(view).context("Choose second edge")?,
+                        o.at,
+                    )
+                    .context("Choose nonparallel edges")?;
+                    let radius = (x - center[0]).hypot(y - center[1]);
+                    ensure!(radius > 0.01, "Move angle text away from vertex");
+                    let pt = |angle: f64| {
+                        [
+                            center[0] + radius * angle.cos(),
+                            center[1] + radius * angle.sin(),
+                        ]
+                    };
+                    for angle in [start, start + sweep] {
+                        line(p, center, pt(angle));
+                    }
+                    let [sx, sy] = pt(start);
+                    let [ex, ey] = pt(start + sweep);
+                    let _ = write!(
+                        p.svg,
+                        r#"<path d="M{sx} {sy} A{radius} {radius} 0 0 1 {ex} {ey}" fill="none" stroke="{color}" stroke-width="0.18"/>"#
+                    );
+                    let arc = (0..=48)
+                        .map(|i| pt(start + sweep * f64::from(i) / 48.))
+                        .collect::<Vec<_>>();
+                    p.annotations
+                        .entry(o.id)
+                        .or_default()
+                        .lines
+                        .extend(arc.windows(2).map(|w| [w[0], w[1]]));
+                    format!("{:.2}°", sweep.to_degrees())
+                }
                 Angular => {
                     let (_, e) = get(2)?;
                     ensure!(a != e, "Coincident angle features");

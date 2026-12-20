@@ -36,7 +36,17 @@ pub(super) fn nearest<'a, 'v>(
                 continue;
             };
             let center = screen(at);
-            if pos.distance(center) < distance {
+            if matches!(k, Kind::Diameter | Kind::Radius)
+                && let Some(radius) = f.rim(v)
+            {
+                let r = screen([at[0] + radius, at[1]]).distance(center);
+                let diff = (pos.distance(center) - r).abs();
+                if diff < distance {
+                    distance = diff;
+                    best = Some((v, f, None, center));
+                }
+            }
+            if !f.copper_rim() && pos.distance(center) < distance {
                 distance = pos.distance(center);
                 best = Some((v, f, None, center));
             }
@@ -52,6 +62,11 @@ pub(super) fn nearest<'a, 'v>(
     }
     best.map(|(v, f, edge, pt)| {
         let stroke = Stroke::new(2., Color32::from_rgb(232, 110, 10));
+        if matches!(k, Kind::Diameter | Kind::Radius)
+            && let Some(radius) = f.rim(v)
+        {
+            painter.circle_stroke(pt, screen([radius, 0.]).distance(screen([0., 0.])), stroke);
+        }
         if let Some(e) = edge {
             painter.line_segment(e, stroke);
         }
@@ -123,6 +138,16 @@ impl Editor {
             p.message.clone()
         } else if p.label.is_some() {
             "Pick another component of the same BOM item or right-click to finish callout".into()
+        } else if p.keys.len() == 1
+            && p.keys[0].starts_with("edge:")
+            && matches!(k, Kind::Horizontal | Kind::Aligned)
+        {
+            "Click to measure this edge or pick a second feature".into()
+        } else if k == Kind::Angular
+            && p.keys.len() == 2
+            && p.keys.iter().all(|k| k.starts_with("edge:"))
+        {
+            "Position angle text".into()
         } else if p.keys.len() < k.targets() {
             format!(
                 "Pick visible feature {} of {}",
@@ -187,7 +212,40 @@ impl Editor {
         let items = &d.sheets[self.index].items;
         let features = self.features.as_deref().unwrap_or_default();
         let find = |key: &String| features.iter().find(|f| &f.key == key);
-        let positioning = p.keys.len() == k.targets() && p.label.is_none();
+        let two_edges = k == Kind::Angular
+            && p.keys.len() == 2
+            && p.keys.iter().all(|key| key.starts_with("edge:"));
+        let positioning = (two_edges || p.keys.len() == k.targets()) && p.label.is_none();
+        let hit = if positioning {
+            None
+        } else {
+            nearest(features, items, p, k, pos, screen, ui.painter())
+        };
+        if !positioning
+            && hit.is_none()
+            && p.keys.len() == 1
+            && matches!(k, Kind::Horizontal | Kind::Aligned)
+            && let Some(view) = items.iter().find(|v| Some(v.id) == p.view)
+            && let Some(edge) = find(&p.keys[0])
+            && let Some([a, b]) = edge.edge(view)
+            && let Some(keys) = edge.ends(features)
+        {
+            let at = d.grid.position(at);
+            let kind = if (a[0] - b[0]).abs() > 1e-6 && (a[1] - b[1]).abs() > 1e-6 {
+                Kind::Aligned
+            } else {
+                orientation(k, &[a, b])
+            };
+            for line in pubdoc::Linear::new(kind, a, b).strokes(at) {
+                ui.painter()
+                    .line_segment(line.map(screen), Stroke::new(1., Color32::DARK_BLUE));
+            }
+            if clicked {
+                p.keys = keys.into();
+                self.finish_annotation(kind, at);
+            }
+            return;
+        }
         let at = if positioning { d.grid.position(at) } else { at };
         if let Some(view) = items.iter().find(|v| Some(v.id) == p.view) {
             let points: Vec<_> = p
@@ -225,7 +283,7 @@ impl Editor {
             }
             return;
         }
-        let hit = nearest(features, items, p, k, pos, screen, ui.painter());
+
         if !clicked {
             return;
         }
@@ -233,6 +291,14 @@ impl Editor {
             p.message = "Choose highlighted geometry in the same view".into();
             return;
         };
+        if k == Kind::Angular
+            && let Some(a) = p.keys.first().and_then(find).and_then(|f| f.edge(v))
+            && let Some(b) = f.edge(v)
+            && pubdoc::angle_sector(a, b, at).is_none()
+        {
+            p.message = "Select a nonparallel second edge".into();
+            return;
+        }
         if p.keys.contains(&f.key) {
             p.message = "Choose a different feature".into();
             return;

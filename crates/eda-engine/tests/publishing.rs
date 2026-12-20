@@ -846,3 +846,28 @@ fn independent_drawing_history_and_save_as() {
     assert!(dir.path().join("Release.edadwf").exists());
     assert_eq!(Book::read(&load_project(&f).unwrap()).unwrap(), saved);
 }
+
+#[test]
+fn view_edges_define_length_and_angle_and_reject_parallel_edges() {
+    let s = routed();
+    let mut d = Drawing::new(&s, "Edges");
+    let v = Object::new(Kind::Profile, [35., 32.]);
+    let fs = features(&s);
+    let edges: Vec<_> = fs.iter().filter(|f| f.edge(&v).is_some()).collect();
+    let parallel = angle_sector(
+        edges[0].edge(&v).unwrap(),
+        edges[2].edge(&v).unwrap(),
+        [140., 120.],
+    );
+    assert!(parallel.is_none());
+    let mut a = Object::new(Kind::Angular, [93., 100.]);
+    a.anchors = edges[..2].iter().map(|e| e.key.clone()).collect();
+    a.view = Some(v.id);
+    let mut l = Object::new(Kind::Aligned, [90., 15.]);
+    l.anchors = edges[0].ends(&fs).unwrap().into();
+    l.view = Some(v.id);
+    d.sheets[0].items = vec![v, a, l];
+    let page = d.render(&s, 0).unwrap();
+    assert!(page.svg.contains("90.00°"));
+    assert!(page.svg.contains("50.000") || page.svg.contains("30.000"));
+}

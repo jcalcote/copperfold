@@ -364,7 +364,8 @@ fn properties(
             .iter()
             .filter(|f| view.is_some_and(|(v, _)| f.target(v, o.kind).is_some()))
             .collect();
-        if o.anchors.len() < o.kind.targets() {
+        if o.anchors.len() < o.kind.targets() && !(o.kind == Kind::Angular && o.anchors.len() == 2)
+        {
             o.anchors.resize(o.kind.targets(), String::new());
         }
         for (n, key) in o.anchors.iter_mut().enumerate() {

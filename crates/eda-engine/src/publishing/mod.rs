@@ -10,7 +10,7 @@ pub use drawings::*;
 mod dimensions;
 mod drills;
 mod tables;
-pub use dimensions::{Feature, Linear, features};
+pub use dimensions::{Feature, Linear, angle_sector, features};
 mod captions;
 pub use captions::*;
 mod titles;
