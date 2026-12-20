@@ -96,6 +96,7 @@ Open **fabrication.edaoutjob**, confirm the assembly variant and choose **Genera
 The 0.8.0 download generates assembly SVGs. In a 0.9.0 development build, press **Ctrl+P** on a schematic, choose **All Pages** and use **Export PDF…**. For a physical board print, open the PCB first, press **Ctrl+P**, select layers, choose **1:1** and check the printer driver for additional scaling.
 
 Move the Print window by its title bar. Click a sheet name to preview it. Schematic checkboxes change which sheets print. A drawing offers all pages or a page range. On CUPS systems, select the destination and copies before clicking **Print**. Windows uses a PDF viewer. Changing the source invalidates the preview. Reload resets temporary choices.
+At small preview sizes, some thin lines may disappear. Zoom in or open the exported PDF to check fine details. Preview zoom leaves the print scale unchanged.
 
 Choose **File → New → Draftsman Document**. Select **[Default]** for blank A4 or **Board documentation** for fabrication, assembly and parts sheets. Double-click a drawing under **Source Documents** to reopen its tab. Use **Place → Board Assembly View**, then click on paper. Edit the view in **Properties**. To dimension it, place a dimension and use **Pick feature** to attach it. Check **Tools → Import Changes From PCB** after edits. Replace broken references before publishing.
 

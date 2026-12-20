@@ -38,3 +38,9 @@ Cross-check [QuickNav](https://www.altium.com/documentation/altium-designer/quic
 1. Give drawings persistent identities, independent native documents and Save As with migration of existing books. Store output references separately. Verify save, discard, delete, undo and external edits with two open drawings.
 2. Finish the tutorial's placement loop, including feature-first dimensions, grid and snapping, selection, rotation, sheet navigation and drawing primitives. Test both menu and pointer paths before adding more view types.
 3. Expand display controls, templates, schedules and annotation coverage, then validate printed geometry and per-document output routing independently. Treat other project types as separate workflows.
+
+## Small-window preview
+
+DOC-001 · 2026-12-19 · Deferred beyond 0.9.0. At Fit, thin vertical lines can fade or disappear as the preview shrinks. On Linux X11, all four paper edges stayed visible on Power IO at 740 × 520, 740 × 700, 1080 × 720 and 1280 × 800. Zoom in or inspect the exported vector PDF when checking fine detail. Preview zoom does not change print scale.
+
+To close this issue, compare horizontal and vertical line visibility at intermediate sizes and after resizing from full screen to minimum size. Verify the border, title block and fine wiring against the same PDF at high zoom. Preserve page dimensions and responsive background rendering.
