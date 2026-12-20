@@ -33,9 +33,9 @@ Know a workflow that behaves differently? Choose **Report a discrepancy** on the
 
 ## What’s in the download?
 
-[0.8.0 developer preview](https://github.com/jcalcote/copperfold/releases/tag/v0.8.0) adds nested schematic channels, typed signal harnesses, portable circuit snippets and sheet drawing tools. The archive includes ngspice, six projects and an offline component atlas. [Release notes](docs/releases/0.8.0.md) · [Screenshots](docs/images/desktop/README.md)
+[0.9.0 developer preview](https://github.com/jcalcote/copperfold/releases/tag/v0.9.0) adds Draftsman drawings, dimensioning, print preview and PDF publishing. The archive includes ngspice, six projects and an offline component atlas. [Release notes](docs/releases/0.9.0.md) · [Screenshots](docs/images/desktop/README.md)
 
-![MOSI, MISO, SCLK and CS on a typed SPI harness between two connectors](docs/images/desktop/spi-harness.png)
+Try **Power IO/power_io.edaproj** and choose **File → New → Draftsman Document → Board documentation** to create fabrication, assembly and parts sheets.
 
 ## Get started
 
@@ -113,6 +113,12 @@ The router protects existing copper and can return a partial solution. Check unr
 | Place components and plan escape routes | [Placement and fanout](docs/specs/pcb-placement.md) · [Routing preflight](docs/specs/routing-planning.md) |
 | Route and revise copper | [Interactive routing](docs/specs/pcb-routing.md) · [ActiveRoute](docs/specs/guided-routing.md) · [Auto Route](docs/specs/batch-routing.md) |
 | Route related signals and tune paths | [Differential pairs, multi-routing and swaps](docs/specs/pcb-signals.md) · [Length and delay tuning](docs/specs/pcb-timing.md) |
+
+### Explore a signal harness
+
+Open **Channel Demo/controller.edaproj** and double-click **Interfaces.edasch**. Compare the numbered bus wires with the four separately named SPI signals.
+
+![MOSI, MISO, SCLK and CS on a typed SPI harness between two connectors](docs/images/desktop/spi-harness.png)
 
 ## Simulate a circuit
 
