@@ -414,12 +414,7 @@ impl Drawing {
                 page.text(o.at, "?  Broken reference", 3., RED);
                 page.warnings.push(format!("{:?} — {e}", o.kind));
             }
-            frames.add(
-                &page.svg[start..],
-                [0., 0.],
-                sh.size,
-                format!("{:?} at {:?}", o.kind, o.at),
-            );
+            frames.annotation(o, &page.svg[start..], sh.size);
         }
         frames.check(&mut page)?;
         Ok(page.finish())

@@ -51,6 +51,7 @@ pub(super) struct Editor {
 }
 #[derive(Clone)]
 struct Preview {
+    annotations: Arc<std::collections::HashMap<eda_model::Id, pubdoc::Annotation>>,
     texture: egui::TextureHandle,
     size: [f64; 2],
     warnings: Vec<String>,
@@ -544,23 +545,49 @@ impl Editor {
                         }
                         self.pick = None;
                     }
+                    let screen = |[x, y]: [f64; 2]| r.rect.min + egui::vec2(x as f32, y as f32) * z;
                     let rect = |o: &Object| {
-                        let mut start = r.rect.min + egui::vec2(o.at[0] as f32, o.at[1] as f32) * z;
-                        if o.kind.targets() > 0 {
-                            start -= egui::vec2(3., 3.) * z;
+                        if let Some(a) = c.annotations.get(&o.id) {
+                            let [min, max] = a.bounds.map(screen);
+                            Rect::from_min_max(min, max).expand(2.)
+                        } else {
+                            Rect::from_min_size(
+                                screen(o.at),
+                                egui::vec2(o.size[0] as f32, o.size[1] as f32) * z,
+                            )
                         }
-                        Rect::from_min_size(
-                            start,
-                            egui::vec2(o.size[0] as f32, o.size[1] as f32) * z,
-                        )
                     };
                     if (r.clicked() || r.drag_started())
                         && let Some(pos) = r.interact_pointer_pos()
                     {
-                        let pos = pos - r.drag_delta();
-                        self.selected = sh.items.iter().rposition(|o| rect(o).contains(pos));
+                        let pos = ui.input(|i| i.pointer.press_origin()).unwrap_or(pos);
+                        let label = sh.items.iter().rposition(|o| {
+                            c.annotations.contains_key(&o.id) && rect(o).contains(pos)
+                        });
+                        self.selected = label
+                            .or_else(|| {
+                                sh.items.iter().rposition(|o| {
+                                    c.annotations.get(&o.id).is_some_and(|a| {
+                                        a.lines.iter().any(|line| {
+                                            pos.distance(annotation::closest(pos, line.map(screen)))
+                                                <= 3.
+                                        })
+                                    })
+                                })
+                            })
+                            .or_else(|| {
+                                sh.items
+                                    .iter()
+                                    .rposition(|o| o.kind.targets() == 0 && rect(o).contains(pos))
+                            });
                         if r.drag_started() {
-                            self.drag = self.selected.map(|i| sh.items[i].at);
+                            self.drag = self
+                                .selected
+                                .filter(|&i| {
+                                    sh.items[i].kind != Kind::Center
+                                        && (label.is_some() || sh.items[i].kind.targets() == 0)
+                                })
+                                .map(|i| sh.items[i].at);
                         }
                     }
                     if let Some(o) = self.selected.and_then(|i| sh.items.get_mut(i)) {
@@ -578,10 +605,24 @@ impl Editor {
                                 o.at = [x + delta.x as f64, y + delta.y as f64];
                             }
                         }
+                        let stroke = egui::Stroke::new(1.6, Color32::from_rgb(16, 133, 210));
+                        if let Some(a) = c.annotations.get(&o.id)
+                            && self.drag.is_none()
+                        {
+                            for line in &a.lines {
+                                ui.painter().line_segment(line.map(screen), stroke);
+                            }
+                        }
                         ui.painter().rect_stroke(
-                            rect(o),
+                            if c.annotations.contains_key(&o.id)
+                                && let Some(start) = self.drag
+                            {
+                                rect(o).translate(screen(o.at) - screen(start))
+                            } else {
+                                rect(o)
+                            },
                             1.,
-                            egui::Stroke::new(1.6, Color32::from_rgb(16, 133, 210)),
+                            stroke,
                             egui::StrokeKind::Outside,
                         );
                     }

@@ -10,6 +10,11 @@ pub(super) struct Picks {
     message: String,
 }
 
+pub(super) fn closest(pos: Pos2, [a, b]: [Pos2; 2]) -> Pos2 {
+    let d = b - a;
+    a + d * ((pos - a).dot(d) / d.length_sq().max(0.001)).clamp(0., 1.)
+}
+
 pub(super) fn nearest<'a, 'v>(
     features: &'a [Feature],
     views: &'v [Object],
@@ -37,8 +42,7 @@ pub(super) fn nearest<'a, 'v>(
             }
             for edge in f.edge(v).into_iter().chain(f.projection_edges(v)) {
                 let [a, b] = edge.map(&screen);
-                let d = b - a;
-                let pt = a + d * ((pos - a).dot(d) / d.length_sq().max(0.001)).clamp(0., 1.);
+                let pt = closest(pos, [a, b]);
                 if pos.distance(pt) < distance {
                     distance = pos.distance(pt);
                     best = Some((v, f, Some([a, b]), pt));
@@ -198,6 +202,14 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn line_hits_stop_at_the_end_marks() {
+        let line = [egui::pos2(25., 40.), egui::pos2(25., 95.)];
+        assert_eq!(closest(egui::pos2(26., 60.), line), egui::pos2(25., 60.));
+        assert_eq!(closest(egui::pos2(25., 39.), line), line[0]);
+        assert_eq!(closest(egui::pos2(25., 110.), line), line[1]);
+        assert_eq!(closest(line[0], [line[1]; 2]), line[1]);
+    }
     #[test]
     fn tutorial_picks_edges_on_second_view_and_locks_to_that_view() {
         let s = eda_format::project_io::load_project(

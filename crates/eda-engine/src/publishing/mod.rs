@@ -96,7 +96,14 @@ impl Print {
         ))
     }
 }
+/// Page-space interaction geometry derived from this exact render, never serialized.
+#[derive(Default, Clone)]
+pub struct Annotation {
+    pub bounds: [XY; 2],
+    pub lines: Vec<[XY; 2]>,
+}
 pub struct Page {
+    pub annotations: std::collections::HashMap<Id, Annotation>,
     pub title: String,
     pub size: XY,
     pub svg: String,
@@ -115,6 +122,7 @@ impl Page {
             title,
             size,
             svg,
+            annotations: Default::default(),
             warnings: vec![],
             links: vec![],
             id: None,

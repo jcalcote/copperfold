@@ -110,6 +110,7 @@ pub fn pdf(pages: &[Page]) -> Result<Vec<u8>> {
 pub(super) struct Frames {
     content: String,
     limits: Vec<(XY, XY, String)>,
+    annotations: HashMap<usize, Id>,
 }
 impl Frames {
     pub fn add(&mut self, svg: &str, at: XY, size: XY, what: String) {
@@ -119,6 +120,10 @@ impl Frames {
         let id = self.limits.len();
         let _ = write!(self.content, r#"<g id="check{id}">{svg}</g>"#);
         self.limits.push((at, size, what));
+    }
+    pub fn annotation(&mut self, o: &Object, svg: &str, size: XY) {
+        self.annotations.insert(self.limits.len(), o.id);
+        self.add(svg, [0., 0.], size, format!("{:?} at {:?}", o.kind, o.at));
     }
     pub fn check(self, page: &mut Page) -> Result<()> {
         if self.limits.is_empty() {
@@ -137,6 +142,21 @@ impl Frames {
             };
             let ([x, y], [w, h], what) = &self.limits[i];
             let b = node.abs_bounding_box();
+            if let Some(&id) = self.annotations.get(&i) {
+                // The last child is the label (including its rotation), or the
+                // label group for balloons and center marks.
+                let label = match node {
+                    usvg::Node::Group(g) => g
+                        .children()
+                        .last()
+                        .map_or(b, |child| child.abs_bounding_box()),
+                    _ => b,
+                };
+                page.annotations.entry(id).or_default().bounds = [
+                    [label.left() as f64, label.top() as f64],
+                    [label.right() as f64, label.bottom() as f64],
+                ];
+            }
             if b.left() < *x as f32 - 0.01
                 || b.top() < *y as f32 - 0.01
                 || b.right() > (x + w) as f32 + 0.01

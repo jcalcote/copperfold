@@ -302,11 +302,16 @@ pub(super) fn draw(
         "Annotation outside sheet"
     );
     let color = "#1c5571";
-    let line = |p: &mut Page, a, b| p.line(a, b, color, 0.18);
+    let line = |p: &mut Page, a, b| {
+        p.annotations.entry(o.id).or_default().lines.push([a, b]);
+        p.line(a, b, color, 0.18);
+    };
     let mut value = match o.kind {
         Center => {
+            p.group([0., 0.], 1.);
             line(p, [a[0] - 2., a[1]], [a[0] + 2., a[1]]);
             line(p, [a[0], a[1] - 2.], [a[0], a[1] + 2.]);
+            p.end();
             return Ok(());
         }
         Leader | Balloon | Diameter | Radius => {
@@ -337,6 +342,7 @@ pub(super) fn draw(
                         line(p, pt, o.at);
                         p.circle(pt, 0.38, color, color);
                     }
+                    p.group([0., 0.], 1.);
                     p.circle(o.at, 3., color, "white");
                     p.text(
                         [x - 0.75 * (label + 1).to_string().len() as f64, y + 1.],
@@ -344,6 +350,7 @@ pub(super) fn draw(
                         2.7,
                         color,
                     );
+                    p.end();
                     return Ok(());
                 }
                 _ => {

@@ -429,3 +429,49 @@ fn template_and_text_safety() {
     d.sheets[0].items = vec![view, leader];
     assert!(!ok(&d));
 }
+
+#[test]
+fn selection_follows_shaped_label_not_witness_lines() {
+    let s = routed();
+    let mut d = Drawing::new(&s, "Text bounds");
+    let view = Object::new(Kind::Assembly, [35., 30.]);
+    let id = view.id;
+    d.sheets[0].items.push(view);
+    for (kind, at, other) in [
+        (Kind::Vertical, [21., 83.], "BL"),
+        (Kind::Horizontal, [105., 18.], "TR"),
+        (Kind::Balloon, [195., 80.], ""),
+        (Kind::Center, [0., 0.], ""),
+    ] {
+        let mut o = Object::new(kind, at);
+        o.view = Some(id);
+        o.anchors = match kind {
+            Kind::Balloon => vec![
+                s.pcb
+                    .components
+                    .iter()
+                    .find(|c| !c.bottom)
+                    .unwrap()
+                    .id
+                    .to_string(),
+            ],
+            Kind::Center => vec!["TL".into()],
+            _ => vec!["TL".into(), other.into()],
+        };
+        d.sheets[0].items.push(o);
+    }
+    let page = d.render(&s, 0).unwrap();
+    assert!(page.warnings.is_empty(), "{:?}", page.warnings);
+    let size = |i: usize| {
+        let a = &page.annotations[&d.sheets[0].items[i].id];
+        let [[x, y], [r, b]] = a.bounds;
+        assert!(!a.lines.is_empty());
+        [r - x, b - y]
+    };
+    let [w, h] = size(1);
+    assert!(w < 4. && h > 7. && h < 16., "vertical {w} x {h}");
+    let [w, h] = size(2);
+    assert!(h < 4. && w > 7. && w < 16., "horizontal {w} x {h}");
+    assert_eq!(size(3), [6., 6.]);
+    assert_eq!(size(4), [4., 4.]);
+}
