@@ -260,24 +260,27 @@ impl Feature {
         Some([self.project(a, view)?, self.project(b, view)?])
     }
     pub fn on_view(&self, view: &Object) -> Option<XY> {
+        let kind = if view.kind == Kind::Detail {
+            view.projection.source.unwrap_or(view.kind)
+        } else {
+            view.kind
+        };
         let visible = match self.source {
-            Source::Bounds(_) | Source::Vertex | Source::Edge(_) => view.kind.planar(),
-            Source::Component { bottom, .. } => {
-                view.kind == Kind::Assembly && bottom == view.bottom
-            }
+            Source::Bounds(_) | Source::Vertex | Source::Edge(_) => kind.planar(),
+            Source::Component { bottom, .. } => kind == Kind::Assembly && bottom == view.bottom,
             Source::Rim(layers) => {
-                matches!(view.kind, Kind::Fabrication | Kind::Detail)
+                matches!(kind, Kind::Fabrication | Kind::Detail)
                     && layers & if view.bottom { 2 } else { 1 } != 0
             }
             Source::Hole => matches!(
-                view.kind,
+                kind,
                 Kind::Assembly | Kind::Drill | Kind::Detail | Kind::Fabrication
             ),
             Source::Land {
                 layers,
                 side,
                 drilled,
-            } => match view.kind {
+            } => match kind {
                 Kind::Assembly => side == Some(view.bottom),
                 Kind::Fabrication | Kind::Detail => layers & if view.bottom { 2 } else { 1 } != 0,
                 Kind::Drill => drilled,
@@ -300,6 +303,12 @@ impl Feature {
             x = b.size[0] - x;
         }
         let q = [origin[0] + x * z, origin[1] + y * z];
+        if view.projection.circle {
+            let c = view.center();
+            if (q[0] - c[0]).hypot(q[1] - c[1]) > view.size[0] / 2. {
+                return None;
+            }
+        }
         (0..2)
             .all(|i| q[i] >= view.at[i] - 0.01 && q[i] <= view.at[i] + view.size[i] + 0.01)
             .then_some(q)

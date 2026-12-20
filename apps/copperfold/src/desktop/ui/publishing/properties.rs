@@ -404,14 +404,38 @@ fn properties(
             graphics::controls(ui, o);
             return;
         }
-        pair(ui, "Size", &mut o.size, 1.);
+        if o.projection.circle {
+            ui.label("Diameter");
+            ui.add(DragValue::new(&mut o.size[0]).range(1.0..=3000.).speed(0.1));
+            o.size[1] = o.size[0];
+        } else {
+            pair(ui, "Size", &mut o.size, 1.);
+        }
         if o.kind.planar() {
             scale(ui, &mut o.scale);
         }
-        if o.kind.planar() || o.kind == Kind::Isometric {
+        if (o.kind.planar() || o.kind == Kind::Isometric) && o.view.is_none() {
             ui.checkbox(&mut o.bottom, "Bottom view");
         }
         if matches!(o.kind, Kind::Detail | Kind::Section) {
+            egui::ComboBox::from_label("Source view")
+                .selected_text(
+                    views
+                        .iter()
+                        .find(|v| Some(v.0.id) == o.view)
+                        .map_or("Select source", |v| &v.1),
+                )
+                .show_ui(ui, |ui| {
+                    for (v, name) in &views {
+                        if o.accepts_parent(v.kind) {
+                            ui.selectable_value(&mut o.view, Some(v.id), name);
+                        }
+                    }
+                });
+            if o.kind == Kind::Section {
+                ui.checkbox(&mut o.projection.vertical, "Vertical cut");
+                ui.checkbox(&mut o.projection.reverse, "Reverse direction");
+            }
             pair(ui, "Focus", &mut o.focus, -3000.);
         }
         if o.kind.table() {
@@ -429,11 +453,16 @@ fn properties(
         }
     }
     if o.kind.targets() > 0 || matches!(o.kind, Kind::Note | Kind::Revisions | Kind::Custom) {
-        ui.label(if o.kind == Kind::Leader {
-            "Text"
-        } else {
-            "Suffix"
-        });
+        ui.label(
+            if matches!(
+                o.kind,
+                Kind::Leader | Kind::Note | Kind::Revisions | Kind::Custom
+            ) {
+                "Text"
+            } else {
+                "Suffix"
+            },
+        );
         ui.text_edit_multiline(&mut o.text);
     }
 }

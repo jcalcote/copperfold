@@ -36,9 +36,9 @@ fn linked(sh: &DrawingSheet, mut ids: HashSet<Id>) -> HashSet<Id> {
     }
 }
 pub(super) fn shift(sh: &mut DrawingSheet, ids: HashSet<Id>, delta: [f64; 2]) {
-    let ids = linked(sh, ids);
+    // Section and detail expansions keep independent positions on paper.
     for o in &mut sh.items {
-        if ids.contains(&o.id) {
+        if ids.contains(&o.id) || o.kind.targets() > 0 && o.view.is_some_and(|v| ids.contains(&v)) {
             o.at = [o.at[0] + delta[0], o.at[1] + delta[1]];
         }
     }
@@ -296,4 +296,19 @@ fn duplicate_owns_its_dimensions() {
     shift(&mut other, set, [1., 2.]);
     assert_eq!(other.items[1].at, [38., 69.]);
     assert_eq!(sh.items[1].at, [35., 65.]);
+}
+
+#[test]
+fn moving_parent_keeps_detail_and_its_dimensions_on_paper() {
+    let mut sh = DrawingSheet::blank("A");
+    let v = Object::new(Kind::Assembly, [10., 15.]);
+    let mut d = Object::new(Kind::Detail, [110., 70.]);
+    d.view = Some(v.id);
+    let mut dim = Object::new(Kind::Horizontal, [130., 95.]);
+    dim.view = Some(d.id);
+    let id = v.id;
+    sh.items = vec![v, d, dim];
+    let original = sh.clone();
+    shift(&mut sh, HashSet::from([id]), [10., 20.]);
+    assert_eq!(sh.items[1..], original.items[1..]);
 }

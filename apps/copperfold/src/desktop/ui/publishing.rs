@@ -8,6 +8,7 @@ use eda_engine::publishing::{
 use egui::{DragValue, Ui};
 mod annotation;
 mod captions;
+mod derived;
 mod draftsman;
 mod edit;
 mod graphics;
@@ -56,6 +57,7 @@ pub(super) struct Editor {
     selected: Option<usize>,
     group: edit::Group,
     sketch: graphics::Sketch,
+    derived: derived::Placement,
     renderer: Renderer,
     sheets: sheets::Sheets,
     creating: Option<Job<Drawing>>,
@@ -119,6 +121,7 @@ impl DesktopApp {
             selected: None,
             group: Default::default(),
             sketch: Default::default(),
+            derived: Default::default(),
             renderer: Renderer::default(),
             grid_dialog: None,
             captions: Default::default(),
@@ -492,6 +495,7 @@ impl Editor {
     fn clear_selection(&mut self) {
         self.group.clear();
         self.sketch = Default::default();
+        self.derived = Default::default();
         self.captions = Default::default();
         self.title_drag = None;
         self.title_selection = None;
@@ -519,6 +523,9 @@ impl Editor {
         } else {
             self.index
         };
+        if self.editable {
+            self.book.documents[self.doc].sheets[index].sync_projections();
+        }
         let content = match self.mode {
             Mode::Board => Content::Board(&self.book.board),
             Mode::Schematic => Content::Schematic(&view),
@@ -759,6 +766,12 @@ impl Editor {
                         && let Some(o) = self.selected.and_then(|i| sh.items.get_mut(i))
                         && o.kind.graphical()
                         && self.sketch.resize(ui, &r, o, z, grid)
+                    {
+                        return;
+                    }
+                    if self.group.ids.len() <= 1
+                        && let Some(i) = self.selected
+                        && self.derived.adjust(ui, &r, z, &self.source, sh, i)
                     {
                         return;
                     }

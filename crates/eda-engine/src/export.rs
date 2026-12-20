@@ -897,6 +897,14 @@ pub fn generate(
             (state.footprints.id.to_string(), state.footprints.revision),
             (state.output_job.id.to_string(), state.output_job.revision),
         ]);
+        if crate::publishing::Book::read(state).is_ok_and(|book| book.drawing_pdf) {
+            document_revisions.extend(
+                state
+                    .drawings
+                    .iter()
+                    .map(|(id, file)| (id.to_string(), file.revision)),
+            );
+        }
         // A consolidated base-job BOM also consumes all manifest-owned populations.
         if variant.is_none()
             && state

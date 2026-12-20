@@ -471,8 +471,30 @@ impl Editor {
         self.place_command(ui, Assembly, "Board Assembly View");
         self.place_command(ui, Fabrication, "Board Fabrication View");
         ui.menu_button("Additional Views", |ui| {
-            self.place_command(ui, Section, "Board Section View");
-            self.place_command(ui, Detail, "Board Detail View");
+            let sh = &self.book.documents[self.doc].sheets[self.index];
+            let assembly = sh.items.iter().any(|o| o.kind == Assembly);
+            let detail = sh
+                .items
+                .iter()
+                .any(|o| matches!(o.kind, Assembly | Fabrication | Drill));
+            ui.add_enabled_ui(assembly, |ui| {
+                self.place_command(ui, Section, "Board Section View")
+            });
+            ui.add_enabled_ui(detail, |ui| {
+                ui.menu_button("Board Detail View", |ui| {
+                    for (circle, label) in [
+                        (true, "Circle area detail view"),
+                        (false, "Rectangle area detail view"),
+                    ] {
+                        if ui.button(label).clicked() {
+                            self.clear_selection();
+                            self.placing = Some(Detail);
+                            self.derived.circle = circle;
+                            ui.close();
+                        }
+                    }
+                });
+            });
             self.place_command(ui, Drill, "Drill Drawing View");
             self.place_command(ui, Isometric, "Board Isometric View");
             self.place_command(ui, Profile, "Board Profile");
@@ -537,6 +559,10 @@ impl Editor {
     }
     pub(super) fn interactive(&mut self, ui: &mut Ui, r: &egui::Response, z: f32) -> bool {
         if let Some(k) = self.placing {
+            if matches!(k, Kind::Section | Kind::Detail) {
+                self.derived_input(ui, r, z, k);
+                return true;
+            }
             if k.graphical() {
                 self.sketch_input(ui, r, z, k);
                 return true;

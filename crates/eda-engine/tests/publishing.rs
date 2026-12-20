@@ -956,3 +956,63 @@ fn tolerance_and_units_are_derived_from_true_dimensions() {
     d.refresh(&s);
     assert!(d.render(&s, 0).unwrap().svg.contains("+0.254/−0.127"));
 }
+
+#[test]
+fn linked_expansions_follow_parent_with_independent_sheet_positions() {
+    let s = routed();
+    let mut d = Drawing::new(&s, "Linked");
+    let v = Object::new(Kind::Assembly, [20., 22.]);
+    let mut detail = Object::new(Kind::Detail, [180., 40.]);
+    detail.size = [55.; 2];
+    detail.projection.circle = true;
+    detail.scale = Some(4.);
+    detail.locate(&s, &v, [77., 69.]).unwrap();
+    let mut section = Object::new(Kind::Section, [30., 151.]);
+    section.size = [140., 25.];
+    section.projection.vertical = true;
+    section.locate(&s, &v, [83., 69.]).unwrap();
+    d.sheets[0].items = vec![v, detail, section];
+    let p = d.render(&s, 0).unwrap();
+    assert!(p.svg.contains("clipPath") && p.svg.contains("X = "));
+    assert!(pdf(&[p]).is_ok());
+    let sh = &mut d.sheets[0];
+    sh.move_item(0, [27., 35.]);
+    assert_eq!(sh.items[1].at, [180., 40.]);
+    assert_eq!(sh.items[1].marker(&s, &sh.items[0]), Some([84., 82.]));
+    sh.items[0].bottom = true;
+    sh.sync_projections();
+    assert!(sh.items[1].bottom && sh.items[2].bottom);
+    assert_eq!(sh.items[1].marker(&s, &sh.items[0]), Some([110., 82.]));
+    let parent = sh.items.remove(0);
+    assert!(pdf(&[d.render(&s, 0).unwrap()]).is_err());
+    d.sheets[0].items.insert(0, parent);
+    assert!(pdf(&[d.render(&s, 0).unwrap()]).is_ok());
+}
+
+#[test]
+fn source_marker_uses_board_datum_and_must_fit_paper() {
+    let mut s = routed();
+    let mut d = Drawing::new(&s, "Target");
+    let mut v = Object::new(Kind::Assembly, [20., 22.]);
+    v.scale = Some(1.);
+    let mut detail = Object::new(Kind::Detail, [180., 40.]);
+    detail.size = [35.; 2];
+    detail.scale = Some(2.);
+    detail.locate(&s, &v, [90., 72.]).unwrap();
+    let right = s.pcb.board.outline.iter().map(|p| p.x).max().unwrap();
+    for pt in &mut s.pcb.board.outline {
+        if pt.x == right {
+            pt.x += 4_000_000;
+        }
+    }
+    let marker = detail.marker(&s, &v).unwrap();
+    assert!((marker[0] - 84.92).abs() < 1e-6);
+    d.refresh(&s);
+    d.sheets[0].items = vec![v, detail];
+    assert!(pdf(&[d.render(&s, 0).unwrap()]).is_ok());
+    d.sheets[0].items[1].scale = Some(0.001);
+    assert!(pdf(&[d.render(&s, 0).unwrap()]).is_err());
+    d.sheets[0].items[1].scale = Some(2.);
+    d.sheets[0].items[0].projection.circle = true;
+    assert!(d.check().is_err());
+}

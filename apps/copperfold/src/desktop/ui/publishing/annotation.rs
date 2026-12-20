@@ -133,6 +133,9 @@ impl Editor {
         let Some(k) = self.placing else {
             return String::new();
         };
+        if matches!(k, Kind::Section | Kind::Detail) {
+            return self.derived.prompt(k);
+        }
         if k.graphical() {
             return self.sketch.prompt(k);
         }

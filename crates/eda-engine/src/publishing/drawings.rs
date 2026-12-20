@@ -161,6 +161,8 @@ impl Kind {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Object {
+    #[serde(default, skip_serializing_if = "Projection::is_default")]
+    pub projection: Projection,
     #[serde(default, skip_serializing_if = "DimensionStyle::is_default")]
     pub dimension: DimensionStyle,
     #[serde(default, skip_serializing_if = "Graphic::is_default")]
@@ -199,6 +201,7 @@ impl Object {
             _ => ([140., 100.], ""),
         };
         Self {
+            projection: Default::default(),
             dimension: Default::default(),
             graphic: Default::default(),
             captions: Default::default(),
@@ -425,6 +428,18 @@ impl Drawing {
     ) -> Result<Page> {
         self.check()?;
         let sh = self.sheets.get(index).context("No drawing sheet")?;
+        let mut resolved;
+        let sh = if sh
+            .items
+            .iter()
+            .any(|o| matches!(o.kind, Kind::Section | Kind::Detail) && o.view.is_some())
+        {
+            resolved = sh.clone();
+            resolved.sync_projections();
+            &resolved
+        } else {
+            sh
+        };
         let [w, h] = sh.size;
         let mut page = Page::new(
             format!("{} · {}", self.title, sh.name),
@@ -518,6 +533,11 @@ impl Drawing {
                     self,
                     &mut frames,
                 )?;
+            } else if matches!(o.kind, Kind::Detail | Kind::Section) && o.view.is_some() {
+                if let Err(e) = derived::draw(&mut page, s, o, sh) {
+                    page.text(o.at, "?  Check source view", 3., RED);
+                    page.warnings.push(e.to_string());
+                }
             } else {
                 views::draw(&mut page, s, o, &mut frames, labels.is_some())?;
             }
@@ -567,7 +587,13 @@ impl Drawing {
             );
             for o in &sh.items {
                 ensure!(
-                    o.dimension.valid()
+                    (!o.projection.circle || (o.kind == Kind::Detail && o.size[0] == o.size[1]))
+                        && (matches!(o.kind, Kind::Section | Kind::Detail)
+                            || o.projection.is_default())
+                        && o.projection
+                            .reference
+                            .is_none_or(|xy| xy.into_iter().all(|v| v.abs() < 100000.))
+                        && o.dimension.valid()
                         && o.graphic.valid()
                         && match o.kind {
                             Kind::Line => o.graphic.points.len() == 2,

@@ -8,6 +8,8 @@ mod style;
 pub use style::{DimensionStyle, Tolerance};
 mod graphics;
 pub use graphics::Graphic;
+mod derived;
+pub use derived::Projection;
 mod drawings;
 mod pdf;
 pub use drawings::*;

@@ -7,7 +7,11 @@ pub(super) fn placement(b: Board, o: &Object) -> (XY, f64) {
         (w / (a + 4.)).min(h / (c + 4.)) * if o.kind == Kind::Detail { 2. } else { 1. }
     });
     let offset = if o.kind == Kind::Detail {
-        o.focus
+        let mut offset = o.offset(b);
+        if o.bottom && o.view.is_some() {
+            offset[0] *= -1.;
+        }
+        offset
     } else {
         [0., 0.]
     };
@@ -166,10 +170,23 @@ fn iso(p: &mut Page, s: &ProjectState, o: &Object) -> Result<()> {
 fn section(p: &mut Page, s: &ProjectState, o: &Object) -> Result<()> {
     // Horizontal section of the actual outline and through bores. Vertical exaggeration is deliberate.
     let b = Board::new(s, false)?;
-    let cut = b.size[1] / 2. + o.focus[1];
+    let vertical = o.projection.vertical;
+    let j = usize::from(!vertical);
+    let cut = b.size[j] / 2. + o.offset(b)[j];
+    let span = b.size[1 - j];
+    let project = |p| {
+        let mut pt = b.point(p);
+        if vertical {
+            pt.swap(0, 1);
+        }
+        if o.projection.reverse ^ (o.bottom && !vertical) {
+            pt[0] = span - pt[0];
+        }
+        pt
+    };
     let [x, y] = o.at;
     let [w, h] = o.size;
-    let z = w / b.size[0];
+    let z = w / span;
     let stack = s.pcb.board.stackup();
     let thickness = stack
         .iter()
@@ -179,8 +196,8 @@ fn section(p: &mut Page, s: &ProjectState, o: &Object) -> Result<()> {
     let mut hits = vec![];
     let mut intersect = |points: &[Point]| {
         for (a, d) in points.iter().zip(points.iter().cycle().skip(1)) {
-            let [x1, y1] = b.point((*a).into());
-            let [x2, y2] = b.point((*d).into());
+            let [x1, y1] = project((*a).into());
+            let [x2, y2] = project((*d).into());
             if (y1 > cut) != (y2 > cut) {
                 hits.push(x1 + (x2 - x1) * (cut - y1) / (y2 - y1));
             }
@@ -219,7 +236,7 @@ fn section(p: &mut Page, s: &ProjectState, o: &Object) -> Result<()> {
         }
         for (d, pts) in tools {
             for pt in pts {
-                let [cx, cy] = b.point(pt);
+                let [cx, cy] = project(pt);
                 let t = (d as f64 / 2000.).powi(2) - (cut - cy).powi(2);
                 if t > 0. {
                     let r = t.sqrt();
@@ -231,7 +248,8 @@ fn section(p: &mut Page, s: &ProjectState, o: &Object) -> Result<()> {
     p.text(
         [x, y + h],
         &format!(
-            "Y = {cut:.2} from top · nominal stack {:.3} mm · through holes only",
+            "{} = {cut:.2} · stack {:.3} mm · through holes only",
+            if vertical { "X" } else { "Y" },
             thickness / 1000.
         ),
         2.4,
