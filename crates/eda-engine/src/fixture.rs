@@ -563,6 +563,7 @@ fn build_power_io(starter_library: bool) -> ProjectState {
         footprints: footprint_list,
     };
     let output_job = OutputJob {
+        layout: None,
         variant_id: None,
         id: Id::new_v4(),
         revision: 0,

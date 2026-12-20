@@ -33,6 +33,7 @@ mod net_labels;
 mod net_tools;
 mod object_list;
 mod offline;
+mod outputs;
 mod pad_arrays;
 mod physical;
 mod placement;
@@ -591,6 +592,7 @@ pub struct DesktopApp {
     output_dir: String,
     inspected_output: Option<(String, Result<eda_engine::export::OutputInspection, String>)>,
     output_result: Option<eda_engine::export::OutputManifest>,
+    output_ui: outputs::Editor,
     output_generated_dir: Option<std::path::PathBuf>,
     import_wizard: import_wizard::ImportWizard,
     new_project_open: bool,
@@ -872,6 +874,7 @@ impl DesktopApp {
             output_dir,
             inspected_output: None,
             output_result: None,
+            output_ui: Default::default(),
             output_generated_dir: None,
             import_wizard: Default::default(),
             new_project_open: false,
@@ -1239,22 +1242,23 @@ impl DesktopApp {
         self.output_result = None;
         self.output_generated_dir = None;
         let base = std::path::PathBuf::from(&self.output_dir);
-        let destination = if base
-            .read_dir()
-            .is_ok_and(|mut entries| entries.next().is_some())
+        let mut destination = base;
+        if let Some(state) = &self.state
+            && state.output_job.layout.is_none()
+            && let Some(folder) = eda_engine::outputs::profile(state).folder()
         {
-            let mut serial = 1_u32;
-            loop {
-                let candidate =
-                    base.join(format!("revision-{}-{}", checked_revision.sequence, serial));
-                if !candidate.exists() {
-                    break candidate;
+            match eda_engine::export::directory(&destination, folder, checked_revision) {
+                Ok(path) => {
+                    if !path.as_os_str().is_empty() {
+                        destination.push(path);
+                    }
                 }
-                serial += 1;
+                Err(e) => {
+                    self.status = e.to_string();
+                    return;
+                }
             }
-        } else {
-            base
-        };
+        }
         match self.client.request(Operation::OutputsGenerate {
             destination: destination.clone(),
             checked_revision,
@@ -1271,8 +1275,19 @@ impl DesktopApp {
                             result.files.len(),
                             result.project_revision.sequence
                         );
+                        let mut dir = destination;
+                        if let Some(c) = &result.container
+                            && !c.directory.as_os_str().is_empty()
+                        {
+                            dir.push(&c.directory);
+                        }
+                        self.status.push_str(&format!(
+                            " · {} · {}",
+                            result.validation_status,
+                            dir.display()
+                        ));
                         self.output_result = Some(result);
-                        self.output_generated_dir = Some(destination);
+                        self.output_generated_dir = Some(dir);
                     }
                     None => self.status = "Output manifest could not be read".into(),
                 }
@@ -1591,11 +1606,12 @@ impl DesktopApp {
                         });
                     }
                 }
-                if ui.button("Generate Outputs").clicked() {
+                if self.run_button(ui,"Generate Outputs") {
                     self.generate_outputs();
                     ui.close();
                 }
             });
+            if active && self.tab==Tab::OutputJob{ui.menu_button("Edit",|ui|self.output_edit_menu(ui));}
             if let Some(e)=self.active_drawing(){ui.menu_button("Edit",|ui|e.edit_menu(ui));}
             if active && self.tab.is_design() {
                 ui.menu_button("Edit", |ui| {
@@ -1863,6 +1879,7 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
             }
             if let Some(e)=self.active_drawing(){ ui.menu_button("Place",|ui| e.place_menu(ui)); }
             ui.menu_button("Tools", |ui| {
+ if active && self.tab==Tab::OutputJob {self.output_tools(ui);}
                 if let Some(e)=self.active_drawing(){ e.tools(ui);ui.separator(); }
  if active && self.tab.is_schematic() && self.documents.hierarchy.compiled.is_none() && ui.button("Update From Libraries…").clicked(){self.open_updates(None);ui.close();}
  if active && self.component_editor.is_none() && ui.button("Footprints Batch Generator…").clicked(){self.footprint_batch=Some(Default::default());ui.close();}
@@ -3245,45 +3262,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
         }
     }
 
-    fn job_outputs(
-        &mut self,
-        ui: &mut egui::Ui,
-        job: &eda_model::OutputJob,
-        category: &str,
-        outputs: &[(eda_model::project::AssemblyOutput, &str)],
-    ) {
-        for &(output, name) in outputs {
-            if job.has_job_output(output) {
-                let mut enabled = job.assembly_enabled(output);
-                if ui
-                    .checkbox(&mut enabled, name)
-                    .on_hover_text("Enable this output for the Folder container")
-                    .changed()
-                {
-                    self.execute(Command::SetAssemblyOutput { output, enabled });
-                }
-            }
-        }
-        if outputs
-            .iter()
-            .any(|(output, _)| !job.has_job_output(*output))
-        {
-            ui.menu_button(format!("Add New {category} Output"), |ui| {
-                for &(output, name) in outputs {
-                    if !job.has_job_output(output) && ui.button(name).clicked() {
-                        self.execute(Command::AddJobOutput { output });
-                        ui.close();
-                    }
-                }
-            });
-        }
-    }
-    fn output_job_editor(&mut self, ui: &mut egui::Ui, state: &ProjectState) {
-        ui.heading(&state.output_job.name);
-        self.documentation_job(ui, state);
-        ui.separator();
-        ui.heading("Fabrication Outputs");
-        ui.label("Gerber Files");
+    fn gerber_options(&mut self, ui: &mut egui::Ui, state: &ProjectState) {
         ui.indent("gerber_layers", |ui| {
             let inner: Vec<_> = state
                 .pcb
@@ -3316,57 +3295,25 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                     });
                 }
             }
-            self.job_outputs(
-                ui,
-                &state.output_job,
-                "Fabrication",
-                &[(
-                    eda_model::project::AssemblyOutput::FabricationTestpoints,
-                    "Fabrication Testpoints (CSV)",
-                )],
-            );
-            self.fabrication_controls(ui, state);
-            let mut drill_enabled = state.output_job.drill_enabled;
-            if ui.checkbox(&mut drill_enabled, "NC Drill Files").changed() {
-                self.execute(Command::SetOutputJob {
-                    gerber_layers: state.output_job.gerber_layers.clone(),
-                    drill_enabled,
-                    drc_enabled: state.output_job.drc_enabled,
-                });
+            for missing in state.output_job.gerber_layers.iter().filter(|s| {
+                Layer::from_plot(s).is_some_and(|l| l.bit() & state.pcb.board.mask() == 0)
+            }) {
+                if ui
+                    .button(format!("Remove unavailable layer {missing}"))
+                    .clicked()
+                {
+                    let mut gerber_layers = state.output_job.gerber_layers.clone();
+                    gerber_layers.retain(|l| l != missing);
+                    self.execute(Command::SetOutputJob {
+                        gerber_layers,
+                        drill_enabled: state.output_job.drill_enabled,
+                        drc_enabled: state.output_job.drc_enabled,
+                    });
+                }
             }
         });
-        ui.separator();
-        ui.heading("Assembly Outputs");
-        self.assembly_job_controls(ui, state);
-        use eda_model::project::AssemblyOutput;
-        self.job_outputs(
-            ui,
-            &state.output_job,
-            "Assembly",
-            &[
-                (AssemblyOutput::PickPlace, "Pick and Place (CSV)"),
-                (
-                    AssemblyOutput::AssemblyTestpoints,
-                    "Assembly Testpoints (CSV)",
-                ),
-                (AssemblyOutput::AssemblyDrawings, "Assembly Drawings (SVG)"),
-            ],
-        );
-        ui.separator();
-        ui.heading("Report Outputs");
-        self.job_outputs(
-            ui,
-            &state.output_job,
-            "Report",
-            &[
-                (AssemblyOutput::BillOfMaterials, "Bill of Materials (CSV)"),
-                (AssemblyOutput::ConsolidatedBom, "Consolidated BOM (CSV)"),
-                (
-                    AssemblyOutput::VariantReport,
-                    "Detailed Variant Report (HTML)",
-                ),
-            ],
-        );
+    }
+    fn preview_bom(&mut self, ui: &mut egui::Ui, state: &ProjectState) {
         egui::CollapsingHeader::new("Preview Bill of Materials").show(ui, |ui| {
             egui::ScrollArea::vertical()
                 .id_salt("bom_rows")
@@ -3408,21 +3355,9 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                     });
                 });
         });
-        ui.separator();
-        ui.heading("Validation Outputs");
-        let mut drc_enabled = state.output_job.drc_enabled;
-        if ui
-            .checkbox(&mut drc_enabled, "Design Rules Check")
-            .changed()
-        {
-            self.execute(Command::SetOutputJob {
-                gerber_layers: state.output_job.gerber_layers.clone(),
-                drill_enabled: state.output_job.drill_enabled,
-                drc_enabled,
-            });
-        }
-        ui.separator();
-        ui.heading("Output Container");
+    }
+    fn output_job_editor(&mut self, ui: &mut egui::Ui, state: &ProjectState) {
+        self.output_controls(ui, state);
         ui.horizontal(|ui| {
             ui.label("Folder");
             ui.text_edit_singleline(&mut self.output_dir);
@@ -3439,13 +3374,16 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
             {
                 self.output_dir = folder.display().to_string();
             }
-            if ui.button("Generate content").clicked() {
+            if self.run_button(ui, "Generate content   F9") {
                 self.generate_outputs();
             }
         });
         if let Some(result) = &self.output_result {
             ui.separator();
             ui.heading("Generated Files");
+            if let Some(c) = &result.container {
+                ui.label(format!("{} / {}", c.job_name, c.name));
+            }
             if let Some(destination) = &self.output_generated_dir {
                 ui.label(format!("Folder: {}", destination.display()));
             }

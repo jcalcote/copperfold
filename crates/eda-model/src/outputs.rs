@@ -1,0 +1,188 @@
+//! Logical jobs share the native document's identity, history and save boundary.
+use crate::{Id, OutputJob};
+use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, Hash)]
+#[serde(rename_all = "snake_case")]
+pub enum Generator {
+    Gerber,
+    Drill,
+    Drc,
+    PickPlace,
+    Bom,
+    Fabrication,
+    FabTests,
+    AssemblyTests,
+    Drawings,
+    Consolidated,
+    Variants,
+    Pdf,
+}
+impl Generator {
+    pub fn assembly(self) -> Option<crate::project::AssemblyOutput> {
+        use crate::project::AssemblyOutput as A;
+        Some(match self {
+            Self::PickPlace => A::PickPlace,
+            Self::Bom => A::BillOfMaterials,
+            Self::AssemblyTests => A::AssemblyTestpoints,
+            Self::Drawings => A::AssemblyDrawings,
+            Self::Consolidated => A::ConsolidatedBom,
+            Self::Variants => A::VariantReport,
+            Self::FabTests => A::FabricationTestpoints,
+            _ => return None,
+        })
+    }
+
+    pub const ALL: [Self; 12] = [
+        Self::Gerber,
+        Self::Drill,
+        Self::Fabrication,
+        Self::FabTests,
+        Self::PickPlace,
+        Self::AssemblyTests,
+        Self::Drawings,
+        Self::Bom,
+        Self::Consolidated,
+        Self::Variants,
+        Self::Drc,
+        Self::Pdf,
+    ];
+}
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Folder {
+    pub id: Id,
+    pub name: String,
+    pub child: String,
+    pub links: Vec<Generator>,
+}
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Profile {
+    pub id: Id,
+    pub rows: Vec<Generator>,
+    pub selected: Id,
+    pub folders: Vec<Folder>,
+}
+impl Profile {
+    pub fn new(id: Id, selected: Id) -> Self {
+        Self {
+            id,
+            selected,
+            rows: vec![],
+            folders: vec![Folder {
+                id: selected,
+                name: "Folder Structure".into(),
+                child: String::new(),
+                links: vec![],
+            }],
+        }
+    }
+    pub fn folder(&self) -> Option<&Folder> {
+        self.folders.iter().find(|f| f.id == self.selected)
+    }
+}
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Layout {
+    pub active: Profile,
+    // Inactive snapshots always have layout=None. The outer document owns revision.
+    pub inactive: Vec<(Profile, OutputJob)>,
+}
+
+fn valid_child(s: &str) -> bool {
+    if s.is_empty() {
+        return true;
+    }
+    let base = s.split('.').next().unwrap().trim_end().to_ascii_uppercase();
+    !s.to_ascii_lowercase().starts_with("revision-")
+        && s.len() <= 120
+        && s.trim() == s
+        && !s.ends_with('.')
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b" _-.".contains(&b))
+        && !matches!(base.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        && !(base.len() == 4
+            && (base.starts_with("COM") || base.starts_with("LPT"))
+            && base.as_bytes()[3].is_ascii_digit())
+}
+fn unique(names: &mut HashSet<String>, name: &str) -> bool {
+    !name.is_empty()
+        && name.trim() == name
+        && !name.chars().any(char::is_control)
+        && names.insert(name.to_lowercase())
+}
+fn distinct(rows: &[Generator]) -> bool {
+    rows.iter().copied().collect::<HashSet<_>>().len() == rows.len()
+}
+impl OutputJob {
+    pub fn check_layout(&self) -> Result<(), &'static str> {
+        let Some(l) = &self.layout else { return Ok(()) };
+        if l.inactive.iter().any(|(_, j)| j.layout.is_some()) {
+            return Err("Nested output layout");
+        }
+        let mut ids = HashSet::new();
+        let mut names = HashSet::new();
+        for (p, j) in
+            std::iter::once((&l.active, self)).chain(l.inactive.iter().map(|(p, j)| (p, j)))
+        {
+            if j.id != self.id
+                || j.extensions.iter().any(|(k, v)| {
+                    !k.starts_with("extension.")
+                        || k.contains(['\n', '\r'])
+                        || v.iter().any(|(name, value)| {
+                            name.is_empty()
+                                || name.contains(['=', '\n', '\r'])
+                                || value.contains(['\n', '\r'])
+                                || (serde_json::from_str::<String>(value).is_err()
+                                    && value.parse::<u64>().is_err())
+                        })
+                })
+                || !Self::valid_layers(&j.gerber_layers)
+                || !distinct(&p.rows)
+            {
+                return Err("Invalid job settings, rows or folder selection");
+            }
+            let selected = p.folder().ok_or("Missing selected folder")?;
+            if Generator::ALL.into_iter().any(|g| {
+                let enabled = match g {
+                    Generator::Drill => j.drill_enabled,
+                    Generator::Drc => j.drc_enabled,
+                    _ => match g.assembly() {
+                        Some(a) => j.assembly_enabled(a),
+                        None => return false,
+                    },
+                };
+                enabled != selected.links.contains(&g)
+            }) {
+                return Err("Output enable flags conflict with the selected folder links");
+            }
+            if !unique(&mut names, &j.name) {
+                return Err("Choose a unique nonempty job name without surrounding spaces");
+            }
+            if p.id.is_nil() || !ids.insert(p.id) {
+                return Err("Duplicate or invalid job ID");
+            }
+            let mut folders = HashSet::new();
+            let mut paths = HashSet::new();
+            for f in &p.folders {
+                if f.id.is_nil() || !ids.insert(f.id) {
+                    return Err("Duplicate or invalid folder ID");
+                }
+                if !unique(&mut folders, &f.name) {
+                    return Err("Choose a unique nonempty folder name without surrounding spaces");
+                }
+                if !valid_child(&f.child) || !paths.insert(f.child.to_lowercase()) {
+                    return Err(
+                        "Choose a distinct portable subfolder (letters, digits, spaces, dots, - or _) or leave blank for root",
+                    );
+                }
+                if !distinct(&f.links) || f.links.iter().any(|g| !p.rows.contains(g)) {
+                    return Err("Duplicate link or output missing from this job");
+                }
+            }
+        }
+        Ok(())
+    }
+}

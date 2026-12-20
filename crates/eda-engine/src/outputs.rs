@@ -1,0 +1,206 @@
+use crate::publishing::Book;
+use eda_model::{
+    Id, OutputJob, ProjectState,
+    outputs::{Folder, Generator as G, Layout, Profile},
+    project::FabricationOutput as F,
+};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Edit {
+    AddJob { name: String },
+    DuplicateJob { name: String },
+    RenameJob { name: String },
+    SelectJob { id: Id },
+    DeleteJob { id: Id },
+    AddFolder { name: String, child: String },
+    DuplicateFolder { name: String, child: String },
+    ChangeFolder { name: String, child: String },
+    SelectFolder { id: Id },
+    DeleteFolder { id: Id },
+    Add { generator: G },
+    SetLinks { links: Vec<G> },
+}
+pub const FAB: [F; 6] = [
+    F::DrillDrawingTop,
+    F::DrillDrawingBottom,
+    F::DrillGuide,
+    F::DrillCoordinates,
+    F::IpcNetlist,
+    F::TestCoverage,
+];
+pub fn profile(s: &ProjectState) -> Profile {
+    let j = &s.output_job;
+    if let Some(l) = &j.layout {
+        return l.active.clone();
+    }
+    let mut p = Profile::new(j.id, Id::from_u128(j.id.as_u128() ^ 1));
+    for g in G::ALL {
+        let enabled = match g {
+            G::Gerber => !j.gerber_layers.is_empty(),
+            G::Drc => j.drc_enabled,
+            G::Drill => j.drill_enabled,
+            G::Pdf => Book::read(s).is_ok_and(|b| b.schematic_pdf || b.board_pdf || b.drawing_pdf),
+            G::Fabrication => FAB.iter().any(|k| j.fabrication_enabled(*k)),
+            _ => g.assembly().is_some_and(|a| j.assembly_enabled(a)),
+        };
+        if g.assembly().is_none_or(|a| j.has_job_output(a)) {
+            p.rows.push(g);
+        }
+        if enabled {
+            p.folders[0].links.push(g);
+        }
+    }
+    p
+}
+pub fn link(j: &mut OutputJob, g: G, enabled: bool) {
+    if let Some(l) = &mut j.layout {
+        let p = &mut l.active;
+        if enabled && !p.rows.contains(&g) {
+            p.rows.push(g);
+        }
+        let f = p.folders.iter_mut().find(|f| f.id == p.selected).unwrap();
+        if !enabled {
+            f.links.retain(|k| *k != g);
+        } else if !f.links.contains(&g) {
+            f.links.push(g);
+        }
+    }
+}
+fn swap(j: &mut OutputJob, l: &mut Layout, index: usize) {
+    let revision = j.revision;
+    let (p, other) = &mut l.inactive[index];
+    std::mem::swap(p, &mut l.active);
+    std::mem::swap(j, other);
+    j.revision = revision;
+    other.revision = 0;
+}
+pub(crate) fn edit(s: &mut ProjectState, edit: Edit) -> Result<Vec<Id>, String> {
+    use Edit::*;
+    let mut ids = vec![s.output_job.id];
+    if s.output_job.layout.is_none() {
+        let p = profile(s);
+        // Split legacy embedded drawings into shared native drawing documents before switching.
+        if s.drawings.is_empty() {
+            let b = Book::read(s).map_err(|e| e.to_string())?;
+            if !b.documents.is_empty() {
+                ids.extend(
+                    crate::publishing::set_book(s, serde_json::json!(b))
+                        .map_err(|e| e.to_string())?,
+                );
+                ids.sort();
+                ids.dedup();
+            }
+        }
+        s.output_job.layout = Some(Layout {
+            active: p,
+            inactive: vec![],
+        });
+    }
+    let j = &mut s.output_job;
+    let mut l = j.layout.take().unwrap();
+    let p = &mut l.active;
+    let index = p
+        .folders
+        .iter()
+        .position(|f| f.id == p.selected)
+        .ok_or("Missing folder")?;
+    let duplicate = matches!(edit, DuplicateJob { .. } | DuplicateFolder { .. });
+    match edit {
+        AddJob { name } | DuplicateJob { name } => {
+            let mut next = j.clone();
+            next.name = name;
+            let mut next_profile = Profile::new(Id::new_v4(), Id::new_v4());
+            if duplicate {
+                next_profile.rows = p.rows.clone();
+                next_profile.folders = p.folders.clone();
+                for (i, f) in next_profile.folders.iter_mut().enumerate() {
+                    f.id = Id::new_v4();
+                    if i == index {
+                        next_profile.selected = f.id;
+                    }
+                }
+            } else {
+                next.variant_id = None;
+                next.extensions.clear();
+                next.drc_enabled = false;
+                next.drill_enabled = false;
+                next.gerber_layers = s
+                    .pcb
+                    .board
+                    .layers()
+                    .into_iter()
+                    .map(eda_model::Layer::gerber)
+                    .chain(["board_outline".into()])
+                    .collect();
+            }
+            let i = l.inactive.len();
+            l.inactive.push((next_profile, next));
+            swap(j, &mut l, i);
+        }
+        RenameJob { name } => j.name = name,
+        SelectJob { id } => {
+            let i = l
+                .inactive
+                .iter()
+                .position(|(p, _)| p.id == id)
+                .ok_or("Choose another job")?;
+            swap(j, &mut l, i);
+        }
+        DeleteJob { id } => {
+            if id != p.id || l.inactive.is_empty() {
+                return Err("Select a job to delete and retain one job".into());
+            }
+            swap(j, &mut l, 0);
+            l.inactive.remove(0);
+        }
+        AddFolder { name, child } | DuplicateFolder { name, child } => {
+            p.selected = Id::new_v4();
+            p.folders.push(Folder {
+                id: p.selected,
+                name,
+                child,
+                links: if duplicate {
+                    p.folders[index].links.clone()
+                } else {
+                    vec![]
+                },
+            });
+        }
+        SelectFolder { id } => p.selected = id,
+        ChangeFolder { name, child } => {
+            p.folders[index].name = name;
+            p.folders[index].child = child;
+        }
+        DeleteFolder { id } => {
+            if id != p.selected || p.folders.len() == 1 {
+                return Err("Retain one folder".into());
+            }
+            p.folders.remove(index);
+            p.selected = p.folders[0].id;
+        }
+        Add { generator } => {
+            p.rows.push(generator);
+            if let Some(a) = generator.assembly() {
+                j.add_job_output(a);
+            }
+        }
+        SetLinks { links } => p.folders[index].links = links,
+    }
+    if let Some(f) = l.active.folder() {
+        j.drill_enabled = f.links.contains(&G::Drill);
+        j.drc_enabled = f.links.contains(&G::Drc);
+        for g in G::ALL {
+            if let Some(a) = g.assembly() {
+                if l.active.rows.contains(&g) {
+                    j.add_job_output(a);
+                }
+                j.set_assembly_enabled(a, f.links.contains(&g));
+            }
+        }
+    }
+    j.layout = Some(l);
+    j.check_layout()?;
+    Ok(ids)
+}

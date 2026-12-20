@@ -696,6 +696,9 @@ impl Drawing {
     }
 }
 impl Book {
+    pub fn has_outputs(&self) -> bool {
+        self.schematic_pdf || self.board_pdf || self.drawing_pdf
+    }
     pub fn read(s: &ProjectState) -> Result<Self> {
         let mut b: Self = match s.output_job.extensions.get(EXT).and_then(|e| e.get("book")) {
             Some(raw) => serde_json::from_str(&serde_json::from_str::<String>(raw)?)?,
@@ -785,6 +788,25 @@ pub(crate) fn set_book(s: &mut ProjectState, value: serde_json::Value) -> Result
                 content,
             },
         );
+    }
+    if !old.is_empty()
+        && let Some(layout) = &s.output_job.layout
+    {
+        for (_, job) in &layout.inactive {
+            if let Some(raw) = job.extensions.get(EXT).and_then(|e| e.get("book")) {
+                let other: Book = serde_json::from_str(&serde_json::from_str::<String>(raw)?)?;
+                ensure!(
+                    !(other.drawing_pdf && s.drawings.is_empty())
+                        && !other
+                            .drawing_output
+                            .selected
+                            .iter()
+                            .any(|id| old.contains_key(id)),
+                    "Change the drawing selection in Output Job {} before removing this drawing",
+                    job.name
+                );
+            }
+        }
     }
     changed.extend(old.keys().copied());
     if prior != s.manifest.documents {

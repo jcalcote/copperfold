@@ -556,7 +556,7 @@ impl DesktopApp {
         }
     }
 
-    pub(super) fn assembly_job_controls(&mut self, ui: &mut egui::Ui, s: &ProjectState) {
+    pub(super) fn job_variant(&mut self, ui: &mut egui::Ui, s: &ProjectState) {
         let mut choice_id = s.output_job.variant_id;
         ui.horizontal(|ui| {
             ui.label("Assembly variant");
@@ -583,59 +583,67 @@ impl DesktopApp {
                 );
             }
         }
-        let output = AssemblyOutput::BomNotFitted;
-        let mut enabled = s.output_job.assembly_enabled(output);
-        if ui
-            .checkbox(&mut enabled, "Show Not Fitted in BOM")
-            .changed()
-        {
-            self.execute(Command::SetAssemblyOutput { output, enabled });
+    }
+    pub(super) fn assembly_job_controls(&mut self, ui: &mut egui::Ui, s: &ProjectState, bom: bool) {
+        if bom {
+            let output = AssemblyOutput::BomNotFitted;
+            let mut enabled = s.output_job.assembly_enabled(output);
+            if ui
+                .checkbox(&mut enabled, "Show Not Fitted in BOM")
+                .changed()
+            {
+                self.execute(Command::SetAssemblyOutput { output, enabled });
+            }
+            return;
         }
-        egui::CollapsingHeader::new("Pick and Place Setup").show(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                for (output, label) in [
-                    (AssemblyOutput::PlacementCenters, "Center X/Y"),
-                    (AssemblyOutput::PlacementPadOne, "Pad 1 X/Y"),
-                    (AssemblyOutput::PlacementMils, "Imperial (mil)"),
-                    (AssemblyOutput::FlipBottomY, "Y-flip bottom Ref and Pad"),
-                ] {
-                    let mut enabled = s.output_job.assembly_enabled(output);
-                    if ui.checkbox(&mut enabled, label).changed() {
-                        self.execute(Command::SetAssemblyOutput { output, enabled });
+        egui::CollapsingHeader::new("Pick and Place Setup")
+            .default_open(true)
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    for (output, label) in [
+                        (AssemblyOutput::PlacementCenters, "Center X/Y"),
+                        (AssemblyOutput::PlacementPadOne, "Pad 1 X/Y"),
+                        (AssemblyOutput::PlacementMils, "Imperial (mil)"),
+                        (AssemblyOutput::FlipBottomY, "Y-flip bottom Ref and Pad"),
+                    ] {
+                        let mut enabled = s.output_job.assembly_enabled(output);
+                        if ui.checkbox(&mut enabled, label).changed() {
+                            self.execute(Command::SetAssemblyOutput { output, enabled });
+                        }
                     }
-                }
-            });
-            let table = eda_engine::assembly::placement_table(s);
-            ui.label(format!("{} placements", table.rows.len()));
-            egui::ScrollArea::both()
-                .id_salt("placement_preview")
-                .max_height(180.)
-                .show(ui, |ui| {
-                    egui::Grid::new("preview_placement_grid")
-                        .striped(true)
-                        .show(ui, |ui| {
-                            for title in table.columns {
-                                ui.strong(title);
-                            }
-                            ui.end_row();
-                            for (id, row) in table.rows {
-                                let mut cells = row.into_iter();
-                                if let Some(designator) = cells.next()
-                                    && ui.link(designator).clicked()
-                                    && let Some(p) = s.pcb.components.iter().find(|p| p.id == id)
-                                {
-                                    self.select_tab(Tab::Pcb);
-                                    self.selection.replace(Some(id));
-                                    self.focused = Some((Tab::Pcb, p.position));
-                                    self.jump_marker = self.focused;
-                                }
-                                for cell in cells {
-                                    ui.label(cell);
+                });
+                let table = eda_engine::assembly::placement_table(s);
+                ui.label(format!("{} placements", table.rows.len()));
+                egui::ScrollArea::both()
+                    .id_salt("placement_preview")
+                    .max_height(180.)
+                    .show(ui, |ui| {
+                        egui::Grid::new("preview_placement_grid")
+                            .striped(true)
+                            .show(ui, |ui| {
+                                for title in table.columns {
+                                    ui.strong(title);
                                 }
                                 ui.end_row();
-                            }
-                        });
-                });
-        });
+                                for (id, row) in table.rows {
+                                    let mut cells = row.into_iter();
+                                    if let Some(designator) = cells.next()
+                                        && ui.link(designator).clicked()
+                                        && let Some(p) =
+                                            s.pcb.components.iter().find(|p| p.id == id)
+                                    {
+                                        self.select_tab(Tab::Pcb);
+                                        self.selection.replace(Some(id));
+                                        self.focused = Some((Tab::Pcb, p.position));
+                                        self.jump_marker = self.focused;
+                                    }
+                                    for cell in cells {
+                                        ui.label(cell);
+                                    }
+                                    ui.end_row();
+                                }
+                            });
+                    });
+            });
     }
 }

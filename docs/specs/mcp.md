@@ -168,3 +168,21 @@ See [routing planning](routing-planning.md#mcp) for the revision-bound analysis,
 [Guided routing](guided-routing.md#mcp) uses the same job controls and a separate atomic application command for selected connections.
 
 [Placement comparison](batch-routing.md#placement-over-mcp) supports explicit groups, proximity limits and placement-only or joint acceptance. [Batch routing](batch-routing.md#mcp) accepts a batch request on routing_start and exposes pause, resume, stop and reviewed application by job ID. The [electrical strategy fields](batch-routing.md#mcp) support congestion-only analysis, custom retries and per-job ratings.
+
+### Named jobs and output folders · 2026-12-20
+
+[Output Job editor](output-containers.md) uses the same active job and folder for desktop, CLI and MCP. Read `eda.outputs_get` for `project_revision`, `job` and `active`. The active profile has a logical job UUID, added rows, a selected folder UUID and folders with ordered generator links. The native document UUID is `job.id`. Legacy files expose an equivalent profile without changing the project. Once configured, `job.layout.inactive` holds pairs of inactive profile and settings.
+
+Call `eda.outputs_edit` with `expected_revision` and one `edit` object. Read the new revision before the next edit. The tool schema enumerates all actions and supported generator IDs. For example, send these edits individually to configure a blank job.
+
+```json
+[
+  {"action":"add_job","name":"Assembly"},
+  {"action":"change_folder","name":"Assembly Files","child":"Assembly"},
+  {"action":"add","generator":"bom"},
+  {"action":"add","generator":"pick_place"},
+  {"action":"set_links","links":["bom","pick_place"]}
+]
+```
+
+Use `select_job` and `select_folder` with `id` to change defaults. Deletion requires the current selection ID. Folder creation and duplication take a distinct name and child. An empty child selects the root. An empty links array disables generation for that folder. Configure members of the fabrication and PDF groups through the existing fabrication and documentation tools, then link the group. `eda.outputs_set` still sets layer choices and the selected folder's drill and DRC flags. Use `eda.project_save_all` for a fresh session. Supply the root as `destination` to `eda.outputs_generate` with `expected_revision`. For configured jobs, resolve `container.directory` under the supplied root to locate the actual published manifest and files.

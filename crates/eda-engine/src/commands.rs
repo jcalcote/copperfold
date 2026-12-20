@@ -669,6 +669,9 @@ pub enum Command {
     SetDocumentation {
         book: serde_json::Value,
     },
+    EditOutputs {
+        edit: crate::outputs::Edit,
+    },
     SetOutputJob {
         gerber_layers: Vec<String>,
         drill_enabled: bool,
@@ -810,6 +813,8 @@ pub enum EngineError {
     #[error("library import: {0}")]
     LibraryImport(String),
     #[error("{0}")]
+    Output(String),
+    #[error("{0}")]
     Signal(String),
     #[error("{0}")]
     RouteEdit(String),
@@ -859,6 +864,7 @@ impl EngineError {
             Self::Hierarchy(_) => "Hierarchy",
             Self::InvalidVariant(_) => "InvalidVariant",
             Self::RouteEdit(_) => "RouteEdit",
+            Self::Output(_) => "OutputJob",
             Self::Signal(_) => "Signal",
             Self::LibraryImport(_) => "LibraryImport",
             Self::StaleRevision { .. } => "StaleRevision",
@@ -2894,6 +2900,16 @@ pub(crate) fn apply_with_options(
             Ok((vec![variant_id], vec![state.manifest.id], vec![]))
         }
         Command::DeleteVariant { variant_id } => {
+            if let Some((_, j)) = state.output_job.layout.as_ref().and_then(|l| {
+                l.inactive
+                    .iter()
+                    .find(|(_, j)| j.variant_id == Some(variant_id))
+            }) {
+                return Err(EngineError::InvalidVariant(format!(
+                    "Select another variant in Output Job {} before deleting",
+                    j.name
+                )));
+            }
             if state.output_job.variant_id == Some(variant_id) {
                 return Err(EngineError::InvalidVariant("Select another assembly variant in the Output Job before deleting this variant".into()));
             }
@@ -2942,6 +2958,13 @@ pub(crate) fn apply_with_options(
             if state.output_job.has_job_output(output) {
                 return Ok((vec![], vec![], vec![]));
             }
+            if let Some(l) = &mut state.output_job.layout
+                && let Some(g) = eda_model::outputs::Generator::ALL
+                    .into_iter()
+                    .find(|g| g.assembly() == Some(output))
+            {
+                l.active.rows.push(g);
+            }
             state.output_job.add_job_output(output);
             Ok((vec![state.output_job.id], vec![state.output_job.id], vec![]))
         }
@@ -2951,6 +2974,12 @@ pub(crate) fn apply_with_options(
             }
             if output.is_job_output() {
                 state.output_job.add_job_output(output);
+            }
+            if let Some(g) = eda_model::outputs::Generator::ALL
+                .into_iter()
+                .find(|g| g.assembly() == Some(output))
+            {
+                crate::outputs::link(&mut state.output_job, g, enabled);
             }
             state.output_job.set_assembly_enabled(output, enabled);
             Ok((vec![state.output_job.id], vec![state.output_job.id], vec![]))
@@ -4690,6 +4719,10 @@ pub(crate) fn apply_with_options(
                 Ok((vec![id], vec![state.manifest.id], vec![]))
             }
         }
+        Command::EditOutputs { edit } => {
+            let ids = crate::outputs::edit(state, edit).map_err(EngineError::Output)?;
+            Ok((ids.clone(), ids, vec![]))
+        }
         Command::SetDocumentation { book } => {
             let ids = crate::publishing::set_book(state, book)
                 .map_err(|e| EngineError::Signal(e.to_string()))?;
@@ -4704,6 +4737,16 @@ pub(crate) fn apply_with_options(
                 return Err(EngineError::InvalidGeometry);
             }
             state.output_job.gerber_layers = gerber_layers;
+            crate::outputs::link(
+                &mut state.output_job,
+                eda_model::outputs::Generator::Drill,
+                drill_enabled,
+            );
+            crate::outputs::link(
+                &mut state.output_job,
+                eda_model::outputs::Generator::Drc,
+                drc_enabled,
+            );
             state.output_job.drill_enabled = drill_enabled;
             state.output_job.drc_enabled = drc_enabled;
             Ok((vec![state.output_job.id], vec![state.output_job.id], vec![]))

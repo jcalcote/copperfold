@@ -211,6 +211,11 @@ pub fn detail_report(s: &ProjectState, v: Option<&AssemblyVariant>) -> String {
 
 fn variant_stencil(s: &ProjectState, v: &AssemblyVariant) -> bool {
     v.vary_paste
+        && s.output_job.layout.as_ref().is_none_or(|l| {
+            l.active
+                .folder()
+                .is_some_and(|f| f.links.contains(&eda_model::outputs::Generator::Gerber))
+        })
         && s.output_job
             .gerber_layers
             .iter()

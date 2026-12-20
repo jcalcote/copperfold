@@ -148,6 +148,7 @@ impl Command {
             Self::RemoveConstraint { .. } => "Remove constraint",
             Self::SetConstraint { .. } => "Set constraint",
             Self::SetDocumentation { .. } => "Edit technical documentation",
+            Self::EditOutputs { .. } => "Edit Output Job",
             Self::SetOutputJob { .. } => "Set output job",
             Self::DragPcbComponent { .. } => "Drag PCB component",
             Self::MovePcbComponent { .. } => "Move PCB component",

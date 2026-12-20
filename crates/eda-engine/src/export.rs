@@ -1,16 +1,19 @@
 mod silkscreen;
 use crate::checks::drc;
 use crate::geometry::{P, Shape, copper};
+use eda_model::outputs::Generator as G;
 use eda_model::{Id, ProjectRevision, ProjectState};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ExportError {
+    #[error("Output Job: {0}")]
+    Layout(&'static str),
     #[error("Documentation: {0}")]
     Documentation(String),
     #[error("I/O error: {0}")]
@@ -39,7 +42,17 @@ pub struct GeneratedFile {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Selection {
+    pub id: Id,
+    pub name: String,
+    pub job_name: String,
+    pub directory: PathBuf,
+    pub sequence: Vec<G>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct OutputManifest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub container: Option<Selection>,
     pub project_id: Id,
     pub project_revision: ProjectRevision,
     pub document_revisions: BTreeMap<String, u64>,
@@ -684,38 +697,104 @@ pub(crate) fn plot_items(
 
     Ok(items)
 }
+
+fn reject_links(path: &Path) -> Result<(), ExportError> {
+    let normalized: PathBuf = path.components().collect();
+    for p in normalized.ancestors().filter(|p| !p.as_os_str().is_empty()) {
+        match fs::symlink_metadata(p) {
+            Ok(m) => {
+                #[cfg(windows)]
+                {
+                    use std::os::windows::fs::MetadataExt;
+                    if m.file_attributes() & 0x400 != 0 {
+                        return Err(ExportError::Layout(
+                            "Choose a folder without reparse points",
+                        ));
+                    }
+                }
+                if !m.is_dir() {
+                    return Err(ExportError::Layout(
+                        "Choose a directory without symbolic links",
+                    ));
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(())
+}
+pub fn directory(
+    root: &Path,
+    folder: &eda_model::outputs::Folder,
+    rev: ProjectRevision,
+) -> Result<PathBuf, ExportError> {
+    if root.as_os_str().is_empty() {
+        return Err(ExportError::Layout("Choose a destination root"));
+    }
+    let mut dir = PathBuf::from(&folder.child);
+    let base = if folder.child.is_empty() {
+        root.to_owned()
+    } else {
+        root.join(&dir)
+    };
+    reject_links(&base)?;
+    if base.try_exists()? && fs::read_dir(&base)?.next().is_some() {
+        for serial in 1u64.. {
+            let revision = format!("revision-{}-{serial}", rev.sequence);
+            let next = base.join(&revision);
+            reject_links(&next)?;
+            if !next.try_exists()? {
+                dir.push(revision);
+                break;
+            }
+        }
+    }
+    Ok(dir)
+}
+
 pub fn generate(
     state: &ProjectState,
     revision: ProjectRevision,
     destination: &Path,
 ) -> Result<OutputManifest, ExportError> {
     use eda_model::project::AssemblyOutput;
-    let variant = crate::assembly::job_variant(state);
-    if state.output_job.variant_id.is_some() && variant.is_none() {
-        return Err(ExportError::Variant(
-            "The selected variant is missing. Choose another in the Output Job.".into(),
-        ));
-    }
-    if let Some(v) = variant
-        && crate::variants::physical_output_requested(state, v)
-    {
-        let problems = crate::variants::placement_problems(state, v);
-        if !problems.is_empty() {
-            return Err(ExportError::Variant(format!(
-                "Update PCB before generating assembly outputs: {}",
-                problems.join(", ")
-            )));
+    let job = &state.output_job;
+    job.check_layout().map_err(ExportError::Layout)?;
+    let profile = crate::outputs::profile(state);
+    let f = profile
+        .folder()
+        .ok_or(ExportError::Layout("Missing folder"))?;
+    let mut order = f.links.clone();
+    let mut actual = destination.to_owned();
+    let container = if job.layout.is_some() {
+        if order.is_empty() {
+            return Err(ExportError::Layout("Enable an output for this folder"));
         }
-    }
-    if state
-        .output_job
-        .gerber_layers
-        .iter()
-        .filter_map(|l| eda_model::Layer::from_plot(l))
-        .any(|l| l.bit() & state.pcb.board.mask() == 0)
-        || !eda_model::OutputJob::valid_layers(&state.output_job.gerber_layers)
-    {
-        return Err(ExportError::InvalidLayers);
+        let directory = directory(destination, f, revision)?;
+        if !directory.as_os_str().is_empty() {
+            actual.push(&directory);
+        }
+        Some(Selection {
+            id: f.id,
+            name: f.name.clone(),
+            job_name: job.name.clone(),
+            directory,
+            sequence: order.clone(),
+        })
+    } else {
+        // Legacy generation always validates the publication profile.
+        order.retain(|g| *g != G::Pdf);
+        order.insert(0, G::Pdf);
+        None
+    };
+    let destination = &actual;
+    reject_links(destination)?;
+    let variant = crate::assembly::job_variant(state);
+    if job.variant_id.is_some() && variant.is_none() {
+        return Err(ExportError::Variant(
+            "The selected variant is missing. Choose another in the Output Job".into(),
+        ));
     }
     if destination.exists() && fs::read_dir(destination)?.next().is_some() {
         return Err(ExportError::DestinationExists);
@@ -728,7 +807,7 @@ pub fn generate(
         let mut files = Vec::new();
         let mut add = |name: &str, bytes: &[u8]| -> Result<(), ExportError> {
             let path = temp.join(name);
-            let mut file = fs::File::create(&path)?;
+            let mut file = fs::File::create_new(&path)?;
             file.write_all(bytes)?;
             file.sync_all()?;
             files.push(GeneratedFile {
@@ -738,158 +817,6 @@ pub fn generate(
             });
             Ok(())
         };
-        for (file, bytes) in crate::publishing::job_files(state)
-            .map_err(|e| ExportError::Documentation(e.to_string()))?
-        {
-            add(&file, &bytes)?;
-        }
-        let art = crate::artwork::placed(state);
-        for layer in &state.output_job.gerber_layers {
-            let items = plot_items(state, layer, &art)?;
-            add(&format!("{layer}.gbr"), &gerber(&items, layer)?)?;
-        }
-        if state
-            .output_job
-            .assembly_enabled(eda_model::project::AssemblyOutput::PickPlace)
-        {
-            add(
-                "pick-place.csv",
-                crate::assembly::pick_place(state).as_bytes(),
-            )?;
-        }
-        if state
-            .output_job
-            .assembly_enabled(eda_model::project::AssemblyOutput::BillOfMaterials)
-        {
-            add(
-                "bill-of-materials.csv",
-                crate::assembly::bom_csv(state).as_bytes(),
-            )?;
-        }
-        if state
-            .output_job
-            .assembly_enabled(AssemblyOutput::ConsolidatedBom)
-        {
-            add(
-                "consolidated-bom.csv",
-                crate::variants::consolidated_bom(state).as_bytes(),
-            )?;
-        }
-        if state
-            .output_job
-            .assembly_enabled(AssemblyOutput::VariantReport)
-        {
-            add(
-                "variant-report.html",
-                crate::variants::detail_report(state, variant).as_bytes(),
-            )?;
-        }
-        if state
-            .output_job
-            .assembly_enabled(AssemblyOutput::AssemblyDrawings)
-        {
-            for (bottom, file) in [(false, "assembly-top.svg"), (true, "assembly-bottom.svg")] {
-                add(
-                    file,
-                    crate::assembly_drawing::drawing(state, bottom).as_bytes(),
-                )?;
-            }
-        }
-        for (flag, stage, file) in [
-            (
-                AssemblyOutput::FabricationTestpoints,
-                crate::testpoints::Stage::Fabrication,
-                "fabrication-testpoints.csv",
-            ),
-            (
-                AssemblyOutput::AssemblyTestpoints,
-                crate::testpoints::Stage::Assembly,
-                "assembly-testpoints.csv",
-            ),
-        ] {
-            if state.output_job.assembly_enabled(flag) {
-                add(file, crate::testpoints::report(state, stage).as_bytes())?;
-            }
-        }
-        use eda_model::project::FabricationOutput as F;
-        let enabled = |f| state.output_job.fabrication_enabled(f);
-        if [
-            F::DrillDrawingTop,
-            F::DrillDrawingBottom,
-            F::DrillGuide,
-            F::DrillCoordinates,
-        ]
-        .into_iter()
-        .any(enabled)
-        {
-            let plot = crate::drill_drawing::Plot::new(state)?;
-            for (key, file, bottom, guide) in [
-                (F::DrillDrawingTop, "drill-drawing-top.svg", false, false),
-                (
-                    F::DrillDrawingBottom,
-                    "drill-drawing-bottom.svg",
-                    true,
-                    false,
-                ),
-                (F::DrillGuide, "drill-guide.svg", false, true),
-            ] {
-                if enabled(key) {
-                    add(file, plot.svg(bottom, guide).as_bytes())?;
-                }
-            }
-            if enabled(F::DrillCoordinates) {
-                add("drill-coordinates.csv", plot.coordinates().as_bytes())?;
-            }
-        }
-        if enabled(F::TestCoverage) {
-            add(
-                "testpoint-coverage.csv",
-                crate::testpoints::coverage_report(state).as_bytes(),
-            )?;
-        }
-        if enabled(F::IpcNetlist) {
-            add(
-                "electrical-test.ipc",
-                crate::ipc_netlist::generate(state)?.as_bytes(),
-            )?;
-        }
-        if state.output_job.drill_enabled {
-            let tools = board_drills(state)?;
-            let paths = slot_paths(state, &art)?;
-            for (name, holes) in &tools {
-                if !holes.is_empty() {
-                    add(
-                        &format!("{name}.drl"),
-                        &drill((*name == "plated").then_some(&paths), holes)?,
-                    )?;
-                }
-            }
-            if tools.iter().any(|(_, holes)| !holes.is_empty()) {
-                add("drill-report.csv", tool_report(&tools)?.as_bytes())?;
-            }
-        }
-        if !state.pcb.board.stack.is_empty() && !state.output_job.gerber_layers.is_empty() {
-            let mut table =
-                String::from("Layer,Plot,Copper (um),Dielectric below (um),Dk,Material,Name\r\n");
-            for (i, r) in state.pcb.board.stack.iter().enumerate() {
-                table.push_str(&format!(
-                    "L{},{},{},{},{},\"{}\",\"{}\"\r\n",
-                    i + 1,
-                    r.layer.gerber(),
-                    r.copper_um,
-                    r.dielectric_um,
-                    r.dk_milli as f64 / 1000.,
-                    r.material.replace('"', "\"\""),
-                    r.name.replace('"', "\"\"")
-                ));
-            }
-            add("stackup.csv", table.as_bytes())?;
-        }
-        let findings = if state.output_job.drc_enabled {
-            drc(state)
-        } else {
-            Vec::new()
-        };
         let mut document_revisions = BTreeMap::from([
             (state.schematic.id.to_string(), state.schematic.revision),
             (state.pcb.id.to_string(), state.pcb.revision),
@@ -897,7 +824,8 @@ pub fn generate(
             (state.footprints.id.to_string(), state.footprints.revision),
             (state.output_job.id.to_string(), state.output_job.revision),
         ]);
-        if let Ok(book) = crate::publishing::Book::read(state)
+        if order.contains(&G::Pdf)
+            && let Ok(book) = crate::publishing::Book::read(state)
             && book.drawing_pdf
         {
             document_revisions.extend(
@@ -910,20 +838,213 @@ pub fn generate(
         }
         // A consolidated base-job BOM also consumes all manifest-owned populations.
         if variant.is_none()
+            && order.contains(&G::Consolidated)
             && state
                 .output_job
                 .assembly_enabled(AssemblyOutput::ConsolidatedBom)
         {
             document_revisions.insert(state.manifest.id.to_string(), state.manifest.revision);
         }
-        if state.output_job.drc_enabled {
-            let report = serde_json::json!({ "project_revision": revision, "document_revisions": document_revisions, "findings": findings });
-            add("drc.json", &serde_json::to_vec_pretty(&report)?)?;
+
+        let mut passed = true;
+        for &generator in &order {
+            if let Some(v) = variant
+                && (matches!(generator, G::PickPlace | G::Drawings)
+                    || (generator == G::Gerber
+                        && v.vary_paste
+                        && job.gerber_layers.iter().any(|l| l.ends_with("_paste"))))
+            {
+                let problems = crate::variants::placement_problems(state, v);
+                if !problems.is_empty() {
+                    return Err(ExportError::Variant(format!(
+                        "Update PCB before generating assembly outputs: {}",
+                        problems.join(", ")
+                    )));
+                }
+            }
+            match generator {
+                G::Gerber => {
+                    if job.gerber_layers.is_empty() {
+                        return Err(ExportError::Layout("Configure at least one Gerber layer"));
+                    }
+                    if state
+                        .output_job
+                        .gerber_layers
+                        .iter()
+                        .filter_map(|l| eda_model::Layer::from_plot(l))
+                        .any(|l| l.bit() & state.pcb.board.mask() == 0)
+                        || !eda_model::OutputJob::valid_layers(&state.output_job.gerber_layers)
+                    {
+                        return Err(ExportError::InvalidLayers);
+                    }
+                    let art = crate::artwork::placed(state);
+                    for layer in &state.output_job.gerber_layers {
+                        let items = plot_items(state, layer, &art)?;
+                        add(&format!("{layer}.gbr"), &gerber(&items, layer)?)?;
+                    }
+                    if !state.pcb.board.stack.is_empty()
+                        && !state.output_job.gerber_layers.is_empty()
+                    {
+                        let mut table = String::from(
+                            "Layer,Plot,Copper (um),Dielectric below (um),Dk,Material,Name\r\n",
+                        );
+                        for (i, r) in state.pcb.board.stack.iter().enumerate() {
+                            table.push_str(&format!(
+                                "L{},{},{},{},{},\"{}\",\"{}\"\r\n",
+                                i + 1,
+                                r.layer.gerber(),
+                                r.copper_um,
+                                r.dielectric_um,
+                                r.dk_milli as f64 / 1000.,
+                                r.material.replace('"', "\"\""),
+                                r.name.replace('"', "\"\"")
+                            ));
+                        }
+                        add("stackup.csv", table.as_bytes())?;
+                    }
+                }
+                G::Pdf => {
+                    if job.layout.is_some()
+                        && !crate::publishing::Book::read(state)
+                            .map_err(|e| ExportError::Documentation(e.to_string()))?
+                            .has_outputs()
+                    {
+                        return Err(ExportError::Layout(
+                            "Choose PDF members in Documentation Outputs",
+                        ));
+                    }
+                    for (file, bytes) in crate::publishing::job_files(state)
+                        .map_err(|e| ExportError::Documentation(e.to_string()))?
+                    {
+                        add(&file, &bytes)?;
+                    }
+                }
+                G::Drill => {
+                    let art = crate::artwork::placed(state);
+                    let tools = board_drills(state)?;
+                    let paths = slot_paths(state, &art)?;
+                    for (name, holes) in &tools {
+                        if !holes.is_empty() {
+                            add(
+                                &format!("{name}.drl"),
+                                &drill((*name == "plated").then_some(&paths), holes)?,
+                            )?;
+                        }
+                    }
+                    if tools.iter().any(|(_, holes)| !holes.is_empty()) {
+                        add("drill-report.csv", tool_report(&tools)?.as_bytes())?;
+                    }
+                }
+                G::Fabrication => {
+                    if !crate::outputs::FAB
+                        .iter()
+                        .any(|k| job.fabrication_enabled(*k))
+                    {
+                        return Err(ExportError::Layout("Choose fabrication group members"));
+                    }
+                    use eda_model::project::FabricationOutput as F;
+                    let enabled = |f| state.output_job.fabrication_enabled(f);
+                    if [
+                        F::DrillDrawingTop,
+                        F::DrillDrawingBottom,
+                        F::DrillGuide,
+                        F::DrillCoordinates,
+                    ]
+                    .into_iter()
+                    .any(enabled)
+                    {
+                        let plot = crate::drill_drawing::Plot::new(state)?;
+                        for (key, file, bottom, guide) in [
+                            (F::DrillDrawingTop, "drill-drawing-top.svg", false, false),
+                            (
+                                F::DrillDrawingBottom,
+                                "drill-drawing-bottom.svg",
+                                true,
+                                false,
+                            ),
+                            (F::DrillGuide, "drill-guide.svg", false, true),
+                        ] {
+                            if enabled(key) {
+                                add(file, plot.svg(bottom, guide).as_bytes())?;
+                            }
+                        }
+                        if enabled(F::DrillCoordinates) {
+                            add("drill-coordinates.csv", plot.coordinates().as_bytes())?;
+                        }
+                    }
+                    if enabled(F::TestCoverage) {
+                        add(
+                            "testpoint-coverage.csv",
+                            crate::testpoints::coverage_report(state).as_bytes(),
+                        )?;
+                    }
+                    if enabled(F::IpcNetlist) {
+                        add(
+                            "electrical-test.ipc",
+                            crate::ipc_netlist::generate(state)?.as_bytes(),
+                        )?;
+                    }
+                }
+                G::PickPlace => {
+                    add(
+                        "pick-place.csv",
+                        crate::assembly::pick_place(state).as_bytes(),
+                    )?;
+                }
+                G::Bom => {
+                    add(
+                        "bill-of-materials.csv",
+                        crate::assembly::bom_csv(state).as_bytes(),
+                    )?;
+                }
+                G::Consolidated => {
+                    add(
+                        "consolidated-bom.csv",
+                        crate::variants::consolidated_bom(state).as_bytes(),
+                    )?;
+                }
+                G::Variants => {
+                    add(
+                        "variant-report.html",
+                        crate::variants::detail_report(state, variant).as_bytes(),
+                    )?;
+                }
+                G::Drawings => {
+                    for (bottom, file) in
+                        [(false, "assembly-top.svg"), (true, "assembly-bottom.svg")]
+                    {
+                        add(
+                            file,
+                            crate::assembly_drawing::drawing(state, bottom).as_bytes(),
+                        )?;
+                    }
+                }
+                G::FabTests => add(
+                    "fabrication-testpoints.csv",
+                    crate::testpoints::report(state, crate::testpoints::Stage::Fabrication)
+                        .as_bytes(),
+                )?,
+                G::AssemblyTests => add(
+                    "assembly-testpoints.csv",
+                    crate::testpoints::report(state, crate::testpoints::Stage::Assembly).as_bytes(),
+                )?,
+                G::Drc => {
+                    let findings = drc(state);
+                    passed = findings.is_empty();
+                    let report = serde_json::json!({ "project_revision": revision, "document_revisions": document_revisions, "findings": findings });
+                    add("drc.json", &serde_json::to_vec_pretty(&report)?)?;
+                }
+            }
+        }
+        if container.is_some() && files.is_empty() {
+            return Err(ExportError::Layout(
+                "NC Drill found no holes. Add drilled features or enable another output.",
+            ));
         }
         files.sort_by(|a, b| a.path.cmp(&b.path));
-        let validation_status = if !state.output_job.drc_enabled {
+        let validation_status = if !order.contains(&G::Drc) {
             "not_checked"
-        } else if findings.is_empty() {
+        } else if passed {
             "passed"
         } else {
             "validation_failed"
@@ -932,7 +1053,8 @@ pub fn generate(
             project_id: state.manifest.id,
             project_revision: revision,
             document_revisions,
-            job_id: state.output_job.id,
+            job_id: profile.id,
+            container,
             assembly_variant: state.output_job.variant_id.zip(variant).map(|(id, v)| {
                 ReleasedVariant {
                     id,
@@ -949,10 +1071,18 @@ pub fn generate(
     })();
     match operation {
         Ok(manifest) => {
-            if destination.exists() {
-                fs::remove_dir(destination)?;
+            let publish = || -> Result<(), ExportError> {
+                reject_links(destination)?;
+                if destination.exists() {
+                    fs::remove_dir(destination)?;
+                }
+                fs::rename(&temp, destination)?;
+                Ok(())
+            };
+            if let Err(e) = publish() {
+                let _ = fs::remove_dir_all(&temp);
+                return Err(e);
             }
-            fs::rename(&temp, destination)?;
             Ok(manifest)
         }
         Err(error) => {

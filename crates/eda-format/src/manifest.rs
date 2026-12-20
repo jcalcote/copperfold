@@ -381,9 +381,20 @@ pub fn parse_output_job(source: &str) -> Result<OutputJob, FormatError> {
         ],
     )?;
     only_keys(&drc, &["enabled", "report_format"])?;
-    if get_u64(&job, "format_version")? != 1 {
-        return Err(FormatError::UnsupportedVersion);
-    }
+    let layout = match get_u64(&job, "format_version")? {
+        1 => None,
+        2 => {
+            let section = sections
+                .remove("layout")
+                .ok_or_else(|| FormatError::Invalid("Missing output layout".into()))?;
+            only_keys(&section, &["jobs"])?;
+            Some(
+                serde_json::from_str(&get_string(&section, "jobs")?)
+                    .map_err(|e| FormatError::Invalid(format!("Invalid output layout: {e}")))?,
+            )
+        }
+        _ => return Err(FormatError::UnsupportedVersion),
+    };
     let valid_profile = get_u64(&gerber, "enabled")? == 1
         && get_string(&gerber, "units")? == "mm"
         && get_string(&gerber, "precision")? == "4.3"
@@ -395,6 +406,9 @@ pub fn parse_output_job(source: &str) -> Result<OutputJob, FormatError> {
         && get_string(&drc, "report_format")? == "json";
     if !valid_profile {
         return Err(FormatError::Invalid("output profile".into()));
+    }
+    if get_u64(&drill, "enabled")? > 1 || get_u64(&drc, "enabled")? > 1 {
+        return Err(FormatError::Invalid("Expected enabled = 0 or 1".into()));
     }
     let drill_enabled = get_u64(&drill, "enabled")? == 1;
     let drc_enabled = get_u64(&drc, "enabled")? == 1;
@@ -424,7 +438,8 @@ pub fn parse_output_job(source: &str) -> Result<OutputJob, FormatError> {
     {
         sections.remove("extension.assembly");
     }
-    Ok(OutputJob {
+    let job = OutputJob {
+        layout,
         variant_id,
         id: get_id(&job, "id")?,
         revision: get_u64(&job, "document_revision")?,
@@ -433,7 +448,10 @@ pub fn parse_output_job(source: &str) -> Result<OutputJob, FormatError> {
         drill_enabled,
         drc_enabled,
         extensions: sections,
-    })
+    };
+    job.check_layout()
+        .map_err(|s| FormatError::Invalid(s.into()))?;
+    Ok(job)
 }
 
 pub fn write_output_job(job: &OutputJob) -> Result<String, FormatError> {
@@ -441,6 +459,14 @@ pub fn write_output_job(job: &OutputJob) -> Result<String, FormatError> {
         return Err(FormatError::Invalid("Gerber layer list".into()));
     }
     let mut sections = job.extensions.clone();
+    job.check_layout()
+        .map_err(|s| FormatError::Invalid(s.into()))?;
+    if let Some(layout) = &job.layout {
+        sections.insert(
+            "layout".into(),
+            BTreeMap::from([("jobs".into(), q(&serde_json::to_string(layout).unwrap()))]),
+        );
+    }
     if let Some(id) = job.variant_id {
         sections
             .entry("extension.assembly".into())
@@ -450,7 +476,10 @@ pub fn write_output_job(job: &OutputJob) -> Result<String, FormatError> {
     sections.insert(
         "job".into(),
         BTreeMap::from([
-            ("format_version".into(), "1".into()),
+            (
+                "format_version".into(),
+                if job.layout.is_some() { "2" } else { "1" }.into(),
+            ),
             ("id".into(), q(&job.id.to_string())),
             ("document_revision".into(), job.revision.to_string()),
             ("name".into(), q(&job.name)),

@@ -117,3 +117,9 @@ In **Design → Mounting Holes…**, select a hole, choose **Top** and **Bottom*
 ### Board primitives · 2026-12-16
 
 See [direct PCB placement](pcb-primitives.md). Enable mechanical_1 explicitly to plot mechanical strokes, annotations and dimensions independently. Board outlines include internal routed profiles. Free plated pads share the plated drill file. Surface paste, mask windows and overlay strings use their respective side-specific job outputs. Recheck board profile closure and polarity after adding physical voids.
+
+### Version 2 job layouts · 2026-12-20
+
+The [named job editor](output-containers.md) upgrades the document on the first layout edit. Version 1 retains its flat generation path, serialization and manifest. Version 2 adds a required `[layout]` section with `jobs` as JSON encoded in a quoted string. Its active profile identifies the logical job, added generators and selected folder. Existing top-level settings belong to this job. Inactive profiles carry their settings without nested layouts. All share the native document UUID, revision and save boundary. Each folder has a UUID, name, child and ordered generator links. Paths accept a single portable ASCII child (letters, digits, spaces, dots, hyphen, underscore, up to 120 bytes) or blank for root. Device names, trailing dots, outer whitespace and the reserved `revision-` prefix are unavailable. Reruns use a fresh revision directory inside the selected folder.
+
+The configured manifest records the logical `job_id`, full settings hash and a `container` with selected ID, names, actual relative directory and ordered sequence. The document revision map retains the native file identity. File entries remain sorted. The [MCP examples](mcp.md#named-jobs-and-output-folders--2026-12-20) cover job selection and editing.

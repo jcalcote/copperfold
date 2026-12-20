@@ -105,6 +105,7 @@ fn empty_project() -> (ProjectState, Id, Id) {
         },
         drawings: Default::default(),
         output_job: OutputJob {
+            layout: None,
             variant_id: None,
             id: Id::new_v4(),
             revision: 0,

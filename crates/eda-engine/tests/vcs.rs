@@ -343,3 +343,84 @@ fn rename_commits_both_paths_and_manifest_without_staging_unrelated_work() {
     assert_eq!(bytes, fs::read(root.join("Controller B.edapcb")).unwrap());
     assert_eq!(load_project(&p).unwrap(), *e.snapshot());
 }
+
+#[test]
+fn tagged_release_requires_the_selected_folder_to_pass() {
+    use eda_engine::{Command::EditOutputs, outputs::Edit::*};
+    use eda_model::outputs::Generator::*;
+    for (name, links, broken, ok) in [
+        (
+            "Complete",
+            vec![Gerber, Drill, Bom, PickPlace, Drc],
+            false,
+            true,
+        ),
+        (
+            "Unchecked",
+            vec![Gerber, Drill, Bom, PickPlace],
+            false,
+            false,
+        ),
+        ("Assembly", vec![Bom, PickPlace], false, false),
+        (
+            "Broken",
+            vec![Gerber, Drill, Bom, PickPlace, Drc],
+            true,
+            false,
+        ),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let path = setup(d.path());
+        let mut e = Engine::new(load_project(&path).unwrap());
+        for edit in [
+            AddFolder {
+                name: name.into(),
+                child: name.into(),
+            },
+            SetLinks { links },
+        ] {
+            e.execute(e.revision(), EditOutputs { edit }).unwrap();
+        }
+        let mut s = e.snapshot().clone();
+        if broken {
+            s.pcb.tracks.clear();
+        }
+        let out = d.path().join("direct");
+        let status = eda_engine::export::generate(&s, e.revision(), &out)
+            .unwrap()
+            .validation_status;
+        assert_eq!(
+            status,
+            if ok {
+                "passed"
+            } else if broken {
+                "validation_failed"
+            } else {
+                "not_checked"
+            }
+        );
+        fs::remove_dir_all(out).unwrap();
+        save_all(&path, &s).unwrap();
+        let mut e = Engine::new(load_project(&path).unwrap());
+        run(&path, &mut e, Action::Commit(name.into()));
+        run(&path, &mut e, Action::Tag("A".into()));
+        let repo = Repo::new(&path);
+        let dest = d.path().join("release");
+        let stamp = repo.status(e.snapshot()).unwrap().stamp;
+        let result = repo.run(
+            Action::Release {
+                tag: "A".into(),
+                destination: dest.clone(),
+            },
+            &mut e,
+            &stamp,
+            false,
+            Origin::Desktop,
+        );
+        assert_eq!(result.is_ok(), ok, "{name}: {:?}", result.err());
+        assert_eq!(dest.exists(), ok);
+        if ok {
+            assert!(dest.join("Outputs/Complete/drc.json").is_file());
+        }
+    }
+}

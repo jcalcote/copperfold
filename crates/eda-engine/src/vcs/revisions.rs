@@ -99,7 +99,27 @@ impl Repo<'_> {
                     .all(|key| job.gerber_layers.iter().any(|name| name == key)),
             "Enable top and bottom copper, board outline, drill, BOM and pick and place in the Output Job, then commit and tag"
         );
+        if let Some(l) = &job.layout {
+            use eda_model::outputs::Generator as G;
+            let f = l.active.folder().context("Missing output folder")?;
+            ensure!(
+                [G::Gerber, G::Drill, G::Drc, G::Bom, G::PickPlace]
+                    .iter()
+                    .all(|g| f.links.contains(g))
+                    && state
+                        .pcb
+                        .board
+                        .layers()
+                        .iter()
+                        .all(|layer| job.gerber_layers.contains(&layer.gerber())),
+                "Link all physical copper, outline, drill, DRC, BOM and placement in the selected folder"
+            );
+        }
         let manifest = crate::export::generate(&state, revision, &root.join("Outputs"))?;
+        ensure!(
+            job.layout.is_none() || manifest.validation_status == "passed",
+            "Selected folder must pass DRC"
+        );
         let mut sources = BTreeMap::new();
         for name in files(&state, self.path)? {
             sources.insert(

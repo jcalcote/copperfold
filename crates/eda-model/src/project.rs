@@ -72,7 +72,10 @@ pub struct Constraint {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct OutputJob {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layout: Option<crate::outputs::Layout>,
     pub id: Id,
     pub revision: u64,
     pub name: String,

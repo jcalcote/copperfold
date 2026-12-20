@@ -330,6 +330,16 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
     if tool == "eda.arrange_components" {
         properties.insert("arrangement".into(),json!({"type":"object","required":["document_id","component_ids","reference","horizontal","vertical","grid","drag_copper"],"properties":{"document_id":{"type":"string"},"component_ids":{"type":"array","items":{"type":"string"}},"reference":{"type":["string","null"]},"horizontal":{"enum":["unchanged","minimum","center","maximum","space","grid"]},"vertical":{"enum":["unchanged","minimum","center","maximum","space","grid"]},"grid":{"type":"integer","minimum":1},"drag_copper":{"type":"boolean"}}}));
     }
+    if tool == "eda.outputs_edit" {
+        let generator = json!({"enum":eda_model::outputs::Generator::ALL});
+        properties.insert("edit".into(),json!({"type":"object","oneOf":[
+ {"required":["action","name"],"properties":{"action":{"enum":["add_job","duplicate_job","rename_job"]},"name":{"type":"string"}}},
+ {"required":["action","id"],"properties":{"action":{"enum":["select_job","delete_job","select_folder","delete_folder"]},"id":{"type":"string","format":"uuid"}}},
+ {"required":["action","name","child"],"properties":{"action":{"enum":["add_folder","duplicate_folder","change_folder"]},"name":{"type":"string"},"child":{"type":"string","description":"Portable single subfolder or empty for root"}}},
+ {"required":["action","generator"],"properties":{"action":{"const":"add"},"generator":generator}},
+ {"required":["action","links"],"properties":{"action":{"const":"set_links"},"links":{"type":"array","uniqueItems":true,"items":generator}}}
+ ]}));
+    }
     if tool == "eda.outputs_set_fabrication" {
         properties.insert("output".into(),json!({"enum":["drill_drawing_top","drill_drawing_bottom","drill_guide","drill_coordinates","drill_imperial","drill_true_size","hide_plated","hide_nonplated","test_coverage","ipc_netlist","omit_unconnected"]}));
     }
@@ -827,6 +837,8 @@ fn definitions() -> Vec<Tool> {
         ("eda.documentation_get","Read print profiles, drawing documents, a suggested linked layout, feature IDs for dimensions, allowed kinds, and stale state.",vec![]),
         ("eda.documentation_set","Replace the complete documentation book in the Output Job. Preserve other drawings. Use refresh true after reviewing board edits.",vec!["expected_revision","book"]),
         ("eda.documentation_pdf","Publish schematics, pcb or drawings from the expected snapshot to a new .pdf file. Refuses stale drawing sources and broken references.",vec!["expected_revision","source","destination"]),
+        ("eda.outputs_get","Read active profile, ordered folder links, job settings and inactive jobs.",vec![]),
+        ("eda.outputs_edit","Edit the selected job or folder. Add rows before setting ordered links. Delete requires the selected ID.",vec!["expected_revision","edit"]),
         ("eda.outputs_set", "Configure first-slice Gerber layers, drill, and DRC report with expected_revision.", vec!["expected_revision", "gerber_layers", "drill_enabled", "drc_enabled"]),
         ("eda.outputs_generate", "Generate Gerber, drill, DRC, and revision manifest into destination at expected_revision.", vec!["expected_revision", "destination"]),
     ].into_iter().map(|(name, description, required)| Tool::new(name, description, schema(name, &required))).collect()
@@ -1211,6 +1223,11 @@ impl EdaMcp {
                 if args.get("refresh").and_then(Value::as_bool)==Some(true){for d in &mut next.documents{d.refresh(&s);}}
                 self.client.execute(expected,Command::SetDocumentation{book:json!(next)})
             }
+            "eda.outputs_get"=>{
+ let snapshot=self.client.request(Operation::Snapshot).map_err(|e|e.to_string())?;
+ let s:eda_model::ProjectState=serde_json::from_value(snapshot.result.ok_or("No project")?).map_err(|e|e.to_string())?;
+ return Ok(CallToolResult::structured(json!({"project_revision":snapshot.project_revision,"active":eda_engine::outputs::profile(&s),"job":s.output_job})));
+ }
             "eda.outputs_generate" => {
                 let checked_revision = arg_revision(&mut args)?;
                 let path = args.get("destination").and_then(Value::as_str).ok_or("missing destination")?;
@@ -1326,6 +1343,7 @@ impl EdaMcp {
                     "eda.schematic_place_net_label" => "place_net_label",
                     "eda.constraints_remove" => "remove_constraint",
                     "eda.constraints_set" => "set_constraint",
+                    "eda.outputs_edit"=>"edit_outputs",
                     "eda.outputs_set" => "set_output_job",
                     "eda.pcb_slide_track_segment" => "slide_track_segment",
                     "eda.pcb_deform_route_corner" => "deform_route_corner",
