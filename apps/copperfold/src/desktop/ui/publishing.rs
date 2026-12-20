@@ -7,6 +7,7 @@ use eda_engine::publishing::{
 };
 use egui::{DragValue, Ui};
 mod annotation;
+mod captions;
 mod draftsman;
 mod printer;
 mod properties;
@@ -57,6 +58,7 @@ pub(super) struct Editor {
     refreshing: Option<Job<String>>,
     output: Option<Job<String>>,
     grid_dialog: Option<f64>,
+    captions: captions::Selection,
     title_selection: Option<eda_model::Id>,
     title_drag: Option<pubdoc::ViewTitle>,
     drag: Option<[f64; 2]>,
@@ -79,6 +81,7 @@ pub(super) struct Editor {
 struct Preview {
     sheet: Option<Arc<DrawingSheet>>,
     titles: Arc<std::collections::HashMap<eda_model::Id, pubdoc::TitleGeometry>>,
+    captions: Arc<Vec<pubdoc::CaptionGeometry>>,
     labels: Arc<rendering::Labels>,
     board_extents: Arc<std::collections::HashMap<eda_model::Id, [[f64; 2]; 2]>>,
     annotations: Arc<std::collections::HashMap<eda_model::Id, pubdoc::Annotation>>,
@@ -112,6 +115,7 @@ impl DesktopApp {
             selected: None,
             renderer: Renderer::default(),
             grid_dialog: None,
+            captions: Default::default(),
             title_selection: None,
             title_drag: None,
             drag: None,
@@ -480,6 +484,7 @@ impl Editor {
         });
     }
     fn clear_selection(&mut self) {
+        self.captions = Default::default();
         self.title_drag = None;
         self.title_selection = None;
         self.pick = None;
@@ -517,7 +522,7 @@ impl Editor {
             &self.source,
             content,
             index,
-            self.drag.is_some(),
+            self.drag.is_some() || self.captions.dragging,
             &mut self.features,
         ) else {
             ui.set_min_size(size);
@@ -569,6 +574,14 @@ impl Editor {
                             o.at = at;
                         }
                     }
+                    self.captions.paint(
+                        ui,
+                        &r,
+                        &c,
+                        &mut self.book.documents[self.doc].sheets[self.index],
+                        z,
+                        grid,
+                    );
                     let title_rect = |o: &Object| {
                         let title = c.titles.get(&o.id)?;
                         let [min, max] = title.bounds.map(screen);
@@ -730,6 +743,21 @@ impl Editor {
                         let title = sh.items.iter().rposition(|o| {
                             title_rect(o).is_some_and(|b| b.expand(2.).contains(pos))
                         });
+                        self.title_selection = None;
+                        if title.is_none()
+                            && label.is_none()
+                            && let Some(view) = self.captions.pick(
+                                &c,
+                                pos,
+                                screen,
+                                r.drag_started(),
+                                ui.input(|i| i.modifiers),
+                            )
+                        {
+                            self.selected = sh.items.iter().position(|o| o.id == view);
+                            return;
+                        }
+                        self.captions = Default::default();
                         self.title_selection = title.map(|i| sh.items[i].id);
                         self.selected = title
                             .or(label)
@@ -766,7 +794,9 @@ impl Editor {
                                 });
                         }
                     }
-                    if let Some(o) = self.selected.and_then(|i| sh.items.get_mut(i)) {
+                    if let Some(o) = self.selected.and_then(|i| sh.items.get_mut(i))
+                        && !self.captions.active(o)
+                    {
                         let stroke = egui::Stroke::new(1.6, Color32::from_rgb(16, 133, 210));
                         if let Some(a) = c.annotations.get(&o.id)
                             && !c.labels.contains_key(&o.id)

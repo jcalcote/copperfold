@@ -216,6 +216,10 @@ impl DesktopApp {
         if e.grid_dialog.is_some() {
             return;
         }
+        if ui.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::Tab)) {
+            ui.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
+            e.captions.cycle = true;
+        }
         let grid = &mut e.book.documents[e.doc].grid;
         if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::G)) {
             e.grid_dialog = Some(grid.spacing());
@@ -239,7 +243,9 @@ impl DesktopApp {
             && let Some(i) = e.selected
         {
             let items = &mut e.book.documents[e.doc].sheets[e.index].items;
-            if e.title_selection == Some(items[i].id) {
+            if e.captions.active(&items[i]) {
+                e.captions.hide(&mut items[i]);
+            } else if e.title_selection == Some(items[i].id) {
                 items[i].title.hidden = true;
             } else {
                 items.remove(i);
@@ -318,7 +324,11 @@ impl DesktopApp {
             egui::Label::new(format!(
                 "Grid {} mm · Snap {status}   {}",
                 grid.spacing(),
-                e.prompt()
+                if e.captions.dragging {
+                    "Space rotates · Esc cancels".into()
+                } else {
+                    e.prompt()
+                }
             ))
             .truncate(),
         );
@@ -389,6 +399,13 @@ impl Editor {
         self.clear_selection();
     }
     pub(in crate::desktop::ui) fn view_menu(&mut self, ui: &mut Ui) {
+        if ui
+            .add(egui::Button::new("Select Overlapped").shortcut_text("Shift+Tab"))
+            .clicked()
+        {
+            self.captions.cycle = true;
+            ui.close();
+        }
         let grid = &mut self.book.documents[self.doc].grid;
         if ui
             .add(egui::Button::new("Set Grid Size…").shortcut_text("G"))

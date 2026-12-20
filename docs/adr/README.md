@@ -81,3 +81,4 @@ Each dated ADR records a decision, its reason, consequences, and the specificati
 | [0075](0075-feature-conformance.md) | Require a source inventory, lifecycle checks, independent review and tutorial evidence for major subsystems. |
 | [0076](0076-drawing-publication.md) | Resolve visible drawing references and check geometry and content before publication. |
 | [0077](0077-document-rename.md) | Preserve source identity and pending work across local and Git-managed renames. |
+| [0078](0078-drawing-labels.md) | Keep view titles and assembly captions local to the drawing while sharing print geometry. |

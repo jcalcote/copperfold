@@ -115,6 +115,7 @@ pub fn pdf(pages: &[Page]) -> Result<Vec<u8>> {
 pub(super) struct Frames {
     content: String,
     limits: Vec<(XY, XY, String)>,
+    captions: HashMap<Id, usize>,
     annotations: HashMap<usize, Id>,
 }
 impl Frames {
@@ -125,6 +126,18 @@ impl Frames {
         let id = self.limits.len();
         let _ = write!(self.content, r#"<g id="check{id}">{svg}</g>"#);
         self.limits.push((at, size, what));
+    }
+    pub fn caption(&mut self, page: &Page, start: usize) {
+        let i = page.captions.len() - 1;
+        let c = &page.captions[i];
+        self.captions.insert(c.image, i);
+        self.annotations.insert(self.limits.len(), c.image);
+        self.add(
+            &page.svg[start..],
+            [0., 0.],
+            page.size,
+            format!("Caption {}", c.name),
+        );
     }
     pub fn annotation(&mut self, o: &Object, svg: &str, size: XY) {
         self.annotations.insert(self.limits.len(), o.id);
@@ -163,7 +176,10 @@ impl Frames {
                     [label.left() as f64, label.top() as f64],
                     [label.right() as f64, label.bottom() as f64],
                 ];
-                let movable = if let Some(title) = page.titles.get_mut(&id) {
+                let movable = if let Some(&index) = self.captions.get(&id) {
+                    page.captions[index].bounds = bounds;
+                    true
+                } else if let Some(title) = page.titles.get_mut(&id) {
                     title.bounds = bounds;
                     // Manual titles use a start anchor. Convert centered and
                     // right-aligned titles to a left baseline on pickup.

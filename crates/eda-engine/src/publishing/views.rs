@@ -19,7 +19,13 @@ pub(super) fn placement(b: Board, o: &Object) -> (XY, f64) {
         z,
     )
 }
-pub(super) fn draw(p: &mut Page, s: &ProjectState, o: &Object) -> Result<()> {
+pub(super) fn draw(
+    p: &mut Page,
+    s: &ProjectState,
+    o: &Object,
+    frames: &mut pdf::Frames,
+    editor: bool,
+) -> Result<()> {
     let b = Board::new(s, o.bottom)?;
     let [x, y] = o.at;
     let [w, h] = o.size;
@@ -54,11 +60,12 @@ pub(super) fn draw(p: &mut Page, s: &ProjectState, o: &Object) -> Result<()> {
         r#"<svg x="{x}" y="{y}" width="{w}" height="{h}" overflow="hidden">"#
     );
     p.group([origin[0] - x, origin[1] - y], z);
+    let mut bodies = Default::default();
     let layers = match o.kind {
         Kind::Assembly => {
             p.group(b.origin.map(|v| -v), 1.);
             p.svg
-                .push_str(&crate::assembly_drawing::fragment(s, o.bottom));
+                .push_str(&crate::assembly_drawing::fragment(s, o.bottom, &mut bodies));
             p.end();
             vec![]
         }
@@ -93,6 +100,9 @@ pub(super) fn draw(p: &mut Page, s: &ProjectState, o: &Object) -> Result<()> {
     }
     p.end();
     p.svg.push_str("</svg>");
+    if o.kind == Kind::Assembly {
+        captions::draw(p, s, o, bodies, frames, editor)?;
+    }
     if o.kind == Kind::Detail {
         p.rect(o.at, o.size, INK, "none");
     }

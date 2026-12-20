@@ -11,6 +11,8 @@ mod dimensions;
 mod drills;
 mod tables;
 pub use dimensions::{Feature, Linear, features};
+mod captions;
+pub use captions::*;
 mod titles;
 pub use titles::*;
 mod views;
@@ -106,6 +108,7 @@ pub struct Annotation {
     pub lines: Vec<[XY; 2]>,
 }
 pub struct Page {
+    pub captions: Vec<CaptionGeometry>,
     pub titles: std::collections::HashMap<Id, TitleGeometry>,
     /// Printed board extent relative to the layout frame, in millimetres.
     pub board_extents: std::collections::HashMap<Id, [XY; 2]>,
@@ -128,6 +131,7 @@ impl Page {
             title,
             size,
             svg,
+            captions: vec![],
             titles: Default::default(),
             board_extents: Default::default(),
             annotations: Default::default(),

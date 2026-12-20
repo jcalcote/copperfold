@@ -1,5 +1,5 @@
 use super::*;
-fn pair(ui: &mut Ui, label: &str, v: &mut [f64; 2], min: f64) {
+pub(super) fn pair(ui: &mut Ui, label: &str, v: &mut [f64; 2], min: f64) {
     ui.horizontal(|ui| {
         ui.label(label);
         for n in v {
@@ -216,14 +216,29 @@ impl Editor {
             paper(ui, &mut sh.size);
         });
         for (i, o) in sh.items.iter().enumerate() {
-            ui.selectable_value(
-                &mut self.selected,
-                Some(i),
-                format!("{}   {:?}", i + 1, o.kind),
-            );
+            if ui
+                .selectable_value(
+                    &mut self.selected,
+                    Some(i),
+                    format!("{}   {:?}", i + 1, o.kind),
+                )
+                .clicked()
+            {
+                self.captions = Default::default();
+                self.title_selection = None;
+            }
         }
         if let Some(i) = self.selected {
             ui.separator();
+            if sh.items[i].kind == Kind::Assembly {
+                self.captions.controls(ui, &mut sh.items[i], &self.source);
+            }
+            if self.captions.active(&sh.items[i]) {
+                if ui.button("Select assembly view").clicked() {
+                    self.captions = Default::default();
+                }
+                return;
+            }
             if ui.button("Delete object").clicked() {
                 sh.items.remove(i);
                 self.selected = None;

@@ -120,6 +120,7 @@ impl Content<'_> {
             let texture = ctx.load_texture("paper", img, egui::TextureOptions::LINEAR);
             let preview = Preview {
                 sheet,
+                captions: Arc::new(page.captions),
                 titles: Arc::new(page.titles),
                 labels: Arc::new(labels),
                 board_extents: Arc::new(page.board_extents),

@@ -624,3 +624,122 @@ fn view_titles_follow_visible_board_and_manual_offsets_in_editor_and_pdf() {
     let (page, labels) = d.editor_layers(&s, 0).unwrap();
     assert!(!labels.contains_key(&id) && !page.titles.contains_key(&id));
 }
+
+#[test]
+fn component_caption_override_is_view_local_and_survives_reopen() {
+    let mut s = routed();
+    let original = s.pcb.clone();
+    let c = s
+        .pcb
+        .components
+        .iter()
+        .find(|c| c.designator == "U2")
+        .unwrap()
+        .id;
+    let mut d = Drawing::new(&s, "Assembly");
+    let mut a = Object::new(Kind::Assembly, [10., 20.]);
+    a.size = [120., 100.];
+    let mut b = a.clone();
+    b.id = Id::new_v4();
+    b.at = [144., 20.];
+    a.captions.overrides.insert(
+        c,
+        CaptionStyle {
+            position: CaptionPosition::Manual,
+            rotation: 90,
+            offset: [8., -12.],
+            ..Default::default()
+        },
+    );
+    d.sheets[0].items = vec![a, b];
+    let (p, images) = d.editor_layers(&s, 0).unwrap();
+    let same: Vec<_> = p.captions.iter().filter(|v| v.component == c).collect();
+    assert_eq!(same.len(), 2);
+    let moved = same[0];
+    assert_eq!(moved.at, [moved.center[0] + 8., moved.center[1] - 12.]);
+    assert_eq!(moved.rotation, 90);
+    assert_eq!(same[1].rotation, 0);
+    assert!(images[&moved.image].pixels().iter().any(|p| p.alpha() > 0));
+    let mut e = Engine::new(s.clone());
+    let book = Book {
+        documents: vec![d.clone()],
+        ..Default::default()
+    };
+    e.execute(
+        e.revision(),
+        Command::SetDocumentation {
+            book: serde_json::json!(book),
+        },
+    )
+    .unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("demo.edaproj");
+    save_all(&path, e.snapshot()).unwrap();
+    let reopened = load_project(&path).unwrap();
+    assert_eq!(reopened.pcb, original);
+    let restored = Book::read(&reopened).unwrap();
+    let pages = restored.render(&reopened).unwrap();
+    assert_eq!(
+        pages[0]
+            .captions
+            .iter()
+            .find(|v| v.component == c)
+            .unwrap()
+            .bounds,
+        moved.bounds
+    );
+    assert!(pdf(&pages).unwrap().starts_with(b"%PDF"));
+    s.pcb
+        .components
+        .iter_mut()
+        .find(|v| v.id == c)
+        .unwrap()
+        .designator = "UX".into();
+    let p = d.render(&s, 0).unwrap();
+    assert!(
+        p.captions
+            .iter()
+            .any(|v| v.name == "UX" && v.rotation == 90)
+    );
+    assert!(
+        serde_json::from_slice::<Drawing>(&d.template().unwrap())
+            .unwrap()
+            .sheets[0]
+            .items[0]
+            .captions
+            .overrides
+            .is_empty()
+    );
+}
+
+#[test]
+fn component_caption_positions_and_silkscreen_source() {
+    let mut s = routed();
+    let c = &mut s.pcb.components[0];
+    c.rotation = 0;
+    let id = c.id;
+    c.legend = Some(eda_model::pcb::DesignatorStyle {
+        offset: Point::new(1000000, 2000000),
+        rotation: 90,
+        ..Default::default()
+    });
+    let mut d = Drawing::new(&s, "Assembly");
+    let mut view = Object::new(Kind::Assembly, [35., 40.]);
+    view.scale = Some(2.);
+    d.sheets[0].items.push(view);
+    for (pos, _) in CaptionPosition::OPTIONS {
+        d.sheets[0].items[0].captions.defaults.position = pos;
+        let p = d.render(&s, 0).unwrap();
+        let cap = p.captions.iter().find(|v| v.component == id).unwrap();
+        if pos == CaptionPosition::Assembly {
+            assert!(!cap.visible);
+            continue;
+        }
+        assert!(cap.visible && cap.bounds[1][0] > cap.bounds[0][0]);
+        if pos == CaptionPosition::Silkscreen {
+            assert_eq!(cap.rotation, 90);
+            assert!((cap.at[0] - cap.center[0] - 5.08).abs() < 1e-5);
+            assert!((cap.at[1] - cap.center[1] + 10.16).abs() < 1e-5);
+        }
+    }
+}

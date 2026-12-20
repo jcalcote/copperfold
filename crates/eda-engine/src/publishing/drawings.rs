@@ -141,6 +141,8 @@ impl Kind {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Object {
+    #[serde(default, skip_serializing_if = "Captions::is_default")]
+    pub captions: Captions,
     #[serde(default, skip_serializing_if = "ViewTitle::is_default")]
     pub title: ViewTitle,
     pub id: Id,
@@ -173,6 +175,7 @@ impl Object {
             _ => ([140., 100.], ""),
         };
         Self {
+            captions: Default::default(),
             title: ViewTitle::default(),
             id: Id::new_v4(),
             kind,
@@ -469,7 +472,7 @@ impl Drawing {
                     &mut frames,
                 )?;
             } else {
-                views::draw(&mut page, s, o)?;
+                views::draw(&mut page, s, o, &mut frames, labels.is_some())?;
             }
         }
         for o in sh.items.iter().filter(|o| o.kind.has_title()) {
@@ -517,7 +520,8 @@ impl Drawing {
             );
             for o in &sh.items {
                 ensure!(
-                    seen.insert(o.id)
+                    o.captions.valid()
+                        && seen.insert(o.id)
                         && o.at.iter().chain(&o.focus).all(|v| v.abs() <= 10000.)
                         && o.size.iter().all(|v| (1.0..=3000.).contains(v))
                         && o.scale.is_none_or(|v| (0.001..=100.).contains(&v))
@@ -606,6 +610,7 @@ impl Drawing {
             v.clear();
         }
         for o in d.sheets.iter_mut().flat_map(|s| &mut s.items) {
+            o.captions.overrides.clear();
             if o.kind == Kind::Revisions {
                 o.text.clear();
                 o.start = 0;

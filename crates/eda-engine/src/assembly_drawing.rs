@@ -9,12 +9,14 @@ use std::{collections::HashMap, fmt::Write};
 const MM: f64 = 0.00000254;
 
 pub fn drawing(state: &ProjectState, bottom: bool) -> String {
-    render(state, bottom, false)
+    render(state, bottom, None)
 }
-pub(crate) fn fragment(state: &ProjectState, bottom: bool) -> String {
-    render(state, bottom, true)
+pub(crate) type Bodies = HashMap<eda_model::Id, [[f64; 2]; 2]>;
+pub(crate) fn fragment(state: &ProjectState, bottom: bool, bodies: &mut Bodies) -> String {
+    render(state, bottom, Some(bodies))
 }
-fn render(state: &ProjectState, bottom: bool, fragment: bool) -> String {
+fn render(state: &ProjectState, bottom: bool, mut bodies: Option<&mut Bodies>) -> String {
+    let fragment = bodies.is_some();
     let outline = &state.pcb.board.outline;
     let xs = outline.iter().map(|p| p.x);
     let ys = outline.iter().map(|p| p.y);
@@ -216,6 +218,11 @@ fn render(state: &ProjectState, bottom: bool, fragment: bool) -> String {
         );
         if !fitted {
             writeln!(svg,"<path d=\"M{x0:.6} {y0:.6}L{x1:.6} {y1:.6}M{x0:.6} {y1:.6}L{x1:.6} {y0:.6}\" stroke=\"#b52231\" stroke-width=\"0.25\"/>").unwrap();
+        }
+        if let Some(map) = bodies.as_deref_mut() {
+            map.insert(p.id, [[x0, y0], [x1, y1]]);
+            svg.push_str("</g>");
+            continue;
         }
         writeln!(svg,"<text x=\"{x0:.6}\" y=\"{:.6}\" font-family=\"sans-serif\" font-size=\"1.1\">{designator}</text></g>",y0-0.25).unwrap();
     }
