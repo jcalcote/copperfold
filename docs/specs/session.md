@@ -47,3 +47,11 @@ Tests run these cases on Windows, macOS, and Linux with real processes and the p
 The owner returns modified document IDs from `DocumentStatus`. A close review submits `ResolveDocuments` with its observed project revision and disjoint arrays of dirty IDs to save and discard. The owner holds the project lock across validation, the selected save, and restoration. Cancel sends no operation. A disk error leaves pending discard choices unapplied. [Save-state decision](../adr/0010-document-save-state.md)
 
 During a contested visible open, the desktop confirms that the recorded owner answers a project query before attaching. If an exiting owner still holds the lock after its listener closes, the desktop retries normal lock acquisition for up to two seconds. On Linux the desktop smoke check holds the retiring lock through startup and verifies that a new visible session owns the saved board after release.
+
+### Document renaming
+
+PRJ-001, 2026-12-19. [Managing Project Documents](https://www.altium.com/documentation/altium-designer/managing-project-documents) describes Projects → right-click → Rename and case-only changes. [Hierarchical design](https://www.altium.com/documentation/altium-designer/schematic/multi-sheet-hierarchical-designs) separately describes updating all referring sheet symbols when renaming a child.
+
+Right-click a schematic, PCB or Output Job and choose Rename or History & Version Control → Rename. Edit the selected stem and press Enter or OK. Cancel, Escape and unchanged names leave the document alone. The session checks revision and external changes. Save new child files before renaming. A saved source changes on disk immediately. References use IDs, including repeated sheet instances. Logical sheet titles and designators remain independent. Use the same command to reverse the change. Embedded drawings change their title through the normal Output Job save and undo workflow.
+
+[ADR 0077](../adr/0077-document-rename.md) describes Git and filesystem limits. Review the deleted and added paths and manifest together under Commit. Nothing is automatically staged, committed or pushed. Project manifest renaming, child duplication and Workspace synchronization are outside this workflow.

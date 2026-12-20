@@ -1155,3 +1155,79 @@ pub fn recover_prior_copy(manifest: &Path, destination: &Path) -> Result<(), For
     }
     result
 }
+
+/// Make the new name durable before publishing the manifest. A crash may
+/// leave a second name, but never a manifest pointing at an absent file.
+pub fn rename_file(
+    manifest: &Path,
+    before: &ProjectState,
+    after: &ProjectState,
+    id: Id,
+) -> Result<Option<String>, FormatError> {
+    ensure_recovery_clear(manifest)?;
+    let root = manifest
+        .parent()
+        .ok_or_else(|| FormatError::Invalid("project folder".into()))?;
+    let resolve = |s: &ProjectState, existing| {
+        let doc = s
+            .manifest
+            .documents
+            .iter()
+            .find(|d| d.id == id)
+            .ok_or_else(|| FormatError::Invalid("missing document".into()))?;
+        document_path(root, doc, existing)
+    };
+    let old = resolve(before, true)?;
+    let new = resolve(after, false)?;
+    if old.is_symlink() || new.is_symlink() || !old.is_file() || old.parent() != new.parent() {
+        return Err(FormatError::Invalid(
+            "Rename requires a regular file in the same directory".into(),
+        ));
+    }
+    let alias = new.try_exists()?;
+    if alias {
+        // On case-insensitive volumes both spellings already resolve.
+        if !old
+            .to_string_lossy()
+            .eq_ignore_ascii_case(&new.to_string_lossy())
+            || fs::read_dir(old.parent().unwrap())?
+                .collect::<Result<Vec<_>, _>>()?
+                .iter()
+                .any(|entry| Some(entry.file_name().as_os_str()) == new.file_name())
+        {
+            return Err(FormatError::Invalid(
+                "A file with that name already exists".into(),
+            ));
+        }
+        fs::rename(&old, &new)?;
+    } else {
+        fs::hard_link(&old, &new)?;
+    }
+    let publish =
+        history::sync_parent(&new).and_then(|()| save_one(manifest, after, after.manifest.id));
+    if let Err(error) = publish {
+        // A late sync/pruning error may follow the actual manifest replacement.
+        let disk = parse_project(&fs::read_to_string(manifest)?)?;
+        if !disk
+            .documents
+            .iter()
+            .any(|d| d.id == id && root.join(&d.path) == new)
+        {
+            if alias {
+                fs::rename(&new, &old)?;
+            } else {
+                fs::remove_file(&new)?;
+            }
+            return Err(error);
+        }
+        return Ok(Some(format!(
+            "Renamed, but check project history and old filename: {error}"
+        )));
+    }
+    if !alias && let Err(e) = fs::remove_file(&old) {
+        return Ok(Some(format!("Renamed, but the old filename remains: {e}")));
+    }
+    Ok(history::sync_parent(&new)
+        .err()
+        .map(|e| format!("Renamed, but directory sync failed: {e}")))
+}

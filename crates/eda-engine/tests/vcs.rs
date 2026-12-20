@@ -310,3 +310,36 @@ fn coherent_eco_checkout_and_merge_from_another_branch() {
     .unwrap();
     assert!(e.dirty_documents().is_empty());
 }
+
+#[test]
+fn rename_commits_both_paths_and_manifest_without_staging_unrelated_work() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let p = setup(root);
+    let mut e = Engine::new(load_project(&p).unwrap());
+    run(&p, &mut e, Action::Commit("Initial".into()));
+    let id = e.snapshot().pcb.id;
+    let bytes = fs::read(root.join("power_io.edapcb")).unwrap();
+    fs::write(root.join("note"), "independent").unwrap();
+    git(root, &["add", "note"]);
+    fs::write(root.join(".git/info/exclude"), "ignored.edapcb\n").unwrap();
+    assert!(e.rename_document(&p, id, "ignored").is_err());
+    e.rename_document(&p, id, "Controller B").unwrap();
+    let s = Repo::new(&p).status(e.snapshot()).unwrap();
+    for name in ["Power IO.edaproj", "power_io.edapcb", "Controller B.edapcb"] {
+        assert!(s.files.contains_key(name), "{:?}", s.files);
+    }
+    assert!(
+        run(&p, &mut e, Action::Commit("Rename PCB".into()))
+            .status
+            .files
+            .is_empty()
+    );
+    assert_eq!(git(root, &["diff", "--cached", "--name-only"]), "note");
+    assert!(
+        git(root, &["diff", "--name-status", "-M", "HEAD~", "HEAD"])
+            .contains("R100\tpower_io.edapcb\tController B.edapcb")
+    );
+    assert_eq!(bytes, fs::read(root.join("Controller B.edapcb")).unwrap());
+    assert_eq!(load_project(&p).unwrap(), *e.snapshot());
+}

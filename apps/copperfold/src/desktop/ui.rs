@@ -6345,6 +6345,7 @@ impl eframe::App for DesktopApp {
             self.simulation.run = true;
         }
         self.simulation_window(ui.ctx());
+        self.rename_dialog(ui.ctx());
         self.close_dialog(ui.ctx());
         self.save_layout_dialog(ui.ctx());
         self.copper_dialog(ui.ctx());

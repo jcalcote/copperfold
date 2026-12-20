@@ -174,7 +174,7 @@ fn dispatch(
     }
     let saving = matches!(
         &request.operation,
-        Operation::SaveAll | Operation::SaveDocument { .. }
+        Operation::RenameDocument { .. } | Operation::SaveAll | Operation::SaveDocument { .. }
     ) || matches!(&request.operation,Operation::ResolveDocuments{save,..} if !save.is_empty());
     let changed = || {
         vcs::fingerprint(manifest_path, engine.saved_snapshot())
@@ -576,6 +576,30 @@ fn dispatch_editor(
                 );
             }
             Response::ok(request.request_id, engine.revision(), true)
+        }
+        Operation::RenameDocument {
+            document_id,
+            stem,
+            expected_revision,
+        } => {
+            if revision != expected_revision {
+                return Response::error(
+                    request.request_id,
+                    revision,
+                    "StaleRevision",
+                    "Project changed. Reopen Rename.",
+                );
+            }
+            match engine.rename_document(manifest_path, document_id, &stem) {
+                Ok(warning) => Response::ok(
+                    request.request_id,
+                    engine.revision(),
+                    serde_json::json!({"warning":warning}),
+                ),
+                Err(e) => {
+                    Response::error(request.request_id, revision, "RenameFailed", e.to_string())
+                }
+            }
         }
         Operation::SaveAll => {
             let dirty: Vec<_> = engine.dirty_documents().iter().copied().collect();

@@ -888,3 +888,79 @@ fn two_banks_four_drivers_revive_the_same_eight_channels() {
     );
     assert!(eco::propose(state, reopened.revision()).rows.is_empty());
 }
+
+#[test]
+fn rename_child_keeps_wiring_dirty_edits_and_history() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("power.edaproj");
+    let mut e = Engine::new(
+        load_project(
+            &Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../fixtures/power_io_routed/power_io.edaproj"),
+        )
+        .unwrap(),
+    );
+    let parent = e.snapshot().schematic.sheets[0].id;
+    run(
+        &mut e,
+        Command::AddChildSheet {
+            parent,
+            name: "IO".into(),
+            position: mm(30, 126),
+        },
+    );
+    let id = e
+        .snapshot()
+        .schematic
+        .sheets
+        .last()
+        .unwrap()
+        .file
+        .unwrap()
+        .0;
+    save_all(&path, e.snapshot()).unwrap();
+    e.mark_saved(&e.related_documents(&[id]));
+    let original = e.saved_snapshot().clone();
+    let tx = run(
+        &mut e,
+        Command::PlaceNetLabel {
+            sheet_id: parent,
+            name: "LOCAL".into(),
+            position: mm(20, 20),
+        },
+    )
+    .transaction_id
+    .unwrap();
+    let dirty = e.dirty_documents().clone();
+    let rev = e.revision();
+    std::fs::write(temp.path().join("taken.edasch"), "keep").unwrap();
+    for name in ["../unsafe", "CON", "power_io", "taken", ""] {
+        assert!(e.rename_document(&path, id, name).is_err());
+    }
+    assert_eq!(e.revision(), rev);
+    assert_eq!(
+        std::fs::read_to_string(temp.path().join("taken.edasch")).unwrap(),
+        "keep"
+    );
+    e.rename_document(&path, id, "Interface").unwrap();
+    assert_eq!(&dirty, e.dirty_documents());
+    assert!(!temp.path().join("IO.edasch").exists());
+    assert!(temp.path().join("Interface.edasch").is_file());
+    let reopened = load_project(&path).unwrap();
+    assert_eq!(reopened.schematic, original.schematic);
+    assert_eq!(
+        connectivity::compile(&reopened),
+        connectivity::compile(&original)
+    );
+    run(&mut e, Command::Undo { transaction_id: tx });
+    assert_eq!(
+        eda_format::manifest::write_project(&e.snapshot().manifest).unwrap(),
+        eda_format::manifest::write_project(&reopened.manifest).unwrap()
+    );
+    assert!(e.dirty_documents().is_empty());
+    run(&mut e, Command::Redo { transaction_id: tx });
+    assert_eq!(
+        eda_format::manifest::write_project(&e.snapshot().manifest).unwrap(),
+        eda_format::manifest::write_project(&reopened.manifest).unwrap()
+    );
+}

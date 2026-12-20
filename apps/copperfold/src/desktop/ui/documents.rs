@@ -17,7 +17,17 @@ struct CloseReview {
     error: Option<String>,
 }
 
+struct Rename {
+    tab: Tab,
+    revision: ProjectRevision,
+    stem: String,
+    suffix: String,
+    focus: bool,
+    error: String,
+}
+
 pub(super) struct Documents {
+    rename: Option<Rename>,
     pub full_schematic: Option<eda_model::Schematic>,
     pub hierarchy: super::hierarchy::HierarchyUi,
     pub tabs: Vec<Tab>,
@@ -38,6 +48,7 @@ impl Default for Documents {
             focus: Some(Tab::Schematic),
             selections: Default::default(),
             dirty: Default::default(),
+            rename: None,
             review: None,
             exiting: false,
             project_closed: false,
@@ -95,7 +106,37 @@ impl DesktopApp {
                 self.remove_drawing(i);
                 ui.close();
             }
-            ui.menu_button("History & Version Control", |ui| self.git.menu(ui));
+            let mut rename = ui.button("Rename…").clicked();
+            ui.menu_button("History & Version Control", |ui| {
+                if !matches!(tab, Tab::Drawing(_)) {
+                    rename |= ui.button("Rename…").clicked();
+                }
+                self.git.menu(ui);
+            });
+            if rename {
+                ui.close();
+                if self.flush_drawing()
+                    && let Some(revision) = self.revision
+                {
+                    let name = self.document_name(tab);
+                    let (stem, suffix) = if matches!(tab, Tab::Drawing(_)) {
+                        (name, String::new())
+                    } else if let Some((stem, ext)) = name.rsplit_once('.') {
+                        (stem.to_owned(), format!(".{ext}"))
+                    } else {
+                        return;
+                    };
+                    self.documents.rename = Some(Rename {
+                        tab,
+                        revision,
+                        stem,
+                        suffix,
+                        focus: true,
+                        error: String::new(),
+                    });
+                }
+            }
+
             if ui.button("Open").clicked() {
                 self.select_tab(tab);
                 ui.close();
@@ -111,6 +152,99 @@ impl DesktopApp {
                 ui.close();
             }
         });
+    }
+
+    pub(super) fn rename_dialog(&mut self, ctx: &egui::Context) {
+        let Some(mut edit) = self.documents.rename.take() else {
+            return;
+        };
+        let mut cancel = false;
+        let mut ok = false;
+        let response = surface::dialog(ctx, "rename document").show(ctx, |ui| {
+            ui.heading("Rename");
+            ui.label(self.document_name(edit.tab));
+            ui.horizontal(|ui| {
+                let field = ui.text_edit_singleline(&mut edit.stem);
+                if edit.focus {
+                    field.request_focus();
+                    if let Some(mut state) = egui::TextEdit::load_state(ctx, field.id) {
+                        state
+                            .cursor
+                            .set_char_range(Some(egui::text::CCursorRange::two(
+                                egui::text::CCursor::new(0),
+                                egui::text::CCursor::new(edit.stem.chars().count()),
+                            )));
+                        state.store(ctx, field.id);
+                    }
+                    edit.focus = false;
+                }
+                ui.label(&edit.suffix);
+            });
+            ui.small(if matches!(edit.tab, Tab::Drawing(_)) {
+                "Changes the drawing title in the Output Job."
+            } else {
+                "Renames the file on disk and updates the project immediately."
+            });
+            if !edit.error.is_empty() {
+                ui.colored_label(ui.visuals().error_fg_color, &edit.error);
+            }
+            ui.horizontal(|ui| {
+                ok = ui.button("OK").clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter));
+                cancel = ui.button("Cancel").clicked();
+            });
+        });
+        if cancel || response.should_close() {
+            return;
+        }
+        if ok {
+            match self.apply_rename(&edit) {
+                Ok(()) => return,
+                Err(e) => edit.error = e.to_string(),
+            }
+        }
+        self.documents.rename = Some(edit);
+    }
+
+    fn apply_rename(&mut self, edit: &Rename) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            self.revision == Some(edit.revision),
+            "Project changed. Reopen Rename."
+        );
+        let name = format!("{}{}", edit.stem, edit.suffix);
+        if self.document_name(edit.tab) == name {
+            return Ok(());
+        }
+        anyhow::ensure!(!edit.stem.trim().is_empty(), "Enter a name");
+        if let Tab::Drawing(i) = edit.tab {
+            let mut book = eda_engine::publishing::Book::read(self.state.as_ref().unwrap())?;
+            book.documents[i].title = name;
+            anyhow::ensure!(
+                self.execute_result(Command::SetDocumentation {
+                    book: serde_json::json!(book)
+                }),
+                "{}",
+                self.status
+            );
+        } else {
+            let document_id = self
+                .document_id(edit.tab)
+                .ok_or_else(|| anyhow::anyhow!("Document missing"))?;
+            let response = self.client.request(Operation::RenameDocument {
+                document_id,
+                expected_revision: edit.revision,
+                stem: edit.stem.clone(),
+            })?;
+            if let Some(message) = response.error_message {
+                anyhow::bail!(message);
+            }
+            self.git.refresh = true;
+            self.refresh();
+            self.status = response
+                .result
+                .and_then(|r| r["warning"].as_str().map(String::from))
+                .unwrap_or_else(|| format!("Renamed to {name}"));
+        }
+        Ok(())
     }
 
     pub(super) fn save_tab(&mut self, tab: Tab) {

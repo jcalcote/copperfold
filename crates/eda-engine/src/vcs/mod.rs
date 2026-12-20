@@ -128,6 +128,11 @@ impl<'a> Repo<'a> {
         ] {
             c.env_remove(k);
         }
+        // check-ignore accepts literal file names and rejects pathspec magic.
+        let checking = args.first() == Some(&"check-ignore");
+        if !checking {
+            c.arg("--literal-pathspecs");
+        }
         let out = c
             .current_dir(self.dir)
             .env("GIT_TERMINAL_PROMPT", "0")
@@ -135,7 +140,6 @@ impl<'a> Repo<'a> {
             .env("GIT_MERGE_AUTOEDIT", "no")
             .args([
                 "--no-pager",
-                "--literal-pathspecs",
                 "-c",
                 "color.ui=false",
                 "-c",
@@ -147,6 +151,9 @@ impl<'a> Repo<'a> {
             .stdin(Stdio::null())
             .output()
             .context("Install Git and put it on PATH")?;
+        if checking && out.status.code() == Some(1) {
+            return Ok(Vec::new());
+        }
         if !out.status.success() {
             let error = String::from_utf8_lossy(&out.stderr);
             bail!("git {} failed · {}", args[0], error.trim())
@@ -160,6 +167,49 @@ impl<'a> Repo<'a> {
     }
     pub fn exists(&self) -> bool {
         self.dir.ancestors().any(|p| p.join(".git").exists())
+    }
+    pub(crate) fn check_rename(&self, old: &str, new: &str) -> Result<()> {
+        if !self.exists() {
+            return Ok(());
+        }
+        safe(old)?;
+        safe(new)?;
+        let name = self
+            .path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .context("Missing project filename")?;
+        // Keep staged edits intact. Git detects an ordinary unstaged move at commit.
+        ensure!(
+            self.git(&[
+                "diff",
+                "--cached",
+                "--name-only",
+                "-z",
+                "--",
+                old,
+                new,
+                name
+            ])?
+            .is_empty(),
+            "Commit or unstage pending changes to these files before renaming"
+        );
+        if !self.git(&["ls-files", "-z", "--", old])?.is_empty() {
+            ensure!(
+                !old.eq_ignore_ascii_case(new)
+                    || self
+                        .git(&["config", "--bool", "core.ignorecase"])
+                        .as_deref()
+                        .ok()
+                        != Some("true"),
+                "This Git repository ignores case. Rename through a distinct name and commit each step."
+            );
+            ensure!(
+                self.raw(&["check-ignore", "--", new])?.is_empty(),
+                "Git ignores the new filename"
+            );
+        }
+        Ok(())
     }
     pub fn init(&self) -> Result<()> {
         if !self.exists() {
