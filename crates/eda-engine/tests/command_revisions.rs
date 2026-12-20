@@ -103,6 +103,7 @@ fn empty_project() -> (ProjectState, Id, Id) {
             revision: 0,
             footprints: vec![],
         },
+        drawings: Default::default(),
         output_job: OutputJob {
             variant_id: None,
             id: Id::new_v4(),

@@ -35,6 +35,8 @@ impl Default for Book {
 #[serde(deny_unknown_fields)]
 pub struct Drawing {
     #[serde(default)]
+    pub id: Id,
+    #[serde(default)]
     pub title_font: TitleFont,
     #[serde(default)]
     pub grid: DrawingGrid,
@@ -258,6 +260,7 @@ impl DrawingGrid {
 impl Drawing {
     pub fn new(s: &ProjectState, title: &str) -> Self {
         let mut doc = Self {
+            id: Id::new_v4(),
             title_font: TitleFont::default(),
             grid: DrawingGrid::default(),
             title: title.into(),
@@ -558,10 +561,26 @@ impl Drawing {
 }
 impl Book {
     pub fn read(s: &ProjectState) -> Result<Self> {
-        let Some(raw) = s.output_job.extensions.get(EXT).and_then(|e| e.get("book")) else {
-            return Ok(Self::default());
+        let mut b: Self = match s.output_job.extensions.get(EXT).and_then(|e| e.get("book")) {
+            Some(raw) => serde_json::from_str(&serde_json::from_str::<String>(raw)?)?,
+            None => Self::default(),
         };
-        let b: Self = serde_json::from_str(&serde_json::from_str::<String>(raw)?)?;
+        for (i, d) in b.documents.iter_mut().enumerate() {
+            if d.id.is_nil() {
+                let digest = Sha256::digest(format!("{}:drawing:{i}", s.manifest.id));
+                d.id = Id::from_slice(&digest[..16])?;
+            }
+        }
+        ensure!(
+            b.documents.is_empty() || s.drawings.is_empty(),
+            "Mixed drawing storage"
+        );
+        for r in &s.manifest.documents {
+            if let Some(file) = s.drawings.get(&r.id) {
+                b.documents
+                    .push(serde_json::from_value(file.content.clone())?);
+            }
+        }
         b.check()?;
         Ok(b)
     }
@@ -589,16 +608,60 @@ impl Book {
             .collect()
     }
 }
-pub(crate) fn set_book(s: &mut ProjectState, value: serde_json::Value) -> Result<()> {
-    let b: Book = serde_json::from_value(value)?;
+pub(crate) fn set_book(s: &mut ProjectState, value: serde_json::Value) -> Result<Vec<Id>> {
+    use eda_model::{DocumentKind, DocumentRef};
+    let mut b: Book = serde_json::from_value(value)?;
     b.check()?;
-    let text = serde_json::to_string(&b)?;
-    s.output_job
-        .extensions
-        .entry(EXT.into())
-        .or_default()
-        .insert("book".into(), serde_json::to_string(&text)?);
-    Ok(())
+    let mut changed = Vec::new();
+    let prior = s.manifest.documents.clone();
+    s.manifest
+        .documents
+        .retain(|r| r.kind != DocumentKind::Drawing);
+    let mut old = std::mem::take(&mut s.drawings);
+    for mut d in std::mem::take(&mut b.documents) {
+        if d.id.is_nil() {
+            d.id = Id::new_v4();
+        }
+        let id = d.id;
+        ensure!(!s.drawings.contains_key(&id), "Duplicate drawing identity");
+        let existing = old.remove(&id);
+        let reference = prior
+            .iter()
+            .find(|r| r.id == id && r.kind == DocumentKind::Drawing)
+            .cloned()
+            .unwrap_or_else(|| DocumentRef {
+                id,
+                kind: DocumentKind::Drawing,
+                format_version: 1,
+                path: format!("Drawing-{}.edadwf", &id.to_string()[..8]),
+            });
+        s.manifest.documents.push(reference);
+        let content = serde_json::to_value(d)?;
+        if existing.as_ref().is_none_or(|v| v.content != content) {
+            changed.push(id);
+        }
+        s.drawings.insert(
+            id,
+            eda_model::project::DrawingFile {
+                id,
+                revision: existing.map_or(0, |v| v.revision),
+                content,
+            },
+        );
+    }
+    changed.extend(old.keys().copied());
+    if prior != s.manifest.documents {
+        changed.push(s.manifest.id);
+    }
+    let raw = serde_json::to_string(&serde_json::to_string(&b)?)?;
+    if b != Book::default() || s.output_job.extensions.contains_key(EXT) {
+        let entry = s.output_job.extensions.entry(EXT.into()).or_default();
+        if entry.get("book") != Some(&raw) {
+            entry.insert("book".into(), raw);
+            changed.push(s.output_job.id);
+        }
+    }
+    Ok(changed)
 }
 pub(crate) fn job_files(s: &ProjectState) -> Result<Vec<(String, Vec<u8>)>> {
     let b = Book::read(s)?;
@@ -618,6 +681,7 @@ impl Drawing {
     pub fn template(&self) -> Result<Vec<u8>> {
         self.check()?;
         let mut d = self.clone();
+        d.id = Id::nil();
         d.source.clear();
         d.title = "Drawing".into();
         d.author.clear();
@@ -648,6 +712,7 @@ impl Drawing {
         d.check()?;
         // Apply the same cleanup to templates written by older versions.
         d = serde_json::from_slice(&d.template()?)?;
+        d.id = Id::new_v4();
         d.refresh(s);
         Ok(d)
     }

@@ -1655,3 +1655,7 @@ DOC-001 · 2026-12-19 · [Printed Data, General tab](https://www.altium.com/docu
 
 - Design result. A disposable Power IO assembly moved from (55, 35) to (75, 50) mm. Horizontal and vertical annotations moved from (145, 145) and (75, 100) to (165, 160) and (95, 115). Saved coordinates and reopened drawing agreed. Engine regression checks rendered strokes and text bounds including an aligned dimension and leader, plus isolation of a second view and a sheet note.
 - Interaction. Opened the drawing from Projects, dragged inside the board and released. Verified the resulting outline and dimensions, Ctrl+Z, Ctrl+Y, Escape during another drag and Ctrl+S. The board image refreshes after release. Numeric Position uses the same operation but was not separately exercised in the UI. No alternate menu or context entry verified.
+
+### Draftsman D12–D17
+
+**DOC-007 · Linux X11, 2026-12-19.** [Reference and scope](technical-documentation.md#independent-pcb-drawings). On a disposable Power IO copy opened the embedded drawing, moved the assembly, used Projects → drawing context → Save As, entered assembly and pressed Enter. Verified the tab, project path and independent assembly.edadwf. The two-document regression checks saving one dirty drawing, discarding the other, refusal of an occupied destination, Save As preserving the initial file and Rename maintaining the reference. Reopen revealed UUID sorting could change tab and print order. Added explicit manifest order. Local History restore, linked discard via close dialog and alternate menu routes remain unverified.

@@ -18,6 +18,7 @@ struct CloseReview {
 }
 
 struct Rename {
+    save_as: bool,
     tab: Tab,
     revision: ProjectRevision,
     stem: String,
@@ -66,7 +67,14 @@ impl DesktopApp {
                 .map_or(s.schematic.id, |sch| sch.id),
             Tab::Child(id) => id,
             Tab::Pcb => s.pcb.id,
-            Tab::OutputJob | Tab::Drawing(_) => s.output_job.id,
+            Tab::OutputJob => s.output_job.id,
+            Tab::Drawing(i) => s
+                .manifest
+                .documents
+                .iter()
+                .filter(|r| r.kind == DocumentKind::Drawing)
+                .nth(i)
+                .map_or(s.output_job.id, |r| r.id),
         })
     }
 
@@ -106,7 +114,8 @@ impl DesktopApp {
                 self.remove_drawing(i);
                 ui.close();
             }
-            let mut rename = ui.button("Rename…").clicked();
+            let save_as = matches!(tab, Tab::Drawing(_)) && ui.button("Save As…").clicked();
+            let mut rename = ui.button("Rename…").clicked() || save_as;
             ui.menu_button("History & Version Control", |ui| {
                 if !matches!(tab, Tab::Drawing(_)) {
                     rename |= ui.button("Rename…").clicked();
@@ -119,14 +128,21 @@ impl DesktopApp {
                     && let Some(revision) = self.revision
                 {
                     let name = self.document_name(tab);
-                    let (stem, suffix) = if matches!(tab, Tab::Drawing(_)) {
-                        (name, String::new())
+                    let (stem, suffix) = if save_as {
+                        (
+                            self.drawing_title(match tab {
+                                Tab::Drawing(i) => i,
+                                _ => unreachable!(),
+                            }),
+                            ".edadwf".into(),
+                        )
                     } else if let Some((stem, ext)) = name.rsplit_once('.') {
                         (stem.to_owned(), format!(".{ext}"))
                     } else {
                         return;
                     };
                     self.documents.rename = Some(Rename {
+                        save_as,
                         tab,
                         revision,
                         stem,
@@ -161,7 +177,7 @@ impl DesktopApp {
         let mut cancel = false;
         let mut ok = false;
         let response = surface::dialog(ctx, "rename document").show(ctx, |ui| {
-            ui.heading("Rename");
+            ui.heading(if edit.save_as { "Save As" } else { "Rename" });
             ui.label(self.document_name(edit.tab));
             ui.horizontal(|ui| {
                 let field = ui.text_edit_singleline(&mut edit.stem);
@@ -180,8 +196,8 @@ impl DesktopApp {
                 }
                 ui.label(&edit.suffix);
             });
-            ui.small(if matches!(edit.tab, Tab::Drawing(_)) {
-                "Changes the drawing title in the Output Job."
+            ui.small(if edit.save_as {
+                "Save in the project folder and keep the previous file on disk."
             } else {
                 "Renames the file on disk and updates the project immediately."
             });
@@ -211,28 +227,42 @@ impl DesktopApp {
             "Project changed. Reopen Rename."
         );
         let name = format!("{}{}", edit.stem, edit.suffix);
-        if self.document_name(edit.tab) == name {
+        if !edit.save_as && self.document_name(edit.tab) == name {
             return Ok(());
         }
         anyhow::ensure!(!edit.stem.trim().is_empty(), "Enter a name");
-        if let Tab::Drawing(i) = edit.tab {
-            let mut book = eda_engine::publishing::Book::read(self.state.as_ref().unwrap())?;
-            book.documents[i].title = name;
-            anyhow::ensure!(
-                self.execute_result(Command::SetDocumentation {
-                    book: serde_json::json!(book)
-                }),
-                "{}",
-                self.status
-            );
-        } else {
+        {
+            if let Tab::Drawing(i) = edit.tab
+                && let Some(s) = &self.state
+                && s.drawings.is_empty()
+            {
+                let book = eda_engine::publishing::Book::read(s)?;
+                anyhow::ensure!(
+                    book.documents.get(i).is_some()
+                        && self.execute_result(Command::SetDocumentation {
+                            book: serde_json::json!(book)
+                        }),
+                    "{}",
+                    self.status
+                );
+            }
             let document_id = self
                 .document_id(edit.tab)
                 .ok_or_else(|| anyhow::anyhow!("Document missing"))?;
-            let response = self.client.request(Operation::RenameDocument {
-                document_id,
-                expected_revision: edit.revision,
-                stem: edit.stem.clone(),
+            let expected_revision = self.revision.unwrap_or(edit.revision);
+            let stem = edit.stem.clone();
+            let response = self.client.request(if edit.save_as {
+                Operation::SaveDrawingAs {
+                    document_id,
+                    expected_revision,
+                    stem,
+                }
+            } else {
+                Operation::RenameDocument {
+                    document_id,
+                    expected_revision,
+                    stem,
+                }
             })?;
             if let Some(message) = response.error_message {
                 anyhow::bail!(message);
@@ -242,7 +272,13 @@ impl DesktopApp {
             self.status = response
                 .result
                 .and_then(|r| r["warning"].as_str().map(String::from))
-                .unwrap_or_else(|| format!("Renamed to {name}"));
+                .unwrap_or_else(|| {
+                    if edit.save_as {
+                        format!("Saved as {name}")
+                    } else {
+                        format!("Renamed to {name}")
+                    }
+                });
         }
         Ok(())
     }

@@ -1706,7 +1706,7 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                 if !self.documents.project_closed {
                     ui.menu_button("History & Version Control", |ui| {
                         self.git.menu(ui);
-                        if active && self.tab.is_design() && ui.button("Local History…").clicked() {
+                        if active && (self.tab.is_design() || matches!(self.tab,Tab::Drawing(_))) && ui.button("Local History…").clicked() {
                             self.open_local_history();
                             ui.close();
                         }
@@ -2138,7 +2138,20 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
         let (kind, fallback) = match tab {
             Tab::Schematic | Tab::Child(_) => (DocumentKind::Schematic, "Schematic"),
             Tab::Pcb => (DocumentKind::Pcb, "PCB"),
-            Tab::Drawing(i) => return self.drawing_title(i),
+            Tab::Drawing(i) => {
+                return self
+                    .state
+                    .as_ref()
+                    .and_then(|s| {
+                        s.manifest
+                            .documents
+                            .iter()
+                            .filter(|d| d.kind == DocumentKind::Drawing)
+                            .nth(i)
+                    })
+                    .map(|d| file_name(&d.path).to_owned())
+                    .unwrap_or_else(|| self.drawing_title(i));
+            }
             Tab::OutputJob => (DocumentKind::OutputJob, "Output Job"),
         };
         self.state

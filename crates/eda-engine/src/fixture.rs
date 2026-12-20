@@ -621,6 +621,7 @@ fn build_power_io(starter_library: bool) -> ProjectState {
         pcb,
         symbols,
         footprints,
+        drawings: Default::default(),
         output_job,
     };
     layout_power_io_schematic(&mut state);
@@ -846,6 +847,7 @@ pub fn empty_project(name: &str) -> ProjectState {
             DocumentKind::SymbolLibrary => "symbols.edaschlib",
             DocumentKind::FootprintLibrary => "footprints.edapcblib",
             DocumentKind::OutputJob => "fabrication.edaoutjob",
+            DocumentKind::Drawing => continue,
         }
         .into();
     }

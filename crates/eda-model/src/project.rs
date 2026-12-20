@@ -11,6 +11,7 @@ pub enum DocumentKind {
     SymbolLibrary,
     FootprintLibrary,
     OutputJob,
+    Drawing,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -91,6 +92,16 @@ pub struct ProjectState {
     pub symbols: SymbolLibrary,
     pub footprints: FootprintLibrary,
     pub output_job: OutputJob,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub drawings: BTreeMap<Id, DrawingFile>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DrawingFile {
+    pub id: Id,
+    pub revision: u64,
+    pub content: serde_json::Value,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

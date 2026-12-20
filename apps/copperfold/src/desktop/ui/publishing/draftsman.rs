@@ -73,6 +73,7 @@ impl DesktopApp {
                 // Book v1 uses document and sheet ordinals. Never carry a
                 // different page into a slot vacated by removal or insertion.
                 if old.book.documents.len() == e.book.documents.len()
+                    && old.book.documents[i].id == d.id
                     && old.book.documents[i].sheets.len() == d.sheets.len()
                     && old.index == e.index
                 {
@@ -104,6 +105,9 @@ impl DesktopApp {
         } else if self.execute_result(Command::SetDocumentation {
             book: serde_json::json!(e.book),
         }) {
+            if let Some(book) = self.state.as_ref().and_then(|s| Book::read(s).ok()) {
+                e.book = book;
+            }
             e.original = e.book.clone();
             e.revision = self.revision;
             e.error.clear();

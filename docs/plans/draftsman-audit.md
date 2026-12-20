@@ -75,3 +75,14 @@ Retrospective 2026-12-19 · [Walkthrough, lifecycle evidence and independent fin
 | DOC-014 | Defer to D15 | Drawing DXF import/export and round-trip checks. |
 | DOC-015 | Investigate | Separate multi-board and harness drawing scope, dependent source models and release priority. No equivalence inferred from PCB work. |
 | DOC-016 | Substitute | Local project save and Git for the tutorial's server step. Managed comments, shared libraries and server workflows are unresolved under the collaboration roadmap. |
+
+## D12–D17 implementation pass, 2026-12-19
+
+Use the references above and repeat T01–14 from the verification script. Before implementation the following subtasks are in scope.
+
+- DOC-007 · New document on the project's single PCB, independent identity, source file, Save As, rename, history and discard. Substitute project-local .edadwf and shared project undo. Migrate embedded drawings on edit. Additional PCB sources depend on multi-board work.
+- DOC-008 · Exercise marquee, additive selection, translation, alignment, duplication, clipboard between sheets, grid and object snap, transformations of supported shapes, cancel, undo, redo. Defer Format Painter, bookmarks, search and full preferences to D19.
+- DOC-004 · Check single-edge length, angle from two edges, circle dimensions, tolerance and precision edits, text and strokes against PDF. Defer GD&T and axis scales to D19.
+- DOC-013 · Create, select, modify and export lines, rectangles, circles, arcs, regions and images. DOC-014 stays deferred to D19.
+- DOC-010 · Pick a parent then place detail or section. Move, change and remove the parent. Check update, failed reference, undo, reopen and PDF. Defer other special views and arbitrary cuts to D19.
+- DOC-005 · Change the board after publication, check stale feedback, import changes, check anchors and regenerate output. Repeat on a missing reference and recover.

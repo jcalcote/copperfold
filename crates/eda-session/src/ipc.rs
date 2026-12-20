@@ -77,6 +77,11 @@ pub enum Operation {
         discard: Vec<Id>,
     },
     SaveAll,
+    SaveDrawingAs {
+        document_id: Id,
+        stem: String,
+        expected_revision: ProjectRevision,
+    },
     RenameDocument {
         document_id: Id,
         stem: String,

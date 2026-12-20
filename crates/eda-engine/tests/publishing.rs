@@ -64,7 +64,10 @@ fn linked_drawing_job_undo_and_reopen() {
             },
         )
         .unwrap();
-    assert_eq!(tx.changed_document_ids, [s.output_job.id]);
+    assert_eq!(
+        tx.changed_document_ids,
+        [b.documents[0].id, s.manifest.id, s.output_job.id]
+    );
     let dir = tempfile::tempdir().unwrap();
     let f = dir.path().join("power.edaproj");
     save_all(&f, e.snapshot()).unwrap();
@@ -795,4 +798,51 @@ fn component_caption_positions_and_silkscreen_source() {
             assert!((cap.at[1] - cap.center[1] + 10.16).abs() < 1e-5);
         }
     }
+}
+
+#[test]
+fn independent_drawing_history_and_save_as() {
+    let s = routed();
+    let mut b = Book {
+        documents: vec![Drawing::new(&s, "One"), Drawing::new(&s, "Two")],
+        ..Default::default()
+    };
+    let [a, z] = [b.documents[0].id, b.documents[1].id];
+    let dir = tempfile::tempdir().unwrap();
+    let f = dir.path().join("board.edaproj");
+    save_all(&f, &s).unwrap();
+    let mut e = Engine::new(s);
+    let apply = |e: &mut Engine, b: &Book| {
+        e.execute(
+            e.revision(),
+            Command::SetDocumentation {
+                book: serde_json::json!(b),
+            },
+        )
+        .unwrap()
+    };
+    apply(&mut e, &b);
+    e.save_drawing_as(&f, a, "Assembly").unwrap();
+    assert_eq!(Book::read(&load_project(&f).unwrap()).unwrap(), b);
+    assert!(e.dirty_documents().is_empty());
+    b.documents[0].author = "A".into();
+    b.documents[1].author = "B".into();
+    apply(&mut e, &b);
+    assert_eq!(e.related_documents(&[a]), [a]);
+    eda_format::project_io::save_one(&f, e.snapshot(), a).unwrap();
+    e.mark_saved(&[a]);
+    let saved = Book::read(&load_project(&f).unwrap()).unwrap();
+    assert_eq!(saved.documents[0].author, "A");
+    assert_eq!(saved.documents[1].author, "");
+    let discard = e.prepare_discard(&[z]).unwrap();
+    e.commit_discard(discard).unwrap();
+    assert_eq!(Book::read(e.snapshot()).unwrap(), saved);
+    let old = dir.path().join("Assembly.edadwf");
+    let original = std::fs::read(&old).unwrap();
+    assert!(e.save_drawing_as(&f, z, "Assembly").is_err());
+    e.save_drawing_as(&f, a, "Revised").unwrap();
+    assert_eq!(std::fs::read(old).unwrap(), original);
+    e.rename_document(&f, a, "Release").unwrap();
+    assert!(dir.path().join("Release.edadwf").exists());
+    assert_eq!(Book::read(&load_project(&f).unwrap()).unwrap(), saved);
 }

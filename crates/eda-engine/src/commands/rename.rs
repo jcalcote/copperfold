@@ -22,6 +22,48 @@ fn valid_stem(s: &str) -> bool {
 }
 
 impl Engine {
+    pub fn save_drawing_as(&mut self, manifest: &Path, id: Id, stem: &str) -> Result<()> {
+        ensure!(
+            valid_stem(stem) && self.state.drawings.contains_key(&id),
+            "Choose a valid drawing file name"
+        );
+        let path = format!("{stem}.edadwf");
+        let root = manifest.parent().context("Missing project directory")?;
+        ensure!(
+            !root.join(&path).try_exists()? && !root.join(&path).is_symlink(),
+            "File already exists. Choose another name."
+        );
+        for s in [&self.state, &self.saved]
+            .into_iter()
+            .chain(self.undo.iter().chain(&self.redo).map(|h| &h.state))
+        {
+            ensure!(
+                !s.manifest
+                    .documents
+                    .iter()
+                    .any(|d| d.id != id && d.path.eq_ignore_ascii_case(&path)),
+                "Name in use"
+            );
+        }
+        let update = |s: &mut ProjectState| {
+            if let Some(d) = s.manifest.documents.iter_mut().find(|d| d.id == id) {
+                d.path.clone_from(&path);
+            }
+        };
+        let mut candidate = self.state.clone();
+        update(&mut candidate);
+        candidate.manifest.revision += 1;
+        let group = self.related_documents(&[id, candidate.manifest.id]);
+        eda_format::project_io::save_documents(manifest, &candidate, Some(&group))?;
+        self.state = candidate;
+        self.mark_saved(&group);
+        for h in self.undo.iter_mut().chain(&mut self.redo) {
+            update(&mut h.state);
+        }
+        self.revision = self.revision.next();
+        Ok(())
+    }
+
     /// Immediate file operation. Keep document identity and unsaved content,
     /// including in history snapshots that may later become the active state.
     pub fn rename_document(

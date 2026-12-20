@@ -174,7 +174,10 @@ fn dispatch(
     }
     let saving = matches!(
         &request.operation,
-        Operation::RenameDocument { .. } | Operation::SaveAll | Operation::SaveDocument { .. }
+        Operation::SaveDrawingAs { .. }
+            | Operation::RenameDocument { .. }
+            | Operation::SaveAll
+            | Operation::SaveDocument { .. }
     ) || matches!(&request.operation,Operation::ResolveDocuments{save,..} if !save.is_empty());
     let changed = || {
         vcs::fingerprint(manifest_path, engine.saved_snapshot())
@@ -326,12 +329,8 @@ fn dispatch_editor(
                     "Project changed since reviewing local history",
                 );
             }
-            match crate::local_history::restore(
-                manifest_path,
-                &engine.snapshot().manifest,
-                document_id,
-                &key,
-            ) {
+            match crate::local_history::restore(manifest_path, engine.snapshot(), document_id, &key)
+            {
                 Ok(cmd) => match engine.execute_as(expected_revision, cmd, request.origin) {
                     Ok(result) => Response::ok(request.request_id, engine.revision(), result),
                     Err(e) => {
@@ -538,7 +537,7 @@ fn dispatch_editor(
                     request.request_id,
                     revision,
                     "LinkedDocuments",
-                    "Save or discard the related schematic documents together. Use the project close review for a linked discard.",
+                    "Save or discard the related project documents together. Use the project close review for a linked discard.",
                 );
             }
             let restored = if discard.is_empty() {
@@ -576,6 +575,28 @@ fn dispatch_editor(
                 );
             }
             Response::ok(request.request_id, engine.revision(), true)
+        }
+        Operation::SaveDrawingAs {
+            document_id,
+            stem,
+            expected_revision,
+        } => {
+            if revision != expected_revision {
+                return Response::error(
+                    request.request_id,
+                    revision,
+                    "StaleRevision",
+                    "Project changed. Reopen Save As.",
+                );
+            }
+            match engine.save_drawing_as(manifest_path, document_id, &stem) {
+                Ok(()) => {
+                    Response::ok(request.request_id, engine.revision(), serde_json::json!({}))
+                }
+                Err(e) => {
+                    Response::error(request.request_id, revision, "SaveFailed", e.to_string())
+                }
+            }
         }
         Operation::RenameDocument {
             document_id,

@@ -122,6 +122,7 @@ pub fn parse_project(source: &str) -> Result<Manifest, FormatError> {
     let name = get_string(&project, "name")?;
     let revision = get_u64(&project, "document_revision")?;
     let mut documents = Vec::new();
+    let mut order = BTreeMap::new();
     let mut constraints = Vec::new();
     let mut extensions = BTreeMap::new();
     let mut variants = BTreeMap::new();
@@ -129,7 +130,6 @@ pub fn parse_project(source: &str) -> Result<Manifest, FormatError> {
     let mut paths = HashSet::new();
     for (section_name, section) in sections {
         if let Some(suffix) = section_name.strip_prefix("document.") {
-            only_keys(&section, &["kind", "path", "format_version"])?;
             let document_id: Id = suffix
                 .parse()
                 .map_err(|_| FormatError::Invalid("document ID".into()))?;
@@ -139,8 +139,18 @@ pub fn parse_project(source: &str) -> Result<Manifest, FormatError> {
                 "symbol_library" => DocumentKind::SymbolLibrary,
                 "footprint_library" => DocumentKind::FootprintLibrary,
                 "output_job" => DocumentKind::OutputJob,
+                "drawing" => DocumentKind::Drawing,
                 _ => return Err(FormatError::Invalid("document kind".into())),
             };
+            if kind == DocumentKind::Drawing {
+                only_keys(
+                    &section,
+                    &["kind", "path", "format_version", "drawing_order"],
+                )?;
+                order.insert(document_id, get_u64(&section, "drawing_order")?);
+            } else {
+                only_keys(&section, &["kind", "path", "format_version"])?;
+            }
             let path = get_string(&section, "path")?;
             if !valid_relative_path(&path) || !paths.insert(path.clone()) {
                 return Err(FormatError::Invalid("document path".into()));
@@ -236,6 +246,7 @@ pub fn parse_project(source: &str) -> Result<Manifest, FormatError> {
             )));
         }
     }
+    documents.sort_by_key(|d| order.get(&d.id).copied());
     if documents
         .iter()
         .filter(|doc| doc.kind == DocumentKind::Pcb)
@@ -290,6 +301,7 @@ pub fn write_project(manifest: &Manifest) -> Result<String, FormatError> {
         }
         sections.insert(format!("extension.variant.{id}"), fields);
     }
+    let mut rank = 0;
     for doc in &manifest.documents {
         if !valid_relative_path(&doc.path) || doc.format_version != 1 {
             return Err(FormatError::Invalid("document reference".into()));
@@ -300,15 +312,18 @@ pub fn write_project(manifest: &Manifest) -> Result<String, FormatError> {
             DocumentKind::SymbolLibrary => "symbol_library",
             DocumentKind::FootprintLibrary => "footprint_library",
             DocumentKind::OutputJob => "output_job",
+            DocumentKind::Drawing => "drawing",
         };
-        sections.insert(
-            format!("document.{}", doc.id),
-            BTreeMap::from([
-                ("kind".into(), q(kind)),
-                ("path".into(), q(&doc.path)),
-                ("format_version".into(), "1".into()),
-            ]),
-        );
+        let mut fields = BTreeMap::from([
+            ("kind".into(), q(kind)),
+            ("path".into(), q(&doc.path)),
+            ("format_version".into(), "1".into()),
+        ]);
+        if doc.kind == DocumentKind::Drawing {
+            fields.insert("drawing_order".into(), rank.to_string());
+            rank += 1;
+        }
+        sections.insert(format!("document.{}", doc.id), fields);
     }
     for constraint in &manifest.constraints {
         sections.insert(

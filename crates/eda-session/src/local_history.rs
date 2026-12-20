@@ -19,8 +19,16 @@ fn document(
     let doc = manifest
         .documents
         .iter()
-        .find(|d| d.id == id && matches!(d.kind, DocumentKind::Pcb | DocumentKind::Schematic))
-        .ok_or_else(|| FormatError::Invalid("Expected a project schematic or PCB".into()))?;
+        .find(|d| {
+            d.id == id
+                && matches!(
+                    d.kind,
+                    DocumentKind::Pcb | DocumentKind::Schematic | DocumentKind::Drawing
+                )
+        })
+        .ok_or_else(|| {
+            FormatError::Invalid("Expected a project schematic, drawing or PCB".into())
+        })?;
     Ok((doc.kind, manifest_path.with_file_name(&doc.path)))
 }
 pub fn versions(path: &Path, manifest: &Manifest, id: Id) -> Result<Vec<Version>, FormatError> {
@@ -55,17 +63,36 @@ pub fn versions(path: &Path, manifest: &Manifest, id: Id) -> Result<Vec<Version>
 }
 pub fn restore(
     path: &Path,
-    manifest: &Manifest,
+    state: &eda_model::ProjectState,
     id: Id,
     key: &str,
 ) -> Result<Command, FormatError> {
-    let (kind, doc) = document(path, manifest, id)?;
+    let (kind, doc) = document(path, &state.manifest, id)?;
     let archive = history::retained_versions(&doc, id)?
         .into_iter()
         .find(|f| f.file_name().and_then(|n| n.to_str()) == Some(key))
         .ok_or_else(|| FormatError::Invalid("Version is no longer retained".into()))?;
     if !archive.symlink_metadata()?.is_file() {
         return Err(FormatError::Invalid("Invalid archive".into()));
+    }
+    if kind == DocumentKind::Drawing {
+        use eda_engine::publishing::{Book, Drawing};
+        let invalid = || FormatError::Invalid("Invalid drawing archive".into());
+        let file: eda_model::project::DrawingFile =
+            serde_json::from_slice(&std::fs::read(archive)?).map_err(|_| invalid())?;
+        let drawing: Drawing = serde_json::from_value(file.content).map_err(|_| invalid())?;
+        if file.id != id || drawing.id != id {
+            return Err(invalid());
+        }
+        let mut book = Book::read(state).map_err(|_| invalid())?;
+        *book
+            .documents
+            .iter_mut()
+            .find(|d| d.id == id)
+            .ok_or_else(invalid)? = drawing;
+        return Ok(Command::SetDocumentation {
+            book: serde_json::json!(book),
+        });
     }
     let native = cfb::read(&archive)?;
     if native.id != id {

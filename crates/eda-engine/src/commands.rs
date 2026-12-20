@@ -931,7 +931,31 @@ impl Engine {
     /// A sheet creation or identity-preserving transfer couples the affected
     /// native files until saved. Ordinary edits still save independently.
     pub fn related_documents(&self, ids: &[Id]) -> Vec<Id> {
-        crate::hierarchy::save_group(&self.saved, &self.state, ids)
+        let mut group = crate::hierarchy::save_group(&self.saved, &self.state, ids);
+        let mut membership = vec![self.state.manifest.id];
+        for (a, b) in [(&self.state, &self.saved), (&self.saved, &self.state)] {
+            membership.extend(
+                a.drawings
+                    .keys()
+                    .filter(|k| !b.drawings.contains_key(k))
+                    .copied(),
+            );
+        }
+        if membership.len() > 1 {
+            if self.state.output_job != self.saved.output_job {
+                membership.push(self.state.output_job.id);
+            }
+            if group.iter().any(|id| membership.contains(id)) {
+                group.extend(membership.into_iter().filter(|id| {
+                    self.state.drawings.contains_key(id)
+                        || *id == self.state.manifest.id
+                        || *id == self.state.output_job.id
+                }));
+                group.sort();
+                group.dedup();
+            }
+        }
+        group
     }
 
     pub fn mark_saved(&mut self, ids: &[Id]) {
@@ -946,6 +970,15 @@ impl Engine {
                     .filter(|id| !is_schematic_file(&self.state, *id)),
             );
         }
+        if ids.contains(&self.state.manifest.id) {
+            saved_ids.extend(
+                self.saved
+                    .drawings
+                    .keys()
+                    .filter(|id| !self.state.drawings.contains_key(id))
+                    .copied(),
+            );
+        }
         copy_documents(&self.state, &mut self.saved, &saved_ids);
         self.dirty.retain(|id| !ids.contains(id));
     }
@@ -953,12 +986,22 @@ impl Engine {
     /// Validate the entire proposed discard together, including cross-document references.
     pub fn prepare_discard(&self, ids: &[Id]) -> Result<PreparedDiscard, String> {
         let mut next = self.state.clone();
-        copy_documents(&self.saved, &mut next, ids);
+        let mut ids = ids.to_vec();
+        if ids.contains(&self.state.manifest.id) {
+            ids.extend(
+                self.saved
+                    .drawings
+                    .keys()
+                    .filter(|id| !self.state.drawings.contains_key(id))
+                    .copied(),
+            );
+        }
+        copy_documents(&self.saved, &mut next, &ids);
         eda_format::project_io::validate_project(&next).map_err(|e| e.to_string())?;
         Ok(PreparedDiscard {
             state: next,
             revision: self.revision,
-            ids: ids.to_vec(),
+            ids,
         })
     }
 
@@ -1012,6 +1055,20 @@ impl Engine {
             };
         }
         compare!(manifest);
+        for &id in changed {
+            if let Some(d) = self.state.drawings.get(&id) {
+                if self
+                    .saved
+                    .drawings
+                    .get(&id)
+                    .is_some_and(|s| s.content == d.content)
+                {
+                    self.dirty.remove(&id);
+                } else {
+                    self.dirty.insert(id);
+                }
+            }
+        }
         for &id in changed {
             if !is_schematic_file(&self.state, id) && !is_schematic_file(&self.saved, id) {
                 if !self.state.manifest.documents.iter().any(|d| d.id == id)
@@ -1325,6 +1382,13 @@ fn copy_documents(src: &ProjectState, dst: &mut ProjectState, ids: &[Id]) {
         };
     }
     copy!(manifest);
+    for id in ids {
+        if let Some(file) = src.drawings.get(id) {
+            dst.drawings.insert(*id, file.clone());
+        } else {
+            dst.drawings.remove(id);
+        }
+    }
     let docs: Vec<_> = ids
         .iter()
         .copied()
@@ -1347,6 +1411,13 @@ fn copy_documents(src: &ProjectState, dst: &mut ProjectState, ids: &[Id]) {
 // Project history restores document contents. Revision counters always advance
 // from the current session state, including when restoring an older snapshot.
 fn advance_document_revisions(previous: &ProjectState, next: &mut ProjectState, changed: &[Id]) {
+    for (id, file) in &mut next.drawings {
+        file.revision = previous
+            .drawings
+            .get(id)
+            .map_or(file.revision, |v| v.revision)
+            + u64::from(changed.contains(id));
+    }
     for sheet in &mut next.schematic.sheets {
         if let Some((id, rev)) = &mut sheet.file {
             *rev = previous
@@ -4620,9 +4691,9 @@ pub(crate) fn apply_with_options(
             }
         }
         Command::SetDocumentation { book } => {
-            crate::publishing::set_book(state, book)
+            let ids = crate::publishing::set_book(state, book)
                 .map_err(|e| EngineError::Signal(e.to_string()))?;
-            Ok((vec![state.output_job.id], vec![state.output_job.id], vec![]))
+            Ok((ids.clone(), ids, vec![]))
         }
         Command::SetOutputJob {
             gerber_layers,

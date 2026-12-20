@@ -43,6 +43,9 @@ fn document_path(root: &Path, doc: &DocumentRef, must_exist: bool) -> Result<Pat
     Ok(path)
 }
 
+fn read_drawing(path: &Path) -> Result<eda_model::project::DrawingFile, FormatError> {
+    serde_json::from_slice(&fs::read(path)?).map_err(|e| FormatError::Invalid(e.to_string()))
+}
 pub fn load_project(manifest_path: &Path) -> Result<ProjectState, FormatError> {
     ensure_recovery_clear(manifest_path)?;
     let manifest = parse_project(&fs::read_to_string(manifest_path)?)?;
@@ -54,6 +57,7 @@ pub fn load_project(manifest_path: &Path) -> Result<ProjectState, FormatError> {
     let mut pcb = None;
     let mut symbols = None;
     let mut footprints = None;
+    let mut drawings = std::collections::BTreeMap::new();
     let mut output_job = None;
     let mut resolved_paths = HashSet::new();
     for reference in &manifest.documents {
@@ -112,6 +116,12 @@ pub fn load_project(manifest_path: &Path) -> Result<ProjectState, FormatError> {
                     ));
                 }
             }
+            DocumentKind::Drawing => {
+                let doc = read_drawing(&path)?;
+                if doc.id != reference.id || drawings.insert(reference.id, doc).is_some() {
+                    return Err(FormatError::Invalid("drawing ID mismatch".into()));
+                }
+            }
             DocumentKind::OutputJob => {
                 let job = parse_output_job(&fs::read_to_string(&path)?)?;
                 if job.id != reference.id {
@@ -150,6 +160,7 @@ pub fn load_project(manifest_path: &Path) -> Result<ProjectState, FormatError> {
         symbols: symbols.ok_or_else(|| FormatError::Invalid("missing symbol library".into()))?,
         footprints: footprints
             .ok_or_else(|| FormatError::Invalid("missing footprint library".into()))?,
+        drawings,
         output_job: output_job.ok_or_else(|| FormatError::Invalid("missing output job".into()))?,
     };
     validate_project(&state)?;
@@ -211,6 +222,26 @@ pub fn validate_project(state: &ProjectState) -> Result<(), FormatError> {
             Ok(())
         }
     };
+    let mut count = 0;
+    for r in state
+        .manifest
+        .documents
+        .iter()
+        .filter(|r| r.kind == DocumentKind::Drawing)
+    {
+        unique(r.id)?;
+        count += 1;
+        if state
+            .drawings
+            .get(&r.id)
+            .is_none_or(|d| d.id != r.id || d.content["id"] != r.id.to_string())
+        {
+            return Err(FormatError::Invalid("drawing document identity".into()));
+        }
+    }
+    if count != state.drawings.len() {
+        return Err(FormatError::Invalid("drawing manifest mismatch".into()));
+    }
     for id in [
         state.manifest.id,
         state.schematic.id,
@@ -799,6 +830,23 @@ fn render_reference(
         DocumentKind::Pcb => encode_pcb(&state.pcb)?,
         DocumentKind::SymbolLibrary => encode_symbols(&state.symbols)?,
         DocumentKind::FootprintLibrary => encode_footprints(&state.footprints)?,
+        DocumentKind::Drawing => {
+            let d = state
+                .drawings
+                .get(&reference.id)
+                .ok_or_else(|| FormatError::Invalid("missing drawing".into()))?;
+            if path.try_exists()? && read_drawing(&path)?.id != d.id {
+                return Err(FormatError::Invalid(
+                    "another drawing uses this name".into(),
+                ));
+            }
+            return Ok((
+                path,
+                d.revision,
+                serde_json::to_vec_pretty(d).map_err(|e| FormatError::Invalid(e.to_string()))?,
+                false,
+            ));
+        }
         DocumentKind::OutputJob => {
             if reference.id != state.output_job.id {
                 return Err(FormatError::Invalid("output job reference ID".into()));
@@ -846,6 +894,7 @@ fn prior_revision(path: &Path, kind: Option<DocumentKind>) -> Result<Option<u64>
         return Ok(None);
     }
     match kind {
+        Some(DocumentKind::Drawing) => Ok(Some(read_drawing(path)?.revision)),
         Some(DocumentKind::OutputJob) => {
             Ok(Some(parse_output_job(&fs::read_to_string(path)?)?.revision))
         }
@@ -1072,7 +1121,8 @@ pub fn save_one(
         return Ok(());
     }
     let previous = prior_revision(&path, kind)?.unwrap_or(0);
-    let binary = kind.is_some_and(|k| k != DocumentKind::OutputJob);
+    let binary =
+        kind.is_some_and(|k| !matches!(k, DocumentKind::OutputJob | DocumentKind::Drawing));
     save_bytes(&path, document_id, previous, &bytes, binary)?;
     history::prune_history(&path, document_id)
 }
