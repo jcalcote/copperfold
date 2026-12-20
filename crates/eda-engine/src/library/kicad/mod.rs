@@ -622,13 +622,25 @@ pub(crate) fn placed_part(
                 unreachable!()
             };
             if tag == "pad" {
+                if matches!(children.get(2), Some(Node::Atom(kind)) if kind == "np_thru_hole") {
+                    ensure!(
+                        !children.iter().any(|n| n.atom(0).ok() == Some("net")),
+                        "nonplated hole has a net"
+                    );
+                }
                 children.retain(|f| !matches!(f.atom(0), Ok("net" | "pintype" | "pinfunction")));
             }
             for child in children {
                 if child.atom(0).ok() != Some("at") {
                     continue;
                 }
-                let absolute = child.atom(3).unwrap_or("0").parse::<f64>()?;
+                let absolute = if tag == "pad" {
+                    footprint::pad_angle(child)?
+                } else {
+                    ensure!(child.items().len() >= 3, "invalid footprint text placement");
+                    child.atom(3).unwrap_or("0")
+                }
+                .parse::<f64>()?;
                 let rotation = Node::Atom((absolute - angle).rem_euclid(360.).to_string());
                 let Node::List(at) = child else {
                     unreachable!()

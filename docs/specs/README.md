@@ -41,6 +41,7 @@ These specifications turn the Altium Designer clone goal into observable behavio
 | [Multi-part component placement](multi-part-components.md) | Implemented and exercised on the split 74HC02 | Independently placed gates and power units, package annotation, ECO and manufacturing identity. |
 | [Part provider interface](part-providers.md) | Target contract, 2026-12-10 | Manufacturer search, supplier offers, independent asset downloads, matching and acquisition. |
 | [KiCad project import](kicad-project-import.md) | Two-layer board and schematic conversion | Sheet instances, embedded definitions, board links and conversion acceptance. |
+| [CM5 IO Board import](cm5-import.md) | Incremental | Component interoperability and fixture acceptance. |
 | [Library import](library-import.md) | Implemented subset | Catalog adapters, external device resolution, native symbols, footprints and offline placement. |
 | [Domain identity and authority](domain.md) | Draft contract | Persistent identity, authoritative design facts, units, derived views, and first-slice invariants. |
 | [Shared commands](commands.md) | Proposed contract | Queries, mutations, revisions, errors, and undo. |

@@ -68,7 +68,7 @@ pub fn openings(
     apertures
 }
 
-/// Stencil apertures belong to single-sided, undrilled surface-mount pads.
+/// Through pads require explicit stencil opt-in on the component face.
 pub fn paste_openings(
     state: &ProjectState,
     shapes: &[Copper],
@@ -120,7 +120,7 @@ pub fn variant_paste_openings(
         .collect();
     let process = process_windows(state, true);
     let mut apertures = offset_lands(shapes, layer, &process, false, |s| {
-        if s.layers == layer && s.drill.is_none() {
+        if allows_paste(s, layer, &process) {
             pads.get(&s.object_id).copied()
         } else {
             None
@@ -288,7 +288,25 @@ fn append_drawn_windows(
 }
 
 // A drawn process opening belongs to the footprint, independent of board-rule expansion.
-pub(crate) fn process_windows(state: &ProjectState, paste: bool) -> HashMap<Id, (Aperture, bool)> {
+pub(crate) struct PlacedWindow {
+    pub aperture: Aperture,
+    rotated: bool,
+    front: u64,
+}
+
+pub(crate) fn allows_paste(
+    shape: &Copper,
+    layer: u64,
+    process: &HashMap<Id, PlacedWindow>,
+) -> bool {
+    shape.layers == layer && shape.drill.is_none()
+        || shape.drill.is_some()
+            && process
+                .get(&shape.object_id)
+                .is_some_and(|w| w.front == layer && w.aperture == Aperture::Land)
+}
+
+pub(crate) fn process_windows(state: &ProjectState, paste: bool) -> HashMap<Id, PlacedWindow> {
     let models: HashMap<_, _> = state
         .footprints
         .footprints
@@ -302,23 +320,20 @@ pub(crate) fn process_windows(state: &ProjectState, paste: bool) -> HashMap<Id, 
     if models.is_empty() {
         return HashMap::new();
     }
-    let rotated: HashMap<_, _> = state
-        .pcb
-        .components
-        .iter()
-        .map(|c| (c.id, matches!(c.rotation, 90 | 270)))
-        .collect();
+    let parents: HashMap<_, _> = state.pcb.components.iter().map(|c| (c.id, c)).collect();
     state
         .pcb
         .pads
         .iter()
         .filter_map(|p| {
+            let parent = parents.get(&p.component_id)?;
             Some((
                 p.id,
-                (
-                    *models.get(&p.footprint_pad_id)?,
-                    *rotated.get(&p.component_id)?,
-                ),
+                PlacedWindow {
+                    aperture: *models.get(&p.footprint_pad_id)?,
+                    rotated: matches!(parent.rotation, 90 | 270),
+                    front: if parent.bottom { 2 } else { 1 },
+                },
             ))
         })
         .collect()
@@ -327,7 +342,7 @@ pub(crate) fn process_windows(state: &ProjectState, paste: bool) -> HashMap<Id, 
 fn offset_lands(
     shapes: &[Copper],
     layer: u64,
-    process: &HashMap<Id, (Aperture, bool)>,
+    process: &HashMap<Id, PlacedWindow>,
     mask: bool,
     expansion: impl Fn(&Copper) -> Option<i64>,
 ) -> Vec<Copper> {
@@ -336,7 +351,7 @@ fn offset_lands(
         .filter(|s| s.layers & layer != 0)
         .filter_map(|s| {
             let amount = expansion(s)?;
-            let shape = match process.get(&s.object_id).copied() {
+            let shape = match process.get(&s.object_id).map(|w| (w.aperture, w.rotated)) {
                 Some((Aperture::Closed, _)) => return None,
                 Some((
                     Aperture::Window {

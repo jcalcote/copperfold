@@ -424,3 +424,252 @@ fn reject_ambiguous_via_drills_and_spans() {
         assert!(err.to_string().contains(reason), "{err}");
     }
 }
+
+const LOCATORS: &str = r#"
+    (solder_mask_margin 0.05)
+    (pad "" np_thru_hole circle(at -3 -2)(size 0.65 0.65)(drill 0.65)(layers "F&B.Cu" "*.Mask"))
+    (pad "" np_thru_hole circle(at 3 -2)(size 0.65 0.65)(drill 0.65)(layers "*.Mask" "*.Cu")(solder_mask_margin 0.08))
+    (pad K thru_hole oval(at -3 3 90)(size 1 2)(drill oval 0.6 1.6)(net 1 VCC)(layers *.Cu *.Mask F.Paste)(property pad_prop_heatsink)(solder_paste_margin -0.03))
+    (pad K thru_hole oval(at 3 3 90)(size 1 2)(drill oval 0.6 1.6)(net 1 VCC)(layers *.Cu *.Mask F.Paste))
+    (pad K thru_hole circle(at 4 0)(size 1 1)(drill 0.5)(net 1 VCC)(layers *.Cu *.Mask))
+"#;
+
+#[test]
+fn locating_holes_and_front_stencils_follow_linked_footprint() {
+    use eda_engine::{
+        Engine, export,
+        geometry::{Shape, lands, nonplated_holes},
+        solder_mask::{openings, paste_openings, variant_paste_openings},
+    };
+    use eda_model::{
+        Point,
+        project::{AssemblyVariant, PartVariation},
+    };
+    use std::collections::HashSet;
+    let tmp = tempfile::tempdir().unwrap();
+    let pro = copy(tmp.path());
+    // Use independent child sheets so the second placement keeps its original package.
+    let root = pro.with_extension("kicad_sch");
+    fs::copy(
+        tmp.path().join("Channel.kicad_sch"),
+        tmp.path().join("Right.kicad_sch"),
+    )
+    .unwrap();
+    fs::write(
+        &root,
+        fs::read_to_string(&root)
+            .unwrap()
+            .replacen("Channel.kicad_sch", "Right.kicad_sch", 1),
+    )
+    .unwrap();
+    let pcb = pro.with_extension("kicad_pcb");
+    let template = fs::read_to_string(&pcb).unwrap();
+    let write = |fields: &str| {
+        fs::write(
+            &pcb,
+            template.replacen("(pad A", &format!("{fields} (pad A"), 1),
+        )
+        .unwrap()
+    };
+    write(LOCATORS);
+    let (state, report) = convert_project(&pro).unwrap();
+    assert!(report.board_summary.unwrap().contains("Holes 2 "));
+    assert!(
+        report
+            .notices
+            .iter()
+            .any(|n| n.contains("pad_prop_heatsink"))
+    );
+    let path = tmp.path().join("test.edaproj");
+    save_all(&path, &state).unwrap();
+    let mut s = load_project(&path).unwrap();
+    assert_eq!(s.pcb.pads.len(), 7);
+    let parent = s
+        .pcb
+        .components
+        .iter()
+        .position(|c| c.designator == "D1")
+        .unwrap();
+    let c = &s.pcb.components[parent];
+    let repeated: Vec<_> = s
+        .pcb
+        .pads
+        .iter()
+        .filter(|p| p.component_id == c.id && p.number == "K")
+        .collect();
+    assert_eq!(repeated.len(), 4);
+    assert_eq!(
+        repeated
+            .iter()
+            .map(|p| p.footprint_pad_id)
+            .collect::<HashSet<_>>()
+            .len(),
+        4
+    );
+    let ids: HashSet<_> = repeated.iter().map(|p| p.id).collect();
+    assert_eq!(ids.len(), 4);
+    assert!(repeated.iter().all(
+        |p| p.net_id == Some(s.pcb.nets[0].id) && s.pcb.nets[0].member_pad_ids.contains(&p.id)
+    ));
+    let omit = AssemblyVariant {
+        name: "omit".into(),
+        description: String::new(),
+        vary_paste: true,
+        parts: [(
+            c.source_component_id,
+            PartVariation {
+                not_fitted: true,
+                ..Default::default()
+            },
+        )]
+        .into(),
+    };
+    let mm = |n| native_um(n * 1000u32);
+    for bottom in [false, true] {
+        let c = &mut s.pcb.components[parent];
+        c.bottom = bottom;
+        assert_eq!(c.rotation, 90);
+        let origin = c.position;
+        let holes = nonplated_holes(&s);
+        assert_eq!(holes.len(), 2);
+        let copper = lands(&s);
+        for (hole, (dx, margin)) in holes.iter().zip([(-mm(3), 50), (mm(3), 80)]) {
+            assert_eq!(
+                hole.position,
+                Point::new(origin.x - mm(2), origin.y + if bottom { -dx } else { dx })
+            );
+            assert_eq!(hole.diameter, native_um(650));
+            assert!(copper.iter().all(|p| p.object_id != hole.id));
+            for face in [1, 2] {
+                let mask = openings(&s, &copper, face, 0);
+                let mark = mask.iter().find(|m| m.object_id == hole.id).unwrap();
+                assert_eq!(mark.shape.center(), hole.position);
+                assert!(
+                    matches!(mark.shape, Shape::Circle(_,r) if 2.*r==(hole.diameter+2*native_um(margin)) as f64)
+                );
+                assert!(
+                    paste_openings(&s, &copper, face, 0)
+                        .iter()
+                        .all(|p| p.object_id != hole.id)
+                );
+            }
+        }
+        for face in [1, 2] {
+            let mask = openings(&s, &copper, face, 0);
+            for land in copper
+                .iter()
+                .filter(|p| ids.contains(&p.object_id) && p.drill.is_some())
+            {
+                assert_eq!(land.layers & 3, 3);
+                let opening = mask.iter().find(|m| m.object_id == land.object_id).unwrap();
+                assert_eq!(opening.shape.center(), land.shape.center());
+                if let Shape::RoundedRect(a, b, r) = opening.shape {
+                    assert_eq!(b.x - a.x, (mm(2) + 2 * native_um(50)) as f64);
+                    assert_eq!(b.y - a.y, (mm(1) + 2 * native_um(50)) as f64);
+                    assert_eq!(b.y - a.y, 2. * r);
+                } else {
+                    assert!(matches!(land.shape, Shape::Circle(..)));
+                }
+            }
+            let paste = paste_openings(&s, &copper, face, 0);
+            let shields: Vec<_> = paste
+                .iter()
+                .filter(|p| {
+                    ids.contains(&p.object_id)
+                        && copper
+                            .iter()
+                            .any(|l| l.object_id == p.object_id && l.drill.is_some())
+                })
+                .collect();
+            assert_eq!(shields.len(), if bottom == (face == 2) { 2 } else { 0 });
+            for p in shields {
+                let pad = s.pcb.pads.iter().find(|pad| pad.id == p.object_id).unwrap();
+                let d = pad.paste_expansion.unwrap_or_default();
+                assert!(
+                    matches!(p.shape,Shape::RoundedRect(a,b,r) if b.x-a.x==(mm(2)+2*d) as f64 && b.y-a.y==2.*r && 2.*r==(mm(1)+2*d) as f64)
+                );
+            }
+            assert!(
+                variant_paste_openings(&s, &copper, face, 0, Some(&omit))
+                    .iter()
+                    .all(|p| !ids.contains(&p.object_id))
+            );
+        }
+    }
+    let out = tmp.path().join("cam");
+    export::generate(&s, Engine::new(s.clone()).revision(), &out).unwrap();
+    let read = |f: &str| fs::read_to_string(out.join(f)).unwrap();
+    assert_eq!(read("plated.drl").matches("G85").count(), 2);
+    assert!(read("nonplated.drl").contains("C0.650"));
+    write(r#"(pad "" np_thru_hole circle(at 3 -2)(size 0.65 0.65)(drill 0.65)(layers "*.Mask"))"#);
+    let (legacy, _) = convert_project(&pro).unwrap();
+    let holes = nonplated_holes(&legacy);
+    assert_eq!(holes.len(), 1);
+    let bore = &holes[0];
+    assert_eq!(bore.diameter, native_um(650));
+    let copper = lands(&legacy);
+    assert!(copper.iter().all(|p| p.object_id != bore.id));
+    for face in [1, 2] {
+        assert!(
+            openings(&legacy, &copper, face, 0)
+                .iter()
+                .any(|p| p.object_id == bore.id && p.shape.center() == bore.position)
+        );
+    }
+    let output = tmp.path().join("legacy");
+    export::generate(&legacy, Engine::new(legacy.clone()).revision(), &output).unwrap();
+    let drills = fs::read_to_string(output.join("nonplated.drl")).unwrap();
+    assert_eq!(
+        drills.lines().filter(|line| line.starts_with('X')).count(),
+        1
+    );
+    assert!(drills.contains("C0.650"));
+    for (old, new) in [
+        ("solder_mask_margin 0.05", "solder_mask_margin -0.4"),
+        ("solder_mask_margin 0.08", "solder_mask_margin -0.4"),
+        ("solder_mask_margin 0.08", "solder_mask_margin 5000"),
+        ("F&B.Cu", "F.Cu"),
+        ("F&B.Cu", "*.Cu F&B.Cu"),
+        ("(at -3 -2)", "(at -3)"),
+        ("(at -3 -2)", "(at -3 -2 (bad))"),
+        ("(at -3 -2)", "(at -3 -2 0 0)"),
+        ("\"*.Mask\"", ""),
+        ("\"*.Mask\"", "*.Mask *.Mask"),
+        ("(drill 0.65)", "(drill 0.65(offset 0 1))"),
+        ("(drill 0.65)", "(drill oval 0.65 1)"),
+        ("(drill 0.65)", "(drill 0.5)"),
+        ("(drill 0.65)", "(drill 0)"),
+        ("(drill 0.65)", "(drill 0.65)(net 1 VCC)"),
+        (
+            "(solder_mask_margin 0.08)",
+            "(solder_mask_margin 0.08)(solder_mask_margin 0.1)",
+        ),
+        ("F.Paste", "B.Paste"),
+        ("F.Paste", "F.Paste B.Paste"),
+        ("F.Paste", "*.Paste"),
+    ] {
+        write(&LOCATORS.replacen(old, new, 1));
+        assert!(convert_project(&pro).is_err(), "{old} -> {new}");
+    }
+}
+
+#[test]
+fn repeated_channel_cannot_discard_holes_or_stencils() {
+    let tmp = tempfile::tempdir().unwrap();
+    let pro = copy(tmp.path());
+    let pcb = pro.with_extension("kicad_pcb");
+    let template = fs::read_to_string(&pcb).unwrap();
+    let both = template.replace("(pad A", &format!("{LOCATORS} (pad A"));
+    fs::write(&pcb, &both).unwrap();
+    let (state, _) = convert_project(&pro).unwrap();
+    assert_eq!(eda_engine::geometry::nonplated_holes(&state).len(), 4);
+    for changed in [
+        String::new(),
+        LOCATORS.replace("F&B.Cu", "B.Cu"),
+        LOCATORS.replace(" F.Paste", ""),
+        LOCATORS.replace("1.6", "1.5"),
+    ] {
+        fs::write(&pcb, both.replacen(LOCATORS, &changed, 1)).unwrap();
+        assert!(convert_project(&pro).is_err());
+    }
+}

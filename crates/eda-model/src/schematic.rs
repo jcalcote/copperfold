@@ -1222,8 +1222,10 @@ impl FootprintPad {
         }) && self.process.is_none_or(|process| {
             (self.drill == 0 && matches!(self.layer_mask, 1 | 2)
                 || self.layer_mask == 3
-                    && process.mask == Aperture::Closed
-                    && process.paste == Aperture::Closed)
+                    && ((process.mask == Aperture::Closed && process.paste == Aperture::Closed)
+                        || (self.drill > 0
+                            && process.mask == Aperture::Land
+                            && process.paste == Aperture::Land)))
                 && [process.mask, process.paste]
                     .iter()
                     .all(|opening| match *opening {

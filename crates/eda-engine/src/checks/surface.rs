@@ -291,16 +291,16 @@ pub(super) fn process(
             ),
         ] {
             let default = amount.unwrap_or_default();
-            for shape in shapes
-                .iter()
-                .filter(|c| c.layers & bit != 0 && (!paste || c.layers == bit && c.drill.is_none()))
-            {
+            for shape in shapes.iter().filter(|c| {
+                c.layers & bit != 0
+                    && (!paste || crate::solder_mask::allows_paste(c, bit, &process))
+            }) {
                 let Some(local) = pads.get(&shape.object_id) else {
                     continue;
                 };
                 if process
                     .get(&shape.object_id)
-                    .is_some_and(|(a, _)| !matches!(a, eda_model::schematic::Aperture::Land))
+                    .is_some_and(|w| !matches!(w.aperture, eda_model::schematic::Aperture::Land))
                 {
                     continue;
                 }

@@ -1689,3 +1689,9 @@ DOC-001 · 2026-12-19 · [Printed Data, General tab](https://www.altium.com/docu
 ### W10 · MFG-002a/b · 2026-12-20
 
 [Public fabrication references, tutorial and exclusions](plot-drill-setup.md) · [M3 evidence](../verification/0.10.0-m3.md). Linux X11. Result — registered direct and job exports on routed Power IO, independent two- and four-layer decoding and malformed input checks. KiCad auxiliary origin and plot preferences reported for manual setup. Interaction — blank job through Select Used, NC setup, links and F9, context, Edit, Alt+Enter, Ctrl+Z/Y, direct X2 and NC, Esc, occupied destination failure and recovery, reopen. Classic and X2 share one generator. Direct settings are per-user. Other platforms and unlisted controls unverified. M8 retains composed drawing reconciliation, 0.16.0 advanced plot profiles.
+
+### IO-001 · CM5 IO Board component interoperability · 2026-12-20
+
+Linux X11 · [Altium references and derived wizard journey](cm5-import.md) · [design and interaction results](../verification/cm5-import.md). Unlisted gestures and other platforms unverified. Partial until whole-project qualification.
+
+- [C1](cm5-c1.md) · J11. File → Import Wizard, preview, cancel, finish, PCB reopen. NPTH, mask, through-pad stencil and slot outputs checked separately. Arbitrary mask stacks deferred to 0.13.0.

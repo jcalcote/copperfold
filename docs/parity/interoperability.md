@@ -10,6 +10,8 @@
 - [Workflow matrix](../specs/workflow-matrix.md) — Routed KiCad wizard
 - Record permission and provenance before using any third-party design or reference artifact.
 
+[CM5 IO Board component checks](../verification/cm5-import.md) · [IO-001 subtask plan](../plans/0.10.0.md#cm5-io-board-side-project--io-001)
+
 ## Tasks
 
 | ID and user task | Altium source and date | Required for 1.0 | Status | Counterpart | Design evidence | Interaction evidence | Gap, next release or deferral reason |

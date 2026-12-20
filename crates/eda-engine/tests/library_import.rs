@@ -887,12 +887,26 @@ fn footprint_rules_and_process_artwork_follow_the_placed_component() {
     let template = fs::read_to_string(&path).unwrap();
     let fields = r#"
         (clearance 0.75)
-        (pad "" np_thru_hole circle (at 3 4) (size 0.95 0.95) (drill 0.95) (layers "*.Cu" "*.Mask"))
+        (pad "" np_thru_hole circle (at 3 4) (size 0.95 0.95) (drill 0.95) (layers "F&B.Cu" "*.Mask"))
         (zone (layer "F.Cu") (keepout (tracks allowed) (pads not_allowed) (vias not_allowed) (footprints allowed) (copperpour not_allowed))
            (polygon (pts (xy -10 -10) (xy 10 -10) (xy 10 10) (xy -10 10))))
         (pad "" smd custom (at 0 2) (size 0.3 0.3) (layers F.Paste)
           (options (anchor rect)) (primitives (gr_poly (pts (xy 0 -1) (xy 1 0) (xy 0 1)) (width 0) (fill yes))))
         (fp_circle (center 0 3) (end 0.3 3) (stroke (width 0.1) (type solid)) (fill yes) (layer B.SilkS))"#;
+    for invalid in ["(at 3)", "(at 3 4 (bad))", "(at 3 4 0 0)"] {
+        let broken = fields.replace("(at 3 4)", invalid);
+        fs::write(
+            &path,
+            template.replacen("(pad", &format!("{broken} (pad"), 1),
+        )
+        .unwrap();
+        assert!(
+            open_source("kicad", src.to_str().unwrap())
+                .unwrap()
+                .resolve("CF-D2")
+                .is_err()
+        );
+    }
     fs::write(
         &path,
         template.replacen("(pad", &format!("{fields} (pad"), 1),

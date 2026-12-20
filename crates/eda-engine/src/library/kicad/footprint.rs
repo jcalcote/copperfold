@@ -9,14 +9,32 @@ use eda_model::{
     schematic::{CopperRegion, FootprintDetails, LegendLine, PlatedSlot, SymbolStroke},
 };
 
+fn margin(node: &Node, name: &str) -> Result<Option<i64>> {
+    if node.children(name).next().is_none() {
+        return Ok(None);
+    }
+    let field = node.one(name)?;
+    ensure!(field.items().len() == 2, "invalid {name}");
+    Ok(Some(mm(field.atom(1)?)?))
+}
+
+pub(super) fn pad_angle(at: &Node) -> Result<&str> {
+    ensure!(matches!(at.items().len(), 3 | 4), "invalid pad placement");
+    let angle = if at.items().len() == 4 {
+        at.atom(3)?
+    } else {
+        "0"
+    };
+    ensure!(angle.parse::<f64>()?.is_finite(), "invalid pad angle");
+    Ok(angle)
+}
+
 fn pad_geometry(node: &Node) -> Result<(i64, i64, PadShape, Option<i64>)> {
     let at = node.one("at")?;
     let size = node.one("size")?;
     let (mut width, mut height) = (mm(size.atom(1)?)?, mm(size.atom(2)?)?);
-    let angle = at.atom(3).unwrap_or("0");
-    if node.atom(3)? == "circle" {
-        ensure!(angle.parse::<f64>()?.is_finite(), "invalid pad angle");
-    } else if quarter(angle)? % 2 == 1 {
+    let angle = pad_angle(at)?;
+    if node.atom(3)? != "circle" && quarter(angle)? % 2 == 1 {
         std::mem::swap(&mut width, &mut height);
     }
     let mut corner_radius = None;
@@ -209,6 +227,7 @@ fn pad(node: &Node, owner: &str, notices: &mut Vec<String>) -> Result<FootprintP
         .map(|i| layers.atom(i))
         .collect::<Result<_>>()?;
     names.sort();
+    let front_stencil = names == ["*.Cu", "*.Mask", "F.Paste"];
     let (layer_mask, drill) = match node.atom(2)? {
         "smd" if names == ["B.Cu"] && node.children("drill").next().is_none() => (2, 0),
         "smd" | "connect"
@@ -220,7 +239,7 @@ fn pad(node: &Node, owner: &str, notices: &mut Vec<String>) -> Result<FootprintP
         {
             (1, 0)
         }
-        "thru_hole" if names == ["*.Cu", "*.Mask"] || names == ["*.Cu"] => {
+        "thru_hole" if names == ["*.Cu", "*.Mask"] || names == ["*.Cu"] || front_stencil => {
             let hole = node.one("drill")?;
             let d = if let Some((w, h)) = slot_size(node)? {
                 w.min(h)
@@ -237,10 +256,11 @@ fn pad(node: &Node, owner: &str, notices: &mut Vec<String>) -> Result<FootprintP
         _ => bail!("unsupported pad type or layers {names:?}"),
     };
     use eda_model::schematic::{Aperture, PadProcess};
-    let process = (names == ["*.Cu"]
+    let process = (front_stencil
+        || names == ["*.Cu"]
         || (drill == 0 && !(names.contains(&"F.Mask") && names.contains(&"F.Paste"))))
     .then(|| PadProcess {
-        mask: if names.contains(&"F.Mask") {
+        mask: if front_stencil || names.contains(&"F.Mask") {
             Aperture::Land
         } else {
             Aperture::Closed
@@ -282,11 +302,7 @@ fn pad(node: &Node, owner: &str, notices: &mut Vec<String>) -> Result<FootprintP
     ensure!(clearance.is_none_or(|c| c >= 0), "negative pad clearance");
     Ok(FootprintPad {
         clearance,
-        paste_expansion: node
-            .children("solder_paste_margin")
-            .next()
-            .map(|n| mm(n.atom(1)?))
-            .transpose()?,
+        paste_expansion: margin(node, "solder_paste_margin")?,
         zone_connect,
         thermal_angle: thermal_angle.map(str::to_owned),
         footprint_only: false,
@@ -300,11 +316,7 @@ fn pad(node: &Node, owner: &str, notices: &mut Vec<String>) -> Result<FootprintP
         shape,
         drill,
         layer_mask,
-        mask_expansion: node
-            .children("solder_mask_margin")
-            .next()
-            .map(|n| mm(n.atom(1)?))
-            .transpose()?,
+        mask_expansion: margin(node, "solder_mask_margin")?,
     })
 }
 
@@ -635,17 +647,9 @@ pub(super) fn footprint(fp: &Node, owner: &str, notices: &mut Vec<String>) -> Re
         local_clearance.is_none_or(|c| c >= 0),
         "negative footprint clearance"
     );
-    let paste_margin = fp
-        .children("solder_paste_margin")
-        .next()
-        .map(|n| mm(n.atom(1)?))
-        .transpose()?;
+    let paste_margin = margin(fp, "solder_paste_margin")?;
     let mut occurrences = std::collections::HashMap::<String, usize>::new();
-    let mask_margin = fp
-        .children("solder_mask_margin")
-        .next()
-        .map(|n| mm(n.atom(1)?))
-        .transpose()?;
+    let mask_margin = margin(fp, "solder_mask_margin")?;
     for node in fp.items().iter().skip(2) {
         let tag = node.atom(0)?;
         match tag {
@@ -709,39 +713,42 @@ pub(super) fn footprint(fp: &Node, owner: &str, notices: &mut Vec<String>) -> Re
                         field.atom(0)?
                     );
                 }
+                let at = node.one("at")?;
+                pad_angle(at)?;
                 let bore = node.one("drill")?;
                 ensure!(bore.items().len() == 2, "slotted or offset nonplated drill");
                 let diameter = mm(bore.atom(1)?)?;
                 let size = node.one("size")?;
                 ensure!(
                     diameter > 0
+                        && size.items().len() == 3
                         && diameter == mm(size.atom(1)?)?
                         && diameter == mm(size.atom(2)?)?,
                     "nonplated hole has additional land geometry"
                 );
                 let layers = node.one("layers")?;
                 ensure!(
-                    layers
-                        .items()
-                        .iter()
-                        .skip(1)
-                        .all(|l| matches!(l,Node::Atom(s) if s=="*.Cu" || s=="*.Mask"))
-                        && layers
-                            .items()
-                            .iter()
-                            .any(|l| matches!(l,Node::Atom(s) if s=="*.Mask")),
+                    (layers.items().len() == 2 && layers.atom(1)? == "*.Mask")
+                        || layers.items().len() == 3
+                            && matches!(
+                                (layers.atom(1)?, layers.atom(2)?),
+                                ("*.Cu" | "F&B.Cu", "*.Mask") | ("*.Mask", "*.Cu" | "F&B.Cu")
+                            ),
                     "unsupported nonplated mask layers"
                 );
+                let mask_expansion = margin(node, "solder_mask_margin")?
+                    .filter(|v| *v != 0)
+                    .or(mask_margin.filter(|v| *v != 0));
+                // mm() limits each operand to a signed 32-bit dimension.
+                let opening = diameter + 2 * mask_expansion.unwrap_or_default();
+                ensure!(
+                    (1..=i64::from(i32::MAX)).contains(&opening),
+                    "nonplated hole solder_mask_margin closes the opening or exceeds the library size limit"
+                );
                 holes.push(eda_model::schematic::FootprintHole {
-                    position: coord(node.one("at")?)?,
+                    position: coord(at)?,
                     diameter,
-                    mask_expansion: node
-                        .children("solder_mask_margin")
-                        .next()
-                        .map(|n| mm(n.atom(1)?))
-                        .transpose()?
-                        .filter(|v| *v != 0)
-                        .or(mask_margin.filter(|v| *v != 0)),
+                    mask_expansion,
                 });
             }
             "pad" => {

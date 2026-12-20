@@ -612,7 +612,7 @@ pub fn convert_project(path: &Path) -> Result<(ProjectState, Conversion)> {
         b.tracks.len(),
         b.vias.len(),
         b.board.pours.polygons.len(),
-        b.board.mounting_holes.len(),
+        crate::geometry::nonplated_holes(&state).len(),
         b.board.primitives.iter().filter(|p| p.arc()).count(),
         b.board.primitives.iter().filter(|p| p.keepout()).count(),
         b.board.routing.classes.len(),

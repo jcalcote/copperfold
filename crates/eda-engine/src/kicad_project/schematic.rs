@@ -609,6 +609,70 @@ fn path_for(sheet: &SheetInstance, uuid: Id) -> String {
     }
 }
 
+// A repeated channel uses one physical definition. Validate drilled stacks
+// before reusing it, since placement matching alone skips unnumbered holes.
+fn check_repeated_drills(
+    source: &Source,
+    state: &ProjectState,
+    package: Id,
+    path: &str,
+    notices: &mut BTreeSet<String>,
+) -> Result<()> {
+    let Some(fp) = source.report.board.as_ref().and_then(|board| {
+        board
+            .footprints
+            .iter()
+            .find(|fp| fp.schematic_path.as_deref() == Some(path))
+    }) else {
+        return Ok(());
+    };
+    let id = state
+        .schematic
+        .components
+        .iter()
+        .find(|c| c.physical_id() == package)
+        .and_then(|c| c.footprint_id)
+        .context("missing repeated footprint")?;
+    let shared = state
+        .footprints
+        .footprints
+        .iter()
+        .find(|f| f.id == id)
+        .context("missing shared footprint")?;
+    if shared.holes.is_empty()
+        && shared.pads.iter().all(|p| p.drill == 0)
+        && !source.footprints[&fp.uuid]
+            .children("pad")
+            .any(|p| matches!(p.atom(2), Ok("np_thru_hole" | "thru_hole")))
+    {
+        return Ok(());
+    }
+    let part = source.resolve(&fp.uuid.to_string())?;
+    notices.extend(part.notices);
+    let drilled = |f: &eda_model::Footprint| {
+        f.pads
+            .iter()
+            .filter(|p| p.drill != 0)
+            .map(|p| {
+                let slot = f
+                    .details
+                    .slots
+                    .iter()
+                    .find(|s| s.pad == p.id)
+                    .map(|s| (s.width, s.height));
+                let mut pad = p.clone();
+                pad.id = Id::nil();
+                (pad, slot)
+            })
+            .collect::<Vec<_>>()
+    };
+    ensure!(
+        shared.holes == part.footprint.holes && drilled(shared) == drilled(&part.footprint),
+        "Repeated channels must share hole and drilled pad geometry"
+    );
+    Ok(())
+}
+
 pub fn convert_schematic(project: &Path) -> Result<(ProjectState, Conversion)> {
     let source = Source::open(project)?;
     let report = &source.report;
@@ -666,6 +730,14 @@ pub fn convert_schematic(project: &Path) -> Result<(ProjectState, Conversion)> {
                     .symbols
                     .get(&path_for(sheet, uuid))
                     .context("missing repeated part")?;
+                check_repeated_drills(
+                    &source,
+                    &state,
+                    package,
+                    &path_for(sheet, uuid),
+                    &mut notices,
+                )
+                .with_context(|| format!("Reading repeated {}", occurrence.reference))?;
                 annotations.insert(package, occurrence.reference.clone());
             }
             notices
