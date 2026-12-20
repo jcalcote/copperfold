@@ -683,7 +683,10 @@ impl Editor {
                     }
                     // A changed static layer is display-only until the worker
                     // returns matching geometry. Dimension-only moves stay live.
-                    if previous.is_some() || self.interactive(ui, &r, z) {
+                    if previous.is_some()
+                        || (refreshing && self.features.is_none())
+                        || self.interactive(ui, &r, z)
+                    {
                         return;
                     }
                     let sh = &mut self.book.documents[self.doc].sheets[self.index];

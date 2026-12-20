@@ -65,11 +65,19 @@ impl DesktopApp {
         if let Some(d) = e.book.documents.get(i) {
             e.doc = i;
             e.editable = true;
-            if let Some(old) = &self.draftsman
+            if let Some(old) = &mut self.draftsman
                 && old.doc == i
             {
                 e.index = old.index.min(d.sheets.len() - 1);
                 e.zoom = old.zoom;
+                // Book v1 uses document and sheet ordinals. Never carry a
+                // different page into a slot vacated by removal or insertion.
+                if old.book.documents.len() == e.book.documents.len()
+                    && old.book.documents[i].sheets.len() == d.sheets.len()
+                    && old.index == e.index
+                {
+                    e.renderer.carry_display(&mut old.renderer, e.index);
+                }
             }
             self.draftsman = Some(e);
         } else {
@@ -553,6 +561,56 @@ mod tests {
         }));
         app.select_tab(Tab::Drawing(1));
         (dir, app)
+    }
+    #[test]
+    fn history_keeps_the_visible_sheet_until_its_replacement_is_ready() {
+        let (_dir, mut app) = project();
+        let ctx = egui::Context::default();
+        let frame = |e: &mut Editor| {
+            let mut visible = None;
+            ctx.run_ui(Default::default(), |ui| {
+                visible = e
+                    .renderer
+                    .show(
+                        ui,
+                        &e.source,
+                        Content::Editor(&e.book.documents[e.doc]),
+                        e.index,
+                        false,
+                        &mut e.features,
+                    )
+                    .map(|p| p.texture.id());
+            })
+            .textures_delta
+            .clear();
+            visible
+        };
+        let e = app.active_drawing().unwrap();
+        e.place(Kind::Assembly, [20., 25.]);
+        assert!(app.flush_drawing());
+        let start = std::time::Instant::now();
+        loop {
+            if frame(app.active_drawing().unwrap()).is_some() {
+                break;
+            }
+            assert!(start.elapsed().as_secs() < 15, "drawing preview timed out");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        for redo in [false, true, false, true] {
+            app.change_history(redo);
+            app.ensure_drawing();
+            let e = app.active_drawing().unwrap();
+            assert_eq!(
+                e.book.documents[e.doc].sheets[0].items.len(),
+                usize::from(redo)
+            );
+            assert!(frame(e).is_some(), "history exposed an empty canvas");
+        }
+        app.active_drawing().unwrap().insert_sheet();
+        assert!(app.flush_drawing());
+        app.change_history(false);
+        app.ensure_drawing();
+        assert!(!app.active_drawing().unwrap().renderer.refreshing());
     }
     #[test]
     fn normalized_template_is_never_overwritten() {

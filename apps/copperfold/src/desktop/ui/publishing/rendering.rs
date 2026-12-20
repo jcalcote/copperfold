@@ -201,6 +201,24 @@ fn priority(index: usize, count: usize) -> impl Iterator<Item = usize> {
         .take(LIMIT)
 }
 impl Renderer {
+    /// A new project revision can change the board even when the drawing
+    /// settings are identical. Bridge only the page already on screen.
+    pub(super) fn carry_display(&mut self, old: &mut Self, index: usize) {
+        if old.displayed != Some(index) {
+            return;
+        }
+        self.displayed = Some(index);
+        self.retained = old
+            .retained
+            .take()
+            .or_else(|| old.pages.drain(..).find(|p| p.0 == index)?.1.ok());
+        // Keep one worker slot through rapid undo/redo. An empty key can
+        // never match serialized settings from the replacement snapshot.
+        self.pending = old.pending.take();
+        if let Some(job) = &mut self.pending {
+            job.key.clear();
+        }
+    }
     pub(super) fn forget_display(&mut self) {
         self.retained = None;
         self.displayed = None;

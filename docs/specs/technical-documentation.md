@@ -75,6 +75,8 @@ The editor renders the sheet background and shaped labels on the worker, then pr
 
 DOC-004/008 · 2026-12-19 · [Linear dimension editing](https://www.altium.com/documentation/altium-designer/draftsman/dimensioning-tolerances). Copperfold keeps the displayed Draftsman sheet visible while a replacement renders. The footer reports the pending update. For linear dimension moves, immediately shift the label hit area and recompute the strokes so another drag can start before the render finishes. For changes to static sheet content, keep the previous image available for navigation and suspend canvas edits until matching geometry arrives. Discard obsolete completions. A render error must be visible.
 
+Undo and redo retain the displayed sheet across editor snapshot changes. Invalidate cached pages and pending results even if the drawing settings match, since source geometry can change independently. Re-enable editing once fresh feature geometry arrives.
+
 This presentation policy is a Copperfold choice. Never substitute the previous sheet when navigating to an uncached page, inserting or removing sheets, or opening another document. Initial loads and separate print previews retain their loading indicators. Export always uses the requested document snapshot.
 
 ### Dimension grid
