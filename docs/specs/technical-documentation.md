@@ -2,6 +2,14 @@
 
 0.9.0 development · 2026-12-19 · [Draftsman audit](../plans/draftsman-audit.md) · [Public reference ledger](../plans/0.9.0.md) · [Storage decision](../adr/0072-technical-drawing.md) · [Acceptance](workflow-matrix.md#technical-documentation)
 
+## Conformance limits
+
+[2026-12-19 release review](../verification/0.9.0-draftsman.md#independent-review-and-disposition) found misleading or incomplete drawing outputs. A successful export alone is insufficient evidence of drawing correctness. Compare dimensions, linked features, hole spans, slot geometry, text and schedules with the source before relying on a drawing. The following are acceptance requirements for a corrected build.
+
+- A sequence of reference picks must create one measurement of the chosen geometry in the intended view. Show pending references and cancel without creating objects. Never silently substitute the first view or default corners. Validate annotation targets against visible geometry on publication.
+- Show openings only on intersected faces. Compare slots and drill spans against the generated NC programs. Fail explicitly when drawing output cannot represent the source faithfully.
+- Measure expanded text and report overflow before publication. Distinguish a deliberate subset of rows from an incomplete linked table.
+
 ## Print
 
 **File → Print…** or **Ctrl+P** opens a movable Print dialog for the active schematic, PCB or drawing. Direct print uses temporary defaults independent of job profiles. Drawing previews start on the current sheet. Choose All Pages or an inclusive Pages From range. The drawing prints at its actual paper size. Use Output Job → Configure to edit persistent schematic or PCB settings and Apply to Job to accept them. Direct schematic print starts with **All Pages** and previews the active sheet. **Current Page** selects the sheet from which Print was opened. **Pages From** sets an inclusive interval. Click a sheet name or use the arrows below the preview to browse the project. Only checkboxes and range controls change inclusion. Excluded previews are marked. The project order is root first. Edited checklists follow this order, while existing custom job order survives browsing. Each source sheet appears once even when instantiated repeatedly. Embedded fonts, page bookmarks and links to included child sheets provide navigation. Preview, PDF and the print handoff use the same vector page geometry. Fit, 1:1 and custom multipliers act inside equal margins. The schematic can inherit each sheet's physical size. The board uses explicit paper. Reject clipping at a fixed scale. Preview zoom does not change output.

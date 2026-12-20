@@ -33,7 +33,9 @@ Cross-check [QuickNav](https://www.altium.com/documentation/altium-designer/quic
 | [Graphical tools](https://www.altium.com/documentation/altium-designer/draftsman/graphical-tools) | Generated artwork only | User-placed lines, rectangles, circles, arcs, regions and graphics |
 | [Multi-board](https://www.altium.com/documentation/altium-designer/multi-board-design/manufacturing-drawing) and [harness](https://www.altium.com/documentation/altium-designer/harness-design/manufacturing-drawing) | PCB source only | Separate source documents, multi-board assembly and section views, harness wiring and layout views, wiring lists and connection tables |
 
-## Follow-up order
+## Follow-up order after the conformance hold
+
+Address the [release risks](0.9.0.md#conformance-hold) first. The sequence below covers remaining depth.
 
 1. Give drawings persistent identities, independent native documents and Save As with migration of existing books. Store output references separately. Verify save, discard, delete, undo and external edits with two open drawings.
 2. Finish the tutorial's placement loop, including feature-first dimensions, grid and snapping, selection, rotation, sheet navigation and drawing primitives. Test both menu and pointer paths before adding more view types.
@@ -44,3 +46,32 @@ Cross-check [QuickNav](https://www.altium.com/documentation/altium-designer/quic
 DOC-001 · 2026-12-19 · Deferred beyond 0.9.0. At Fit, thin vertical lines can fade or disappear as the preview shrinks. On Linux X11, all four paper edges stayed visible on Power IO at 740 × 520, 740 × 700, 1080 × 720 and 1280 × 800. Zoom in or inspect the exported vector PDF when checking fine detail. Preview zoom does not change print scale.
 
 To close this issue, compare horizontal and vertical line visibility at intermediate sizes and after resizing from full screen to minimum size. Verify the border, title block and fine wiring against the same PDF at high zoom. Preserve page dimensions and responsive background rendering.
+
+## Capability decisions
+
+Retrospective 2026-12-19 · [Walkthrough, lifecycle evidence and independent findings](../verification/0.9.0-draftsman.md). The IDs below cover the preceding reference rows. D12–D18 are proposed milestones. A decision to implement now is a recommendation for the next work, not a claim of completion or authorization to ship.
+
+| ID | Disposition | Capability and user effect |
+|---|---|---|
+| DOC-001/002 | Substitute | Local PDF and CUPS or viewer handoff for direct print. Keep separate defaults and range browsing. Physical driver behavior remains platform-specific. |
+| DOC-001a | Investigate | Verify real printers, supported operating systems, print margins, preview line visibility and device-specific settings. Retest before claiming platform coverage. |
+| DOC-002a | Defer to D18 | Project print profiles, paper overrides, preview grid, region, copy and print-to-file options, per-document routing, naming and containers. |
+| DOC-003 | Substitute | Local document templates for vendor-managed storage. Keep project and model references independent. |
+| DOC-003a | Defer to D18 | Sheet templates, per-layer expansion, separate formatting and parameter sets, revision and library selection. |
+| DOC-003b | Investigate | Verify the actual filename before template overwrite confirmation on each platform. Resolve before shipping if unsafe. |
+| DOC-004 | Implement now | D14. Choose references before positioning dimensions. Replace silent default bounds. Handle repeat, Escape and deleted geometry. |
+| DOC-004a | Defer to D16 | Axis scales, tolerances, precision and dimension styling. |
+| DOC-005 | Investigate | Rehearse a real desktop ECO, validate stale-state feedback, explicit import, broken references, recovery and republished geometry. |
+| DOC-006 | Implement now | Make drill views, schedules and fabrication plots distinguish slots and physical spans, or reject unsupported output. Reconcile with NC paths. |
+| DOC-007 | Defer to D12 | Independent drawing identity, source selection, files and Save As, rename, history, migration and individual discard. Existing shared storage is a temporary limitation. |
+| DOC-008 | Defer to D13 | Interactive geometry previews, common selection, transformations, clipboard, grid, snapping, search, formatting, defaults, keyboard paths, panels, sheet navigation and bookmarks. |
+| DOC-009 | Defer to D17 | Assembly and fabrication appearance including silkscreen positions, component overrides, mechanical and layer controls, arrays, view titles, variants and scale. |
+| DOC-010 | Defer to D17 | Parent-linked sections and details, isometric orientation, component, region, realistic, counter-hole and via-type views. |
+| DOC-011 | Implement now | Validate target visibility in the selected view. Keep component callouts linked to BOM positions. Either support the documented gesture or prevent misleading output. |
+| DOC-011a | Defer to D16 | Multi-source callouts, text styles, surface finish, datums, frames and geometric tolerances. |
+| DOC-012 | Implement now | Measure expanded text before export. Flag overflow and distinguish intentional table ranges from missing continuations. |
+| DOC-012a | Defer to D18 | Linked table pagination, transmission line tables, cell structures, special strings and richer schedule styling. |
+| DOC-013 | Defer to D15 | Place and edit lines, rectangles, circles, arcs, regions and images. |
+| DOC-014 | Defer to D15 | Drawing DXF import/export and round-trip checks. |
+| DOC-015 | Investigate | Separate multi-board and harness drawing scope, dependent source models and release priority. No equivalence inferred from PCB work. |
+| DOC-016 | Substitute | Local project save and Git for the tutorial's server step. Managed comments, shared libraries and server workflows are unresolved under the collaboration roadmap. |

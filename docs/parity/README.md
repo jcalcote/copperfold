@@ -18,7 +18,7 @@ Each file owns its task IDs. Use the topic prefix and the next unused number, su
 | [Design rules and constraints](design-rules.md) | RUL | 0.7.0 | [Local review 2026-12-18](../verification/0.7.0-rules.md) |
 | [Circuit simulation](simulation.md) | SIM | 0.12.0 | Initial pass 2026-12-18 |
 | [Manufacturing and assembly](manufacturing.md) | MFG | 0.10.0 | Initial pass 2026-12-18 |
-| [Technical documentation](documentation.md) | DOC | 0.9.0 | Workflow review 2026-12-19 |
+| [Technical documentation](documentation.md) | DOC | 0.9.0 | [Draftsman review 2026-12-19](../verification/0.9.0-draftsman.md) |
 | [Mechanical integration](mechanical.md) | MEC | 0.15.0 | Initial pass 2026-12-18 |
 | [Design interoperability](interoperability.md) | IO | 0.13.0 | Initial pass 2026-12-18 |
 | [Collaboration and revision control](collaboration.md) | COL | 0.16.0 onward | Initial pass 2026-12-18 |
@@ -43,6 +43,8 @@ After reviewing the report, run `python3 scripts/parity.py --snapshot YYYY-MM-DD
 The required denominator includes every **Yes** row. The verified count within it includes **Verified** and **Qualified**. Report other scopes separately. A required task can be incomplete or lack evidence. Neither passing tests alone nor the aggregate count satisfies [ADR 0068](../adr/0068-permanent-release-criterion.md). Scope assignments are working recommendations until reviewed for release.
 
 ## Chapter review procedure
+
+Apply the [four conformance checks](../../AGENTS.md#feature-completeness-and-conformance) to each major subsystem. Include lifecycle gaps, independent review findings and tutorial failures in the release review.
 
 1. Walk the [Altium Designer documentation](https://www.altium.com/documentation/altium-designer) by chapter under the [reference-use policy](../specs/reference-provenance.md). Record source URL, date and version when available.
 2. Expand the topic files as each area is audited. Cover design environment, project management, schematic editor, PCB editor, component management, design rules, simulation, manufacturing, documentation, mechanical integration, interoperability, collaboration and advanced systems.
