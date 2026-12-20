@@ -367,70 +367,6 @@ fn notice(notices: &mut Vec<String>, message: &str) {
         notices.push(message.into());
     }
 }
-fn silk_text(node: &Node, owner: &str, legend: &mut Vec<LegendLine>) -> Result<()> {
-    let text = node.atom(2)?;
-    ensure!(
-        text.len() <= 256
-            && text.chars().all(|c| c.is_ascii_uppercase()
-                || c.is_ascii_digit()
-                || matches!(c, ' ' | '_' | '-' | '*')),
-        "unsupported legend text or substitution {text}"
-    );
-    let effects = node.one("effects")?;
-    ensure!(
-        effects.children("justify").next().is_none(),
-        "unsupported legend text justification"
-    );
-    let font = effects.one("font")?;
-    for f in font.items().iter().skip(1) {
-        ensure!(
-            matches!(f.atom(0)?, "size" | "thickness"),
-            "unsupported legend text font"
-        );
-    }
-    let size = font.one("size")?;
-    let (w, h) = (mm(size.atom(1)?)?, mm(size.atom(2)?)?);
-    let width = mm(font.value("thickness")?)?;
-    ensure!(
-        width > 0 && w > width && h > width,
-        "invalid legend text dimensions"
-    );
-    let at = node.one("at")?;
-    let origin = coord(at)?;
-    let angle = match at.atom(3).unwrap_or("0") {
-        "unlocked" => 0,
-        angle => quarter(angle)? as u16 * 90,
-    };
-    let advance = (w - width) as f64 / 4.75;
-    let local = |x: f64, y: f64| {
-        let delta = crate::geometry::rotate(
-            Point::new(
-                ((x - (text.len() as f64 * 6. - 1.25) / 2.) * advance).round() as i64,
-                ((3. - y) * (h - width) as f64 / 6.).round() as i64,
-            ),
-            angle,
-            false,
-        );
-        Point::new(origin.x + delta.x, origin.y + delta.y)
-    };
-    for (i, ch) in text.chars().enumerate().filter(|(_, c)| *c != ' ') {
-        for (y, bits) in crate::legend::glyph(ch).into_iter().enumerate() {
-            for x in 0..5 {
-                if bits & (1 << (4 - x)) != 0 {
-                    let start = (6 * i + x) as f64;
-                    legend.push(LegendLine {
-                        bottom: node.value("layer")? == "B.SilkS",
-                        id: id(owner, "legend", &legend.len().to_string()),
-                        width,
-                        vertices: vec![local(start, y as f64), local(start + 0.75, y as f64)],
-                    });
-                }
-            }
-        }
-    }
-    Ok(())
-}
-
 fn silk_filled(node: &Node) -> Result<bool> {
     match node
         .children("fill")
@@ -719,6 +655,7 @@ pub(super) fn footprint(
     owner: &str,
     notices: &mut Vec<String>,
     mounting_hole: bool,
+    placement: Option<(f64, bool)>,
 ) -> Result<Footprint> {
     let mut details = FootprintDetails {
         mounting_hole,
@@ -1038,10 +975,19 @@ pub(super) fn footprint(
                     continue;
                 }
                 if tag == "fp_text" && node.atom(1)? == "user" {
-                    silk_text(node, owner, &mut legend)?;
+                    details.legend_text.push(
+                        super::silk::import(node, owner, placement, &mut legend).with_context(
+                            || {
+                                format!(
+                                    "Invalid fp_text user {:?} on {layer}",
+                                    node.atom(2).unwrap_or("?")
+                                )
+                            },
+                        )?,
+                    );
                     notice(
                         notices,
-                        "Fixed silkscreen text uses the native stroke font.",
+                        "Fixed silkscreen text uses the native stroke font. It rotates with the footprint and cannot be edited independently.",
                     );
                     continue;
                 }

@@ -1545,3 +1545,71 @@ fn ambiguous_graphic_layers_cannot_reach_manufacturing() {
         }
     }
 }
+
+#[test]
+fn repeated_overlay_text_is_compared_locally_with_multiplicity() {
+    use eda_engine::{kicad_project::convert_schematic, library::open_source};
+    let dir = tempfile::tempdir().unwrap();
+    let project = copy(dir.path());
+    let board = project.with_extension("kicad_pcb");
+    let template = fs::read_to_string(&board).unwrap();
+    let (first, second) = template.split_once("(at 60 50 90)").unwrap();
+    let visible = r#"(fp_text user "M.2 M Key" (at 2 3 0)(unlocked yes)(layer F.SilkS)(effects(font(size 1 1)(thickness 0.1))(justify left bottom)))"#;
+    let hidden = "(fp_text user A (at -2 3 0)(unlocked yes)(hide yes)(layer B.SilkS)(effects(font(size 1 1)(thickness 0.1))(justify right mirror)))";
+    let add = |part: &str, labels: &str| part.replace("(pad A", &format!("{labels}(pad A"));
+    let write = |angle, a: &str, b: &str| {
+        fs::write(
+            &board,
+            format!("{}(at 60 50 {angle}){}", add(first, a), add(second, b)),
+        )
+        .unwrap()
+    };
+    let a = format!("{visible}{hidden}{visible}");
+    let b = format!("{hidden}{visible}{visible}");
+    write(90, &a, &b);
+    let (s, _) = convert_project(&project).unwrap();
+    let out = dir.path().join("Dual.edaproj");
+    save_all(&out, &s).unwrap();
+    let reopened = load_project(&out).unwrap();
+    assert_eq!(reopened.footprints.footprints, s.footprints.footprints);
+    let f = reopened
+        .footprints
+        .footprints
+        .iter()
+        .find(|f| f.id == reopened.pcb.components[0].footprint_id)
+        .unwrap();
+    assert_eq!(f.details.legend_text.len(), 3);
+    assert_eq!(f.details.legend_text[0].text, "M.2 M Key");
+    assert!(f.details.legend_text[1].hidden);
+    assert!(!f.legend.is_empty() && f.legend.iter().all(|l| !l.bottom));
+
+    // A rotated second placement can encode the same local text in another order.
+    write(180, &a, &b.replace("3 0)", "3 90)"));
+    convert_schematic(&project).unwrap();
+    for changed in [
+        String::new(),
+        format!("{visible}{hidden}"),
+        b.replace("0.1", "0.2"),
+        b.replace("Key", "KEY"),
+        b.replace("hide yes", "hide no"),
+        b.replace("left", "right"),
+        b.replace("2 3", "2 4"),
+        b.replace("mirror", "bottom"),
+    ] {
+        write(90, &a, &changed);
+        let err = convert_project(&project).err().unwrap();
+        assert!(format!("{err:#}").contains("fixed silkscreen"), "{err:#}");
+    }
+    write(90, "", &a);
+    assert!(convert_project(&project).is_err());
+    let source = open_source("kicad", project.to_str().unwrap()).unwrap();
+    let entries = source.search("").unwrap();
+    assert_eq!(entries.len(), 2);
+    for entry in entries {
+        let part = source.resolve(&entry.key).unwrap();
+        assert_eq!(
+            part.footprint.details.legend_text.len(),
+            if entry.name.starts_with("D2") { 3 } else { 0 }
+        );
+    }
+}

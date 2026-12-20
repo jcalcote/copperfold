@@ -721,7 +721,7 @@ impl SymbolText {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum TextAnchor {
     Start,
     Center,
@@ -1072,8 +1072,27 @@ pub struct DrawingPath {
     pub rotation: u16,
     pub height: i64,
 }
+/// Footprint-local source of fixed overlay strokes. Hidden labels have no strokes.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct FixedLegendText {
+    pub text: String,
+    pub position: Point,
+    pub rotation: u16,
+    pub bottom: bool,
+    pub mirrored: bool,
+    pub hidden: bool,
+    pub horizontal: TextAnchor,
+    /// Start at the top, end at the bottom.
+    pub vertical: TextAnchor,
+    pub width: i64,
+    pub height: i64,
+    pub thickness: i64,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FootprintDetails {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub legend_text: Vec<FixedLegendText>,
     /// Linked, non-electrical drill feature excluded from assembly in every variant.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub mounting_hole: bool,
@@ -1097,6 +1116,7 @@ pub struct FootprintDetails {
 impl FootprintDetails {
     pub fn is_empty(&self) -> bool {
         !self.mounting_hole
+            && self.legend_text.is_empty()
             && self.physical.is_none()
             && self.drawings.is_empty()
             && self.assembly.is_empty()

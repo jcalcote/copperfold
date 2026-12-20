@@ -1,6 +1,7 @@
 //! Local modern KiCad symbol and footprint packages.
 mod footprint;
 mod geometry;
+mod silk;
 use super::{LibraryEntry, LibraryPart, LibrarySource, sexpr::Node};
 use crate::simulation::spice;
 use anyhow::{Context, Result, bail, ensure};
@@ -22,7 +23,7 @@ pub(super) struct Package {
     footprints: BTreeMap<String, Vec<(String, Node)>>,
     size: u64,
     external_owner: Option<String>,
-    placed: bool,
+    placement: Option<(f64, bool)>,
 }
 fn property<'a>(symbol: &'a Node, name: &str) -> Option<&'a str> {
     symbol
@@ -507,7 +508,7 @@ impl LibrarySource for Package {
                 }
                 ensure!(
                     !pins.is_empty()
-                        || (self.placed
+                        || (self.placement.is_some()
                             && !multi
                             && n == 1
                             && modes.len() == 1
@@ -544,7 +545,8 @@ impl LibrarySource for Package {
         }
         let mut notices = vec!["Native designator styling is used.".into()];
         let mounting_hole = symbols.first().is_some_and(|s| s.pins.is_empty());
-        let mut footprint = footprint::footprint(fp, &owner, &mut notices, mounting_hole)?;
+        let mut footprint =
+            footprint::footprint(fp, &owner, &mut notices, mounting_hole, self.placement)?;
         if let Some(maker) = attr("MF").or_else(|| attr("MANUFACTURER")) {
             notices.push(format!("Manufacturer: {maker}"));
         }
@@ -702,6 +704,15 @@ pub(crate) fn placed_part(
         if matches!(tag, "at" | "path" | "sheetname" | "sheetfile") {
             continue;
         }
+        // Fixed overlay strings need the absolute angle and original mirror flag
+        // to apply keep-upright before reducing to local coordinates.
+        if tag == "fp_text"
+            && field.atom(1)? == "user"
+            && matches!(field.scalar("layer")?, "F.SilkS" | "B.SilkS")
+        {
+            items.push(field.clone());
+            continue;
+        }
         let mut field = field.clone();
         if placed.value("layer")? == "B.Cu" {
             unflip(&mut field)?;
@@ -760,7 +771,7 @@ pub(crate) fn placed_part(
     values[2] = Node::Atom(fp_name.into());
     // Use separate identities for board-local modifications to nominally identical packages.
     let mut pkg = Package {
-        placed: true,
+        placement: Some((angle, placed.scalar("layer")? == "B.Cu")),
         external_owner: Some(format!("placed-kicad/{key}")),
         ..Default::default()
     };

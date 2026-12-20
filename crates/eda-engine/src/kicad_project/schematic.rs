@@ -693,6 +693,19 @@ fn check_repeated_footprint(
     // Resolve even surface-mount repeats. A later occurrence can introduce
     // invalid graphics or paths missing from the first definition.
     let part = source.resolve(&fp.uuid.to_string())?;
+    fn labels(
+        fp: &eda_model::Footprint,
+    ) -> std::collections::HashMap<&eda_model::schematic::FixedLegendText, usize> {
+        let mut counts = std::collections::HashMap::new();
+        for label in &fp.details.legend_text {
+            *counts.entry(label).or_default() += 1;
+        }
+        counts
+    }
+    ensure!(
+        labels(shared) == labels(&part.footprint),
+        "Repeated channels must share fixed silkscreen text and placement"
+    );
     ensure!(
         eco_paths(shared).eq(eco_paths(&part.footprint)),
         "Repeated channels must share Eco drawing geometry and layer spelling"
