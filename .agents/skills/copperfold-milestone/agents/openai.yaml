@@ -1,0 +1,4 @@
+interface:
+  display_name: "Copperfold Milestone"
+  short_description: "Run Copperfold milestones with two independent reviews"
+  default_prompt: "Use $copperfold-milestone to resume the next authorized Copperfold milestone from its recorded review state."

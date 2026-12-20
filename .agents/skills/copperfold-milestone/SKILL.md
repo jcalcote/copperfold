@@ -1,0 +1,36 @@
+---
+name: copperfold-milestone
+description: Plan, execute or resume Copperfold feature milestones with an independent Altium design review before coding and an independent implementation review against the accepted specification. Use for authorized milestone work, including the 0.10.0 trial. Skip routine fixes, release publishing and roadmap questions.
+---
+
+# Copperfold milestone
+
+Work from the repository root. Read [project instructions](../../../AGENTS.md), the [reference boundary](../../../docs/specs/reference-provenance.md) and the relevant release plan, specifications, parity IDs and workflow matrix. If assigned a single role, perform only that role and return evidence to the architect. Do not recursively delegate.
+
+## Establish the assignment
+
+The primary agent is the architect. Identify the authorized milestone or range and stopping point. A request to specify or review ends at that stage. A release number alone does not authorize shipping. For a planning or audit milestone, review the requested deliverable without inventing a software feature.
+
+Use a section per milestone in the release plan. Record its ID, scope, stage, spec path and revision, evidence path, baseline commit, outstanding findings and next action. Reuse existing records. On resume inspect the working tree and compare the current spec and implementation with the recorded revisions. Preserve unrelated work. Reopen affected checks after changes. Never infer acceptance from a commit alone.
+
+For each feature use three distinct fresh subagents with no inherited conversation (`fork_turns="none"` where available). Assign one role per agent. Supply the repository root, applicable instructions, milestone ID, scoped paths, inputs and expected return. Keep reviewers read-only on tracked files. The architect records their findings. On resume, replace unavailable agents with fresh agents in the same roles. Give replacements the pinned inputs, prior findings and reproduction steps for their stage. Require a replacement reviewer to reproduce the relevant checks before signing off. If independent review is unavailable, mark the gate outstanding and continue only independent preparation.
+
+## Run one feature at a time
+
+1. **Architect drafts the specification.** Read the relevant public Altium chapter, child pages, tutorials, screenshots, properties, shortcuts and preferences. Audit existing behavior before extending it. Use [specification template](assets/specification.md) in docs/specs or extend the relevant spec. Map documented capabilities to stable IDs and dated sources. Include expected results and interactions before testing. Use public material and project-owned fixtures. Keep private files out of the repository.
+2. **Design reviewer challenges coverage.** Send the draft and task, without the author's conclusions. Ask the reviewer to independently enumerate the public documentation and compare it in both directions with the requirements. Find missed capabilities, conflicting sources, weak acceptance checks, hidden assumptions, unnecessary departures and changes that would obstruct future parity. Require dated links, affected IDs, severity and a concrete counterexample or missing test. Return a verdict and list unexamined areas. No code changes.
+3. **Architect settles the design.** Check findings against public sources. Track both reviews using the [review record](assets/review.md) in docs/verification. Resolve each finding below and send amendments back for independent recheck. Record the accepted revision using a commit or a content hash such as `git hash-object docs/specs/<file>.md`. Hand off only after the review is complete and no blocking design questions remain.
+4. **Implementer builds the accepted scope.** Supply the pinned contract, baseline, fixture paths and acceptance scenarios. Give this agent sole implementation ownership, including tests and supporting docs. Require a changed-path list, commands, evidence, gaps and questions. Preserve existing edits. Leave commits to the architect. During implementation and review, the architect may research and draft the next authorized spec in separate files. Keep shared plan and inventory edits with the architect. After the current feature is accepted and committed, reconcile the next draft with the new baseline before starting its independent design review.
+5. **Implementation reviewer challenges correctness.** Give a different fresh agent the accepted contract, base revision, working diff including new files, build instructions and disposable fixtures. Withhold the implementer's narrative. The contract is authoritative. Independently run adversarial checks and inspect code and tests. Try alternate entry paths, follow-on edits, cancellation, broken references, stale state, persistence, misleading success and incorrect outputs. Distinguish inspected code from exercised behavior. Return reproducible findings by requirement ID, evidence and untested paths. Route suspected contract defects to the architect.
+6. **Correct and retest.** Return implementation findings to the implementer. Have the implementation reviewer independently repeat the failed scenario and affected regressions. Reuse the same agents for corrections within this milestone when available. If the contract must change, pause affected code, reopen design review for the change, pin the amended contract and repeat affected implementation checks. Never relax a requirement merely to pass a test.
+7. **Architect accepts and commits.** Verify the integrated result on a disposable fixture and follow the documented tutorial. Record design and interaction outcomes separately under the same IDs. Run the pinned formatting, locked workspace build and tests, all-target Clippy with warnings denied and relevant domain checks. Apply PCB import checks where applicable. Update specs, ADRs as needed, matrix, parity inventory and plan. Inspect the staged diff, commit the verified workflow locally and proceed to the next authorized milestone. Do not start the next implementation before acceptance.
+
+## Resolve findings
+
+Keep the original finding and its history. Classify blocking risks (including data loss or false engineering results), major workflow gaps and minor defects. For each record one final disposition:
+
+- **Fixed** with independent retest or design recheck evidence.
+- **Rejected** with source or reproducible evidence and rationale.
+- **Deliberately deferred** with user impact, rationale, named future milestone and linked inventory or matrix gap.
+
+Unresolved findings remain open. A deferral cannot satisfy a required acceptance check. Consult the author only on material scope or product decisions the references cannot settle. The architect owns disposition and final acceptance. Neither author nor implementer may supply their own independent approval.

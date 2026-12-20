@@ -1,0 +1,28 @@
+# [Milestone ID] Review and acceptance
+
+Release · date · architect · plan · spec · base commit · current stage · next action
+
+## Design review
+
+Reviewer · draft revision · sources independently examined with dates · uncovered areas · verdict
+
+| Finding ID and severity | Capability or requirement | Public evidence and counterexample | Architect decision and rationale | Revised spec, reviewer recheck or tracked gap |
+| --- | --- | --- | --- | --- |
+
+Accepted contract revision and date · required scenarios · remaining exclusions
+
+## Implementation review
+
+Implementer · independent reviewer · accepted contract · tested revision or diff · platform · fixture · verdict
+
+| Finding ID and severity | Requirement and scenario | Steps, expected and observed behavior | Architect decision and rationale | Correction and independent retest or tracked gap |
+| --- | --- | --- | --- | --- |
+
+Record each review even if no findings. Preserve original failures and subsequent rounds. Identify untested paths and any reopened design decisions.
+
+## Integration and acceptance
+
+| Scenario | Platform and fixture | Design result and output evidence | Interaction, feedback and recovery evidence | Exceptions and links |
+| --- | --- | --- | --- | --- |
+
+Record gate commands and outcomes, unresolved risks, linked deferrals, matrix and inventory updates. Record the architect's acceptance or hold with date, rationale and next action. Keep any release publication decision separate.

@@ -84,3 +84,4 @@ Each dated ADR records a decision, its reason, consequences, and the specificati
 | [0078](0078-drawing-labels.md) | Keep view titles and assembly captions local to the drawing while sharing print geometry. |
 | [0079](0079-independent-drawings.md) | Save PCB drawings as independent project sources. |
 | [0080](0080-drawing-relationships.md) | Separate sheet formatting, datum identity and output routing. |
+| [0081](0081-milestone-reviews.md) | Independently review the specification before implementation and test the result against the accepted contract. |

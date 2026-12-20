@@ -6,6 +6,16 @@ The design documents explain planned changes. Specifications will define behavio
 
 [Copperfold for Altium Designer users](for-altium-users.md) explains differences, alternatives and limits.
 
+## Running a milestone
+
+Use the repository skill [`$copperfold-milestone`](../.agents/skills/copperfold-milestone/SKILL.md) from a Copperfold checkout. Example requests include the following.
+
+- `$copperfold-milestone Specify M2 and complete its independent design review. Stop before coding.`
+- `$copperfold-milestone Implement M2 through M4 in order, including both reviews and local acceptance.`
+- `$copperfold-milestone Resume the authorized sequence from the last recorded review.`
+
+See the [specification template](../.agents/skills/copperfold-milestone/assets/specification.md), [review record](../.agents/skills/copperfold-milestone/assets/review.md) and [decision](adr/0081-milestone-reviews.md).
+
 ## Designs
 
 | Document | Status | Scope |
