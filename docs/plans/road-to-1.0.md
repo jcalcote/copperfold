@@ -1,6 +1,6 @@
 # Copperfold roadmap to 1.0
 
-Proposed sequence · 2026-12-18 · Starting point [0.6.0 P10](../specs/component-management.md#p10--cross-project-acceptance)
+Copperfold is a developer preview. See the [release history](https://jcalcote.github.io/copperfold/releases/) for shipped features. The [progress dashboard](https://jcalcote.github.io/copperfold/progress/) tracks work on the development branch, including workflows that still need verification.
 
 ## Permanent release criterion for 1.0
 
@@ -12,31 +12,17 @@ Target broad Altium coverage and a familiar experience. Follow the [permanent de
 
 Version numbers describe successive releases. After 0.9.0 comes 0.10.0. Insert or reorder development releases as evidence warrants. Use the proposed checks below to gather evidence for the permanent criterion.
 
-## Next steps, in order
+## Engineering priorities
 
-1. **Inventory before P11.** [Initial pass recorded](../verification/parity-baseline/README.md) on 2026-12-18. Continue the chapter review at each [audit](../parity/README.md#reports-and-recurring-reviews). Map the [public Altium Designer documentation](https://www.altium.com/documentation/altium-designer) (overview reviewed 2026-12-18) to the [parity inventory](../parity/README.md). Establish the required 1.0 workflows, identify omissions and record unknowns. Reconcile the results with the provisional release sequence below. The existing [workflow matrix](../specs/workflow-matrix.md) remains the record of observed interactions and results.
-2. **Complete 0.6.0 P11.** Follow [Altium’s Update From Libraries workflow](https://www.altium.com/documentation/altium-designer/schematic/updating-components-database-file-based-libraries) (reviewed 2026-12-18). Verify each detailed interaction against its reference before implementation.
-3. **Audit 0.6.0 usability and release readiness.** Repeat acquisition, placement, sourcing, update and replacement on disposable projects. Verify old projects, offline reopen, packaged examples and supported platforms. Record unresolved issues and release decisions separately.
+The documentation milestone covers printing, drawing revisions and publishing. The [Draftsman review](../verification/0.9.0-draftsman.md) records which editing tasks have been exercised. The [remaining work](draftsman-audit.md) includes physical print tests and more advanced views and annotations.
 
-### P11 · Update From Libraries and replacement
-
-Implemented for local generic revisions and mapped project symbols on 2026-12-18. [Acceptance evidence and remaining differences](../specs/workflow-matrix.md#p11). Feature scope frozen for local 0.6.0 qualification.
-
-| Step | Intended result |
-| --- | --- |
-| P11A | Scan project-wide library links and revisions. Distinguish current, changed, missing and locally edited components. |
-| P11B | Compare symbol, footprint, parameters and model changes side by side. Surface affected instances and uncertainties. |
-| P11C | Review and selectively apply changes across instances and sheets. Preserve excluded instances and intentional overrides. |
-| P11D | Replace a component with explicit pin mapping. Identify incompatible or unresolved connections before committing. |
-| P11E | Review the PCB ECO and ActiveBOM consequences. Exercise undo, save/reopen and equivalent MCP operations. |
-
-Acceptance example: correct a relay footprint used on repeated sheets, keep one instance unchanged, then review a replacement for an obsolete relay. Compare pin-to-net identity, retained routing, affected pads and purchasing approvals before and after the ECO. Exercise cancellation and undo. Use a project-owned fixture or authorized disposable copy.
+Manufacturing follows documentation. The goal is to take a revised design, regenerate the right files for each assembly variant and check the resulting geometry and data independently. Interactive routing and simulation follow that work.
 
 ## Development releases
 
 | Release | Focus | Representative exit check |
 | --- | --- | --- |
-| 0.6.0 | Component engineering and lifecycle management | Complete the P11 revision and replacement journey above. |
+| 0.6.0 | Component engineering and lifecycle management | Compare library revisions, replace a part and review the PCB changes. See the [P11 review](../verification/0.6.0-p11.md). |
 | 0.7.0 | ERC, DRC and constraint management | Reconcile the [rule inventory](../specs/rule-coverage.md). Test scoped rules, priorities, exceptions, known violations and clean controls across interactive and batch checks. |
 | 0.8.0 | Schematic editing and design reuse | Reuse and revise hierarchical circuitry, buses and repeated channels while preserving connectivity and annotation. |
 | 0.9.0 | Professional documentation, printing and Draftsman | Regenerate schematic PDFs and dimensioned assembly and fabrication drawings after a board revision. |

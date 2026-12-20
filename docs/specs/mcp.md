@@ -1,18 +1,16 @@
-# Built-in MCP surface: first slice
+# Built-in MCP reference
 
-**Status:** Proposed contract
-
-`copperfold mcp` uses local stdio MCP and forwards to the desktop-owned or background project session. It exposes the same typed queries and mutations defined by [commands.md](commands.md), with no separate model mutation path. The official [Rust MCP SDK](https://github.com/modelcontextprotocol/rust-sdk) documents local stdio transport; the project's adapter and tool schemas remain project-owned.
+`copperfold mcp` uses local stdio MCP and forwards to the desktop-owned or background project session. It exposes the same typed queries and mutations defined by [commands.md](commands.md), with no separate model mutation path. The official [Rust MCP SDK](https://github.com/modelcontextprotocol/rust-sdk) documents local stdio transport. The project's adapter and tool schemas remain project-owned.
 
 The MCP handshake identifies the server as `copperfold` and displays the title **Copperfold**. Existing client configurations can use the renamed executable with their current project arguments and `eda.*` tool names.
 
 ## Discovery and tools
 
-The server advertises a stable `eda.*` tool namespace. Each tool description states its required IDs, unit-bearing values, expected revision, and possible error codes. Read tools return IDs and revision tokens so an agent can discover targets without screen scraping. The first-slice tools are:
+The server advertises a stable `eda.*` tool namespace. Use `tools/list` for the full set of tools and input schemas in your installed build. Read the current revision and object IDs before editing. The following table covers common operations.
 
 | Tool | Engine operation |
 | --- | --- |
-| `eda.project_open` | Session attach/open with project path and requested visible/background mode; returns owner/session metadata. |
+| `eda.project_open` | Read the session selected at launch. Takes no arguments. |
 | `eda.project_get`, `eda.document_get`, `eda.object_get`, `eda.object_find` | Corresponding read queries. |
 | `eda.documentation_get`, `eda.documentation_set`, `eda.documentation_pdf` | [Read, edit and publish](technical-documentation.md#automation-and-output) a versioned drawing book and print profiles. |
 | `eda.schematic_place_signal_harness`, `eda.schematic_synchronize_channel_entries`, `eda.schematic_set_drawing` | Place a typed trunk, propagate a port to matching sibling entries or replace a sheet’s decorative content. See [schematic reuse](schematic-reuse.md) for required objects and limits. |
@@ -32,13 +30,19 @@ Tool arguments map directly to the named command arguments. Every mutation requi
 
 ## Project attachment
 
-The MCP server accepts a project path and mode (`attach`, `open_visible`, or `open_background`) from launch configuration or `eda.project_open`. `attach` fails if no owner exists. Opening modes attach to an existing owner if present; they never create a second writable copy. If a visible open finds a background-only owner, it returns `BackgroundOwnerActive` until that owner saves and closes; no silent promotion is attempted. An agent can query the effective mode and owner session ID. The owner and IPC authentication rules are in [session.md](session.md).
+Start with `copperfold mcp <project.edaproj> [attach|background|visible]`. Set the project path and optional mode in the client launch arguments. To work on a different project, launch another server with its path.
+
+- `attach` requires a running project session.
+- `background` is the default. It opens a closed project without a window or uses the existing session.
+- `visible` opens a window for a closed project. If a background session already owns it, save and close that session first.
+
+See [session ownership](session.md) for the local IPC rules.
 
 ## Progress and safety of results
 
-Long checks, ECO proposal, save, and output generation report progress with request ID and pinned revision. Cancellation before commit leaves design state unchanged. A timed-out client may query by request ID to learn whether a command committed; it must not blindly repeat a mutation. Every mutation result includes a transaction ID or a stable no-op marker. The MCP adapter never converts a validation finding into a transport error or hides a stale-revision error in free-form prose.
+If an edit reports a stale revision, read the current project and review the change again. After a timeout, check the affected objects before retrying. For long routing trials use `eda.routing_status` or `eda.routing_cancel` with the job ID.
 
-An integration test starts the real stdio server, discovers all first-slice tools, opens a fixture in background mode, reads an object, performs an edit with the current revision, verifies a stale edit fails, checks and saves, then attaches another client to the same owner. A visible-session variant verifies that a committed MCP edit appears in the GUI.
+The broader contract for long checks, ECO proposals, saves and output generation remains a target. It calls for request IDs, progress tied to a revision, cancellation before commit, transaction or no-op receipts and status lookup after timeouts. Do not assume every tool implements those guarantees. The [stdio regression](../../scripts/smoke_mcp.py) checks discovery, edits, stale revisions and saving.
 
 External component libraries expose read-only search and preview, plus a revision-checked import command. Use `source: "official:all"` for the complete LibrePCB catalog. Search returns up to 100 entries and accepts an optional zero-based `offset`. Parameters, results and placement behavior are specified in [Library import](library-import.md).
 

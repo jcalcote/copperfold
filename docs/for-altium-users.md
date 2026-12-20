@@ -1,6 +1,6 @@
 # Copperfold for Altium Designer users
 
-**0.8.0 preview guide** · Extract the full download to a writable folder before trying these examples.
+Extract the full download to a writable folder before trying these examples.
 
 Copperfold is an independent project. It is not affiliated with, sponsored by or endorsed by Altium.
 
@@ -28,11 +28,11 @@ The Components panel uses local definitions and independent catalogs. Your Altiu
 
 ## Reuse a component and review purchasing
 
-**New in 0.6.** For a radial capacitor, start from the package dimensions in **Configure Generic**. Under **Review datasheet dimensions**, identify the drawing and page, select the units and map the relevant rows. For example, `height = 12 ± 0.5` in mm gives an upper limit of 12.5 mm. Review every retained default. A person or agent must read the drawing. Copperfold checks the mapped values and generates a preview.
+For a radial capacitor, start from the package dimensions in **Configure Generic**. Under **Review datasheet dimensions**, identify the drawing and page, select the units and map the relevant rows. For example, `height = 12 ± 0.5` in mm gives an upper limit of 12.5 mm. Review every retained default. A person or agent must read the drawing. Copperfold checks the mapped values and generates a preview.
 
 **Save new revision** creates a portable `.edarev` file for a generic design. Browse the folder through **Components → Component revisions**. To update a placed generic, use **Configure Generic → Open revision** and review the comparison. Linked instances accept a direct successor. Saving a revision alone changes no placed instance.
 
-**New in 0.6** · Open **Tools → Update From Libraries** from a schematic and scan your revision folder. Check the affected references. Updating one repeated sheet definition changes every channel that uses it. **Select unmodified updates** includes filtered rows and skips local edits. Click a reference to choose which local values, ratings and symbol styles to keep. Use **Review Changes** before applying.
+Open **Tools → Update From Libraries** from a schematic and scan your revision folder. Check the affected references. Updating one repeated sheet definition changes every channel that uses it. **Select unmodified updates** includes filtered rows and skips local edits. Click a reference to choose which local values, ratings and symbol styles to keep. Use **Review Changes** before applying.
 
 To change devices, right-click the symbol and choose **Replace Component**. Choose an acquired project symbol, check its linked footprint and map every old pin to a new one. Only single-part devices with matching visible pin counts and no hidden or shared pins are supported. Check polarity and function yourself. Review the new requirements and **ActiveBOM**, then use **Review PCB ECO** to transfer changes to the board. Undo reverses the schematic batch in one step before any further edit.
 
@@ -91,16 +91,16 @@ A clean ERC or DRC result covers the enabled checks Copperfold implements. Revie
 
 Open **fabrication.edaoutjob**, confirm the assembly variant and choose **Generate content**. Inspect Gerber, NC drill, BOM and placement data together. Silkscreen is clipped at the board outline during Gerber export. Overhanging artwork can remain visible in the editor. Inspect the generated plots for readability and edge clearance.
 
-## Print and prepare drawings in 0.9.0 development builds
+## Print and prepare drawings
 
-The 0.8.0 download generates assembly SVGs. In a 0.9.0 development build, press **Ctrl+P** on a schematic, choose **All Pages** and use **Export PDF…**. For a physical board print, open the PCB first, press **Ctrl+P**, select layers, choose **1:1** and check the printer driver for additional scaling.
+**Requires Copperfold 0.9.0 or later.** Press **Ctrl+P** on a schematic, choose **All Pages** and use **Export PDF…**. For a physical board print, open the PCB first, press **Ctrl+P**, select layers, choose **1:1** and check the printer driver for additional scaling.
 
 Move the Print window by its title bar. Click a sheet name to preview it. Schematic checkboxes change which sheets print. A drawing offers all pages or a page range. On CUPS systems, select the destination and copies before clicking **Print**. Windows uses a PDF viewer. Changing the source invalidates the preview. Reload resets temporary choices.
 At small preview sizes, some thin lines may disappear. Zoom in or open the exported PDF to check fine details. Preview zoom leaves the print scale unchanged.
 
-Choose **File → New → Draftsman Document**. Select **[Default]** for blank A4 or **Board documentation** for fabrication, assembly and parts sheets. Double-click a drawing under **Source Documents** to reopen its tab. Use **Place → Board Assembly View**, then click on paper. Edit the view in **Properties**. To dimension it, place a dimension and use **Pick feature** to attach it. Check **Tools → Import Changes From PCB** after edits. Replace broken references before publishing.
+Choose **File → New → Draftsman Document**. Select **[Default]** for blank A4 or **Board documentation** for fabrication, assembly and parts sheets. Double-click a drawing under **Source Documents** to reopen its tab. Use **Place → Board Assembly View**, then click on paper. Edit the view in **Properties**. Choose **Place → Linear Dimension**, pick two features and click to position the line. Press **Esc** to finish. Check **Tools → Import Changes From PCB** after edits. Replace broken references before publishing.
 
-**Ctrl+S** on a drawing saves the shared Output Job file, including other drawings. **File → Export to PDF** writes the active drawing. To include all drawings in the manufacturing package enable Draftsman PDF in the job. Check crowded labels, drill keys and continued table ranges manually.
+**Ctrl+S** saves the active drawing in its own .edadwf file. Use **Save All** to include the project manifest and other edited documents. **File → Export to PDF** writes the active drawing. For a manufacturing package, enable Draftsman PDF in the Output Job, select the drawings and choose combined or separate files. Check crowded labels, drill keys and continued table ranges manually.
 
 ## Work with others
 

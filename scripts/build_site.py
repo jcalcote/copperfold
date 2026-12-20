@@ -81,7 +81,8 @@ def resource(page):
     text = text.replace("<header>", head + header + "<header>", 1)
     text = text.replace("</html>", footer + "</html>")
     if page == "atlas/":
-        text = text.replace(f"COPPERFOLD / {DEV}", f"DEVELOPMENT LIBRARY / {DEV}")
+        label = "PREVIEW LIBRARY" if DEV == LIVE else "DEVELOPMENT LIBRARY"
+        text = text.replace(f"COPPERFOLD / {DEV}", f"{label} / {DEV}")
     else:
         for path in ("docs/for-altium-users.md", "docs/plans/road-to-1.0.md"):
             text = text.replace(f'href="{REPO}/blob/{SHA}/{path}"', f'href="../{SOURCES[path]}"')
@@ -101,6 +102,22 @@ def document(page, title, source, text=None, menu=GUIDES, intro=""):
     # Detailed third-party references stay in the repository's engineering records.
     if page != "guide/":
         text = re.sub(r"\[([^\]]+)\]\(https://www\.altium\.com/[^)]+\)", r"\1", text)
+    if page == "roadmap/":
+        def milestone(match):
+            number = match[1]
+            if number in published:
+                status = "Latest preview" if number == LIVE else "Released"
+                return f"| [{number}]({SITE_URL}releases/{number}/) · {status} |"
+            status = "In development" if number == DEV else "Proposed"
+            return f"| {number} · {status} |"
+
+        published = {Path(key).stem for key in SOURCES if key.startswith("docs/releases/")}
+        text = re.sub(r"^\| (\d+\.\d+\.\d+) \|", milestone, text, flags=re.M)
+    if page.startswith("start/") or page in ("guide/", "roadmap/"):
+        intro = f'<p class="version"><a href="{base}download/">Download {LIVE}</a>'
+        if DEV != LIVE:
+            intro += f' · This page covers the {DEV} development build. Some features require building from source.'
+        intro += '</p>'
     html = markdown.markdown(text, extensions=["tables", "fenced_code", "sane_lists", "toc"])
 
     def rewrite(match):
@@ -191,8 +208,7 @@ def main():
         text = excerpt(title, end)
         if page == "start/agents/":
             text = text.replace("With the Power IO copy above", "With the Power IO copy from [Get started](" + SITE_URL + "start/#explore-power-io)")
-        intro = f'<a href="{relative(page)}download/">Download the latest preview →</a>' if page == "start/" else ""
-        document(page, title, "README.md", text, intro=intro)
+        document(page, title, "README.md", text)
     print(f"Built {len(list(OUT.rglob('index.html')))} pages for {SHA[:7]} in {OUT}")
 
 

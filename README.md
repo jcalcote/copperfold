@@ -13,14 +13,14 @@ Copperfold is an independent project. It is not affiliated with, sponsored by or
 <!-- parity:start -->
 ## Progress toward 1.0
 
-The development branch tracks **109 workflows in 13 areas**. The [latest download](https://github.com/jcalcote/copperfold/releases/latest) may have fewer features. The latest audit snapshot is dated 2026-12-19.
+The development branch tracks **109 workflows in 13 areas**. The [latest download](https://github.com/jcalcote/copperfold/releases/latest) may have fewer features. The latest audit snapshot is dated 2026-12-20.
 
 | Workflow status | All tracked | Required for 1.0 |
 | --- | ---: | ---: |
 | Verified | 37 | 37 |
 | Implemented | 6 | 6 |
-| Partial | 53 | 51 |
-| Absent | 6 | 1 |
+| Partial | 55 | 52 |
+| Absent | 4 | 0 |
 | Deferred | 7 | 0 |
 | **Total** | **109** | **95** |
 
@@ -134,7 +134,7 @@ Open **Components** and search for `20k tht`, `4k7 0603`, `100nF`, `555` or `nan
 
 To reproduce the header, search for `header`, select **Pin header**, open **Footprint Wizard** and choose **Pattern → Pin header**. Set five columns and two rows. **Edit as arrays** exposes individual banks, circular placement, missing sites and custom numbering. Check dimensions and pin order against the actual part drawing.
 
-[0.4.0 visual catalog](docs/verification/0.4.0/generic-atlas.pdf) · [Footprint dimensions](docs/verification/0.4.0/footprints.md) · [Generic library and wizard](docs/specs/generic-library.md)
+[Interactive component atlas](https://jcalcote.github.io/copperfold/atlas/) · [Try the footprint wizard](https://jcalcote.github.io/copperfold/atlas/#wizard) · [Generic library and wizard](docs/specs/generic-library.md)
 
 | Starting point | Where to look |
 | --- | --- |
@@ -165,6 +165,10 @@ Repeated child sheets share an editor and retain their physical references. Insp
 Run schematic validation and PCB design-rule checks. Review [rule coverage and known gaps](docs/specs/rule-coverage.md) and confirm the fabrication limits for your board. A clean result covers only the enabled checks.
 
 Use an Output Job to generate Gerbers, NC drill files, BOM, pick-and-place and assembly outputs. Copperfold clips silkscreen to the board outline during Gerber export. The editor keeps the original footprint geometry, including overhangs. Check the fabricator’s edge clearance separately. [Output formats](docs/specs/outputs.md) · [Assembly variants](docs/specs/assembly-variants.md)
+
+### Print and prepare drawings
+
+From 0.9.0 onward, open **Power IO/power_io.edaproj** and choose **File → New → Draftsman Document → Board documentation**. Review the fabrication, assembly and parts sheets. Use **Save All** to keep the drawing and project together. Choose **File → Export to PDF** for the active drawing or configure Draftsman PDF in the Output Job. See the [printing and drawing guide](https://jcalcote.github.io/copperfold/guide/#print-and-prepare-drawings).
 
 ## Track revisions with Git
 

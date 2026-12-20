@@ -1,9 +1,11 @@
 """Check the built Pages tree and exercise its branded interactive pages in Chrome."""
 from html.parser import HTMLParser
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
+import tomllib
 from urllib.parse import urljoin, urlsplit, unquote
 
 ROOT = Path(__file__).resolve().parents[1] / "target/pages"
@@ -52,6 +54,36 @@ def check_links():
     print(f"{len(pages)} pages passed local asset, link, fragment and reference checks")
 
 
+def check_versions(live=None):
+    def read(page):
+        return (ROOT / page / "index.html").read_text(encoding="utf8")
+
+    repo = Path(__file__).resolve().parents[1]
+    readme = (repo / "README.md").read_text(encoding="utf8")
+    dev = tomllib.loads((repo / "Cargo.toml").read_text(encoding="utf8"))["workspace"]["package"]["version"]
+    live = live or re.search(r"\[(\d+\.\d+\.\d+) developer preview\]", readme)[1]
+    label = "PREVIEW" if live == dev else "DEVELOPMENT"
+    assert f"{label} LIBRARY / {dev}" in read("atlas")
+    assets = [url for url in Index(ROOT / "download/index.html").links if "/releases/download/" in url]
+    targets = ("x86_64-unknown-linux-gnu.tar.gz", "x86_64-pc-windows-msvc.zip", "aarch64-apple-darwin.tar.gz")
+    assert sorted(assets) == sorted(
+        f"https://github.com/jcalcote/copperfold/releases/download/v{live}/copperfold-{live}-{target}"
+        for target in targets
+    ), assets
+    assert f"../releases/{live}/" in read("download")
+    assert f"../releases/{live}/" in read("releases")
+    roadmap = read("roadmap")
+    assert roadmap.count("Latest preview") == 1 and f'../releases/{live}/">{live}</a> · Latest preview' in roadmap
+    for page in [ROOT / "guide/index.html", *sorted((ROOT / "start").rglob("index.html"))]:
+        content = page.read_text(encoding="utf8")
+        assert f">Download {live}</a>" in content, page
+        assert (f"covers the {dev} development build" in content) == (dev != live), page
+        assert not re.search(r"New in \d+\.\d+|\d+\.\d+\.\d+ (?:preview guide|visual catalog|development builds)", content), page
+    parts = read("start/parts")
+    assert 'href="../../atlas/"' in parts and 'href="../../atlas/#wizard"' in parts
+    print(f"Preview {live} matches guides, atlas links, roadmap, downloads and release notes")
+
+
 def check_interactions():
     chrome = shutil.which("google-chrome") or shutil.which("chromium")
     if not chrome:
@@ -96,4 +128,5 @@ def check_interactions():
 
 if __name__ == "__main__":
     check_links()
+    check_versions()
     check_interactions()
