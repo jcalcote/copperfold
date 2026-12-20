@@ -232,6 +232,9 @@ pub struct Relief {
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Polygon {
+    /// Rebuild orthogonal KiCad SMT thermals using the current land edge span.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub kicad_thermals: bool,
     /// Local exclusions belong only to this pour.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub voids: Vec<Vec<Point>>,
@@ -266,6 +269,7 @@ impl Polygon {
             id: Id::new_v4(),
             voids: vec![],
             thermal_angle: None,
+            kicad_thermals: false,
             relief: Default::default(),
             surface: None,
             pattern: PourPattern::default(),

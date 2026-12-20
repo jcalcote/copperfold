@@ -1,5 +1,6 @@
 //! Rebuildable positive copper. All geometry is in native board coordinates.
 mod hatch;
+mod thermal;
 mod tools;
 use crate::geometry::{self, Copper, P, Shape};
 use eda_model::{
@@ -334,6 +335,7 @@ fn build(s: &ProjectState, mut probes: Option<&mut Vec<Probe>>) -> Vec<Island> {
         } else {
             board.overlay(&hatch::metal(z), Intersect, FillRule::NonZero)
         };
+        let mut smt = thermal::Reliefs::default();
         let mut cuts: Areas = zones
             .iter()
             .filter(|q| q.bit() == bit && !matches!(q.zone, Zone::Pour(_)))
@@ -447,8 +449,46 @@ fn build(s: &ProjectState, mut probes: Option<&mut Vec<Probe>>) -> Vec<Island> {
                         .or(z.thermal_angle)
                         .map(f64::from)
                         .unwrap_or_else(|| angles.get(&c.object_id).copied().unwrap_or_default());
+                    let eligible = z.kicad_thermals
+                        && z.pattern.mode == eda_model::pcb::PourMode::Solid
+                        && relief.is_none()
+                        && c.drill.is_none()
+                        && owners.contains_key(&c.object_id)
+                        && matches!(c.shape, Shape::Rect(..))
+                        && angle % 90. == 0.;
+                    let center = P { x, y };
+                    let rays: Vec<_> = if eligible || probes.is_some() {
+                        let n = relief.map_or(z.spokes, |r| r.spokes);
+                        let boundary: Vec<_> = mask.iter().map(|&[x, y]| P { x, y }).collect();
+                        // Extend each ray just past the convex relief envelope.
+                        (0..n)
+                            .map(|i| {
+                                let (sin, cos) = (angle + 360. * f64::from(i) / f64::from(n))
+                                    .to_radians()
+                                    .sin_cos();
+                                let point = |d: f64| P {
+                                    x: x + cos * d,
+                                    y: y + sin * d,
+                                };
+                                let (mut lo, mut hi) = (0., span);
+                                for _ in 0..32 {
+                                    let mid = (lo + hi) * 0.5;
+                                    if geometry::inside_polygon(point(mid), &boundary) {
+                                        lo = mid
+                                    } else {
+                                        hi = mid
+                                    }
+                                }
+                                point(hi + 1.)
+                            })
+                            .collect()
+                    } else {
+                        vec![]
+                    };
+                    if eligible && let Shape::Rect(lo, hi) = c.shape {
+                        smt.add(mask.clone(), center, &rays, w, lo, hi);
+                    }
                     if let Some(checks) = probes.as_deref_mut() {
-                        let center = P { x, y };
                         let inside = |ring: &[Point]| {
                             geometry::inside_polygon(
                                 center,
@@ -456,30 +496,6 @@ fn build(s: &ProjectState, mut probes: Option<&mut Vec<Probe>>) -> Vec<Island> {
                             )
                         };
                         if inside(&z.outline) && !z.voids.iter().any(|v| inside(v)) {
-                            let n = relief.map_or(z.spokes, |r| r.spokes);
-                            let boundary: Vec<_> = mask.iter().map(|&[x, y]| P { x, y }).collect();
-                            // Extend each ray just past the convex relief envelope.
-                            let rays = (0..n)
-                                .map(|i| {
-                                    let (sin, cos) = (angle + 360. * f64::from(i) / f64::from(n))
-                                        .to_radians()
-                                        .sin_cos();
-                                    let point = |d: f64| P {
-                                        x: x + cos * d,
-                                        y: y + sin * d,
-                                    };
-                                    let (mut lo, mut hi) = (0., span);
-                                    for _ in 0..32 {
-                                        let mid = (lo + hi) * 0.5;
-                                        if geometry::inside_polygon(point(mid), &boundary) {
-                                            lo = mid
-                                        } else {
-                                            hi = mid
-                                        }
-                                    }
-                                    point(hi + 1.)
-                                })
-                                .collect();
                             checks.push(Probe {
                                 polygon: z.id,
                                 object: c.object_id,
@@ -487,6 +503,9 @@ fn build(s: &ProjectState, mut probes: Option<&mut Vec<Probe>>) -> Vec<Island> {
                                 rays,
                             });
                         }
+                    }
+                    if eligible {
+                        continue;
                     }
                     let mut bars = vec![spoke(x, y, span, w, angle)];
                     if relief.map_or(z.spokes, |r| r.spokes) == 4 {
@@ -496,7 +515,7 @@ fn build(s: &ProjectState, mut probes: Option<&mut Vec<Probe>>) -> Vec<Island> {
                 }
             }
         }
-        body = body.overlay(&cuts, Difference, FillRule::NonZero);
+        body = smt.clip(body.overlay(&cuts, Difference, FillRule::NonZero));
         if z.pattern.mode == eda_model::pcb::PourMode::Solid && z.neck > 0 && !body.is_empty() {
             let d = z.neck as f64 * 0.5;
             let mut opened = offset(&offset(&body, -d), d);

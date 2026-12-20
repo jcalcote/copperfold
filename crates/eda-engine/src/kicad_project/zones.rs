@@ -245,6 +245,10 @@ pub(super) fn read(
         p.clearance = dim(cp, "clearance")?;
         p.neck = dim(z, "min_thickness")?;
         hatch(fill, &mut p, notices)?;
+        if p.pattern.mode == PourMode::Solid {
+            p.kicad_thermals = true;
+            notices.insert("Solid zones cap orthogonal rectangular SMT spokes to each pad edge and omit arms ending inside neighboring reliefs. Other shapes, angles and explicit component overrides use native widths. Review regenerated thermals and side connections.".into());
+        }
         p.gap = dim(fill, "thermal_gap")?;
         p.width = dim(fill, "thermal_bridge_width")?;
         match fill.value("island_removal_mode").unwrap_or("0") {

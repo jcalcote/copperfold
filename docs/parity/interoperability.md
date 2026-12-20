@@ -10,13 +10,13 @@
 - [Workflow matrix](../specs/workflow-matrix.md) — Routed KiCad wizard
 - Record permission and provenance before using any third-party design or reference artifact.
 
-[CM5 IO Board component checks](../verification/cm5-import.md) · [IO-001 subtask plan](../plans/0.10.0.md#cm5-io-board-side-project--io-001)
+[CM5 IO Board component and project checks](../verification/cm5-import.md) · [IO-001 subtask plan](../plans/0.10.0.md#cm5-io-board-side-project--io-001)
 
 ## Tasks
 
 | ID and user task | Altium source and date | Required for 1.0 | Status | Counterpart | Design evidence | Interaction evidence | Gap, next release or deferral reason |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| IO-001 Import a hierarchical KiCad project | [AD](https://www.altium.com/documentation/altium-designer/design-tools-interfacing/kicad-import) 2026-12-18 | Yes | Partial | Alternative | [Tests](../../crates/eda-engine/tests/kicad_project.rs) | [Matrix](../specs/workflow-matrix.md#i5--private-two-layer-import-acceptance--2026-12-17) | Native reopen after CLI conversion verified. Exercise end-to-end wizard with repeated instances. |
+| IO-001 Import a hierarchical KiCad project | [AD](https://www.altium.com/documentation/altium-designer/design-tools-interfacing/kicad-import) 2026-12-18 | Yes | Partial | Alternative | [Tests](../../crates/eda-engine/tests/kicad_project.rs) | [Matrix](../specs/workflow-matrix.md#i5--private-two-layer-import-acceptance--2026-12-17) | [Linux wizard](../verification/cm5-import.md) exercised on repeated Dual and four-sheet CM5 IO Board. Split packages and full linked conversion verified. Nested sheets, manual layer mapping and exact artwork remain open for 0.13.0. |
 | IO-002 Review unsupported objects and missing dependencies | [AD](https://www.altium.com/documentation/altium-designer/design-tools-interfacing/kicad-import) 2026-12-18 | Yes | Partial | Alternative | [Spec](../specs/kicad-project-import.md) | [Matrix](../specs/workflow-matrix.md#i4--project-owned-component-data--2026-12-17) | Local references and metadata reviewed. Audit loss reporting and recovery with missing assets. |
 | IO-003 Migrate an Altium project under the reference policy | [AD](https://www.altium.com/documentation/altium-designer/design-tools-interfacing) 2026-12-18 | Undecided | Absent | — | [Spec](../specs/reference-provenance.md) | Unverified | Copperfold migration goal. AD documentation covers its own import tools. No native Altium reader found. |
 | IO-004 Exchange PCB geometry with a mechanical editor | [AD](https://www.altium.com/documentation/altium-designer/design-tools-interfacing/mechanical-data-import-export) 2026-12-18 | Yes | Partial | Native | [Spec](../specs/mechanical.md) | [Matrix](../specs/workflow-matrix.md#mechanical-inspection-and-step--2026-12-14--linux) | STEP assembly export. General DXF exchange remains open. |

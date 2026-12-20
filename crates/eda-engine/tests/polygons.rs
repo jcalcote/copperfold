@@ -470,3 +470,250 @@ fn thermal_spokes_detect_clipped_arm_after_repours() {
     s.pcb.board.pours.polygons[0].vias = Connect::Direct;
     assert_eq!(hits(&s), 0);
 }
+
+#[test]
+fn retained_polygon_chain_requires_continuous_copper() {
+    let mut s = board();
+    s.pcb.vias.truncate(2);
+    let net = s.pcb.nets[0].id;
+    for order in [[1, 2, 3], [3, 2, 1], [1, 3, 2]] {
+        s.pcb.board.pours.polygons = order
+            .into_iter()
+            .enumerate()
+            .map(|(i, priority)| {
+                let x = i as i64 * 10;
+                let mut p =
+                    Polygon::new(Layer::BottomCopper, Zone::Pour(net), rect(x, 2, x + 10, 18));
+                p.priority = priority;
+                p.remove_dead = false;
+                p
+            })
+            .collect();
+        assert!(connected(&s));
+        s.pcb.board.pours.polygons[1].shelved = true;
+        assert!(!connected(&s));
+        let mid = &mut s.pcb.board.pours.polygons[1];
+        mid.shelved = false;
+        mid.outline = rect(11, 2, 20, 18);
+        assert!(!connected(&s));
+    }
+    s.pcb.vias.clear();
+    for p in &mut s.pcb.board.pours.polygons {
+        p.remove_dead = true;
+    }
+    assert!(pours::fill(&s).is_empty());
+}
+
+fn mm(n: f64) -> i64 {
+    (n / 0.00000254).round() as i64
+}
+fn xy(x: f64, y: f64) -> Point {
+    Point::new(mm(x), mm(y))
+}
+
+fn dual() -> ProjectState {
+    use std::fs::write;
+    let d = tempfile::tempdir().unwrap();
+    let project = d.path().join("Dual.kicad_pro");
+    write(&project,r#"{"net_settings":{"classes":[{"name":"Default","clearance":0.2}]},"board":{"design_settings":{"rules":{"min_clearance":0.12,"min_hole_clearance":0.2,"min_copper_edge_clearance":0.3,"min_track_width":0.1}}}}"#).unwrap();
+    let lib = include_str!("../../../fixtures/libraries/copperfold-kicad-sample/CF-D2.kicad_sym")
+        .replacen("kicad_symbol_lib", "lib_symbols", 1);
+    let root = Id::new_v4();
+    let mut sch = format!("(kicad_sch (uuid {root})(paper A4){lib}");
+    let mut pcb = String::from(
+        "(kicad_pcb(layers (0 F.Cu signal)(31 B.Cu signal))(setup(tenting front back))(net 1 VCC)",
+    );
+    for (reference, x) in [("D1", 50), ("D2", 60)] {
+        let symbol = Id::new_v4();
+        let id = Id::new_v4();
+        sch.push_str(&format!(r#"(global_label VCC(at {} 50 0))(global_label VCC(at {} 50 0))
+           (symbol(lib_name CF-D2)(lib_id Diode:External)(at {x} 50 0)(unit 1)(uuid {symbol})(on_board yes)
+           (property Reference {reference})(property Value LED)(property Footprint Library:Unpublished)
+           (instances(project Dual(path "/{root}"(reference {reference})(unit 1)))))"#,x-3,x+3));
+        pcb.push_str(&format!(
+            r#"(footprint Board:Edited(layer F.Cu)(uuid {id})(at {x} 50 0)
+           (path "/{symbol}")(property Reference {reference}(layer F.SilkS))
+           (pad A smd rect(at 0 0)(size 0.3 1.55)(net 1 VCC)(layers F.Cu F.Mask F.Paste))
+           (pad K smd rect(at 0.5 0)(size 0.3 1.55)(net 1 VCC)(layers F.Cu F.Mask F.Paste)))"#
+        ));
+    }
+    sch.push(')');
+    pcb.push_str("(gr_rect(start 40 40)(end 70 60)(layer Edge.Cuts))
+        (zone(net 1)(net_name VCC)(layer F.Cu)(connect_pads(clearance 0.2))(min_thickness 0.25)
+        (fill yes(thermal_gap 0.5)(thermal_bridge_width 0.5))
+        (polygon(pts(xy 46 44)(xy 65 44)(xy 65 48)(xy 60.8 48)(xy 60.8 50.1)(xy 59.7 50.1)(xy 59.7 48)
+            (xy 50.8 48)(xy 50.8 50.1)(xy 49.7 50.1)(xy 49.7 48)(xy 46 48)))))");
+    write(project.with_extension("kicad_sch"), sch).unwrap();
+    write(project.with_extension("kicad_pcb"), pcb).unwrap();
+    let (s, _) = eda_engine::kicad_project::convert_project(&project).unwrap();
+    reopen(&s)
+}
+fn reopen(s: &ProjectState) -> ProjectState {
+    let d = tempfile::tempdir().unwrap();
+    let path = d.path().join("Dual.edaproj");
+    eda_format::project_io::save_all(&path, s).unwrap();
+    eda_format::project_io::load_project(&path).unwrap()
+}
+#[test]
+fn overlapping_thermal_masks_preserve_independent_end_spokes() {
+    let mut s = dual();
+    assert!(s.pcb.board.pours.polygons[0].kicad_thermals);
+    s.pcb.board.routing.planning.check_thermals = true;
+    let count = |s: &ProjectState, n| {
+        eda_engine::checks::drc(s)
+            .iter()
+            .filter(|f| {
+                f.rule_id == "DRC_THERMAL_SPOKES"
+                    && f.explanation.starts_with(&format!("Only {n} of 4"))
+            })
+            .count()
+    };
+    assert_eq!(count(&s, 1), 4);
+    assert_eq!(pours::fill(&s)[0].contacts.len(), 4);
+    for x in [10., 20.] {
+        for i in 0..=11 {
+            assert!(!contains(&s, xy(x + 0.25, 10. + i as f64 * 0.1)));
+        }
+        for center in [x, x + 0.5] {
+            for delta in [-0.149, 0., 0.149] {
+                assert!(contains(&s, xy(center + delta, 11.)));
+            }
+            for delta in [-0.151, 0.151] {
+                assert!(!contains(&s, xy(center + delta, 11.)));
+            }
+        }
+    }
+    s.pcb.board.pours.polygons[0].voids.push(vec![
+        xy(9., 10.9),
+        xy(11., 10.9),
+        xy(11., 11.1),
+        xy(9., 11.1),
+    ]);
+    assert_eq!(count(&s, 0), 2);
+    assert_eq!(count(&s, 1), 2);
+    assert!(pours::fill(&s).iter().all(|i| i.contacts.len() <= 2));
+    s.pcb.board.pours.polygons[0].voids.clear();
+    s.pcb.board.pours.polygons[0].outline.drain(7..11);
+    assert_eq!(pours::fill(&s)[0].contacts.len(), 2);
+    assert_eq!(pours::fill(&s).len(), 1);
+}
+
+#[test]
+fn imported_width_follows_pad_span_and_explicit_overrides_survive_reopen() {
+    use eda_model::pcb::Relief;
+    let mut s = dual();
+    s.pcb.board.pours.polygons[0].outline = s.pcb.board.outline.clone();
+    for land in s.footprints.footprints.iter_mut().flat_map(|f| &mut f.pads) {
+        if land.number == "K" {
+            land.position = xy(3., 0.);
+            land.width = mm(0.8);
+        }
+    }
+    // Measure across the narrow and wide end spokes and one long side.
+    let s = reopen(&s);
+    for (x, width) in [(10., 0.3), (13., 0.5)] {
+        assert!(contains(&s, xy(x + width / 2. - 0.001, 11.)));
+        assert!(!contains(&s, xy(x + width / 2. + 0.001, 11.)));
+    }
+    assert!(contains(&s, xy(10.4, 10.249)));
+    assert!(!contains(&s, xy(10.4, 10.251)));
+    let mut native = s.clone();
+    native.pcb.board.pours.polygons[0].kicad_thermals = false;
+    assert!(contains(&reopen(&native), xy(10.2, 11.)));
+    let mut diagonal = s.clone();
+    diagonal.pcb.board.pours.polygons[0].thermal_angle = Some(45);
+    assert!(!contains(&diagonal, xy(10., 11.)));
+    assert!(contains(&diagonal, xy(10.4, 10.4)));
+    let mut s = s;
+    let component = s
+        .pcb
+        .components
+        .iter()
+        .find(|c| c.position == xy(10., 10.))
+        .unwrap()
+        .id;
+    let z = &mut s.pcb.board.pours.polygons[0];
+    z.width = mm(0.28);
+    z.relief.insert(
+        component,
+        Relief {
+            style: Connect::Thermal,
+            angle: 90,
+            spokes: 2,
+            width: mm(0.4),
+            gap: z.gap,
+        },
+    );
+    let s = reopen(&s);
+    assert!(contains(&s, xy(10.199, 11.)));
+    assert!(!contains(&s, xy(10.201, 11.)));
+    assert!(!contains(&s, xy(10.4, 10.)));
+    assert!(contains(&s, xy(20.139, 11.)));
+    assert!(!contains(&s, xy(20.141, 11.)));
+}
+
+#[test]
+fn imported_thermal_rechecks_neck_and_disconnected_neighbors() {
+    let mut s = dual();
+    for land in s.footprints.footprints.iter_mut().flat_map(|f| &mut f.pads) {
+        if land.number == "K" {
+            land.width = mm(0.2);
+        }
+    }
+    assert_eq!(pours::fill(&s)[0].contacts.len(), 2);
+    assert!(!contains(&s, xy(10.5, 11.)));
+    for land in s.footprints.footprints.iter_mut().flat_map(|f| &mut f.pads) {
+        if land.number == "K" {
+            land.zone_connect = Some(0);
+        }
+    }
+    assert!(pours::fill(&s).is_empty());
+}
+
+#[test]
+fn imported_spokes_follow_component_side_rotation_and_undo() {
+    let s = dual();
+    let component_id = s
+        .pcb
+        .components
+        .iter()
+        .find(|c| c.position == xy(10., 10.))
+        .unwrap()
+        .id;
+    let mut e = Engine::new(s);
+    e.execute(
+        e.revision(),
+        Command::MovePcbComponent {
+            component_id,
+            position: eda_engine::Coordinate {
+                x: "15".into(),
+                y: "14".into(),
+                unit: eda_model::Unit::Millimeter,
+            },
+            rotation: 90,
+            bottom: true,
+        },
+    )
+    .unwrap();
+    assert_eq!(pours::fill(e.snapshot())[0].contacts.len(), 2);
+    e.execute(
+        e.revision(),
+        Command::Undo {
+            transaction_id: e.undo_tip().unwrap(),
+        },
+    )
+    .unwrap();
+    assert_eq!(pours::fill(e.snapshot())[0].contacts.len(), 4);
+    e.execute(
+        e.revision(),
+        Command::Redo {
+            transaction_id: e.redo_tip().unwrap(),
+        },
+    )
+    .unwrap();
+    let mut s = reopen(e.snapshot());
+    s.pcb.board.pours.polygons[0].layer = Layer::BottomCopper;
+    assert_eq!(pours::fill(&s)[0].contacts.len(), 2);
+    assert!(contains(&s, xy(16., 14.149)));
+    assert!(!contains(&s, xy(16., 14.151)));
+}

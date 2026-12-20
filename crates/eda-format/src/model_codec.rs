@@ -235,7 +235,7 @@ fn known_fields(kind: u8, stream: &str, tag: u16) -> Option<&'static [u16]> {
         (1, "Main", 4) => Some(&[1, 2, 3]),
         (1, "Main", 5) => Some(&[1, 2, 3, 4, 5, 6, 7]),
         (1, "Main", 6) => Some(&[1, 2, 3]),
-        (2, "Board/Data", 40) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]),
+        (2, "Board/Data", 40) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]),
         (2, "Board/Data", 49) => Some(&[1, 2, 3, 4, 5]),
         (2, "Board/Data", 48) => Some(&[1, 2, 3, 4, 5]),
         (2, "Components/Data", 41) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]),
@@ -1494,7 +1494,9 @@ pub fn encode_pcb(model: &Pcb) -> Result<NativeDocument, FormatError> {
                 .iter()
                 .any(|z| z.pattern.mode != eda_model::pcb::PourMode::Solid);
             fields.push(field(
-                if model.board.pours.polygons.iter().any(|z| {
+                if model.board.pours.polygons.iter().any(|z| z.kicad_thermals) {
+                    16
+                } else if model.board.pours.polygons.iter().any(|z| {
                     !z.voids.is_empty()
                         || z.thermal_angle.is_some()
                         || z.surface.is_some()
@@ -1774,15 +1776,16 @@ pub fn decode_pcb(doc: &NativeDocument) -> Result<Pcb, FormatError> {
             .transpose()
             .map_err(|e| FormatError::Invalid(e.to_string()))?
             .unwrap_or_default(),
-        pours: match (
-            optional(board_rows[0], 3, 5)?,
-            optional(board_rows[0], 8, 5)?,
-            optional(board_rows[0], 15, 5)?,
-        ) {
-            (Some(_), Some(_), _) | (Some(_), _, Some(_)) | (_, Some(_), Some(_)) => {
-                return Err(FormatError::Invalid("Duplicate polygon plans".into()));
+        pours: {
+            let mut plan = None;
+            for field in [3, 8, 15, 16] {
+                if let Some(bytes) = optional(board_rows[0], field, 5)?
+                    && plan.replace(bytes).is_some()
+                {
+                    return Err(FormatError::Invalid("Duplicate polygon plans".into()));
+                }
             }
-            (a, b, c) => a.or(b).or(c),
+            plan
         }
         .map(serde_json::from_slice)
         .transpose()
