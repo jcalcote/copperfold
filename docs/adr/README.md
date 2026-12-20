@@ -83,3 +83,4 @@ Each dated ADR records a decision, its reason, consequences, and the specificati
 | [0077](0077-document-rename.md) | Preserve source identity and pending work across local and Git-managed renames. |
 | [0078](0078-drawing-labels.md) | Keep view titles and assembly captions local to the drawing while sharing print geometry. |
 | [0079](0079-independent-drawings.md) | Save PCB drawings as independent project sources. |
+| [0080](0080-drawing-relationships.md) | Separate sheet formatting, datum identity and output routing. |

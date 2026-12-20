@@ -88,17 +88,20 @@ pub(super) fn ranges(s: &ProjectState, kind: Kind, first: usize) -> Vec<(usize, 
     let Ok((_, rows)) = cells(s, kind, "") else {
         return vec![(0, 0)];
     };
+    paginate(&rows, &[first])
+}
+fn paginate(rows: &Cells, limits: &[usize]) -> Vec<(usize, usize)> {
     let mut ranges = vec![];
     let mut start = 0;
     let mut used = 0;
-    let mut capacity = first;
+    let mut capacity = limits[0];
     for (i, row) in rows.iter().enumerate() {
         let h = wrap(row).len();
         if used + h > capacity && i > start {
             ranges.push((start, i - start));
             start = i;
             used = 0;
-            capacity = 32;
+            capacity = limits.get(ranges.len()).copied().unwrap_or(32);
         }
         used += h;
     }
@@ -249,11 +252,7 @@ impl Drawing {
         let id = o.table_id;
         let mut state = source.clone();
         state.output_job.variant_id = self.variant;
-        cells(&state, kind, "")?;
-        let cap = ((o.size[1] / 4.5).floor() as usize)
-            .saturating_sub(1)
-            .max(1);
-        let parts = ranges(&state, kind, cap);
+        let (_, rows) = cells(&state, kind, "")?;
         let mut spans = vec![];
         let mut next = 1;
         for (p, sheet) in self.sheets.iter().enumerate() {
@@ -276,12 +275,21 @@ impl Drawing {
                 }
             }
         }
+        spans.sort_unstable();
+        let capacities = spans
+            .iter()
+            .map(|&(_, p, i)| {
+                ((self.sheets[p].items[i].size[1] / 4.5).floor() as usize)
+                    .saturating_sub(1)
+                    .max(1)
+            })
+            .collect::<Vec<_>>();
+        let parts = paginate(&rows, &capacities);
         ensure!(id != 0 || next < u32::MAX, "No available table ID");
         ensure!(
             self.sheets.len() + parts.len().saturating_sub(spans.len()) <= 256,
             "Too many continuation sheets"
         );
-        spans.sort_unstable();
         let series = if id == 0 { next } else { id };
         for (n, (start, rows)) in parts.iter().copied().enumerate() {
             let t = if let Some(&(_, p, i)) = spans.get(n) {

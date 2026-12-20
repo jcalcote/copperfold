@@ -99,3 +99,9 @@ Rechecked the chapter links above, [sheet settings](https://www.altium.com/docum
 4. DOC-014 · Exchange supported drawing graphics as ASCII DXF and verify round trip. The public interchange overview primarily covers PCB and schematic editors. Treat drawing commands as an independent subset.
 
 D20 retains print driver controls, managed revision selection, per-signal-layer template expansion, transmission line tables, advanced cell merges and arbitrary drafting references. D21 retains specialized views, arbitrary section planes, comprehensive mechanical layer appearance, full standards symbol libraries and remaining preferences. No manufacturing certification is implied.
+
+## D18–D19 status, 2026-12-20
+
+See [retest and review](../verification/0.9.0-draftsman.md#d18d19-follow-up) and [interaction matrix](../specs/workflow-matrix.md#draftsman-d18-and-d19). DOC-002a, 003a, 004a, 008, 011a, 012a and 014 have partial implementations. Local snapshots, internal project clipboard and separate indexed PDFs substitute for managed or broader workflows. The [placement and editing chapter](https://www.altium.com/documentation/altium-designer/draftsman/placement-editing-techniques) explicitly covers DXF import. Graphics-only export is an independent extension.
+
+D20 also tracks true axis scales, document-wide live style propagation, table cell editing, print destinations and printer tests. D21 retains full typography, arbitrary rotations, compound regions and hatching, surface texture variants, standalone symbols, multirow frames, unrestricted search and bulk editing, advanced mechanical views and broader DXF interchange. These remain open even where the basic workflow passes.

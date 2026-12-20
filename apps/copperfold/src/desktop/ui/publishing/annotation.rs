@@ -6,6 +6,7 @@ use egui::{Pos2, Stroke};
 pub(super) struct Picks {
     view: Option<eda_model::Id>,
     keys: Vec<String>,
+    fraction: Option<f64>,
     label: Option<[f64; 2]>,
     message: String,
 }
@@ -70,6 +71,11 @@ pub(super) fn nearest<'a, 'v>(
         if let Some(e) = edge {
             painter.line_segment(e, stroke);
         }
+        let pt = if k == Kind::FeatureControl && f.edge(v).is_none() {
+            f.target(v, k).map(&screen).unwrap_or(pt)
+        } else {
+            pt
+        };
         painter.circle_stroke(pt, 5., stroke);
         painter.text(
             pt + egui::vec2(8., -8.),
@@ -173,6 +179,13 @@ impl Editor {
         format!("{tool} · {step} · Esc to cancel")
     }
     fn finish_annotation(&mut self, mut k: Kind, at: [f64; 2]) {
+        let d = &self.book.documents[self.doc];
+        let defaults = if k == Kind::Angular {
+            &d.angle_defaults
+        } else {
+            &d.dimension_defaults
+        }
+        .clone();
         let p = std::mem::take(&mut self.pending);
         let items = &mut self.book.documents[self.doc].sheets[self.index].items;
         let Some(view) = items.iter().find(|v| Some(v.id) == p.view) else {
@@ -190,6 +203,21 @@ impl Editor {
         };
         k = orientation(k, &points);
         let mut o = Object::new(k, at);
+        if k == Kind::Datum {
+            o.text = ('A'..='Z')
+                .find(|c| {
+                    !items
+                        .iter()
+                        .any(|i| i.kind == Kind::Datum && i.text == c.to_string())
+                })
+                .map(|c| c.to_string())
+                .unwrap_or_default();
+        }
+        if k.measurement() {
+            o.dimension = defaults;
+        }
+
+        o.control.edge_fraction = p.fraction;
         o.anchors = p.keys;
         o.view = p.view;
         self.selected = Some(items.len());
@@ -242,7 +270,10 @@ impl Editor {
             } else {
                 orientation(k, &[a, b])
             };
-            for line in pubdoc::Linear::new(kind, a, b).strokes(at) {
+            for line in pubdoc::Linear::new(kind, a, b)
+                .styled(&d.dimension_defaults)
+                .segments(at)
+            {
                 ui.painter()
                     .line_segment(line.map(screen), Stroke::new(1., Color32::DARK_BLUE));
             }
@@ -257,7 +288,11 @@ impl Editor {
             let points: Vec<_> = p
                 .keys
                 .iter()
-                .filter_map(|key| find(key)?.target(view, k))
+                .filter_map(|key| {
+                    find(key)?
+                        .attachment(view, p.fraction)
+                        .or_else(|| find(key)?.target(view, k))
+                })
                 .collect();
             let stroke = Stroke::new(1., Color32::DARK_BLUE);
             if positioning
@@ -266,7 +301,7 @@ impl Editor {
                 && a != b
             {
                 let linear = pubdoc::Linear::new(orientation(k, &points), *a, *b);
-                for line in linear.strokes(at) {
+                for line in linear.styled(&d.dimension_defaults).segments(at) {
                     ui.painter().line_segment(line.map(screen), stroke);
                 }
             } else {
@@ -323,6 +358,9 @@ impl Editor {
             }
         }
         p.message.clear();
+        if matches!(k, Kind::Datum | Kind::SurfaceFinish | Kind::FeatureControl) {
+            p.fraction = f.fraction(v, at);
+        }
         p.view = Some(v.id);
         p.keys.push(f.key.clone());
         if k == Kind::Center {

@@ -955,6 +955,28 @@ fn tolerance_and_units_are_derived_from_true_dimensions() {
     assert!(d.stale(&s));
     d.refresh(&s);
     assert!(d.render(&s, 0).unwrap().svg.contains("+0.254/−0.127"));
+    let style = &mut d.sheets[0]
+        .items
+        .iter_mut()
+        .find(|o| o.id == id)
+        .unwrap()
+        .dimension;
+    style.secondary_precision = Some(4);
+    style.secondary_tolerance_precision = Some(4);
+    style.arrows = true;
+    let p = d.render(&s, 0).unwrap();
+    assert!(p.svg.contains("1.9685 +0.0100/−0.0050 in"));
+    assert_eq!(p.annotations[&id].lines.len(), 7);
+    assert_eq!(
+        Linear::new(Kind::Horizontal, [0., 0.], [2., 0.])
+            .styled(&DimensionStyle {
+                arrows: true,
+                ..Default::default()
+            })
+            .segments([1., 10.])
+            .len(),
+        9
+    );
 }
 
 #[test]
@@ -1035,6 +1057,9 @@ fn sheet_format_reflow_and_named_output_are_independent() {
     d.reflow(&s, 2, 0).unwrap();
     assert!(d.sheets.len() > count);
     assert!(d.sheets[2].items[0].rows > 0);
+    d.sheets.last_mut().unwrap().items[0].size[1] = 9.;
+    d.reflow(&s, 2, 0).unwrap();
+    assert_eq!(d.sheets[count].items[0].rows, 1);
     d.sheets[2].items[0].size[1] = 150.;
     d.reflow(&s, 2, 0).unwrap();
     assert!(d.sheets.last().unwrap().items.is_empty());
@@ -1072,4 +1097,92 @@ fn sheet_format_reflow_and_named_output_are_independent() {
     assert!(b.drawing_output.page(&b.documents[1], &s, 0).is_err());
     b.drawing_output.name = "../bad".into();
     assert!(b.check().is_err());
+}
+
+#[test]
+fn datum_and_control_must_resolve_and_have_local_hit_boxes() {
+    let s = routed();
+    let mut d = Drawing::new(&s, "Inspection");
+    let v = Object::new(Kind::Assembly, [25., 25.]);
+    let edge = features(&s)
+        .into_iter()
+        .find(|f| f.edge(&v).is_some())
+        .unwrap();
+    let mark = |kind, at| {
+        let mut o = Object::new(kind, at);
+        o.view = Some(v.id);
+        o.anchors.push(edge.key.clone());
+        o
+    };
+    let mut datum = mark(Kind::Datum, [180., 80.]);
+    datum.text = "A".into();
+    let mut finish = mark(Kind::SurfaceFinish, [182., 120.]);
+    finish.text = "Ra 1.6".into();
+    let mut frame = mark(Kind::FeatureControl, [190., 48.]);
+    let id = frame.id;
+    frame.control.tolerance = "0.05".into();
+    frame.control.references = "A".into();
+    frame.control.datums.push(datum.id);
+    d.sheets[0].items = vec![v, datum, finish, frame];
+    let p = d.render(&s, 0).unwrap();
+    let [a, b] = p.annotations[&id].bounds;
+    assert!(
+        a[0] >= 189. && b[0] > 210. && b[1] - a[1] < 9.,
+        "{a:?} {b:?}"
+    );
+    assert!(p.warnings.is_empty(), "{:?}", p.warnings);
+    assert!(pdf(&[p]).is_ok());
+    d.sheets[0].items[1].id = Id::new_v4();
+    assert!(pdf(&[d.render(&s, 0).unwrap()]).is_err());
+    d.sheets[0].items[3].control.datums = vec![d.sheets[0].items[1].id];
+    d.sheets[0].items[1].text = "B".into();
+    assert!(pdf(&[d.render(&s, 0).unwrap()]).is_err());
+    d.sheets[0].items[3].control.references = "B".into();
+    d.sheets[0].move_item(0, [35., 25.]);
+    assert!(pdf(&[d.render(&s, 0).unwrap()]).is_ok());
+    d.sheets[0].items[3].control.tolerance.clear();
+    assert!(pdf(&[d.render(&s, 0).unwrap()]).is_err());
+}
+#[test]
+fn dxf_outlines_preserve_coordinates_and_fail_atomically() {
+    let mut sh = DrawingSheet::blank("Graphics");
+    for k in [
+        Kind::Line,
+        Kind::Circle,
+        Kind::Arc,
+        Kind::Region,
+        Kind::Rectangle,
+    ] {
+        sh.items.push(
+            Object::graphic_from(
+                k,
+                &[[35., 40.], [45., 50.], [35., 50.]][..if matches!(k, Kind::Line | Kind::Rectangle)
+                {
+                    2
+                } else {
+                    3
+                }],
+            )
+            .unwrap(),
+        );
+    }
+    let src = sh.graphics_dxf().unwrap();
+    let mut other = DrawingSheet::blank("Result");
+    assert_eq!(other.import_dxf(&src, 1., [0.; 2]).unwrap(), 5);
+    for (a, b) in sh.items.iter().zip(&other.items) {
+        assert_eq!(a.kind, b.kind);
+        assert_eq!(a.size, b.size);
+        for (p, q) in a.graphic_points().iter().zip(b.graphic_points()) {
+            assert!((p[0] - q[0]).hypot(p[1] - q[1]) < 1e-6);
+        }
+    }
+    for bad in [
+        src.replace("ARC\n", "SPLINE\n"),
+        src.replace("AcDbPolyline\n", "AcDbPolyline\n43\n2\n"),
+        src.replace("40\n", "210\n"),
+        src.replace("CIRCLE\n", "INSERT\n"),
+    ] {
+        assert!(other.import_dxf(&bad, 1., [0., 0.]).is_err());
+        assert_eq!(other.items.len(), 5);
+    }
 }

@@ -11,6 +11,7 @@ mod captions;
 mod derived;
 mod draftsman;
 mod edit;
+mod exchange;
 mod graphics;
 mod printer;
 mod properties;
@@ -73,6 +74,10 @@ pub(super) struct Editor {
     features: Option<Vec<Feature>>,
     field: String,
     sheet_path: String,
+    bookmark_query: String,
+    painting: bool,
+    format_brush: Option<pubdoc::TitleFont>,
+    dxf: Option<exchange::Dialog>,
     preview_grid: bool,
     preview_region: bool,
     zoom: f32,
@@ -145,6 +150,10 @@ impl DesktopApp {
             placing: None,
             range: None,
             sheet_path: String::new(),
+            bookmark_query: String::new(),
+            painting: false,
+            format_brush: None,
+            dxf: None,
             preview_grid: false,
             preview_region: false,
         })
@@ -502,6 +511,7 @@ impl Editor {
         });
     }
     fn clear_selection(&mut self) {
+        self.painting = false;
         self.group.clear();
         self.sketch = Default::default();
         self.derived = Default::default();
@@ -701,7 +711,7 @@ impl Editor {
                                     Color32::from_rgb(28, 85, 113),
                                 )
                             };
-                            for segment in linear.strokes(o.at) {
+                            for segment in linear.segments(o.at) {
                                 painter.line_segment(
                                     segment.map(|pt| screen(pt) + translation(o.view)),
                                     stroke,
@@ -788,6 +798,16 @@ impl Editor {
                                 )
                                 && r.clicked()
                             {
+                                let fraction = if matches!(
+                                    sh.items[i].kind,
+                                    Kind::FeatureControl | Kind::Datum | Kind::SurfaceFinish
+                                ) {
+                                    let q = (pos - r.rect.min) / z;
+                                    f.fraction(view, [q.x as f64, q.y as f64])
+                                } else {
+                                    None
+                                };
+                                sh.items[i].control.edge_fraction = fraction;
                                 sh.items[i].anchors[n].clone_from(&f.key);
                                 self.pick = None;
                             }
@@ -833,6 +853,16 @@ impl Editor {
                         let title = sh.items.iter().rposition(|o| {
                             title_rect(o).is_some_and(|b| b.expand(2.).contains(pos))
                         });
+                        if self.painting {
+                            if let Some(i) = title.or_else(|| {
+                                sh.items
+                                    .iter()
+                                    .rposition(|o| o.kind == Kind::Note && rect(o).contains(pos))
+                            }) {
+                                sh.items[i].title.font = self.format_brush;
+                            }
+                            return;
+                        }
                         self.title_selection = None;
                         if title.is_none()
                             && label.is_none()

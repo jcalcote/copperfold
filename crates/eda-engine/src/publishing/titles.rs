@@ -130,6 +130,23 @@ pub(super) fn draw(
         Manual => title.offset[1],
     };
     let [x, y] = [o.at[0] + dx, o.at[1] + dy];
+    formatted(page, font, [x, y], anchor, &text);
+    page.titles.insert(
+        o.id,
+        TitleGeometry {
+            origin: [x, y],
+            align: match anchor {
+                "middle" => 0.5,
+                "end" => 1.,
+                _ => 0.,
+            },
+            bounds: [[0.; 2]; 2],
+        },
+    );
+    Ok(())
+}
+
+pub(super) fn formatted(page: &mut Page, font: TitleFont, [x, y]: XY, anchor: &str, text: &str) {
     let family = if font.mono { "Hack" } else { "Ubuntu" };
     let [r, g, b] = font.color;
     let decoration = match (font.underline, font.strike) {
@@ -159,19 +176,6 @@ pub(super) fn draw(
         page.svg,
         r##"<text x="{x}" y="{y}" text-anchor="{anchor}" fill="#{r:02x}{g:02x}{b:02x}" font-family="{family}" {skew} font-weight="{weight}" font-size="{}" text-decoration="{decoration}"{stroke}>{}</text>"##,
         font.mm,
-        escape(&text)
+        escape(text)
     );
-    page.titles.insert(
-        o.id,
-        TitleGeometry {
-            origin: [x, y],
-            align: match anchor {
-                "middle" => 0.5,
-                "end" => 1.,
-                _ => 0.,
-            },
-            bounds: [[0.; 2]; 2],
-        },
-    );
-    Ok(())
 }

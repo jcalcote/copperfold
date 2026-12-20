@@ -232,7 +232,7 @@ impl DesktopApp {
         let Some(e) = self.active_drawing() else {
             return;
         };
-        if e.grid_dialog.is_some() {
+        if e.grid_dialog.is_some() || e.dxf.is_some() {
             return;
         }
         e.edit_keys(ui);
@@ -327,6 +327,7 @@ impl DesktopApp {
             });
             e.grid_dialog = (!done && !dialog.should_close()).then_some(size);
         }
+        e.dxf_dialog(ui.ctx());
         let mut properties = false;
         ui.horizontal_wrapped(|ui| {
             ui.menu_button("Place", |ui| e.place_menu(ui));
@@ -344,7 +345,11 @@ impl DesktopApp {
             egui::Label::new(format!(
                 "Grid {} mm · Snap {status}   {}",
                 grid.spacing(),
-                if e.captions.dragging {
+                if e.group.floating.is_some() {
+                    "Paste · Click to place · Esc to cancel".into()
+                } else if e.painting {
+                    "Format Painter · Click titles or notes · Esc to finish".into()
+                } else if e.captions.dragging {
                     "Space rotates · Esc cancels".into()
                 } else {
                     if e.group.ids.len() > 1 {
@@ -544,6 +549,9 @@ impl Editor {
         ui.menu_button("Annotations", |ui| {
             self.place_command(ui, Balloon, "Callout");
             self.place_command(ui, Leader, "Text Leader");
+            self.place_command(ui, Datum, "Datum Feature");
+            self.place_command(ui, FeatureControl, "Feature Control Frame");
+            self.place_command(ui, SurfaceFinish, "Surface Finish");
             self.place_command(ui, Center, "Center Mark");
             self.place_command(ui, Note, "Note");
         });
@@ -565,6 +573,10 @@ impl Editor {
         }
     }
     pub(super) fn interactive(&mut self, ui: &mut Ui, r: &egui::Response, z: f32) -> bool {
+        if self.group.floating.is_some() {
+            self.paste_at(ui, r, z);
+            return true;
+        }
         if let Some(k) = self.placing {
             if matches!(k, Kind::Section | Kind::Detail) {
                 self.derived_input(ui, r, z, k);

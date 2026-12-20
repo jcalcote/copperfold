@@ -12,6 +12,14 @@ pub enum Tolerance {
 #[serde(default, deny_unknown_fields)]
 pub struct DimensionStyle {
     pub precision: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub secondary_precision: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub secondary_tolerance_precision: Option<u8>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub arrows: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub outside: bool,
     pub tolerance_precision: u8,
     pub tolerance: Tolerance,
     pub plus: f64,
@@ -29,6 +37,10 @@ impl Default for DimensionStyle {
     fn default() -> Self {
         Self {
             precision: None,
+            secondary_precision: None,
+            secondary_tolerance_precision: None,
+            arrows: false,
+            outside: false,
             tolerance_precision: 3,
             tolerance: Tolerance::None,
             plus: 0.,
@@ -50,6 +62,8 @@ impl DimensionStyle {
     }
     pub(super) fn valid(&self) -> bool {
         self.precision.unwrap_or(0) <= 5
+            && self.secondary_precision.unwrap_or(0) <= 5
+            && self.secondary_tolerance_precision.unwrap_or(0) <= 5
             && self.tolerance_precision <= 5
             && self.prefix.len() <= 256
             && [self.plus, self.minus]
@@ -65,8 +79,19 @@ impl DimensionStyle {
         let fmt = |inch: bool| {
             let divisor = if inch { 25.4 } else { 1. };
             let (v, p, m) = (value / divisor, self.plus / divisor, self.minus / divisor);
-            let n = self.precision.unwrap_or(if angular { 2 } else { 3 }) as usize;
-            let t = self.tolerance_precision as usize;
+            let second = inch != self.inches && !angular;
+            let n = if second {
+                self.secondary_precision.or(self.precision)
+            } else {
+                self.precision
+            }
+            .unwrap_or(if angular { 2 } else { 3 }) as usize;
+            let t = if second {
+                self.secondary_tolerance_precision
+                    .unwrap_or(self.tolerance_precision)
+            } else {
+                self.tolerance_precision
+            } as usize;
             let mut label = match self.tolerance {
                 Tolerance::None => format!("{v:.n$}"),
                 Tolerance::Symmetric => format!("{v:.n$} ±{p:.t$}"),

@@ -1518,6 +1518,7 @@ impl DesktopApp {
         let active = !self.documents.tabs.is_empty();
         egui::MenuBar::new().ui(ui, |ui| {
             ui.menu_button("File", |ui| {
+                if let Some(e)=self.active_drawing(){e.dxf_menu(ui);}
                 if active && matches!(self.tab,Tab::Drawing(_)) && ui.button("Export to PDF…").clicked(){
                     if self.flush_drawing() && let Some(e)=self.active_drawing(){e.export();}
                     ui.close();

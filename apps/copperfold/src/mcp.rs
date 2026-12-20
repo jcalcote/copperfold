@@ -1194,7 +1194,7 @@ impl EdaMcp {
                 let book=docs::Book::read(&s).map_err(|e|e.to_string())?;
                 if name=="eda.documentation_get"{
                     let stale:Vec<_>=book.documents.iter().map(|d|d.stale(&s)).collect();
-                    return Ok(CallToolResult::structured(json!({"project_revision":rev,"book":book,"stale":stale,"standard":docs::Drawing::standard(&s),"features":docs::features(&s),"kinds":docs::Kind::ALL})));
+                    return Ok(CallToolResult::structured(json!({"project_revision":rev,"book":book,"stale":stale,"standard":docs::Drawing::standard(&s),"features":docs::features(&s),"kinds":docs::Kind::ALL.as_slice()})));
                 }
                 let expected=arg_revision(&mut args)?;
                 if expected!=rev{return Err("Stale project revision".into());}

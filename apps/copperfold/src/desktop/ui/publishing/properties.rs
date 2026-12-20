@@ -132,6 +132,7 @@ impl Editor {
     }
     pub(in crate::desktop::ui) fn drawing_controls(&mut self, ui: &mut Ui) {
         ui.small("Drawing document · Project undo");
+        self.bookmarks(ui);
         let d = &mut self.book.documents[self.doc];
         ui.collapsing("Document font for view titles", |ui| {
             title_font(ui, &mut d.title_font)
@@ -248,6 +249,19 @@ impl Editor {
                 }
                 return;
             }
+            if sh.items[i].kind.measurement() {
+                let (defaults, label) = if sh.items[i].kind == Kind::Angular {
+                    (&mut d.angle_defaults, "Use style for new angles")
+                } else {
+                    (&mut d.dimension_defaults, "Use style for new dimensions")
+                };
+                if ui.button(label).clicked() {
+                    *defaults = sh.items[i].dimension.clone();
+                }
+                if ui.button("Apply document style").clicked() {
+                    sh.items[i].dimension = defaults.clone();
+                }
+            }
             if sh.items[i].kind == Kind::Assembly {
                 self.captions.controls(ui, &mut sh.items[i], &self.source);
             }
@@ -358,12 +372,40 @@ fn properties(
         .filter(|(_, v)| v.kind.planar())
         .map(|(n, v)| (v.clone(), format!("{}  {:?}", n + 1, v.kind)))
         .collect();
+    let datums: Vec<_> = sh
+        .items
+        .iter()
+        .filter(|t| t.kind == Kind::Datum)
+        .map(|t| (t.text.clone(), t.id))
+        .collect();
     let mut at = sh.items[i].at;
     pair(ui, "Position", &mut at, -3000.);
     sh.move_item(i, at);
     let o = &mut sh.items[i];
-    if o.kind.targets() > 0 && !matches!(o.kind, Kind::Center | Kind::Leader | Kind::Balloon) {
+    if o.kind.measurement() {
         dimension_style(ui, o);
+    }
+    if matches!(
+        o.kind,
+        Kind::SurfaceFinish | Kind::Datum | Kind::FeatureControl
+    ) && views.iter().any(|(v, _)| {
+        Some(v.id) == o.view
+            && features
+                .iter()
+                .any(|f| Some(&f.key) == o.anchors.first() && f.edge(v).is_some())
+    }) {
+        let mut pos = o.control.edge_fraction.unwrap_or(0.5) * 100.;
+        if ui
+            .add(
+                DragValue::new(&mut pos)
+                    .range(0.0..=100.)
+                    .prefix("Along edge ")
+                    .suffix("%"),
+            )
+            .changed()
+        {
+            o.control.edge_fraction = Some(pos / 100.);
+        }
     }
     if o.kind.targets() > 0 {
         egui::ComboBox::from_label("View")
@@ -468,6 +510,65 @@ fn properties(
             });
         }
     }
+    if o.kind == Kind::FeatureControl {
+        use pubdoc::Characteristic::*;
+        let c = &mut o.control;
+        egui::ComboBox::from_label("Control")
+            .selected_text(format!("{:?}", c.characteristic))
+            .show_ui(ui, |ui| {
+                for k in [
+                    Position,
+                    Flatness,
+                    Straightness,
+                    Circularity,
+                    Parallelism,
+                    Perpendicularity,
+                ] {
+                    ui.selectable_value(&mut c.characteristic, k, format!("{k:?}"));
+                }
+            });
+        ui.checkbox(&mut c.diameter, "Diameter zone");
+        ui.label("Tolerance (mm)");
+        ui.text_edit_singleline(&mut c.tolerance);
+        ui.label("Datums in order (e.g. A B C)");
+        if ui.text_edit_singleline(&mut c.references).changed()
+            || ui.button("Reattach datums by letter").clicked()
+        {
+            c.datums = c
+                .references
+                .split_whitespace()
+                .map(|k| {
+                    datums
+                        .iter()
+                        .find(|(name, _)| name == k)
+                        .map_or(eda_model::Id::nil(), |(_, id)| *id)
+                })
+                .collect();
+        }
+        return;
+    }
+    if matches!(o.kind, Kind::Datum | Kind::SurfaceFinish) {
+        ui.label(if o.kind == Kind::Datum {
+            "Datum letters"
+        } else {
+            "Surface finish (e.g. Ra 1.6)"
+        });
+        ui.text_edit_singleline(&mut o.text);
+        return;
+    }
+    if o.kind == Kind::Note {
+        ui.collapsing("Note font", |ui| {
+            let mut f = o.title.font.unwrap_or(pubdoc::TitleFont {
+                mm: 3.,
+                ..Default::default()
+            });
+            let old = f;
+            title_font(ui, &mut f);
+            if f != old {
+                o.title.font = Some(f);
+            }
+        });
+    }
     if o.kind.targets() > 0 || matches!(o.kind, Kind::Note | Kind::Revisions | Kind::Custom) {
         ui.label(
             if matches!(
@@ -499,7 +600,7 @@ pub(super) fn template_save(d: &Drawing) -> Result<String> {
 pub(super) fn write_template(path: &std::path::Path, d: &Drawing) -> Result<()> {
     write_new(&path.with_extension("edadtemplate"), &d.template()?)
 }
-fn write_new(path: &std::path::Path, bytes: &[u8]) -> Result<()> {
+pub(super) fn write_new(path: &std::path::Path, bytes: &[u8]) -> Result<()> {
     use std::io::Write;
     let mut tmp =
         tempfile::NamedTempFile::new_in(path.parent().unwrap_or(std::path::Path::new(".")))?;
@@ -531,6 +632,40 @@ fn dimension_style(ui: &mut Ui, o: &mut Object) {
                 ui.checkbox(&mut s.show_units, "Show units");
             });
             ui.checkbox(&mut s.dual, "Dual units");
+            if s.dual {
+                for (label, n, base) in [
+                    (
+                        "Secondary precision",
+                        &mut s.secondary_precision,
+                        s.precision.unwrap_or(3),
+                    ),
+                    (
+                        "Secondary tolerance",
+                        &mut s.secondary_tolerance_precision,
+                        s.tolerance_precision,
+                    ),
+                ] {
+                    ui.horizontal(|ui| {
+                        let mut custom = n.is_some();
+                        if ui.checkbox(&mut custom, label).changed() {
+                            *n = custom.then_some(base);
+                        }
+                        if let Some(v) = n {
+                            ui.add(DragValue::new(v).range(0..=5));
+                        }
+                    });
+                }
+            }
+            if matches!(o.kind, Kind::Horizontal | Kind::Vertical | Kind::Aligned) {
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut s.arrows, false, "Ticks");
+                    ui.selectable_value(&mut s.arrows, true, "Open arrows");
+                });
+                if s.arrows {
+                    ui.checkbox(&mut s.outside, "Outside")
+                        .on_hover_text("Short spans always use outside arrows");
+                }
+            }
         }
         ui.horizontal(|ui| {
             ui.label("Value precision");

@@ -41,6 +41,10 @@ pub struct Drawing {
     pub id: Id,
     #[serde(default)]
     pub title_font: TitleFont,
+    #[serde(default, skip_serializing_if = "DimensionStyle::is_default")]
+    pub dimension_defaults: DimensionStyle,
+    #[serde(default, skip_serializing_if = "DimensionStyle::is_default")]
+    pub angle_defaults: DimensionStyle,
     #[serde(default)]
     pub grid: DrawingGrid,
     pub title: String,
@@ -90,6 +94,9 @@ pub enum Kind {
     Diameter,
     Radius,
     Center,
+    Datum,
+    FeatureControl,
+    SurfaceFinish,
     Leader,
     Balloon,
     Line,
@@ -100,7 +107,7 @@ pub enum Kind {
     Picture,
 }
 impl Kind {
-    pub const ALL: [Self; 30] = [
+    pub const ALL: [Self; 33] = [
         Self::Assembly,
         Self::Fabrication,
         Self::Profile,
@@ -123,6 +130,9 @@ impl Kind {
         Self::Diameter,
         Self::Radius,
         Self::Center,
+        Self::Datum,
+        Self::FeatureControl,
+        Self::SurfaceFinish,
         Self::Leader,
         Self::Balloon,
         Self::Line,
@@ -132,6 +142,18 @@ impl Kind {
         Self::Region,
         Self::Picture,
     ];
+    pub fn measurement(self) -> bool {
+        matches!(
+            self,
+            Self::Horizontal
+                | Self::Vertical
+                | Self::Aligned
+                | Self::Angular
+                | Self::Diameter
+                | Self::Radius
+                | Self::Ordinate
+        )
+    }
     pub fn graphical(self) -> bool {
         matches!(
             self,
@@ -162,7 +184,14 @@ impl Kind {
         match self {
             Self::Horizontal | Self::Vertical | Self::Aligned | Self::Ordinate => 2,
             Self::Angular => 3,
-            Self::Diameter | Self::Radius | Self::Center | Self::Leader | Self::Balloon => 1,
+            Self::Diameter
+            | Self::Radius
+            | Self::Center
+            | Self::Leader
+            | Self::Balloon
+            | Self::Datum
+            | Self::FeatureControl
+            | Self::SurfaceFinish => 1,
             _ => 0,
         }
     }
@@ -170,6 +199,8 @@ impl Kind {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Object {
+    #[serde(default, skip_serializing_if = "Control::is_default")]
+    pub control: Control,
     #[serde(default, skip_serializing_if = "Projection::is_default")]
     pub projection: Projection,
     #[serde(default, skip_serializing_if = "DimensionStyle::is_default")]
@@ -210,6 +241,7 @@ impl Object {
             _ => ([140., 100.], ""),
         };
         Self {
+            control: Default::default(),
             projection: Default::default(),
             dimension: Default::default(),
             graphic: Default::default(),
@@ -301,6 +333,8 @@ impl Drawing {
         let mut doc = Self {
             id: Id::new_v4(),
             title_font: TitleFont::default(),
+            dimension_defaults: Default::default(),
+            angle_defaults: Default::default(),
             grid: DrawingGrid::default(),
             title: title.into(),
             number: String::new(),
@@ -536,7 +570,17 @@ impl Drawing {
                 }
                 let start = page.svg.len();
                 for (j, t) in expanded.lines().enumerate() {
-                    page.text([x, y + 3. + j as f64 * 4.], t, 3., INK);
+                    let font = o.title.font.unwrap_or(TitleFont {
+                        mm: 3.,
+                        ..Default::default()
+                    });
+                    titles::formatted(
+                        &mut page,
+                        font,
+                        [x, y + font.mm + j as f64 * (font.mm + 1.)],
+                        "start",
+                        t,
+                    );
                 }
                 frames.add(
                     &page.svg[start..],
@@ -597,6 +641,8 @@ impl Drawing {
     pub fn check(&self) -> Result<()> {
         ensure!(
             (0.5..=30.).contains(&self.title_font.mm)
+                && self.angle_defaults.valid()
+                && self.dimension_defaults.valid()
                 && !self.title.trim().is_empty()
                 && (1..=256).contains(&self.sheets.len()),
             "Give the document a title and 1–256 sheets"
@@ -615,6 +661,12 @@ impl Drawing {
                         && o.projection
                             .reference
                             .is_none_or(|xy| xy.into_iter().all(|v| v.abs() < 100000.))
+                        && o.control
+                            .edge_fraction
+                            .is_none_or(|v| (0.0..=1.).contains(&v))
+                        && o.control.datums.len() <= 128
+                        && o.control.references.len() <= 128
+                        && o.control.tolerance.len() <= 128
                         && o.dimension.valid()
                         && o.graphic.valid()
                         && match o.kind {

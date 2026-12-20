@@ -31,6 +31,12 @@ impl DrawingOutput {
                 && self
                     .selected
                     .iter()
+                    .collect::<std::collections::HashSet<_>>()
+                    .len()
+                    == self.selected.len()
+                && self
+                    .selected
+                    .iter()
                     .all(|id| !id.is_nil() && ds.iter().any(|d| d.id == *id)),
             "Missing drawing in job selection"
         );

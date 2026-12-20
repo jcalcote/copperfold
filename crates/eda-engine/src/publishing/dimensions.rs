@@ -235,7 +235,8 @@ impl Feature {
             return None;
         }
         match kind {
-            Kind::Leader | Kind::Center if !self.pickable() => return None,
+            Kind::Datum | Kind::SurfaceFinish if self.edge(view).is_none() => return None,
+            Kind::Leader | Kind::Center | Kind::FeatureControl if !self.pickable() => return None,
             Kind::Balloon if !matches!(self.source, Source::Component { linked: true, .. }) => {
                 return None;
             }
@@ -252,6 +253,17 @@ impl Feature {
         outline
             .iter()
             .filter_map(|s| Some([self.project(s[0], view)?, self.project(s[1], view)?]))
+    }
+    pub fn fraction(&self, view: &Object, at: XY) -> Option<f64> {
+        let [a, b] = self.edge(view)?;
+        let (x, y) = (b[0] - a[0], b[1] - a[1]);
+        Some((((at[0] - a[0]) * x + (at[1] - a[1]) * y) / (x * x + y * y).max(1e-12)).clamp(0., 1.))
+    }
+    pub fn attachment(&self, view: &Object, fraction: Option<f64>) -> Option<XY> {
+        let [a, b] = self.edge(view)?;
+        Some(std::array::from_fn(|i| {
+            a[i] + (b[i] - a[i]) * fraction.unwrap_or(0.5)
+        }))
     }
     pub fn edge(&self, view: &Object) -> Option<[XY; 2]> {
         let Source::Edge([a, b]) = self.source else {
@@ -322,6 +334,8 @@ pub struct Linear {
     normal: XY,
     gap: f64,
     overrun: f64,
+    arrows: bool,
+    outside: bool,
 }
 impl Linear {
     pub fn new(kind: Kind, a: XY, d: XY) -> Self {
@@ -336,7 +350,42 @@ impl Linear {
             normal,
             gap: 0.,
             overrun: 0.,
+            arrows: false,
+            outside: false,
         }
+    }
+    pub fn styled(mut self, style: &DimensionStyle) -> Self {
+        self.gap = style.gap;
+        self.overrun = style.overrun;
+        self.arrows = style.arrows;
+        self.outside = style.outside;
+        self
+    }
+    pub fn segments(self, at: XY) -> Vec<[XY; 2]> {
+        let strokes = self.strokes(at);
+        if !self.arrows {
+            return strokes.to_vec();
+        }
+        let [q, r] = strokes[2];
+        let dx = r[0] - q[0];
+        let dy = r[1] - q[1];
+        let len = dx.hypot(dy);
+        if len < 1e-6 {
+            return strokes.to_vec();
+        }
+        let mut output = strokes[..3].to_vec();
+        let outside = self.outside || len < 6.;
+        for (pt, sign) in [(q, 1.), (r, -1.)] {
+            let f = if outside { -sign / len } else { sign / len };
+            let (u, v) = (dx * f, dy * f);
+            if outside {
+                output.push([pt, [pt[0] + 4. * u, pt[1] + 4. * v]]);
+            }
+            for k in [-0.5, 0.5] {
+                output.push([pt, [pt[0] + 2. * u + k * v, pt[1] + 2. * v - k * u]]);
+            }
+        }
+        output
     }
     pub fn strokes(self, at: XY) -> [[XY; 2]; 5] {
         let [a, d] = self.anchors;
@@ -425,6 +474,15 @@ pub(super) fn draw(
         p.line(a, b, color, width);
     };
     let mut value = match o.kind {
+        Datum | SurfaceFinish | FeatureControl => {
+            return marks::draw(
+                p,
+                sh,
+                o,
+                f.attachment(view, o.control.edge_fraction).unwrap_or(a),
+                f.edge(view),
+            );
+        }
         Center => {
             p.group([0., 0.], 1.);
             line(p, [a[0] - 2., a[1]], [a[0] + 2., a[1]]);
@@ -552,10 +610,8 @@ pub(super) fn draw(
                         _ => len,
                     };
                     ensure!(v > 0.000001, "Dimension has zero length");
-                    let mut geometry = Linear::new(o.kind, a, d);
-                    geometry.gap = style.gap;
-                    geometry.overrun = style.overrun;
-                    for [start, end] in geometry.strokes(o.at) {
+                    let geometry = Linear::new(o.kind, a, d).styled(style);
+                    for [start, end] in geometry.segments(o.at) {
                         line(p, start, end);
                     }
                     p.annotations.entry(o.id).or_default().linear = Some(geometry);

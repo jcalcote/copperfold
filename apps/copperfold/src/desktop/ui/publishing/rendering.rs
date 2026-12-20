@@ -185,7 +185,7 @@ impl Preview {
                     *v += after.at[i] - before.at[i];
                 }
             }
-            a.lines = linear.strokes(after.at).to_vec();
+            a.lines = linear.segments(after.at);
             before.at = after.at;
         }
     }
