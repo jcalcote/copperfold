@@ -1,4 +1,6 @@
 """Check the built Pages tree and exercise its branded interactive pages in Chrome."""
+import json
+import xml.etree.ElementTree as ET
 from html.parser import HTMLParser
 from pathlib import Path
 import re
@@ -54,6 +56,34 @@ def check_links():
     print(f"{len(pages)} pages passed local asset, link, fragment and reference checks")
 
 
+def check_metadata(live):
+    namespace = "{http://www.sitemaps.org/schemas/sitemap/0.9}"
+    xml = ET.parse(ROOT / "sitemap.xml")
+    assert xml.getroot().tag == namespace + "urlset"
+    locations = [item.text for item in xml.findall(f"{namespace}url/{namespace}loc")]
+    pages = {BASE + p.relative_to(ROOT).as_posix().removesuffix("index.html"): p
+             for p in ROOT.rglob("index.html")}
+    assert sorted(locations) == sorted(pages), "Sitemap must list every page exactly once"
+    titles, descriptions = set(), set()
+    for url, path in pages.items():
+        html = path.read_text(encoding="utf8")
+        head = html.split("<body", 1)[0].split("<header>", 1)[0]
+        assert re.findall(r'<link rel="canonical" href="([^"]+)">', head) == [url], path
+        assert re.findall(r'<meta property="og:url" content="([^"]+)">', head) == [url], path
+        title, = re.findall(r"<title>([^<]+)</title>", head)
+        description, = re.findall(r'<meta name="description" content="([^"]+)">', head)
+        assert "Copperfold EDA" in title and title not in titles, path
+        assert description.strip() and description not in descriptions, path
+        titles.add(title)
+        descriptions.add(description)
+        if url == BASE:
+            data, = re.findall(r'<script type="application/ld\+json">(.*?)</script>', head)
+            app = json.loads(data)
+            assert app["@type"] == "SoftwareApplication" and app["softwareVersion"] == live
+            assert app["url"] == BASE and app["downloadUrl"] == BASE + "download/"
+    print(f"{len(pages)} canonical pages match the sitemap and have unique titles and descriptions")
+
+
 def check_versions(live=None):
     def read(page):
         return (ROOT / page / "index.html").read_text(encoding="utf8")
@@ -62,6 +92,7 @@ def check_versions(live=None):
     readme = (repo / "README.md").read_text(encoding="utf8")
     dev = tomllib.loads((repo / "Cargo.toml").read_text(encoding="utf8"))["workspace"]["package"]["version"]
     live = live or re.search(r"\[(\d+\.\d+\.\d+) developer preview\]", readme)[1]
+    check_metadata(live)
     label = "PREVIEW" if live == dev else "DEVELOPMENT"
     assert f"{label} LIBRARY / {dev}" in read("atlas")
     assets = [url for url in Index(ROOT / "download/index.html").links if "/releases/download/" in url]

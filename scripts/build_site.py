@@ -1,6 +1,7 @@
 """Build the Copperfold project site from the checkout, without publishing."""
 from html import escape
 from pathlib import Path
+import json
 import re
 import shutil
 import subprocess
@@ -61,6 +62,63 @@ def chrome(page):
     return head, header, footer
 
 
+DESCRIPTIONS = {
+    "": "Copperfold EDA is free, open-source PCB design software for Windows, Linux and macOS. Draw schematics, simulate circuits with SPICE and route multilayer boards.",
+    "start/": "Set up Copperfold EDA and explore the Power IO schematic, PCB layout, 3D view and manufacturing outputs.",
+    "start/logic-light/": "Build your first PCB in Copperfold EDA, from a blank schematic through wiring, component placement, routing and fabrication files.",
+    "start/routing/": "Try multilayer PCB routing, schematic buses and signal harnesses with the Copperfold EDA demo projects.",
+    "start/simulation/": "Run ngspice simulations in Copperfold EDA. Place probes and inspect circuit voltages and frequency response.",
+    "start/parts/": "Find components, import libraries, configure footprints and review supplier information for a Copperfold PCB project.",
+    "start/projects/": "Import a KiCad project, run design checks, create Draftsman drawings and generate Gerber and drill files in Copperfold EDA.",
+    "start/agents/": "Connect an MCP client to Copperfold EDA or use the command line to check a circuit board and export manufacturing files.",
+    "start/mcp/": "Explore the Copperfold MCP server, project sessions, tool schemas and commands for schematic and PCB editing.",
+    "guide/": "Learn where Copperfold EDA differs from Altium Designer in project setup, schematic capture, routing, simulation and drawing workflows.",
+    "atlas/": "Browse Copperfold EDA components, compare ANSI and IEC schematic symbols and try the interactive PCB footprint wizard.",
+    "progress/": "Explore Copperfold EDA workflow coverage, test evidence and remaining gaps in schematic capture, PCB layout and design checks.",
+    "roadmap/": "Follow the Copperfold EDA roadmap to 1.0, including shipped features, proposed milestones and release criteria.",
+    "releases/": "Browse Copperfold EDA release notes, new PCB and schematic features, compatibility guidance and past downloads.",
+    "download/": f"Download Copperfold EDA {LIVE} for Linux, Windows or Apple silicon macOS with sample boards, ngspice and an offline component atlas.",
+}
+
+
+def metadata(page, title):
+    url = SITE_URL + page
+    if page.startswith("releases/") and page != "releases/":
+        number = page.split("/")[1]
+        title = f"Copperfold EDA {number} release notes"
+        description = f"Read the changes and installation notes for Copperfold EDA {number} and find the original release downloads."
+    else:
+        title = f"{title} · Copperfold EDA" if page else "Copperfold EDA – Free PCB Design and Schematic Capture"
+        description = DESCRIPTIONS[page]
+    tags = [
+        f"<title>{escape(title)}</title>",
+        f'<meta name="description" content="{escape(description)}">',
+        f'<link rel="canonical" href="{escape(url)}">',
+    ]
+    for key, value in {"title": title, "description": description, "url": url, "type": "website",
+                       "site_name": "Copperfold EDA", "image": SITE_URL + "assets/power-io.png"}.items():
+        tags.append(f'<meta property="og:{key}" content="{escape(value)}">')
+    if not page:
+        app = {
+            "@context": "https://schema.org", "@type": "SoftwareApplication",
+            "name": "Copperfold EDA", "alternateName": "Copperfold", "url": url,
+            "description": description, "softwareVersion": LIVE,
+            "applicationCategory": "DesignApplication", "operatingSystem": ["Linux", "Windows", "macOS"],
+            "downloadUrl": SITE_URL + "download/", "screenshot": SITE_URL + "assets/power-io.png",
+            "offers": {"@type": "Offer", "price": 0, "priceCurrency": "USD"},
+        }
+        tags.append(f'<script type="application/ld+json">{json.dumps(app)}</script>')
+    return "\n".join(tags)
+
+
+def sitemap():
+    urls = sorted(SITE_URL + path.relative_to(OUT).as_posix().removesuffix("index.html") for path in OUT.rglob("index.html"))
+    lines = ['<?xml version="1.0" encoding="UTF-8"?>',
+             '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">']
+    lines.extend(f"  <url><loc>{escape(url)}</loc></url>" for url in urls)
+    (OUT / "sitemap.xml").write_text("\n".join(lines + ["</urlset>", ""]), encoding="utf-8")
+
+
 def write(page, text):
     dest = OUT / page / "index.html"
     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -71,13 +129,15 @@ def shell(page, title, body):
     head, header, footer = chrome(page)
     write(page, f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>{escape(title)} · Copperfold</title>{head}</head><body>{header}{body}{footer}</body></html>""")
+    {metadata(page, title)}{head}</head><body>{header}{body}{footer}</body></html>""")
 
 
 def resource(page):
     # Share the public navigation without changing the standalone tools' offline links.
     head, header, footer = chrome(page)
     text = (OUT / page / "index.html").read_text(encoding="utf-8")
+    title = {"atlas/": "Component atlas and PCB footprint wizard", "progress/": "Workflow coverage"}[page]
+    text = re.sub(r"<title>.*?</title>", lambda _: metadata(page, title), text, count=1)
     text = text.replace("<header>", head + header + "<header>", 1)
     text = text.replace("</html>", footer + "</html>")
     if page == "atlas/":
@@ -209,6 +269,7 @@ def main():
         if page == "start/agents/":
             text = text.replace("With the Power IO copy above", "With the Power IO copy from [Get started](" + SITE_URL + "start/#explore-power-io)")
         document(page, title, "README.md", text)
+    sitemap()
     print(f"Built {len(list(OUT.rglob('index.html')))} pages for {SHA[:7]} in {OUT}")
 
 

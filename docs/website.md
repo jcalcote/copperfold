@@ -35,3 +35,9 @@ Atlas, guide and progress pages follow development. Visitors can use the offline
 ## Local verification
 
 On 2026-12-18, Linux Chrome rendered all 20 pages at 1360 and 390 pixels without page-level horizontal overflow. Verified the local project subpath, screenshot controls, atlas filter, direct wizard link, geometry checks, dashboard controls, issue drafts, navigation and single external Altium reference. Compared the three 0.5.0 archive names with GitHub release metadata. Remote deployment and other browser engines remain unverified.
+
+## Search visibility
+
+Use Copperfold EDA in public page titles. The executable and repository remain `copperfold`. Set a unique description for each new guide in `scripts/build_site.py`. Release pages derive their metadata from the release number. The homepage describes the downloadable application using the README preview version.
+
+The build writes one canonical URL per page to `sitemap.xml`, including the atlas and progress dashboard. When changing domains, update the site root in the builder and the verifier together. After deployment, inspect the public homepage in Google Search Console and submit `https://jcalcote.github.io/copperfold/sitemap.xml` to the verified property. Check indexing separately from ranking. A successful site build establishes neither.

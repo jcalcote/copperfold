@@ -1,6 +1,6 @@
 ![Copperfold](docs/images/copperfold-banner.png)
 
-# Copperfold
+# Copperfold EDA
 
 Copperfold is a free, open-source schematic and PCB editor for Linux, Windows and macOS, written in Rust. Draw a circuit, simulate it, review changes before transferring them to the board, and generate manufacturing files. The desktop, command line and built-in MCP server work on the same project.
 
