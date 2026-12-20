@@ -11,6 +11,8 @@ pub struct Book {
     pub schematic_pdf: bool,
     pub board_pdf: bool,
     pub drawing_pdf: bool,
+    #[serde(skip_serializing_if = "DrawingOutput::is_default")]
+    pub drawing_output: DrawingOutput,
     pub documents: Vec<Drawing>,
 }
 impl Default for Book {
@@ -27,6 +29,7 @@ impl Default for Book {
             schematic_pdf: false,
             board_pdf: false,
             drawing_pdf: false,
+            drawing_output: Default::default(),
             documents: vec![],
         }
     }
@@ -52,6 +55,12 @@ pub struct Drawing {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct DrawingSheet {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hide_border: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hide_title: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hide_heading: bool,
     pub name: String,
     pub size: XY,
     pub items: Vec<Object>,
@@ -245,6 +254,9 @@ impl DrawingSheet {
     pub fn blank(name: &str) -> Self {
         Self {
             name: name.into(),
+            hide_border: false,
+            hide_title: false,
+            hide_heading: false,
             size: [297., 210.],
             items: vec![],
         }
@@ -392,6 +404,8 @@ impl Drawing {
     pub fn expand(&self, s: &ProjectState, text: &str, page: usize) -> String {
         let mut v = text
             .replace("{Project}", &s.manifest.name)
+            .replace("{Sheet}", self.sheets.get(page).map_or("", |sh| &sh.name))
+            .replace("{Layer_Count}", &s.pcb.board.stackup().len().to_string())
             .replace("{Title}", &self.title)
             .replace("{Author}", &self.author)
             .replace("{Revision}", &self.revision)
@@ -464,37 +478,45 @@ impl Drawing {
             active.output_job.variant_id = self.variant;
             &active
         };
-        page.rect([6., 6.], [w - 12., h - 12.], INK, "none");
-        page.text([11., 15.], &sh.name, 4.6, INK);
+        if !sh.hide_border {
+            page.rect([6., 6.], [w - 12., h - 12.], INK, "none");
+        }
+        if !sh.hide_heading {
+            page.text([11., 15.], &sh.name, 4.6, INK);
+        }
         let variant = crate::assembly::job_variant(s).map_or("Base design", |v| &v.name);
-        page.text(
-            [w - 98., 15.],
-            &format!("{}    /    {variant}", s.manifest.name),
-            3.,
-            INK,
-        );
-        page.rect([w - 108., h - 27.], [102., 21.], INK, "#edf3f7");
-        page.text([w - 105., h - 20.], &self.title, 4., INK);
-        page.text(
-            [w - 105., h - 14.],
-            &format!(
-                "{}    Rev {}    ·    {}",
-                self.number, self.revision, self.author
-            ),
-            2.8,
-            INK,
-        );
-        page.text(
-            [w - 105., h - 9.],
-            &format!(
-                "{} / {}      ·      mm      ·      {}",
-                index + 1,
-                self.sheets.len(),
-                variant
-            ),
-            2.6,
-            INK,
-        );
+        if !sh.hide_heading {
+            page.text(
+                [w - 98., 15.],
+                &format!("{}    /    {variant}", s.manifest.name),
+                3.,
+                INK,
+            );
+        }
+        if !sh.hide_title {
+            page.rect([w - 108., h - 27.], [102., 21.], INK, "#edf3f7");
+            page.text([w - 105., h - 20.], &self.title, 4., INK);
+            page.text(
+                [w - 105., h - 14.],
+                &format!(
+                    "{}    Rev {}    ·    {}",
+                    self.number, self.revision, self.author
+                ),
+                2.8,
+                INK,
+            );
+            page.text(
+                [w - 105., h - 9.],
+                &format!(
+                    "{} / {}      ·      mm      ·      {}",
+                    index + 1,
+                    self.sheets.len(),
+                    variant
+                ),
+                2.6,
+                INK,
+            );
+        }
         let mut frames = pdf::Frames::default();
         for o in sh.items.iter().filter(|o| o.kind.targets() == 0) {
             let [x, y] = o.at;
@@ -655,6 +677,7 @@ impl Book {
             !self.drawing_pdf || !self.documents.is_empty(),
             "Add a drawing before enabling drawing output"
         );
+        self.drawing_output.check(&self.documents)?;
         self.schematic.check()?;
         self.board.check()?;
         for d in &self.documents {
@@ -735,7 +758,7 @@ pub(crate) fn job_files(s: &ProjectState) -> Result<Vec<(String, Vec<u8>)>> {
         out.push(("PCB.pdf".into(), pdf(&[board::print(s, &b.board)?])?));
     }
     if b.drawing_pdf {
-        out.push(("Drawings.pdf".into(), pdf(&b.render(s)?)?));
+        out.extend(b.drawing_output.files(&b, s)?);
     }
     Ok(out)
 }

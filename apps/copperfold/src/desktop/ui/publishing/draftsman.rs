@@ -11,7 +11,14 @@ impl DesktopApp {
         if i >= book.documents.len() {
             return;
         }
-        book.documents.remove(i);
+        let removed = book.documents.remove(i);
+        let ids = &mut book.drawing_output.selected;
+        if !ids.is_empty() {
+            ids.retain(|id| *id != removed.id);
+            if ids.is_empty() {
+                book.drawing_pdf = false;
+            }
+        }
         if book.documents.is_empty() {
             book.drawing_pdf = false;
         }
@@ -409,7 +416,7 @@ impl Editor {
     fn insert_sheet(&mut self) {
         let sheets = &mut self.book.documents[self.doc].sheets;
         let mut sh = DrawingSheet::blank(&format!("Sheet {}", sheets.len() + 1));
-        sh.size = sheets[self.index].size;
+        let _ = sh.apply_format(&sheets[self.index].format());
         self.index += 1;
         sheets.insert(self.index, sh);
         self.renderer.forget_display();

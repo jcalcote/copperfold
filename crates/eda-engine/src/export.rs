@@ -897,11 +897,14 @@ pub fn generate(
             (state.footprints.id.to_string(), state.footprints.revision),
             (state.output_job.id.to_string(), state.output_job.revision),
         ]);
-        if crate::publishing::Book::read(state).is_ok_and(|book| book.drawing_pdf) {
+        if let Ok(book) = crate::publishing::Book::read(state)
+            && book.drawing_pdf
+        {
             document_revisions.extend(
                 state
                     .drawings
                     .iter()
+                    .filter(|(id, _)| book.drawing_output.includes(**id))
                     .map(|(id, file)| (id.to_string(), file.revision)),
             );
         }

@@ -88,3 +88,14 @@ Use the references above and repeat T01–14 from the verification script. Befor
 - DOC-013 · Create, select, modify and export lines, rectangles, circles, arcs, regions and images. DOC-014 stays deferred to D19.
 - DOC-010 · Pick a parent then place detail or section. Move, change and remove the parent. Check update, failed reference, undo, reopen and PDF. Defer other special views and arbitrary cuts to D19.
 - DOC-005 · Change the board after publication, check stale feedback, import changes, check anchors and regenerate output. Repeat on a missing reference and recover.
+
+## D18 and D19 acceptance plan, 2026-12-20
+
+Rechecked the chapter links above, [sheet settings](https://www.altium.com/documentation/altium-designer/draftsman/setting-up), [shortcuts](https://www.altium.com/documentation/altium-designer/shortcut-keys/draftsman-editor) and [output tutorial](https://www.altium.com/documentation/altium-designer/tutorial/output-documentation-project-release). Continue T03 and T14 on Power IO. The following representative scenarios supplement the tutorial.
+
+1. DOC-003a · Save sheet formatting locally. Change size and title block, apply to current or all sheets and check objects remain. Use local snapshots in place of managed revisions. DOC-012a · Reflow a BOM after changes, check schedule coverage and special strings.
+2. DOC-002a · Configure Draftsman PDF in OutJob. Select drawings by identity, combine or separate files, choose paper, fit and margins. Check preview, clipping refusal, direct print isolation, cancellation, reopen, file names and manifest. Substitute local PDF destinations for managed containers.
+3. DOC-008 · Navigate and reorder via Bookmarks, search and transfer formatting. DOC-011a · Place datum, feature control frame and surface finish on picked geometry. Check association, properties, cancel, move, save, reopen, PDF and lost references. DOC-004a · Improve measurement defaults and styles.
+4. DOC-014 · Exchange supported drawing graphics as ASCII DXF and verify round trip. The public interchange overview primarily covers PCB and schematic editors. Treat drawing commands as an independent subset.
+
+D20 retains print driver controls, managed revision selection, per-signal-layer template expansion, transmission line tables, advanced cell merges and arbitrary drafting references. D21 retains specialized views, arbitrary section planes, comprehensive mechanical layer appearance, full standards symbol libraries and remaining preferences. No manufacturing certification is implied.

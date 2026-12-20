@@ -35,7 +35,7 @@ Choose **File → New → Draftsman Document…** or the project's **Add New to 
 
 ## Automation and output
 
-The optional `extension.documentation` section of the native job carries `book`, a quoted JSON string. Version 1 holds print profiles and three independent PDF enables. The engine assembles the ordered book from project drawing files or legacy embedded documents. Existing jobs default to all three off. Enabling them includes Schematics.pdf, PCB.pdf and Drawings.pdf respectively in the output manifest. Drawings.pdf in a job combines all documents. A PDF failure aborts the staged output package. Legacy assembly SVGs remain available.
+The optional `extension.documentation` section of the native job carries `book`, a quoted JSON string. Version 1 holds print profiles and three independent PDF enables. The engine assembles the ordered book from project drawing files or legacy embedded documents. Existing jobs default to all three off. Enabling them includes Schematics.pdf, PCB.pdf and Drawings.pdf respectively in the output manifest. By default Drawings.pdf in a job combines all documents. A PDF failure aborts the staged output package. Legacy assembly SVGs remain available.
 
 ```sh
 copperfold cli power_io.edaproj pdf schematics schematic.pdf
@@ -132,3 +132,11 @@ DOC-010 · 2026-12-20 · [Additional views](https://www.altium.com/documentation
 * Deleting the parent also removes its dependent views and annotations. Undo restores the set. An unresolved parent or marker outside valid geometry requires correction before publication. Inspect the placement after a PCB refresh. Legacy standalone views remain readable.
 
 DOC-005 · 2026-12-20 · [Updating drawings](https://www.altium.com/documentation/altium-designer/draftsman/setting-up). After a PCB change, inspect the warning and preview, then choose Import Changes From PCB. Save the refreshed drawing. When the output job includes drawing PDF, its manifest records the source drawing revisions. A stale drawing blocks the drawing output.
+
+## Sheet templates and drawing output profiles
+
+D18 · 2026-12-20 · [Sheet templates](https://www.altium.com/documentation/altium-designer/draftsman/creating-templates), [page settings](https://www.altium.com/documentation/altium-designer/draftsman/setting-up), [tables](https://www.altium.com/documentation/altium-designer/draftsman/tables) and [printed outputs](https://www.altium.com/documentation/altium-designer/preparing-for-manufacture/output-jobs/printed-data).
+
+* In Properties → Sheet properties, save or load a local .edastemplate. Type a path or leave it blank to browse. The template copies paper dimensions and visibility of border, heading and title block. Apply format to all sheets retains sheet names and objects. New sheets inherit the current format. Loading takes a snapshot. A smaller page may require moving objects before export.
+* In OutJob → Draftsman PDF → Configure, tick source documents and select titles separately to preview. All drawings includes future documents. Separate output adds a one-based project drawing index to Drawings[-suffix].pdf. Selecting individual documents stores their IDs. One paper, margin and scale profile applies to the entire selection. Apply to Job then save. The direct Print dialog always starts at native size. Both preview overlays are temporary. Explicit scale that clips the sheet fails. The preview's Export PDF applies to the displayed document. Direct CLI drawing PDF continues to use native pages for all drawings.
+* Select the first complete BOM, drill or stack table and use Reflow table across sheets in Properties. Reflow uses wrapped rows, reuses the series frames and appends A4 continuations if needed. Check the new layout. Retired continuation objects are removed and their sheets retained. A subset cannot be reflowed. Additional text substitutions are {Sheet} and {Layer_Count}.

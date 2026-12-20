@@ -38,7 +38,7 @@ pub(super) fn loading(ui: &mut Ui, text: &str) {
 pub(super) enum Content<'a> {
     Board(&'a Print),
     Schematic(&'a Print),
-    Drawing(&'a Drawing),
+    Drawing(&'a Drawing, &'a pubdoc::DrawingOutput),
     Editor(&'a Drawing),
 }
 pub(super) type Labels = std::collections::BTreeMap<eda_model::Id, egui::TextureHandle>;
@@ -49,7 +49,7 @@ impl Content<'_> {
             Self::Board(p) => serde_json::to_vec(&(0, p)),
             Self::Schematic(p) => serde_json::to_vec(&(1, p)),
             Self::Editor(d) => serde_json::to_vec(&(3, d)),
-            Self::Drawing(d) => serde_json::to_vec(&(2, d)),
+            Self::Drawing(d, p) => serde_json::to_vec(&(2, d, p)),
         }
         .expect("serializable page settings")
     }
@@ -58,7 +58,7 @@ impl Content<'_> {
             Self::Board(_) => 1,
             Self::Schematic(p) if p.sheets.is_empty() => s.schematic.sheets.len(),
             Self::Schematic(p) => p.sheets.len(),
-            Self::Editor(d) | Self::Drawing(d) => d.sheets.len(),
+            Self::Editor(d) | Self::Drawing(d, _) => d.sheets.len(),
         }
     }
     fn start(
@@ -94,9 +94,10 @@ impl Content<'_> {
                     Ok((page, labels))
                 })
             }
-            Self::Drawing(d) => {
+            Self::Drawing(d, p) => {
+                let p = (*p).clone();
                 let d = d.clone();
-                Box::new(move |s| Ok((d.render(s, index)?, Labels::new())))
+                Box::new(move |s| Ok((p.page(&d, s, index)?, Labels::new())))
             }
             Self::Board(p) => {
                 let p = p.clone();
@@ -407,7 +408,7 @@ impl Editor {
                         let (a, b) = range.unwrap_or((1, d.sheets.len()));
                         a - 1..b
                     }
-                    .map(|i| d.render(&s, i))
+                    .map(|i| book.drawing_output.page(d, &s, i))
                     .collect::<Result<Vec<_>>>()?
                 }
             };

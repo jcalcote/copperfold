@@ -1016,3 +1016,60 @@ fn source_marker_uses_board_datum_and_must_fit_paper() {
     d.sheets[0].items[0].projection.circle = true;
     assert!(d.check().is_err());
 }
+
+#[test]
+fn sheet_format_reflow_and_named_output_are_independent() {
+    let s = routed();
+    let mut d = Drawing::standard(&s);
+    let mut f = d.sheets[0].format();
+    f.size = [420., 297.];
+    f.title_block = false;
+    let before = d.sheets[0].items.clone();
+    d.sheets[0].apply_format(&f).unwrap();
+    assert_eq!(before, d.sheets[0].items);
+    d.title = "Unique drawing title".into();
+    assert!(!d.render(&s, 0).unwrap().svg.contains(&d.title));
+    assert!(d.render(&s, 1).unwrap().svg.contains(&d.title));
+    let count = d.sheets.len();
+    d.sheets[2].items[0].size[1] = 18.;
+    d.reflow(&s, 2, 0).unwrap();
+    assert!(d.sheets.len() > count);
+    assert!(d.sheets[2].items[0].rows > 0);
+    d.sheets[2].items[0].size[1] = 150.;
+    d.reflow(&s, 2, 0).unwrap();
+    assert!(d.sheets.last().unwrap().items.is_empty());
+    let other = Drawing::new(&s, "Other");
+    let mut b = Book {
+        drawing_pdf: true,
+        drawing_output: DrawingOutput {
+            selected: vec![d.id],
+            separate: true,
+            name: "Fab".into(),
+            paper: Some([297., 210.]),
+            margin: 5.,
+            ..Default::default()
+        },
+        documents: vec![other, d],
+        ..Default::default()
+    };
+    let mut e = Engine::new(s.clone());
+    e.execute(
+        e.revision(),
+        Command::SetDocumentation {
+            book: serde_json::json!(b),
+        },
+    )
+    .unwrap();
+    assert_eq!(Book::read(e.snapshot()).unwrap(), b);
+    let dir = tempfile::tempdir().unwrap();
+    let m = export::generate(e.snapshot(), e.revision(), &dir.path().join("out")).unwrap();
+    assert!(m.files.iter().any(|f| f.path == "Drawings-Fab-02.pdf"));
+    assert!(
+        !m.document_revisions
+            .contains_key(&b.documents[0].id.to_string())
+    );
+    b.drawing_output.scale = Some(1.);
+    assert!(b.drawing_output.page(&b.documents[1], &s, 0).is_err());
+    b.drawing_output.name = "../bad".into();
+    assert!(b.check().is_err());
+}

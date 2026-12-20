@@ -230,3 +230,83 @@ pub(super) fn draw(
     }
     Ok(())
 }
+
+impl Drawing {
+    /// Preserve user sheets and other objects when a schedule contracts.
+    pub fn reflow(&mut self, source: &ProjectState, page: usize, index: usize) -> Result<()> {
+        let o = self
+            .sheets
+            .get(page)
+            .and_then(|s| s.items.get(index))
+            .context("Select a schedule")?;
+        ensure!(
+            matches!(o.kind, Kind::Bom | Kind::DrillTable | Kind::Stack)
+                && !o.subset
+                && o.start == 0,
+            "Choose the first table of a complete schedule"
+        );
+        let kind = o.kind;
+        let id = o.table_id;
+        let mut state = source.clone();
+        state.output_job.variant_id = self.variant;
+        cells(&state, kind, "")?;
+        let cap = ((o.size[1] / 4.5).floor() as usize)
+            .saturating_sub(1)
+            .max(1);
+        let parts = ranges(&state, kind, cap);
+        let mut spans = vec![];
+        let mut next = 1;
+        for (p, sheet) in self.sheets.iter().enumerate() {
+            for (i, t) in sheet
+                .items
+                .iter()
+                .enumerate()
+                .filter(|(_, t)| t.kind == kind)
+            {
+                next = next.max(t.table_id.saturating_add(1));
+                if t.table_id == id
+                    && !t.subset
+                    && (id != 0 || t.start != 0 || t.rows != 0 || (p, i) == (page, index))
+                {
+                    ensure!(
+                        t.start != 0 || (p, i) == (page, index),
+                        "Ambiguous table series. Assign separate table IDs first."
+                    );
+                    spans.push((t.start, p, i));
+                }
+            }
+        }
+        ensure!(id != 0 || next < u32::MAX, "No available table ID");
+        ensure!(
+            self.sheets.len() + parts.len().saturating_sub(spans.len()) <= 256,
+            "Too many continuation sheets"
+        );
+        spans.sort_unstable();
+        let series = if id == 0 { next } else { id };
+        for (n, (start, rows)) in parts.iter().copied().enumerate() {
+            let t = if let Some(&(_, p, i)) = spans.get(n) {
+                &mut self.sheets[p].items[i]
+            } else {
+                let mut new = DrawingSheet::blank(&format!("{kind:?} · continued"));
+                let mut table = Object::new(kind, [14., 25.]);
+                table.size = [268., 150.];
+                new.items.push(table);
+                self.sheets.push(new);
+                &mut self.sheets.last_mut().unwrap().items[0]
+            };
+            t.table_id = series;
+            t.start = start;
+            t.rows = rows;
+        }
+        let mut unused = spans
+            .into_iter()
+            .skip(parts.len())
+            .map(|(_, p, i)| (p, i))
+            .collect::<Vec<_>>();
+        unused.sort_unstable();
+        for (p, i) in unused.into_iter().rev() {
+            self.sheets[p].items.remove(i);
+        }
+        Ok(())
+    }
+}

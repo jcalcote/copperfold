@@ -608,7 +608,7 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
         properties.insert("harness".into(),json!({"type":"object","required":["link","kind","members"],"properties":{"link":{"type":"string"},"kind":{"type":"string"},"members":{"type":"array","minItems":1,"maxItems":1024,"uniqueItems":true,"items":{"type":"string"}}}}));
     }
     if tool == "eda.documentation_set" {
-        properties.insert("book".into(),json!({"type":"object","description":"Complete version 1 book from documentation_get","required":["version","documents"],"properties":{"version":{"const":1},"documents":{"type":"array","items":{"type":"object"}},"schematic_pdf":{"type":"boolean"},"board_pdf":{"type":"boolean"},"drawing_pdf":{"type":"boolean"},"schematic":{"type":"object"},"board":{"type":"object"}}}));
+        properties.insert("book".into(),json!({"type":"object","description":"Complete version 1 book from documentation_get","required":["version","documents"],"properties":{"version":{"const":1},"documents":{"type":"array","items":{"type":"object"}},"schematic_pdf":{"type":"boolean"},"board_pdf":{"type":"boolean"},"drawing_pdf":{"type":"boolean"},"drawing_output":{"type":"object"},"schematic":{"type":"object"},"board":{"type":"object"}}}));
         properties.insert("refresh".into(),json!({"type":"boolean","description":"Explicitly accept the current source revision for all documents"}));
     }
     if tool == "eda.documentation_pdf" {

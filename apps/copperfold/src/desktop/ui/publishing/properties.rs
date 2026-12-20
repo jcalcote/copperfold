@@ -131,7 +131,7 @@ impl Editor {
         }
     }
     pub(in crate::desktop::ui) fn drawing_controls(&mut self, ui: &mut Ui) {
-        ui.small("Save and history shared with Output Job");
+        ui.small("Drawing document · Project undo");
         let d = &mut self.book.documents[self.doc];
         ui.collapsing("Document font for view titles", |ui| {
             title_font(ui, &mut d.title_font)
@@ -211,11 +211,12 @@ impl Editor {
                 self.pending = Default::default();
             }
         }
-        let sh = &mut d.sheets[self.index];
         ui.collapsing("Sheet properties", |ui| {
-            ui.text_edit_singleline(&mut sh.name);
-            paper(ui, &mut sh.size);
+            if let Err(err) = sheet_format(ui, d, self.index, &mut self.sheet_path) {
+                self.error = err.to_string();
+            }
         });
+        let sh = &mut d.sheets[self.index];
         for (i, o) in sh.items.iter().enumerate() {
             if ui
                 .selectable_value(
@@ -232,6 +233,21 @@ impl Editor {
         }
         if let Some(i) = self.selected {
             ui.separator();
+            if matches!(sh.items[i].kind, Kind::Bom | Kind::DrillTable | Kind::Stack)
+                && ui
+                    .button("Reflow table across sheets")
+                    .on_hover_text(
+                        "Recalculate this table series and append continuation sheets as needed",
+                    )
+                    .clicked()
+            {
+                if let Err(e) = d.reflow(&self.source, self.index, i) {
+                    self.error = e.to_string();
+                } else {
+                    self.clear_selection();
+                }
+                return;
+            }
             if sh.items[i].kind == Kind::Assembly {
                 self.captions.controls(ui, &mut sh.items[i], &self.source);
             }
@@ -481,13 +497,13 @@ pub(super) fn template_save(d: &Drawing) -> Result<String> {
 // The platform chooser may confirm a different extension. Publish only
 // to a new final path, just as for PDF export.
 pub(super) fn write_template(path: &std::path::Path, d: &Drawing) -> Result<()> {
+    write_new(&path.with_extension("edadtemplate"), &d.template()?)
+}
+fn write_new(path: &std::path::Path, bytes: &[u8]) -> Result<()> {
     use std::io::Write;
-    let path = path.with_extension("edadtemplate");
-    let path = path.as_path();
-    let bytes = d.template()?;
     let mut tmp =
         tempfile::NamedTempFile::new_in(path.parent().unwrap_or(std::path::Path::new(".")))?;
-    tmp.write_all(&bytes)?;
+    tmp.write_all(bytes)?;
     tmp.as_file().sync_all()?;
     tmp.persist_noclobber(path).map_err(|e| {
         anyhow::anyhow!(
@@ -589,4 +605,114 @@ fn dimension_style(ui: &mut Ui, o: &mut Object) {
             *s = Default::default();
         }
     });
+}
+
+fn sheet_format(ui: &mut Ui, d: &mut Drawing, index: usize, path: &mut String) -> Result<()> {
+    let sh = &mut d.sheets[index];
+    ui.text_edit_singleline(&mut sh.name);
+    let mut f = sh.format();
+    paper(ui, &mut f.size);
+    ui.checkbox(&mut f.border, "Border");
+    ui.checkbox(&mut f.heading, "Sheet heading");
+    ui.checkbox(&mut f.title_block, "Title block");
+    ui.add(egui::TextEdit::singleline(path).hint_text("Template path (blank to browse)"));
+    if ui.button("Load Sheet Template…").clicked()
+        && let Some(p) = if path.trim().is_empty() {
+            rfd::FileDialog::new()
+                .add_filter("Sheet template", &["edastemplate"])
+                .pick_file()
+        } else {
+            Some(std::path::Path::new(path.trim()).with_extension("edastemplate"))
+        }
+    {
+        f = serde_json::from_slice(&std::fs::read(p)?)?;
+    }
+    sh.apply_format(&f)?;
+    if ui.button("Save Sheet Template…").clicked()
+        && let Some(p) = if path.trim().is_empty() {
+            rfd::FileDialog::new()
+                .set_file_name("Sheet.edastemplate")
+                .save_file()
+        } else {
+            Some(std::path::PathBuf::from(path.trim()))
+        }
+    {
+        write_new(
+            &p.with_extension("edastemplate"),
+            &serde_json::to_vec_pretty(&f)?,
+        )?;
+    }
+    if ui.button("Apply format to all sheets").clicked() {
+        for page in &mut d.sheets {
+            page.apply_format(&f)?;
+        }
+    }
+    Ok(())
+}
+impl Editor {
+    pub(super) fn drawing_print_controls(&mut self, ui: &mut Ui) {
+        let p = &mut self.book.drawing_output;
+        if self.job {
+            ui.checkbox(&mut self.book.drawing_pdf, "Include PDF in Output Job");
+            ui.strong("Source documents");
+            if ui.radio(p.selected.is_empty(), "All drawings").clicked() {
+                p.selected.clear();
+            }
+            for (i, d) in self.book.documents.iter().enumerate() {
+                ui.horizontal(|ui| {
+                    let mut checked = p.includes(d.id);
+                    if ui
+                        .add_enabled(
+                            !checked
+                                || p.selected.len() > 1
+                                || p.selected.is_empty() && self.book.documents.len() > 1,
+                            egui::Checkbox::without_text(&mut checked),
+                        )
+                        .changed()
+                    {
+                        if p.selected.is_empty() {
+                            p.selected = self.book.documents.iter().map(|v| v.id).collect();
+                        }
+                        if checked {
+                            p.selected.push(d.id);
+                        } else {
+                            p.selected.retain(|id| *id != d.id);
+                        }
+                    }
+                    if ui
+                        .selectable_value(&mut self.doc, i, format!("{}  {}", i + 1, d.title))
+                        .changed()
+                    {
+                        self.index = 0;
+                    }
+                });
+            }
+            ui.checkbox(&mut p.separate, "Separate PDF per drawing");
+            ui.label("Filename suffix");
+            ui.text_edit_singleline(&mut p.name);
+        }
+        ui.checkbox(&mut self.preview_grid, "Show Grid (10 mm)");
+        ui.checkbox(&mut self.preview_region, "Show Print Region");
+        ui.strong("Page Setup");
+        let mut actual = p.paper.is_none();
+        if ui.checkbox(&mut actual, "Use drawing sheet size").changed() {
+            p.paper = (!actual).then_some([297., 210.]);
+        }
+        if let Some(v) = &mut p.paper {
+            paper(ui, v);
+        }
+        ui.add(
+            DragValue::new(&mut p.margin)
+                .range(0.0..=500.)
+                .speed(0.2)
+                .prefix("Margin ")
+                .suffix(" mm"),
+        );
+        scale(ui, &mut p.scale);
+        if ui.button("Restore actual sheet size").clicked() {
+            p.scale = None;
+            p.margin = 0.;
+            p.paper = None;
+        }
+    }
 }

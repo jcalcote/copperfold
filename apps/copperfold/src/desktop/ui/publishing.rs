@@ -72,6 +72,9 @@ pub(super) struct Editor {
     confirm: bool,
     features: Option<Vec<Feature>>,
     field: String,
+    sheet_path: String,
+    preview_grid: bool,
+    preview_region: bool,
     zoom: f32,
     zoom_offset: Option<Vec2>,
     zoom_anchor: Option<Vec2>,
@@ -141,6 +144,9 @@ impl DesktopApp {
             pending: Default::default(),
             placing: None,
             range: None,
+            sheet_path: String::new(),
+            preview_grid: false,
+            preview_region: false,
         })
     }
     pub(super) fn print_active(&mut self) {
@@ -173,6 +179,7 @@ impl DesktopApp {
         if !job {
             // Direct print must never inherit an OutJob's layer mask, mirror or range.
             let defaults = Book::default();
+            e.book.drawing_output = Default::default();
             e.book.board = defaults.board;
             e.book.schematic = defaults.schematic;
             e.sheets = sheets::Sheets::new(&e.source, &e.book.schematic);
@@ -241,19 +248,15 @@ impl DesktopApp {
                     });
                 }
                 if ui
-                    .small_button(if mode == Mode::Drawing {
-                        "Edit Drawings…"
+                    .small_button(if mode == Mode::Drawing && b.documents.is_empty() {
+                        "New Drawing…"
                     } else {
                         "Configure…"
                     })
                     .clicked()
                 {
-                    if mode == Mode::Drawing {
-                        if b.documents.is_empty() {
-                            self.new_drawing = Some(0);
-                        } else {
-                            self.select_tab(Tab::Drawing(0));
-                        }
+                    if mode == Mode::Drawing && b.documents.is_empty() {
+                        self.new_drawing = Some(0);
                     } else {
                         self.open_publication(mode, true);
                     }
@@ -354,21 +357,27 @@ impl DesktopApp {
                                             ui.separator();
                                         }
                                         if e.mode == Mode::Drawing {
+                                            e.drawing_print_controls(ui);
                                             let count = e.book.documents[e.doc].sheets.len();
-                                            ui.strong("Print Range");
-                                            ui.radio_value(&mut e.range, None, "All Pages");
-                                            if ui.radio(e.range.is_some(), "Pages From").clicked() {
-                                                e.range = Some((1, count));
+                                            if !e.job {
+                                                ui.strong("Print Range");
+                                                ui.radio_value(&mut e.range, None, "All Pages");
+                                                if ui
+                                                    .radio(e.range.is_some(), "Pages From")
+                                                    .clicked()
+                                                {
+                                                    e.range = Some((1, count));
+                                                }
+                                                if let Some((a, b)) = &mut e.range {
+                                                    ui.horizontal(|ui| {
+                                                        ui.add(DragValue::new(a).range(1..=count));
+                                                        ui.label("to");
+                                                        ui.add(DragValue::new(b).range(*a..=count));
+                                                        *b = (*b).max(*a);
+                                                    });
+                                                }
                                             }
-                                            if let Some((a, b)) = &mut e.range {
-                                                ui.horizontal(|ui| {
-                                                    ui.add(DragValue::new(a).range(1..=count));
-                                                    ui.label("to");
-                                                    ui.add(DragValue::new(b).range(*a..=count));
-                                                    *b = (*b).max(*a);
-                                                });
-                                            }
-                                            ui.label("Actual size · Drawing sheet paper");
+                                            ui.strong("Preview sheet");
                                             for (i, sh) in
                                                 e.book.documents[e.doc].sheets.iter().enumerate()
                                             {
@@ -530,7 +539,9 @@ impl Editor {
             Mode::Board => Content::Board(&self.book.board),
             Mode::Schematic => Content::Schematic(&view),
             Mode::Drawing if self.editable => Content::Editor(&self.book.documents[self.doc]),
-            Mode::Drawing => Content::Drawing(&self.book.documents[self.doc]),
+            Mode::Drawing => {
+                Content::Drawing(&self.book.documents[self.doc], &self.book.drawing_output)
+            }
         };
         let Some(c) = self.renderer.show(
             ui,
@@ -565,6 +576,28 @@ impl Editor {
                     egui::Image::new((c.texture.id(), paper_size))
                         .sense(egui::Sense::click_and_drag()),
                 );
+                if !self.editable && self.mode == Mode::Drawing {
+                    if self.preview_grid {
+                        annotation::paint_grid(
+                            ui,
+                            r.rect,
+                            z,
+                            pubdoc::DrawingGrid {
+                                mm: 10.,
+                                visible: true,
+                                snap: false,
+                            },
+                        );
+                    }
+                    if self.preview_region {
+                        ui.painter().rect_stroke(
+                            r.rect.shrink(self.book.drawing_output.margin as f32 * z),
+                            0.,
+                            (1., Color32::BLUE),
+                            egui::StrokeKind::Inside,
+                        );
+                    }
+                }
                 if self.editable {
                     let screen = |[x, y]: [f64; 2]| r.rect.min + egui::vec2(x as f32, y as f32) * z;
                     let grid = self.book.documents[self.doc].grid;
