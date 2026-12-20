@@ -83,9 +83,15 @@ pub enum Kind {
     Center,
     Leader,
     Balloon,
+    Line,
+    Rectangle,
+    Circle,
+    Arc,
+    Region,
+    Picture,
 }
 impl Kind {
-    pub const ALL: [Self; 24] = [
+    pub const ALL: [Self; 30] = [
         Self::Assembly,
         Self::Fabrication,
         Self::Profile,
@@ -110,7 +116,19 @@ impl Kind {
         Self::Center,
         Self::Leader,
         Self::Balloon,
+        Self::Line,
+        Self::Rectangle,
+        Self::Circle,
+        Self::Arc,
+        Self::Region,
+        Self::Picture,
     ];
+    pub fn graphical(self) -> bool {
+        matches!(
+            self,
+            Self::Line | Self::Rectangle | Self::Circle | Self::Arc | Self::Region | Self::Picture
+        )
+    }
     pub fn has_title(self) -> bool {
         self.planar() || matches!(self, Self::Section | Self::Isometric)
     }
@@ -143,6 +161,8 @@ impl Kind {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Object {
+    #[serde(default, skip_serializing_if = "Graphic::is_default")]
+    pub graphic: Graphic,
     #[serde(default, skip_serializing_if = "Captions::is_default")]
     pub captions: Captions,
     #[serde(default, skip_serializing_if = "ViewTitle::is_default")]
@@ -177,6 +197,7 @@ impl Object {
             _ => ([140., 100.], ""),
         };
         Self {
+            graphic: Default::default(),
             captions: Default::default(),
             title: ViewTitle::default(),
             id: Id::new_v4(),
@@ -483,6 +504,8 @@ impl Drawing {
                     o.size,
                     format!("Note at ({x:.1}, {y:.1})"),
                 );
+            } else if o.kind.graphical() {
+                graphics::draw(&mut page, o)?;
             } else if o.kind.table() {
                 tables::draw(
                     &mut page,
@@ -541,7 +564,16 @@ impl Drawing {
             );
             for o in &sh.items {
                 ensure!(
-                    o.captions.valid()
+                    o.graphic.valid()
+                        && match o.kind {
+                            Kind::Line => o.graphic.points.len() == 2,
+                            Kind::Region => o.graphic.points.len() >= 3,
+                            Kind::Arc | Kind::Circle =>
+                                o.size[0] == o.size[1] && o.graphic.sweep != 0.,
+                            Kind::Picture => !o.graphic.png.is_empty(),
+                            _ => true,
+                        }
+                        && o.captions.valid()
                         && seen.insert(o.id)
                         && o.at.iter().chain(&o.focus).all(|v| v.abs() <= 10000.)
                         && o.size.iter().all(|v| (1.0..=3000.).contains(v))

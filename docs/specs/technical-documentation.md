@@ -114,3 +114,6 @@ DOC-008, 2026-12-19. [Shortcut reference](https://www.altium.com/documentation/a
 
 ### Feature dimensions
 DOC-004, 2026-12-19. After a board edge pick, Linear Dimension measures the edge if the next click is empty paper. A second highlighted target instead measures between features. Angular Dimension accepts two nonparallel board edges and selects the sector containing the text. Legacy three-point dimensions remain readable. Radius and diameter recognize round drilled holes and distinguish exposed round copper rims in fabrication and detail views.
+
+### Drawing graphics
+DOC-013, checked 2026-12-20 against [Graphical tools](https://www.altium.com/documentation/altium-designer/draftsman/graphical-tools). Place → Graphics groups the commands. Click two points for lines, opposite corners for rectangles and pictures, center then radius for circles, then counterclockwise end angle for arcs. Right-click closes a region after three or more vertices. Esc cancels. Select an edge for handles. Edit color, thickness, fill, dimensions, quarter turns, reflection and applicable vertices in Properties. PNG, JPEG and BMP input becomes project-owned PNG up to 2048 px per side and 4 MB encoded PNG. Same geometry for editor and PDF. D19 retains arbitrary rotations, dense hatch styles, compound regions, advanced arc handles, separate text boxes and DXF.

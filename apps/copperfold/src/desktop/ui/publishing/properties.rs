@@ -397,6 +397,10 @@ fn properties(
         if o.kind.has_title() {
             view_title(ui, o, document_font);
         }
+        if o.kind.graphical() {
+            graphics::controls(ui, o);
+            return;
+        }
         pair(ui, "Size", &mut o.size, 1.);
         if o.kind.planar() {
             scale(ui, &mut o.scale);

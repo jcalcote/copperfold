@@ -4,6 +4,8 @@ use anyhow::{Context, Result, ensure};
 use eda_model::{Id, Point, ProjectState};
 use serde::{Deserialize, Serialize};
 use std::fmt::Write;
+mod graphics;
+pub use graphics::Graphic;
 mod drawings;
 mod pdf;
 pub use drawings::*;
@@ -125,7 +127,7 @@ impl Page {
     fn new(title: String, size: XY, color: Color) -> Self {
         let [w, h] = size;
         let svg = format!(
-            r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}" font-family="Ubuntu" stroke-linejoin="round" stroke-linecap="round"><rect width="100%" height="100%" fill="white"/>"#
+            r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="{w}" height="{h}" viewBox="0 0 {w} {h}" font-family="Ubuntu" stroke-linejoin="round" stroke-linecap="round"><rect width="100%" height="100%" fill="white"/>"#
         );
         Self {
             title,

@@ -195,7 +195,10 @@ fn template_rebinds_geometry_and_requires_new_part_targets() {
 fn view_gallery_and_associative_measurements() {
     let s = routed();
     let mut d = Drawing::new(&s, "Views");
-    for k in Kind::ALL.into_iter().filter(|k| k.targets() == 0) {
+    for k in Kind::ALL
+        .into_iter()
+        .filter(|k| k.targets() == 0 && !k.graphical())
+    {
         let mut o = Object::new(k, [15., 25.]);
         o.size = [256., 150.];
         d.sheets[0].items = vec![o];
@@ -870,4 +873,52 @@ fn view_edges_define_length_and_angle_and_reject_parallel_edges() {
     let page = d.render(&s, 0).unwrap();
     assert!(page.svg.contains("90.00°"));
     assert!(page.svg.contains("50.000") || page.svg.contains("30.000"));
+}
+
+#[test]
+fn graphics_survive_editing_and_vector_publication() {
+    let s = routed();
+    let mut d = Drawing::new(&s, "Artwork");
+    for (i, k) in Kind::ALL.into_iter().filter(|k| k.graphical()).enumerate() {
+        let x = 28. + 41. * i as f64;
+        let pts = [[x, 50.], [x + 10., 56.], [x, 60.]];
+        let mut o = Object::graphic_from(
+            k,
+            &pts[..if matches!(k, Kind::Arc | Kind::Region) {
+                3
+            } else {
+                2
+            }],
+        )
+        .unwrap();
+        if k == Kind::Picture {
+            assert!(o.graphic.embed(b"not a PNG").is_err());
+            o.graphic
+                .embed(include_bytes!(
+                    "../../../apps/copperfold/assets/icons/copperfold-32.png"
+                ))
+                .unwrap();
+        }
+        let original = o.graphic_points();
+        for _ in 0..4 {
+            o.transform_graphic(false);
+        }
+        for _ in 0..2 {
+            o.transform_graphic(true);
+        }
+        for (a, b) in original
+            .iter()
+            .flatten()
+            .zip(o.graphic_points().iter().flatten())
+        {
+            assert!((a - b).abs() < 1e-6);
+        }
+        d.sheets[0].items.push(o);
+    }
+    let restored: Drawing = serde_json::from_slice(&serde_json::to_vec(&d).unwrap()).unwrap();
+    let page = restored.render(&s, 0).unwrap();
+    assert!(page.svg.contains("data:image/png;base64,"));
+    assert!(preview(&page, 1400).is_ok());
+    let bytes = pdf(&[page]).unwrap();
+    assert!(bytes.windows(6).any(|w| w == b"/Image"));
 }

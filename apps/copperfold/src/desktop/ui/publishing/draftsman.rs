@@ -478,6 +478,32 @@ impl Editor {
             self.place_command(ui, Profile, "Board Profile");
         });
         self.place_command(ui, Stack, "Layer Stack Legend");
+        ui.menu_button("Graphics", |ui| {
+            for (k, name) in [
+                (Line, "Line"),
+                (Rectangle, "Rectangle"),
+                (Circle, "Circle"),
+                (Arc, "Arc"),
+                (Region, "Solid Region"),
+                (Picture, "Image…"),
+            ] {
+                if ui.button(name).clicked() {
+                    self.clear_selection();
+                    if k == Picture {
+                        match graphics::picture() {
+                            Ok(Some(g)) => self.sketch.image = g,
+                            Ok(None) => return,
+                            Err(e) => {
+                                self.error = e.to_string();
+                                return;
+                            }
+                        }
+                    }
+                    self.placing = Some(k);
+                    ui.close();
+                }
+            }
+        });
         ui.separator();
         self.place_command(ui, Horizontal, "Linear Dimension");
         self.place_command(ui, Vertical, "Vertical Dimension");
@@ -511,6 +537,10 @@ impl Editor {
     }
     pub(super) fn interactive(&mut self, ui: &mut Ui, r: &egui::Response, z: f32) -> bool {
         if let Some(k) = self.placing {
+            if k.graphical() {
+                self.sketch_input(ui, r, z, k);
+                return true;
+            }
             if k.targets() > 0 {
                 self.annotation(ui, r, z, k);
                 return true;

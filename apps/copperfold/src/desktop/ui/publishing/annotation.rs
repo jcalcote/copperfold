@@ -133,6 +133,9 @@ impl Editor {
         let Some(k) = self.placing else {
             return String::new();
         };
+        if k.graphical() {
+            return self.sketch.prompt(k);
+        }
         let p = &self.pending;
         let step = if !p.message.is_empty() {
             p.message.clone()

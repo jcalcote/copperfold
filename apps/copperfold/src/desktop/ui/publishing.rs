@@ -10,6 +10,7 @@ mod annotation;
 mod captions;
 mod draftsman;
 mod edit;
+mod graphics;
 mod printer;
 mod properties;
 mod rendering;
@@ -54,6 +55,7 @@ pub(super) struct Editor {
     index: usize,
     selected: Option<usize>,
     group: edit::Group,
+    sketch: graphics::Sketch,
     renderer: Renderer,
     sheets: sheets::Sheets,
     creating: Option<Job<Drawing>>,
@@ -116,6 +118,7 @@ impl DesktopApp {
             index: 0,
             selected: None,
             group: Default::default(),
+            sketch: Default::default(),
             renderer: Renderer::default(),
             grid_dialog: None,
             captions: Default::default(),
@@ -488,6 +491,7 @@ impl Editor {
     }
     fn clear_selection(&mut self) {
         self.group.clear();
+        self.sketch = Default::default();
         self.captions = Default::default();
         self.title_drag = None;
         self.title_selection = None;
@@ -751,6 +755,13 @@ impl Editor {
                         }
                         self.pick = None;
                     }
+                    if self.group.ids.len() <= 1
+                        && let Some(o) = self.selected.and_then(|i| sh.items.get_mut(i))
+                        && o.kind.graphical()
+                        && self.sketch.resize(ui, &r, o, z, grid)
+                    {
+                        return;
+                    }
                     let rect = |o: &Object| {
                         if let Some(a) = c.annotations.get(&o.id) {
                             let [min, max] = a.bounds.map(screen);
@@ -807,9 +818,14 @@ impl Editor {
                                 })
                             })
                             .or_else(|| {
-                                sh.items
-                                    .iter()
-                                    .rposition(|o| o.kind.targets() == 0 && rect(o).contains(pos))
+                                sh.items.iter().rposition(|o| {
+                                    o.kind.targets() == 0
+                                        && if o.kind.graphical() {
+                                            graphics::hit(o, pos, screen)
+                                        } else {
+                                            rect(o).contains(pos)
+                                        }
+                                })
                             });
                         let additive = ui.input(|i| i.modifiers.shift);
                         if title.is_some() {
