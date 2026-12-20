@@ -1,5 +1,5 @@
 //! Clip the ink, including the aperture radius, at plot time only.
-use super::{ExportError, Item, P, Shape, to_um};
+use super::{Cam, ExportError, Item, P, Shape};
 use crate::geometry::board_distance;
 use eda_model::Point;
 use i_overlay::{
@@ -12,19 +12,23 @@ use i_overlay::{
     },
 };
 
+#[cfg(test)]
 const UM: f64 = 50_000. / 127.;
 type XY = [f64; 2];
 
-fn plotted(p: P) -> Result<XY, ExportError> {
-    Ok([to_um(p.x)? as f64, to_um(p.y)? as f64])
-}
 fn point([x, y]: XY) -> P {
     P { x, y }
 }
 
-pub(super) fn clip(items: Vec<Item>, outline: &[Point]) -> Result<Vec<Item>, ExportError> {
-    // Work in the same integer microns as the perimeter Gerber. A diagonal
-    // intersection can round outward by up to sqrt(0.5) µm in the final plot.
+pub(super) fn clip(
+    cam: Cam,
+    items: Vec<Item>,
+    outline: &[Point],
+) -> Result<Vec<Item>, ExportError> {
+    let plotted = |p| cam.point(p).map(|q| [q.x as f64, q.y as f64]);
+    let [ox, oy] = cam.settings().origin_nm;
+    // Work in the same integer steps as the perimeter Gerber. A diagonal
+    // intersection can round outward by up to sqrt(0.5) steps in the final plot.
     let board = outline
         .iter()
         .map(|&p| plotted(p.into()))
@@ -53,7 +57,7 @@ pub(super) fn clip(items: Vec<Item>, outline: &[Point]) -> Result<Vec<Item>, Exp
                 } else {
                     a
                 };
-                let diameter = to_um(*width)? as f64;
+                let diameter = cam.size(*width)? as f64;
                 if board_distance(Shape::Capsule(point(a), point(b), diameter / 2.), &edges).0 {
                     out.push(item);
                     continue;
@@ -109,8 +113,8 @@ pub(super) fn clip(items: Vec<Item>, outline: &[Point]) -> Result<Vec<Item>, Exp
             out.push(Item::Region(
                 path.into_iter()
                     .map(|[x, y]| P {
-                        x: x as f64 * UM,
-                        y: y as f64 * UM,
+                        x: (x * cam.nm() + ox) as f64 * 50. / 127.,
+                        y: (y * cam.nm() + oy) as f64 * 50. / 127.,
                     })
                     .collect(),
             ));
@@ -121,6 +125,7 @@ pub(super) fn clip(items: Vec<Item>, outline: &[Point]) -> Result<Vec<Item>, Exp
 
 #[cfg(test)]
 mod tests {
+    use super::super::to_um;
     use super::*;
     fn p(x: f64, y: f64) -> P {
         P {
@@ -157,6 +162,7 @@ mod tests {
             )
         });
         let result = clip(
+            Cam::default(),
             vec![Item::Draw {
                 from: p(200., 200.),
                 to: p(800., 800.),
@@ -183,6 +189,7 @@ mod tests {
         let mut outline = board();
         outline.reverse();
         let parts = clip(
+            Cam::default(),
             vec![Item::Draw {
                 from: p(100., 500.),
                 to: p(900., 500.),
@@ -216,6 +223,7 @@ mod tests {
             width: 100. * UM,
         };
         let parts = clip(
+            Cam::default(),
             vec![
                 dot(-100.),
                 dot(-25.),

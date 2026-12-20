@@ -79,6 +79,8 @@ pub struct OutputJob {
     pub id: Id,
     pub revision: u64,
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub registration: Option<crate::outputs::Registration>,
     pub gerber_layers: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub variant_id: Option<Id>,

@@ -186,3 +186,23 @@ Call `eda.outputs_edit` with `expected_revision` and one `edit` object. Read the
 ```
 
 Use `select_job` and `select_folder` with `id` to change defaults. Deletion requires the current selection ID. Folder creation and duplication take a distinct name and child. An empty child selects the root. An empty links array disables generation for that folder. Configure members of the fabrication and PDF groups through the existing fabrication and documentation tools, then link the group. `eda.outputs_set` still sets layer choices and the selected folder's drill and DRC flags. Use `eda.project_save_all` for a fresh session. Supply the root as `destination` to `eda.outputs_generate` with `expected_revision`. For configured jobs, resolve `container.directory` under the supplied root to locate the actual published manifest and files.
+
+### Plot registration · 2026-12-20
+
+`eda.outputs_get` returns the effective `registration` even for a legacy job. Use `eda.outputs_edit` with its current `expected_revision` and the following `edit` object to replace the active logical job's layer list and paired settings. Links stay unchanged.
+
+```json
+{
+  "action": "configure_plots",
+  "layers": ["top_copper", "bottom_copper", "board_outline"],
+  "registration": {
+    "format": "mm43",
+    "zeroes": "suppress_leading",
+    "x2": true,
+    "absolute": false,
+    "origin_nm": [1250000, -2500000]
+  }
+}
+```
+
+Supported formats are `mm42`, `mm43`, `mm44`, `inch23`, `inch24` and `inch25`. NC zero modes are `keep`, `suppress_leading` (TZ) and `suppress_trailing` (LZ). Supply the relative X/Y origin in whole nanometres up to ±1,000,000 mm. Absolute requires [0, 0]. Both outputs subtract that origin before rounding to the same grid. X2 writes six fractional digits with that effective resolution. To inspect results compare `fabrication` in the returned manifest with the intended layer keys, registration and physical drill spans, then check file hashes. Direct PCB inspection settings remain separate.

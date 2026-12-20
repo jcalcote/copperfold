@@ -1,3 +1,6 @@
+mod registration;
+use eda_model::outputs::{Registration, Zeroes};
+pub(crate) use registration::Cam;
 mod silkscreen;
 use crate::checks::drc;
 use crate::geometry::{P, Shape, copper};
@@ -20,7 +23,7 @@ pub enum ExportError {
     Io(#[from] std::io::Error),
     #[error("serialization error: {0}")]
     Json(#[from] serde_json::Error),
-    #[error("coordinate is outside Gerber/NC Drill 4:3 range")]
+    #[error("coordinate is outside Gerber/NC Drill range. Change precision, units or origin")]
     CoordinateRange,
     #[error("drill diameter is below the NC Drill output resolution")]
     DrillDiameter,
@@ -51,6 +54,9 @@ pub struct Selection {
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct OutputManifest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fabrication: Option<Fabrication>,
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub container: Option<Selection>,
     pub project_id: Id,
@@ -125,11 +131,28 @@ pub(crate) fn to_um(native: f64) -> Result<i64, ExportError> {
     }
     Ok(um as i64)
 }
-fn coord(point: P) -> Result<String, ExportError> {
-    Ok(format!("X{:07}Y{:07}", to_um(point.x)?, to_um(point.y)?))
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Fabrication {
+    pub registration: Registration,
+    pub grid_nm: i64,
+    pub layers: Vec<String>,
+    pub programs: BTreeMap<String, Program>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direct_destination: Option<PathBuf>,
 }
-fn size_mm(native: f64) -> Result<String, ExportError> {
-    Ok(format!("{:.3}", to_um(native)? as f64 / 1_000.0))
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Program {
+    pub plated: bool,
+    pub laser: bool,
+    pub first: usize,
+    pub last: usize,
+    pub tools: Vec<Tool>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Tool {
+    pub number: usize,
+    pub diameter_nm: i64,
+    pub hits: usize,
 }
 
 #[derive(Clone)]
@@ -156,36 +179,45 @@ pub(crate) enum Item {
 }
 
 impl Item {
-    fn aperture(&self) -> Result<String, ExportError> {
+    fn aperture(&self, cam: Cam) -> Result<String, ExportError> {
+        let size_text = |x| cam.size(x).map(|n| cam.decimal(n));
         match self {
-            Self::Region(_) | Self::Clear(_) => Ok("C,0.001".into()),
+            Self::Region(_) | Self::Clear(_) => Ok(format!("C,{}", cam.decimal(1))),
             Self::RoundedFlash {
                 width,
                 height,
                 radius,
                 ..
             } if (2.0 * radius - width.min(*height)).abs() < 0.01 => {
-                Ok(format!("O,{}X{}", size_mm(*width)?, size_mm(*height)?))
+                Ok(format!("O,{}X{}", size_text(*width)?, size_text(*height)?))
             }
             Self::RoundedFlash {
                 width,
                 height,
                 radius,
                 ..
-            } => Ok(format!(
-                "RoundedPad,{}X{}X{}",
-                size_mm(*width)?,
-                size_mm(*height)?,
-                size_mm(*radius)?
-            )),
+            } => {
+                let (w, h, r) = (cam.size(*width)?, cam.size(*height)?, cam.size(*radius)?);
+                if 2 * r > w.min(h) {
+                    return Err(ExportError::Layout(
+                        "Rounded corners exceed land dimensions. Choose a finer grid",
+                    ));
+                }
+                Ok(format!(
+                    "RoundedPad,{}X{}X{}",
+                    cam.decimal(w),
+                    cam.decimal(h),
+                    cam.decimal(r)
+                ))
+            }
             Self::Flash {
                 shape: "R",
                 width,
                 height,
                 ..
-            } => Ok(format!("R,{}X{}", size_mm(*width)?, size_mm(*height)?)),
+            } => Ok(format!("R,{}X{}", size_text(*width)?, size_text(*height)?)),
             Self::Flash { width, .. } | Self::Draw { width, .. } => {
-                Ok(format!("C,{}", size_mm(*width)?))
+                Ok(format!("C,{}", size_text(*width)?))
             }
         }
     }
@@ -371,22 +403,28 @@ fn outline_items(state: &ProjectState) -> Vec<Item> {
     items
 }
 
-fn gerber(items: &[Item], title: &str) -> Result<Vec<u8>, ExportError> {
+fn gerber(
+    cam: Cam,
+    state: &ProjectState,
+    items: &[Item],
+    title: &str,
+) -> Result<Vec<u8>, ExportError> {
     let mut keys = BTreeSet::new();
     for item in items {
-        keys.insert(item.aperture()?);
+        keys.insert(item.aperture(cam)?);
     }
     let aperture_ids: BTreeMap<_, _> = keys
         .into_iter()
         .enumerate()
         .map(|(i, key)| (key, i + 10))
         .collect();
-    let mut output = format!("G04 {title}*\n%FSLAX43Y43*%\n%MOMM*%\n%LPD*%\n");
+    let mut output = cam.header(state, title);
+    let coord = |p| cam.coord(p, true);
     if items
         .iter()
         .any(|item| matches!(item, Item::RoundedFlash {width,height,radius,..} if (2.0*radius-width.min(*height)).abs()>=0.01))
     {
-        // $1/$2 are the full extents, $3 the corner radius. Gerber macro dimensions are mm.
+        // $1/$2 are the full extents, $3 the corner radius. Gerber macros use the selected file unit.
         output.push_str(concat!(
             "%AMRoundedPad*\n",
             "$4=$1/2-$3*\n$5=$2/2-$3*\n",
@@ -400,10 +438,23 @@ fn gerber(items: &[Item], title: &str) -> Result<Vec<u8>, ExportError> {
     }
     output.push_str("G01*\n");
     for item in items {
-        let id = aperture_ids[&item.aperture()?];
+        let id = aperture_ids[&item.aperture(cam)?];
         output.push_str(&format!("D{id}*\n"));
         match item {
             Item::Region(points) | Item::Clear(points) => {
+                let mut contour = points
+                    .iter()
+                    .map(|p| cam.point(*p))
+                    .collect::<Result<Vec<_>, _>>()?;
+                contour.dedup();
+                if contour.first() == contour.last() {
+                    contour.pop();
+                }
+                if !crate::board_shape::valid_outline(&contour) {
+                    return Err(ExportError::Layout(
+                        "Invalid or collapsed Gerber region. Repair or increase precision",
+                    ));
+                }
                 if matches!(item, Item::Clear(_)) {
                     output.push_str("%LPC*%\n");
                 }
@@ -433,11 +484,12 @@ fn gerber(items: &[Item], title: &str) -> Result<Vec<u8>, ExportError> {
 }
 
 fn drill_tools(
+    cam: Cam,
     bores: impl Iterator<Item = (P, f64)>,
 ) -> Result<BTreeMap<i64, Vec<P>>, ExportError> {
     let mut holes = BTreeMap::<i64, Vec<P>>::new();
     for (center, diameter) in bores {
-        let microns = to_um(diameter)?;
+        let microns = cam.size(diameter)?;
         if microns <= 0 {
             return Err(ExportError::DrillDiameter);
         }
@@ -453,6 +505,13 @@ pub(crate) fn slot_paths(
     state: &ProjectState,
     art: &crate::artwork::Artwork,
 ) -> Result<SlotPaths, ExportError> {
+    slot_paths_for(Cam::default(), state, art)
+}
+fn slot_paths_for(
+    cam: Cam,
+    state: &ProjectState,
+    art: &crate::artwork::Artwork,
+) -> Result<SlotPaths, ExportError> {
     let mut slots = SlotPaths::new();
     if art.slots.is_empty() {
         return Ok(slots);
@@ -462,7 +521,7 @@ pub(crate) fn slot_paths(
         if land.layers & 3 == 3
             && let Some((_, r)) = land.drill
         {
-            let tool = to_um(r * 2.)?;
+            let tool = cam.size(r * 2.)?;
             let index = ordinals.entry(tool).or_default();
             if let Some((_, Shape::Capsule(a, b, _))) =
                 art.slots.iter().find(|s| s.0 == land.object_id)
@@ -474,14 +533,27 @@ pub(crate) fn slot_paths(
     }
     Ok(slots)
 }
-fn drill(slots: Option<&SlotPaths>, holes: &BTreeMap<i64, Vec<P>>) -> Result<Vec<u8>, ExportError> {
-    let mut output = String::from("M48\nMETRIC,TZ\n;FILE_FORMAT=4:3\nFMAT,2\nG90\n");
+fn drill(
+    cam: Cam,
+    slots: Option<&SlotPaths>,
+    holes: &BTreeMap<i64, Vec<P>>,
+) -> Result<Vec<u8>, ExportError> {
+    let r = cam.settings();
+    let (a, b) = r.format.digits();
+    let unit = if a == 4 { "METRIC" } else { "INCH" };
+    let suffix = match r.zeroes {
+        Zeroes::Keep => "",
+        Zeroes::SuppressLeading => ",TZ",
+        Zeroes::SuppressTrailing => ",LZ",
+    };
+    let mut output = if a == 2 {
+        format!("M48\n;FILE_FORMAT={a}:{b}\n{unit}{suffix}\nFMAT,2\nG90\n")
+    } else {
+        format!("M48\n{unit}{suffix}\n;FILE_FORMAT={a}:{b}\nFMAT,2\nG90\n")
+    };
+    let coord = |p| cam.coord(p, false);
     for (index, diameter) in holes.keys().enumerate() {
-        output.push_str(&format!(
-            "T{:02}C{:.3}\n",
-            index + 1,
-            *diameter as f64 / 1_000.0
-        ));
+        output.push_str(&format!("T{:02}C{}\n", index + 1, cam.decimal(*diameter)));
     }
     output.push_str("%\n");
     for (index, (tool, points)) in holes.iter().enumerate() {
@@ -504,6 +576,12 @@ pub(crate) fn board_drills(state: &ProjectState) -> Result<DrillFiles, ExportErr
     drill_programs(state).map(|(files, _)| files)
 }
 pub(crate) fn drill_programs(
+    state: &ProjectState,
+) -> Result<(DrillFiles, BTreeMap<String, u64>), ExportError> {
+    programs(Cam::default(), state)
+}
+fn programs(
+    cam: Cam,
     state: &ProjectState,
 ) -> Result<(DrillFiles, BTreeMap<String, u64>), ExportError> {
     let mut spans = BTreeMap::from([("nonplated".to_owned(), state.pcb.board.mask())]);
@@ -544,46 +622,101 @@ pub(crate) fn drill_programs(
     }
     let mut files = DrillFiles::new();
     for (name, holes) in plated {
-        files.push((name, drill_tools(holes.into_iter())?));
+        files.push((name, drill_tools(cam, holes.into_iter())?));
     }
     let nonplated = crate::geometry::nonplated_holes(state)
         .into_iter()
         .map(|h| (P::from(h.position), h.diameter as f64));
-    files.push(("nonplated".into(), drill_tools(nonplated)?));
+    files.push(("nonplated".into(), drill_tools(cam, nonplated)?));
     Ok((files, spans))
 }
 
-fn tool_report(files: &DrillFiles) -> Result<String, ExportError> {
-    let mut out = String::from("Program,Tool,Diameter (mm),Hits,Travel between hits (mm)\r\n");
+/// Physical nanometres after reversing registration. Keep G85 midpoint
+/// half-steps and duplicate hits in NC tool and program order.
+pub(crate) type HitList = Vec<(String, BTreeMap<i64, Vec<(i64, i64)>>)>;
+fn centers(cam: Cam, files: &DrillFiles, slots: &SlotPaths) -> Result<HitList, ExportError> {
+    let mut out = vec![];
     for (name, tools) in files {
-        for (index, (diameter, hits)) in tools.iter().enumerate() {
-            let mut travel = 0.;
-            let mut last: Option<(i64, i64)> = None;
-            for p in hits {
-                let (x, y) = (to_um(p.x)?, to_um(p.y)?);
-                if let Some((a, b)) = last {
-                    travel += ((x - a) as f64).hypot((y - b) as f64);
-                }
-                last = Some((x, y));
+        let mut table = BTreeMap::new();
+        for (&tool, points) in tools {
+            let mut hits = vec![];
+            for (i, &p) in points.iter().enumerate() {
+                let physical = |p| cam.point(p).map(|q| cam.physical(q));
+                // Unconfigured jobs historically used the rounded pad center.
+                let center = if cam.0.is_some()
+                    && name == "plated"
+                    && let Some(&(a, b)) = slots.get(&(tool, i))
+                {
+                    let (a, b) = (physical(a)?, physical(b)?);
+                    ((a.0 + b.0) / 2, (a.1 + b.1) / 2)
+                } else {
+                    physical(p)?
+                };
+                hits.push(center);
             }
-            out.push_str(&format!(
-                "{name},T{:02},{:.3},{},{:.3}\r\n",
-                index + 1,
-                *diameter as f64 / 1000.,
-                hits.len(),
-                travel / 1000.
-            ));
+            table.insert(tool * cam.nm(), hits);
         }
+        out.push((name.clone(), table));
     }
     Ok(out)
 }
-
+pub(crate) fn hits(state: &ProjectState) -> Result<HitList, ExportError> {
+    let cam = Cam(state.output_job.registration);
+    cam.check(state)?;
+    let slots = slot_paths_for(cam, state, &crate::artwork::placed(state))?;
+    centers(cam, &programs(cam, state)?.0, &slots)
+}
+fn tool_report(files: &HitList, configured: bool) -> String {
+    let mut out = String::from("Program,Tool,Diameter (mm),Hits,Travel between hits (mm)\r\n");
+    let d = if configured { 6 } else { 3 };
+    for (name, tools) in files {
+        for (i, (&diameter, hits)) in tools.iter().enumerate() {
+            let travel = hits
+                .windows(2)
+                .map(|p| ((p[1].0 - p[0].0) as f64).hypot((p[1].1 - p[0].1) as f64))
+                .fold(0., |sum, d| sum + d);
+            out.push_str(&format!(
+                "{name},T{:02},{:.d$},{},{:.d$}\r\n",
+                i + 1,
+                diameter as f64 / 1e6,
+                hits.len(),
+                travel / 1e6
+            ));
+        }
+    }
+    out
+}
 pub fn drill_report(state: &ProjectState) -> Result<String, ExportError> {
-    tool_report(&board_drills(state)?)
+    Ok(tool_report(
+        &hits(state)?,
+        state.output_job.registration.is_some(),
+    ))
 }
 
 /// One geometry source for physical PCB prints and Gerber outputs.
 pub(crate) fn plot_items(
+    state: &ProjectState,
+    layer: &str,
+    art: &crate::artwork::Artwork,
+) -> Result<Vec<Item>, ExportError> {
+    plot_for(Cam::default(), state, layer, art)
+}
+pub fn used_layers(state: &ProjectState, layers: &[String]) -> Result<Vec<String>, ExportError> {
+    let art = crate::artwork::placed(state);
+    let mut used = vec![];
+    for layer in layers {
+        if layer == "board_outline"
+            || plot_for(Cam(state.output_job.registration), state, layer, &art)?
+                .iter()
+                .any(|i| !matches!(i, Item::Clear(_)))
+        {
+            used.push(layer.clone())
+        }
+    }
+    Ok(used)
+}
+fn plot_for(
+    cam: Cam,
     state: &ProjectState,
     layer: &str,
     art: &crate::artwork::Artwork,
@@ -659,7 +792,7 @@ pub(crate) fn plot_items(
                 );
             }
         }
-        items = silkscreen::clip(items, &state.pcb.board.outline)?;
+        items = silkscreen::clip(cam, items, &state.pcb.board.outline)?;
         for cut in state.pcb.board.primitives.iter().filter(|o| o.cut()) {
             let mut path = cut.path();
             path.push(path[0]);
@@ -758,6 +891,43 @@ pub fn generate(
     revision: ProjectRevision,
     destination: &Path,
 ) -> Result<OutputManifest, ExportError> {
+    generate_set(state, revision, destination, None)
+}
+/// Copies and worktrees may share a manifest UUID but not destinations.
+pub fn direct_settings_name(project: Id, manifest: &Path) -> String {
+    let key = hash(manifest.as_os_str().as_encoded_bytes());
+    format!("fabrication-{project}-{key}.json")
+}
+pub fn direct(
+    state: &ProjectState,
+    revision: ProjectRevision,
+    destination: &Path,
+    registration: Registration,
+    layers: Vec<String>,
+    drill: bool,
+) -> Result<OutputManifest, ExportError> {
+    let mut snapshot = state.clone();
+    let j = &mut snapshot.output_job;
+    j.layout = None;
+    j.extensions.clear();
+    j.variant_id = None;
+    j.registration = Some(registration);
+    j.gerber_layers = layers;
+    j.drc_enabled = false;
+    j.drill_enabled = drill;
+    generate_set(
+        &snapshot,
+        revision,
+        destination,
+        Some(if drill { G::Drill } else { G::Gerber }),
+    )
+}
+fn generate_set(
+    state: &ProjectState,
+    revision: ProjectRevision,
+    destination: &Path,
+    direct: Option<G>,
+) -> Result<OutputManifest, ExportError> {
     use eda_model::project::AssemblyOutput;
     let job = &state.output_job;
     job.check_layout().map_err(ExportError::Layout)?;
@@ -767,7 +937,12 @@ pub fn generate(
         .ok_or(ExportError::Layout("Missing folder"))?;
     let mut order = f.links.clone();
     let mut actual = destination.to_owned();
-    let container = if job.layout.is_some() {
+    let cam = Cam(job.registration);
+    let mut pairs = BTreeMap::new();
+    let container = if let Some(generator) = direct {
+        order = vec![generator];
+        None
+    } else if job.layout.is_some() {
         if order.is_empty() {
             return Err(ExportError::Layout("Enable an output for this folder"));
         }
@@ -877,10 +1052,11 @@ pub fn generate(
                     {
                         return Err(ExportError::InvalidLayers);
                     }
+                    cam.check(state)?;
                     let art = crate::artwork::placed(state);
                     for layer in &state.output_job.gerber_layers {
-                        let items = plot_items(state, layer, &art)?;
-                        add(&format!("{layer}.gbr"), &gerber(&items, layer)?)?;
+                        let items = plot_for(cam, state, layer, &art)?;
+                        add(&format!("{layer}.gbr"), &gerber(cam, state, &items, layer)?)?;
                     }
                     if !state.pcb.board.stack.is_empty()
                         && !state.output_job.gerber_layers.is_empty()
@@ -920,19 +1096,56 @@ pub fn generate(
                     }
                 }
                 G::Drill => {
+                    cam.check(state)?;
                     let art = crate::artwork::placed(state);
-                    let tools = board_drills(state)?;
-                    let paths = slot_paths(state, &art)?;
+                    let (tools, spans) = programs(cam, state)?;
+                    let paths = slot_paths_for(cam, state, &art)?;
                     for (name, holes) in &tools {
                         if !holes.is_empty() {
+                            let mut ends = state
+                                .pcb
+                                .board
+                                .layers()
+                                .into_iter()
+                                .enumerate()
+                                .filter(|(_, l)| spans[name] & l.bit() != 0)
+                                .map(|(i, _)| i + 1);
+                            let first = ends
+                                .next()
+                                .ok_or(ExportError::Layout("Missing drill start layer"))?;
+                            let last = ends
+                                .next_back()
+                                .ok_or(ExportError::Layout("Missing drill end layer"))?;
+                            pairs.insert(
+                                format!("{name}.drl"),
+                                Program {
+                                    plated: name != "nonplated",
+                                    laser: name.starts_with("micro"),
+                                    first,
+                                    last,
+                                    tools: holes
+                                        .iter()
+                                        .enumerate()
+                                        .map(|(i, (d, h))| Tool {
+                                            number: i + 1,
+                                            diameter_nm: d * cam.nm(),
+                                            hits: h.len(),
+                                        })
+                                        .collect(),
+                                },
+                            );
+
                             add(
                                 &format!("{name}.drl"),
-                                &drill((*name == "plated").then_some(&paths), holes)?,
+                                &drill(cam, (*name == "plated").then_some(&paths), holes)?,
                             )?;
                         }
                     }
                     if tools.iter().any(|(_, holes)| !holes.is_empty()) {
-                        add("drill-report.csv", tool_report(&tools)?.as_bytes())?;
+                        add(
+                            "drill-report.csv",
+                            tool_report(&centers(cam, &tools, &paths)?, cam.0.is_some()).as_bytes(),
+                        )?;
                     }
                 }
                 G::Fabrication => {
@@ -1036,7 +1249,7 @@ pub fn generate(
                 }
             }
         }
-        if container.is_some() && files.is_empty() {
+        if (container.is_some() || direct.is_some()) && files.is_empty() {
             return Err(ExportError::Layout(
                 "NC Drill found no holes. Add drilled features or enable another output.",
             ));
@@ -1050,6 +1263,17 @@ pub fn generate(
             "validation_failed"
         };
         let manifest = OutputManifest {
+            fabrication: cam.0.map(|registration| Fabrication {
+                registration,
+                grid_nm: cam.nm(),
+                layers: if order.contains(&G::Gerber) {
+                    job.gerber_layers.clone()
+                } else {
+                    vec![]
+                },
+                programs: pairs,
+                direct_destination: direct.map(|_| destination.to_owned()),
+            }),
             project_id: state.manifest.id,
             project_revision: revision,
             document_revisions,

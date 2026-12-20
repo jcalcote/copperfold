@@ -9,18 +9,49 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Edit {
-    AddJob { name: String },
-    DuplicateJob { name: String },
-    RenameJob { name: String },
-    SelectJob { id: Id },
-    DeleteJob { id: Id },
-    AddFolder { name: String, child: String },
-    DuplicateFolder { name: String, child: String },
-    ChangeFolder { name: String, child: String },
-    SelectFolder { id: Id },
-    DeleteFolder { id: Id },
-    Add { generator: G },
-    SetLinks { links: Vec<G> },
+    AddJob {
+        name: String,
+    },
+    DuplicateJob {
+        name: String,
+    },
+    RenameJob {
+        name: String,
+    },
+    SelectJob {
+        id: Id,
+    },
+    DeleteJob {
+        id: Id,
+    },
+    AddFolder {
+        name: String,
+        child: String,
+    },
+    DuplicateFolder {
+        name: String,
+        child: String,
+    },
+    ChangeFolder {
+        name: String,
+        child: String,
+    },
+    SelectFolder {
+        id: Id,
+    },
+    DeleteFolder {
+        id: Id,
+    },
+    Add {
+        generator: G,
+    },
+    ConfigurePlots {
+        registration: eda_model::outputs::Registration,
+        layers: Vec<String>,
+    },
+    SetLinks {
+        links: Vec<G>,
+    },
 }
 pub const FAB: [F; 6] = [
     F::DrillDrawingTop,
@@ -122,6 +153,7 @@ pub(crate) fn edit(s: &mut ProjectState, edit: Edit) -> Result<Vec<Id>, String> 
                     }
                 }
             } else {
+                next.registration = None;
                 next.variant_id = None;
                 next.extensions.clear();
                 next.drc_enabled = false;
@@ -186,7 +218,32 @@ pub(crate) fn edit(s: &mut ProjectState, edit: Edit) -> Result<Vec<Id>, String> 
                 j.add_job_output(a);
             }
         }
-        SetLinks { links } => p.folders[index].links = links,
+        ConfigurePlots {
+            registration,
+            layers,
+        } => {
+            if !registration.valid() {
+                return Err("Invalid Gerber/NC origin".into());
+            }
+            if layers.is_empty() && p.folders.iter().any(|f| f.links.contains(&G::Gerber)) {
+                return Err("Choose a layer or unlink Gerber first".into());
+            }
+            if layers
+                .iter()
+                .filter_map(|l| eda_model::Layer::from_plot(l))
+                .any(|l| l.bit() & s.pcb.board.mask() == 0)
+            {
+                return Err("Reselect missing copper layers".into());
+            }
+            j.registration = Some(registration);
+            j.gerber_layers = layers;
+        }
+        SetLinks { links } => {
+            if links.contains(&G::Gerber) && j.gerber_layers.is_empty() {
+                return Err("Configure at least one layer before linking Gerber".into());
+            }
+            p.folders[index].links = links;
+        }
     }
     if let Some(f) = l.active.folder() {
         j.drill_enabled = f.links.contains(&G::Drill);

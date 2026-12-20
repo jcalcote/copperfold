@@ -54,7 +54,7 @@ fn row(g: G) -> (&'static str, &'static str, &'static str) {
 fn options(g: G) -> bool {
     matches!(
         g,
-        G::Gerber | G::PickPlace | G::Bom | G::Pdf | G::Fabrication
+        G::Gerber | G::Drill | G::PickPlace | G::Bom | G::Pdf | G::Fabrication
     )
 }
 fn planned(s: &ProjectState, g: G) -> String {
@@ -395,13 +395,15 @@ impl DesktopApp {
                         },
                     );
                 });
-                if self.output_ui.configure == Some(g) {
+                if self.output_ui.configure == Some(g) && matches!(g, G::Gerber | G::Drill) {
+                    self.output_ui.configure = None;
+                    self.open_plot_setup(g == G::Drill, None);
+                } else if self.output_ui.configure == Some(g) {
                     ui.group(|ui| {
                         if ui.small_button("Close settings").clicked() {
                             self.output_ui.configure = None;
                         }
                         match g {
-                            G::Gerber => self.gerber_options(ui, s),
                             G::Fabrication => self.fabrication_controls(ui, s),
                             G::Pdf => self.documentation_job(ui, s),
                             G::PickPlace | G::Bom => {

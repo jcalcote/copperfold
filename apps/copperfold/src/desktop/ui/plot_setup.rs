@@ -1,0 +1,436 @@
+//! Direct and logical-job dialogs share controls but never a persistence target.
+use super::*;
+use eda_model::outputs::{Grid, Registration, Zeroes};
+use std::{io::Write, path::PathBuf};
+
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Choices {
+    registration: Registration,
+    layers: Vec<String>,
+    destination: String,
+}
+pub(super) struct Draft {
+    revision: ProjectRevision,
+    direct: Option<PathBuf>,
+    drill: bool,
+    choices: Choices,
+    origin: [String; 2],
+    error: String,
+    result: Option<eda_engine::export::OutputManifest>,
+}
+impl Draft {
+    fn settings(mut r: Registration, origin: &[String; 2]) -> anyhow::Result<Registration> {
+        r.origin_nm = [0; 2];
+        if !r.absolute {
+            for (n, t) in r.origin_nm.iter_mut().zip(origin) {
+                let nm = t.trim().parse::<f64>().unwrap_or(f64::NAN) * 1e6;
+                anyhow::ensure!(
+                    nm.is_finite() && nm.abs() <= 1e12 && (nm - nm.round()).abs() < 0.0002,
+                    "Enter finite X and Y in mm, up to six decimal places"
+                );
+                *n = nm.round() as i64;
+            }
+        }
+        Ok(r)
+    }
+    fn controls(&mut self, ui: &mut egui::Ui, s: &ProjectState) {
+        let b = &s.pcb.board;
+        let r = &mut self.choices.registration;
+        let scope = if self.direct.is_some() {
+            "Direct inspection"
+        } else {
+            &s.output_job.name
+        };
+        ui.strong(format!(
+            "{scope} · Gerber and NC Drill share units, precision and origin"
+        ));
+        ui.horizontal(|ui| {
+            for grid in Grid::ALL {
+                let (i, d) = grid.digits();
+                ui.selectable_value(&mut r.format, grid, format!("{} {i}:{d}", grid.units()));
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.radio_value(&mut r.absolute, true, "Absolute (0,0)");
+            ui.radio_value(&mut r.absolute, false, "Relative");
+            ui.add_enabled_ui(!r.absolute, |ui| {
+                for (label, t) in ["X mm", "Y mm"].iter().zip(&mut self.origin) {
+                    ui.label(*label);
+                    ui.add(egui::TextEdit::singleline(t).desired_width(80.));
+                }
+            });
+        });
+        let (i, d) = r.format.digits();
+        ui.label(format!(
+            "Grid {} {} · Gerber {i}:{} · NC {i}:{d} · L1 {} → L{} {}",
+            1. / 10f64.powi(d as i32),
+            r.format.units(),
+            if r.x2 { 6 } else { d },
+            b.title(eda_model::Layer::TopCopper),
+            b.layers().len(),
+            b.title(eda_model::Layer::BottomCopper)
+        ));
+        if self.drill {
+            ui.horizontal(|ui| {
+                ui.label("Zeroes");
+                ui.radio_value(&mut r.zeroes, Zeroes::Keep, "Keep all");
+                ui.radio_value(
+                    &mut r.zeroes,
+                    Zeroes::SuppressLeading,
+                    "Suppress leading (TZ)",
+                );
+                ui.radio_value(
+                    &mut r.zeroes,
+                    Zeroes::SuppressTrailing,
+                    "Suppress trailing (LZ)",
+                );
+            });
+            ui.label("ASCII by plating, span and technology · round and G85 slots");
+        } else {
+            ui.horizontal(|ui| {
+                ui.radio_value(&mut r.x2, false, "Classic");
+                ui.radio_value(&mut r.x2, true, "Gerber X2");
+                ui.label("Single board · no net or component attributes · unmirrored");
+            });
+            let copper = b
+                .layers()
+                .into_iter()
+                .enumerate()
+                .map(|(i, l)| (l.gerber(), format!("L{} {}", i + 1, b.title(l))))
+                .collect::<Vec<_>>();
+            let mut groups = vec![("Copper", copper)];
+            for (name, keys) in [
+                ("Mask", &["top_mask", "bottom_mask"]),
+                ("Paste", &["top_paste", "bottom_paste"]),
+                ("Legend", &["top_silkscreen", "bottom_silkscreen"]),
+                ("Other", &["board_outline", "mechanical_1"]),
+            ] {
+                groups.push((
+                    name,
+                    keys.iter()
+                        .map(|&key| (key.into(), String::new()))
+                        .collect(),
+                ));
+            }
+            let all = groups
+                .iter()
+                .flat_map(|(_, v)| v.iter().map(|(key, _)| key.clone()))
+                .collect::<Vec<_>>();
+            let selected = &mut self.choices.layers;
+            ui.horizontal(|ui| {
+                if ui.button("Select All").clicked() {
+                    *selected = all.clone()
+                }
+                if ui.button("Deselect All").clicked() {
+                    selected.clear()
+                }
+                if ui.button("Select Used").clicked() {
+                    let mut snapshot = s.clone();
+                    if self.direct.is_some() {
+                        snapshot.output_job.variant_id = None;
+                    }
+                    match Self::settings(*r, &self.origin) {
+                        Ok(registration) => snapshot.output_job.registration = Some(registration),
+                        Err(e) => {
+                            self.error = e.to_string();
+                            return;
+                        }
+                    }
+                    match eda_engine::export::used_layers(&snapshot, &all) {
+                        Ok(l) => *selected = l,
+                        Err(e) => self.error = e.to_string(),
+                    }
+                }
+                ui.label(format!("{} selected", selected.len()));
+            });
+            egui::ScrollArea::vertical()
+                .max_height(205.)
+                .show(ui, |ui| {
+                    for (group, entries) in groups {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.strong(group);
+                            if ui.small_button("All").clicked() {
+                                for (layer, _) in &entries {
+                                    if !selected.contains(layer) {
+                                        selected.push(layer.clone())
+                                    }
+                                }
+                            }
+                            if ui.small_button("Clear").clicked() {
+                                selected.retain(|l| !entries.iter().any(|(k, _)| k == l))
+                            }
+                            for (layer, title) in entries {
+                                let mut checked = selected.contains(&layer);
+                                if ui
+                                    .checkbox(&mut checked, format!("{title} {layer}.gbr"))
+                                    .changed()
+                                {
+                                    if checked {
+                                        selected.push(layer)
+                                    } else {
+                                        selected.retain(|l| l != &layer)
+                                    }
+                                }
+                            }
+                        });
+                    }
+                });
+            if selected.iter().any(|l| !all.contains(l)) {
+                ui.colored_label(
+                    ui.visuals().warn_fg_color,
+                    "Missing foil. Reselect layers with Select All or Select Used.",
+                );
+            }
+            if !selected.iter().any(|l| l == "board_outline")
+                || b.layers().iter().any(|l| !selected.contains(&l.gerber()))
+            {
+                ui.colored_label(
+                    ui.visuals().warn_fg_color,
+                    "Incomplete for release. Include all copper and outline.",
+                );
+            }
+        }
+        ui.label("Coarse grids can erase margins. Check suppressed openings and geometry in CAM.");
+        if self.direct.is_some() {
+            ui.colored_label(
+                ui.visuals().warn_fg_color,
+                "Base board · no DRC. Regenerate companions after registration changes.",
+            );
+            ui.horizontal(|ui| {
+                ui.label("Destination");
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.choices.destination).desired_width(360.),
+                );
+                if ui.button("Browse…").clicked()
+                    && let Some(p) = rfd::FileDialog::new().pick_folder()
+                {
+                    self.choices.destination = p.display().to_string()
+                }
+            });
+        }
+    }
+    fn apply(&mut self, app: &mut DesktopApp) -> anyhow::Result<bool> {
+        let registration = Self::settings(self.choices.registration, &self.origin)?;
+        let layers = self.choices.layers.clone();
+        anyhow::ensure!(
+            self.drill || !layers.is_empty(),
+            "Select at least one Gerber layer"
+        );
+        let Some(path) = &self.direct else {
+            anyhow::ensure!(
+                app.execute_result(Command::EditOutputs {
+                    edit: eda_engine::outputs::Edit::ConfigurePlots {
+                        registration,
+                        layers
+                    }
+                }),
+                "{}",
+                app.status
+            );
+            return Ok(true);
+        };
+        anyhow::ensure!(
+            !self.choices.destination.trim().is_empty(),
+            "Choose an empty or new destination"
+        );
+        let parent = path.parent().unwrap();
+        std::fs::create_dir_all(parent)?;
+        let mut temp = tempfile::NamedTempFile::new_in(parent)?;
+        self.choices.registration = registration;
+        temp.write_all(&serde_json::to_vec_pretty(&self.choices)?)?;
+        temp.as_file().sync_all()?;
+        let response = app.client.request(Operation::DirectFabrication {
+            destination: self.choices.destination.clone().into(),
+            checked_revision: self.revision,
+            registration,
+            layers,
+            drill: self.drill,
+        })?;
+        anyhow::ensure!(
+            response.error_code.is_none(),
+            "{}",
+            response.error_message.unwrap_or("Generation failed".into())
+        );
+        self.result = Some(serde_json::from_value(response.result.unwrap_or_default())?);
+        self.error.clear();
+        app.status = format!("Generated · not_checked · {}", self.choices.destination);
+        if let Err(e) = temp.persist(path) {
+            self.error = format!("Generated but could not remember settings: {e}")
+        }
+        Ok(false)
+    }
+}
+impl DesktopApp {
+    pub(super) fn direct_menu(&mut self, ui: &mut egui::Ui) {
+        for (name, drill, x2) in [
+            ("Gerber Files…", false, false),
+            ("Gerber X2 Files…", false, true),
+            ("NC Drill Files…", true, false),
+        ] {
+            if ui.button(name).clicked() {
+                self.open_plot_setup(drill, Some(x2));
+                ui.close();
+            }
+        }
+    }
+    pub(super) fn open_plot_setup(&mut self, drill: bool, direct: Option<bool>) {
+        let (Some(s), Some(revision)) = (&self.state, self.revision) else {
+            return;
+        };
+        let mut choices = Choices {
+            registration: s.output_job.registration.unwrap_or_default(),
+            layers: s.output_job.gerber_layers.clone(),
+            destination: self
+                .client
+                .record
+                .manifest_path
+                .with_file_name("outputs")
+                .display()
+                .to_string(),
+        };
+        let mut path = None;
+        if let Some(x2) = direct {
+            choices.registration = Registration::default();
+            choices.layers = s
+                .pcb
+                .board
+                .layers()
+                .into_iter()
+                .map(eda_model::Layer::gerber)
+                .chain(
+                    ["top_mask", "bottom_mask", "top_silkscreen", "board_outline"]
+                        .map(str::to_owned),
+                )
+                .collect();
+            let file = match preferences::Preferences::path() {
+                Ok(p) => p.with_file_name(eda_engine::export::direct_settings_name(
+                    s.manifest.id,
+                    &self.client.record.manifest_path,
+                )),
+                Err(e) => {
+                    self.status = e.to_string();
+                    return;
+                }
+            };
+            if file.exists() {
+                match std::fs::read(&file)
+                    .map_err(anyhow::Error::from)
+                    .and_then(|bytes| Ok(serde_json::from_slice::<Choices>(&bytes)?))
+                {
+                    Ok(c)
+                        if c.registration.valid()
+                            && eda_model::OutputJob::valid_layers(&c.layers) =>
+                    {
+                        choices = c
+                    }
+                    _ => {
+                        self.status =
+                            format!("Repair invalid direct settings in {}", file.display());
+                        return;
+                    }
+                }
+            }
+            if !drill {
+                choices.registration.x2 = x2
+            }
+            path = Some(file);
+        }
+        let origin = choices
+            .registration
+            .origin_nm
+            .map(|n| (n as f64 / 1e6).to_string());
+        self.plot_setup = Some(Draft {
+            revision,
+            direct: path,
+            drill,
+            origin,
+            choices,
+            error: String::new(),
+            result: None,
+        });
+    }
+    pub(super) fn plot_dialog(&mut self, ctx: &egui::Context) {
+        let Some(mut d) = self.plot_setup.take() else {
+            return;
+        };
+        if Some(d.revision) != self.revision {
+            self.status = "Revision changed. Reopen fabrication setup.".into();
+            return;
+        }
+        let mut done = false;
+        let modal = surface::dialog(ctx, "plot_setup").show(ctx, |ui| {
+            ui.set_width(560.);
+            ui.horizontal(|ui| {
+                ui.heading(if d.drill {
+                    "NC Drill Setup"
+                } else {
+                    "Gerber Setup"
+                });
+                if ui.button("×").clicked() {
+                    done = true
+                }
+            });
+            if let Some(result) = &d.result {
+                ui.label(format!(
+                    "{} · revision {} · {}",
+                    result.validation_status,
+                    result.project_revision.sequence,
+                    d.choices.destination
+                ));
+                let r = d.choices.registration;
+                let (i, digits) = r.format.digits();
+                ui.label(format!(
+                    "{} {i}:{digits} · {} mm grid · {} origin ({}, {}) mm",
+                    r.format.units(),
+                    r.format.nm() as f64 / 1e6,
+                    r.reference(),
+                    r.origin_nm[0] as f64 / 1e6,
+                    r.origin_nm[1] as f64 / 1e6
+                ));
+                ui.label("Regenerate companions after registration changes.");
+                egui::ScrollArea::vertical()
+                    .max_height(280.)
+                    .show(ui, |ui| {
+                        for file in &result.files {
+                            ui.label(&file.path);
+                        }
+                    });
+                if ui.button("Close").clicked() {
+                    done = true
+                }
+            } else {
+                if let Some(s) = &self.state {
+                    d.controls(ui, s);
+                }
+                ui.horizontal(|ui| {
+                    if ui
+                        .button(if d.direct.is_some() || d.drill {
+                            "OK"
+                        } else {
+                            "Apply"
+                        })
+                        .clicked()
+                    {
+                        match d.apply(self) {
+                            Ok(close) => done = close,
+                            Err(e) => {
+                                d.error = e.to_string();
+                                self.status = d.error.clone()
+                            }
+                        }
+                    }
+                    if ui.button("Cancel").clicked() {
+                        done = true
+                    }
+                });
+            }
+            if !d.error.is_empty() {
+                ui.colored_label(ui.visuals().error_fg_color, &d.error);
+            }
+        });
+        if !done && !modal.should_close() {
+            self.plot_setup = Some(d)
+        }
+    }
+}

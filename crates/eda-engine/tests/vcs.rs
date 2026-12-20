@@ -424,3 +424,55 @@ fn tagged_release_requires_the_selected_folder_to_pass() {
         }
     }
 }
+
+#[test]
+fn another_jobs_complete_stack_cannot_supply_missing_inner() {
+    use eda_engine::{Command, outputs::Edit};
+    let dir = tempfile::tempdir().unwrap();
+    let path = setup(dir.path());
+    let mut e = Engine::new(load_project(&path).unwrap());
+    e.execute(
+        e.revision(),
+        Command::SetStack {
+            stack: eda_model::stack::preset(4),
+        },
+    )
+    .unwrap();
+    e.execute(
+        e.revision(),
+        Command::EditOutputs {
+            edit: Edit::DuplicateJob {
+                name: "Subset".into(),
+            },
+        },
+    )
+    .unwrap();
+    let mut s = e.snapshot().clone();
+    let removed = eda_model::Layer::Inner(2).gerber();
+    s.output_job.gerber_layers.retain(|l| l != &removed);
+    assert!(
+        s.output_job.layout.as_ref().unwrap().inactive[0]
+            .1
+            .gerber_layers
+            .contains(&removed)
+    );
+    save_all(&path, &s).unwrap();
+    let mut e = Engine::new(load_project(&path).unwrap());
+    run(&path, &mut e, Action::Commit("Subset".into()));
+    run(&path, &mut e, Action::Tag("B".into()));
+    let repo = Repo::new(&path);
+    let dest = dir.path().join("incomplete");
+    let stamp = repo.status(e.snapshot()).unwrap().stamp;
+    let result = repo.run(
+        Action::Release {
+            tag: "B".into(),
+            destination: dest.clone(),
+        },
+        &mut e,
+        &stamp,
+        false,
+        Origin::Desktop,
+    );
+    assert!(result.err().unwrap().to_string().contains("inner foil"));
+    assert!(!dest.exists());
+}

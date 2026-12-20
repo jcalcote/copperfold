@@ -665,7 +665,10 @@ fn dispatch_editor(
                 ),
             }
         }
-        Operation::OutputsGenerate {
+        Operation::DirectFabrication {
+            checked_revision, ..
+        }
+        | Operation::OutputsGenerate {
             checked_revision, ..
         } if checked_revision != revision => Response::error(
             request.request_id,
@@ -673,6 +676,28 @@ fn dispatch_editor(
             "StaleRevision",
             "checked revision differs from current project revision",
         ),
+        Operation::DirectFabrication {
+            destination,
+            registration,
+            layers,
+            drill,
+            ..
+        } => match export::direct(
+            engine.snapshot(),
+            revision,
+            &destination,
+            registration,
+            layers,
+            drill,
+        ) {
+            Ok(result) => Response::ok(request.request_id, revision, result),
+            Err(error) => Response::error(
+                request.request_id,
+                revision,
+                "OutputFailed",
+                error.to_string(),
+            ),
+        },
         Operation::OutputsGenerate { destination, .. } => {
             match export::generate(engine.snapshot(), revision, &destination) {
                 Ok(result) => Response::ok(request.request_id, revision, result),

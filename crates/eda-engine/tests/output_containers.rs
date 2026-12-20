@@ -339,6 +339,10 @@ fn conflicting_enable_flags_and_empty_drill_are_rejected() {
     apply(&mut e, SetLinks { links: vec![Drill] });
     let mut s = e.snapshot().clone();
     s.pcb.components.clear();
+    s.pcb.pads.clear();
+    for net in &mut s.pcb.nets {
+        net.member_pad_ids.clear();
+    }
     s.pcb.vias.clear();
     s.pcb.board.mounting_holes.clear();
     let dir = tempfile::tempdir().unwrap();

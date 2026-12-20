@@ -149,3 +149,9 @@ The reference profile expects two layers, straight board edges and separate plat
 ### 0.7.0 rule transfer
 
 Reviewed [KiCad 9 custom rules](https://docs.kicad.org/9.0/en/pcbnew/pcbnew.html) on 2026-12-18. Translate one unconditional track_angle with an integer minimum in degrees to the straight-track rule. Leave multiple, scoped, upper-bound or compound declarations for review. Report unsupported conditions including mismatched exclusions. A footprint's current side is placement data, not evidence of a permitted-side rule. Do not infer a no-net pad policy or maximum SMD-to-plane route from connectivity or clearances. KiCad exclusions remain review notices.
+
+### Fabrication settings · 2026-12-20
+
+[Plot registration](plot-drill-setup.md) records the KiCad 10.0.6 export options checked for M3. The importer reports saved PCB plot settings and auxiliary origins as unmapped. They cannot move native geometry or select an output origin. Confirm settings before generating outputs. The disposable Dual fixture test in `crates/eda-engine/tests/kicad_rules.rs` compares board outline, via position and route vertices with and without an auxiliary origin and checks native save/reopen.
+
+A via must specify a single round drill diameter, a single land diameter and exactly two copper endpoints. A blind declaration conflicting with a through span or laser process blocks conversion. Correct the source instead of assuming a diameter, endpoint or technology.

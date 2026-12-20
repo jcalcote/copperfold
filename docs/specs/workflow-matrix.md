@@ -1685,3 +1685,7 @@ DOC-001 · 2026-12-19 · [Printed Data, General tab](https://www.altium.com/docu
 ### W10 · MFG-001a/b · 2026-12-20
 
 [Public Output Job references and behavior](output-containers.md) · [M2 checks](../verification/0.10.0-m2.md). Linux X11 routed Power IO copy. Result — independent folder membership, explicit unchecked status, persistence and matching CLI/MCP/desktop sets. Interaction — Projects, job editor, setup, reorder, undo, context and F9 tested. Multiple logical jobs share a document. Unlisted entry paths and other platforms unverified.
+
+### W10 · MFG-002a/b · 2026-12-20
+
+[Public fabrication references, tutorial and exclusions](plot-drill-setup.md) · [M3 evidence](../verification/0.10.0-m3.md). Linux X11. Result — registered direct and job exports on routed Power IO, independent two- and four-layer decoding and malformed input checks. KiCad auxiliary origin and plot preferences reported for manual setup. Interaction — blank job through Select Used, NC setup, links and F9, context, Edit, Alt+Enter, Ctrl+Z/Y, direct X2 and NC, Esc, occupied destination failure and recovery, reopen. Classic and X2 share one generator. Direct settings are per-user. Other platforms and unlisted controls unverified. M8 retains composed drawing reconciliation, 0.16.0 advanced plot profiles.

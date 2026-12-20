@@ -86,3 +86,4 @@ Each dated ADR records a decision, its reason, consequences, and the specificati
 | [0080](0080-drawing-relationships.md) | Separate sheet formatting, datum identity and output routing. |
 | [0081](0081-milestone-reviews.md) | Independently review the specification before implementation and test the result against the accepted contract. |
 | [0082](0082-output-job-containers.md) | Separate logical jobs, generator settings and ordered folder links. |
+| [0083](0083-plot-drill-registration.md) | Couple Gerber and NC registration within a job and retain physical foil intent. |

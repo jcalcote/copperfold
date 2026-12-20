@@ -337,6 +337,7 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
  {"required":["action","id"],"properties":{"action":{"enum":["select_job","delete_job","select_folder","delete_folder"]},"id":{"type":"string","format":"uuid"}}},
  {"required":["action","name","child"],"properties":{"action":{"enum":["add_folder","duplicate_folder","change_folder"]},"name":{"type":"string"},"child":{"type":"string","description":"Portable single subfolder or empty for root"}}},
  {"required":["action","generator"],"properties":{"action":{"const":"add"},"generator":generator}},
+ {"required":["action","registration","layers"],"properties":{"action":{"const":"configure_plots"},"layers":{"type":"array","uniqueItems":true,"items":{"type":"string"}},"registration":{"type":"object","additionalProperties":false,"required":["format","zeroes","x2","absolute","origin_nm"],"properties":{"format":{"enum":eda_model::outputs::Grid::ALL},"zeroes":{"enum":["keep","suppress_leading","suppress_trailing"]},"x2":{"type":"boolean"},"absolute":{"type":"boolean"},"origin_nm":{"type":"array","minItems":2,"maxItems":2,"items":{"type":"integer"},"description":"Relative X,Y in nm. Use [0,0] for absolute."}}}}},
  {"required":["action","links"],"properties":{"action":{"const":"set_links"},"links":{"type":"array","uniqueItems":true,"items":generator}}}
  ]}));
     }
@@ -1226,7 +1227,7 @@ impl EdaMcp {
             "eda.outputs_get"=>{
  let snapshot=self.client.request(Operation::Snapshot).map_err(|e|e.to_string())?;
  let s:eda_model::ProjectState=serde_json::from_value(snapshot.result.ok_or("No project")?).map_err(|e|e.to_string())?;
- return Ok(CallToolResult::structured(json!({"project_revision":snapshot.project_revision,"active":eda_engine::outputs::profile(&s),"job":s.output_job})));
+ return Ok(CallToolResult::structured(json!({"project_revision":snapshot.project_revision,"registration":s.output_job.registration.unwrap_or_default(),"active":eda_engine::outputs::profile(&s),"job":s.output_job})));
  }
             "eda.outputs_generate" => {
                 let checked_revision = arg_revision(&mut args)?;

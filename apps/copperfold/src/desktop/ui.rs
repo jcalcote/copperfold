@@ -79,6 +79,7 @@ mod drill_plots;
 mod pad_masks;
 mod panel_groups;
 mod pcb_workspace;
+mod plot_setup;
 mod preferences;
 mod probe_report;
 mod probe_rules;
@@ -593,6 +594,7 @@ pub struct DesktopApp {
     inspected_output: Option<(String, Result<eda_engine::export::OutputInspection, String>)>,
     output_result: Option<eda_engine::export::OutputManifest>,
     output_ui: outputs::Editor,
+    plot_setup: Option<plot_setup::Draft>,
     output_generated_dir: Option<std::path::PathBuf>,
     import_wizard: import_wizard::ImportWizard,
     new_project_open: bool,
@@ -875,6 +877,7 @@ impl DesktopApp {
             inspected_output: None,
             output_result: None,
             output_ui: Default::default(),
+            plot_setup: None,
             output_generated_dir: None,
             import_wizard: Default::default(),
             new_project_open: false,
@@ -1599,6 +1602,7 @@ impl DesktopApp {
                         ("Assembly Outputs", Stage::Assembly),
                     ] {
                         ui.menu_button(label, |ui| {
+                            if matches!(stage,Stage::Fabrication){self.direct_menu(ui);}
                             if ui.button("Test Point Report…").clicked() {
                                 self.probe_report = Some(probe_report::Report::new(stage));
                                 ui.close();
@@ -3262,57 +3266,6 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
         }
     }
 
-    fn gerber_options(&mut self, ui: &mut egui::Ui, state: &ProjectState) {
-        ui.indent("gerber_layers", |ui| {
-            let inner: Vec<_> = state
-                .pcb
-                .board
-                .layers()
-                .into_iter()
-                .filter(|l| l.bit() > 2)
-                .map(Layer::gerber)
-                .collect();
-            for layer in eda_model::OutputJob::GERBER_LAYERS
-                .into_iter()
-                .chain(inner.iter().map(String::as_str))
-            {
-                let mut enabled = state
-                    .output_job
-                    .gerber_layers
-                    .iter()
-                    .any(|name| name == layer);
-                if ui.checkbox(&mut enabled, layer).changed() {
-                    let mut gerber_layers = state.output_job.gerber_layers.clone();
-                    if enabled {
-                        gerber_layers.push(layer.into());
-                    } else {
-                        gerber_layers.retain(|name| name != layer);
-                    }
-                    self.execute(Command::SetOutputJob {
-                        gerber_layers,
-                        drill_enabled: state.output_job.drill_enabled,
-                        drc_enabled: state.output_job.drc_enabled,
-                    });
-                }
-            }
-            for missing in state.output_job.gerber_layers.iter().filter(|s| {
-                Layer::from_plot(s).is_some_and(|l| l.bit() & state.pcb.board.mask() == 0)
-            }) {
-                if ui
-                    .button(format!("Remove unavailable layer {missing}"))
-                    .clicked()
-                {
-                    let mut gerber_layers = state.output_job.gerber_layers.clone();
-                    gerber_layers.retain(|l| l != missing);
-                    self.execute(Command::SetOutputJob {
-                        gerber_layers,
-                        drill_enabled: state.output_job.drill_enabled,
-                        drc_enabled: state.output_job.drc_enabled,
-                    });
-                }
-            }
-        });
-    }
     fn preview_bom(&mut self, ui: &mut egui::Ui, state: &ProjectState) {
         egui::CollapsingHeader::new("Preview Bill of Materials").show(ui, |ui| {
             egui::ScrollArea::vertical()
@@ -6285,6 +6238,7 @@ impl eframe::App for DesktopApp {
             self.library_browser.open = false;
         }
         self.eco_dialog(ui);
+        self.plot_dialog(ui.ctx());
         self.new_project_dialog(ui);
         if let Some(path) = self.import_wizard.show(ui.ctx()) {
             self.request_open_path(ui.ctx(), path);

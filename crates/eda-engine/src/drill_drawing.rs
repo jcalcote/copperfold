@@ -1,5 +1,5 @@
 //! Inspection and drawing data share the NC program's rounded diameters and hole order.
-use crate::export::{ExportError, board_drills, to_um};
+use crate::export::{Cam, ExportError, hits};
 use eda_model::{ProjectState, project::FabricationOutput as F};
 use std::fmt::Write;
 
@@ -11,6 +11,7 @@ pub struct Tool {
     pub hits: Vec<(i64, i64)>,
 }
 pub struct Plot {
+    configured: bool,
     pub outline: Vec<(i64, i64)>,
     pub tools: Vec<Tool>,
     pub bounds: [i64; 4],
@@ -30,6 +31,7 @@ fn symbol(mut n: usize) -> String {
 }
 impl Plot {
     pub fn new(state: &ProjectState) -> Result<Self, ExportError> {
+        let cam = Cam(state.output_job.registration);
         let enabled = |f| state.output_job.fabrication_enabled(f);
         let mut tools = Vec::new();
         let outline: Vec<_> = state
@@ -37,10 +39,10 @@ impl Plot {
             .board
             .outline
             .iter()
-            .map(|p| Ok((to_um(p.x as f64)?, to_um(p.y as f64)?)))
+            .map(|p| cam.point((*p).into()).map(|q| cam.physical(q)))
             .collect::<Result<_, ExportError>>()?;
         let mut index = 0;
-        for (program, sizes) in board_drills(state)? {
+        for (program, sizes) in hits(state)? {
             for (i, (diameter, coords)) in sizes.into_iter().enumerate() {
                 let letter = symbol(index);
                 index += 1;
@@ -56,10 +58,7 @@ impl Plot {
                     program: program.clone(),
                     number: i + 1,
                     diameter,
-                    hits: coords
-                        .iter()
-                        .map(|p| Ok((to_um(p.x)?, to_um(p.y)?)))
-                        .collect::<Result<_, ExportError>>()?,
+                    hits: coords,
                 });
             }
         }
@@ -78,6 +77,7 @@ impl Plot {
             ];
         }
         Ok(Self {
+            configured: cam.0.is_some(),
             outline,
             tools,
             bounds,
@@ -89,7 +89,8 @@ impl Plot {
         if self.mils { "mil" } else { "mm" }
     }
     pub fn length(&self, v: i64) -> String {
-        format!("{:.4}", v as f64 / if self.mils { 25.4 } else { 1000. })
+        let d = if self.configured { 7 } else { 4 };
+        format!("{:.d$}", v as f64 / if self.mils { 25400. } else { 1e6 })
     }
     pub fn coordinates(&self) -> String {
         let unit = self.unit();
@@ -114,11 +115,12 @@ impl Plot {
         csv
     }
     pub fn svg(&self, bottom: bool, guide: bool) -> String {
+        let d = if self.configured { 6 } else { 3 };
         let [x0, y0, x1, y1] = self.bounds;
         let project = |(x, y): (i64, i64)| {
             (
-                (if bottom { x1 - x } else { x - x0 }) as f64 / 1000. + 4.,
-                (y1 - y) as f64 / 1000. + 8.,
+                (if bottom { x1 - x } else { x - x0 }) as f64 / 1e6 + 4.,
+                (y1 - y) as f64 / 1e6 + 8.,
             )
         };
         let side = if bottom { "Bottom" } else { "Top" };
@@ -127,8 +129,8 @@ impl Plot {
         } else {
             "drill drawing"
         };
-        let board_h = (y1 - y0) as f64 / 1000.;
-        let w = ((x1 - x0) as f64 / 1000. + 8.).max(88.);
+        let board_h = (y1 - y0) as f64 / 1e6;
+        let w = ((x1 - x0) as f64 / 1e6 + 8.).max(88.);
         let h = board_h + 17. + self.tools.len() as f64 * 3.;
         let mut svg = format!(
             r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w}mm" height="{h}mm" viewBox="0 0 {w} {h}" font-family="sans-serif"><title>{side} {kind}</title><rect width="100%" height="100%" fill="white"/><text x="3" y="4" font-size="2.6">{side} {kind}</text>"#
@@ -138,7 +140,7 @@ impl Plot {
             .iter()
             .map(|&p| {
                 let (x, y) = project(p);
-                format!("{x:.3},{y:.3}")
+                format!("{x:.d$},{y:.d$}")
             })
             .collect::<Vec<_>>()
             .join(" ");
@@ -151,11 +153,12 @@ impl Plot {
             for &(a, b) in &t.hits {
                 let (x, y) = project((a, b));
                 let r = if self.true_size {
-                    t.diameter as f64 / 2000.
+                    t.diameter as f64 / 2e6
                 } else {
                     0.65
                 };
-                writeln!(svg,r#"<g class="hit" data-program="{}" data-tool="{}" data-x-um="{a}" data-y-um="{b}" transform="translate({x:.3} {y:.3})"><title>{} T{:02} · {} {}</title>"#,t.program,t.number,t.program,t.number,self.length(t.diameter),self.unit()).unwrap();
+                let (a, b) = (a as f64 / 1000., b as f64 / 1000.);
+                writeln!(svg,r#"<g class="hit" data-program="{}" data-tool="{}" data-x-um="{a}" data-y-um="{b}" transform="translate({x:.d$} {y:.d$})"><title>{} T{:02} · {} {}</title>"#,t.program,t.number,t.program,t.number,self.length(t.diameter),self.unit()).unwrap();
                 if guide {
                     writeln!(svg,r#"<path d="M -{r} 0 H {r} M 0 -{r} V {r}" stroke="black" stroke-width="0.13"/>"#).unwrap();
                 } else {

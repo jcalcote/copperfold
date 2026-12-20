@@ -395,13 +395,23 @@ pub fn parse_output_job(source: &str) -> Result<OutputJob, FormatError> {
         }
         _ => return Err(FormatError::UnsupportedVersion),
     };
-    let valid_profile = get_u64(&gerber, "enabled")? == 1
-        && get_string(&gerber, "units")? == "mm"
-        && get_string(&gerber, "precision")? == "4.3"
+    let registration: Option<eda_model::outputs::Registration> = sections
+        .remove("registration")
+        .map(|s| {
+            only_keys(&s, &["settings"])?;
+            serde_json::from_str(&get_string(&s, "settings")?)
+                .map_err(|e| FormatError::Invalid(format!("Plot settings: {e}")))
+        })
+        .transpose()?;
+    let r = registration.unwrap_or_default();
+    let valid_profile = r.valid()
+        && get_u64(&gerber, "enabled")? == 1
+        && get_string(&gerber, "units")? == r.format.units()
+        && get_string(&gerber, "precision")? == r.format.precision()
         && get_string(&gerber, "mask_polarity")? == "openings"
-        && get_string(&drill, "units")? == "mm"
-        && get_string(&drill, "precision")? == "4.3"
-        && get_string(&drill, "origin")? == "relative"
+        && get_string(&drill, "units")? == r.format.units()
+        && get_string(&drill, "precision")? == r.format.precision()
+        && get_string(&drill, "origin")? == r.reference()
         && get_u64(&drill, "separate_plating")? == 1
         && get_string(&drc, "report_format")? == "json";
     if !valid_profile {
@@ -439,6 +449,7 @@ pub fn parse_output_job(source: &str) -> Result<OutputJob, FormatError> {
         sections.remove("extension.assembly");
     }
     let job = OutputJob {
+        registration,
         layout,
         variant_id,
         id: get_id(&job, "id")?,
@@ -459,6 +470,13 @@ pub fn write_output_job(job: &OutputJob) -> Result<String, FormatError> {
         return Err(FormatError::Invalid("Gerber layer list".into()));
     }
     let mut sections = job.extensions.clone();
+    let r = job.registration.unwrap_or_default();
+    if job.registration.is_some() {
+        sections.insert(
+            "registration".into(),
+            BTreeMap::from([("settings".into(), q(&serde_json::to_string(&r).unwrap()))]),
+        );
+    }
     job.check_layout()
         .map_err(|s| FormatError::Invalid(s.into()))?;
     if let Some(layout) = &job.layout {
@@ -489,8 +507,8 @@ pub fn write_output_job(job: &OutputJob) -> Result<String, FormatError> {
         "gerber".into(),
         BTreeMap::from([
             ("enabled".into(), "1".into()),
-            ("units".into(), q("mm")),
-            ("precision".into(), q("4.3")),
+            ("units".into(), q(r.format.units())),
+            ("precision".into(), q(&r.format.precision())),
             ("layers".into(), q(&job.gerber_layers.join(","))),
             ("mask_polarity".into(), q("openings")),
         ]),
@@ -499,9 +517,9 @@ pub fn write_output_job(job: &OutputJob) -> Result<String, FormatError> {
         "drill".into(),
         BTreeMap::from([
             ("enabled".into(), u8::from(job.drill_enabled).to_string()),
-            ("units".into(), q("mm")),
-            ("precision".into(), q("4.3")),
-            ("origin".into(), q("relative")),
+            ("units".into(), q(r.format.units())),
+            ("precision".into(), q(&r.format.precision())),
+            ("origin".into(), q(r.reference())),
             ("separate_plating".into(), "1".into()),
         ]),
     );

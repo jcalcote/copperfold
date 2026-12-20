@@ -95,6 +95,13 @@ fn microns(l: &Node, key: &str) -> Result<u32> {
 pub fn convert_project(path: &Path) -> Result<(ProjectState, Conversion)> {
     let (mut state, mut report) = convert_schematic(path)?;
     let doc = document(&path.with_extension("kicad_pcb"), "kicad_pcb")?;
+    if doc.children("setup").any(|n| {
+        ["aux_axis_origin", "pcbplotparams", "plot_params"]
+            .iter()
+            .any(|k| n.children(k).next().is_some())
+    }) {
+        report.notices.insert("KiCad plot settings or drill origin are not imported. Review Gerber and NC registration, layers and file options before production.".into());
+    }
     let count = doc
         .one("layers")?
         .items()
@@ -189,6 +196,10 @@ pub fn convert_project(path: &Path) -> Result<(ProjectState, Conversion)> {
                 && pad.atom(3)? == "circle"
                 && xy(pad.one("at")?)? == Point::default()
             {
+                ensure!(
+                    pad.one("drill")?.items().len() == 2,
+                    "Mounting hole requires a single round drill diameter"
+                );
                 board.board.mounting_holes.push(MountingHole {
                     id: Id::new_v4(),
                     position,
@@ -418,6 +429,19 @@ pub fn convert_project(path: &Path) -> Result<(ProjectState, Conversion)> {
     for n in doc.children("via") {
         let mut micro = false;
         let span = n.one("layers")?;
+        ensure!(
+            span.items().len() == 3,
+            "Via requires exactly two copper layer endpoints"
+        );
+        ensure!(
+            n.one("drill")?.items().len() == 2,
+            "Via requires a single round drill diameter"
+        );
+        ensure!(
+            n.one("size")?.items().len() == 2,
+            "Via requires a single land diameter"
+        );
+        let mut blind = false;
         let layer_mask = board
             .board
             .span(
@@ -432,11 +456,16 @@ pub fn convert_project(path: &Path) -> Result<(ProjectState, Conversion)> {
                         report.microvias += 1;
                         micro = true
                     }
-                    "locked" | "blind" => (),
+                    "locked" => (),
+                    "blind" => blind = true,
                     _ => bail!("Unsupported via type"),
                 }
             }
         }
+        ensure!(
+            !blind || !micro && layer_mask != 3,
+            "Blind via conflicts with through span or microvia technology"
+        );
         spans.entry(layer_mask).or_insert([false; 2])[usize::from(micro)] = true;
         if micro {
             ensure!(

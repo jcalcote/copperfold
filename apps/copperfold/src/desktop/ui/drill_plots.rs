@@ -169,8 +169,8 @@ impl DesktopApp {
                                         .clicked()
                                     {
                                         jump = Some(Point::new(
-                                            (x as f64 / 0.00254).round() as i64,
-                                            (y as f64 / 0.00254).round() as i64,
+                                            (x as f64 / 2.54).round() as i64,
+                                            (y as f64 / 2.54).round() as i64,
                                         ));
                                     }
                                 }

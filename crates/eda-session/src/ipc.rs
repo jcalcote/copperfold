@@ -90,6 +90,13 @@ pub enum Operation {
     SaveDocument {
         document_id: Id,
     },
+    DirectFabrication {
+        destination: PathBuf,
+        checked_revision: ProjectRevision,
+        registration: eda_model::outputs::Registration,
+        layers: Vec<String>,
+        drill: bool,
+    },
     OutputsGenerate {
         destination: PathBuf,
         checked_revision: ProjectRevision,

@@ -3198,18 +3198,34 @@ pub(crate) fn apply_with_options(
             let b = &state.pcb.board;
             let mut docs = vec![state.pcb.id];
             let job = &mut state.output_job;
-            let old = job.gerber_layers.clone();
-            job.gerber_layers
-                .retain(|s| Layer::from_plot(s).is_none_or(|l| l.bit() & b.mask() != 0));
-            if old.iter().any(|s| s.ends_with("_copper")) {
-                for l in b.layers() {
-                    if !before.contains(&l) && !job.gerber_layers.contains(&l.gerber()) {
-                        job.gerber_layers.push(l.gerber());
+            let mut adjust = |job: &mut eda_model::OutputJob| -> Result<(), EngineError> {
+                let old = job.gerber_layers.clone();
+                job.gerber_layers
+                    .retain(|s| Layer::from_plot(s).is_none_or(|l| l.bit() & b.mask() != 0));
+                if before.iter().all(|l| old.contains(&l.gerber())) {
+                    for l in b.layers() {
+                        if !before.contains(&l) && !job.gerber_layers.contains(&l.gerber()) {
+                            job.gerber_layers.push(l.gerber());
+                        }
                     }
                 }
-            }
-            if job.gerber_layers != old {
-                docs.push(job.id);
+                if job.gerber_layers != old {
+                    if job.gerber_layers.is_empty() {
+                        return Err(EngineError::SlideBlocked(
+                            "Select a replacement Gerber layer in each affected Output Job before removing its last layer",
+                        ));
+                    }
+                    if !docs.contains(&job.id) {
+                        docs.push(job.id);
+                    }
+                }
+                Ok(())
+            };
+            adjust(job)?;
+            if let Some(layout) = &mut job.layout {
+                for (_, j) in &mut layout.inactive {
+                    adjust(j)?
+                }
             }
             Ok((vec![b.id], docs, vec![]))
         }
@@ -4735,6 +4751,18 @@ pub(crate) fn apply_with_options(
         } => {
             if !eda_model::OutputJob::valid_layers(&gerber_layers) {
                 return Err(EngineError::InvalidGeometry);
+            }
+            if gerber_layers.is_empty()
+                && state.output_job.layout.as_ref().is_some_and(|l| {
+                    l.active
+                        .folders
+                        .iter()
+                        .any(|f| f.links.contains(&eda_model::outputs::Generator::Gerber))
+                })
+            {
+                return Err(EngineError::Output(
+                    "Unlink Gerber before clearing every layer".into(),
+                ));
             }
             state.output_job.gerber_layers = gerber_layers;
             crate::outputs::link(

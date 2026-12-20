@@ -373,3 +373,54 @@ fn exact_pair_clearance_import_preserves_scope_and_reports_unsupported_pairs() {
     assert!(rule.clearance.is_none());
     assert!(report.notices.iter().any(|n| n.contains("Unmapped")));
 }
+
+#[test]
+fn plot_options_and_aux_origin_do_not_move_board() {
+    let d = tempfile::tempdir().unwrap();
+    let path = copy(d.path());
+    let board = path.with_extension("kicad_pcb");
+    let before = convert_project(&path).unwrap().0.pcb;
+    fs::write(
+        &board,
+        fs::read_to_string(&board).unwrap().replace(
+            "(setup",
+            "(setup(aux_axis_origin 80.7 -22)(pcbplotparams(useauxorigin yes))",
+        ),
+    )
+    .unwrap();
+    let (state, report) = convert_project(&path).unwrap();
+    assert!(report.notices.iter().any(|n| n.contains("drill origin")));
+    assert!(state.output_job.registration.is_none());
+    let native = d.path().join("dual.edaproj");
+    save_all(&native, &state).unwrap();
+    let after = load_project(&native).unwrap().pcb;
+    assert_eq!(state.pcb, after);
+    assert_eq!(before.board.outline, after.board.outline);
+    assert_eq!(before.vias[0].position, after.vias[0].position);
+    assert_eq!(before.tracks[0].vertices, after.tracks[0].vertices);
+}
+
+#[test]
+fn reject_ambiguous_via_drills_and_spans() {
+    let d = tempfile::tempdir().unwrap();
+    let path = copy(d.path());
+    let board = path.with_extension("kicad_pcb");
+    let data = fs::read_to_string(&board).unwrap();
+    for (field, bad, reason) in [
+        (
+            "(layers F.Cu In1.Cu)",
+            "(layers F.Cu In1.Cu B.Cu)",
+            "two copper",
+        ),
+        ("(layers F.Cu In1.Cu)", "(layers F.Cu B.Cu)", "Blind via"),
+        ("(drill 0.3)", "(drill 0.3 0.5)", "round drill"),
+        ("(drill 0.3)", "(drill 0.3)(drill 0.4)", "ambiguous drill"),
+        ("(drill 0.3)", "(drill 0.3 (offset 0.1 0))", "round drill"),
+    ] {
+        fs::write(&board, data.replacen(field, bad, 1)).unwrap();
+        let err = convert_project(&path)
+            .err()
+            .expect("ambiguous via imported");
+        assert!(err.to_string().contains(reason), "{err}");
+    }
+}

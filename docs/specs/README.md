@@ -52,6 +52,7 @@ These specifications turn the Altium Designer clone goal into observable behavio
 | [Rule coverage](rule-coverage.md) | Audited subset | Public reference inventory, gaps, scenario tests and CI change detection. |
 | [Outputs](outputs.md) | Proposed contract | Output job, Gerber, drill, reports, and revision manifest. |
 | [Output Job containers](output-containers.md) | Implemented subset | Named jobs, folder links, order and generation. |
+| [Plot and drill setup](plot-drill-setup.md) | Implemented subset | Direct and job Gerber, X2 and NC registration and validation. |
 | [Assembly variants and placement outputs](assembly-variants.md) | Implemented subset | Population management, comparison, manufacturing drawings and variant-aware purchasing and placement. |
 | [Reference board](reference-board.md) | Proposed fixture | Datasheet-backed power and I/O netlist, package mappings, board constraints, and acceptance journeys. |
 

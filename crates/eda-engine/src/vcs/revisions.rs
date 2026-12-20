@@ -92,12 +92,18 @@ impl Repo<'_> {
         let job = &state.output_job;
         ensure!(
             job.drill_enabled
+                && state
+                    .pcb
+                    .board
+                    .layers()
+                    .iter()
+                    .all(|l| job.gerber_layers.contains(&l.gerber()))
                 && job.assembly_enabled(BillOfMaterials)
                 && job.assembly_enabled(PickPlace)
                 && ["top_copper", "bottom_copper", "board_outline"]
                     .iter()
                     .all(|key| job.gerber_layers.iter().any(|name| name == key)),
-            "Enable top and bottom copper, board outline, drill, BOM and pick and place in the Output Job, then commit and tag"
+            "Enable top and bottom copper, every inner foil, board outline, drill, BOM and pick and place in the Output Job, then commit and tag"
         );
         if let Some(l) = &job.layout {
             use eda_model::outputs::Generator as G;

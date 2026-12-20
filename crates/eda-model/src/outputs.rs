@@ -118,6 +118,9 @@ fn distinct(rows: &[Generator]) -> bool {
 }
 impl OutputJob {
     pub fn check_layout(&self) -> Result<(), &'static str> {
+        if self.registration.is_some_and(|r| !r.valid()) {
+            return Err("Invalid Gerber/NC origin");
+        }
         let Some(l) = &self.layout else { return Ok(()) };
         if l.inactive.iter().any(|(_, j)| j.layout.is_some()) {
             return Err("Nested output layout");
@@ -127,7 +130,8 @@ impl OutputJob {
         for (p, j) in
             std::iter::once((&l.active, self)).chain(l.inactive.iter().map(|(p, j)| (p, j)))
         {
-            if j.id != self.id
+            if j.registration.is_some_and(|r| !r.valid())
+                || j.id != self.id
                 || j.extensions.iter().any(|(k, v)| {
                     !k.starts_with("extension.")
                         || k.contains(['\n', '\r'])
@@ -184,5 +188,92 @@ impl OutputJob {
             }
         }
         Ok(())
+    }
+}
+
+/// Plot and NC coordinates always share an effective grid. Origin is in nm
+/// so project serialization, comparisons and undo never depend on float text.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Registration {
+    pub format: Grid,
+    pub zeroes: Zeroes,
+    pub x2: bool,
+    pub absolute: bool,
+    pub origin_nm: [i64; 2],
+}
+
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Grid {
+    Mm42,
+    #[default]
+    Mm43,
+    Mm44,
+    Inch23,
+    Inch24,
+    Inch25,
+}
+
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Zeroes {
+    Keep,
+    #[default]
+    SuppressLeading,
+    SuppressTrailing,
+}
+
+impl Grid {
+    pub const ALL: [Self; 6] = [
+        Self::Mm42,
+        Self::Mm43,
+        Self::Mm44,
+        Self::Inch23,
+        Self::Inch24,
+        Self::Inch25,
+    ];
+    pub fn digits(self) -> (usize, usize) {
+        match self {
+            Self::Mm42 => (4, 2),
+            Self::Mm43 => (4, 3),
+            Self::Mm44 => (4, 4),
+            Self::Inch23 => (2, 3),
+            Self::Inch24 => (2, 4),
+            Self::Inch25 => (2, 5),
+        }
+    }
+    pub fn units(self) -> &'static str {
+        if self.digits().0 == 4 { "mm" } else { "inch" }
+    }
+    pub fn precision(self) -> String {
+        let (a, b) = self.digits();
+        format!("{a}.{b}")
+    }
+    pub fn nm(self) -> i64 {
+        match self {
+            Self::Mm42 => 10000,
+            Self::Mm43 => 1000,
+            Self::Mm44 => 100,
+            Self::Inch23 => 25400,
+            Self::Inch24 => 2540,
+            Self::Inch25 => 254,
+        }
+    }
+}
+impl Registration {
+    pub fn reference(self) -> &'static str {
+        if self.absolute {
+            "absolute"
+        } else {
+            "relative"
+        }
+    }
+    pub fn valid(self) -> bool {
+        (!self.absolute || self.origin_nm == [0, 0])
+            && self
+                .origin_nm
+                .iter()
+                .all(|n| n.unsigned_abs() <= 1_000_000_000_000)
     }
 }
