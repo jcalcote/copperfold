@@ -310,6 +310,25 @@ impl Drawing {
         v
     }
     pub fn render(&self, s: &ProjectState, index: usize) -> Result<Page> {
+        self.render_sheet(s, index, None)
+    }
+    /// Only the editable canvas composites movable dimensions separately.
+    /// Print and export always receive a complete vector page.
+    pub fn editor_layers(
+        &self,
+        s: &ProjectState,
+        index: usize,
+    ) -> Result<(Page, BTreeMap<Id, resvg::tiny_skia::Pixmap>)> {
+        let mut labels = BTreeMap::new();
+        let background = self.render_sheet(s, index, Some(&mut labels))?;
+        Ok((background, labels))
+    }
+    fn render_sheet(
+        &self,
+        s: &ProjectState,
+        index: usize,
+        labels: Option<&mut BTreeMap<Id, resvg::tiny_skia::Pixmap>>,
+    ) -> Result<Page> {
         self.check()?;
         let sh = self.sheets.get(index).context("No drawing sheet")?;
         let [w, h] = sh.size;
@@ -415,8 +434,16 @@ impl Drawing {
                 page.warnings.push(format!("{:?} — {e}", o.kind));
             }
             frames.annotation(o, &page.svg[start..], sh.size);
+            if labels.is_some()
+                && page
+                    .annotations
+                    .get(&o.id)
+                    .is_some_and(|a| a.linear.is_some())
+            {
+                page.svg.truncate(start);
+            }
         }
-        frames.check(&mut page)?;
+        frames.check(&mut page, labels)?;
         Ok(page.finish())
     }
     pub fn check(&self) -> Result<()> {

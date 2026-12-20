@@ -53,6 +53,7 @@ pub(super) struct Editor {
 }
 #[derive(Clone)]
 struct Preview {
+    labels: Arc<rendering::Labels>,
     board_extents: Arc<std::collections::HashMap<eda_model::Id, [[f64; 2]; 2]>>,
     annotations: Arc<std::collections::HashMap<eda_model::Id, pubdoc::Annotation>>,
     texture: egui::TextureHandle,
@@ -476,6 +477,7 @@ impl Editor {
         let content = match self.mode {
             Mode::Board => Content::Board(&self.book.board),
             Mode::Schematic => Content::Schematic(&view),
+            Mode::Drawing if self.editable => Content::Editor(&self.book.documents[self.doc]),
             Mode::Drawing => Content::Drawing(&self.book.documents[self.doc]),
         };
         let Some(c) = self.renderer.show(
@@ -507,6 +509,59 @@ impl Editor {
                         .sense(egui::Sense::click_and_drag()),
                 );
                 if self.editable {
+                    let screen = |[x, y]: [f64; 2]| r.rect.min + egui::vec2(x as f32, y as f32) * z;
+                    if let (Some([x, y]), Some(index)) = (self.drag, self.selected)
+                        && let Some(delta) = ui.input(|i| {
+                            i.pointer
+                                .interact_pos()
+                                .zip(i.pointer.press_origin())
+                                .map(|(a, b)| (a - b) / z)
+                        })
+                        && let Some(o) = self.book.documents[self.doc].sheets[self.index]
+                            .items
+                            .get_mut(index)
+                    {
+                        o.at = [x + delta.x as f64, y + delta.y as f64];
+                    }
+                    // Composite the current label and strokes over the static sheet.
+                    // No SVG parsing or document regeneration on pointer motion.
+                    if !c.labels.is_empty() {
+                        let sh = &self.book.documents[self.doc].sheets[self.index];
+                        let painter = ui.painter_at(r.rect);
+                        for (i, o) in sh.items.iter().enumerate() {
+                            let Some(texture) = c.labels.get(&o.id) else {
+                                continue;
+                            };
+                            let a = &c.annotations[&o.id];
+                            let Some(linear) = a.linear else {
+                                continue;
+                            };
+                            let selected = Some(i) == self.selected;
+                            let shift = if selected && let Some(start) = self.drag {
+                                screen(o.at) - screen(start)
+                            } else {
+                                Vec2::ZERO
+                            };
+                            let stroke = if selected {
+                                egui::Stroke::new(1.6, Color32::from_rgb(16, 133, 210))
+                            } else {
+                                egui::Stroke::new(
+                                    (0.18 * z).max(0.7),
+                                    Color32::from_rgb(28, 85, 113),
+                                )
+                            };
+                            for segment in linear.strokes(o.at) {
+                                painter.line_segment(segment.map(screen), stroke);
+                            }
+                            let [min, max] = a.bounds.map(screen);
+                            painter.image(
+                                texture.id(),
+                                Rect::from_min_max(min, max).translate(shift),
+                                Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.)),
+                                Color32::WHITE,
+                            );
+                        }
+                    }
                     let right = r.dragged_by(egui::PointerButton::Secondary);
                     let zoom_drag = r.dragged_by(egui::PointerButton::Middle)
                         || right && ui.input(|i| i.modifiers.ctrl);
@@ -581,7 +636,6 @@ impl Editor {
                         }
                         self.pick = None;
                     }
-                    let screen = |[x, y]: [f64; 2]| r.rect.min + egui::vec2(x as f32, y as f32) * z;
                     let rect = |o: &Object| {
                         if let Some(a) = c.annotations.get(&o.id) {
                             let [min, max] = a.bounds.map(screen);
@@ -631,22 +685,9 @@ impl Editor {
                         }
                     }
                     if let Some(o) = self.selected.and_then(|i| sh.items.get_mut(i)) {
-                        if let Some([x, y]) = self.drag {
-                            let delta = ui
-                                .input(|i| {
-                                    i.pointer
-                                        .interact_pos()
-                                        .zip(i.pointer.press_origin())
-                                        .map(|(a, b)| a - b)
-                                })
-                                .unwrap_or_default()
-                                / z;
-                            if r.dragged() {
-                                o.at = [x + delta.x as f64, y + delta.y as f64];
-                            }
-                        }
                         let stroke = egui::Stroke::new(1.6, Color32::from_rgb(16, 133, 210));
                         if let Some(a) = c.annotations.get(&o.id)
+                            && !c.labels.contains_key(&o.id)
                             && self.drag.is_none()
                         {
                             for line in &a.lines {

@@ -125,7 +125,11 @@ impl Frames {
         self.annotations.insert(self.limits.len(), o.id);
         self.add(svg, [0., 0.], size, format!("{:?} at {:?}", o.kind, o.at));
     }
-    pub fn check(self, page: &mut Page) -> Result<()> {
+    pub fn check(
+        self,
+        page: &mut Page,
+        mut labels: Option<&mut std::collections::BTreeMap<Id, resvg::tiny_skia::Pixmap>>,
+    ) -> Result<()> {
         if self.limits.is_empty() {
             return Ok(());
         }
@@ -145,14 +149,33 @@ impl Frames {
             if let Some(&id) = self.annotations.get(&i) {
                 // The last child is the label (including its rotation), or the
                 // label group for balloons and center marks.
-                let label = match node {
-                    usvg::Node::Group(g) => g
-                        .children()
-                        .last()
-                        .map_or(b, |child| child.abs_bounding_box()),
-                    _ => b,
+                let child = match node {
+                    usvg::Node::Group(g) => g.children().last().unwrap_or(node),
+                    _ => node,
                 };
-                page.annotations.entry(id).or_default().bounds = [
+                let label = child.abs_bounding_box();
+                let annotation = page.annotations.entry(id).or_default();
+                if annotation.linear.is_some()
+                    && let Some(images) = labels.as_deref_mut()
+                {
+                    // Rasterize just the shaped label once, including any rotation.
+                    // Bound the longest side even for out-of-frame user suffixes.
+                    use resvg::tiny_skia::{Pixmap, Transform};
+                    let scale = 16_f32.min(2048. / label.width().max(label.height()));
+                    let mut image = Pixmap::new(
+                        (label.width() * scale).ceil() as u32,
+                        (label.height() * scale).ceil() as u32,
+                    )
+                    .context("Invalid dimension label")?;
+                    resvg::render_node(
+                        child,
+                        Transform::from_scale(scale, scale),
+                        &mut image.as_mut(),
+                    )
+                    .context("Empty dimension label")?;
+                    images.insert(id, image);
+                }
+                annotation.bounds = [
                     [label.left() as f64, label.top() as f64],
                     [label.right() as f64, label.bottom() as f64],
                 ];

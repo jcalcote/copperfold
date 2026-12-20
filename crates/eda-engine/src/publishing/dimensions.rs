@@ -269,6 +269,37 @@ impl Feature {
             .then_some(q)
     }
 }
+/// Project the fixed references onto the dimension line through the label.
+/// Used both during pointer motion and for the final printed strokes.
+#[derive(Clone, Copy)]
+pub struct Linear {
+    anchors: [XY; 2],
+    normal: XY,
+}
+impl Linear {
+    fn new(kind: Kind, a: XY, d: XY) -> Self {
+        let length = (d[0] - a[0]).hypot(d[1] - a[1]);
+        let normal = match kind {
+            Kind::Horizontal => [0., 1.],
+            Kind::Vertical => [1., 0.],
+            _ => [(a[1] - d[1]) / length, (d[0] - a[0]) / length],
+        };
+        Self {
+            anchors: [a, d],
+            normal,
+        }
+    }
+    pub fn strokes(self, at: XY) -> [[XY; 2]; 5] {
+        let [a, d] = self.anchors;
+        let [nx, ny] = self.normal;
+        let [q, r] = self.anchors.map(|[x, y]| {
+            let offset = nx * (at[0] - x) + ny * (at[1] - y);
+            [x + nx * offset, y + ny * offset]
+        });
+        let tick = |[x, y]: XY| [[x - 0.9, y + 0.9], [x + 0.9, y - 0.9]];
+        [[a, q], [d, r], [q, r], tick(q), tick(r)]
+    }
+}
 pub(super) fn draw(
     p: &mut Page,
     s: &ProjectState,
@@ -387,23 +418,17 @@ pub(super) fn draw(
                     format!("X {dx:.3}   Y {dy:.3}")
                 }
                 _ => {
-                    let (q, r, v) = match o.kind {
-                        Horizontal => ([a[0], y], [d[0], y], dx.abs()),
-                        Vertical => ([x, a[1]], [x, d[1]], dy.abs()),
-                        _ => {
-                            let n = [(a[1] - d[1]) / (len * z), (d[0] - a[0]) / (len * z)];
-                            let offset = n[0] * (x - a[0]) + n[1] * (y - a[1]);
-                            let project = |pt: XY| [pt[0] + n[0] * offset, pt[1] + n[1] * offset];
-                            (project(a), project(d), len)
-                        }
+                    let v = match o.kind {
+                        Horizontal => dx.abs(),
+                        Vertical => dy.abs(),
+                        _ => len,
                     };
                     ensure!(v > 0.000001, "Dimension has zero length");
-                    line(p, a, q);
-                    line(p, d, r);
-                    line(p, q, r);
-                    for [u, v] in [q, r] {
-                        line(p, [u - 0.9, v + 0.9], [u + 0.9, v - 0.9]);
+                    let geometry = Linear::new(o.kind, a, d);
+                    for [start, end] in geometry.strokes(o.at) {
+                        line(p, start, end);
                     }
+                    p.annotations.entry(o.id).or_default().linear = Some(geometry);
                     format!("{v:.3}")
                 }
             }

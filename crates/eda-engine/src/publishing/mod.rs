@@ -10,7 +10,7 @@ pub use drawings::*;
 mod dimensions;
 mod drills;
 mod tables;
-pub use dimensions::{Feature, features};
+pub use dimensions::{Feature, Linear, features};
 mod views;
 pub use pdf::{pdf, preview};
 const MM: f64 = 0.00000254;
@@ -99,6 +99,7 @@ impl Print {
 /// Page-space interaction geometry derived from this exact render, never serialized.
 #[derive(Default, Clone)]
 pub struct Annotation {
+    pub linear: Option<Linear>,
     pub bounds: [XY; 2],
     pub lines: Vec<[XY; 2]>,
 }

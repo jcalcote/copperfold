@@ -39,13 +39,16 @@ pub(super) enum Content<'a> {
     Board(&'a Print),
     Schematic(&'a Print),
     Drawing(&'a Drawing),
+    Editor(&'a Drawing),
 }
-type PageTask = Box<dyn FnOnce(&ProjectState) -> Result<Page> + Send>;
+pub(super) type Labels = std::collections::BTreeMap<eda_model::Id, egui::TextureHandle>;
+type PageTask = Box<dyn FnOnce(&ProjectState) -> Result<(Page, Labels)> + Send>;
 impl Content<'_> {
     fn key(&self) -> Vec<u8> {
         match self {
             Self::Board(p) => serde_json::to_vec(&(0, p)),
             Self::Schematic(p) => serde_json::to_vec(&(1, p)),
+            Self::Editor(d) => serde_json::to_vec(&(3, d)),
             Self::Drawing(d) => serde_json::to_vec(&(2, d)),
         }
         .expect("serializable page settings")
@@ -55,7 +58,7 @@ impl Content<'_> {
             Self::Board(_) => 1,
             Self::Schematic(p) if p.sheets.is_empty() => s.schematic.sheets.len(),
             Self::Schematic(p) => p.sheets.len(),
-            Self::Drawing(d) => d.sheets.len(),
+            Self::Editor(d) | Self::Drawing(d) => d.sheets.len(),
         }
     }
     fn start(
@@ -66,29 +69,52 @@ impl Content<'_> {
         ctx: egui::Context,
     ) -> Job<Rendered> {
         let render: PageTask = match *self {
+            Self::Editor(d) => {
+                let d = d.clone();
+                let ctx = ctx.clone();
+                Box::new(move |s| {
+                    let (page, images) = d.editor_layers(s, index)?;
+                    let labels = images
+                        .into_iter()
+                        .map(|(id, image)| {
+                            let img = egui::ColorImage::from_rgba_premultiplied(
+                                [image.width() as usize, image.height() as usize],
+                                image.data(),
+                            );
+                            (
+                                id,
+                                ctx.load_texture("dimension", img, egui::TextureOptions::LINEAR),
+                            )
+                        })
+                        .collect();
+                    Ok((page, labels))
+                })
+            }
             Self::Drawing(d) => {
                 let d = d.clone();
-                Box::new(move |s| d.render(s, index))
+                Box::new(move |s| Ok((d.render(s, index)?, Labels::new())))
             }
             Self::Board(p) => {
                 let p = p.clone();
                 Box::new(move |s| {
                     pubdoc::pages(s, "pcb", &p)?
                         .pop()
+                        .map(|page| (page, Labels::new()))
                         .ok_or_else(|| anyhow::anyhow!("No PCB page"))
                 })
             }
             Self::Schematic(p) => {
                 let p = p.clone();
-                Box::new(move |s| pubdoc::schematic_page(s, &p, index))
+                Box::new(move |s| Ok((pubdoc::schematic_page(s, &p, index)?, Labels::new())))
             }
         };
         Job::start(move || {
-            let page = render(&s)?;
+            let (page, labels) = render(&s)?;
             let (w, h, data) = pubdoc::preview(&page, 2150)?;
             let img = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &data);
             let texture = ctx.load_texture("paper", img, egui::TextureOptions::LINEAR);
             let preview = Preview {
+                labels: Arc::new(labels),
                 board_extents: Arc::new(page.board_extents),
                 annotations: Arc::new(page.annotations),
                 texture,
@@ -175,7 +201,7 @@ impl Renderer {
                 job: content.start(
                     s.clone(),
                     next,
-                    features.is_none() && matches!(content, Content::Drawing(_)),
+                    features.is_none() && matches!(content, Content::Editor(_)),
                     ui.ctx().clone(),
                 ),
             });

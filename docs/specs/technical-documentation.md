@@ -64,3 +64,9 @@ Show page number, total and a spinner on a cache miss. All three modes use an im
 2026-12-19 · [Draftsman shortcuts](https://www.altium.com/documentation/altium-designer/shortcut-keys/draftsman-editor) and [graphical editing](https://www.altium.com/documentation/altium-designer/draftsman/placement-editing-techniques). Hold the mouse wheel and drag up to zoom in or down to zoom out. Ctrl+right drag also zooms. Plain right drag pans. The page zoom range remains Fit through 4×. Navigation changes no printed geometry.
 
 Copperfold uses the visible board bounds with two screen pixels of padding for selection of assembly, fabrication, profile and drill views. Properties retains the layout frame size and position for centering and Fit calculations. Detail uses its visible crop frame. Selection geometry and padding are Copperfold choices.
+
+### Live linear dimension movement
+
+DOC-004 · 2026-12-19 · [Altium linear dimension editing](https://www.altium.com/documentation/altium-designer/draftsman/dimensioning-tolerances). Drag the number to reposition a horizontal, vertical or aligned dimension. The two reference points remain fixed. Each extension follows the dimension line to its tick mark as the pointer moves. Motion along the dimension line shifts only the number. Escape restores the previous position. Release retains the previewed position.
+
+The editor renders the sheet background and shaped labels on the worker, then projects the five strokes from the original references at each pointer position. The editor and final vector output share that projection. The background alone is for editor compositing only. Print preview and PDF always use the complete vector page. Releasing an edit still refreshes the page in the background.

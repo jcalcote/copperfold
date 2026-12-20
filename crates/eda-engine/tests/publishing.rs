@@ -493,3 +493,43 @@ fn selection_uses_board_extent_inside_layout_frame() {
         assert!((right + x - 140.).abs() < 0.001 && (bottom + y - 100.).abs() < 0.001);
     }
 }
+
+#[test]
+fn rubber_band_keeps_references_and_matches_printed_geometry() {
+    let s = routed();
+    let mut d = Drawing::new(&s, "Drag");
+    let view = Object::new(Kind::Profile, [35., 35.]);
+    let view_id = view.id;
+    d.sheets[0].items.push(view);
+    for kind in [Kind::Horizontal, Kind::Vertical, Kind::Aligned] {
+        let mut o = Object::new(kind, [100., 90.]);
+        o.view = Some(view_id);
+        o.anchors = vec!["TL".into(), "BR".into()];
+        o.text = "dim-test".into();
+        let id = o.id;
+        d.sheets[0].items.push(o);
+        let (base, labels) = d.editor_layers(&s, 0).unwrap();
+        assert!(!base.svg.contains("dim-test"));
+        assert!(labels[&id].pixels().iter().any(|p| p.alpha() > 0));
+        let a = &base.annotations[&id];
+        let drag = a.linear.unwrap();
+        assert_eq!(drag.strokes([100., 90.]).as_slice(), a.lines);
+        for at in [[19., 20.], [215., 166.], [100., 90.]] {
+            let live = drag.strokes(at);
+            assert_eq!(live[0][0], a.lines[0][0]);
+            assert_eq!(live[1][0], a.lines[1][0]);
+            assert_eq!(live[2], [live[0][1], live[1][1]]);
+            if kind == Kind::Vertical {
+                assert_eq!(live[2][0][0], at[0]);
+            }
+            if kind == Kind::Horizontal {
+                assert_eq!(live[2][0][1], at[1]);
+            }
+            d.sheets[0].items.last_mut().unwrap().at = at;
+            let output = d.render(&s, 0).unwrap();
+            assert!(output.svg.contains("dim-test"));
+            assert_eq!(live.as_slice(), output.annotations[&id].lines);
+        }
+        d.sheets[0].items.pop();
+    }
+}
