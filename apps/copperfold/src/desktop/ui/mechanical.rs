@@ -196,7 +196,14 @@ impl DesktopApp {
                 },
             );
             if let Some(p) = selected {
-                if ui.button("3D Body…").clicked() {
+                if let Some(m) =
+                    mech::linked(s, p.footprint).filter(|m| !m.additional_placements.is_empty())
+                {
+                    ui.label(format!(
+                        "{} STEP placements · edit in source footprint",
+                        1 + m.additional_placements.len()
+                    ));
+                } else if ui.button("3D Body…").clicked() {
                     v.editor = Some(BodyEditor::new(
                         p.footprint,
                         mech::linked(s, p.footprint).cloned(),

@@ -196,13 +196,13 @@ impl Package {
         }
     }
     fn model(&self, fp: &Node, part: &str, notices: &mut Vec<String>) -> Result<Option<StepModel>> {
-        let mut refs = fp.children("model");
-        let reference = refs.next();
-        ensure!(
-            refs.next().is_none(),
-            "multiple model associations unsupported"
-        );
-        let wanted = reference.map(|r| r.atom(1)).transpose()?.unwrap_or("");
+        let reference = fp.children("model").next();
+        let wanted = model_reference(fp)?.unwrap_or("");
+        let mut transforms = fp
+            .children("model")
+            .map(model_transform)
+            .collect::<Result<Vec<_>>>()?;
+        let count = transforms.len();
         let mut matches = self.files.iter().filter(|(file, _)| {
             let p = Path::new(file);
             let step = p
@@ -217,35 +217,110 @@ impl Package {
         });
         let Some((name, contents)) = matches.next() else {
             if reference.is_some() {
-                notices.push(format!(
-                    "Model reference outside this package or unavailable: {wanted}"
-                ));
+                let mut message =
+                    format!("Model reference outside this package or unavailable: {wanted}");
+                if count > 1 {
+                    message.push_str(&format!(" ({count} occurrences)"));
+                }
+                notices.push(message);
             }
             return Ok(None);
         };
         ensure!(matches.next().is_none(), "ambiguous STEP file");
-        let mut placement = String::new();
-        if let Some(model) = reference {
-            for tag in ["at", "offset", "scale", "rotate"] {
-                if let Some(n) = model.children(tag).next() {
-                    let xyz = n.one("xyz")?;
-                    placement.push_str(&format!(
-                        "({tag} (xyz {} {} {}))",
-                        xyz.atom(1)?,
-                        xyz.atom(2)?,
-                        xyz.atom(3)?
-                    ));
-                }
-            }
-        }
-        notices.push(format!("Retains STEP model {name}"));
-        Ok(Some(StepModel {
+        let placement = if transforms.is_empty() {
+            String::new()
+        } else {
+            transforms.remove(0)
+        };
+        let model = StepModel {
             name: name.clone(),
             contents: contents.clone(),
             placement,
-        }))
+            additional_placements: transforms,
+        };
+        if count > 1 {
+            crate::mechanical::decode(&model).context("Invalid repeated STEP model")?;
+            notices.push(format!("Retains {count} placements of STEP model {name}"));
+        } else {
+            notices.push(format!("Retains STEP model {name}"));
+        }
+        Ok(Some(model))
     }
 }
+pub(crate) fn model_reference(fp: &Node) -> Result<Option<&str>> {
+    let mut refs = fp.children("model");
+    let Some(first) = refs.next() else {
+        return Ok(None);
+    };
+    let name = first.atom(1)?;
+    let count = fp.children("model").count();
+    ensure!(
+        count <= crate::mechanical::MAX_PLACEMENTS,
+        "Too many STEP placements"
+    );
+    if count > 1 {
+        ensure!(
+            Path::new(name)
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("step") || e.eq_ignore_ascii_case("stp")),
+            "Repeated bodies require a STEP model"
+        );
+        for model in refs {
+            ensure!(
+                model.atom(1)? == name,
+                "Multiple distinct model references unsupported: {name} and {}",
+                model.atom(1)?
+            );
+        }
+        for model in fp.children("model") {
+            ensure!(
+                model
+                    .items()
+                    .iter()
+                    .skip(2)
+                    .all(|n| matches!(n.atom(0), Ok("at" | "offset" | "scale" | "rotate"))),
+                "Unsupported repeated model field for {name}"
+            );
+        }
+    }
+    Ok(Some(name))
+}
+
+fn model_transform(model: &Node) -> Result<String> {
+    let mut placement = String::new();
+    ensure!(
+        model.children("at").next().is_none() || model.children("offset").next().is_none(),
+        "Ambiguous STEP offset"
+    );
+    for tag in ["at", "offset", "scale", "rotate"] {
+        if model.children(tag).next().is_some() {
+            let n = model.one(tag)?;
+            let xyz = n.one("xyz")?;
+            ensure!(
+                n.items().len() == 2 && xyz.items().len() == 4,
+                "Invalid STEP {tag}"
+            );
+            let coordinate = |index| -> Result<f64> {
+                let value = xyz
+                    .atom(index)?
+                    .parse::<f64>()
+                    .with_context(|| format!("Invalid STEP {tag} coordinate"))?;
+                ensure!(value.is_finite(), "Nonfinite STEP {tag} coordinate");
+                Ok(value)
+            };
+            placement.push_str(&format!(
+                "({tag} (xyz {} {} {}))",
+                coordinate(1)?,
+                coordinate(2)?,
+                coordinate(3)?
+            ));
+        }
+    }
+    crate::mechanical::Placement::parse(&placement)?;
+    Ok(placement)
+}
+
 impl LibrarySource for Package {
     fn simulation_models(&self, key: &str) -> Result<Vec<spice::SpiceAsset>> {
         let selected = serde_json::from_str::<[String; 2]>(key).ok();

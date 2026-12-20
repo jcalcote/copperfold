@@ -384,11 +384,8 @@ fn build(s: &ProjectState, mut probes: Option<&mut Vec<Probe>>) -> Vec<Island> {
                 spacing(r.net, phys::REGION) + r.width as f64 / 2.,
             ));
         }
-        for h in &geometry::nonplated_holes(s) {
-            cuts.push(vec![envelope(
-                Shape::Circle(h.position.into(), h.diameter as f64 / 2.),
-                rules.drill_copper_clearance as f64,
-            )]);
+        for h in &geometry::bore_obstacles(s, rules.drill_copper_clearance) {
+            cuts.push(vec![envelope(h.shape, h.required as f64)]);
         }
         for c in all.iter().filter(|c| c.layers & bit != 0) {
             let gap = spacing(

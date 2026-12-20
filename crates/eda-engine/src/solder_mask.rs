@@ -49,6 +49,7 @@ pub fn openings(
         .map(|h| (h, None));
     for (hole, margin) in crate::geometry::footprint_bores(state)
         .into_iter()
+        .map(|(hole, margin, _)| (hole, margin))
         .chain(mounting)
     {
         let radius = hole.diameter as f64 / 2. + margin.unwrap_or(expansion) as f64;

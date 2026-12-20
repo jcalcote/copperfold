@@ -1695,3 +1695,4 @@ DOC-001 · 2026-12-19 · [Printed Data, General tab](https://www.altium.com/docu
 Linux X11 · [Altium references and derived wizard journey](cm5-import.md) · [design and interaction results](../verification/cm5-import.md). Unlisted gestures and other platforms unverified. Partial until whole-project qualification.
 
 - [C1](cm5-c1.md) · J11. File → Import Wizard, preview, cancel, finish, PCB reopen. NPTH, mask, through-pad stencil and slot outputs checked separately. Arbitrary mask stacks deferred to 0.13.0.
+- [C2](cm5-c2.md) · Module1. File → Import Wizard, review, cancel, repeat and finish. Local clearance checked separately from drilled size and mask. Native package lengths, repeated STEP placements and export verified on disposable examples. Explicit missing-model notice on the public board. Multiple distinct assets and per-body editing deferred to 0.13.0.

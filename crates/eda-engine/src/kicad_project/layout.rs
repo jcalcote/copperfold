@@ -197,6 +197,12 @@ pub fn convert_project(path: &Path) -> Result<(ProjectState, Conversion)> {
                 && xy(pad.one("at")?)? == Point::default()
             {
                 ensure!(
+                    [pad, fp]
+                        .iter()
+                        .all(|n| n.children("clearance").next().is_none()),
+                    "Standalone mounting hole {name} has unsupported local clearance"
+                );
+                ensure!(
                     pad.one("drill")?.items().len() == 2,
                     "Mounting hole requires a single round drill diameter"
                 );

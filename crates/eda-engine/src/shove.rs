@@ -481,7 +481,7 @@ pub(crate) fn settle_route(
     {
         return Err(EngineError::SlideBlocked("PCB keepout"));
     }
-    let holes = crate::geometry::nonplated_holes(state);
+    let holes = crate::geometry::bore_obstacles(state, solver.rules.drill_copper_clearance);
     for part in all.iter().filter(|s| new_ids.contains(&s.object_id)) {
         let (inside, gap) = board_distance(part.shape, &outline);
         let gap = gap.min(crate::board_shape::cut_gap(state, part.shape));
@@ -509,12 +509,10 @@ pub(crate) fn settle_route(
                 return Err(PINNED);
             }
         }
-        if holes.iter().any(|h| {
-            separation(
-                Shape::Circle(h.position.into(), h.diameter as f64 / 2.),
-                part.shape,
-            ) < solver.rules.drill_copper_clearance as f64
-        }) {
+        if holes
+            .iter()
+            .any(|h| separation(h.shape, part.shape) < h.required as f64)
+        {
             return Err(EngineError::SlideBlocked("Mounting hole clearance"));
         }
     }

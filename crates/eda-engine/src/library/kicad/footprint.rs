@@ -9,6 +9,46 @@ use eda_model::{
     schematic::{CopperRegion, FootprintDetails, LegendLine, PlatedSlot, SymbolStroke},
 };
 
+// Timing pins use integer micrometres. Avoid rounding through native board units.
+fn package_um(node: &Node) -> Result<Option<u32>> {
+    if node.children("die_length").next().is_none() {
+        return Ok(None);
+    }
+    let field = node.one("die_length")?;
+    ensure!(field.items().len() == 2, "invalid die_length");
+    let raw = field.atom(1)?;
+    let (whole, fraction) = raw.split_once('.').unwrap_or((raw, ""));
+    let digits = whole.strip_prefix('+').unwrap_or(whole);
+    ensure!(
+        (!digits.is_empty() || !fraction.is_empty())
+            && digits
+                .bytes()
+                .chain(fraction.bytes())
+                .all(|b| b.is_ascii_digit()),
+        "invalid die_length {raw}"
+    );
+    let fraction = fraction.trim_end_matches('0');
+    ensure!(fraction.len() <= 3, "sub-micrometre die_length {raw}");
+    let length = format!("{digits}{fraction:0<3}")
+        .parse::<u32>()
+        .context("die_length overflow")?;
+    Ok(Some(length))
+}
+
+fn clearance(node: &Node) -> Result<Option<i64>> {
+    let Some(value) = margin(node, "clearance")? else {
+        return Ok(None);
+    };
+    let raw = node.value("clearance")?;
+    // A positive sub-unit value must never turn into an explicit zero.
+    let mantissa = raw.split(['e', 'E']).next().unwrap_or_default();
+    ensure!(
+        value > 0 || (value == 0 && !mantissa.bytes().any(|b| matches!(b, b'1'..=b'9'))),
+        "negative or unrepresentable clearance {raw}"
+    );
+    Ok(Some(value))
+}
+
 fn margin(node: &Node, name: &str) -> Result<Option<i64>> {
     if node.children(name).next().is_none() {
         return Ok(None);
@@ -213,6 +253,7 @@ fn pad(node: &Node, owner: &str, notices: &mut Vec<String>) -> Result<FootprintP
                     | "solder_paste_margin"
                     | "zone_connect"
                     | "thermal_bridge_angle"
+                    | "die_length"
                     | "clearance"
                     | "uuid"
                     | "tstamp"
@@ -301,6 +342,7 @@ fn pad(node: &Node, owner: &str, notices: &mut Vec<String>) -> Result<FootprintP
         .transpose()?;
     ensure!(clearance.is_none_or(|c| c >= 0), "negative pad clearance");
     Ok(FootprintPad {
+        package_um: package_um(node)?,
         clearance,
         paste_expansion: margin(node, "solder_paste_margin")?,
         zone_connect,
@@ -638,15 +680,12 @@ pub(super) fn footprint(fp: &Node, owner: &str, notices: &mut Vec<String>) -> Re
     let mut keepouts = Vec::new();
     let mut holes = Vec::new();
     ensure!(fp.value("layer")? == "F.Cu", "unsupported footprint side");
-    let local_clearance = fp
-        .children("clearance")
-        .next()
-        .map(|n| mm(n.atom(1)?))
-        .transpose()?;
-    ensure!(
-        local_clearance.is_none_or(|c| c >= 0),
-        "negative footprint clearance"
-    );
+    let local_clearance = clearance(fp)?;
+    let version = fp
+        .value("version")
+        .ok()
+        .and_then(|v| v.parse::<u32>().ok())
+        .filter(|v| *v >= 10000000);
     let paste_margin = margin(fp, "solder_paste_margin")?;
     let mut occurrences = std::collections::HashMap::<String, usize>::new();
     let mask_margin = margin(fp, "solder_mask_margin")?;
@@ -707,6 +746,7 @@ pub(super) fn footprint(fp: &Node, owner: &str, notices: &mut Vec<String>) -> Re
                                 | "drill"
                                 | "uuid"
                                 | "tstamp"
+                                | "clearance"
                                 | "solder_mask_margin"
                         ),
                         "unsupported nonplated hole field {}",
@@ -745,7 +785,26 @@ pub(super) fn footprint(fp: &Node, owner: &str, notices: &mut Vec<String>) -> Re
                     (1..=i64::from(i32::MAX)).contains(&opening),
                     "nonplated hole solder_mask_margin closes the opening or exceeds the library size limit"
                 );
+                let clearance = match clearance(node)? {
+                    Some(0) if version.is_none_or(|v| v < 20241229) => {
+                        if version.is_none() && local_clearance.unwrap_or_default() > 0 {
+                            notice(
+                                notices,
+                                "Unknown KiCad version. Explicit zero nonplated hole clearance conservatively inherits footprint clearance.",
+                            );
+                        }
+                        local_clearance
+                    }
+                    v => v.or(local_clearance),
+                };
+                if clearance.unwrap_or_default() > 0 {
+                    notice(
+                        notices,
+                        "Nonplated hole clearance uses the larger of the local minimum and native drill-to-copper rule on all copper layers.",
+                    );
+                }
                 holes.push(eda_model::schematic::FootprintHole {
+                    clearance,
                     position: coord(at)?,
                     diameter,
                     mask_expansion,

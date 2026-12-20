@@ -283,9 +283,13 @@ pub fn review(state: &ProjectState, component: Option<Id>, spec: &Spec) -> Resul
     if limit == 0. {
         out.unknown.push("No board height limit configured".into());
     }
-    let (_, model, placement) = crate::mechanical::footprint_model(state, &fp)?;
+    let (_, model, placements) = crate::mechanical::footprint_model(state, &fp)?;
     let vertices = || model.solids.iter().flatten().flatten().copied();
-    let h = crate::mechanical::bounds(vertices().map(|v| placement.apply(v)))[1][2];
+    let h = crate::mechanical::bounds(
+        placements
+            .iter()
+            .flat_map(|p| vertices().map(move |v| p.apply(v))),
+    )[1][2];
     if let Some(m) = crate::mechanical::linked(state, fp.id) {
         out.changes.push(format!(
             "Attached STEP {} takes precedence for board checks",
@@ -414,12 +418,18 @@ pub fn review(state: &ProjectState, component: Option<Id>, spec: &Spec) -> Resul
             use crate::mechanical;
             let scene = mechanical::Scene::build(state, None)?;
             let [thickness, _, gap] = scene.rules;
-            let proposed =
-                mechanical::bounds(vertices().map(|v| placement.mounted(board, thickness, v)));
+            let proposed = placements
+                .iter()
+                .map(|p| mechanical::bounds(vertices().map(|v| p.mounted(board, thickness, v))))
+                .collect::<Vec<_>>();
             let mut missing = 0;
             for other in scene.parts.iter().filter(|o| o.fitted && o.id != board.id) {
-                if let Some(bounds) = other.bounds {
-                    if mechanical::possible_conflict(bounds, proposed, gap) {
+                if other.bounds.is_some() {
+                    if other.occurrences.iter().any(|&a| {
+                        proposed
+                            .iter()
+                            .any(|&b| mechanical::possible_conflict(a, b, gap))
+                    }) {
                         out.mechanical.push(format!(
                             "{} / {} possible clearance conflict",
                             board.designator, other.name

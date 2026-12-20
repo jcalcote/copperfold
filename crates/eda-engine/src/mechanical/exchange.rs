@@ -288,20 +288,22 @@ impl Scene {
                 .find(|c| c.id == part.id)
                 .context("Refresh 3D view before export")?;
             if let Some(m) = linked(s, c.footprint_id) {
-                let p = Placement::parse(&m.placement)?;
-                if p.scale == [1.; 3]
+                let placements = placements(m)?;
+                if placements.iter().all(|p| p.scale == [1.; 3])
                     && let Some(child) = *cache
                         .entry(c.footprint_id)
                         .or_insert_with(|| w.embed(&m.contents))
                 {
-                    let at = |v| p.mounted(c, self.rules[0], v);
-                    let o = at([0.; 3]);
-                    let dir = |v| {
-                        let a = at(v);
-                        std::array::from_fn(|i| a[i] - o[i])
-                    };
-                    let axis = w.axis(o, dir([1., 0., 0.]), dir([0., 0., 1.]));
-                    w.place(root, child, &part.name, axis);
+                    for p in placements {
+                        let at = |v| p.mounted(c, self.rules[0], v);
+                        let o = at([0.; 3]);
+                        let dir = |v| {
+                            let a = at(v);
+                            std::array::from_fn(|i| a[i] - o[i])
+                        };
+                        let axis = w.axis(o, dir([1., 0., 0.]), dir([0., 0., 1.]));
+                        w.place(root, child, &part.name, axis);
+                    }
                     continue;
                 }
             }

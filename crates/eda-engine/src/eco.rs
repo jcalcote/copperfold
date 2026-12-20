@@ -817,6 +817,27 @@ pub fn validate_rows(proposal: &EcoProposal, enabled: &[Id]) -> Vec<RowCheck> {
         .collect()
 }
 
+fn seed_lengths(state: &mut ProjectState, footprint: Id, pads: &[PcbPad]) {
+    let Some(fp) = state
+        .footprints
+        .footprints
+        .iter()
+        .find(|f| f.id == footprint)
+    else {
+        return;
+    };
+    let lengths: HashMap<_, _> = fp
+        .pads
+        .iter()
+        .filter_map(|p| Some((p.id, p.package_um.filter(|v| *v > 0)?)))
+        .collect();
+    for pad in pads {
+        if let Some(&length) = lengths.get(&pad.footprint_pad_id) {
+            state.pcb.board.timing.pins.entry(pad.id).or_insert(length);
+        }
+    }
+}
+
 pub fn execute(state: &mut ProjectState, proposal: &EcoProposal, enabled: &[Id]) -> EcoExecution {
     let mut executed = Vec::new();
     let mut pending = Vec::new();
@@ -828,6 +849,7 @@ pub fn execute(state: &mut ProjectState, proposal: &EcoProposal, enabled: &[Id])
         match &row.operation {
             EcoOperation::AddComponent { component, pads } => {
                 state.pcb.components.push(component.clone());
+                seed_lengths(state, component.footprint_id, pads);
                 state.pcb.pads.extend(pads.iter().cloned());
             }
             EcoOperation::UpdateDesignator {
@@ -858,6 +880,10 @@ pub fn execute(state: &mut ProjectState, proposal: &EcoProposal, enabled: &[Id])
                 {
                     component.footprint_id = *footprint_id;
                 }
+                state.pcb.board.timing.pins.retain(|id, _| {
+                    !affected_pad_ids.contains(id) || pads.iter().any(|p| p.id == *id)
+                });
+                seed_lengths(state, *footprint_id, pads);
                 state
                     .pcb
                     .pads
@@ -904,6 +930,12 @@ pub fn execute(state: &mut ProjectState, proposal: &EcoProposal, enabled: &[Id])
                 for net in &mut state.pcb.nets {
                     net.member_pad_ids.retain(|id| !removed.contains(id));
                 }
+                state
+                    .pcb
+                    .board
+                    .timing
+                    .pins
+                    .retain(|id, _| !removed.contains(id));
             }
             EcoOperation::RemoveNet { net_id } => {
                 state.pcb.nets.retain(|net| net.id != *net_id);

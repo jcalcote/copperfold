@@ -1519,3 +1519,64 @@ fn placed_custom_copper_slots_and_filled_marks_survive_native_reopen() {
         );
     }
 }
+
+#[test]
+fn library_bores_follow_source_version_and_survive_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("package");
+    copy_tree(
+        &fixture_path().with_file_name("copperfold-kicad-sample"),
+        &src,
+    );
+    let path = src.join("CF-AXIAL.kicad_mod");
+    let template = fs::read_to_string(&path).unwrap();
+    for (i, version) in ["(version 20241229)", "(version 20240108)", ""]
+        .iter()
+        .enumerate()
+    {
+        let fields = format!(
+            r#"{version}(clearance 1.7)
+          (pad "" np_thru_hole circle (at 4 4)(size 1 1)(drill 1)(layers "*.Cu" "*.Mask"))
+          (pad "" np_thru_hole circle (at 5 5)(size 1 1)(drill 1)(layers "*.Cu" "*.Mask")(clearance 0))"#
+        );
+        fs::write(
+            &path,
+            template
+                .replacen("(pad", &format!("{fields}(pad"), 1)
+                .replace("(at 2 1)", "(at 2 1)(die_length 0.010)"),
+        )
+        .unwrap();
+        let part = open_source("kicad", src.to_str().unwrap())
+            .unwrap()
+            .resolve("CF-D2")
+            .unwrap();
+        assert_eq!(
+            part.notices
+                .iter()
+                .any(|n| n.contains("conservatively inherits")),
+            i == 2
+        );
+        let mut engine = Engine::new(fixture::empty_project("Bores"));
+        engine.execute(engine.revision(), import(&part)).unwrap();
+        let folder = dir.path().join(format!("native{i}"));
+        fs::create_dir(&folder).unwrap();
+        let file = folder.join("package.edaproj");
+        eda_format::project_io::save_all(&file, engine.snapshot()).unwrap();
+        let s = eda_format::project_io::load_project(&file).unwrap();
+        let fp = s
+            .footprints
+            .footprints
+            .iter()
+            .find(|f| f.id == part.footprint.id)
+            .unwrap();
+        assert_eq!(fp.holes[0].clearance, Some(mm("1.7")));
+        assert_eq!(
+            fp.holes[1].clearance,
+            Some(if i == 0 { 0 } else { mm("1.7") })
+        );
+        assert_eq!(
+            fp.pads.iter().find(|p| p.number == "K").unwrap().package_um,
+            Some(10)
+        );
+    }
+}

@@ -604,6 +604,9 @@ pub struct StepModel {
     pub name: String,
     pub contents: String,
     pub placement: String,
+    /// Further occurrences of this same embedded asset, in source order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub additional_placements: Vec<String>,
 }
 
 pub type Rgb = [u8; 3];
@@ -870,6 +873,9 @@ impl ProcessWindow {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FootprintHole {
+    /// Local minimum distance from bore edge to copper, in native units.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clearance: Option<i64>,
     pub position: Point,
     pub diameter: i64,
     pub mask_expansion: Option<i64>,
@@ -1138,7 +1144,11 @@ impl Footprint {
             .iter()
             .all(|r| r.pad.is_none_or(|id| self.pads.iter().any(|p| p.id == id)))
             && self.process_windows.iter().all(ProcessWindow::valid)
-            && self.holes.iter().all(|h| h.diameter > 0)
+            && self.holes.iter().all(|h| {
+                h.diameter > 0
+                    && h.clearance
+                        .is_none_or(|v| (0..=i64::from(i32::MAX)).contains(&v))
+            })
             && self
                 .paste_artwork
                 .iter()
@@ -1185,6 +1195,9 @@ pub struct PadProcess {
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FootprintPad {
+    /// Package travel from pad to die, used to initialize placed timing pins.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub package_um: Option<u32>,
     /// Local minimum copper clearance in native units.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clearance: Option<i64>,

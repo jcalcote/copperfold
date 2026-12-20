@@ -108,15 +108,40 @@ pub fn placed_footprint_corners(
 /// Board holes and the round nonplated bores of placed footprints.
 pub fn nonplated_holes(state: &ProjectState) -> Vec<eda_model::pcb::MountingHole> {
     let mut holes = state.pcb.board.mounting_holes.clone();
-    for (hole, _) in footprint_bores(state) {
+    for (hole, _, _) in footprint_bores(state) {
         holes.push(hole);
     }
     holes
 }
 
-pub(crate) fn footprint_bores(
-    state: &ProjectState,
-) -> Vec<(eda_model::pcb::MountingHole, Option<i64>)> {
+pub(crate) struct Bore {
+    pub id: Id,
+    pub position: Point,
+    pub shape: Shape,
+    pub required: i64,
+}
+
+/// Keep physical drill geometry independent of its copper exclusion distance.
+pub(crate) fn bore_obstacles(state: &ProjectState, floor: i64) -> Vec<Bore> {
+    state
+        .pcb
+        .board
+        .mounting_holes
+        .iter()
+        .cloned()
+        .map(|h| (h, None, None))
+        .chain(footprint_bores(state))
+        .map(|(h, _, local)| Bore {
+            id: h.id,
+            position: h.position,
+            shape: Shape::Circle(h.position.into(), h.diameter as f64 / 2.),
+            required: local.map_or(floor, |gap| gap.max(floor)),
+        })
+        .collect()
+}
+
+type PlacedBore = (eda_model::pcb::MountingHole, Option<i64>, Option<i64>);
+pub(crate) fn footprint_bores(state: &ProjectState) -> Vec<PlacedBore> {
     use sha2::{Digest, Sha256};
     let definitions: HashMap<_, _> = state
         .footprints
@@ -148,6 +173,7 @@ pub(crate) fn footprint_bores(
                     diameter: h.diameter,
                 },
                 h.mask_expansion,
+                h.clearance,
             ));
         }
     }

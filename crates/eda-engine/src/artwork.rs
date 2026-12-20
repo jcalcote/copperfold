@@ -15,6 +15,28 @@ pub struct Region {
     pub width: i64,
     pub filled: bool,
 }
+impl Region {
+    pub(crate) fn edges(&self, points: &[P]) -> impl Iterator<Item = Shape> {
+        points
+            .iter()
+            .zip(points.iter().cycle().skip(1))
+            .take(if self.filled {
+                points.len()
+            } else {
+                points.len().saturating_sub(1)
+            })
+            .map(|(&a, &b)| Shape::Capsule(a, b, self.width as f64 / 2.))
+    }
+    pub(crate) fn distance(&self, points: &[P], shape: Shape) -> f64 {
+        if self.filled && crate::geometry::inside_polygon(shape.center().into(), points) {
+            0.
+        } else {
+            self.edges(points)
+                .map(|edge| crate::geometry::separation(edge, shape))
+                .fold(f64::INFINITY, f64::min)
+        }
+    }
+}
 pub fn placed(state: &ProjectState) -> Artwork {
     let mut out = Artwork::default();
     out.regions

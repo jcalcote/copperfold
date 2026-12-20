@@ -111,6 +111,7 @@ pub fn read(path: &Path) -> Result<StepModel> {
         "STEP exceeds 16 MiB"
     );
     Ok(StepModel {
+        additional_placements: vec![],
         name,
         contents: std::fs::read_to_string(path)?,
         placement: String::new(),
@@ -120,8 +121,27 @@ pub fn read(path: &Path) -> Result<StepModel> {
 pub struct Model {
     pub solids: Vec<Vec<Tri>>,
 }
+pub(crate) const MAX_PLACEMENTS: usize = 64;
+fn placements(m: &StepModel) -> Result<Vec<Placement>> {
+    ensure!(
+        m.additional_placements.len() < MAX_PLACEMENTS,
+        "Too many STEP placements"
+    );
+    std::iter::once(&m.placement)
+        .chain(&m.additional_placements)
+        .map(|p| Placement::parse(p))
+        .collect()
+}
 pub fn decode(m: &StepModel) -> Result<Arc<Model>> {
-    Placement::parse(&m.placement)?;
+    let count = placements(m)?.len();
+    let model = decode_asset(m)?;
+    ensure!(
+        model.solids.iter().map(Vec::len).sum::<usize>() <= 500000 / count,
+        "Repeated STEP bodies exceed mesh limit"
+    );
+    Ok(model)
+}
+fn decode_asset(m: &StepModel) -> Result<Arc<Model>> {
     ensure!(m.contents.len() <= 16 * 1024 * 1024, "STEP exceeds 16 MiB");
     use sha2::{Digest, Sha256};
     type Cache = Vec<([u8; 32], Arc<Model>)>;
@@ -215,6 +235,7 @@ pub struct Part {
     pub model: String,
     pub fitted: bool,
     pub bounds: Option<Bounds>,
+    pub(crate) occurrences: Vec<Bounds>,
 }
 pub struct Scene {
     contours: Vec<board::Area>,
@@ -271,16 +292,16 @@ pub fn linked(s: &ProjectState, fp: Id) -> Option<&StepModel> {
 pub(crate) fn footprint_model(
     s: &ProjectState,
     fp: &eda_model::Footprint,
-) -> Result<(String, Arc<Model>, Placement)> {
+) -> Result<(String, Arc<Model>, Vec<Placement>)> {
     if let Some(m) = linked(s, fp.id) {
-        return Ok((m.name.clone(), decode(m)?, Placement::parse(&m.placement)?));
+        return Ok((m.name.clone(), decode(m)?, placements(m)?));
     }
     if let Some(p) = &fp.details.physical {
         if p.recipe.body.is_some() {
             return Ok((
                 "Generated package".into(),
                 Arc::new(package_model(p)?),
-                Placement::default(),
+                vec![Placement::default()],
             ));
         }
         return Ok((
@@ -288,7 +309,7 @@ pub(crate) fn footprint_model(
             Arc::new(Model {
                 solids: vec![mesh(&p.envelope)],
             }),
-            Placement::default(),
+            vec![Placement::default()],
         ));
     }
     let bodies = &s
@@ -304,7 +325,7 @@ pub(crate) fn footprint_model(
         Arc::new(Model {
             solids: bodies.iter().map(mesh).collect(),
         }),
-        Placement::default(),
+        vec![Placement::default()],
     ))
 }
 impl Scene {
@@ -345,6 +366,7 @@ impl Scene {
                 model: String::new(),
                 fitted,
                 bounds: None,
+                occurrences: vec![],
             };
             if fitted {
                 let result = models
@@ -352,18 +374,26 @@ impl Scene {
                     .or_insert_with(|| footprint_model(s, fp));
                 match result {
                     Err(e) => part.model = e.to_string(),
-                    Ok((name, model, p)) => {
+                    Ok((name, model, placements)) => {
                         part.model = name.clone();
                         let start = surfaces.len();
-                        for solid in &model.solids {
-                            surfaces.push(Surface {
-                                layer: Layer::Body,
-                                owner: Some(c.id),
-                                triangles: solid
+                        for p in placements {
+                            let first = surfaces.len();
+                            for solid in &model.solids {
+                                surfaces.push(Surface {
+                                    layer: Layer::Body,
+                                    owner: Some(c.id),
+                                    triangles: solid
+                                        .iter()
+                                        .map(|tri| tri.map(|v| p.mounted(c, thick, v)))
+                                        .collect(),
+                                });
+                            }
+                            part.occurrences.push(bounds(
+                                surfaces[first..]
                                     .iter()
-                                    .map(|tri| tri.map(|v| p.mounted(c, thick, v)))
-                                    .collect(),
-                            });
+                                    .flat_map(|s| s.triangles.iter().flatten().copied()),
+                            ));
                         }
                         let b = bounds(
                             surfaces[start..]
@@ -377,9 +407,11 @@ impl Scene {
                         }
                         for other in &parts {
                             let other: &Part = other;
-                            if let Some(a) = other.bounds
-                                && possible_conflict(a, b, gap)
-                            {
+                            if other.occurrences.iter().any(|&a| {
+                                part.occurrences
+                                    .iter()
+                                    .any(|&b| possible_conflict(a, b, gap))
+                            }) {
                                 issues.push(format!(
                                     "{} / {} possible clearance conflict",
                                     other.name, part.name

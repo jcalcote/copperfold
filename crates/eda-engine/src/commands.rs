@@ -3440,6 +3440,13 @@ pub(crate) fn apply_with_options(
         }
         Command::AcquireResistor { part } => crate::sourcing::acquire(state, *part),
         Command::SetStepModel { footprint, model } => {
+            if crate::mechanical::linked(state, footprint)
+                .is_some_and(|m| !m.additional_placements.is_empty())
+            {
+                return Err(EngineError::LibraryImport(
+                    "Edit repeated STEP placements in the source footprint".into(),
+                ));
+            }
             if let Some(m) = &model {
                 crate::mechanical::decode(m)
                     .map_err(|e| EngineError::LibraryImport(e.to_string()))?;

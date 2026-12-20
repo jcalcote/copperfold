@@ -252,7 +252,9 @@ fn known_fields(kind: u8, stream: &str, tag: u16) -> Option<&'static [u16]> {
         (3, "Pins/Data", 21) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]),
         (4, "Graphics/Data", 32) => Some(&[1, 2, 3, 4]),
         (4, "Footprints/Data", 30) => Some(&[1, 2, 3, 4, 5, 6, 7]),
-        (4, "Pads/Data", 31) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]),
+        (4, "Pads/Data", 31) => Some(&[
+            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18,
+        ]),
         _ => None,
     }
 }
@@ -1227,6 +1229,9 @@ pub fn encode_footprints(model: &FootprintLibrary) -> Result<NativeDocument, For
                     },
                 ),
             ];
+            if let Some(value) = pad.package_um {
+                fields.push(number(18, i64::from(value)));
+            }
             if let Some(value) = pad.clearance {
                 fields.push(number(17, value));
             }
@@ -1351,6 +1356,10 @@ pub fn decode_footprints(doc: &NativeDocument) -> Result<FootprintLibrary, Forma
             _ => return Err(FormatError::Invalid("pad shape".into())),
         };
         footprints[*index].pads.push(FootprintPad {
+            package_um: read_optional_number(row, 18)?
+                .map(u32::try_from)
+                .transpose()
+                .map_err(|_| FormatError::Invalid("pad package length".into()))?,
             clearance: read_optional_number(row, 17)?,
             paste_expansion: read_optional_number(row, 14)?,
             zone_connect: optional(row, 15, 6)?

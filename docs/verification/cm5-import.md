@@ -17,3 +17,23 @@ Integration reopened D2. A mask-only declaration on a valid nonconducting bore i
 I1 and I2 fixed by c1_implement. c1_review independently retested both rejections, mask-only positive case, real J11 and valid geometry. Disconnected test pads intentionally trigger DRC. Private legacy comparison again matched all 289 holes, with previously documented extra strokes. Repeated channel drilled stacks are checked in source order. Reordered identical features may therefore require manual reconciliation.
 
 Accepted 4aa5731d90dadb13b645ec6e045653086ba656da against 66db32e. Gates passed on Linux. Formatting, locked workspace build, 663 tests passed (19 ignored), all-target Clippy with warnings denied, desktop and MCP smoke, parity, verify_outputs and verify_registration.
+
+## C2 · IO-001.C2
+
+c2_design reviewed 3bc3b02d against public KiCad 9 and Altium electrical, import and pad chapters. Major D1 explicit zero now differs from blank in KiCad 9. Blocking D2 unlinked board holes could silently discard overrides. Major D3 single-path tests missed other rule consumers. Corrected C2a/d to distinguish versions, guard standalone conversion, specify the four centers and check the shared spacing rule and all callers.
+
+c2_design independently accepted cd0c2e88. Parsing Module1 then exposed die_length. Paused that portion, verified 35 explicit lengths, documented C2e. Independent recheck accepted 98c08c1a. Copperfold reports endpoint-based path totals. Branched net total parity remains outside this import.
+
+Interaction. File → Import Wizard, Next, matched group, two holes, 12 notices, Cancel, repeated Next and Finish into a new native project. Gerbonara independently decoded the C1 drill and mask dimensions unchanged with local 1.7 mm clearance. Separate native reopen and DRC on synthetic Dual variants at 0.1 and 1.7 mm produced no DRC_DRILL_COPPER. At 2.5 mm both occurrences showed spacing findings.
+
+Second revealed blocker, two instances of the same STEP file. Consulted Altium 3D Bodies before extending scope. c2_design challenged 37f17df2. Major D4 ambiguous reference identity on an unresolved asset. Major D5 collision across empty space between occurrences. Added the conflicting directory, absent, bad transform and independent placement, gap and export requirements. Rechecked and approved 2a60f6af. No vendor STEP in this source copy. KiCad CLI 10.0.6 and Gerbonara on a separate source copy confirm four 6.1 mm mask openings on each face for Module1 and eight 5.3 mm for H1–8.
+
+Independent CLI check. Set A to 0.010 mm and K to 0.025 mm on both copies, imported into a new destination, reloaded from disk with eda_format. All four timing entries matched the physical pad IDs and 10/25 µm respectively.
+
+Result. Module1 readable, 67/78, full conversion still blocked at H4. Inspection reports both unavailable STEP instances. Library preview compared all 35 source fields by contact including 112 at 10 µm, 200 contacts and four bores. Independent assembly check used one exported synthetic board as the STEP source placed twice per package at 66 mm separation. Reopened after moving the source tree offline. CLI step-export reported zero missing, two 86 mm spans and five MANIFOLD_SOLID_BREP entities including the host. Editing multi-file assemblies remains outside C2.
+
+Independent review by c2_review vs 0d08625. Major I1 malformed quoted XYZ values could insert an extra offset even with no STEP file. Major I2 dragging D1 to (7,10) over an inner fixed fill admitted a bore gap of 143700 native units against 669291. Both returned to c2_implement. Private comparison again matched 284 plated and five nonplated hits.
+
+I1 fixed by finite numeric validation. c2_review independently rejected both malformed controls without output and reproduced both valid imports. I2 fixed with shared DRC region geometry. Retest from a clear start blocked the unsafe move without mutation, allowed the move away and passed 25 related tests. Independent Gerbonara checks on another coupon found two 1.27 mm drills and 1.43 mm openings. Reviewer accepted C2 including 49 focused tests and Module1 checks. Planning, hug, shove and gloss callers inspected, their desktop gestures and per-body editor interactions unverified.
+
+Accepted 2a60f6afd55bc19a96d7b037fb78cd82483a8399 against 0d08625. Gates passed on Linux. Formatting, locked workspace build, 671 tests passed (19 ignored), all-target Clippy with warnings denied, desktop and MCP smoke, parity, verify_outputs and verify_registration.

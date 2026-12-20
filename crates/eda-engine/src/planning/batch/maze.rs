@@ -60,14 +60,14 @@ impl<'a> Map<'a> {
     ) -> Self {
         let b = &s.pcb.board;
         let mut copper = geometry::copper(s);
-        for h in geometry::nonplated_holes(s) {
+        for h in geometry::bore_obstacles(s, checks::constraints(s).drill_copper_clearance) {
             copper.push(Copper {
                 object_id: h.id,
                 layers: b.mask(),
                 net_id: None,
-                clearance: 0,
-                shape: Shape::Circle(h.position.into(), h.diameter as f64 / 2.),
-                drill: Some((h.position.into(), h.diameter as f64 / 2.)),
+                clearance: h.required,
+                shape: h.shape,
+                drill: None,
             });
         }
         let mut regions = vec![];

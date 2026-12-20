@@ -40,6 +40,7 @@ fn pad(
     shape: PadShape,
 ) -> FootprintPad {
     FootprintPad {
+        package_um: None,
         clearance: None,
         paste_expansion: None,
         zone_connect: None,

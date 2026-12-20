@@ -2464,6 +2464,7 @@ fn package_step_roundtrips_all_families_and_preserves_lands() {
         let data = m.package_step(&fp.name).unwrap();
         assert!(!data.contains("NaN"));
         let step = eda_model::schematic::StepModel {
+            additional_placements: vec![],
             name: "part.step".into(),
             contents: data,
             placement: String::new(),
@@ -2524,6 +2525,7 @@ fn package_step_mount_and_override_survive_reopen() {
     let (contents, approx) = scene.step(&s).unwrap();
     assert_eq!(approx, ["J1"]);
     let assembly = eda_model::schematic::StepModel {
+        additional_placements: vec![],
         name: "assembly.step".into(),
         placement: String::new(),
         contents,
@@ -2539,6 +2541,7 @@ fn package_step_mount_and_override_survive_reopen() {
         [[16.5, 12.38, -12.85], [25.5, 27.62, -2.35]],
     );
     let step = eda_model::schematic::StepModel {
+        additional_placements: vec![],
         name: "override.step".into(),
         contents: model.package_step("terminal").unwrap(),
         placement: "(offset (xyz 1 0 0))".into(),

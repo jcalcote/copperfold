@@ -43,6 +43,7 @@ fn create_place_transfer_roundtrip_and_reuse() {
         .to_vec();
     let scene = eda_engine::mechanical::Scene::build(&solid, None).unwrap();
     part.footprint.details.step = Some(eda_model::schematic::StepModel {
+        additional_placements: vec![],
         name: "test.step".into(),
         contents: scene.step(&solid).unwrap().0,
         placement: "(offset (xyz 0 0 1.6))(scale (xyz 1 1 1))(rotate (xyz 0 0 0))".into(),

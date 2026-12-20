@@ -24,6 +24,7 @@ struct Neighborhood<'a> {
     layer: Layer,
     outline: &'a [P],
     rules: &'a RuleSettings,
+    holes: &'a [crate::geometry::Bore],
     others: Vec<&'a Copper>,
     net: Id,
     radius: f64,
@@ -37,6 +38,12 @@ impl Neighborhood<'_> {
     fn conflict(&self, old: &[Point], replacement: &[Point]) -> Option<crate::EngineError> {
         use crate::EngineError::{SlideBlocked, SlideObstruction};
         let new: Vec<_> = replacement.windows(2).map(|p| self.segment(p)).collect();
+        if self.holes.iter().any(|h| {
+            new.iter()
+                .any(|&s| separation(s, h.shape) < h.required as f64)
+        }) {
+            return Some(SlideBlocked("Mounting hole clearance"));
+        }
         for item in self
             .pcb
             .board
@@ -163,6 +170,7 @@ pub(crate) fn selected(
     ids: Option<&std::collections::HashSet<Id>>,
 ) -> Vec<Id> {
     let rules = crate::checks::constraints(state);
+    let holes = crate::geometry::bore_obstacles(state, rules.drill_copper_clearance);
     let outline: Vec<_> = state
         .pcb
         .board
@@ -185,6 +193,7 @@ pub(crate) fn selected(
             let track = &state.pcb.tracks[index];
             let mask = track.layer.bit();
             let region = Neighborhood {
+                holes: &holes,
                 pcb: &state.pcb,
                 layer: track.layer,
                 outline: &outline,
@@ -425,8 +434,10 @@ pub(super) fn slide_with_movable(
         .map(P::from)
         .collect();
     let rules = crate::checks::constraints(state);
+    let holes = crate::geometry::bore_obstacles(state, rules.drill_copper_clearance);
     let shapes = copper(state);
     let region = Neighborhood {
+        holes: &holes,
         pcb: &state.pcb,
         layer: track.layer,
         outline: &outline,
@@ -448,7 +459,7 @@ pub(super) fn slide_with_movable(
     let local = [SlideEnd::terminal(a, 1), SlideEnd::terminal(b, -1)];
     let fallback =
         (limit.is_none() && line.ends.iter().any(|end| end.follows_leg)).then_some(local);
-    let holes = crate::geometry::nonplated_holes(state);
+
     for ends in std::iter::once(line.ends).chain(fallback) {
         let candidate = SlideLine { ends, ..line };
         // A branch can require a dogleg instead of following its existing
@@ -467,17 +478,7 @@ pub(super) fn slide_with_movable(
         let end = segment_index + 1 + usize::from(ends[1].follows_leg);
         let mut new = vec![points[start], first, last, points[end]];
         new.dedup();
-        let clears_holes = holes.iter().all(|h| {
-            new.windows(2).all(|p| {
-                separation(
-                    region.segment(p),
-                    Shape::Circle(h.position.into(), h.diameter as f64 / 2.),
-                ) >= rules.drill_copper_clearance as f64
-            })
-        });
-        if !clears_holes {
-            reason = SlideBlocked("Mounting hole clearance");
-        } else if let Some(conflict) = region.conflict(&points[start..=end], &new) {
+        if let Some(conflict) = region.conflict(&points[start..=end], &new) {
             reason = conflict;
         } else {
             let mut result = points.clone();

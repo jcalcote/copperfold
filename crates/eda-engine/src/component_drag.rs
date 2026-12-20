@@ -265,18 +265,48 @@ pub fn drag_component(
         .copied()
         .map(Into::into)
         .collect();
-    let holes = crate::geometry::nonplated_holes(&trial);
+    let holes = crate::geometry::bore_obstacles(&trial, rules.drill_copper_clearance);
+    // A moving bore can approach stationary copper even when the pads stay clear.
+    let moved: Vec<_> = holes
+        .iter()
+        .zip(crate::geometry::nonplated_holes(state))
+        .filter_map(|(h, old)| (h.position != old.position).then_some(h))
+        .collect();
+    if moved.iter().any(|h| {
+        fixed
+            .iter()
+            .any(|c| separation(c.shape, h.shape) < h.required as f64)
+    }) {
+        return Err(EngineError::ComponentDragBlocked("Mounting hole clearance"));
+    }
+    if !holes.is_empty() {
+        for region in crate::artwork::placed(&trial)
+            .regions
+            .iter()
+            .filter(|r| !r.legend && !r.points.is_empty())
+        {
+            let moving = region.id == component_id || pad_ids.contains_key(&region.id);
+            if !moving && moved.is_empty() {
+                continue;
+            }
+            let points: Vec<P> = region.points.iter().copied().map(Into::into).collect();
+            let blocked =
+                |h: &crate::geometry::Bore| region.distance(&points, h.shape) < h.required as f64;
+            if (moving && holes.iter().any(blocked))
+                || (!moving && moved.iter().copied().any(blocked))
+            {
+                return Err(EngineError::ComponentDragBlocked("Mounting hole clearance"));
+            }
+        }
+    }
     let clear = |s: Copper| {
         let (inside, gap) = board_distance(s.shape, &outline);
         inside
             && gap >= rules.board_edge_clearance as f64
             && !crate::fixed_copper::obstructs(state, s, &rules)
-            && holes.iter().all(|h| {
-                separation(
-                    s.shape,
-                    Shape::Circle(h.position.into(), h.diameter as f64 / 2.),
-                ) >= rules.drill_copper_clearance as f64
-            })
+            && holes
+                .iter()
+                .all(|h| separation(s.shape, h.shape) >= h.required as f64)
             && !fixed.iter().any(|&f| {
                 touches_other_net(
                     s,

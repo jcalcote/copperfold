@@ -871,7 +871,7 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
         .map(|p| (p.id, p.component_id))
         .collect();
 
-    let holes = crate::geometry::nonplated_holes(state);
+    let holes = crate::geometry::bore_obstacles(state, rules.drill_copper_clearance);
     let mut reported = HashSet::new();
     // Group by owner first so a detailed graphic never compares its own
     // triangles with one another. Use the X extent to reject distant marks.
@@ -898,25 +898,7 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
     {
         let poly: Vec<P> = region.points.iter().copied().map(Into::into).collect();
 
-        let edges = || {
-            poly.iter()
-                .zip(poly.iter().cycle().skip(1))
-                .take(if region.filled {
-                    poly.len()
-                } else {
-                    poly.len() - 1
-                })
-                .map(|(&a, &b)| Shape::Capsule(a, b, region.width as f64 / 2.))
-        };
-        let distance = |shape: Shape| {
-            if region.filled && crate::geometry::inside_polygon(shape.center().into(), &poly) {
-                0.
-            } else {
-                edges()
-                    .map(|edge| separation(edge, shape))
-                    .fold(f64::INFINITY, f64::min)
-            }
-        };
+        let distance = |shape| region.distance(&poly, shape);
         {
             let at = region.points[0];
             let cut_inside = region.filled
@@ -928,7 +910,7 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
                     .filter(|o| o.cut())
                     .any(|o| crate::geometry::inside_polygon(o.points[0].into(), &poly));
             if (cut_inside
-                || edges().any(|edge| {
+                || region.edges(&poly).any(|edge| {
                     let (inside, d) = board_distance(edge, &outline);
                     !inside
                         || d.min(crate::board_shape::cut_gap(state, edge))
@@ -947,16 +929,16 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
                 ));
             }
             for h in &holes {
-                if distance(Shape::Circle(h.position.into(), h.diameter as f64 / 2.))
-                    < rules.drill_copper_clearance as f64
-                    && reported.insert((region.id, h.id))
-                {
+                let gap = distance(h.shape);
+                if gap < h.required as f64 && reported.insert((region.id, h.id)) {
                     findings.push(located(
-                        finding(
+                        measured_finding(
                             "DRC_DRILL_COPPER",
                             document_id,
                             vec![region.id, h.id],
-                            "Copper graphic too close to mounting hole".into(),
+                            gap,
+                            h.required,
+                            "Copper graphic too close to mounting hole",
                         ),
                         at,
                     ));
@@ -985,16 +967,7 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
                 let gap = if r.filled && crate::geometry::inside_polygon(at.into(), &other) {
                     0.
                 } else {
-                    other
-                        .iter()
-                        .zip(other.iter().cycle().skip(1))
-                        .take(if r.filled {
-                            other.len()
-                        } else {
-                            other.len() - 1
-                        })
-                        .map(|(&a, &b)| distance(Shape::Capsule(a, b, r.width as f64 / 2.)))
-                        .fold(f64::INFINITY, f64::min)
+                    r.edges(&other).map(distance).fold(f64::INFINITY, f64::min)
                 };
                 let (required, source) = physical::object_gap(
                     &state.pcb,
@@ -1417,8 +1390,8 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
             }
         }
     }
-    for hole in crate::geometry::nonplated_holes(state) {
-        let bore = Shape::Circle(hole.position.into(), hole.diameter as f64 / 2.0);
+    for hole in holes {
+        let bore = hole.shape;
         let (inside, edge_gap) = board_distance(bore, &outline);
         let edge_gap = edge_gap.min(crate::board_shape::cut_gap(state, bore));
         let inside = inside && edge_gap > 0.;
@@ -1437,14 +1410,14 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
         }
         for other in &shapes {
             let gap = separation(bore, other.shape);
-            if gap < rules.drill_copper_clearance as f64 {
+            if gap < hole.required as f64 {
                 findings.push(located(
                     measured_finding(
                         "DRC_DRILL_COPPER",
                         document_id,
                         vec![hole.id, other.object_id],
                         gap,
-                        rules.drill_copper_clearance,
+                        hole.required,
                         "non-plated hole is too close to copper",
                     ),
                     gap_position(bore, other.shape),

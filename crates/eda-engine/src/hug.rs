@@ -223,11 +223,11 @@ impl Scene {
                 });
             }
         }
-        for h in crate::geometry::nonplated_holes(state) {
+        for h in crate::geometry::bore_obstacles(state, rules.drill_copper_clearance) {
             obstacles.push(Obstacle {
                 id: h.id,
-                shape: Shape::Circle(h.position.into(), h.diameter as f64 / 2.),
-                gap: rad + rules.drill_copper_clearance as f64,
+                shape: h.shape,
+                gap: rad + h.required as f64,
                 movable: false,
             });
         }

@@ -288,6 +288,7 @@ pub(super) fn materialize_keyed(
             bounds.push((pos, w, h));
             if hole {
                 fp.holes.push(FootprintHole {
+                    clearance: None,
                     position: pos,
                     diameter: w,
                     mask_expansion: None,

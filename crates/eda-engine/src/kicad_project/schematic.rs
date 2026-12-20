@@ -611,7 +611,7 @@ fn path_for(sheet: &SheetInstance, uuid: Id) -> String {
 
 // A repeated channel uses one physical definition. Validate drilled stacks
 // before reusing it, since placement matching alone skips unnumbered holes.
-fn check_repeated_drills(
+fn check_repeated_footprint(
     source: &Source,
     state: &ProjectState,
     package: Id,
@@ -639,16 +639,50 @@ fn check_repeated_drills(
         .iter()
         .find(|f| f.id == id)
         .context("missing shared footprint")?;
+    // The library is shared. A second instance must not lose a different
+    // model reference or placement, including when the asset is unavailable.
+    if let Some(original) = state
+        .symbols
+        .symbols
+        .iter()
+        .filter_map(|s| s.import.as_ref())
+        .find(|o| o.footprint_id == id)
+        .and_then(|o| o.device_key.parse::<Id>().ok())
+        .and_then(|key| source.footprints.get(&key))
+    {
+        let current = &source.footprints[&fp.uuid];
+        if original.children("model").count() > 1 || current.children("model").count() > 1 {
+            let models = |n: &Node| serde_json::to_string(&n.children("model").collect::<Vec<_>>());
+            ensure!(
+                models(original)? == models(current)?,
+                "Repeated channels must share STEP model placements"
+            );
+        }
+    }
     if shared.holes.is_empty()
-        && shared.pads.iter().all(|p| p.drill == 0)
-        && !source.footprints[&fp.uuid]
-            .children("pad")
-            .any(|p| matches!(p.atom(2), Ok("np_thru_hole" | "thru_hole")))
+        && shared
+            .pads
+            .iter()
+            .all(|p| p.drill == 0 && p.package_um.is_none())
+        && !source.footprints[&fp.uuid].children("pad").any(|p| {
+            matches!(p.atom(2), Ok("np_thru_hole" | "thru_hole"))
+                || p.children("die_length").next().is_some()
+        })
     {
         return Ok(());
     }
     let part = source.resolve(&fp.uuid.to_string())?;
     notices.extend(part.notices);
+    let lengths = |f: &eda_model::Footprint| {
+        f.pads
+            .iter()
+            .filter_map(|p| Some((p.number.clone(), p.position, p.package_um?)))
+            .collect::<Vec<_>>()
+    };
+    ensure!(
+        lengths(shared) == lengths(&part.footprint),
+        "Repeated channels must share package pin lengths"
+    );
     let drilled = |f: &eda_model::Footprint| {
         f.pads
             .iter()
@@ -730,7 +764,7 @@ pub fn convert_schematic(project: &Path) -> Result<(ProjectState, Conversion)> {
                     .symbols
                     .get(&path_for(sheet, uuid))
                     .context("missing repeated part")?;
-                check_repeated_drills(
+                check_repeated_footprint(
                     &source,
                     &state,
                     package,

@@ -376,11 +376,25 @@ impl Source {
             report.board = Some(pcb);
         }
         let mut footprints = BTreeMap::new();
+        let version = pcb_node
+            .as_ref()
+            .and_then(|n| n.value("version").ok())
+            .and_then(|v| v.parse::<u32>().ok());
         if let Some(Node::List(items)) = pcb_node {
-            for fp in items
+            for mut fp in items
                 .into_iter()
                 .filter(|n| n.atom(0).ok() == Some("footprint"))
             {
+                // Embedded footprints follow the board format, even if copied from older libraries.
+                if let Node::List(fields) = &mut fp {
+                    fields.retain(|f| f.atom(0).ok() != Some("version"));
+                    if let Some(v) = version {
+                        fields.push(Node::List(vec![
+                            Node::Atom("version".into()),
+                            Node::Atom(v.to_string()),
+                        ]));
+                    }
+                }
                 footprints.insert(fp.value("uuid")?.parse()?, fp);
             }
         }
@@ -453,10 +467,7 @@ impl LibrarySource for Source {
             .footprints
             .get(&id)
             .context("missing board footprint")?;
-        let model = placed
-            .children("model")
-            .next()
-            .and_then(|m| m.atom(1).ok())
+        let model = kicad::model_reference(placed)?
             .and_then(|reference| models::step(&self.root, reference));
         let mut part = kicad::placed_part(definition, placed, key, model)?;
         let mut fields = parameters(placed);

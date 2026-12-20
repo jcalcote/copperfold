@@ -673,3 +673,419 @@ fn repeated_channel_cannot_discard_holes_or_stencils() {
         assert!(convert_project(&pro).is_err());
     }
 }
+
+const BORE: &str = r#"(pad "" np_thru_hole circle(at 4 0)(size 1.27 1.27)(drill 1.27)(layers "*.Mask" "*.Cu")(solder_mask_margin 0.08))"#;
+
+#[test]
+fn bore_clearance_inheritance_and_rejection() {
+    let tmp = tempfile::tempdir().unwrap();
+    let pro = copy(tmp.path());
+    let pcb = pro.with_extension("kicad_pcb");
+    let original = fs::read_to_string(&pcb).unwrap();
+    let board = |default: &str, fields: &str| {
+        let pad = BORE.replace("(drill", &format!("{fields}(drill"));
+        original.replace("(pad A", &format!("{default}{pad}(pad A"))
+    };
+    for (version, fields, expected) in [
+        ("20241229", "", 1700),
+        ("20241229", "(clearance 0)", 0),
+        ("20240108", "(clearance 0)", 1700),
+        ("20241229", "(clearance 0.4)", 400),
+    ] {
+        fs::write(
+            &pcb,
+            board("(clearance 1.7)", fields).replace("20241229", version),
+        )
+        .unwrap();
+        let (s, _) = convert_project(&pro).unwrap();
+        assert_eq!(
+            s.footprints
+                .footprints
+                .iter()
+                .flat_map(|f| &f.holes)
+                .next()
+                .unwrap()
+                .clearance,
+            Some(native_um(expected))
+        );
+    }
+    for bad in [
+        "(clearance -0.001)",
+        "(clearance 0.0000001)",
+        "(clearance 1e9)",
+        "(clearance nan)",
+        "(clearance 1 2)",
+        "(clearance)",
+        "(clearance 1)(clearance 2)",
+    ] {
+        for data in [board(bad, ""), board("", bad)] {
+            fs::write(&pcb, data).unwrap();
+            assert!(convert_project(&pro).is_err(), "{bad}");
+        }
+    }
+    for (fp, pad) in [("(clearance 1)", ""), ("", "(clearance 1)")] {
+        let hole = BORE.replace("(at 4 0)", &format!("(at 0 0){pad}"));
+        fs::write(&pcb,original.replace("(gr_rect",&format!(r#"(footprint "Hole" (layer F.Cu)(uuid 304fc99a-e966-424a-aa18-8f4ed2a59e09)(at 43 43)(property Reference H1){fp}{hole})(gr_rect"#))).unwrap();
+        let err = convert_project(&pro).err().unwrap();
+        assert!(
+            format!("{err:#}").contains("unsupported local clearance"),
+            "{err:#}"
+        );
+    }
+}
+
+#[test]
+fn bore_clearance_controls_copper_only() {
+    use eda_engine::{
+        Engine, export,
+        geometry::{Shape, lands, nonplated_holes},
+        route_nodes, solder_mask,
+    };
+    use eda_model::Point;
+    let tmp = tempfile::tempdir().unwrap();
+    let pro = copy(tmp.path());
+    let pcb = pro.with_extension("kicad_pcb");
+    fs::write(
+        &pcb,
+        fs::read_to_string(&pcb)
+            .unwrap()
+            .replace("(pad A", &format!("(clearance 1.7){BORE}(pad A")),
+    )
+    .unwrap();
+    let (s, report) = convert_project(&pro).unwrap();
+    assert!(report.notices.iter().any(|n| n.contains("drill-to-copper")));
+    let file = tmp.path().join("Bores.edaproj");
+    save_all(&file, &s).unwrap();
+    let mut s = load_project(&file).unwrap();
+    let holes = nonplated_holes(&s);
+    assert_eq!(holes.len(), 2);
+    let h = &holes[0];
+    assert_ne!(h.id, holes[1].id);
+    assert_eq!(h.diameter, 500000);
+    let mask = solder_mask::openings(&s, &lands(&s), 1, 0);
+    assert!(mask.iter().any(|o| o.object_id == h.id
+        && matches!(o.shape,Shape::Circle(_,r) if r==250000.+native_um(80) as f64)));
+    let out = tmp.path().join("cam");
+    export::generate(&s, Engine::new(s.clone()).revision(), &out).unwrap();
+    assert!(
+        fs::read_to_string(out.join("nonplated.drl"))
+            .unwrap()
+            .contains("C1.270")
+    );
+    let mut legacy = serde_json::to_value(
+        s.footprints
+            .footprints
+            .iter()
+            .flat_map(|f| &f.holes)
+            .next()
+            .unwrap(),
+    )
+    .unwrap();
+    legacy.as_object_mut().unwrap().remove("clearance");
+    assert_eq!(
+        serde_json::from_value::<eda_model::schematic::FootprintHole>(legacy)
+            .unwrap()
+            .clearance,
+        None
+    );
+
+    let via = s.pcb.vias[0].id;
+    s.pcb.vias[0].position = Point::new(native_um(3000), native_um(3000));
+    let before = s.clone();
+    let target = Point::new(h.position.x + native_um(2000), h.position.y);
+    let err = route_nodes::drag_via(&mut s, via, target).unwrap_err();
+    assert!(err.to_string().contains("Mounting hole clearance"), "{err}");
+    assert_eq!(s, before);
+    s.pcb.vias[0].position = target;
+    assert!(
+        checks::drc(&s)
+            .iter()
+            .any(|f| f.object_ids == [h.id, via] && f.required == Some(native_um(1700)))
+    );
+    let mut near_pad = s.clone();
+    let component = near_pad.pcb.components[0].id;
+    let pad = near_pad
+        .pcb
+        .pads
+        .iter()
+        .find(|p| p.component_id == component && p.number == "A")
+        .unwrap();
+    let pad_id = pad.id;
+    near_pad
+        .footprints
+        .footprints
+        .iter_mut()
+        .flat_map(|fp| &mut fp.holes)
+        .next()
+        .unwrap()
+        .position = Point::new(native_um(4000) - native_um(1000), 0);
+    assert!(
+        checks::drc(&near_pad)
+            .iter()
+            .any(|f| f.object_ids == [h.id, pad_id] && f.required == Some(native_um(1700)))
+    );
+    for floor in [200, 2000] {
+        s.pcb.board.pours.imported_rules.as_mut().unwrap().hole = native_um(floor);
+        let limit = native_um(1700.max(floor));
+        for delta in [-1, 0, 1] {
+            let track = &mut s.pcb.tracks[0];
+            track.layer = Layer::Inner(2);
+            track.width = 100000;
+            let x = h.position.x + 300000 + limit + delta;
+            track.vertices = vec![
+                Point::new(x, h.position.y - 100000),
+                Point::new(x, h.position.y + 100000),
+            ];
+            let id = track.id;
+            let violation = checks::drc(&s)
+                .into_iter()
+                .find(|f| f.object_ids == [h.id, id]);
+            assert_eq!(
+                violation.map(|f| (f.measured, f.required)),
+                (delta < 0).then_some((Some(limit + delta), Some(limit)))
+            );
+        }
+    }
+}
+
+#[test]
+fn package_lengths_seed_matching_pads_once() {
+    use eda_engine::{eco, signals::timing::reports};
+    use eda_model::{ProjectRevision, timing};
+    let tmp = tempfile::tempdir().unwrap();
+    let pro = copy(tmp.path());
+    let pcb = pro.with_extension("kicad_pcb");
+    let template = fs::read_to_string(&pcb).unwrap();
+    let board =
+        |fields: &str| template.replace("(pad K smd rect", &format!("(pad K smd rect{fields}"));
+    for bad in [
+        "(die_length 0.0001)",
+        "(die_length 1.000000000000001)",
+        "(die_length 4294967.296)",
+        "(die_length -1)",
+        "(die_length)",
+        "(die_length bad)",
+        "(die_length 1 2)",
+        "(die_length 0)(die_length 1)",
+    ] {
+        fs::write(&pcb, board(bad)).unwrap();
+        let err = convert_project(&pro).err().unwrap();
+        assert!(format!("{err:#}").contains("die_length"), "{err:#}");
+    }
+    fs::write(
+        &pcb,
+        template.replacen("(pad K smd rect", "(pad K smd rect(die_length 0.01)", 1),
+    )
+    .unwrap();
+    assert!(convert_project(&pro).is_err());
+    fs::write(
+        &pcb,
+        board("(die_length 0.01)").replace("(pad A smd rect", "(pad A smd rect(die_length 0)"),
+    )
+    .unwrap();
+    let (s, _) = convert_project(&pro).unwrap();
+    let file = tmp.path().join("Timing.edaproj");
+    save_all(&file, &s).unwrap();
+    let mut s = load_project(&file).unwrap();
+    let pads = s
+        .pcb
+        .pads
+        .iter()
+        .filter(|p| p.number == "K")
+        .map(|p| (p.id, p.component_id))
+        .collect::<Vec<_>>();
+    assert_eq!(s.pcb.board.timing.pins.len(), 2);
+    for &(id, _) in &pads {
+        assert_eq!(s.pcb.board.timing.pins[&id], 10);
+    }
+    assert!(s.pcb.board.timing.package_fs_mm.is_none());
+    // A straight route makes the package contribution independently measurable.
+    s.pcb.board.primitives.clear();
+    s.pcb.tracks.truncate(1);
+    s.pcb.tracks[0].vertices[1] = s.pcb.tracks[0].vertices[0];
+    s.pcb.tracks[0].vertices[1].x = native_um(20000);
+    s.pcb.vias.clear();
+    s.pcb.board.timing.paths.push(timing::Path {
+        name: "Supply".into(),
+        legs: vec![timing::Leg {
+            start: pads[0].0,
+            end: pads[1].0,
+        }],
+        ..Default::default()
+    });
+    let row = &reports(&s)[0];
+    assert_eq!(row.package_mm, 0.02);
+    assert!((row.signal_mm.unwrap() - 10.02).abs() < 0.00001, "{row:?}");
+    assert_eq!(row.delay_ps, None);
+    s.pcb.board.timing.paths.clear();
+    s.pcb.board.timing.pins.insert(pads[0].0, 123);
+    // Retire one occurrence by severing just its schematic link.
+    s.pcb
+        .components
+        .iter_mut()
+        .find(|c| c.id == pads[1].1)
+        .unwrap()
+        .source_component_id = eda_model::Id::new_v4();
+    let proposal = eco::propose(&s, ProjectRevision::new_session());
+    let row=proposal.rows.iter().find(|r|matches!(r.operation,eco::EcoOperation::RemoveComponent{pcb_component_id} if pcb_component_id==pads[1].1)).unwrap();
+    eco::execute(&mut s, &proposal, &[row.id]);
+    assert_eq!(s.pcb.board.timing.pins, [(pads[0].0, 123)].into());
+}
+
+#[test]
+fn bore_void_moves_with_parent_and_returns_on_undo() {
+    use eda_engine::{
+        Command, Coordinate, Engine,
+        geometry::{inside_polygon, nonplated_holes},
+    };
+    use eda_model::{Point, Unit};
+    let tmp = tempfile::tempdir().unwrap();
+    let pro = copy(tmp.path());
+    let pcb = pro.with_extension("kicad_pcb");
+    fs::write(
+        &pcb,
+        fs::read_to_string(&pcb)
+            .unwrap()
+            .replace("(pad A", &format!("(clearance 1.7){BORE}(pad A")),
+    )
+    .unwrap();
+    let (mut s, _) = convert_project(&pro).unwrap();
+    let plane = &mut s.pcb.board.stack[2];
+    plane.plane = Some(s.pcb.nets[0].id);
+    let bit = plane.layer.bit();
+    let covered = |s: &eda_model::ProjectState, p: Point| {
+        pours::fill(s).iter().filter(|a| a.bit == bit).any(|a| {
+            a.contours
+                .iter()
+                .filter(|ring| {
+                    inside_polygon(
+                        p.into(),
+                        &ring
+                            .iter()
+                            .map(|&[x, y]| eda_engine::geometry::P { x, y })
+                            .collect::<Vec<_>>(),
+                    )
+                })
+                .count()
+                % 2
+                == 1
+        })
+    };
+    let parent = &s.pcb.components[0];
+    let component_id = parent.id;
+    let h = nonplated_holes(&s)[0].clone();
+    let probe = Point::new(h.position.x + native_um(2000), h.position.y);
+    assert!(!covered(&s, probe));
+    assert!(covered(
+        &s,
+        Point::new(h.position.x + native_um(2400), h.position.y)
+    ));
+    let mut engine = Engine::new(s);
+    let tx = engine
+        .execute(
+            engine.revision(),
+            Command::MovePcbComponent {
+                component_id,
+                position: Coordinate {
+                    x: "12".into(),
+                    y: "10".into(),
+                    unit: Unit::Millimeter,
+                },
+                rotation: 0,
+                bottom: true,
+            },
+        )
+        .unwrap()
+        .transaction_id
+        .unwrap();
+    let moved = nonplated_holes(engine.snapshot())[0].clone();
+    assert_eq!(moved.id, h.id);
+    assert_ne!(moved.position, h.position);
+    assert!(covered(engine.snapshot(), probe));
+    assert!(!covered(
+        engine.snapshot(),
+        Point::new(moved.position.x + native_um(2000), moved.position.y)
+    ));
+    engine
+        .execute(engine.revision(), Command::Undo { transaction_id: tx })
+        .unwrap();
+    assert!(!covered(engine.snapshot(), probe));
+}
+
+#[test]
+fn dragging_bores_checks_inner_fills_and_graphic_copper() {
+    use eda_model::{
+        Id, Point,
+        pcb::{BoardGraphic, CopperKind, FixedCopper, GraphicMaterial},
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let pro = copy(tmp.path());
+    let pcb = pro.with_extension("kicad_pcb");
+    let bore = BORE.replace("(at 4 0)", "(at 6 0)(clearance 1.7)");
+    fs::write(
+        &pcb,
+        fs::read_to_string(&pcb)
+            .unwrap()
+            .replace("(pad A", &format!("{bore}(pad A")),
+    )
+    .unwrap();
+    let (mut s, _) = convert_project(&pro).unwrap();
+    s.pcb.tracks.clear();
+    s.pcb.board.primitives.clear();
+    s.pcb.vias.clear();
+    let id = Id::new_v4();
+    let point = |x, y| Point::new(native_um(x), native_um(y));
+    let c = s
+        .pcb
+        .components
+        .iter()
+        .find(|c| c.designator == "D1")
+        .unwrap()
+        .id;
+    let target = point(7000, 10000);
+    let a = point(7000, 17000);
+    let b = point(8000, 17500);
+    s.pcb.board.fixed_copper = vec![FixedCopper {
+        id,
+        kind: CopperKind::Fill,
+        layer: Layer::Inner(1),
+        net_id: None,
+        vertices: FixedCopper::rectangle(a, b),
+        locked: false,
+    }];
+    let blocked = |s: &mut eda_model::ProjectState| {
+        let before = s.clone();
+        let error = eda_engine::drag_component(s, c, target).unwrap_err();
+        assert!(
+            error.to_string().contains("Mounting hole clearance"),
+            "{error}"
+        );
+        assert_eq!(*s, before);
+        let mut trial = before;
+        trial
+            .pcb
+            .components
+            .iter_mut()
+            .find(|p| p.id == c)
+            .unwrap()
+            .position = target;
+        assert!(
+            checks::drc(&trial)
+                .iter()
+                .any(|f| f.object_ids.contains(&id)
+                    && f.rule_id == "DRC_DRILL_COPPER"
+                    && f.required == Some(native_um(1700)))
+        );
+    };
+    blocked(&mut s);
+    s.pcb.board.fixed_copper.clear();
+    s.pcb.board.graphics.push(BoardGraphic {
+        id,
+        bottom: true,
+        material: GraphicMaterial::Copper,
+        triangles: vec![[a, point(8000, 17000), b]],
+    });
+    blocked(&mut s);
+    s.pcb.board.graphics.clear();
+    eda_engine::drag_component(&mut s, c, target).unwrap();
+}

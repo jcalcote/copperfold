@@ -164,7 +164,7 @@ pub(super) fn validate(original: &ProjectState, trial: &ProjectState, ids: &[Id]
     {
         return Err(blocked("PCB keepout"));
     }
-    let holes = crate::geometry::nonplated_holes(trial);
+    let holes = crate::geometry::bore_obstacles(trial, rules.drill_copper_clearance);
     if trial.pcb.vias.iter().any(|v| changed.contains(&v.id)) {
         let art = crate::artwork::placed(trial);
         let gap = rules.hole_clearance.unwrap_or(0).max(1) as f64;
@@ -174,12 +174,8 @@ pub(super) fn validate(original: &ProjectState, trial: &ProjectState, ids: &[Id]
                 s.object_id != via.id
                     && s.drill
                         .is_some_and(|(p, r)| separation(bore, art.bore(s.object_id, p, r)) < gap)
-            }) || holes.iter().any(|h| {
-                separation(
-                    bore,
-                    Shape::Circle(h.position.into(), h.diameter as f64 / 2.),
-                ) < gap
-            }) {
+            }) || holes.iter().any(|h| separation(bore, h.shape) < gap)
+            {
                 return Err(blocked("Drill-to-drill clearance"));
             }
         }
@@ -191,12 +187,10 @@ pub(super) fn validate(original: &ProjectState, trial: &ProjectState, ids: &[Id]
         if !inside || gap < rules.board_edge_clearance as f64 {
             return Err(blocked("Board edge clearance"));
         }
-        if holes.iter().any(|h| {
-            separation(
-                a.shape,
-                Shape::Circle(h.position.into(), h.diameter as f64 / 2.),
-            ) < rules.drill_copper_clearance as f64
-        }) {
+        if holes
+            .iter()
+            .any(|h| separation(a.shape, h.shape) < h.required as f64)
+        {
             return Err(blocked("Mounting hole clearance"));
         }
         if crate::fixed_copper::obstructs(trial, *a, &rules) {
