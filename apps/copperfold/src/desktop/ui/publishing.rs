@@ -53,6 +53,7 @@ pub(super) struct Editor {
 }
 #[derive(Clone)]
 struct Preview {
+    sheet: Option<Arc<DrawingSheet>>,
     labels: Arc<rendering::Labels>,
     board_extents: Arc<std::collections::HashMap<eda_model::Id, [[f64; 2]; 2]>>,
     annotations: Arc<std::collections::HashMap<eda_model::Id, pubdoc::Annotation>>,
@@ -459,6 +460,7 @@ impl Editor {
     }
 
     fn reset(&mut self) {
+        self.renderer.forget_display();
         self.clear_selection();
         self.index = 0;
         self.selected = None;
@@ -492,6 +494,12 @@ impl Editor {
             return;
         };
         let c = c.clone();
+        let refreshing = self.renderer.refreshing();
+        let previous = c.sheet.as_deref().filter(|sheet| {
+            refreshing
+                && self.drag.is_none()
+                && *sheet != &self.book.documents[self.doc].sheets[index]
+        });
         let [w, h] = c.size;
         let z = (size.x / w as f32).min(size.y / h as f32) * self.zoom;
         let paper_size = egui::vec2(w as f32 * z, h as f32 * z);
@@ -526,7 +534,8 @@ impl Editor {
                     // Composite the current label and strokes over the static sheet.
                     // No SVG parsing or document regeneration on pointer motion.
                     if !c.labels.is_empty() {
-                        let sh = &self.book.documents[self.doc].sheets[self.index];
+                        let sh =
+                            previous.unwrap_or(&self.book.documents[self.doc].sheets[self.index]);
                         let painter = ui.painter_at(r.rect);
                         for (i, o) in sh.items.iter().enumerate() {
                             let Some(texture) = c.labels.get(&o.id) else {
@@ -601,7 +610,9 @@ impl Editor {
                     if zoom_drag {
                         return;
                     }
-                    if self.interactive(ui, &r, z) {
+                    // A changed static layer is display-only until the worker
+                    // returns matching geometry. Dimension-only moves stay live.
+                    if previous.is_some() || self.interactive(ui, &r, z) {
                         return;
                     }
                     let sh = &mut self.book.documents[self.doc].sheets[self.index];
@@ -714,6 +725,8 @@ impl Editor {
             });
         if self.pick.is_some() {
             ui.label("Click a highlighted feature in the linked view. Right-click to cancel.");
+        } else if refreshing {
+            ui.label("Updating drawing…");
         } else if c.warnings.is_empty() && self.mode == Mode::Schematic {
             ui.label(format!("{w:.2} × {h:.2} mm"));
         } else if c.warnings.is_empty() {

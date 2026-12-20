@@ -314,6 +314,7 @@ impl Editor {
         {
             let sheets = &mut self.book.documents[self.doc].sheets;
             sheets.remove(self.index);
+            self.renderer.forget_display();
             self.index = self.index.min(sheets.len() - 1);
             self.clear_selection();
             ui.close();
@@ -330,6 +331,7 @@ impl Editor {
         sh.size = sheets[self.index].size;
         self.index += 1;
         sheets.insert(self.index, sh);
+        self.renderer.forget_display();
         self.clear_selection();
     }
     pub(in crate::desktop::ui) fn view_menu(&mut self, ui: &mut Ui) {

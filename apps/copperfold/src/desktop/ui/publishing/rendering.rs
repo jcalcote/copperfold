@@ -68,6 +68,10 @@ impl Content<'_> {
         features: bool,
         ctx: egui::Context,
     ) -> Job<Rendered> {
+        let sheet = match self {
+            Self::Editor(d) => Some(Arc::new(d.sheets[index].clone())),
+            _ => None,
+        };
         let render: PageTask = match *self {
             Self::Editor(d) => {
                 let d = d.clone();
@@ -110,10 +114,12 @@ impl Content<'_> {
         };
         Job::start(move || {
             let (page, labels) = render(&s)?;
-            let (w, h, data) = pubdoc::preview(&page, 2150)?;
+            let resolution = ctx.input(|i| i.max_texture_side.min(2150)) as u32;
+            let (w, h, data) = pubdoc::preview(&page, resolution)?;
             let img = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &data);
             let texture = ctx.load_texture("paper", img, egui::TextureOptions::LINEAR);
             let preview = Preview {
+                sheet,
                 labels: Arc::new(labels),
                 board_extents: Arc::new(page.board_extents),
                 annotations: Arc::new(page.annotations),
@@ -137,8 +143,43 @@ struct Pending {
     index: usize,
     job: Job<Rendered>,
 }
+impl Preview {
+    // The static texture excludes linear dimensions. Move their hit geometry
+    // along with the overlay while a fresh page checks publication bounds.
+    fn follow_dimensions(&mut self, current: &DrawingSheet) {
+        let Some(sheet) = self.sheet.as_mut() else {
+            return;
+        };
+        let old = Arc::make_mut(sheet);
+        for (before, after) in old.items.iter_mut().zip(&current.items) {
+            if before.id != after.id
+                || before.at == after.at
+                || !self.labels.contains_key(&before.id)
+            {
+                continue;
+            }
+            let Some(a) = Arc::make_mut(&mut self.annotations).get_mut(&before.id) else {
+                continue;
+            };
+            let Some(linear) = a.linear else {
+                continue;
+            };
+            for pt in &mut a.bounds {
+                for (i, v) in pt.iter_mut().enumerate() {
+                    *v += after.at[i] - before.at[i];
+                }
+            }
+            a.lines = linear.strokes(after.at).to_vec();
+            before.at = after.at;
+        }
+    }
+}
 #[derive(Default)]
 pub(super) struct Renderer {
+    // Only a previously displayed editor page can bridge a redraw. Print
+    // requests and navigation to uncached sheets still use the loading state.
+    retained: Option<Preview>,
+    displayed: Option<usize>,
     key: Vec<u8>,
     pages: Vec<(usize, Result<Preview>)>,
     pending: Option<Pending>,
@@ -155,6 +196,13 @@ fn priority(index: usize, count: usize) -> impl Iterator<Item = usize> {
         .take(LIMIT)
 }
 impl Renderer {
+    pub(super) fn forget_display(&mut self) {
+        self.retained = None;
+        self.displayed = None;
+    }
+    pub(super) fn refreshing(&self) -> bool {
+        self.retained.is_some()
+    }
     pub(super) fn show(
         &mut self,
         ui: &mut Ui,
@@ -164,11 +212,29 @@ impl Renderer {
         dragging: bool,
         features: &mut Option<Vec<Feature>>,
     ) -> Option<&Preview> {
+        if self.displayed != Some(index) || !matches!(content, Content::Editor(_)) {
+            self.forget_display();
+        }
         if dragging {
-            return self.pages.iter().find(|v| v.0 == index)?.1.as_ref().ok();
+            return self
+                .pages
+                .iter()
+                .find(|v| v.0 == index)
+                .and_then(|v| v.1.as_ref().ok())
+                .or(self.retained.as_ref());
         }
         let key = content.key();
         if self.key != key {
+            if self.displayed == Some(index)
+                && let Content::Editor(d) = content
+            {
+                if let Some((_, Ok(v))) = self.pages.drain(..).find(|v| v.0 == index) {
+                    self.retained = Some(v);
+                }
+                if let Some(v) = &mut self.retained {
+                    v.follow_dimensions(&d.sheets[index]);
+                }
+            }
             self.key = key;
             self.pages.clear();
         }
@@ -208,12 +274,21 @@ impl Renderer {
             ui.ctx().request_repaint();
         }
         match self.pages.iter().find(|p| p.0 == index).map(|p| &p.1) {
-            Some(Ok(v)) => Some(v),
+            Some(Ok(v)) => {
+                self.retained = None;
+                self.displayed = v.sheet.as_ref().map(|_| index);
+                Some(v)
+            }
             Some(Err(e)) => {
+                self.retained = None;
+                self.displayed = None;
                 ui.colored_label(Color32::LIGHT_RED, e.to_string());
                 None
             }
             None => {
+                if let Some(v) = &self.retained {
+                    return Some(v);
+                }
                 loading(ui, &format!("Rendering page {} of {count}…", index + 1));
                 None
             }
@@ -330,6 +405,83 @@ mod tests {
         assert_eq!(priority(3, 8).collect::<Vec<_>>(), [3, 4, 2, 5]);
         assert_eq!(priority(1, 2).collect::<Vec<_>>(), [1, 0]);
         assert_eq!(priority(0, 800).count(), LIMIT);
+    }
+    #[test]
+    fn redraw_retains_only_the_displayed_sheet_and_repositions_dimensions() {
+        let ctx = egui::Context::default();
+        let s = Arc::new(eda_engine::fixture::power_io());
+        let mut d = Drawing::standard(&s);
+        let content = Content::Editor(&d);
+        let page = content
+            .start(s.clone(), 0, false, ctx.clone())
+            .0
+            .recv()
+            .unwrap()
+            .unwrap()
+            .preview;
+        let texture = page.texture.id();
+        let dim = d.sheets[0]
+            .items
+            .iter()
+            .position(|o| o.kind == Kind::Vertical)
+            .unwrap();
+        let id = d.sheets[0].items[dim].id;
+        let original = page.annotations[&id].bounds;
+        let key = content.key();
+        // Keep the worker pending across edits, just as on a slow machine.
+        let (_tx, rx) = mpsc::channel();
+        let mut renderer = Renderer {
+            key: key.clone(),
+            pages: vec![(0, Ok(page))],
+            pending: Some(Pending {
+                index: 1,
+                key,
+                job: Job(rx),
+            }),
+            ..Default::default()
+        };
+        let mut features = None;
+        ctx.run_ui(Default::default(), |ui| {
+            let content = Content::Editor(&d);
+            assert!(
+                renderer
+                    .show(ui, &s, content, 0, false, &mut features)
+                    .is_some()
+            );
+            for i in 1..=2 {
+                d.sheets[0].items[dim].at[0] += 1.;
+                let current = renderer
+                    .show(ui, &s, Content::Editor(&d), 0, false, &mut features)
+                    .unwrap();
+                assert_eq!(current.texture.id(), texture);
+                let a = &current.annotations[&id];
+                assert!((a.bounds[0][0] - original[0][0] - i as f64).abs() < 1e-6);
+                assert_eq!(
+                    a.lines,
+                    a.linear.unwrap().strokes(d.sheets[0].items[dim].at)
+                );
+                assert_eq!(current.sheet.as_deref(), Some(&d.sheets[0]));
+                assert!(renderer.refreshing());
+                assert!(
+                    renderer
+                        .show(ui, &s, Content::Editor(&d), 0, true, &mut features)
+                        .is_some()
+                );
+            }
+            d.sheets[0].items[0].at[0] += 2.;
+            let previous = renderer
+                .show(ui, &s, Content::Editor(&d), 0, false, &mut features)
+                .unwrap();
+            assert_ne!(previous.sheet.as_deref(), Some(&d.sheets[0]));
+            assert!(
+                renderer
+                    .show(ui, &s, Content::Editor(&d), 1, false, &mut features)
+                    .is_none()
+            );
+            assert!(!renderer.refreshing());
+        })
+        .textures_delta
+        .clear();
     }
     #[test]
     fn stale_completion_cannot_replace_current_preview() {

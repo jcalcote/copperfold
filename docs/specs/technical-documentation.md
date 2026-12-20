@@ -70,3 +70,9 @@ Copperfold uses the visible board bounds with two screen pixels of padding for s
 DOC-004 · 2026-12-19 · [Altium linear dimension editing](https://www.altium.com/documentation/altium-designer/draftsman/dimensioning-tolerances). Drag the number to reposition a horizontal, vertical or aligned dimension. The two reference points remain fixed. Each extension follows the dimension line to its tick mark as the pointer moves. Motion along the dimension line shifts only the number. Escape restores the previous position. Release retains the previewed position.
 
 The editor renders the sheet background and shaped labels on the worker, then projects the five strokes from the original references at each pointer position. The editor and final vector output share that projection. The background alone is for editor compositing only. Print preview and PDF always use the complete vector page. Releasing an edit still refreshes the page in the background.
+
+### Same-sheet refresh
+
+DOC-004/008 · 2026-12-19 · [Linear dimension editing](https://www.altium.com/documentation/altium-designer/draftsman/dimensioning-tolerances). Copperfold keeps the displayed Draftsman sheet visible while a replacement renders. The footer reports the pending update. For linear dimension moves, immediately shift the label hit area and recompute the strokes so another drag can start before the render finishes. For changes to static sheet content, keep the previous image available for navigation and suspend canvas edits until matching geometry arrives. Discard obsolete completions. A render error must be visible.
+
+This presentation policy is a Copperfold choice. Never substitute the previous sheet when navigating to an uncached page, inserting or removing sheets, or opening another document. Initial loads and separate print previews retain their loading indicators. Export always uses the requested document snapshot.
