@@ -20,6 +20,27 @@ pub(super) enum Mode {
     Board,
     Drawing,
 }
+// egui applies scroll physics against the preceding frame's content bounds.
+// An anchored zoom can legitimately exceed those bounds. Don't turn the
+// resize into an overscroll spring or carry its velocity into later frames.
+fn paper_scroll(
+    ui: &mut Ui,
+    area: egui::ScrollArea,
+    offset: Option<Vec2>,
+    draw: impl FnOnce(&mut Ui, Rect),
+) {
+    if let Some(offset) = offset {
+        let previous = ui.spacing().scroll.kinetic;
+        let kinetic = &mut ui.spacing_mut().scroll.kinetic;
+        kinetic.rubber_band = false;
+        kinetic.decay_time = 0.;
+        area.scroll_offset(offset).show_viewport(ui, draw);
+        ui.spacing_mut().scroll.kinetic = previous;
+    } else {
+        area.show_viewport(ui, draw);
+    }
+}
+
 pub(super) struct Editor {
     source: Arc<ProjectState>,
     focus: bool,
@@ -505,15 +526,14 @@ impl Editor {
         let [w, h] = c.size;
         let z = (size.x / w as f32).min(size.y / h as f32) * self.zoom;
         let paper_size = egui::vec2(w as f32 * z, h as f32 * z);
-        let mut scroll = egui::ScrollArea::both();
-        if let Some(offset) = self.zoom_offset.take() {
-            scroll = scroll.scroll_offset(offset);
-        }
-        scroll
-            .id_salt(("paper", self.editable, self.doc, index))
-            .max_width(size.x)
-            .max_height(size.y)
-            .show_viewport(ui, |ui, viewport| {
+        paper_scroll(
+            ui,
+            egui::ScrollArea::both()
+                .id_salt(("paper", self.editable, self.doc, index))
+                .max_width(size.x)
+                .max_height(size.y),
+            self.zoom_offset.take(),
+            |ui, viewport| {
                 let r = ui.add(
                     egui::Image::new((c.texture.id(), paper_size))
                         .sense(egui::Sense::click_and_drag()),
@@ -727,7 +747,8 @@ impl Editor {
                         self.drag = None;
                     }
                 }
-            });
+            },
+        );
         if self.pick.is_some() {
             ui.label("Click a highlighted feature in the linked view. Right-click to cancel.");
         } else if refreshing {
@@ -738,6 +759,38 @@ impl Editor {
             ui.label(format!("{w:.2} × {h:.2} mm   ·   Page {}", self.index + 1));
         } else {
             ui.colored_label(Color32::YELLOW, &c.warnings[0]);
+        }
+    }
+}
+
+#[cfg(test)]
+mod zoom_tests {
+    use super::*;
+
+    #[test]
+    fn expanding_paper_past_old_scroll_limit_does_not_coast() {
+        let ctx = egui::Context::default();
+        let frame = |width: f32, offset: Option<Vec2>| {
+            let mut origin = Vec2::ZERO;
+            let mut output = ctx.run_ui(Default::default(), |ui| {
+                let physics = ui.spacing().scroll.kinetic;
+                let area = egui::ScrollArea::both().max_width(300.).max_height(200.);
+                paper_scroll(ui, area, offset, |ui, viewport| {
+                    origin = viewport.min.to_vec2();
+                    ui.set_min_size(Vec2::splat(width));
+                });
+                assert_eq!(ui.spacing().scroll.kinetic, physics);
+            });
+            output.textures_delta.clear();
+            origin
+        };
+        for _ in 0..3 {
+            frame(340., None);
+        }
+        let target = egui::vec2(200., 170.);
+        assert_eq!(frame(800., Some(target)), target);
+        for _ in 0..60 {
+            assert_eq!(frame(800., None), target);
         }
     }
 }
