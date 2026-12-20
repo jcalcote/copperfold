@@ -6,6 +6,8 @@
 
 ## Starting points
 
+[External board regression inventory](../verification/external-boards.md)
+
 - Copperfold specifications — [reference provenance](../specs/reference-provenance.md) · [kicad project import](../specs/kicad-project-import.md) · [library import](../specs/library-import.md) · [native files](../specs/native-files.md)
 - [Workflow matrix](../specs/workflow-matrix.md) — Routed KiCad wizard
 - Record permission and provenance before using any third-party design or reference artifact.
