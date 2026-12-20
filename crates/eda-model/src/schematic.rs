@@ -1074,6 +1074,9 @@ pub struct DrawingPath {
 }
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FootprintDetails {
+    /// Linked, non-electrical drill feature excluded from assembly in every variant.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mounting_hole: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub physical: Option<Box<crate::physical::PhysicalPackage>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1093,7 +1096,8 @@ pub struct FootprintDetails {
 
 impl FootprintDetails {
     pub fn is_empty(&self) -> bool {
-        self.physical.is_none()
+        !self.mounting_hole
+            && self.physical.is_none()
             && self.drawings.is_empty()
             && self.assembly.is_empty()
             && self.courtyard.is_empty()
@@ -1128,6 +1132,20 @@ pub struct Footprint {
 }
 
 impl Footprint {
+    /// Only this linked non-electrical type may have an empty imported pin map.
+    pub fn valid_mounting_hole(&self, symbol: &Symbol) -> bool {
+        self.details.mounting_hole
+            && symbol.unit.is_none()
+            && symbol.pins.is_empty()
+            && !symbol.artwork.is_empty()
+            && !self.holes.is_empty()
+            && self.pads.is_empty()
+            && self.details.copper.is_empty()
+            && self.paste_artwork.is_empty()
+            && self.mask_artwork.is_empty()
+            && self.process_windows.is_empty()
+    }
+
     pub fn valid_process_geometry(&self) -> bool {
         self.details.slots.iter().all(|s| {
             self.pads.iter().any(|p| {

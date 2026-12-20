@@ -80,6 +80,14 @@ pub fn footprint_bounds(footprint: &eda_model::Footprint) -> (Point, Point) {
         max.x = max.x.max(p.x + (w + 1) / 2);
         max.y = max.y.max(p.y + (h + 1) / 2);
     };
+    if footprint.details.mounting_hole {
+        if let [lo, _, hi, ..] = footprint.details.courtyard.as_slice() {
+            return (*lo, *hi);
+        }
+        for hole in &footprint.holes {
+            include(hole.position, hole.diameter, hole.diameter);
+        }
+    }
     for pad in &footprint.pads {
         include(pad.position, pad.width, pad.height);
     }

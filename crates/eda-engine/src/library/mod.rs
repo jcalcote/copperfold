@@ -135,7 +135,16 @@ impl LibraryPart {
             for pad in fp.pads.iter().filter(|p| p.footprint_only) {
                 numbers.remove(&pad.number);
             }
-            ensure!(!numbers.is_empty(), "part has no electrical pads");
+            if fp.details.mounting_hole {
+                ensure!(
+                    fp.valid_mounting_hole(&self.symbol)
+                        && self.other_units.is_empty()
+                        && self.alternates.is_empty(),
+                    "pinless artwork requires a nonplated hole without pads, copper or paste"
+                );
+            } else {
+                ensure!(!numbers.is_empty(), "part has no electrical pads");
+            }
             let mut physical = HashSet::new();
             for unit in std::iter::once(&self.symbol).chain(&self.other_units) {
                 let mut local = HashSet::new();

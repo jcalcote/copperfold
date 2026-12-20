@@ -190,7 +190,13 @@ pub fn detail_report(s: &ProjectState, v: Option<&AssemblyVariant>) -> String {
         escape_markup(title),
         escape_markup(v.map_or("", |v| &v.description))
     );
-    let mut parts: Vec<_> = s.schematic.components.iter().collect();
+    let excluded = crate::assembly::assembly_exclusions(s);
+    let mut parts: Vec<_> = s
+        .schematic
+        .components
+        .iter()
+        .filter(|c| !c.footprint_id.is_some_and(|id| excluded.contains(&id)))
+        .collect();
     parts.sort_by_key(|p| (&p.designator, p.id));
     let mut seen = HashSet::new();
     for p in parts.into_iter().filter(|c| seen.insert(c.physical_id())) {

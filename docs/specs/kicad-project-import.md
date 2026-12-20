@@ -4,6 +4,10 @@
 
 Altium's Import Wizard scans related schematic and PCB files, reports problems, presents the proposed output project and preserves the links between schematic and board components. The Copperfold target is an editable native project in a new destination. The original KiCad project supplies the reference for comparisons before and after native save/reopen. Public reference reviewed 2026-12-13. [Altium KiCad import](https://www.altium.com/documentation/altium-designer/design-tools-interfacing/kicad-import)
 
+## Linked mounting holes
+
+2026-12-20 · [IO-001.C3](cm5-c3.md) · A linked pinless symbol with artwork and circular nonplated bores keeps its own component identity. The placed symbol must be on the board, marked DNP and excluded from the BOM. The footprint must also declare DNP and both BOM and position-file exclusions. Explicit simulation participation is unsupported. A missing simulation flag results in a notice about exclusion. Review the component preview for drawing paths. The courtyard centerline bounds define the selection rectangle. The drill, mask and copper clearance follow each bore independently. Variant overrides cannot add assembly rows. See the [shared checks](cm5-import.md) for the distinction between readable parts and full conversion.
+
 ## Reading a saved design
 
 `copperfold project inspect-kicad <file.kicad_pro>` reads a modern project with a same-basename schematic, optional board and project-local child sheets. Its JSON report lists the source files and hierarchy paths, physical references and units, board pad numbers and net assignments, counts of board copper objects, component-link diagnostics and the result of passing each linked part through the native library reader. A readable part can still have fidelity notices. Inspection leaves the source files alone.

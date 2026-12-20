@@ -32,13 +32,13 @@ fn length(n: &Node, tag: &str) -> Result<i64> {
     ensure!(v > 0, "Invalid {tag}");
     Ok(v)
 }
-fn xy(n: &Node) -> Result<Point> {
+pub(super) fn xy(n: &Node) -> Result<Point> {
     Ok(Point::new(
         mm(n.atom(1)?.parse()?)?,
         -mm(n.atom(2)?.parse()?)?,
     ))
 }
-fn angle(raw: &str) -> Result<u16> {
+pub(super) fn angle(raw: &str) -> Result<u16> {
     let a = raw.parse::<f64>()?.rem_euclid(360.);
     ensure!(a % 90. == 0., "Unsupported rotation {raw}°");
     Ok(a as u16)

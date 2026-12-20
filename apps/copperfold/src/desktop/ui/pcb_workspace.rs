@@ -81,6 +81,10 @@ pub(super) struct FootprintBody {
 
 impl FootprintBody {
     pub(super) fn from_model(fp: &eda_model::Footprint) -> Self {
+        if fp.details.mounting_hole {
+            let (min, max) = eda_engine::geometry::footprint_bounds(fp);
+            return Self { min, max };
+        }
         let mut lo = Point::new(i64::MAX, i64::MAX);
         let mut hi = Point::new(i64::MIN, i64::MIN);
         let mut include = |p: Point, dx: i64, dy: i64| {
@@ -532,6 +536,29 @@ impl DesktopApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mounting_hole_body_uses_courtyard_centerline() {
+        use eda_model::stack::native_um;
+        let mut fp = eda_engine::library::authoring::blank().footprint;
+        fp.pads.clear();
+        fp.details.mounting_hole = true;
+        let r = native_um(2600);
+        fp.details.courtyard = vec![
+            Point::new(-r, -r),
+            Point::new(r, -r),
+            Point::new(r, r),
+            Point::new(-r, r),
+            Point::new(-r, -r),
+        ];
+        let body = FootprintBody::from_model(&fp);
+        let rect = Rect::from_two_pos(
+            Pos2::new(body.min.x as f32, body.min.y as f32),
+            Pos2::new(body.max.x as f32, body.max.y as f32),
+        );
+        assert!(rect.contains(Pos2::new(native_um(2500) as f32, 0.)));
+        assert!(!rect.contains(Pos2::new(native_um(2630) as f32, 0.)));
+    }
 
     #[test]
     fn single_layer_cycle_skips_disabled_modes_and_can_return_to_multilayer() {

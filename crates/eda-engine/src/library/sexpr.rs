@@ -35,6 +35,13 @@ impl Node {
         Ok(value)
     }
 
+    /// A single field with exactly one atomic argument.
+    pub(crate) fn scalar(&self, tag: &str) -> Result<&str> {
+        let field = self.one(tag)?;
+        ensure!(field.items().len() == 2, "expected one value for {tag}");
+        field.atom(1)
+    }
+
     pub fn value(&self, tag: &str) -> Result<&str> {
         self.one(tag)?.atom(1)
     }

@@ -22,6 +22,7 @@ pub(super) struct Package {
     footprints: BTreeMap<String, Vec<(String, Node)>>,
     size: u64,
     external_owner: Option<String>,
+    placed: bool,
 }
 fn property<'a>(symbol: &'a Node, name: &str) -> Option<&'a str> {
     symbol
@@ -504,7 +505,19 @@ impl LibrarySource for Package {
                 if pins.is_empty() && artwork.is_empty() && multi {
                     continue;
                 }
-                ensure!(!pins.is_empty(), "symbol has no pins");
+                ensure!(
+                    !pins.is_empty()
+                        || (self.placed
+                            && !multi
+                            && n == 1
+                            && modes.len() == 1
+                            && !artwork.is_empty()
+                            && body.children("pin").next().is_none()
+                            && body
+                                .children("symbol")
+                                .all(|s| s.children("pin").next().is_none())),
+                    "symbol has no pins or supported single-unit artwork"
+                );
                 symbols.push(Symbol {
                     unit: multi.then_some(eda_model::schematic::SymbolUnit {
                         family,
@@ -530,7 +543,8 @@ impl LibrarySource for Package {
             }
         }
         let mut notices = vec!["Native designator styling is used.".into()];
-        let mut footprint = footprint::footprint(fp, &owner, &mut notices)?;
+        let mounting_hole = symbols.first().is_some_and(|s| s.pins.is_empty());
+        let mut footprint = footprint::footprint(fp, &owner, &mut notices, mounting_hole)?;
         if let Some(maker) = attr("MF").or_else(|| attr("MANUFACTURER")) {
             notices.push(format!("Manufacturer: {maker}"));
         }
@@ -738,12 +752,15 @@ pub(crate) fn placed_part(
         .iter_mut()
         .find(|p| p.atom(0).ok() == Some("property") && p.atom(1).ok() == Some("Footprint"))
         .context("Missing symbol footprint property")?;
+    prop.atom(2)
+        .context("Missing or invalid symbol Footprint value")?;
     let Node::List(values) = prop else {
         unreachable!()
     };
     values[2] = Node::Atom(fp_name.into());
     // Use separate identities for board-local modifications to nominally identical packages.
     let mut pkg = Package {
+        placed: true,
         external_owner: Some(format!("placed-kicad/{key}")),
         ..Default::default()
     };

@@ -1089,3 +1089,290 @@ fn dragging_bores_checks_inner_fills_and_graphic_copper() {
     s.pcb.board.graphics.clear();
     eda_engine::drag_component(&mut s, c, target).unwrap();
 }
+
+// Two occurrences share pinless artwork. Neither identity nor exclusion depends
+// on a mechanical designator prefix, part name or a particular library.
+fn mounting_pair(dir: &Path) -> PathBuf {
+    let project = copy(dir);
+    let sheet = project.with_extension("kicad_sch");
+    let board = project.with_extension("kicad_pcb");
+    let mut sch = fs::read_to_string(&sheet)
+        .unwrap()
+        .trim_end()
+        .strip_suffix(')')
+        .unwrap()
+        .to_owned();
+    let mut pcb = fs::read_to_string(&board)
+        .unwrap()
+        .trim_end()
+        .strip_suffix(')')
+        .unwrap()
+        .to_owned();
+    sch.push_str(r#"(lib_symbols (symbol "Fixture:Disc" (property Reference X)(property Footprint "Local:Ring")
+        (symbol "Disc_0_1"(circle(center 0 0)(radius 1.27)(stroke(width 1.27)(type default))(fill(type none))))))"#);
+    for (n, x, lock) in [(1, 45, "no"), (2, 65, "yes")] {
+        let id = format!("11111111-aaaa-4444-8888-00000000000{n}");
+        sch.push_str(&format!(r#"(symbol(lib_id "Fixture:Disc")(at {x} 80 90)(unit 1)
+          (on_board yes)(in_bom no)(exclude_from_sim yes)(dnp yes)(uuid {id})
+          (property Reference X{n})(property Value Ring)(property Footprint "Local:Ring")
+          (instances(project Dual(path "/90129555-d370-4e4a-ade1-f6f82cd4287b"(reference X{n})(unit 1)))))"#));
+        pcb.push_str(&format!(r#"(footprint "Local:Ring"(layer F.Cu)(locked {lock})(at {x} 45 90)
+          (uuid 22222222-aaaa-4444-8888-00000000000{n})(path "/{id}")
+          (property Reference X{n}(layer F.SilkS)(hide yes))(property Value Ring(layer F.Fab))
+          (attr exclude_from_pos_files exclude_from_bom dnp)
+          (fp_circle(center 0 0)(end 0 2.6)(stroke(width 0.05)(type solid))(fill no)(layer F.CrtYd))
+          (fp_circle(center 0 0)(end -2.35 0)(stroke(width 0.15)(type solid))(fill no)(layer Cmts.User))
+          (pad "" np_thru_hole circle(at 0 0)(size 2.7 2.7)(drill 2.7)(layers "F&B.Cu" "*.Mask")
+             (clearance 1.3)(solder_mask_margin 1.3)))"#));
+    }
+    fs::write(sheet, sch + ")").unwrap();
+    fs::write(board, pcb + ")").unwrap();
+    project
+}
+
+#[test]
+fn mounting_pair_is_linked_after_reopen_but_never_assembled() {
+    use eda_engine::{
+        Engine, assembly, eco, export, geometry, kicad_project::convert_schematic, variants,
+    };
+    use eda_model::{
+        Id, ProjectRevision,
+        project::{AssemblyVariant, PartVariation},
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let project = mounting_pair(dir.path());
+    let (mut initial, _) = convert_schematic(&project).unwrap();
+    let proposal = eco::propose(&initial, ProjectRevision::new_session());
+    let ids = proposal.rows.iter().map(|r| r.id).collect::<Vec<_>>();
+    assert!(
+        eco::execute(&mut initial, &proposal, &ids)
+            .pending
+            .is_empty()
+    );
+    assert_eq!(geometry::nonplated_holes(&initial).len(), 2);
+    let (s, report) = convert_project(&project).unwrap();
+    assert!(report.board_summary.unwrap().contains("Holes 2 "));
+    let path = dir.path().join("pair.edaproj");
+    save_all(&path, &s).unwrap();
+    let mut s = load_project(&path).unwrap();
+    assert_eq!(s.pcb.pads.len(), 4);
+    assert_eq!(geometry::nonplated_holes(&s).len(), 2);
+    assert!(s.pcb.board.mounting_holes.is_empty());
+    assert!(
+        eco::propose(&s, ProjectRevision::new_session())
+            .rows
+            .is_empty()
+    );
+    let mut fitted = AssemblyVariant {
+        name: "Forced".into(),
+        description: String::new(),
+        vary_paste: true,
+        parts: Default::default(),
+    };
+    for c in s
+        .pcb
+        .components
+        .iter()
+        .filter(|c| c.designator.starts_with('X'))
+    {
+        let part = s
+            .schematic
+            .components
+            .iter()
+            .find(|p| p.id == c.source_component_id)
+            .unwrap();
+        assert_eq!(part.designator, c.designator);
+        assert_eq!(part.rotation, 270);
+        assert_eq!(part.value, "Ring");
+        assert_eq!(c.rotation, 90);
+        assert!(!c.legend.as_ref().unwrap().visible);
+        assert_eq!(
+            s.pcb.board.placement.locked.contains(&c.id),
+            c.designator == "X2"
+        );
+        let f = s
+            .footprints
+            .footprints
+            .iter()
+            .find(|f| f.id == c.footprint_id)
+            .unwrap();
+        let symbol = s
+            .symbols
+            .symbols
+            .iter()
+            .find(|s| s.id == part.symbol_id)
+            .unwrap();
+        assert!(f.valid_mounting_hole(symbol));
+        assert_eq!(f.holes[0].clearance, Some(native_um(1300)));
+        assert_eq!(f.holes[0].mask_expansion, Some(native_um(1300)));
+        let (a, b) = geometry::footprint_bounds(f);
+        assert_eq!((a.x, b.x), (-native_um(2600), native_um(2600)));
+        assert_eq!(f.details.drawings.len(), 2);
+        let room = eda_engine::placement::enclose(&s, &[c.id], 0);
+        assert_eq!(
+            room.iter().map(|p| p.x).max().unwrap() - room.iter().map(|p| p.x).min().unwrap(),
+            2 * native_um(2600)
+        );
+        assert!(
+            !eda_engine::simulation::schematic_targets(&s)
+                .0
+                .contains_key(&c.designator)
+        );
+        assert_eq!(f.details.drawings[1].layer, "Cmts.User");
+        assert_eq!(f.details.drawings[1].width, native_um(150));
+        fitted.parts.insert(part.id, PartVariation::default());
+    }
+    let id = Id::new_v4();
+    s.manifest.variants.insert(id, fitted);
+    s.output_job.variant_id = Some(id);
+    assert_eq!(assembly::placement_table(&s).rows.len(), 2);
+    assert!(!variants::consolidated_bom(&s).contains("Ring"));
+    assert!(!assembly::bom_csv(&s).contains("Ring"));
+    let out = dir.path().join("cam");
+    export::generate(&s, Engine::new(s.clone()).revision(), &out).unwrap();
+    let drills = fs::read_to_string(out.join("nonplated.drl")).unwrap();
+    assert!(drills.contains("C2.700"));
+    assert_eq!(drills.lines().filter(|l| l.starts_with('X')).count(), 2);
+    for entry in fs::read_dir(&out).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_some_and(|ext| ext == "drl") && path != out.join("nonplated.drl") {
+            assert!(!fs::read_to_string(path).unwrap().contains("C2.700"));
+        }
+    }
+    s.schematic
+        .components
+        .iter_mut()
+        .find(|c| c.designator == "X1")
+        .unwrap()
+        .designator = "X3".into();
+    let proposal = eco::propose(&s, ProjectRevision::new_session());
+    assert_eq!(proposal.rows.len(), 1);
+    assert!(
+        eco::execute(&mut s, &proposal, &[proposal.rows[0].id])
+            .pending
+            .is_empty()
+    );
+    for name in ["X2", "X3"] {
+        assert!(
+            s.pcb
+                .components
+                .iter()
+                .any(|p| p.designator == name && !p.legend.as_ref().unwrap().visible)
+        );
+    }
+}
+
+#[test]
+fn mounting_pair_rejects_conflicts_before_conversion() {
+    use eda_engine::kicad_project::{PartCheck, inspect};
+    let dir = tempfile::tempdir().unwrap();
+    let project = mounting_pair(dir.path());
+    for (ext, old, new) in [
+        (
+            "kicad_sch",
+            "property Footprint \"Local:Ring\"",
+            "property Footprint",
+        ),
+        ("kicad_sch", "in_bom no", "in_bom no yes"),
+        ("kicad_sch", "dnp yes", "dnp yes no"),
+        ("kicad_sch", "at 45 80 90", "at 45 80 (angle 90)"),
+        ("kicad_sch", "at 45 80 90", "at 45 80 90.0"),
+        ("kicad_pcb", "layer F.CrtYd", "layer F.CrtYd F.Cu"),
+        ("kicad_pcb", "locked no)(at 45", "locked yes no)(at 45"),
+        ("kicad_pcb", "at 45 45 90", "at 45 45 (angle 90)"),
+        ("kicad_pcb", "(hide yes)", "(hide)"),
+        ("kicad_pcb", "(hide yes)", "(hide yes)(hide no)"),
+        ("kicad_pcb", "(hide yes)", "(hide yes no)"),
+        (
+            "kicad_pcb",
+            "end 0 2.6)(stroke(width 0.05",
+            "end 0 2.6)(stroke(width inf",
+        ),
+        (
+            "kicad_pcb",
+            "end 0 2.6)(stroke(width 0.05",
+            "end 0 2.6)(stroke(width 999999",
+        ),
+        (
+            "kicad_pcb",
+            "end 0 2.6)(stroke(width 0.05",
+            "end 0 2.6)(stroke(width 0.00000001",
+        ),
+        ("kicad_sch", "in_bom no", "in_bom yes"),
+        ("kicad_sch", "exclude_from_sim yes", "exclude_from_sim no"),
+        ("kicad_sch", "dnp yes", "dnp no"),
+        ("kicad_sch", "(on_board yes)", "(on_board yes)(pin 1)"),
+        ("kicad_pcb", "exclude_from_pos_files", ""),
+        ("kicad_pcb", "end 0 2.6", "end 0 0"),
+        ("kicad_pcb", "(drill 2.7)", "(drill 2.6)"),
+        ("kicad_pcb", "(drill 2.7)", "(drill 2.7)(net 1 VCC)"),
+        (
+            "kicad_pcb",
+            "(fp_circle",
+            "(pad 1 smd rect(at 0 0)(size 1 1)(layers F.Cu F.Mask))(fp_circle",
+        ),
+        ("kicad_pcb", "(path \"/11111111", "(path \"/33333333"),
+    ] {
+        let file = project.with_extension(ext);
+        let original = fs::read_to_string(&file).unwrap();
+        assert!(original.contains(old));
+        fs::write(&file, original.replacen(old, new, 1)).unwrap();
+        let report = inspect(&project).unwrap();
+        assert!(
+            !report.diagnostics.is_empty()
+                || report
+                    .part_check
+                    .values()
+                    .any(|p| matches!(p, PartCheck::Blocked(_))),
+            "{old}"
+        );
+        assert!(convert_project(&project).is_err(), "{old}");
+        fs::write(file, original).unwrap();
+    }
+}
+
+#[test]
+fn mounting_pair_moves_and_undoes_independently() {
+    use eda_engine::{Command, Coordinate, Engine, geometry::nonplated_holes};
+    use eda_model::Unit;
+    let dir = tempfile::tempdir().unwrap();
+    let (state, _) = convert_project(&mounting_pair(dir.path())).unwrap();
+    let file = dir.path().join("move.edaproj");
+    save_all(&file, &state).unwrap();
+    let mut engine = Engine::new(load_project(&file).unwrap());
+    let before = nonplated_holes(engine.snapshot());
+    for (name, locked) in [("X2", true), ("X1", false)] {
+        let component_id = engine
+            .snapshot()
+            .pcb
+            .components
+            .iter()
+            .find(|c| c.designator == name)
+            .unwrap()
+            .id;
+        let moved = engine.execute(
+            engine.revision(),
+            Command::MovePcbComponent {
+                component_id,
+                position: Coordinate {
+                    x: "8".into(),
+                    y: "15".into(),
+                    unit: Unit::Millimeter,
+                },
+                rotation: 180,
+                bottom: true,
+            },
+        );
+        if locked {
+            assert!(moved.is_err());
+            continue;
+        }
+        let transaction_id = moved.unwrap().transaction_id.unwrap();
+        let after = nonplated_holes(engine.snapshot());
+        assert_eq!(before.iter().filter(|h| after.contains(h)).count(), 1);
+        engine
+            .execute(engine.revision(), Command::Undo { transaction_id })
+            .unwrap();
+        assert_eq!(nonplated_holes(engine.snapshot()), before);
+    }
+}

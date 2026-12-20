@@ -305,6 +305,29 @@ fn drawing(
     Ok(())
 }
 
+pub(super) fn validate_hole_location(instance: &Node) -> Result<()> {
+    let location = instance.one("at")?;
+    ensure!(
+        matches!(location.items().len(), 3 | 4),
+        "invalid symbol location"
+    );
+    at(instance)?;
+    source_nm(instance)?;
+    if location.items().len() == 4 {
+        ensure!(
+            location.atom(3)?.parse::<i32>()?.rem_euclid(90) == 0,
+            "invalid symbol rotation"
+        );
+    }
+    if instance.children("mirror").next().is_some() {
+        ensure!(
+            matches!(instance.scalar("mirror")?, "x" | "y"),
+            "invalid mirror axis"
+        );
+    }
+    Ok(())
+}
+
 // The sum of two rounded native positions can differ from the rounded
 // absolute position by one grid unit. Match source coordinates before
 // rounding, never the nearest native pin or the PCB's net assignment.
@@ -672,6 +695,14 @@ fn check_repeated_footprint(
         return Ok(());
     }
     let part = source.resolve(&fp.uuid.to_string())?;
+    if shared.details.mounting_hole || part.footprint.details.mounting_hole {
+        ensure!(
+            shared.details.mounting_hole
+                && part.footprint.details.mounting_hole
+                && shared.details.drawings == part.footprint.details.drawings,
+            "Repeated channels must share mounting hole geometry"
+        );
+    }
     notices.extend(part.notices);
     let lengths = |f: &eda_model::Footprint| {
         f.pads

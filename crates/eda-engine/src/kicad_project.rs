@@ -412,6 +412,66 @@ impl Source {
     }
 }
 
+fn validate_hole(instance: &Node, placed: &Node, symbol: &PlacedSymbol) -> Result<()> {
+    ensure!(
+        symbol.on_board
+            && instance.scalar("on_board")? == "yes"
+            && symbol.unit == 1
+            && instance.scalar("unit")? == "1"
+            && instance.children("pin").next().is_none()
+            && instance.scalar("in_bom")? == "no"
+            && instance.scalar("dnp")? == "yes"
+            && (instance.children("exclude_from_sim").next().is_none()
+                || instance.scalar("exclude_from_sim")? == "yes"),
+        "expected a pinless on-board single unit excluded from BOM and simulation and marked DNP"
+    );
+    let mut references = placed
+        .children("property")
+        .filter(|p| p.atom(1).ok() == Some("Reference"));
+    let reference = references.next().context("Missing board reference")?;
+    ensure!(references.next().is_none(), "ambiguous board reference");
+    reference.scalar("layer")?;
+    if reference.children("hide").next().is_some() {
+        ensure!(
+            matches!(reference.scalar("hide")?, "yes" | "no"),
+            "invalid board reference visibility"
+        );
+    }
+    if placed.children("locked").next().is_some() {
+        placed.scalar("locked")?;
+    }
+    placed.scalar("path")?;
+    placed.scalar("layer")?;
+    let flags = placed.one("attr")?.items();
+    ensure!(
+        flags.len() == 4
+            && ["exclude_from_bom", "exclude_from_pos_files", "dnp"]
+                .iter()
+                .all(|flag| flags.iter().any(|n| matches!(n,Node::Atom(a) if a==flag))),
+        "expected footprint exclusions from BOM and position files and DNP"
+    );
+    ensure!(
+        placed
+            .children("pad")
+            .all(|p| p.atom(2).ok() == Some("np_thru_hole")
+                && p.children("pinfunction").next().is_none()
+                && p.children("pintype").next().is_none()),
+        "only non-electrical round holes are supported"
+    );
+    layout::copper_locked(placed)?;
+    let at = placed.one("at")?;
+    ensure!(
+        matches!(at.items().len(), 3 | 4),
+        "invalid footprint location"
+    );
+    layout::xy(at)?;
+    if at.items().len() == 4 {
+        layout::angle(at.atom(3)?)?;
+    }
+    schematic::validate_hole_location(instance)?;
+    Ok(())
+}
+
 impl LibrarySource for Source {
     fn search(&self, query: &str) -> Result<Vec<LibraryEntry>> {
         let Some(board) = &self.report.board else {
@@ -470,6 +530,21 @@ impl LibrarySource for Source {
         let model = kicad::model_reference(placed)?
             .and_then(|reference| models::step(&self.root, reference));
         let mut part = kicad::placed_part(definition, placed, key, model)?;
+        if part.footprint.details.mounting_hole {
+            let path = placed.value("path")?;
+            let uuid: Id = path
+                .rsplit('/')
+                .next()
+                .context("Missing symbol UUID")?
+                .parse()?;
+            let instance = self.sheets[&symbol.sheet_file]
+                .children("symbol")
+                .find(|n| n.value("uuid").ok().and_then(|s| s.parse::<Id>().ok()) == Some(uuid))
+                .context("Missing linked hole symbol")?;
+            validate_hole(instance, placed, symbol)
+                .with_context(|| format!("Mounting hole {}", fp.reference))?;
+            part.notices.push(format!("{}: linked nonplated hole retained despite DNP. Excluded from BOM, pick and place and simulation. Fabrication text, including reference and value, and simulation models omitted from outputs.",fp.reference));
+        }
         let mut fields = parameters(placed);
         fields.extend(symbol.parameters.clone());
         let origin = part.symbol.import.as_mut().context("Missing part source")?;
@@ -519,6 +594,9 @@ impl LibrarySource for Source {
                     ));
                 }
             }
+        }
+        if part.footprint.details.mounting_hole {
+            origin.spice_models.clear();
         }
         origin.parameters = fields;
         Ok(part)

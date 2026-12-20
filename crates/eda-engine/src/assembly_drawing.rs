@@ -86,6 +86,9 @@ fn render(state: &ProjectState, bottom: bool, mut bodies: Option<&mut Bodies>) -
         let Some(fp) = footprints.get(&p.footprint_id) else {
             continue;
         };
+        if fp.details.mounting_hole {
+            continue; // Already shown with the nonplated bores.
+        }
         let (fitted, comment) = effective(variant, p.source_id, p.value);
         let world = |at| {
             let d = crate::geometry::rotate(at, p.rotation, p.bottom);

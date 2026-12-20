@@ -37,3 +37,25 @@ Independent review by c2_review vs 0d08625. Major I1 malformed quoted XYZ values
 I1 fixed by finite numeric validation. c2_review independently rejected both malformed controls without output and reproduced both valid imports. I2 fixed with shared DRC region geometry. Retest from a clear start blocked the unsafe move without mutation, allowed the move away and passed 25 related tests. Independent Gerbonara checks on another coupon found two 1.27 mm drills and 1.43 mm openings. Reviewer accepted C2 including 49 focused tests and Module1 checks. Planning, hug, shove and gloss callers inspected, their desktop gestures and per-body editor interactions unverified.
 
 Accepted 2a60f6afd55bc19a96d7b037fb78cd82483a8399 against 0d08625. Gates passed on Linux. Formatting, locked workspace build, 671 tests passed (19 ignored), all-target Clippy with warnings denied, desktop and MCP smoke, parity, verify_outputs and verify_registration.
+
+## C3 · IO-001.C3
+
+Base 1e0d686. c3_design reviewed 05d5d74e against KiCad importer, component placement, mechanical layers and symbol/footprint creation chapters on 2026-12-20. Major D1 courtyard hit and collision expectations incomplete. Major D2 one fixture could miss lost UUIDs and leakage from the locked H6 to other instances. Minor D3 missing fabrication text and participation tests. Rechecked placement area and assembly docs, added C3e/f. Existing rectangular clearance bounds can be conservative at corners.
+
+c3_design independently approved df6ac0dd. Before implementation the synthetic hole stopped both preflight and conversion with symbol has no pins.
+
+Integration. First preflight accepted the eight holes (75/78) while the native file validator still rejected the synthetic project with invalid imported pin-to-pad mapping. Kept the conversion check separate and returned the issue to c3_implement.
+
+Interaction. File → Import Wizard on a disposable project. Reviewed the H1 exclusions, one hole and one matched connectivity group. Cancel wrote nothing. Next and Finish opened Dual. Clicked the schematic circle, double-clicked PCB1 and selected H1 about 2.5 mm from center inside the 2.6 mm courtyard. Native reopen confirmed both drawing layers, one hole and no pads. BOM and pick and place included D1 and D2 and omitted H1. Gerbonara compared a control without the hole. Only both masks and an additional nonplated drill program changed. One 2.7 mm hole at (24,15) mm in CAM, 5.3 mm openings. No differences in DRC codes.
+
+Inspection 75/78. Whole conversion now rejects punctuation in the GPIO sheet designator. A separate disposable copy with a simplified name reaches the documented cross-sheet multipart limitation on Module1. Its unit 1 is on GPIO and unit 2 on HighSpeed with only one package path. Neither sheet conversion nor multipart reconstruction is part of a linked part reader check.
+
+On the isolated X11 desktop, dragged the hole left by 4.5 mm, saw the new PCB position and used Ctrl+Z. Switched to Dual, dragged the schematic symbol to a separate location, saw the document dirty flag, and used Ctrl+Z. Both edits unwound to the original locations.
+
+[Altium Component Part](https://docs.developer.altium.com/cdm/classes/des_ComponentPart/) explicitly supports different logical parts of one physical package on different sheets, reviewed 2026-12-20. This differs from ordinary multiple sheets driving a single board, already exercised here. Track punctuation and cross-sheet unit reconciliation under IO-001. Acceptance must include one physical placement, one procurement entry and combined pin membership without joining unrelated repeated channels.
+
+c3_review tested the synthetic pair and exported films. Blocking I1 a missing embedded Footprint value panicked. Blocking I2 duplicate or empty hide values switched on a hidden reference and added 69 lines to the top legend. Major I3 invalid or unrepresentably small courtyard widths lost the path or collapsed to zero. Major I4 malformed participation flags and nested rotation were accepted. Returned all four to c3_implement.
+
+I1–I4 fixed. c3_review independently retested 27 invalid cases in inspection, full and schematic-only import without destination creation. Unsupported decimal spelling of a schematic rotation (90.0) now fails early. Valid two-hole files retained byte-identical drill and Gerber output and 22 rules tests passed. Repeated wizard cancel/finish and checked saved assembly exclusions and openings on the corrected build. Private regression hit counts unchanged. Variant and locked-movement results are automated, no direct GUI retest of those alternates.
+
+Accepted df6ac0dd6b0c9bc0cdcff2c8fce96548127b5b3f against 1e0d686. Gates passed on Linux. Formatting, locked workspace build, 675 tests passed (19 ignored), all-target Clippy with warnings denied, desktop and MCP smoke, parity, verify_outputs and verify_registration.

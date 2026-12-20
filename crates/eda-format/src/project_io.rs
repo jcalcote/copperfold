@@ -622,7 +622,9 @@ pub fn validate_project(state: &ProjectState) -> Result<(), FormatError> {
                             .iter()
                             .map(|p| 1 + p.additional_pad_numbers.len())
                             .sum::<usize>()
-                    || pin_numbers.is_empty()
+                    || (pin_numbers.is_empty() || footprint.details.mounting_hole)
+                        && !(footprint.valid_mounting_hole(symbol)
+                            && origin.alternate_footprint_ids.is_empty())
                 {
                     return Err(FormatError::Invalid(
                         "invalid imported pin-to-pad mapping".into(),

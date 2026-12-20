@@ -670,8 +670,16 @@ fn drawing(node: &Node, layer: &str) -> Result<eda_model::schematic::DrawingPath
     Ok(d)
 }
 
-pub(super) fn footprint(fp: &Node, owner: &str, notices: &mut Vec<String>) -> Result<Footprint> {
-    let mut details = FootprintDetails::default();
+pub(super) fn footprint(
+    fp: &Node,
+    owner: &str,
+    notices: &mut Vec<String>,
+    mounting_hole: bool,
+) -> Result<Footprint> {
+    let mut details = FootprintDetails {
+        mounting_hole,
+        ..Default::default()
+    };
     let mut pads = vec![];
     let mut legend = vec![];
     let mut process_windows = vec![];
@@ -680,6 +688,24 @@ pub(super) fn footprint(fp: &Node, owner: &str, notices: &mut Vec<String>) -> Re
     let mut keepouts = Vec::new();
     let mut holes = Vec::new();
     ensure!(fp.value("layer")? == "F.Cu", "unsupported footprint side");
+    if mounting_hole {
+        for circle in fp.children("fp_circle") {
+            let stroke = circle.one("stroke")?;
+            let center = circle.one("center")?;
+            let end = circle.one("end")?;
+            circle.scalar("layer")?;
+            ensure!(
+                center.items().len() == 3
+                    && end.items().len() == 3
+                    && coord(center)? != coord(end)?
+                    && circle.children("width").next().is_none()
+                    && matches!(stroke.scalar("type")?, "default" | "solid")
+                    && mm(stroke.scalar("width")?)? > 0
+                    && matches!(circle.scalar("fill")?, "none" | "no"),
+                "expected a nonempty unfilled circle with a solid stroke"
+            );
+        }
+    }
     let local_clearance = clearance(fp)?;
     let version = fp
         .value("version")
@@ -922,6 +948,11 @@ pub(super) fn footprint(fp: &Node, owner: &str, notices: &mut Vec<String>) -> Re
                     }
                     match drawing(node, layer) {
                         Ok(path) => details.drawings.push(path),
+                        Err(err) if mounting_hole && tag == "fp_circle" => {
+                            return Err(err).with_context(|| {
+                                format!("Invalid mounting hole circle on {layer}")
+                            });
+                        }
                         Err(err) => notice(notices, &format!("Review {tag} on {layer}: {err}")),
                     }
                     continue;

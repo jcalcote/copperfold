@@ -459,7 +459,12 @@ pub fn propose(state: &ProjectState, revision: ProjectRevision) -> EcoProposal {
         let component = BoardComponent {
             swap_enabled: None,
             pending_gate_swap: None,
-            legend: None,
+            legend: footprint.filter(|f| f.details.mounting_hole).map(|_| {
+                eda_model::pcb::DesignatorStyle {
+                    visible: false,
+                    ..Default::default()
+                }
+            }),
             id: pcb_id,
             source_component_id: source.physical_id(),
             footprint_id,

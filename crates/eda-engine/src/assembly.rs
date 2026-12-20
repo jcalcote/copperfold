@@ -98,7 +98,11 @@ pub fn placement_table(state: &ProjectState) -> PlacementTable {
     let mut rows = Vec::new();
     for p in placements(state) {
         let (fitted, value) = effective(variant, p.source_id, p.value);
-        if !fitted {
+        if !fitted
+            || footprints
+                .get(&p.footprint_id)
+                .is_some_and(|f| f.details.mounting_hole)
+        {
             continue;
         }
         let y_factor = if p.bottom && enabled(AssemblyOutput::FlipBottomY) {
@@ -186,6 +190,16 @@ pub struct BomLine<'a> {
     pub footprint_id: Option<Id>,
 }
 
+pub(crate) fn assembly_exclusions(state: &ProjectState) -> std::collections::HashSet<Id> {
+    state
+        .footprints
+        .footprints
+        .iter()
+        .filter(|f| f.details.mounting_hole)
+        .map(|f| f.id)
+        .collect()
+}
+
 pub fn bill_of_materials(state: &ProjectState) -> Vec<BomLine<'_>> {
     bom_for(
         state,
@@ -219,13 +233,16 @@ pub fn bom_for<'a>(
         .iter()
         .map(|f| (f.id, f.name.as_str()))
         .collect();
+    let excluded = assembly_exclusions(state);
     let mut groups = std::collections::BTreeMap::new();
     let mut seen = std::collections::HashSet::new();
     for (part, id, designator) in
         crate::channels::occurrences(&state.schematic).filter(|(_, id, _)| seen.insert(*id))
     {
         let (fitted, comment) = effective(variant, id, &part.value);
-        if !fitted && !include_not_fitted {
+        if part.footprint_id.is_some_and(|id| excluded.contains(&id))
+            || (!fitted && !include_not_fitted)
+        {
             continue;
         }
         groups

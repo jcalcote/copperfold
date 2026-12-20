@@ -491,9 +491,15 @@ pub(super) fn preview_models(
                     Some(Color32::from_rgb(215, 130, 82)),
                     Some(Color32::LIGHT_GRAY),
                 );
+                // Imported circles already have their actual drawing below.
+                let courtyard = if fp.details.mounting_hole {
+                    &[][..]
+                } else {
+                    fp.details.courtyard.as_slice()
+                };
                 for (path, color) in [
-                    (&fp.details.assembly, Color32::LIGHT_BLUE),
-                    (&fp.details.courtyard, Color32::LIGHT_GREEN),
+                    (fp.details.assembly.as_slice(), Color32::LIGHT_BLUE),
+                    (courtyard, Color32::LIGHT_GREEN),
                 ] {
                     if path.len() > 1 {
                         painter.add(egui::Shape::line(
