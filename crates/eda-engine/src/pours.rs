@@ -499,7 +499,27 @@ fn build(s: &ProjectState, mut probes: Option<&mut Vec<Probe>>) -> Vec<Island> {
         body = body.overlay(&cuts, Difference, FillRule::NonZero);
         if z.pattern.mode == eda_model::pcb::PourMode::Solid && z.neck > 0 && !body.is_empty() {
             let d = z.neck as f64 * 0.5;
-            body = offset(&offset(&body, -d), d).overlay(&body, Intersect, FillRule::NonZero);
+            let mut opened = offset(&offset(&body, -d), d);
+            // The floating-point offset can create pinholes smaller than a
+            // native unit. Remove these numerical residues *before* clipping
+            // back to the source so all explicit voids and cuts still apply.
+            for shape in &mut opened {
+                let mut outer = true;
+                shape.retain(|ring| {
+                    let keep = outer
+                        || (0..2).any(|axis| {
+                            let (min, max) = ring
+                                .iter()
+                                .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), p| {
+                                    (a.min(p[axis]), b.max(p[axis]))
+                                });
+                            max - min >= 1.
+                        });
+                    outer = false;
+                    keep
+                });
+            }
+            body = opened.overlay(&body, Intersect, FillRule::NonZero);
         }
         for contours in body {
             let outline: Vec<Vec<_>> = contours

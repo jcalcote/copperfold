@@ -1619,3 +1619,200 @@ fn repeated_overlay_text_is_compared_locally_with_multiplicity() {
         );
     }
 }
+
+#[test]
+fn curved_outline_uses_arc_extrema_for_routes_and_zone_registration() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = copy(dir.path());
+    let file = project.with_extension("kicad_pcb");
+    let original = fs::read_to_string(&file).unwrap();
+    let straight = original.lines().find(|s| s.contains("gr_rect")).unwrap();
+    let curve = r#"(gr_line(start 40 40)(end 70 40)(layer Edge.Cuts))
+        (gr_arc(start 40 40)(mid 55 70)(end 70 40)(layer Edge.Cuts))
+        (target plus(at 40 70)(size 5)(layer Edge.Cuts))
+        (gr_text "Review\nfinal impedance line" (at 55 10 0)(layer F.Cu)(effects(font(size 1 1)(thickness 0.15))))"#;
+    let data = original.replace(straight, curve);
+    fs::write(&file, &data).unwrap();
+    let (s, report) = convert_project(&project).unwrap();
+    for expected in ["Alignment target plus", "final impedance line", "0.001 mm"] {
+        assert!(report.notices.iter().any(|n| n.contains(expected)));
+    }
+    let dest = dir.path().join("converted/Dual.edaproj");
+    save_all(&dest, &s).unwrap();
+    let b = load_project(&dest).unwrap().pcb;
+    let near = |actual: i64, um| assert!(actual.abs_diff(native_um(um)) <= 2);
+    near(b.board.outline.iter().map(|p| p.x).max().unwrap(), 37500);
+    near(b.board.outline.iter().map(|p| p.y).max().unwrap(), 30000);
+    near(b.tracks[0].vertices[0].x, 13750);
+    near(b.board.pours.polygons[0].outline[0].y, 17000);
+    for (from, to) in [
+        ("mid 55 70", "mid 55 40"),
+        ("start 40 40)(mid", "start 41 40)(mid"),
+        ("target plus", "gr_rect(start 45 44)(end 48 48)"),
+        ("55 10 0", "55 45 0"),
+        ("55 10 0", "55 39 0"),
+        ("55 10 0", "55 10 90"),
+        ("(effects(font", "(effects(justify left)(font"),
+        ("(size 1 1)", "(size 15 15)"),
+        ("gr_text", "gr_line"),
+    ] {
+        fs::write(&file, data.replace(from, to)).unwrap();
+        assert!(convert_project(&project).is_err(), "{to}");
+    }
+}
+
+#[test]
+fn board_membership_is_bijective_and_aliases_do_not_rewire_tracks() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = copy(dir.path());
+    let channel = dir.path().join("Channel.kicad_sch");
+    let pcb = project.with_extension("kicad_pcb");
+    let source = fs::read_to_string(&pcb).unwrap();
+    let two = source.replacen("(net 1 VCC)", "(net 1 VCC)(net 2 RET)", 1);
+    for unsafe_board in [
+        two.replacen("(size 3 1)(net 1 VCC)", "(size 3 1)", 1),
+        two.replacen("(size 3 1)(net 1 VCC)", "(size 3 1)(net 2 RET)", 1),
+        two.replacen("(size 2 1)", "(size 2 1)(net 1 VCC)", 1),
+        two.replacen("(size 2 1)", "(size 2 1)(net 2 WRONG)", 1),
+        two.replace("(net 2 RET)", "(net 2 VCC)"),
+        two.replace("(net_name VCC)", "(net_name VCC)(net_name RET)"),
+        two.replace("(net_name VCC)", "(net_name RET)"),
+    ] {
+        fs::write(&pcb, unsafe_board).unwrap();
+        assert!(convert_project(&project).is_err());
+    }
+    fs::write(
+        &channel,
+        fs::read_to_string(&channel)
+            .unwrap()
+            .replace("(no_connect (at 47 50))", "(global_label RET (at 47 50 0))"),
+    )
+    .unwrap();
+    let board = two.replace("(size 2 1)", "(size 2 1)(net 2 RET)");
+    let swapped = board
+        .replace("VCC", "TMP")
+        .replace("RET", "VCC")
+        .replace("TMP", "RET");
+    fs::write(&pcb, swapped).unwrap();
+    let (s, report) = convert_project(&project).unwrap();
+    for alias in ["RET → schematic VCC", "VCC → schematic RET"] {
+        assert!(report.notices.iter().any(|n| n.contains(alias)));
+    }
+    assert!(
+        s.pcb
+            .nets
+            .iter()
+            .any(|n| n.id == s.pcb.tracks[0].net_id && n.name == "VCC")
+    );
+    fs::write(
+        &pcb,
+        board.replacen("(width 0.2)(net 1)", "(width 0.2)(net 2)", 1),
+    )
+    .unwrap();
+    let (s, report) = convert_project(&project).unwrap();
+    let path = dir.path().join("wrong/Dual.edaproj");
+    save_all(&path, &s).unwrap();
+    let reopened = load_project(&path).unwrap();
+    assert!(
+        reopened
+            .pcb
+            .nets
+            .iter()
+            .any(|n| n.id == reopened.pcb.tracks[0].net_id && n.name == "RET")
+    );
+    assert!(
+        report
+            .notices
+            .iter()
+            .any(|s| s.contains("DRC_CLEARANCE") && s.contains("possible short"))
+    );
+    assert!(
+        checks::drc(&reopened)
+            .iter()
+            .any(|f| f.rule_id == "DRC_CLEARANCE"
+                && f.measured.is_some_and(|m| m <= 0)
+                && f.object_ids.contains(&reopened.pcb.tracks[0].id))
+    );
+}
+
+#[test]
+fn tuning_members_are_not_duplicated_and_legend_rectangles_are_strokes() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = copy(dir.path());
+    let pcb = project.with_extension("kicad_pcb");
+    let board = fs::read_to_string(&pcb)
+        .unwrap()
+        .replacen(
+            "(segment ",
+            r#"
+    (gr_rect(start 41 42)(end 42 43)(stroke(width 0.12)(type solid))(fill no)(layer F.SilkS))
+    (gr_rect(start 44 42)(end 44 48)(stroke(width 0.12)(type solid))(fill no)(layer B.SilkS))
+    (generated(uuid sample)(layer F.Cu)(type tuning_pattern)(members routed))
+    (segment (uuid routed)"#,
+            1,
+        )
+        .replace(
+            "(xy 43 58))))",
+            "(xy 43 58)))(polygon(pts(xy 50 50)))(uuid pour))",
+        );
+    fs::write(&pcb, &board).unwrap();
+    let (s, r) = convert_project(&project).unwrap();
+    assert_eq!(s.pcb.tracks.len(), 2);
+    assert_eq!(s.pcb.board.legend.len(), 5);
+    assert_eq!(s.pcb.board.legend.iter().filter(|l| l.bottom).count(), 1);
+    for message in ["Tuning pattern", "single-point contour", "legend lines"] {
+        assert!(r.notices.iter().any(|s| s.contains(message)));
+    }
+    for bad in [
+        board.replace("(members routed)", "(members absent)"),
+        board.replace("(xy 50 50)", "(xy 50 50)(xy 52 53)"),
+    ] {
+        fs::write(&pcb, bad).unwrap();
+        assert!(convert_project(&project).is_err());
+    }
+}
+
+#[test]
+fn unlinked_hole_artwork_and_ambiguous_routes_cannot_disappear() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = copy(dir.path());
+    let pcb = project.with_extension("kicad_pcb");
+    let data = fs::read_to_string(&pcb).unwrap();
+    let hole = format!(
+        r#"(footprint "Test" (layer F.Cu)(uuid {})(at 45 45)
+        (property Reference H1 (layer F.SilkS))
+        (pad "" np_thru_hole circle(at 0 0)(drill 2)(size 2 2)(layers "*.Cu" "*.Mask"))
+        (fp_poly(pts(xy 2 2)(xy 3 2)(xy 3 3))(stroke(width 0)(type solid))(fill yes)(layer F.Cu)))"#,
+        eda_model::Id::new_v4()
+    );
+    let with_hole = data.replacen("(segment ", &format!("{hole} (segment "), 1);
+    for invalid in [
+        with_hole.clone(),
+        with_hole.replace("(fill yes)(layer F.Cu)", "(fill yes)(layer F.Mask)"),
+        data.replace("(width 0.2)(net 1)", "(width 0.2)(net 1 2)"),
+        data.replace(
+            "(drill 0.3)(layers F.Cu In1.Cu)(net 1)",
+            "(drill 0.3)(layers F.Cu In1.Cu)(net 1 2)",
+        ),
+    ] {
+        fs::write(&pcb, invalid).unwrap();
+        assert!(convert_project(&project).is_err());
+    }
+    let assigned = data
+        .replacen("(net 1 VCC)", "(net 1 VCC)(net 2 RET)", 1)
+        .replacen("(size 2 1)", "(size 2 1)(net 2 RET)", 1);
+    fs::write(&pcb, &assigned).unwrap();
+    let (s, r) = convert_project(&project).unwrap();
+    assert!(
+        r.notices
+            .iter()
+            .any(|n| n.contains("D1.A: PCB singleton RET") && n.contains("without a native net"))
+    );
+    assert_eq!(s.pcb.nets.len(), 1);
+    fs::write(
+        &pcb,
+        assigned.replacen("(width 0.2)(net 1)", "(width 0.2)(net 2)", 1),
+    )
+    .unwrap();
+    assert!(convert_project(&project).is_err());
+}

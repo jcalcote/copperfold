@@ -9,6 +9,8 @@ use eda_model::{
 
 #[derive(Serialize)]
 pub struct Conversion {
+    #[serde(skip)]
+    pub drc_count: usize,
     pub microvias: usize,
     pub board_summary: Option<String>,
     pub matching_groups: usize,
@@ -1128,6 +1130,7 @@ pub fn convert_schematic(project: &Path) -> Result<(ProjectState, Conversion)> {
     let result = Conversion {
         microvias: 0,
         board_summary: None,
+        drc_count: 0,
         matching_groups,
         schematic_groups: groups.len(),
         pcb_groups: pcb.len(),

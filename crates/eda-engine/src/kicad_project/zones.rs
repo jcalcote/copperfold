@@ -97,10 +97,18 @@ pub(super) fn read(
     notices: &mut BTreeSet<String>,
 ) -> Result<()> {
     let layers = layers(z, board)?;
-    ensure!(
-        z.children("polygon").count() == 1,
-        "Zone with multiple contours requires review"
-    );
+    let mut contours = z.children("polygon");
+    let boundary = contours.next().context("Missing zone boundary")?;
+    for inner in contours {
+        let pts = inner.one("pts")?;
+        ensure!(
+            pts.items().len() == 2,
+            "Zone with multiple contours requires review"
+        );
+        let p = pts.one("xy")?;
+        layout::xy(p)?;
+        notices.insert(format!("Zone {}: ignored zero-area single-point contour at ({}, {}) mm. Check missing cutouts before release.",z.value("uuid")?,p.atom(1)?,p.atom(2)?));
+    }
     let drop = z
         .children("attr")
         .any(|attr| attr.children("teardrop").next().is_some());
@@ -118,7 +126,7 @@ pub(super) fn read(
         );
         fill
     } else {
-        z.one("polygon")?
+        boundary
     };
     let pts = contour.one("pts")?;
     let mut vertices = vec![];
@@ -183,9 +191,19 @@ pub(super) fn read(
         }
         return Ok(());
     }
-    let key = z.value("net").or_else(|_| z.value("net_name"))?;
+    let key = if z.children("net").next().is_some() {
+        let key = z.scalar("net")?;
+        ensure!(
+            table.is_empty() || table.contains_key(key),
+            "Unknown zone net ID {key}"
+        );
+        key
+    } else {
+        z.scalar("net_name")?
+    };
     let name = table.get(key).copied().unwrap_or(key);
-    if let Ok(declared) = z.value("net_name") {
+    if z.children("net_name").next().is_some() {
+        let declared = z.scalar("net_name")?;
         ensure!(declared == name, "Zone name and net ID disagree");
     }
     let net = *names

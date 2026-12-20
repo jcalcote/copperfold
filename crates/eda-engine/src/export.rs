@@ -403,6 +403,26 @@ fn outline_items(state: &ProjectState) -> Vec<Item> {
     items
 }
 
+// A sub-grid jog on a repoured boundary can round to an exact retrace.
+// Cancel only opposite, collinear travel on the integer output grid. This
+// preserves winding everywhere off the path. Validate the final region as
+// usual, including collapsed islands, crossings and non-adjacent contacts.
+fn cancel_retraces(contour: &mut Vec<eda_model::Point>) {
+    loop {
+        let n = contour.len();
+        if n < 3 {
+            return;
+        }
+        let Some(i) = (0..n).find(|&i| {
+            let (a, b, c) = (contour[(i + n - 1) % n], contour[i], contour[(i + 1) % n]);
+            let [u, v, x, y] = [b.x - a.x, b.y - a.y, c.x - b.x, c.y - b.y].map(i128::from);
+            u * y == v * x && u * x + v * y <= 0
+        }) else {
+            return;
+        };
+        contour.remove(i);
+    }
+}
 fn gerber(
     cam: Cam,
     state: &ProjectState,
@@ -699,16 +719,22 @@ pub(crate) fn plot_items(
     layer: &str,
     art: &crate::artwork::Artwork,
 ) -> Result<Vec<Item>, ExportError> {
-    plot_for(Cam::default(), state, layer, art)
+    plot_for(Cam::default(), state, layer, art, false)
 }
 pub fn used_layers(state: &ProjectState, layers: &[String]) -> Result<Vec<String>, ExportError> {
     let art = crate::artwork::placed(state);
     let mut used = vec![];
     for layer in layers {
         if layer == "board_outline"
-            || plot_for(Cam(state.output_job.registration), state, layer, &art)?
-                .iter()
-                .any(|i| !matches!(i, Item::Clear(_)))
+            || plot_for(
+                Cam(state.output_job.registration),
+                state,
+                layer,
+                &art,
+                false,
+            )?
+            .iter()
+            .any(|i| !matches!(i, Item::Clear(_)))
         {
             used.push(layer.clone())
         }
@@ -720,6 +746,7 @@ fn plot_for(
     state: &ProjectState,
     layer: &str,
     art: &crate::artwork::Artwork,
+    gerber_grid: bool,
 ) -> Result<Vec<Item>, ExportError> {
     let mut items = if layer == "mechanical_1" {
         crate::legend::drawing(state, eda_model::primitive::Face::Mechanical)
@@ -811,21 +838,45 @@ fn plot_for(
                 .abs()
                 .total_cmp(&crate::pours::area(a.1).abs())
         });
-        items.splice(
-            ..0,
-            rings.into_iter().map(|(hole, r)| {
-                let points = r
+        let mut pours = Vec::with_capacity(rings.len());
+        for (hole, r) in rings {
+            let mut points: Vec<_> = r
+                .iter()
+                .chain(r.first())
+                .map(|&[x, y]| P { x, y })
+                .collect();
+            if gerber_grid {
+                let mut contour = points
                     .iter()
-                    .chain(r.first())
-                    .map(|&[x, y]| P { x, y })
-                    .collect();
-                if hole == 0 {
-                    Item::Region(points)
-                } else {
-                    Item::Clear(points)
+                    .map(|p| cam.point(*p))
+                    .collect::<Result<Vec<_>, _>>()?;
+                contour.dedup();
+                if contour.first() == contour.last() {
+                    contour.pop();
                 }
-            }),
-        );
+                let before = contour.len();
+                cancel_retraces(&mut contour);
+                if contour.len() != before {
+                    points = contour
+                        .iter()
+                        .chain(contour.first())
+                        .map(|&q| {
+                            let (x, y) = cam.physical(q);
+                            P {
+                                x: x as f64 * 50. / 127.,
+                                y: y as f64 * 50. / 127.,
+                            }
+                        })
+                        .collect();
+                }
+            }
+            pours.push(if hole == 0 {
+                Item::Region(points)
+            } else {
+                Item::Clear(points)
+            });
+        }
+        items.splice(..0, pours);
     }
 
     Ok(items)
@@ -1055,7 +1106,7 @@ fn generate_set(
                     cam.check(state)?;
                     let art = crate::artwork::placed(state);
                     for layer in &state.output_job.gerber_layers {
-                        let items = plot_for(cam, state, layer, &art)?;
+                        let items = plot_for(cam, state, layer, &art, true)?;
                         add(&format!("{layer}.gbr"), &gerber(cam, state, &items, layer)?)?;
                     }
                     if !state.pcb.board.stack.is_empty()
@@ -1322,4 +1373,20 @@ fn add_manifest(directory: &Path, manifest: &OutputManifest) -> Result<(), Expor
     file.write_all(&bytes)?;
     file.sync_all()?;
     Ok(())
+}
+
+#[test]
+fn grid_retraces_cancel_without_repairing_invalid_copper() {
+    use eda_model::Point as Q;
+    let p = Q::new;
+    let mut ring = vec![p(0, 0), p(9, 0), p(8, 0), p(9, 0), p(9, 9), p(0, 9)];
+    cancel_retraces(&mut ring);
+    assert_eq!(ring, [p(0, 0), p(8, 0), p(9, 0), p(9, 9), p(0, 9)]);
+    for mut bad in [
+        vec![p(0, 0), p(2, 0), p(1, 0)],
+        vec![p(0, 0), p(5, 5), p(5, 0), p(0, 5)],
+    ] {
+        cancel_retraces(&mut bad);
+        assert!(!crate::board_shape::valid_outline(&bad));
+    }
 }

@@ -287,7 +287,8 @@ fn board(pcb: &Node) -> Result<Board> {
     for fp in pcb.children("footprint") {
         let mut pads = Vec::new();
         for pad in fp.children("pad") {
-            let net = if let Some(net) = pad.children("net").next() {
+            let net = if pad.children("net").next().is_some() {
+                let net = pad.one("net")?;
                 // KiCad 9 uses numeric ID and name. KiCad 10 stores the name directly.
                 let name = if net.items().len() == 3 {
                     let declared = nets.get(net.atom(1)?).context("undeclared PCB net")?;
@@ -817,6 +818,20 @@ fn read_pours(
 
 fn board_origin(state: &eda_model::ProjectState, pcb: &Node) -> Result<(f64, f64)> {
     let mm = |v: f64| (v / 0.00000254).round() as i64;
+    if pcb
+        .children("gr_arc")
+        .any(|n| n.value("layer").ok() == Some("Edge.Cuts"))
+    {
+        let (origin, outline) = edges::outline(pcb)?;
+        ensure!(
+            outline == state.pcb.board.outline,
+            "Curved board overlay requires the same imported outline. Use full project conversion"
+        );
+        return Ok((
+            origin.x as f64 * 0.00000254,
+            -(origin.y as f64) * 0.00000254,
+        ));
+    }
     let mut bbox = [
         f64::INFINITY,
         f64::INFINITY,
@@ -960,8 +975,10 @@ fn read_masks(state: &mut eda_model::ProjectState, pcb: &Node) -> Result<()> {
     Ok(())
 }
 
+mod edges;
 mod layout;
 mod policy;
+mod review;
 mod zones;
 use eda_model::Layer;
 pub use layout::{convert_project, suggested_link};

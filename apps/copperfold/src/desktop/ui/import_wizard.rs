@@ -240,7 +240,7 @@ impl ImportWizard {
                             eda_engine::kicad_project::convert_project
                         };
                         let (state, report) = convert(&project)?;
-                        let link = if only {
+                        let link = if only || report.drc_count != 1 {
                             None
                         } else {
                             eda_engine::kicad_project::suggested_link(&state)

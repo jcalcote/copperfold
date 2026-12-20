@@ -20,7 +20,7 @@ pub(super) fn copper_locked(n: &Node) -> Result<bool> {
     }
 }
 
-fn mm(v: f64) -> Result<i64> {
+pub(super) fn mm(v: f64) -> Result<i64> {
     ensure!(
         v.is_finite() && v.abs() < 100_000.,
         "Out of range PCB coordinate"
@@ -43,50 +43,6 @@ pub(super) fn angle(raw: &str) -> Result<u16> {
     ensure!(a % 90. == 0., "Unsupported rotation {raw}°");
     Ok(a as u16)
 }
-fn outline(doc: &Node) -> Result<(Point, Vec<Point>)> {
-    let mut edges = Vec::new();
-    for n in doc
-        .items()
-        .iter()
-        .filter(|n| n.value("layer").ok() == Some("Edge.Cuts"))
-    {
-        let a = xy(n.one("start")?)?;
-        let b = xy(n.one("end")?)?;
-        match n.atom(0)? {
-            "gr_line" => edges.push((a, b)),
-            "gr_rect" => {
-                let c = Point::new(a.x, b.y);
-                let d = Point::new(b.x, a.y);
-                edges.extend([(a, c), (c, b), (b, d), (d, a)]);
-            }
-            other => bail!("Review unsupported board edge {other}"),
-        }
-    }
-    let (first, mut end) = edges.pop().context("No board outline")?;
-    let mut points = vec![first];
-    while end != first {
-        points.push(end);
-        let i = edges
-            .iter()
-            .position(|&(a, b)| a == end || b == end)
-            .context("Open board outline")?;
-        let (a, b) = edges.swap_remove(i);
-        end = if a == end { b } else { a };
-    }
-    ensure!(
-        edges.is_empty() && crate::board_shape::valid_outline(&points),
-        "Multiple contours or invalid board outline"
-    );
-    let origin = points
-        .iter()
-        .fold(first, |p, q| Point::new(p.x.min(q.x), p.y.min(q.y)));
-    for p in &mut points {
-        p.x -= origin.x;
-        p.y -= origin.y;
-    }
-    Ok((origin, points))
-}
-
 fn microns(l: &Node, key: &str) -> Result<u32> {
     let x = l.value(key)?.parse::<f64>()? * 1000.;
     ensure!((1.0..=100000.).contains(&x), "Invalid stack parameter");
@@ -159,7 +115,22 @@ pub fn convert_project(path: &Path) -> Result<(ProjectState, Conversion)> {
         state.pcb.board.stack = rows;
         state.pcb.board.copper_layers = count as u8;
     }
-    let (origin, outline) = outline(&doc)?;
+    let (origin, outline) = edges::outline(&doc)?;
+    review::inspect(&doc, origin, &outline, &mut report.notices)?;
+    ensure!(
+        report.matching_groups == report.schematic_groups
+            && report.matching_groups == report.pcb_groups,
+        "PCB and schematic pad groups differ. Resolve split, merged or disconnected nets before importing"
+    );
+    let table = doc
+        .children("net")
+        .map(|n| Ok((n.atom(1)?, n.atom(2)?)))
+        .collect::<Result<BTreeMap<_, _>>>()?;
+    ensure!(
+        table.values().collect::<BTreeSet<_>>().len() == table.len(),
+        "Ambiguous PCB net names"
+    );
+    let mut assignments = BTreeMap::new();
     let world = |n: &Node| -> Result<Point> {
         let p = xy(n)?;
         Ok(Point::new(p.x - origin.x, p.y - origin.y))
@@ -196,6 +167,14 @@ pub fn convert_project(path: &Path) -> Result<(ProjectState, Conversion)> {
                 && pad.atom(3)? == "circle"
                 && xy(pad.one("at")?)? == Point::default()
             {
+                ensure!(
+                    fp.children("fp_poly").next().is_none(),
+                    "Unsupported polygon on standalone mounting hole {name}. Separate the artwork before conversion"
+                );
+                ensure!(
+                    pad.children("net").next().is_none(),
+                    "Net assigned to standalone nonplated hole {name}"
+                );
                 ensure!(
                     [pad, fp]
                         .iter()
@@ -272,7 +251,20 @@ pub fn convert_project(path: &Path) -> Result<(ProjectState, Conversion)> {
             .context("Unknown footprint")?;
         for pad in fp.children("pad") {
             let number = pad.atom(1)?;
+            let key = pad.value("net").ok().filter(|&k| k != "0" && !k.is_empty());
+            if let Some(k) = key
+                && !table.is_empty()
+            {
+                ensure!(
+                    table.contains_key(k) && pad.one("net")?.items().len() == 3,
+                    "Unresolved pad net at {name}.{number}"
+                );
+            }
             if number.is_empty() {
+                ensure!(key.is_none(), "Assigned unnumbered pad on {name}");
+                if pad.atom(2)? != "np_thru_hole" {
+                    report.notices.insert(format!("{name}: unnumbered {} land retained without a net. Check mechanical and shield connections.",pad.atom(2)?));
+                }
                 continue;
             }
             let local = xy(pad.one("at")?)?;
@@ -292,13 +284,23 @@ pub fn convert_project(path: &Path) -> Result<(ProjectState, Conversion)> {
                 })
                 .with_context(|| format!("Pad geometry mismatch {name}.{number}"))?;
             mapped.insert(p.id);
-            if let Ok(key) = pad.value("net")
-                && let Some(id) = p.net_id
-            {
+            ensure!(
+                assignments
+                    .insert((name, number), key)
+                    .is_none_or(|old| old == key),
+                "Inconsistent repeated pad assignment at {name}.{number}"
+            );
+            if let Some(id) = p.net_id {
+                let key = key.with_context(|| format!("Missing PCB net at {name}.{number}"))?;
                 ensure!(
                     nets.insert(key, id).is_none_or(|old| old == id),
                     "PCB net {key} maps to multiple schematic nets at {name}.{number}"
                 );
+            } else if let Some(key) = key {
+                let source = table.get(key).copied().unwrap_or(key);
+                report.notices.insert(format!("{name}.{number}: PCB singleton {source} (source key {key}) retained without a native net. Check schematic no-connect or mechanical intent."));
+            } else {
+                report.notices.insert(format!("{name}.{number}: retained without a net. Check mechanical, shield or no-connect intent."));
             }
         }
         c.legend = reference_style(fp, c)?;
@@ -312,7 +314,7 @@ pub fn convert_project(path: &Path) -> Result<(ProjectState, Conversion)> {
         "Multiple PCB nets would merge. Check wiring first."
     );
     let net = |n: &Node| -> Result<Id> {
-        let key = n.value("net")?;
+        let key = n.scalar("net")?;
         nets.get(key)
             .copied()
             .with_context(|| format!("Copper net {key} has no assigned schematic pad"))
@@ -373,7 +375,7 @@ pub fn convert_project(path: &Path) -> Result<(ProjectState, Conversion)> {
     }
     for n in doc.children("gr_text") {
         let layer = n.value("layer")?;
-        if !matches!(layer, "F.SilkS" | "B.SilkS") {
+        if !layer.ends_with(".Cu") && !matches!(layer, "F.SilkS" | "B.SilkS") {
             report.notices.insert(format!(
                 "Review board text on {layer}: {} (not plotted)",
                 n.atom(1)?
@@ -563,13 +565,21 @@ pub fn convert_project(path: &Path) -> Result<(ProjectState, Conversion)> {
         report.notices.insert(format!("{} microvias use a separate drill program. Review drill process and stack dimensions before fabrication.",report.microvias));
     }
     ensure!(state.pcb.valid_stack(), "Invalid layer stack");
-    let table = doc
-        .children("net")
-        .map(|n| Ok((n.atom(1)?, n.atom(2)?)))
-        .collect::<Result<BTreeMap<_, _>>>()?;
     let mut names = BTreeMap::new();
     for (&key, &id) in &nets {
         let name = table.get(key).copied().unwrap_or(key);
+        let native = &state
+            .pcb
+            .nets
+            .iter()
+            .find(|n| n.id == id)
+            .context("Missing native net")?
+            .name;
+        if name != native {
+            report.notices.insert(format!(
+                "Review PCB net {name} → schematic {native}. Matched by pad membership."
+            ));
+        }
         ensure!(
             names.insert(name.to_owned(), id).is_none(),
             "Ambiguous KiCad net {name}"
@@ -608,7 +618,11 @@ pub fn convert_project(path: &Path) -> Result<(ProjectState, Conversion)> {
     );
     let b = &state.pcb;
     let findings = crate::checks::drc(&state);
+    report.drc_count = findings.len();
     for f in &findings {
+        if f.rule_id == "DRC_CLEARANCE" && f.measured.is_some_and(|m| m <= 0) {
+            report.notices.insert("DRC_CLEARANCE · different-net copper overlaps or touches. Check for a possible short before fabrication.".into());
+        }
         report
             .notices
             .insert(format!("{} · {}", f.rule_id, f.explanation));
@@ -742,7 +756,8 @@ fn graphic_polygons(
             _ => continue,
         };
         ensure!(
-            material != Copper || poly.children("net").all(|n| n.atom(1).ok() == Some("0")),
+            material != Copper
+                || (poly.children("net").next().is_none() || poly.scalar("net")? == "0"),
             "Review net-assigned graphic copper"
         );
         let mut vertices = vec![];
@@ -822,6 +837,25 @@ fn artwork(
                 xy(n.one("end")?)?,
                 length(n.one("stroke")?, "width")?,
             ),
+            "gr_rect"
+                if n.scalar("fill").ok() == Some("no")
+                    && matches!(n.one("stroke")?.scalar("type"), Ok("solid" | "default")) =>
+            {
+                let a = xy(n.one("start")?)?;
+                let b = xy(n.one("end")?)?;
+                let width = length(n.one("stroke")?, "width")?;
+                ensure!(a != b, "Collapsed silk rectangle");
+                if a.x == b.x || a.y == b.y {
+                    line(a, b, width);
+                } else {
+                    let c = Point::new(a.x, b.y);
+                    let d = Point::new(b.x, a.y);
+                    for (from, to) in [(a, c), (c, b), (b, d), (d, a)] {
+                        line(from, to, width);
+                    }
+                }
+                notes.insert("Unfilled silk rectangles retained as legend lines, without individual rectangle editing.".into());
+            }
             "gr_text" | "gr_text_box" => {
                 let boxed = n.atom(0)? == "gr_text_box";
                 let at = n.one(if boxed { "start" } else { "at" })?;
