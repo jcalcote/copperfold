@@ -24,6 +24,16 @@ pub(super) fn draw(p: &mut Page, s: &ProjectState, o: &Object) -> Result<()> {
     let [x, y] = o.at;
     let [w, h] = o.size;
     let (origin, z) = placement(b, o);
+    // Detail frames are intentionally visible crops. Other planar frames
+    // only control scale and centering, so expose the visible board extent.
+    if o.kind.planar() && o.kind != Kind::Detail {
+        let inset = [
+            ((w - b.size[0] * z) * 0.5).max(0.),
+            ((h - b.size[1] * z) * 0.5).max(0.),
+        ];
+        p.board_extents
+            .insert(o.id, [inset, [w - inset[0], h - inset[1]]]);
+    }
     let side = if o.bottom { "Bottom" } else { "Top" };
     let caption = if o.kind == Kind::Drill {
         format!("Drill · all spans · {z:.3} : 1")

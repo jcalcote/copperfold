@@ -89,6 +89,7 @@ impl Content<'_> {
             let img = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &data);
             let texture = ctx.load_texture("paper", img, egui::TextureOptions::LINEAR);
             let preview = Preview {
+                board_extents: Arc::new(page.board_extents),
                 annotations: Arc::new(page.annotations),
                 texture,
                 size: page.size,

@@ -601,6 +601,10 @@ pub struct DesktopApp {
 #[derive(Clone, Copy)]
 struct ComponentDrop(Id);
 
+fn drag_zoom_factor(dy: f32) -> f32 {
+    (-dy / 150.).clamp(-4., 4.).exp()
+}
+
 impl DesktopApp {
     fn acquire_model(
         &mut self,
@@ -3869,11 +3873,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
         if response.dragged_by(egui::PointerButton::Middle)
             && let Some(anchor) = ui.input(|i| i.pointer.press_origin())
         {
-            camera.zoom_at(
-                rect,
-                anchor,
-                (-response.drag_delta().y / 150.).clamp(-4., 4.).exp(),
-            );
+            camera.zoom_at(rect, anchor, drag_zoom_factor(response.drag_delta().y));
         }
         if let Some(factor) = self.zoom_request.take() {
             let anchor = self

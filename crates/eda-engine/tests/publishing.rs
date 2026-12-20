@@ -475,3 +475,21 @@ fn selection_follows_shaped_label_not_witness_lines() {
     assert_eq!(size(3), [6., 6.]);
     assert_eq!(size(4), [4., 4.]);
 }
+
+#[test]
+fn selection_uses_board_extent_inside_layout_frame() {
+    let s = routed();
+    let mut d = Drawing::new(&s, "Frame");
+    for scale in [None, Some(2.), Some(1.)] {
+        let mut o = Object::new(Kind::Assembly, [25., 25.]);
+        o.scale = scale;
+        let id = o.id;
+        d.sheets[0].items = vec![o];
+        let page = d.render(&s, 0).unwrap();
+        let [[x, y], [right, bottom]] = page.board_extents[&id];
+        let ratio = scale.unwrap_or(140. / 54.);
+        assert!((right - x - 50. * ratio).abs() < 0.001);
+        assert!((bottom - y - 30. * ratio).abs() < 0.001);
+        assert!((right + x - 140.).abs() < 0.001 && (bottom + y - 100.).abs() < 0.001);
+    }
+}

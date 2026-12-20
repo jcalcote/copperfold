@@ -58,3 +58,9 @@ Show page number, total and a spinner on a cache miss. All three modes use an im
 ### Dimension selection
 
 [Altium linear dimension editing](https://www.altium.com/documentation/altium-designer/draftsman/dimensioning-tolerances), reviewed 2026-12-19. Select the dimension by clicking the number, dimension line, extension lines or end marks. Drag the number to reposition it. Copperfold highlights the strokes and frames the shaped label with two screen pixels of padding. The frame follows text rotation and suffixes. The three-pixel line tolerance and text-first hit priority are Copperfold choices. Direct reference-handle dragging remains open.
+
+### Drawing view selection and zoom
+
+2026-12-19 · [Draftsman shortcuts](https://www.altium.com/documentation/altium-designer/shortcut-keys/draftsman-editor) and [graphical editing](https://www.altium.com/documentation/altium-designer/draftsman/placement-editing-techniques). Hold the mouse wheel and drag up to zoom in or down to zoom out. Ctrl+right drag also zooms. Plain right drag pans. The page zoom range remains Fit through 4×. Navigation changes no printed geometry.
+
+Copperfold uses the visible board bounds with two screen pixels of padding for selection of assembly, fabrication, profile and drill views. Properties retains the layout frame size and position for centering and Fit calculations. Detail uses its visible crop frame. Selection geometry and padding are Copperfold choices.

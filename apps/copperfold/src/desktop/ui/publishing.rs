@@ -41,6 +41,8 @@ pub(super) struct Editor {
     features: Option<Vec<Feature>>,
     field: String,
     zoom: f32,
+    zoom_offset: Option<Vec2>,
+    zoom_anchor: Option<Vec2>,
     print: Option<printer::Printer>,
     pick: Option<(eda_model::Id, usize)>,
     job: bool,
@@ -51,6 +53,7 @@ pub(super) struct Editor {
 }
 #[derive(Clone)]
 struct Preview {
+    board_extents: Arc<std::collections::HashMap<eda_model::Id, [[f64; 2]; 2]>>,
     annotations: Arc<std::collections::HashMap<eda_model::Id, pubdoc::Annotation>>,
     texture: egui::TextureHandle,
     size: [f64; 2],
@@ -86,6 +89,8 @@ impl DesktopApp {
             confirm: false,
             field: String::new(),
             zoom: 1.,
+            zoom_offset: None,
+            zoom_anchor: None,
             print: None,
             pick: None,
             job: false,
@@ -488,27 +493,58 @@ impl Editor {
         let [w, h] = c.size;
         let z = (size.x / w as f32).min(size.y / h as f32) * self.zoom;
         let paper_size = egui::vec2(w as f32 * z, h as f32 * z);
-        egui::ScrollArea::both()
+        let mut scroll = egui::ScrollArea::both();
+        if let Some(offset) = self.zoom_offset.take() {
+            scroll = scroll.scroll_offset(offset);
+        }
+        scroll
             .id_salt(("paper", self.editable, self.doc, index))
             .max_width(size.x)
             .max_height(size.y)
-            .show(ui, |ui| {
+            .show_viewport(ui, |ui, viewport| {
                 let r = ui.add(
                     egui::Image::new((c.texture.id(), paper_size))
                         .sense(egui::Sense::click_and_drag()),
                 );
                 if self.editable {
-                    if r.dragged_by(egui::PointerButton::Secondary) {
+                    let right = r.dragged_by(egui::PointerButton::Secondary);
+                    let zoom_drag = r.dragged_by(egui::PointerButton::Middle)
+                        || right && ui.input(|i| i.modifiers.ctrl);
+                    if !zoom_drag || r.drag_started() {
+                        self.zoom_anchor = None;
+                    }
+                    if right && !zoom_drag {
                         ui.scroll_with_delta(r.drag_delta());
                         return;
                     }
-                    if let Some(pos) = r.hover_pos() {
-                        let next = (self.zoom * ui.input(|i| i.zoom_delta())).clamp(1., 4.);
+                    let gesture = if zoom_drag {
+                        ui.input(|i| i.pointer.press_origin())
+                            .map(|anchor| (anchor, drag_zoom_factor(r.drag_delta().y)))
+                    } else {
+                        r.hover_pos().map(|pos| (pos, ui.input(|i| i.zoom_delta())))
+                    };
+                    if let Some((anchor, factor)) = gesture {
+                        let next = (self.zoom * factor).clamp(1., 4.);
                         if next != self.zoom {
-                            ui.scroll_with_delta((pos - r.rect.min) * (1. - next / self.zoom));
+                            // Apply the offset when the resized image exists. The
+                            // current scroll frame still clamps to the old size.
+                            // Retain the original paper coordinate even while
+                            // one axis is too small to scroll at intermediate zooms.
+                            let local = anchor - r.rect.min;
+                            let paper = local / self.zoom;
+                            let fixed = if zoom_drag {
+                                *self.zoom_anchor.get_or_insert(paper)
+                            } else {
+                                paper
+                            };
+                            let offset = viewport.min.to_vec2() + fixed * next - local;
+                            self.zoom_offset = Some(offset.max(Vec2::ZERO));
                             self.zoom = next;
                             ui.ctx().request_repaint();
                         }
+                    }
+                    if zoom_drag {
+                        return;
                     }
                     if self.interactive(ui, &r, z) {
                         return;
@@ -549,6 +585,10 @@ impl Editor {
                     let rect = |o: &Object| {
                         if let Some(a) = c.annotations.get(&o.id) {
                             let [min, max] = a.bounds.map(screen);
+                            Rect::from_min_max(min, max).expand(2.)
+                        } else if let Some(bounds) = c.board_extents.get(&o.id) {
+                            let [min, max] =
+                                bounds.map(|[x, y]| screen([o.at[0] + x, o.at[1] + y]));
                             Rect::from_min_max(min, max).expand(2.)
                         } else {
                             Rect::from_min_size(

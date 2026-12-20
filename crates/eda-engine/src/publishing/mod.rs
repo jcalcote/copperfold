@@ -103,6 +103,8 @@ pub struct Annotation {
     pub lines: Vec<[XY; 2]>,
 }
 pub struct Page {
+    /// Printed board extent relative to the layout frame, in millimetres.
+    pub board_extents: std::collections::HashMap<Id, [XY; 2]>,
     pub annotations: std::collections::HashMap<Id, Annotation>,
     pub title: String,
     pub size: XY,
@@ -122,6 +124,7 @@ impl Page {
             title,
             size,
             svg,
+            board_extents: Default::default(),
             annotations: Default::default(),
             warnings: vec![],
             links: vec![],
