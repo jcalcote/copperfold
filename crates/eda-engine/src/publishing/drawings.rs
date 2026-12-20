@@ -161,6 +161,8 @@ impl Kind {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Object {
+    #[serde(default, skip_serializing_if = "DimensionStyle::is_default")]
+    pub dimension: DimensionStyle,
     #[serde(default, skip_serializing_if = "Graphic::is_default")]
     pub graphic: Graphic,
     #[serde(default, skip_serializing_if = "Captions::is_default")]
@@ -197,6 +199,7 @@ impl Object {
             _ => ([140., 100.], ""),
         };
         Self {
+            dimension: Default::default(),
             graphic: Default::default(),
             captions: Default::default(),
             title: ViewTitle::default(),
@@ -564,7 +567,8 @@ impl Drawing {
             );
             for o in &sh.items {
                 ensure!(
-                    o.graphic.valid()
+                    o.dimension.valid()
+                        && o.graphic.valid()
                         && match o.kind {
                             Kind::Line => o.graphic.points.len() == 2,
                             Kind::Region => o.graphic.points.len() >= 3,

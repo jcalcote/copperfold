@@ -657,7 +657,7 @@ impl Editor {
                                 egui::Stroke::new(1.6, Color32::from_rgb(16, 133, 210))
                             } else {
                                 egui::Stroke::new(
-                                    (0.18 * z).max(0.7),
+                                    (o.dimension.width as f32 * z).max(0.7),
                                     Color32::from_rgb(28, 85, 113),
                                 )
                             };

@@ -311,6 +311,8 @@ impl Feature {
 pub struct Linear {
     anchors: [XY; 2],
     normal: XY,
+    gap: f64,
+    overrun: f64,
 }
 impl Linear {
     pub fn new(kind: Kind, a: XY, d: XY) -> Self {
@@ -323,6 +325,8 @@ impl Linear {
         Self {
             anchors: [a, d],
             normal,
+            gap: 0.,
+            overrun: 0.,
         }
     }
     pub fn strokes(self, at: XY) -> [[XY; 2]; 5] {
@@ -333,7 +337,26 @@ impl Linear {
             [x + nx * offset, y + ny * offset]
         });
         let tick = |[x, y]: XY| [[x - 0.9, y + 0.9], [x + 0.9, y - 0.9]];
-        [[a, q], [d, r], [q, r], tick(q), tick(r)]
+        let extension = |p: XY, t: XY| {
+            let len = (t[0] - p[0]).hypot(t[1] - p[1]);
+            if len == 0. {
+                return [p, t];
+            }
+            let along = |v: f64| std::array::from_fn(|i| p[i] + (t[i] - p[i]) * v / len);
+            [
+                if self.gap == 0. {
+                    p
+                } else {
+                    along(self.gap.min(len))
+                },
+                if self.overrun == 0. {
+                    t
+                } else {
+                    along(len + self.overrun)
+                },
+            ]
+        };
+        [extension(a, q), extension(d, r), [q, r], tick(q), tick(r)]
     }
 }
 /// Resolve the sector containing the label using the two supporting lines.
@@ -385,10 +408,12 @@ pub(super) fn draw(
         x >= 0. && y >= 0. && x < sh.size[0] && y < sh.size[1],
         "Annotation outside sheet"
     );
+    let style = &o.dimension;
+    let width = style.width;
     let color = "#1c5571";
     let line = |p: &mut Page, a, b| {
         p.annotations.entry(o.id).or_default().lines.push([a, b]);
-        p.line(a, b, color, 0.18);
+        p.line(a, b, color, width);
     };
     let mut value = match o.kind {
         Center => {
@@ -402,10 +427,13 @@ pub(super) fn draw(
             line(p, a, o.at);
             p.circle(a, 0.38, color, color);
             match o.kind {
-                Diameter => format!("Ø{:.3}", f.diameter.context("Choose a drilled feature")?),
+                Diameter => format!(
+                    "Ø{}",
+                    style.label(f.diameter.context("Choose a round feature")?, false)
+                ),
                 Radius => format!(
-                    "R{:.3}",
-                    f.diameter.context("Choose a drilled feature")? / 2.
+                    "R{}",
+                    style.label(f.diameter.context("Choose a round feature")? / 2., false)
                 ),
                 Balloon => {
                     let rows = crate::assembly::bom_for(s, crate::assembly::job_variant(s), true);
@@ -475,7 +503,7 @@ pub(super) fn draw(
                     let [ex, ey] = pt(start + sweep);
                     let _ = write!(
                         p.svg,
-                        r#"<path d="M{sx} {sy} A{radius} {radius} 0 0 1 {ex} {ey}" fill="none" stroke="{color}" stroke-width="0.18"/>"#
+                        r#"<path d="M{sx} {sy} A{radius} {radius} 0 0 1 {ex} {ey}" fill="none" stroke="{color}" stroke-width="{width}"/>"#
                     );
                     let arc = (0..=48)
                         .map(|i| pt(start + sweep * f64::from(i) / 48.))
@@ -485,7 +513,7 @@ pub(super) fn draw(
                         .or_default()
                         .lines
                         .extend(arc.windows(2).map(|w| [w[0], w[1]]));
-                    format!("{:.2}°", sweep.to_degrees())
+                    style.label(sweep.to_degrees(), true)
                 }
                 Angular => {
                     let (_, e) = get(2)?;
@@ -498,11 +526,15 @@ pub(super) fn draw(
                     line(p, a, d);
                     line(p, a, e);
                     line(p, a, o.at);
-                    format!("{angle:.2}°")
+                    style.label(angle, true)
                 }
                 Ordinate => {
                     line(p, d, o.at);
-                    format!("X {dx:.3}   Y {dy:.3}")
+                    format!(
+                        "X {}   Y {}",
+                        style.label(dx, false),
+                        style.label(dy, false)
+                    )
                 }
                 _ => {
                     let v = match o.kind {
@@ -511,36 +543,44 @@ pub(super) fn draw(
                         _ => len,
                     };
                     ensure!(v > 0.000001, "Dimension has zero length");
-                    let geometry = Linear::new(o.kind, a, d);
+                    let mut geometry = Linear::new(o.kind, a, d);
+                    geometry.gap = style.gap;
+                    geometry.overrun = style.overrun;
                     for [start, end] in geometry.strokes(o.at) {
                         line(p, start, end);
                     }
                     p.annotations.entry(o.id).or_default().linear = Some(geometry);
-                    format!("{v:.3}")
+                    style.label(v, false)
                 }
             }
         }
     };
+    value.insert_str(0, &style.prefix);
     if !o.text.is_empty() && o.kind != Leader {
         value.push(' ');
         value.push_str(&o.text);
     }
     if o.kind == Vertical {
         let _ = write!(p.svg, r#"<g transform="translate({x} {y}) rotate(-90)">"#);
-        p.text([-0.7 * value.len() as f64, -0.8], &value, 2.7, color);
+        p.text(
+            [-0.26 * style.height * value.chars().count() as f64, -0.8],
+            &value,
+            style.height,
+            color,
+        );
         p.end();
     } else {
         p.text(
             [
                 if matches!(o.kind, Aligned | Horizontal) {
-                    x - 0.7 * value.len() as f64
+                    x - 0.26 * style.height * value.chars().count() as f64
                 } else {
                     x
                 },
                 y - 0.8,
             ],
             &value,
-            2.7,
+            style.height,
             color,
         );
     }

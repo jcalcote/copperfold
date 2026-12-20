@@ -4,6 +4,8 @@ use anyhow::{Context, Result, ensure};
 use eda_model::{Id, Point, ProjectState};
 use serde::{Deserialize, Serialize};
 use std::fmt::Write;
+mod style;
+pub use style::{DimensionStyle, Tolerance};
 mod graphics;
 pub use graphics::Graphic;
 mod drawings;

@@ -346,6 +346,9 @@ fn properties(
     pair(ui, "Position", &mut at, -3000.);
     sh.move_item(i, at);
     let o = &mut sh.items[i];
+    if o.kind.targets() > 0 && !matches!(o.kind, Kind::Center | Kind::Leader | Kind::Balloon) {
+        dimension_style(ui, o);
+    }
     if o.kind.targets() > 0 {
         egui::ComboBox::from_label("View")
             .selected_text(
@@ -426,7 +429,11 @@ fn properties(
         }
     }
     if o.kind.targets() > 0 || matches!(o.kind, Kind::Note | Kind::Revisions | Kind::Custom) {
-        ui.label("Text / tolerance");
+        ui.label(if o.kind == Kind::Leader {
+            "Text"
+        } else {
+            "Suffix"
+        });
         ui.text_edit_multiline(&mut o.text);
     }
 }
@@ -461,4 +468,96 @@ pub(super) fn write_template(path: &std::path::Path, d: &Drawing) -> Result<()> 
         )
     })?;
     Ok(())
+}
+
+fn dimension_style(ui: &mut Ui, o: &mut Object) {
+    use pubdoc::Tolerance;
+    let angular = o.kind == Kind::Angular;
+    let s = &mut o.dimension;
+    ui.collapsing("Dimension style", |ui| {
+        ui.horizontal(|ui| {
+            ui.label("Prefix");
+            ui.text_edit_singleline(&mut s.prefix);
+        });
+        if !angular {
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut s.inches, false, "mm");
+                ui.selectable_value(&mut s.inches, true, "in");
+                ui.checkbox(&mut s.show_units, "Show units");
+            });
+            ui.checkbox(&mut s.dual, "Dual units");
+        }
+        ui.horizontal(|ui| {
+            ui.label("Value precision");
+            let mut value = s.precision.unwrap_or(if angular { 2 } else { 3 });
+            if ui.add(DragValue::new(&mut value).range(0..=5)).changed() {
+                s.precision = Some(value);
+            }
+        });
+        egui::ComboBox::from_label("Tolerance")
+            .selected_text(format!("{:?}", s.tolerance))
+            .show_ui(ui, |ui| {
+                for t in [
+                    Tolerance::None,
+                    Tolerance::Symmetric,
+                    Tolerance::Bilateral,
+                    Tolerance::Limits,
+                ] {
+                    ui.selectable_value(&mut s.tolerance, t, format!("{t:?}"));
+                }
+            });
+        if s.tolerance != Tolerance::None {
+            ui.horizontal(|ui| {
+                ui.label("Tolerance precision");
+                ui.add(DragValue::new(&mut s.tolerance_precision).range(0..=5));
+            });
+            let unit = if angular { "°" } else { " mm" };
+            ui.horizontal(|ui| {
+                ui.label("+");
+                ui.add(
+                    DragValue::new(&mut s.plus)
+                        .speed(0.01)
+                        .range(0.0..=10000.)
+                        .suffix(unit),
+                );
+                if s.tolerance != Tolerance::Symmetric {
+                    ui.label("−");
+                    ui.add(
+                        DragValue::new(&mut s.minus)
+                            .speed(0.01)
+                            .range(0.0..=10000.)
+                            .suffix(unit),
+                    );
+                }
+            });
+        }
+        for (label, v, min, max) in [
+            ("Text height", &mut s.height, 0.5, 30.),
+            ("Line width", &mut s.width, 0.01, 5.),
+        ] {
+            ui.horizontal(|ui| {
+                ui.label(label);
+                ui.add(DragValue::new(v).range(min..=max).speed(0.01).suffix(" mm"));
+            });
+        }
+        if matches!(o.kind, Kind::Horizontal | Kind::Vertical | Kind::Aligned) {
+            for (label, v) in [
+                ("Extension gap", &mut s.gap),
+                ("Extension offset", &mut s.overrun),
+            ] {
+                ui.horizontal(|ui| {
+                    ui.label(label);
+                    ui.add(
+                        DragValue::new(v)
+                            .range(0.0..=100.)
+                            .speed(0.05)
+                            .suffix(" mm"),
+                    );
+                });
+            }
+        }
+        if ui.button("Reset dimension style").clicked() {
+            *s = Default::default();
+        }
+    });
 }

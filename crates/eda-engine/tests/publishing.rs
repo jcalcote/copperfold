@@ -922,3 +922,37 @@ fn graphics_survive_editing_and_vector_publication() {
     let bytes = pdf(&[page]).unwrap();
     assert!(bytes.windows(6).any(|w| w == b"/Image"));
 }
+
+#[test]
+fn tolerance_and_units_are_derived_from_true_dimensions() {
+    let mut s = routed();
+    let mut d = Drawing::standard(&s);
+    let dim = d.sheets[0]
+        .items
+        .iter_mut()
+        .find(|o| o.kind == Kind::Horizontal)
+        .unwrap();
+    let id = dim.id;
+    dim.dimension = DimensionStyle {
+        dual: true,
+        precision: Some(2),
+        tolerance: Tolerance::Bilateral,
+        plus: 0.254,
+        minus: 0.127,
+        gap: 1.,
+        overrun: 2.,
+        ..Default::default()
+    };
+    let page = d.render(&s, 0).unwrap();
+    assert!(
+        page.svg
+            .contains("50.00 +0.254/−0.127 mm [1.97 +0.010/−0.005 in]")
+    );
+    let a = &page.annotations[&id];
+    assert!((a.lines[0][1][1] - a.lines[2][0][1] - 2.).abs() < 1e-6);
+    assert!(pdf(&[page]).is_ok());
+    s.pcb.revision += 1;
+    assert!(d.stale(&s));
+    d.refresh(&s);
+    assert!(d.render(&s, 0).unwrap().svg.contains("+0.254/−0.127"));
+}
