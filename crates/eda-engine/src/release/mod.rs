@@ -45,10 +45,16 @@ pub struct DataSet {
 }
 
 pub fn jobs(s: &ProjectState) -> Vec<(Profile, &str)> {
+    profiles(s)
+        .into_iter()
+        .map(|(p, j)| (p, j.name.as_str()))
+        .collect()
+}
+fn profiles(s: &ProjectState) -> Vec<(Profile, &eda_model::OutputJob)> {
     let j = &s.output_job;
-    let mut list = vec![(outputs::profile(s), j.name.as_str())];
+    let mut list = vec![(outputs::profile(s), j)];
     if let Some(l) = &j.layout {
-        list.extend(l.inactive.iter().map(|(p, j)| (p.clone(), j.name.as_str())))
+        list.extend(l.inactive.iter().map(|(p, j)| (p.clone(), j)))
     }
     list
 }
@@ -276,7 +282,7 @@ pub fn prepare(
     let mut dirs = vec![source.clone(), "release.json".into()];
     let mut assignments = vec![];
     let mut copies = BTreeSet::new();
-    let jobs = jobs(s);
+    let jobs = profiles(s);
     for set in &config.sets {
         ensure!(
             set.kind == Kind::Assembly || set.variant.is_none(),
@@ -288,21 +294,34 @@ pub fn prepare(
         let mut enabled = false;
         for id in &set.jobs {
             ensure!(seen.insert(id), "Duplicate job in {dir}");
-            let (p, name) = jobs
+            let (p, job) = jobs
                 .iter()
                 .find(|(p, _)| p.id == *id)
                 .context("Select an existing job")?;
+            let name = job.name.as_str();
             let output = managed(p).next().is_some();
             enabled |= output;
             ensure!(
                 output || p.rows.iter().any(|g| matches!(g, G::Erc | G::Drc)),
                 "{dir} · {name} has no enabled release output or validation"
             );
+            if set.kind == Kind::Fabrication && managed(p).any(|f| f.links.contains(&G::Gerber)) {
+                let layers = &job.gerber_layers;
+                ensure!(
+                    s.pcb
+                        .board
+                        .layers()
+                        .iter()
+                        .all(|l| layers.contains(&l.gerber()))
+                        && layers.iter().any(|l| l == "board_outline"),
+                    "{dir} · {name} · include every copper layer and board outline in this fabrication job"
+                );
+            }
             if managed(p).any(|f| f.links.contains(&G::CopyFiles)) {
                 check_copies(&p.copies)?;
                 copies.extend(p.copies.iter().cloned());
             }
-            assignments.push((dir.clone(), set, p, *name));
+            assignments.push((dir.clone(), set, p, name));
         }
         ensure!(
             enabled,

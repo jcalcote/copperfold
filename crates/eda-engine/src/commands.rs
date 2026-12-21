@@ -953,6 +953,21 @@ impl Engine {
     /// native files until saved. Ordinary edits still save independently.
     pub fn related_documents(&self, ids: &[Id]) -> Vec<Id> {
         let mut group = crate::hierarchy::save_group(&self.saved, &self.state, ids);
+        if self.pending_job()
+            && group.iter().any(|id| {
+                *id == self.state.output_job.id
+                    || *id == self.state.manifest.id
+                    || self.pending.contains_key(id)
+            })
+        {
+            group.extend([
+                self.state.output_job.id,
+                self.state.manifest.id,
+                self.state.pcb.id,
+            ]);
+            group.sort();
+            group.dedup();
+        }
         let mut membership = vec![self.state.manifest.id];
         for (a, b) in [(&self.state, &self.saved), (&self.saved, &self.state)] {
             membership.extend(
@@ -3271,35 +3286,10 @@ pub(crate) fn apply_with_options(
             }
             let b = &state.pcb.board;
             let mut docs = vec![state.pcb.id];
-            let job = &mut state.output_job;
-            let mut adjust = |job: &mut eda_model::OutputJob| -> Result<(), EngineError> {
-                let old = job.gerber_layers.clone();
-                job.gerber_layers
-                    .retain(|s| Layer::from_plot(s).is_none_or(|l| l.bit() & b.mask() != 0));
-                if before.iter().all(|l| old.contains(&l.gerber())) {
-                    for l in b.layers() {
-                        if !before.contains(&l) && !job.gerber_layers.contains(&l.gerber()) {
-                            job.gerber_layers.push(l.gerber());
-                        }
-                    }
-                }
-                if job.gerber_layers != old {
-                    if job.gerber_layers.is_empty() {
-                        return Err(EngineError::SlideBlocked(
-                            "Select a replacement Gerber layer in each affected Output Job before removing its last layer",
-                        ));
-                    }
-                    if !docs.contains(&job.id) {
-                        docs.push(job.id);
-                    }
-                }
-                Ok(())
-            };
-            adjust(job)?;
-            if let Some(layout) = &mut job.layout {
-                for (_, j) in &mut layout.inactive {
-                    adjust(j)?
-                }
+            if state.manifest.has(eda_model::DocumentKind::OutputJob)
+                && migrate_layers(&mut state.output_job, &before, b)?
+            {
+                docs.push(state.output_job.id);
             }
             Ok((vec![b.id], docs, vec![]))
         }
@@ -5208,4 +5198,41 @@ impl Engine {
         self.update_dirty(&ids);
         self.revision = self.revision.next();
     }
+}
+
+fn migrate_layers(
+    job: &mut eda_model::OutputJob,
+    before: &[Layer],
+    b: &eda_model::Board,
+) -> Result<bool, EngineError> {
+    let mut changed = false;
+    let mut adjust = |job: &mut eda_model::OutputJob| -> Result<(), EngineError> {
+        let old = job.gerber_layers.clone();
+        job.gerber_layers
+            .retain(|s| Layer::from_plot(s).is_none_or(|l| l.bit() & b.mask() != 0));
+        if before.iter().all(|l| old.contains(&l.gerber())) {
+            for l in b.layers() {
+                if !before.contains(&l) && !job.gerber_layers.contains(&l.gerber()) {
+                    job.gerber_layers.push(l.gerber());
+                }
+            }
+        }
+        if job.gerber_layers != old {
+            if job.gerber_layers.is_empty() {
+                return Err(EngineError::SlideBlocked(
+                    "Select a replacement Gerber layer in each affected Output Job before removing its last layer",
+                ));
+            }
+            changed = true;
+        }
+        Ok(())
+    };
+    adjust(job)?;
+    if let Some(layout) = &mut job.layout {
+        for (_, j) in &mut layout.inactive {
+            adjust(j)?
+        }
+    }
+
+    Ok(changed)
 }

@@ -456,6 +456,24 @@ fn dispatch_editor(
     request: Request,
 ) -> Response {
     let revision = engine.revision();
+    if let Operation::AddPcbDefault {
+        expected_revision,
+        board,
+    } = request.operation
+    {
+        if expected_revision != revision || request.origin != eda_engine::undo::Origin::Desktop {
+            return Response::error(
+                request.request_id,
+                revision,
+                "StaleRevision",
+                "Review PCB settings in the current editor",
+            );
+        }
+        return match engine.add_pcb(manifest_path, &board) {
+            Ok(doc) => Response::ok(request.request_id, engine.revision(), doc),
+            Err(e) => Response::error(request.request_id, revision, "AddFailed", e.to_string()),
+        };
+    }
     if let Operation::AddDocument {
         expected_revision,
         kind,
@@ -558,7 +576,9 @@ fn dispatch_editor(
         }
     }
     match request.operation {
-        Operation::SaveNamed { .. } | Operation::AddDocument { .. } => Response::error(
+        Operation::AddPcbDefault { .. }
+        | Operation::SaveNamed { .. }
+        | Operation::AddDocument { .. } => Response::error(
             request.request_id,
             revision,
             "StaleRevision",
@@ -576,6 +596,9 @@ fn dispatch_editor(
                 engine.history_actions(),
                 engine.pending(),
                 engine.dirty_documents(),
+                engine
+                    .pending_job()
+                    .then_some(engine.snapshot().output_job.id),
             ),
         ),
         Operation::EditorSnapshot => Response::ok(

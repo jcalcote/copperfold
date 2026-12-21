@@ -222,7 +222,7 @@ impl Entry {
         }
         Ok(())
     }
-    fn lock(&self) -> Result<fs::File> {
+    fn lock(&self) -> Result<eda_session::owner::ProjectLock> {
         self.verify()?;
         let lock = eda_session::owner::lock_project(&self.path).with_context(|| {
             format!(
@@ -264,7 +264,11 @@ pub(super) fn discover(root: &Path) -> Catalog {
     // Reserve entire project directories, including nested documents and
     // malformed projects. Explicit From File is still available there.
     let mut reserved = BTreeMap::new();
-    for path in tree.files.iter().filter(|p| super::defaults::schematic(p)) {
+    for path in tree
+        .files
+        .iter()
+        .filter(|p| super::defaults::schematic(p) || super::defaults::pcb(p))
+    {
         let folder = path.parent().unwrap();
         if !*reserved
             .entry(folder)
@@ -539,7 +543,7 @@ impl Preview {
     pub fn recheck(&self) -> Result<()> {
         self.verify()?;
         if self.entry.root().join(".eda/owner.lock").try_exists()? {
-            self.entry.lock()?;
+            drop(self.entry.lock()?);
         }
         Ok(())
     }

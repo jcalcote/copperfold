@@ -90,10 +90,21 @@ pub struct ProjectOwner {
     pub engine: Arc<Mutex<Engine>>,
     manifest_path: PathBuf,
     record_path: PathBuf,
-    lock: File,
+    _lock: ProjectLock,
 }
 
-pub fn lock_project(manifest_path: &Path) -> Result<File, OwnerError> {
+/// Owns only the exclusive lock acquired on this open file description.
+/// Closing the file alone can leave a Unix lock alive in a child before exec.
+#[must_use]
+pub struct ProjectLock(File);
+
+impl Drop for ProjectLock {
+    fn drop(&mut self) {
+        let _ = FileExt::unlock(&self.0);
+    }
+}
+
+pub fn lock_project(manifest_path: &Path) -> Result<ProjectLock, OwnerError> {
     let local_dir = manifest_path
         .parent()
         .expect("manifest parent")
@@ -113,7 +124,7 @@ pub fn lock_project(manifest_path: &Path) -> Result<File, OwnerError> {
         }
         Err(error) => return Err(error.into()),
     }
-    Ok(lock)
+    Ok(ProjectLock(lock))
 }
 
 impl ProjectOwner {
@@ -174,7 +185,7 @@ impl ProjectOwner {
             engine: Arc::new(Mutex::new(engine)),
             manifest_path,
             record_path,
-            lock,
+            _lock: lock,
         })
     }
 
@@ -186,6 +197,27 @@ impl ProjectOwner {
 impl Drop for ProjectOwner {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.record_path);
-        let _ = self.lock.unlock();
     }
+}
+
+#[test]
+#[cfg(unix)]
+fn project_lock_scope_releases_even_with_inherited_descriptor() {
+    let root = std::env::temp_dir().join(format!("lock-{}", Id::new_v4()));
+    let path = root.join("Source.edaproj");
+    eda_format::project_io::save_all(&path, &eda_engine::fixture::project_only("Source")).unwrap();
+    let owner = ProjectOwner::acquire(&path, SessionMode::Visible).unwrap();
+    let inherited = owner._lock.0.try_clone().unwrap();
+    assert!(matches!(lock_project(&path), Err(OwnerError::AlreadyOwned)));
+    drop(owner);
+    let preview = lock_project(&path).unwrap();
+    drop(inherited);
+    let inherited = preview.0.try_clone().unwrap();
+    assert!(matches!(lock_project(&path), Err(OwnerError::AlreadyOwned)));
+    drop(preview);
+    let next = lock_project(&path).unwrap();
+    drop(inherited);
+    assert!(matches!(lock_project(&path), Err(OwnerError::AlreadyOwned)));
+    drop(next);
+    fs::remove_dir_all(root).unwrap();
 }

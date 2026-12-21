@@ -43,3 +43,9 @@ The manager is a window with three tabs. Document docking, material libraries, r
 ## Public references
 
 Reviewed 2026-12-16. [Altium layer stack](https://www.altium.com/documentation/altium-designer/pcb/defining-layer-stack) covers the Design entry and manager tabs. [Pads and vias](https://www.altium.com/documentation/altium-designer/pcb/pads-vias) and [interactive routing](https://www.altium.com/documentation/altium-designer/pcb/routing/interactive) inform layer switching, spans and land overrides. [Internal and split planes](https://www.altium.com/documentation/altium-designer/pcb/internal-power-split-planes) describes the target plane workflow. The estimates use [Analog Devices MT-094](https://www.analog.com/media/en/training-seminars/tutorials/mt-094.pdf). No licensed Altium session or output was used.
+
+## New PCB from a reviewed local file · 2026-12-21
+
+[R01d2b P3–P5](retro-01-pcb-default.md) applies the supported native stack with its original keys, order, names, via definitions and physical data. A plane assignment requires source preparation. An implicit two-layer stack stays implicit and uses the receiving project's mechanical thickness override when present. The receiving project supplies global constraints with new applied identities. Net-specific updates still require ECO.
+
+Adding the PCB expands complete two-face Gerber selections to every new foil, including inactive jobs. A newly added Output Job likewise starts with the board's full copper set. Existing subsets remain subsets. First save includes the changed job with pending membership. Discarding a draft board removes its automatic inner selections. [Plot and drill setup](plot-drill-setup.md) applies to release-managed Fabrication Gerbers individually. Each needs the outline and every physical foil. Manual folders, unlinked Gerbers and intentional Custom or Assembly plots stay independent.

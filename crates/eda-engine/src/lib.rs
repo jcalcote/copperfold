@@ -1,6 +1,7 @@
 pub mod active_bom;
 pub mod annotation;
 pub mod assembly;
+pub mod board_default;
 pub mod board_report;
 pub mod board_shape;
 pub mod bus;

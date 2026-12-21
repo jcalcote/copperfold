@@ -9,6 +9,13 @@ use eda_session::{
 use std::fs;
 #[test]
 fn empty_to_named_sheet_to_update_pcb() {
+    sheet_to_board(false);
+}
+#[test]
+fn reviewed_pcb_is_visible_during_eco_and_survives_placement() {
+    sheet_to_board(true);
+}
+fn sheet_to_board(reviewed: bool) {
     let root = std::env::temp_dir().join(format!("filter-{}", Id::new_v4()));
     let path = root.join("Filter.edaproj");
     let s = fixture::project_only("Filter");
@@ -120,7 +127,28 @@ fn empty_to_named_sheet_to_update_pcb() {
         name: Some("src/Filter".into()),
         page: None,
     };
-    assert_eq!(get(op()).error_message, None);
+    let observer = Client::attach_as(&path, Origin::Mcp).unwrap();
+    assert!(!observer.snapshot().unwrap().manifest.has(Pcb));
+    let mut b =
+        eda_engine::board_default::configuration(&fixture::empty_project("Source").pcb.board)
+            .unwrap();
+    b.stack = eda_model::stack::preset(4);
+    b.copper_layers = 4;
+    if reviewed {
+        let add = Operation::AddPcbDefault {
+            expected_revision: get(Operation::ProjectGet).project_revision,
+            board: Box::new(b.clone()),
+        };
+        assert!(observer.request(add.clone()).unwrap().error_code.is_some());
+        assert_eq!(get(add.clone()).error_message, None);
+        assert_eq!(get(add).error_code.as_deref(), Some("StaleRevision"));
+        let draft = observer.snapshot().unwrap();
+        assert_eq!(draft.pcb.board.stack, b.stack);
+        assert_eq!(draft.schematic, saved.schematic);
+        assert!(!load_project(&path).unwrap().manifest.has(Pcb));
+    } else {
+        assert_eq!(get(op()).error_message, None);
+    }
     assert!(get(op()).error_message.is_some());
     let proposal = c.propose_eco().unwrap();
     assert!(!proposal.rows.is_empty());
@@ -136,14 +164,62 @@ fn empty_to_named_sheet_to_update_pcb() {
         .error_message,
         None
     );
+    if reviewed {
+        let draft = observer.snapshot().unwrap();
+        let component = &draft.pcb.components[0];
+        let execute = |command| {
+            let r = c
+                .execute(get(Operation::ProjectGet).project_revision, command)
+                .unwrap();
+            assert_eq!(r.error_message, None);
+            r
+        };
+        let result = execute(Command::MovePcbComponent {
+            component_id: component.id,
+            position: Coordinate {
+                x: "15".into(),
+                y: "15".into(),
+                unit: Unit::Millimeter,
+            },
+            rotation: 90,
+            bottom: false,
+        });
+        let transaction_id = c
+            .last_command_result(result)
+            .unwrap()
+            .transaction_id
+            .unwrap();
+        execute(Command::Undo { transaction_id });
+        assert_eq!(observer.snapshot().unwrap().pcb.components[0], *component);
+        execute(Command::Redo { transaction_id });
+        assert_eq!(
+            get(Operation::SaveNamed {
+                expected_revision: get(Operation::ProjectGet).project_revision,
+                save: vec![draft.pcb.id],
+                discard: vec![],
+                names: [(draft.pcb.id, "src/Filter".into())].into()
+            })
+            .error_message,
+            None
+        );
+        assert_eq!(
+            observer.snapshot().unwrap().pcb,
+            load_project(&path).unwrap().pcb
+        );
+    }
     assert_eq!(get(Operation::SaveAll).error_message, None);
     drop(host);
     let both = load_project(&path).unwrap();
     assert_eq!(both.pcb.components.len(), 1);
-    assert_eq!(
-        both.pcb.board.outline[2],
-        eda_model::Point::new(60_000_000, 40_000_000)
-    );
+    if reviewed {
+        assert_eq!(both.pcb.board.outline, b.outline);
+        assert_eq!(both.pcb.components[0].rotation, 90);
+    } else {
+        assert_eq!(
+            both.pcb.board.outline[2],
+            eda_model::Point::new(60_000_000, 40_000_000)
+        );
+    }
     assert!(!both.manifest.has(OutputJob));
     assert!(eda_engine::eco::propose(&both, revision).rows.is_empty());
     fs::remove_file(root.join("src/Filter.edapcb")).unwrap();

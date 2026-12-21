@@ -387,7 +387,7 @@ fn per_set_population_overrides_separate_rows_and_rejects_mismatched_drawings() 
             )]),
         },
     );
-    s.output_job.gerber_layers = vec!["top_paste".into()];
+    s.output_job.gerber_layers.push("top_paste".into());
     apply(
         &mut s,
         [
@@ -447,5 +447,51 @@ fn per_set_population_overrides_separate_rows_and_rejects_mismatched_drawings() 
     );
     save_all(&path, &s)?;
     assert!(error(&s, &path, &c).contains("different variant"));
+    Ok(())
+}
+
+#[test]
+fn fabrication_requires_all_foils_in_each_linked_job() -> Result<()> {
+    let (_root, path, mut s, mut config) = setup();
+    s.pcb.board.stack = eda_model::stack::preset(4);
+    s.pcb.board.copper_layers = 4;
+    apply(
+        &mut s,
+        [DuplicateJob {
+            name: "Complete".into(),
+        }],
+    );
+    s.output_job
+        .gerber_layers
+        .extend(["inner_1_copper".into(), "inner_2_copper".into()]);
+    config.sets[0].jobs.push(outputs::profile(&s).id);
+    save_all(&path, &s)?;
+    assert!(error(&s, &path, &config).contains("every copper layer"));
+    let (_root, path, mut s, mut config) = setup();
+    s.output_job.gerber_layers = vec!["top_copper".into()];
+    save_all(&path, &s)?;
+    config.sets[0].kind = Kind::Custom;
+    stage(&s, &path, &config)?;
+    config.sets[0].kind = Kind::Fabrication;
+    apply(&mut s, [SetLinks { links: vec![Drill] }]);
+    save_all(&path, &s)?;
+    stage(&s, &path, &config)?;
+    apply(
+        &mut s,
+        [
+            DuplicateFolder {
+                child: "Inspection".into(),
+                name: "Inspection".into(),
+            },
+            SetLinks {
+                links: vec![Gerber],
+            },
+            ManageFolder {
+                release_managed: false,
+            },
+        ],
+    );
+    save_all(&path, &s)?;
+    stage(&s, &path, &config)?;
     Ok(())
 }

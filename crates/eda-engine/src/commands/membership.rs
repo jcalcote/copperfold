@@ -25,6 +25,14 @@ fn filename(kind: Kind, name: &str) -> Result<String> {
     Ok(format!("{stem}{suffix}"))
 }
 
+fn jobs(job: &eda_model::OutputJob) -> impl Iterator<Item = &eda_model::OutputJob> {
+    std::iter::once(job).chain(
+        job.layout
+            .iter()
+            .flat_map(|l| l.inactive.iter().map(|(_, j)| j)),
+    )
+}
+
 impl Engine {
     pub fn pending(&self) -> &BTreeMap<Id, bool> {
         &self.pending
@@ -36,6 +44,50 @@ impl Engine {
         kind: Kind,
         name: Option<&str>,
         page: Option<eda_model::schematic::SheetDefaults>,
+    ) -> Result<DocumentRef> {
+        self.add_root(manifest, kind, name, page, None)
+    }
+
+    pub fn add_pcb(&mut self, manifest: &Path, board: &eda_model::Board) -> Result<DocumentRef> {
+        self.add_root(manifest, Kind::Pcb, None, None, Some(board))
+    }
+
+    /// Editing an unrelated job in the same session does not make it
+    /// part of a PCB's first save. Couple only layer-dependent settings.
+    pub fn pending_job(&self) -> bool {
+        if !self.pending.contains_key(&self.state.pcb.id)
+            || !self.saved.manifest.has(Kind::OutputJob)
+            || !self.dirty.contains(&self.state.output_job.id)
+            || self.state.pcb.board.copper_layers <= 2
+        {
+            return false;
+        }
+        let uses_inner = jobs(&self.state.output_job).any(|j| {
+            j.gerber_layers
+                .iter()
+                .any(|name| matches!(Layer::from_plot(name), Some(Layer::Inner(_))))
+        });
+        // If the user edited away the new foils, leaving the old complete
+        // selection on disk would silently turn it into a subset.
+        let layers = self.state.pcb.board.layers();
+        let needs_expansion = jobs(&self.saved.output_job).any(|j| {
+            ["top_copper", "bottom_copper"]
+                .iter()
+                .all(|key| j.gerber_layers.iter().any(|name| name == key))
+                && layers
+                    .iter()
+                    .any(|l| !j.gerber_layers.contains(&l.gerber()))
+        });
+        uses_inner || needs_expansion
+    }
+
+    fn add_root(
+        &mut self,
+        manifest: &Path,
+        kind: Kind,
+        name: Option<&str>,
+        page: Option<eda_model::schematic::SheetDefaults>,
+        board: Option<&eda_model::Board>,
     ) -> Result<DocumentRef> {
         use Kind::*;
         ensure!(
@@ -94,10 +146,51 @@ impl Engine {
             OutputJob => next.output_job = seed.output_job,
             _ => anyhow::bail!("Unsupported document type"),
         }
+        if let Some(board) = board {
+            // Project-wide settings already have a destination scope. Net
+            // settings require ECO to establish their electrical references.
+            next.pcb.applied_constraints = next
+                .manifest
+                .constraints
+                .iter()
+                .filter(|c| c.scope_kind == "project" && c.scope_id == next.manifest.id)
+                .map(|c| Constraint {
+                    id: Id::new_v4(),
+                    ..c.clone()
+                })
+                .collect();
+            next.pcb.board = crate::board_default::instantiate(board, next.pcb.board.id)?;
+        }
         next.manifest.documents.extend(additions.iter().cloned());
         next.manifest.update_membership();
         next.manifest.revision += 1;
+        if kind == Pcb && next.manifest.has(OutputJob) {
+            for j in jobs(&next.output_job) {
+                ensure!(
+                    !j.gerber_layers
+                        .iter()
+                        .filter_map(|s| Layer::from_plot(s))
+                        .any(|l| l.bit() & next.pcb.board.mask() == 0),
+                    "Reselect missing Gerber layers in Output Job '{}' before adding this PCB",
+                    j.name
+                );
+            }
+        }
+        let migrated = matches!(kind, Pcb | OutputJob)
+            && next.manifest.has(Pcb)
+            && next.manifest.has(OutputJob)
+            && migrate_layers(
+                &mut next.output_job,
+                &[Layer::TopCopper, Layer::BottomCopper],
+                &next.pcb.board,
+            )?;
+        if migrated {
+            next.output_job.revision += 1;
+        }
         project_io::validate_project(&next)?;
+        if migrated {
+            self.dirty.insert(next.output_job.id);
+        }
         for d in additions {
             self.pending.insert(d.id, d.id == doc.id && name.is_none());
             self.dirty.insert(d.id);
@@ -125,6 +218,10 @@ impl Engine {
         ensure!(
             !(drop_group && keep) && !(discard.contains(&root) && !drop_group),
             "Save or discard all new documents together. Saving them also saves project settings."
+        );
+        ensure!(
+            drop_group || !self.pending_job() || !discard.contains(&self.state.output_job.id),
+            "The Output Job depends on the new PCB. Close the PCB tab and discard the draft, or close the project and discard both together."
         );
         let mut candidate = Self::new(self.saved.clone());
         candidate.state = self.state.clone();
@@ -165,6 +262,18 @@ impl Engine {
                     }
                 };
             }
+            if board && self.pending_job() && !discard.contains(&s.output_job.id) {
+                ensure!(
+                    !save.contains(&s.output_job.id),
+                    "Discard the Output Job with the new PCB or save both together"
+                );
+                // Keep unrelated job edits when closing only the board tab.
+                migrate_layers(
+                    &mut s.output_job,
+                    &s.pcb.board.layers(),
+                    &self.saved.pcb.board,
+                )?;
+            }
             reset!(schematic);
             reset!(pcb);
             reset!(symbols);
@@ -175,10 +284,16 @@ impl Engine {
                 .retain(|d| !removed.contains_key(&d.id));
             s.manifest.update_membership();
             candidate.update_dirty(&[root]);
+            if self.pending_job() && !discard.contains(&candidate.state.output_job.id) {
+                candidate.update_dirty(&[candidate.state.output_job.id]);
+            }
         } else if keep || self.related_documents(save).contains(&root) {
             new.extend(self.pending.keys().copied());
             ids.extend(&new);
             ids.push(root);
+            if self.pending_job() {
+                ids.push(self.state.output_job.id);
+            }
             for doc in &mut candidate.state.manifest.documents {
                 if self.pending.get(&doc.id) == Some(&true) {
                     doc.path = filename(

@@ -1804,3 +1804,10 @@ Linux X11 · [Altium references and derived wizard journey](cm5-import.md) · [d
 
 - **Design.** A reviewed native Power IO sheet gave a new Sheet1 three drawings, a note and destination title fields. Reopened with no source. No bindings, components, junctions, labels or wires transferred. A default affects future desktop additions. Saved sheets own the copied decoration. Linked artwork updates and sheet parameter modes remain R06.
 - **Interaction.** Startup and editor Preferences, folder Default, Add → From File, picker, Replace, confirm, Apply, Cancel, context Revoke and restart. File → New → Schematic, Ctrl+S cancel and retry. Removed and substituted files prompted recovery. Context Replace, native Windows and macOS and live Altium interaction remain unverified. Separate document types remain R01d2b–g.
+
+### W01 / W07 / PRJ-001 · Local PCB defaults · 2026-12-21
+
+[Public references and decisions](retro-01-pcb-default.md) · [P1–5 evidence](../verification/retro-01-pcb-default.md). Linux X11 disposable projects.
+
+- **Design.** Reused a four-layer Power IO configuration with negative outline offsets, asymmetric mask, routed voids and an inner keepout. Verified source preservation, fresh identities, no electrical transfer, expanded job, stack and Gerber/NC output. A second PCB received 17 components and seven nets by ECO, retained a moved J3 and reopened with empty ECO. KiCad Dual import retained its own stack and shape with identical import report including estimated stack and unsupported scoped rule notices.
+- **Interaction.** Startup and editor Preferences, Defaults button and context Add, context Replace and Cancel, Revoke and restart. File menu, Project menu and Projects right-click creation. Edited PCB1, canceled first save, observed selected layers, invalid name, retry and reopened output. Design → Update PCB, Validate, Execute, drag, Undo and Redo. Exact Altium inheritance, live comparison, macOS and Windows interaction remain unverified.

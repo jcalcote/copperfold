@@ -25,6 +25,10 @@ pub enum Operation {
         stamp: String,
         expected_revision: ProjectRevision,
     },
+    AddPcbDefault {
+        expected_revision: ProjectRevision,
+        board: Box<eda_model::Board>,
+    },
     AddDocument {
         expected_revision: ProjectRevision,
         kind: eda_model::DocumentKind,

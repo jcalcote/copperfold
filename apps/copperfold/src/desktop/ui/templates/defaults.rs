@@ -9,6 +9,7 @@ use std::collections::BTreeSet;
 pub(super) struct Registry {
     registered: BTreeSet<PathBuf>,
     schematic: Option<Source>,
+    pcb: Option<Source>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct Source {
@@ -25,6 +26,94 @@ pub(super) fn schematic(path: &Path) -> bool {
         || path
             .extension()
             .is_some_and(|e| e.eq_ignore_ascii_case("edasch"))
+}
+
+pub(super) fn pcb(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("edapcb"))
+}
+
+struct BoardReview {
+    source: Source,
+    snapshot: storage::Snapshot,
+    board: eda_model::Board,
+    omitted: String,
+}
+impl BoardReview {
+    fn read(path: &Path) -> Result<Self> {
+        ensure!(
+            path.is_absolute() && path.to_str().is_some() && pcb(path),
+            "Choose a local .edapcb with an absolute UTF-8 path"
+        );
+        let snapshot = storage::Snapshot::read(path, &mut (128 * 1024 * 1024))?;
+        let source = Source {
+            path: path.into(),
+            fingerprint: snapshot.fingerprint()?,
+        };
+        let doc = eda_format::cfb::read_bytes(&snapshot.bytes)?;
+        let pcb=eda_format::model_codec::decode_pcb_template(&doc)
+            .context("Check native PCB data, stack and references. Clear plane assignments in a copy before reuse.")?;
+        let b = &pcb.board;
+        let board = eda_engine::board_default::configuration(b)?;
+        let omitted = format!(
+            "Excluded · Components {} · Component pads {} · Nets {} · Tracks {} · Vias {} · Pours with local voids {} · Fixed copper objects {} · Other primitives {}",
+            pcb.components.len(),
+            pcb.pads.len(),
+            pcb.nets.len(),
+            pcb.tracks.len(),
+            pcb.vias.len(),
+            b.pours.polygons.len() - board.pours.polygons.len(),
+            b.fixed_copper.len(),
+            b.primitives.len() - board.primitives.len()
+        );
+        Ok(Self {
+            source,
+            snapshot,
+            board,
+            omitted,
+        })
+    }
+
+    fn summary(&self, ui: &mut egui::Ui) {
+        let b = &self.board;
+        let extent = |axis: fn(&eda_model::Point) -> i64| {
+            let values = b.outline.iter().map(axis);
+            (values.clone().max().unwrap() - values.min().unwrap()) as f64 * 0.00000254
+        };
+        ui.strong(format!(
+            "Review PCB default · {}",
+            self.source.path.file_stem().unwrap().to_string_lossy()
+        ));
+        ui.label(self.source.path.display().to_string());
+        ui.label(format!(
+            "{} bytes · {:.4} × {:.4} mm · {} outline vertices · {} copper layers",
+            self.snapshot.bytes.len(),
+            extent(|p| p.x),
+            extent(|p| p.y),
+            b.outline.len(),
+            b.copper_layers
+        ));
+        ui.label(
+            b.stackup()
+                .iter()
+                .map(|l| format!("{} ({})", l.name, l.layer.key()))
+                .collect::<Vec<_>>()
+                .join(", "),
+        );
+        ui.label(format!("Keep exact coordinates, stack, via types and mask settings. Via tenting (top / bottom) {:?} · Mounting holes {} · Slots and cutouts {} · Keepouts {} · Polygon restrictions {}",b.via_tenting,b.mounting_holes.len(),b.primitives.iter().filter(|o|o.cut()).count(),b.primitives.iter().filter(|o|o.keepout()).count(),b.pours.polygons.len()));
+        ui.label(&self.omitted);
+        ui.label("Also omit BOM, footprints, pad holes, graphics, text, global, scoped and imported rules, placement, routing, signal and timing settings. Destination rules, grid, units and origin remain. Use a project template for the whole design.");
+    }
+}
+impl Source {
+    fn load_board(&self) -> Result<eda_model::Board> {
+        let review = BoardReview::read(&self.path)?;
+        ensure!(
+            review.source == *self,
+            "PCB default changed. Review it again in Preferences."
+        );
+        Ok(review.board)
+    }
 }
 
 struct Review {
@@ -102,12 +191,30 @@ impl Source {
 
 impl Settings {
     pub(in super::super) fn validate_change(&self, saved: &Self) -> Result<()> {
+        if let Some(source) = &self.registry.pcb
+            && saved.registry.pcb.as_ref() != Some(source)
+        {
+            source.load_board()?;
+        }
         if let Some(source) = &self.registry.schematic
             && saved.registry.schematic.as_ref() != Some(source)
         {
             source.load()?;
         }
         Ok(())
+    }
+    pub(in super::super) fn new_board(&self) -> Result<Option<eda_model::Board>> {
+        if self.visibility == Visibility::Server {
+            return Ok(None);
+        }
+        self.registry
+            .pcb
+            .as_ref()
+            .map(|s| {
+                s.load_board()
+                    .with_context(|| format!("Cannot use {}", s.path.display()))
+            })
+            .transpose()
     }
     pub(in super::super) fn new_schematic(&self, standard: &PageFormat) -> Result<SheetDefaults> {
         if self.visibility != Visibility::Server
@@ -123,6 +230,7 @@ impl Settings {
 
 #[derive(Default)]
 pub(super) struct Editor {
+    board: Option<BoardReview>,
     preview: Option<Review>,
     reveal: bool,
     delete: Option<Review>,
@@ -131,6 +239,8 @@ pub(super) struct Editor {
 
 enum Action {
     Pick,
+    PickBoard,
+    RevokeBoard,
     Set(PathBuf),
     Revoke,
     Forget(PathBuf),
@@ -140,6 +250,10 @@ enum Action {
 fn add(ui: &mut egui::Ui, choice: &mut Option<Action>) {
     ui.menu_button("Add", |ui| {
         ui.menu_button("From File", |ui| {
+            if ui.button("PCB…").clicked() {
+                *choice = Some(Action::PickBoard);
+                ui.close();
+            }
             if ui.button("Schematic…").clicked() {
                 *choice = Some(Action::Pick);
                 ui.close();
@@ -150,11 +264,20 @@ fn add(ui: &mut egui::Ui, choice: &mut Option<Action>) {
 
 impl Editor {
     pub(super) fn pending(&self) -> bool {
-        self.preview.is_some() || self.delete.is_some()
+        self.board.is_some() || self.preview.is_some() || self.delete.is_some()
     }
     fn act(&mut self, action: Action, s: &mut Settings) -> Result<()> {
         self.error.clear();
         match action {
+            Action::PickBoard => {
+                if let Some(path) = rfd::FileDialog::new()
+                    .add_filter("PCB", &["edapcb"])
+                    .pick_file()
+                {
+                    self.board = Some(BoardReview::read(&path)?);
+                }
+            }
+            Action::RevokeBoard => s.registry.pcb = None,
             Action::Pick => {
                 if let Some(path) = rfd::FileDialog::new()
                     .add_filter("Schematic", &["edatemplate", "edasch"])
@@ -180,6 +303,22 @@ impl Editor {
         saved: &Settings,
         browser: Option<&mut Browser>,
     ) -> Result<()> {
+        if let Some(review) = &self.board {
+            if std::mem::take(&mut self.reveal) {
+                ui.scroll_to_cursor(Some(egui::Align::TOP));
+            }
+            review.summary(ui);
+            if ui.button("Confirm default").clicked() {
+                let review = self.board.take().unwrap();
+                review.snapshot.verify(&review.source.path)?;
+                s.registry.registered.insert(review.source.path.clone());
+                s.registry.pcb = Some(review.source);
+                self.error.clear();
+            } else if ui.button("Cancel preview").clicked() {
+                self.board = None;
+            }
+            return Ok(());
+        }
         if let Some(review) = &self.preview {
             if std::mem::take(&mut self.reveal) {
                 ui.scroll_to_cursor(Some(egui::Align::TOP));
@@ -235,8 +374,9 @@ impl Editor {
             let local = &browser.catalog.sheets;
             let mut paths = s.registry.registered.clone();
             paths.extend(local.iter().cloned());
+            let boards = paths.extract_if(.., |p| pcb(p)).collect::<Vec<_>>();
             if paths.is_empty() {
-                ui.weak("Use Defaults → Add for files outside the folder or inside projects.");
+                ui.weak("Use Defaults > Add for files outside the folder or inside projects.");
             }
             for path in paths {
                 ui.push_id(&path, |ui| {
@@ -298,46 +438,105 @@ impl Editor {
                     });
                 });
             }
+            if !boards.is_empty() {
+                ui.strong("Local · PCB · choose via Defaults > Add > From File");
+            }
+            for path in boards {
+                let registered = s.registry.registered.contains(&path);
+                let active = s.registry.pcb.as_ref().is_some_and(|s| s.path == path);
+                let origin = if local.contains(&path) {
+                    "Folder"
+                } else {
+                    "Registered"
+                };
+                ui.push_id(&path, |ui| {
+                    let row = ui.add(
+                        egui::Label::new(format!(
+                            "{}{} · {}",
+                            if active { "My Default · " } else { "" },
+                            origin,
+                            path.display()
+                        ))
+                        .wrap()
+                        .sense(egui::Sense::click()),
+                    );
+                    if registered && !active {
+                        row.context_menu(|ui| {
+                            if ui
+                                .button("Remove registration")
+                                .on_hover_text("Keep the source file")
+                                .clicked()
+                            {
+                                action = Some(Action::Forget(path.clone()));
+                                ui.close();
+                            }
+                        });
+                    }
+                });
+            }
         } else {
             ui.strong("Local · Document defaults");
             let menu = ui.horizontal(|ui| add(ui, &mut action));
             menu.response.context_menu(|ui| add(ui, &mut action));
-            if let Some(path) = default {
-                let row = ui.add(
-                    egui::Label::new(format!("Schematic · {}", path.display()))
-                        .wrap()
-                        .sense(egui::Sense::click()),
-                );
-                row.context_menu(|ui| {
-                    add(ui, &mut action);
-                    if ui.button("Replace…").clicked() {
-                        action = Some(Action::Pick);
-                    }
-                    if ui.button("Revoke").clicked() {
-                        action = Some(Action::Revoke);
-                    }
-                    if action.is_some() {
-                        ui.close();
+            for (label, path, pick, revoke, empty) in [
+                (
+                    "Schematic",
+                    default,
+                    Action::Pick,
+                    Action::Revoke,
+                    "No default · use saved sheet settings",
+                ),
+                (
+                    "PCB",
+                    s.registry.pcb.as_ref().map(|s| &s.path),
+                    Action::PickBoard,
+                    Action::RevokeBoard,
+                    "No PCB default · standard 6 × 4 inch board",
+                ),
+            ] {
+                let mut replace = false;
+                let mut remove = false;
+                ui.push_id(label, |ui| {
+                    if let Some(path) = path {
+                        let row = ui.add(
+                            egui::Label::new(format!("{label} · {}", path.display()))
+                                .wrap()
+                                .sense(egui::Sense::click()),
+                        );
+                        row.context_menu(|ui| {
+                            add(ui, &mut action);
+                            if ui.button("Replace…").clicked() {
+                                replace = true;
+                            }
+                            if ui.button("Revoke").clicked() {
+                                remove = true;
+                            }
+                            if replace || remove || action.is_some() {
+                                ui.close();
+                            }
+                        });
+                        ui.horizontal(|ui| {
+                            if ui
+                                .button("Replace…")
+                                .on_hover_text(format!("Replace {label} default from file"))
+                                .clicked()
+                            {
+                                replace = true;
+                            }
+                            if ui.button("× Revoke").clicked() {
+                                remove = true;
+                            }
+                        });
+                    } else {
+                        ui.add(egui::Label::new(empty).sense(egui::Sense::click()))
+                            .context_menu(|ui| add(ui, &mut action));
                     }
                 });
-                ui.horizontal(|ui| {
-                    if ui
-                        .button("Replace…")
-                        .on_hover_text("Replace schematic default from file")
-                        .clicked()
-                    {
-                        action = Some(Action::Pick);
-                    }
-                    if ui.button("× Revoke").clicked() {
-                        action = Some(Action::Revoke);
-                    }
-                });
-            } else {
-                ui.add(
-                    egui::Label::new("No default · use saved sheet settings")
-                        .sense(egui::Sense::click()),
-                )
-                .context_menu(|ui| add(ui, &mut action));
+                if replace {
+                    action = Some(pick);
+                } else if remove {
+                    action = Some(revoke);
+                }
             }
             ui.weak("Apply or OK saves changes. Revoking keeps the registered file.");
         }
@@ -625,6 +824,55 @@ mod tests {
         project.schematic.sheets.push(extra);
         cfb::write(&path, &model_codec::encode_schematic(&project.schematic)?)?;
         assert!(Review::read(&path).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn simultaneous_defaults_and_substituted_pcb() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("Board.edapcb");
+        let sheet = tmp.path().join("Page.edatemplate");
+        fs::write(
+            &sheet,
+            serde_json::to_vec(&PageFormat::default().template())?,
+        )?;
+        fs::copy(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../fixtures/power_io_routed/power_io.edapcb"),
+            &path,
+        )?;
+        let review = BoardReview::read(&path)?;
+        assert!(review.omitted.contains("Components 17"));
+        let mut s = Settings {
+            folder: tmp.path().to_string_lossy().into_owned(),
+            ..Default::default()
+        };
+        s.registry.schematic = Some(Review::read(&sheet)?.source);
+        s.registry.pcb = Some(review.source);
+        s.registry.registered.extend([sheet.clone(), path.clone()]);
+        s.validate_change(&Settings::default())?;
+        let mut applied: Settings = serde_json::from_slice(&serde_json::to_vec(&s)?)?;
+        assert_eq!(applied.new_board()?, Some(review.board));
+        assert!(applied.new_schematic(&PageFormat::default()).is_ok());
+        let mut changed = s.clone();
+        Editor::default().act(Action::RevokeBoard, &mut changed)?;
+        assert!(s.require_current(|| Ok(changed.clone())).is_err());
+        fs::rename(&path, path.with_extension("old"))?;
+        assert!(applied.new_board().is_err());
+        fs::copy(path.with_extension("old"), &path)?;
+        assert!(review.snapshot.verify(&path).is_err());
+        assert!(s.validate_change(&Settings::default()).is_err());
+        assert!(applied.new_board().is_err());
+        applied.visibility = Visibility::Server;
+        assert!(applied.new_board()?.is_none());
+        applied.visibility = Visibility::Local;
+        Editor::default().act(Action::RevokeBoard, &mut applied)?;
+        let mut restart: Settings = serde_json::from_slice(&serde_json::to_vec(&applied)?)?;
+        assert!(restart.new_board()?.is_none());
+        assert!(restart.registry.registered.contains(&path));
+        Editor::default().act(Action::Forget(path.clone()), &mut restart)?;
+        assert!(path.is_file());
+        assert_eq!(restart.registry.schematic, s.registry.schematic);
         Ok(())
     }
 }

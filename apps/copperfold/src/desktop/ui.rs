@@ -955,7 +955,8 @@ impl DesktopApp {
                 self.revision = Some(response.project_revision);
                 if let Some(value) = response.result {
                     match serde_json::from_value(value) {
-                        Ok((state, history, pending, dirty)) => {
+                        Ok((state, history, pending, dirty, coupled_job)) => {
+                            self.documents.coupled_job = coupled_job;
                             self.documents.pending = pending;
                             self.documents.dirty = dirty;
                             self.history_actions = history;

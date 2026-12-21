@@ -28,7 +28,8 @@ struct Rename {
     error: String,
 }
 
-struct SheetRecovery {
+struct DefaultRecovery {
+    pcb: bool,
     revision: ProjectRevision,
     child: Option<(Id, String, Point)>,
     error: String,
@@ -36,8 +37,9 @@ struct SheetRecovery {
 }
 
 pub(super) struct Documents {
-    recovery: Option<SheetRecovery>,
+    recovery: Option<DefaultRecovery>,
     naming: Option<Naming>,
+    pub coupled_job: Option<Id>,
     pub pending: std::collections::BTreeMap<Id, bool>,
     rename: Option<Rename>,
     pub full_schematic: Option<eda_model::Schematic>,
@@ -62,6 +64,7 @@ impl Default for Documents {
             dirty: Default::default(),
             naming: None,
             recovery: None,
+            coupled_job: None,
             pending: Default::default(),
             rename: None,
             review: None,
@@ -459,6 +462,7 @@ impl DesktopApp {
         let response = surface::dialog(ctx, "close modified documents").show(ctx, |ui| {
             ui.heading("Save changes before closing?");
             if !self.documents.pending.is_empty(){ui.set_max_width(480.);ui.label("Save or discard all new documents and libraries together. Saving them also saves project settings. To retain only project changes, select just the project.");}
+            if self.documents.coupled_job.is_some(){ui.label("Save or discard the changed Output Job with the new multilayer PCB.");}
             let single = review.choices.len() == 1;
             for (id, save) in &mut review.choices {
                 let name = self
@@ -487,7 +491,7 @@ impl DesktopApp {
                 ui.colored_label(Color32::LIGHT_RED, error);
             }
             ui.horizontal(|ui| {
-                let single = review.choices.len() == 1;
+            let single = review.choices.len() == 1;
                 if ui
                     .button(if single {
                         "Save"
@@ -530,13 +534,11 @@ impl DesktopApp {
             .choices
             .iter()
             .partition::<Vec<_>, _>(|(_, save)| *save);
-        if save
-            .iter()
-            .any(|(id, _)| self.documents.pending.contains_key(id))
-            && !discard
-                .iter()
-                .any(|(id, _)| self.documents.pending.contains_key(id))
-            && self.documents.pending.values().any(|v| *v)
+        if save.iter().any(|(id, _)| {
+            self.documents.pending.contains_key(id) || self.documents.coupled_job == Some(*id)
+        }) && !discard.iter().any(|(id, _)| {
+            self.documents.pending.contains_key(id) || self.documents.coupled_job == Some(*id)
+        }) && self.documents.pending.values().any(|v| *v)
         {
             if self
                 .state
@@ -613,6 +615,27 @@ impl DesktopApp {
                 };
                 if kind == DocumentKind::Schematic {
                     self.create_sheet(None);
+                } else if kind == DocumentKind::Pcb {
+                    match preferences::Preferences::load().and_then(|p| p.templates.new_board()) {
+                        Ok(Some(board)) => self.request_root(
+                            Operation::AddPcbDefault {
+                                expected_revision,
+                                board: Box::new(board),
+                            },
+                            tab,
+                            label,
+                        ),
+                        Ok(None) => self.add_root(expected_revision, kind, tab, label, None),
+                        Err(e) => {
+                            self.documents.recovery = Some(DefaultRecovery {
+                                pcb: true,
+                                revision: expected_revision,
+                                child: None,
+                                error: format!("{e:#}"),
+                                standard: Default::default(),
+                            })
+                        }
+                    }
                 } else {
                     self.add_root(expected_revision, kind, tab, label, None);
                 }
@@ -632,7 +655,8 @@ impl DesktopApp {
         match result {
             Ok(page) => self.install_sheet(revision, child, page),
             Err(e) => {
-                self.documents.recovery = Some(SheetRecovery {
+                self.documents.recovery = Some(DefaultRecovery {
+                    pcb: false,
                     revision,
                     child,
                     error: format!("{e:#}"),
@@ -649,15 +673,21 @@ impl DesktopApp {
         let mut fallback = false;
         let mut preferences = false;
         let mut cancel = false;
-        let dialog=surface::dialog(ctx,"schematic default").show(ctx,|ui|{
+        let dialog = surface::dialog(ctx, "document default").show(ctx, |ui| {
             ui.set_width(360.);
-            ui.heading("Schematic default unavailable");
+            ui.heading(if r.pcb {
+                "PCB default unavailable"
+            } else {
+                "Schematic default unavailable"
+            });
             ui.label(&r.error);
-            ui.label("Review the default in Preferences and retry, or use standard sheet settings this time.");
-            ui.horizontal_wrapped(|ui|{
-                preferences=ui.button("Preferences…").clicked();
-                fallback=ui.button("Use standard settings").clicked();
-                cancel=ui.button("Cancel").clicked();
+            ui.label(
+                "Review the default in Preferences and retry, or use standard settings this time.",
+            );
+            ui.horizontal_wrapped(|ui| {
+                preferences = ui.button("Preferences…").clicked();
+                fallback = ui.button("Use standard settings").clicked();
+                cancel = ui.button("Cancel").clicked();
             });
         });
         if preferences
@@ -669,6 +699,8 @@ impl DesktopApp {
             let r = self.documents.recovery.take().unwrap();
             if preferences {
                 self.open_template_preferences();
+            } else if fallback && r.pcb {
+                self.add_root(r.revision, DocumentKind::Pcb, Tab::Pcb, "PCB", None);
             } else if fallback {
                 self.install_sheet(r.revision, r.child, r.standard.defaults());
             }
@@ -722,12 +754,19 @@ impl DesktopApp {
         label: &str,
         page: Option<Box<eda_model::schematic::SheetDefaults>>,
     ) {
-        match self.client.request(Operation::AddDocument {
-            kind,
-            expected_revision,
-            name: None,
-            page,
-        }) {
+        self.request_root(
+            Operation::AddDocument {
+                kind,
+                expected_revision,
+                name: None,
+                page,
+            },
+            tab,
+            label,
+        );
+    }
+    fn request_root(&mut self, operation: Operation, tab: Tab, label: &str) {
+        match self.client.request(operation) {
             Ok(r) if r.error_code.is_none() => {
                 self.refresh();
                 self.select_tab(tab);
@@ -752,10 +791,11 @@ impl DesktopApp {
             Operation::SaveDocument { document_id } => vec![*document_id],
             _ => return false,
         };
-        if !save
-            .iter()
-            .any(|id| *id == state.manifest.id || self.documents.pending.contains_key(id))
-        {
+        if !save.iter().any(|id| {
+            *id == state.manifest.id
+                || self.documents.pending.contains_key(id)
+                || self.documents.coupled_job == Some(*id)
+        }) {
             return false;
         }
         self.begin_naming(revision, save, vec![], None)
@@ -804,6 +844,16 @@ impl DesktopApp {
         let r=surface::dialog(ctx,"first save").show(ctx,|ui|{
             ui.heading("Save As");
             ui.set_max_width(480.);
+            if self.documents.coupled_job.is_some() && let Some(s)=&self.state {
+                ui.label("Includes changes to the Output Job. Full selections expand to all copper layers. Check subsets before release.");
+                let job=&s.output_job;
+                egui::ScrollArea::vertical().max_height(84.).show(ui,|ui|{
+                    for j in std::iter::once(job).chain(job.layout.iter().flat_map(|l|l.inactive.iter().map(|(_,j)|j))){
+                        let layers=j.gerber_layers.iter().filter(|key|eda_model::Layer::from_plot(key).is_some()).cloned().collect::<Vec<_>>();
+                        ui.small(format!("{} · {}",j.name,if layers.is_empty(){"No copper selected".into()}else{layers.join(", ")}));
+                    }
+                });
+            }
             ui.label("All new documents, their libraries and project settings will be saved together. Choose names relative to the project folder.");
             ui.small(root.display().to_string());
             for (id,name,suffix) in &mut form.fields {

@@ -1735,6 +1735,55 @@ pub fn encode_pcb(model: &Pcb) -> Result<NativeDocument, FormatError> {
     Ok(doc)
 }
 
+/// Template application creates unrelated objects and cannot preserve
+/// opaque native fields or unknown keys nested in JSON records.
+pub fn decode_pcb_template(doc: &NativeDocument) -> Result<Pcb, FormatError> {
+    let pcb = decode_pcb(doc)?;
+    let unsupported = || {
+        FormatError::Invalid(
+            "Unsupported PCB template extension. Save a compatible copy first".into(),
+        )
+    };
+    if pcb.id.is_nil() || !doc.extra_streams.is_empty() {
+        return Err(unsupported());
+    }
+    let encoded = encode_pcb(&pcb)?;
+    let mut ids = std::collections::HashSet::from([pcb.id]);
+    for (name, records) in &doc.streams {
+        let canonical = encoded.streams.get(name).ok_or_else(unsupported)?;
+        for r in records {
+            let known = known_fields(doc.kind, name, r.tag).ok_or_else(unsupported)?;
+            if r.id.is_nil() || !ids.insert(r.id) || r.fields.iter().any(|f| !known.contains(&f.id))
+            {
+                return Err(unsupported());
+            }
+            if r.tag == 40 {
+                for f in r.fields.iter().filter(|f| f.wire_type == 5) {
+                    let expected = canonical
+                        .iter()
+                        .find(|row| row.tag == 40)
+                        .and_then(|row| {
+                            row.fields.iter().find(|g| {
+                                g.id == f.id
+                                    || ([3, 8, 15, 16].contains(&f.id)
+                                        && [3, 8, 15, 16].contains(&g.id))
+                            })
+                        })
+                        .ok_or_else(unsupported)?;
+                    let value = |bytes: &[u8]| {
+                        serde_json::from_slice::<serde_json::Value>(bytes)
+                            .map_err(|_| unsupported())
+                    };
+                    if value(&expected.bytes)? != value(&f.bytes)? {
+                        return Err(unsupported());
+                    }
+                }
+            }
+        }
+    }
+    Ok(pcb)
+}
+
 pub fn decode_pcb(doc: &NativeDocument) -> Result<Pcb, FormatError> {
     validate_supported(doc)?;
     if doc.kind != 2 {
