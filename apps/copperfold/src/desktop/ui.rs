@@ -423,8 +423,6 @@ pub struct DesktopApp {
     simulation: simulation::Dashboard,
     stack_ui: stack::Editor,
     pcb_ui: PcbWorkspace,
-    layouts: layouts::LayoutLibrary,
-    docks: DockState,
     client: Client,
     missing: missing::Panel,
     _host: Option<Host>,
@@ -586,8 +584,6 @@ pub struct DesktopApp {
     eco_done: Option<eda_engine::CommandResult>,
     enabled: HashSet<Id>,
     diagnostics: diagnostics::Diagnostics,
-    show_projects: bool,
-    show_properties: bool,
     primitive_pair: Vec<(Id, String)>,
     measure_selection: bool,
     net_status_open: bool,
@@ -603,15 +599,11 @@ pub struct DesktopApp {
     comparator: history::compare::Options,
     review_duplicate_vias: bool,
     show_project_options: bool,
-    show_messages: bool,
-    show_status: bool,
     show_schematic_grid: bool,
     flow: requirements::Flow,
     show_constraints: bool,
     physical_ui: physical::Editor,
     snippets: schematic_blocks::Snippets,
-    show_components: bool,
-    show_view_configuration: bool,
     view_top_copper: bool,
     view_bottom_copper: bool,
     view_designators: bool,
@@ -742,8 +734,6 @@ impl DesktopApp {
             page_draft: None,
             stack_ui: Default::default(),
             pcb_ui: PcbWorkspace::default(),
-            layouts: Default::default(),
-            docks: DockState::default(),
             client,
             missing: Default::default(),
             _host: host,
@@ -894,8 +884,6 @@ impl DesktopApp {
             eco_done: None,
             enabled: HashSet::new(),
             diagnostics: Default::default(),
-            show_projects: true,
-            show_properties: true,
             primitive_pair: Vec::new(),
             measure_selection: false,
             net_status_open: false,
@@ -911,15 +899,11 @@ impl DesktopApp {
             comparator,
             review_duplicate_vias: false,
             show_project_options: false,
-            show_messages: false,
-            show_status: true,
             show_schematic_grid: true,
             flow: Default::default(),
             show_constraints: false,
             physical_ui: Default::default(),
             snippets: Default::default(),
-            show_components: true,
-            show_view_configuration: true,
             view_top_copper: true,
             view_bottom_copper: true,
             view_designators: true,
@@ -978,7 +962,7 @@ impl DesktopApp {
             Ok(views) => app.views = views,
             Err(e) => app.status = format!("Could not load layer sets: {e}"),
         }
-        app.load_layouts();
+
         app.refresh();
         app
     }
@@ -2256,7 +2240,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                         }
                     });
                 }
-                ui.menu_button("Desktop Layouts", |ui| self.layouts_menu(ui));
+                ui.menu_button("Desktop Layouts", |ui| self.free.docks.layouts_menu(ui));
                 if active && self.tab.is_design() {
                     self.zoom_menu(ui);
                 }
@@ -2308,17 +2292,13 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                     self.reveal(PanelTab::View);
                     ui.close();
                 }
-                ui.checkbox(&mut self.show_status, "Status Bar");
+                ui.checkbox(&mut self.free.docks.layout.status, "Status Bar");ui.checkbox(&mut self.free.docks.layout.toolbar,"Active Bar");
             }); self.window_documents(ui);
         });
     }
 
     fn panel_menu(&mut self, ui: &mut egui::Ui) {
-        ui.checkbox(&mut self.simulation.open, "Simulation Dashboard");
-        self.free.storage.panels(ui);
-        self.library_panel_menu(ui);
         self.panel_entries(ui);
-        ui.checkbox(&mut self.show_messages, "Messages");
     }
 
     fn project_rows(&mut self, ui: &mut egui::Ui) {
@@ -5171,7 +5151,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
         if let Some((tab, position, revision)) = self.diagnostics.marker
             && self.revision == Some(revision)
             && self.tab == tab
-            && self.show_messages
+            && self.free.docks.opened(PanelTab::Messages)
         {
             let center = view.screen(position);
             for (radius, color) in [(10., Color32::BLACK), (8., Color32::from_rgb(255, 144, 32))] {
@@ -6168,7 +6148,7 @@ impl DesktopApp {
         }
         let editor_shortcuts = !ui.ctx().egui_wants_keyboard_input() && self.tab.is_design();
         if editor_shortcuts
-            && !self.free.storage.owns_refresh()
+            && !self.free.docks.owns_refresh(ui.ctx().viewport_id())
             && (self.tab.is_schematic() || self.tab == Tab::Pcb)
             && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F5))
         {
@@ -6241,11 +6221,6 @@ impl DesktopApp {
                 "Cross Select Mode {}",
                 if self.cross_select { "on" } else { "off" }
             );
-        }
-        if editor_shortcuts
-            && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F11))
-        {
-            self.reveal(PanelTab::Properties);
         }
         if editor_shortcuts
             && self.tab == Tab::Pcb
@@ -6558,10 +6533,22 @@ impl eframe::App for DesktopApp {
                 e.request_discard();
             }
         }
-        self.panel_keys(ui);
+        self.free
+            .docks
+            .load_layouts(self.preferences.panels.autosave);
+        if !self.closing()
+            && self.preferences_dialog.draft.is_none()
+            && self.component_editor.is_none()
+            && !self.library_busy()
+            && !self.show_project_options
+        {
+            self.free.docks.keys(ui, self.panel_editor());
+        }
+        if !self.free.docks.projects_floating() {
+            self.panel_keys(ui)
+        }
         if self.free.active.is_some() {
             self.free_ui(ui);
-            self.history_dialog(ui.ctx());
             return;
         }
         let waiting_for_board =
@@ -6670,17 +6657,12 @@ impl eframe::App for DesktopApp {
                 self.open_notice = None;
             }
         }
-        if self.show_status {
+        if self.free.docks.layout.status {
             egui::Panel::bottom("status_bar").show(ui, |ui| self.status_bar(ui));
         }
-        if self.show_messages {
-            egui::Panel::bottom("messages")
-                .resizable(true)
-                .default_size(150.0)
-                .show(ui, |ui| self.messages_panel(ui));
-        }
-        self.side_group(ui, 0);
-        self.side_group(ui, 1);
+        self.history_dialog(ui.ctx());
+        self.simulation_window(ui.ctx());
+        self.panel_frame(ui);
         if self.free.active.is_some() {
             ui.ctx().request_repaint();
             return;
@@ -6713,7 +6695,7 @@ impl eframe::App for DesktopApp {
         self.shortcut_window(ui.ctx());
         self.constraint_manager(ui);
         self.requirement_prompts(ui.ctx());
-        self.floating_panel(ui.ctx());
+
         self.preferences_window(ui.ctx());
         self.sheet_recovery(ui.ctx());
         self.styles_dialog(ui.ctx());
@@ -6755,14 +6737,15 @@ impl eframe::App for DesktopApp {
             && !ui.ctx().text_edit_focused()
             && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F9))
         {
+            self.reveal(PanelTab::Simulation);
             self.simulation.open = true;
             self.simulation.run = true;
         }
-        self.simulation_window(ui.ctx());
+
         self.rename_dialog(ui.ctx());
 
         self.naming_dialog(ui.ctx());
-        self.save_layout_dialog(ui.ctx());
+        self.free.docks.save_layout_dialog(ui.ctx());
         self.copper_dialog(ui.ctx());
         self.planning_dialog(ui.ctx());
         self.guided_window(ui.ctx());
@@ -6786,7 +6769,7 @@ impl eframe::App for DesktopApp {
         self.annotation_dialog(ui.ctx());
         self.project_library_dialog(ui.ctx());
         self.component_editor_dialog(ui.ctx());
-        self.history_dialog(ui.ctx());
+
         self.git_dialog(ui.ctx());
         self.release_panel(ui.ctx());
         self.duplicate_via_dialog(ui.ctx());

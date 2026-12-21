@@ -1874,7 +1874,7 @@ mod tests {
         let primary = Host::start(&a, SessionMode::Visible).unwrap();
         let other = Host::start(&b, SessionMode::Visible).unwrap();
         let mut view = DesktopApp::new(Client::attach(&a).unwrap(), Some(primary));
-        view.show_status = false;
+        view.free.docks.layout.status = false;
         let ctx = egui::Context::default();
         let destination = project_picker::Destination {
             path: b.canonicalize().unwrap(),

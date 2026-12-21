@@ -99,6 +99,13 @@ Baseline 5539c77 · [contract](../specs/retro-02-recovery.md) · [record](../ver
 
 Accepted the Linux local workflow. [Tagged document checks](https://github.com/jcalcote/copperfold/blob/v0.1.0/docs/verification/document-selection/README.md) align with R02a/b1 activation and reopening, R02b4 membership, R02d selective save, close and retry, and R02e restart and recovery. R02c supersedes the original one-project limit. [Recovery evidence](../verification/retro-02-recovery.md) includes the original routed Power IO fixture and all eight tool paths in the table below. R03 owns cross-editor selection, R10 owns layer inspection, R14 retains protocol and revision checks. Preserve unverified alternate entries in individual records and revisit the connected journey at R15.
 
+## R03 · Workspace and editor interaction
+
+- R03a · W11, ENV-001. [Panel layout](../specs/retro-03-panels.md) and [review](../verification/retro-03-panels.md). Baseline a743ef2. Independent design approval at 8589ba15 after D1–7 on e69e2d56 and Navigator correction on 9573591f. Accepted locally on Linux after independent retest of b35110cd and combined gates. Document tabs follow in R03b.
+- R03b · Documents, split pairing and independent windows. Include R02d C overflowing tab scrollbar stealing clicks.
+- R03c · Navigation, command interruption, keyboard, mouse and preferences. Include R02e D5 branch and global defaults, import and export and R02b3 stale X11 delivery.
+- R03d · Selection, filter, Properties, find and cross-probe. Include original object tools and selection portions of the tagged document exercise. R10 separately verifies dense layer inspection.
+
 ## Queue
 
 Each subsequent slot is unstarted and inherits the last accepted commit as baseline. Pin its contract and review record before implementation.

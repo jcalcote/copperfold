@@ -694,6 +694,9 @@ fn control_down() -> bool {
 }
 
 impl eframe::App for Startup {
+    fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
+        [0.; 4]
+    }
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         // eframe may deliver another close frame after our explicit Close.
         // Never replace a confirmed exit snapshot with the cleared desktop.
@@ -746,6 +749,14 @@ impl eframe::App for Startup {
         self.was_free = self.editor.is_none() && self.files.active.is_some();
         let exit = self.files().exit_layout.take();
         self.exited = exit.is_some();
+        if self.exited
+            && let Err(e) = self.files().docks.autosave()
+        {
+            rfd::MessageDialog::new()
+                .set_title("Desktop layout not saved")
+                .set_description(format!("{e:#}"))
+                .show();
+        }
         let after = if exit.is_some() {
             Layout::default()
         } else {

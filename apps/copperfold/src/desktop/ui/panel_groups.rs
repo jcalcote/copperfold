@@ -17,6 +17,12 @@ pub(super) enum PanelTab {
     Components,
     Reuse,
     View,
+    Messages,
+    Storage,
+    Differences,
+    Simulation,
+    SchLibrary,
+    PcbLibrary,
 }
 impl PanelTab {
     fn label(self) -> &'static str {
@@ -32,6 +38,12 @@ impl PanelTab {
             Self::Properties => "Properties",
             Self::Reuse => "Design Reuse",
             Self::Components => "Components",
+            Self::Messages => "Messages",
+            Self::Storage => "Storage Manager",
+            Self::Differences => "Differences",
+            Self::Simulation => "Simulation Dashboard",
+            Self::SchLibrary => "SCH Library",
+            Self::PcbLibrary => "PCB Library",
             Self::View => "View Configuration",
         }
     }
@@ -47,41 +59,38 @@ pub(super) fn default_groups() -> [Vec<PanelTab>; 2] {
     ]
 }
 
-pub(super) struct DockState {
-    pub(super) groups: [Vec<PanelTab>; 2],
-    pub(super) active: [PanelTab; 2],
-    pub(super) pinned: [bool; 2],
-    peek: [bool; 2],
-    latched: [bool; 2],
-    hold_until: [f64; 2],
-    pub(super) width: [f32; 2],
-    pub reuse: bool,
-    pub violations: bool,
-    pub filters: [bool; 2],
-    pub lists: [bool; 2],
-    pub navigator: bool,
-    pub pcb: bool,
-    pub(super) float: Option<PanelTab>,
+/// Leave the full scrollbar hit target outside the label row, even during
+/// scrollbar animation. Set the containing strip's cross-axis size to this
+/// extent plus any frame margins.
+pub(super) const STRIP_EXTENT: f32 = 32.;
+pub(super) fn tab_strip<R>(
+    ui: &mut egui::Ui,
+    vertical: bool,
+    buttons: impl FnOnce(&mut egui::Ui) -> R,
+) -> egui::scroll_area::ScrollAreaOutput<R> {
+    let previous = ui.spacing().scroll;
+    ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
+    let result = egui::ScrollArea::new([!vertical, vertical])
+        .id_salt("tab strip")
+        .min_scrolled_width(0.)
+        .min_scrolled_height(0.)
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            if vertical {
+                buttons(ui)
+            } else {
+                ui.horizontal(buttons).inner
+            }
+        });
+    ui.spacing_mut().scroll = previous;
+    result
 }
-impl Default for DockState {
-    fn default() -> Self {
-        Self {
-            groups: default_groups(),
-            active: [PanelTab::Projects, PanelTab::Properties],
-            pinned: [true, false],
-            peek: [false; 2],
-            latched: [false; 2],
-            hold_until: [0.; 2],
-            width: [220., 260.],
-            reuse: false,
-            violations: false,
-            filters: [false; 2],
-            lists: [false; 2],
-            navigator: true,
-            pcb: true,
-            float: None,
-        }
-    }
+fn tab_button(ui: &mut egui::Ui, tab: PanelTab, active: bool) -> egui::Response {
+    ui.add(
+        egui::Button::selectable(active, tab.label())
+            .wrap_mode(egui::TextWrapMode::Extend)
+            .sense(Sense::click_and_drag()),
+    )
 }
 
 fn edge_tab(ui: &mut egui::Ui, tab: PanelTab, active: bool) -> egui::Response {
@@ -102,378 +111,809 @@ fn edge_tab(ui: &mut egui::Ui, tab: PanelTab, active: bool) -> egui::Response {
     response
 }
 
-impl DesktopApp {
-    fn tabs(&self, side: usize) -> Vec<PanelTab> {
-        self.docks.groups[side]
-            .iter()
-            .copied()
-            .filter(|&t| {
-                self.panel_available(t) && self.panel_open(t) && self.docks.float != Some(t)
-            })
-            .collect()
-    }
-    fn panel_available(&self, t: PanelTab) -> bool {
-        if self.documents.tabs.is_empty() {
-            return matches!(t, PanelTab::Projects | PanelTab::Properties);
+mod render;
+pub(super) mod tree;
+use PanelTab::*;
+use preferences::PanelSettings;
+use tree::{Goal, Layout, Tree};
+
+const ALL: [PanelTab; 18] = [
+    Projects,
+    Messages,
+    Storage,
+    Differences,
+    Properties,
+    Components,
+    Reuse,
+    Navigator,
+    SchFilter,
+    SchList,
+    Simulation,
+    Pcb,
+    PcbFilter,
+    PcbList,
+    Violations,
+    PanelTab::View,
+    SchLibrary,
+    PcbLibrary,
+];
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub(super) enum Editor {
+    #[default]
+    Free,
+    Project(Option<Tab>),
+}
+impl Editor {
+    fn available(self, t: PanelTab) -> bool {
+        if matches!(t, Projects | Storage | Differences) {
+            return true;
         }
+        if t == Messages {
+            return self != Self::Free;
+        }
+        let Self::Project(Some(tab)) = self else {
+            return false;
+        };
         match t {
-            PanelTab::PcbFilter
-            | PanelTab::PcbList
-            | PanelTab::Violations
-            | PanelTab::View
-            | PanelTab::Pcb => self.tab == Tab::Pcb,
-            PanelTab::Reuse | PanelTab::SchFilter | PanelTab::SchList | PanelTab::Navigator => {
-                self.tab.is_schematic()
+            PcbFilter | PcbList | Violations | PanelTab::View | Pcb => tab == Tab::Pcb,
+            Navigator | Reuse | Components => tab.is_design(),
+            SchFilter | SchList | Simulation => tab.is_schematic(),
+            SchLibrary => tab == Tab::Symbols,
+            PcbLibrary => tab == Tab::Footprints,
+            Properties => {
+                tab.is_design()
+                    || tab.library().is_some()
+                    || matches!(tab, Tab::Drawing(_) | Tab::Bom)
             }
             _ => true,
         }
     }
-    pub(super) fn panel_open(&self, t: PanelTab) -> bool {
-        match t {
-            PanelTab::SchFilter => self.docks.filters[0],
-            PanelTab::PcbFilter => self.docks.filters[1],
-            PanelTab::SchList => self.docks.lists[0],
-            PanelTab::PcbList => self.docks.lists[1],
-            PanelTab::Projects => self.show_projects,
-            PanelTab::Navigator => self.docks.navigator,
-            PanelTab::Pcb => self.docks.pcb,
-            PanelTab::Violations => self.docks.violations,
-            PanelTab::Properties => self.show_properties,
-            PanelTab::Reuse => self.docks.reuse,
-            PanelTab::Components => self.show_components,
-            PanelTab::View => self.show_view_configuration,
+}
+#[derive(Default)]
+struct Popup {
+    open: bool,
+    latched: bool,
+    hover: Option<(PanelTab, f64)>,
+    hold: f64,
+}
+struct Drag {
+    moving: Tree,
+    source: egui::ViewportId,
+    position: Pos2,
+    ctrl: bool,
+    released: bool,
+    offset: Vec2,
+}
+// Native IDs can be duplicated by copying a project. A host session or a
+// free snapshot key also scopes transient egui state (including text undo).
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq, Default)]
+pub(super) struct BodyOwner {
+    session: Option<Id>,
+    document: Option<Id>,
+}
+impl BodyOwner {
+    pub(super) fn free(snapshot: Option<Id>) -> Self {
+        Self {
+            session: None,
+            document: snapshot,
         }
     }
-    fn set_panel_open(&mut self, t: PanelTab, open: bool) {
-        match t {
-            PanelTab::SchFilter => self.docks.filters[0] = open,
-            PanelTab::PcbFilter => self.docks.filters[1] = open,
-            PanelTab::SchList => self.docks.lists[0] = open,
-            PanelTab::PcbList => self.docks.lists[1] = open,
-            PanelTab::Projects => self.show_projects = open,
-            PanelTab::Navigator => self.docks.navigator = open,
-            PanelTab::Pcb => self.docks.pcb = open,
-            PanelTab::Violations => self.docks.violations = open,
-            PanelTab::Properties => self.show_properties = open,
-            PanelTab::Reuse => self.docks.reuse = open,
-            PanelTab::Components => self.show_components = open,
-            PanelTab::View => self.show_view_configuration = open,
+}
+#[derive(Default)]
+pub(super) struct DockState {
+    pub owner: BodyOwner,
+    pub layout: Layout,
+    pub library: layouts::LayoutLibrary,
+    pub loaded: bool,
+    pub restore: bool,
+    settings: PanelSettings,
+    editor: Editor,
+    previous: Editor,
+    popups: [Popup; 4],
+    last: Option<PanelTab>,
+    focused: bool,
+    focus: Option<PanelTab>,
+    drag: Option<Drag>,
+    pending: Option<(Tree, Goal)>,
+    targets: Vec<render::Target>,
+    counter: u64,
+    restore_window: bool,
+    hidden: bool,
+    allow_edit: bool,
+    pub close_document: bool,
+}
+impl DockState {
+    pub fn install(&mut self, layout: Layout) {
+        self.layout = layout;
+        for h in &mut self.layout.hosts {
+            h.id = 0;
+            h.launch = None;
+            h.hidden = false
         }
+        self.restore = true;
+        self.restore_window = true;
+        self.popups = Default::default();
+        self.last = None;
+        self.focus = None;
+        self.focused = false;
+        self.drag = None;
+        self.pending = None;
     }
-    pub(super) fn reveal(&mut self, t: PanelTab) {
-        self.set_panel_open(t, true);
-        let side = usize::from(self.docks.groups[1].contains(&t));
-        self.docks.active[side] = t;
-        self.docks.peek[side] = true;
-        self.docks.latched[side] = true;
+    pub fn owns_refresh(&self, viewport: egui::ViewportId) -> bool {
+        let i = self.layout.index(Storage);
+        let host = &self.layout.hosts[i];
+        let window = if i < 4 {
+            egui::ViewportId::ROOT
+        } else {
+            surface::panel_id(host.id)
+        };
+        self.focused && self.last == Some(Storage) && self.showing(Storage) && window == viewport
     }
-    pub(super) fn panel_entries(&mut self, ui: &mut egui::Ui) {
-        for t in [
-            PanelTab::Projects,
-            PanelTab::Navigator,
-            PanelTab::SchFilter,
-            PanelTab::PcbFilter,
-            PanelTab::SchList,
-            PanelTab::PcbList,
-            PanelTab::Pcb,
-            PanelTab::Violations,
-            PanelTab::Properties,
-            PanelTab::Components,
-            PanelTab::Reuse,
-            PanelTab::View,
-        ] {
-            if self.panel_available(t)
-                && ui.selectable_label(self.panel_open(t), t.label()).clicked()
-            {
+    pub fn projects_floating(&self) -> bool {
+        self.layout.index(Projects) >= 4
+    }
+    pub fn opened(&self, t: PanelTab) -> bool {
+        self.layout.open.contains(&t)
+    }
+    fn visible(&self, i: usize) -> Option<Tree> {
+        let allowed: Vec<_> = self
+            .layout
+            .open
+            .iter()
+            .copied()
+            .filter(|&t| self.editor.available(t))
+            .collect();
+        self.layout.hosts[i].tree.as_ref()?.visible(&allowed)
+    }
+    fn showing(&self, t: PanelTab) -> bool {
+        let i = self.layout.index(t);
+        let h = &self.layout.hosts[i];
+        if h.hidden || i < 4 && !h.pinned && !self.popups[i].open {
+            return false;
+        }
+        self.visible(i)
+            .is_some_and(|mut n| matches!(n.stack_mut(t),Tree::Tabs{active,..}if *active==t))
+    }
+    pub fn reveal(&mut self, t: PanelTab) {
+        self.layout.set_open(t, true);
+        let i = self.layout.index(t);
+        let h = &mut self.layout.hosts[i];
+        h.hidden = false;
+        h.tree.as_mut().unwrap().activate(t);
+        if i < 4 && !h.pinned {
+            self.popups[i].open = true;
+            self.popups[i].latched = true;
+        }
+        self.last = Some(t);
+        self.focused = true;
+        self.focus = Some(t);
+    }
+    pub fn entries(&mut self, ui: &mut egui::Ui, editor: Editor) {
+        self.editor = editor;
+        for t in ALL {
+            if !editor.available(t) {
+                continue;
+            }
+            if ui.selectable_label(self.showing(t), t.label()).clicked() {
                 self.reveal(t);
-                ui.close();
+                ui.close()
             }
         }
     }
-    fn panel_body(&mut self, ui: &mut egui::Ui, t: PanelTab) {
-        match t {
-            PanelTab::SchFilter | PanelTab::PcbFilter => self.filter_panel(ui),
-            PanelTab::SchList | PanelTab::PcbList => self.list_panel(ui),
-            PanelTab::Projects => self.projects(ui),
-            PanelTab::Violations => self.violations_panel(ui),
-            PanelTab::Properties => self.properties(ui),
-            PanelTab::View => self.view_settings(ui),
-            PanelTab::Reuse => self.reuse_panel(ui),
-            PanelTab::Components => self.component_browser(ui),
-            PanelTab::Navigator | PanelTab::Pcb => {
-                if t == PanelTab::Pcb {
-                    self.board_panel_modes(ui);
-                    return;
+    fn document(&mut self, ctx: &egui::Context) {
+        self.focused = false;
+        self.focus = None;
+        ctx.memory_mut(|m| m.stop_text_input());
+        if ctx.viewport_id() != egui::ViewportId::ROOT {
+            ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Focus)
+        }
+    }
+    fn close(&mut self, ctx: &egui::Context, i: usize) {
+        for t in self.layout.hosts[i].tabs() {
+            self.layout.set_open(t, false)
+        }
+        if i < 4 {
+            self.popups[i] = Default::default()
+        }
+        self.document(ctx)
+    }
+    fn toggle(&mut self, ctx: &egui::Context, t: PanelTab) {
+        if !self.editor.available(t) {
+            return;
+        }
+        if self.showing(t) {
+            self.layout.set_open(t, false);
+            let i = self.layout.index(t);
+            if i < 4 {
+                self.popups[i] = Default::default()
+            }
+            self.document(ctx)
+        } else {
+            self.reveal(t)
+        }
+    }
+    pub fn keys(&mut self, ui: &egui::Ui, editor: Editor) {
+        self.editor = editor;
+        if self.drag.is_some() && free::exact_key(ui, egui::Key::Escape, |m| m.is_none()) {
+            self.drag = None;
+            return;
+        }
+        if !ui.is_enabled()
+            || ui.ctx().text_edit_focused()
+            || ui.memory(|m| m.top_modal_layer().is_some())
+            || egui::Popup::is_any_open(ui.ctx())
+        {
+            return;
+        }
+        use egui::Key::*;
+        let plain = |k| free::exact_key(ui, k, |m| m.is_none());
+        let shift = |k| free::exact_key(ui, k, |m| m.shift && !m.ctrl && !m.alt);
+
+        if ui.ctx().viewport_id() != egui::ViewportId::ROOT
+            && free::exact_key(ui, F4, |m| m.ctrl && !m.alt && !m.shift)
+        {
+            self.close_document = true;
+            self.document(ui.ctx());
+            return;
+        }
+        if plain(F4) {
+            let hide = (4..self.layout.hosts.len())
+                .any(|i| !self.layout.hosts[i].hidden && self.visible(i).is_some());
+            for h in self.layout.hosts.iter_mut().skip(4) {
+                h.hidden = hide
+            }
+            if hide {
+                self.document(ui.ctx())
+            }
+        } else if shift(F5) {
+            if self.focused
+                && self
+                    .last
+                    .is_some_and(|t| editor.available(t) && self.showing(t))
+            {
+                self.document(ui.ctx())
+            } else if let Some(t) = self
+                .last
+                .filter(|&t| self.opened(t) && editor.available(t))
+                .or_else(|| {
+                    ALL.into_iter()
+                        .find(|&t| editor.available(t) && self.opened(t))
+                })
+            {
+                self.reveal(t)
+            }
+        } else if plain(F11) {
+            self.toggle(ui.ctx(), Properties)
+        } else if plain(F12) {
+            self.toggle(
+                ui.ctx(),
+                if editor.available(PcbFilter) {
+                    PcbFilter
                 } else {
-                    self.schematic_nets_panel(ui);
+                    SchFilter
+                },
+            )
+        } else if shift(F12) {
+            self.toggle(
+                ui.ctx(),
+                if editor.available(PcbList) {
+                    PcbList
+                } else {
+                    SchList
+                },
+            )
+        }
+    }
+}
+impl DesktopApp {
+    pub(super) fn reveal(&mut self, t: PanelTab) {
+        self.free.docks.reveal(t)
+    }
+    pub(super) fn panel_editor(&self) -> Editor {
+        if self.free.active.is_some() {
+            Editor::Free
+        } else {
+            Editor::Project(self.documents.tabs.contains(&self.tab).then_some(self.tab))
+        }
+    }
+    pub(super) fn panel_entries(&mut self, ui: &mut egui::Ui) {
+        let editor = self.panel_editor();
+        self.free.docks.entries(ui, editor)
+    }
+    pub(super) fn panel_frame(&mut self, ui: &mut egui::Ui) {
+        let editor = self.panel_editor();
+        let mut docks = std::mem::take(&mut self.free.docks);
+        docks.owner = if editor == Editor::Free {
+            BodyOwner::free(self.free.active)
+        } else {
+            BodyOwner {
+                session: Some(self.session()),
+                document: self.document_id(self.tab),
+            }
+        };
+        if self.tab.library().is_some()
+            && editor != docks.previous
+            && let Some(t) = [SchLibrary, PcbLibrary]
+                .into_iter()
+                .find(|&t| editor.available(t) && docks.opened(t))
+        {
+            docks.reveal(t)
+        }
+        if docks.previous != editor {
+            docks.drag = None
+        }
+        docks.previous = editor;
+        if docks.restore {
+            self.panes.vertical = docks.layout.split.map(|s| s.0);
+            self.panes.fraction = docks.layout.split.map_or(0.5, |s| s.1);
+            docks.restore = false;
+        }
+        docks.layout.split = self.panes.vertical.map(|v| (v, self.panes.fraction));
+        let interactive =
+            self.tool != Tool::Select && !self.placement_paused && editor != Editor::Free;
+        let focus_projects = docks.focus == Some(Projects);
+        let paused = self.placement_paused;
+        docks.show(
+            ui,
+            &self.preferences.panels.clone(),
+            editor,
+            interactive,
+            |ui, t, refresh| {
+                if self.panel_editor().available(t) {
+                    self.panel_body(ui, t, refresh)
+                }
+            },
+        );
+        // Producers inside a panel can request another tool during this pass.
+        if let Some(t) = self.free.docks.last {
+            docks.reveal(t)
+        }
+        if paused && !self.placement_paused {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Focus)
+        }
+        if !docks.focused || docks.last != Some(Projects) {
+            self.documents.nav.panel.set_focus(false)
+        } else if focus_projects {
+            self.documents.nav.panel.set_focus(true)
+        }
+        if !docks.opened(Messages) {
+            self.diagnostics.marker = None;
+            for app in self.group.parked.values_mut() {
+                app.diagnostics.marker = None;
+            }
+        }
+        self.free.docks = docks;
+        if std::mem::take(&mut self.free.docks.close_document)
+            && let Some(v) = self.active_view()
+        {
+            self.close_view(ui.ctx(), v)
+        }
+    }
+    fn panel_body(&mut self, ui: &mut egui::Ui, t: PanelTab, refresh: bool) {
+        if ui.ctx().viewport_id() != egui::ViewportId::ROOT
+            && t == Properties
+            && self.placement_paused
+            && !egui::Popup::is_any_open(ui.ctx())
+            && free::exact_key(ui, egui::Key::Escape, |m| m.is_none())
+        {
+            if self.can_resume() {
+                self.resume_interaction()
+            } else {
+                self.bar_tool(Tool::Select)
+            }
+            ui.memory_mut(|m| m.stop_text_input())
+        }
+        match t {
+            Messages => self.messages_panel(ui),
+            Storage | Differences => self.history_body(ui, t, refresh),
+            Simulation => self.simulation.contents(ui),
+            SchLibrary | PcbLibrary => self.library_list(ui, usize::from(t == PcbLibrary)),
+            SchFilter | PcbFilter => self.filter_panel(ui),
+            SchList | PcbList => self.list_panel(ui),
+            Projects => {
+                if ui.ctx().viewport_id() != egui::ViewportId::ROOT {
+                    self.panel_keys(ui)
+                }
+                self.projects(ui)
+            }
+            Violations => self.violations_panel(ui),
+            Properties => self.properties(ui),
+            PanelTab::View => self.view_settings(ui),
+            Reuse | Components if self.tab == Tab::Pcb => {
+                ui.label("Activate a schematic to place components or design reuse blocks.");
+            }
+            Reuse => self.reuse_panel(ui),
+            Components => self.component_browser(ui),
+            Pcb => self.board_panel_modes(ui),
+            Navigator => {
+                if self.tab.is_schematic() {
+                    self.schematic_nets_panel(ui)
                 }
                 if let Some(state) = &self.state {
                     ui.strong("Components");
-                    let parts = state
-                        .schematic
-                        .components
-                        .iter()
-                        .map(|c| (&c.designator, c.id, c.position));
-                    for (name, id, p) in parts {
+                    let sch = self
+                        .documents
+                        .full_schematic
+                        .as_ref()
+                        .unwrap_or(&state.schematic);
+                    let mut chosen = None;
+                    for c in &sch.components {
                         if ui
-                            .selectable_label(self.selection.ids.contains(&id), name)
+                            .selectable_label(self.selection.ids.contains(&c.id), &c.designator)
                             .clicked()
                         {
-                            self.selection.replace(Some(id));
-                            self.focused = Some((self.tab, p));
+                            chosen = Some((c.id, c.position))
                         }
+                    }
+                    if let Some((id, p)) = chosen {
+                        let tab = self.tab_for_object(id);
+                        self.select_tab(tab);
+                        self.selection.replace(Some(id));
+                        self.focused = Some((tab, p))
                     }
                 }
             }
         }
     }
-    fn panel_header(&mut self, ui: &mut egui::Ui, t: PanelTab, side: usize) {
-        ui.horizontal(|ui| {
-            ui.add(egui::Label::new(egui::RichText::new(t.label()).strong()).sense(Sense::drag()))
-                .dnd_set_drag_payload(t);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.small_button("×").on_hover_text("Close panel").clicked() {
-                    self.set_panel_open(t, false);
-                }
-                let label = if self.docks.pinned[side] {
-                    "Unpin"
-                } else {
-                    "Pin"
-                };
-                if ui.small_button(label).clicked() {
-                    self.docks.pinned[side] = !self.docks.pinned[side];
-                    self.docks.peek[side] = false;
-                }
-                if ui.small_button("Float").clicked() {
-                    self.docks.float = Some(t);
-                    self.docks.peek[side] = false;
-                }
-            });
-        });
-        ui.separator();
-    }
-    fn move_panel(&mut self, t: PanelTab, side: usize, beside: Option<(PanelTab, bool)>) {
-        if beside.is_some_and(|(anchor, _)| anchor == t) {
-            return;
-        }
-        for group in &mut self.docks.groups {
-            group.retain(|item| *item != t);
-        }
-        let group = &mut self.docks.groups[side];
-        let at = beside
-            .and_then(|(anchor, after)| {
-                group
-                    .iter()
-                    .position(|x| *x == anchor)
-                    .map(|i| i + usize::from(after))
-            })
-            .unwrap_or(group.len());
-        group.insert(at, t);
-        let other = 1 - side;
-        if self.docks.active[other] == t
-            && let Some(&first) = self.docks.groups[other].first()
-        {
-            self.docks.active[other] = first;
-            self.docks.peek[other] = false;
-            self.docks.latched[other] = false;
-        }
-        self.docks.active[side] = t;
-        if self.docks.float == Some(t) {
-            self.docks.float = None;
-        }
-    }
-    fn tab_target(&mut self, ui: &egui::Ui, r: &egui::Response, side: usize, tab: PanelTab) {
-        if r.dnd_hover_payload::<PanelTab>().is_some()
-            && let Some(p) = ui.input(|i| i.pointer.hover_pos())
-        {
-            let after = if self.docks.pinned[side] {
-                p.x >= r.rect.center().x
-            } else {
-                p.y >= r.rect.center().y
-            };
-            let stroke = Stroke::new(3., ui.visuals().selection.stroke.color);
-            if self.docks.pinned[side] {
-                ui.painter().vline(
-                    if after { r.rect.right() } else { r.rect.left() },
-                    r.rect.y_range(),
-                    stroke,
-                );
-            } else {
-                ui.painter().hline(
-                    r.rect.x_range(),
-                    if after { r.rect.bottom() } else { r.rect.top() },
-                    stroke,
-                );
-            }
-            if let Some(t) = r.dnd_release_payload::<PanelTab>() {
-                self.move_panel(*t, side, Some((tab, after)));
-            }
-        }
-    }
-    fn group_target(&mut self, ui: &egui::Ui, rect: Rect, side: usize) {
-        if egui::DragAndDrop::payload::<PanelTab>(ui.ctx()).is_some()
-            && ui.input(|i| i.pointer.hover_pos().is_some_and(|p| rect.contains(p)))
-        {
-            ui.painter()
-                .rect_filled(rect, 0., Color32::from_rgba_unmultiplied(58, 142, 230, 40));
-            if ui.input(|i| i.pointer.any_released())
-                && let Some(t) = egui::DragAndDrop::take_payload::<PanelTab>(ui.ctx())
-            {
-                self.move_panel(*t, side, None);
-            }
-        }
-    }
-    pub(super) fn side_group(&mut self, ui: &mut egui::Ui, side: usize) {
-        let tabs = self.tabs(side);
-        if tabs.is_empty() {
-            if egui::DragAndDrop::payload::<PanelTab>(ui.ctx()).is_some() {
-                let mut target = ui.available_rect_before_wrap();
-                if side == 0 {
-                    target.max.x = target.min.x + 28.;
-                } else {
-                    target.min.x = target.max.x - 28.;
-                }
-                self.group_target(ui, target, side);
-            }
-            return;
-        }
-        let mut active = self.docks.active[side];
-        if !tabs.contains(&active) {
-            active = tabs[0];
-        }
-        let panel = |id| {
-            if side == 0 {
-                egui::Panel::left(id)
-            } else {
-                egui::Panel::right(id)
-            }
-        };
-        if self.docks.pinned[side] {
-            let r = panel((["left_dock", "right_dock"][side], self.layouts.generation))
-                .resizable(true)
-                .default_size(self.docks.width[side])
-                .min_size(175.)
-                .show(ui, |ui| {
-                    self.panel_header(ui, active, side);
-                    egui::Panel::bottom(egui::Id::unique(("dock_tabs", side))).show(ui, |ui| {
-                        ui.horizontal_wrapped(|ui| {
-                            for t in tabs {
-                                let response = ui.add(
-                                    egui::Button::selectable(active == t, t.label())
-                                        .sense(Sense::click_and_drag()),
-                                );
-                                response.dnd_set_drag_payload(t);
-                                self.tab_target(ui, &response, side, t);
-                                if response.clicked() {
-                                    self.docks.active[side] = t;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn overflow_separates_label_click_and_drag_from_scrollbar_on_both_axes() {
+        use egui::{Event, PointerButton};
+        for vertical in [false, true] {
+            let ctx = egui::Context::default();
+            let axis = usize::from(vertical);
+            let mut size = Vec2::splat(STRIP_EXTENT);
+            size[axis] = 155.;
+            let frame = |events| {
+                let mut hit = None;
+                ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        let out = tab_strip(ui, vertical, |ui| {
+                            let mut first = None;
+                            for t in [SchFilter, Projects, Navigator, SchList, Messages] {
+                                let r = if vertical {
+                                    edge_tab(ui, t, false)
+                                } else {
+                                    tab_button(ui, t, false)
+                                };
+                                if t == SchFilter {
+                                    first = Some(r)
                                 }
                             }
+                            first.unwrap()
                         });
-                    });
-                    egui::ScrollArea::vertical()
-                        .id_salt(("dock_body", active))
-                        .show(ui, |ui| self.panel_body(ui, active));
-                });
-            self.group_target(ui, r.response.rect, side);
-            self.docks.width[side] = r.response.rect.width();
-            return;
-        }
-        let now = ui.input(|i| i.time);
-        let rail = panel((["left_edge", "right_edge"][side], self.layouts.generation))
-            .frame(egui::Frame::side_top_panel(ui.style()).inner_margin(2))
-            .resizable(false)
-            .exact_size(24.)
-            .show(ui, |ui| {
-                for tab in tabs {
-                    let r = edge_tab(
-                        ui,
-                        tab,
-                        self.docks.peek[side] && self.docks.active[side] == tab,
-                    );
-                    r.dnd_set_drag_payload(tab);
-                    self.tab_target(ui, &r, side, tab);
-                    if r.hovered() || r.clicked() {
-                        if self.docks.active[side] != tab || !self.docks.peek[side] {
-                            self.docks.latched[side] = false;
-                        }
-                        self.docks.latched[side] |= r.clicked();
-                        self.docks.active[side] = tab;
-                        self.docks.peek[side] = true;
-                        self.docks.hold_until[side] = now + 0.30;
-                    }
-                }
-            })
-            .response
-            .rect;
-        self.group_target(ui, rail, side);
-        if !self.docks.peek[side] {
-            return;
-        }
-        let active = self.docks.active[side];
-        let width = self.docks.width[side];
-        let pos = Pos2::new(
-            if side == 0 {
-                rail.right()
-            } else {
-                rail.left() - width
-            },
-            rail.top(),
-        );
-        let fly = egui::Area::new(egui::Id::unique(("dock_popout", side)))
-            .order(egui::Order::Foreground)
-            .movable(false)
-            .fixed_pos(pos)
-            .show(ui.ctx(), |ui| {
-                egui::Frame::window(ui.style()).show(ui, |ui| {
-                    ui.set_width((width - 16.).max(170.));
-                    ui.set_min_height((rail.height() - 20.).max(100.));
-                    self.panel_header(ui, active, side);
-                    egui::ScrollArea::vertical()
-                        .id_salt(("fly_body", active))
-                        .max_height((rail.height() - 60.).max(80.))
-                        .show(ui, |ui| self.panel_body(ui, active));
-                });
-            });
-        let inside = ui.input(|i| {
-            i.pointer
-                .hover_pos()
-                .is_some_and(|p| fly.response.rect.contains(p) || rail.contains(p))
-        });
-        if inside || egui::Popup::is_any_open(ui.ctx()) {
-            self.docks.hold_until[side] = now + 0.30;
-        } else if (!self.docks.latched[side] && now > self.docks.hold_until[side])
-            || (ui.input(|i| i.pointer.any_pressed()) && !self.placement_paused)
-        {
-            self.docks.peek[side] = false;
-        }
-        if self.docks.peek[side] && !self.docks.latched[side] && !inside {
-            ui.ctx().request_repaint_after(Duration::from_millis(300));
+                        let r = out.inner;
+                        let bar = ctx.read_response(out.id.with(axis)).map(|r| r.rect);
+                        hit = Some((
+                            r.rect,
+                            r.clicked(),
+                            r.dragged(),
+                            bar,
+                            out.state.clamped_offset()[axis],
+                        ));
+                    },
+                )
+                .textures_delta
+                .clear();
+                hit.unwrap()
+            };
+            let button = |pos, pressed| Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            };
+            for _ in 0..15 {
+                frame(vec![]);
+            }
+            let (rect, _, _, bar, _) = frame(vec![]);
+            let bar = bar.expect("overflow should have a draggable scrollbar");
+            assert!(rect.max[1 - axis] < bar.min[1 - axis]);
+            let mut p = rect.center();
+            p[1 - axis] = rect.max[1 - axis] - 1.;
+            frame(vec![Event::PointerMoved(p)]);
+            frame(vec![button(p, true)]);
+            let (_, clicked, _, _, offset) = frame(vec![button(p, false)]);
+            assert!(clicked);
+            assert_eq!(offset, 0.);
+            frame(vec![button(p, true)]);
+            let mut end = p;
+            end[axis] += 18.;
+            let (_, _, dragged, _, offset) = frame(vec![Event::PointerMoved(end)]);
+            assert!(dragged);
+            assert_eq!(offset, 0.);
+            frame(vec![button(end, false)]);
+            let mut start = bar.center();
+            start[axis] = bar.min[axis] + 8.;
+            frame(vec![Event::PointerMoved(start)]);
+            frame(vec![button(start, true)]);
+            let mut end = start;
+            end[axis] += 38.;
+            frame(vec![Event::PointerMoved(end)]);
+            let (_, clicked, dragged, _, offset) = frame(vec![button(end, false)]);
+            assert!(offset > 0. && !clicked && !dragged);
         }
     }
-    pub(super) fn floating_panel(&mut self, ctx: &egui::Context) {
-        let Some(t) = self.docks.float else {
-            return;
+    #[test]
+    fn properties_eligibility_matches_editors_and_f11_reveals_active_bom() {
+        for tab in [
+            Tab::Bom,
+            Tab::Schematic,
+            Tab::Child(Id::new_v4()),
+            Tab::Pcb,
+            Tab::Symbols,
+            Tab::Footprints,
+            Tab::Drawing(Id::new_v4()),
+        ] {
+            assert!(Editor::Project(Some(tab)).available(Properties))
+        }
+        for editor in [
+            Editor::Project(None),
+            Editor::Project(Some(Tab::OutputJob)),
+            Editor::Free,
+        ] {
+            assert!(!editor.available(Properties))
+        }
+        let ctx = egui::Context::default();
+        let mut d = DockState {
+            editor: Editor::Project(Some(Tab::Bom)),
+            ..Default::default()
         };
-        if !self.panel_available(t) {
-            return;
+        d.toggle(&ctx, Properties);
+        assert!(d.showing(Properties));
+        d.toggle(&ctx, Properties);
+        assert!(!d.opened(Properties));
+    }
+    #[test]
+    fn storage_refresh_requires_active_visible_body_in_the_receiving_window() {
+        let mut d = DockState {
+            editor: Editor::Project(Some(Tab::Schematic)),
+            ..Default::default()
+        };
+        let root = egui::ViewportId::ROOT;
+        d.reveal(Storage);
+        let i = d.layout.index(Storage);
+        let float = surface::panel_id(d.layout.hosts[i].id);
+        assert!(d.owns_refresh(float));
+        assert!(!d.owns_refresh(root));
+        d.layout.hosts[i].hidden = true;
+        assert!(!d.owns_refresh(float));
+        d.reveal(Storage);
+        d.document(&egui::Context::default());
+        assert!(!d.owns_refresh(float));
+        assert!(
+            d.layout
+                .relocate(Tree::stack(vec![Storage]), Goal::Join(Projects, true))
+        );
+        d.reveal(Storage);
+        assert!(d.owns_refresh(root));
+        d.layout.hosts[0].tree.as_mut().unwrap().activate(Projects);
+        assert!(!d.owns_refresh(root));
+        d.layout.hosts[0].pinned = false;
+        d.reveal(Storage);
+        assert!(d.owns_refresh(root));
+        d.popups[0].open = false;
+        assert!(!d.owns_refresh(root));
+    }
+    #[test]
+    fn panel_text_undo_is_scoped_to_live_owner_even_with_identical_native_ids() {
+        let ctx = egui::Context::default();
+        let mut d = DockState::default();
+        let document = Some(Id::new_v4());
+        let first = BodyOwner {
+            session: Some(Id::new_v4()),
+            document,
+        };
+        let copy = BodyOwner {
+            session: Some(Id::new_v4()),
+            document,
+        };
+        for (editor, tab, a, b) in [
+            (
+                Editor::Project(Some(Tab::Schematic)),
+                SchFilter,
+                first,
+                copy,
+            ),
+            (Editor::Project(Some(Tab::Schematic)), Projects, first, copy),
+            (
+                Editor::Free,
+                Projects,
+                BodyOwner::free(Some(Id::new_v4())),
+                BodyOwner::free(Some(Id::new_v4())),
+            ),
+        ] {
+            d.reveal(tab);
+            let mut draw = |owner, text: &mut String, events| {
+                d.owner = owner;
+                let mut id = None;
+                ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1200., 800.))),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        d.show(ui, &PanelSettings::default(), editor, false, |ui, t, _| {
+                            if t == tab {
+                                let r = ui.text_edit_multiline(text);
+                                r.request_focus();
+                                id = Some(r.id);
+                            }
+                        })
+                    },
+                )
+                .textures_delta
+                .clear();
+                id.unwrap()
+            };
+            let mut text = String::new();
+            let original = draw(a, &mut text, vec![]);
+            draw(a, &mut text, vec![egui::Event::Text("abc".into())]);
+            assert_eq!(text, "abc");
+            let mut other = String::new();
+            assert_ne!(original, draw(b, &mut other, vec![]));
+            draw(
+                b,
+                &mut other,
+                vec![egui::Event::Key {
+                    key: egui::Key::Z,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::COMMAND,
+                }],
+            );
+            assert!(other.is_empty());
+            assert_eq!(original, draw(a, &mut text, vec![]));
+            assert_eq!(text, "abc");
         }
-        if !self.panel_open(t) {
-            self.docks.float = None;
-            return;
+    }
+    #[test]
+    fn split_retab_close_and_reverse_reopen_preserve_latent_members() {
+        let mut d = DockState {
+            editor: Editor::Project(Some(Tab::Schematic)),
+            ..Default::default()
+        };
+        let l = &mut d.layout;
+        assert!(l.relocate(Tree::stack(vec![Components]), Goal::Join(Projects, false)));
+        assert!(l.relocate(Tree::stack(vec![Properties]), Goal::Split(Projects, 1)));
+        l.set_open(Messages, true);
+        assert!(l.relocate(Tree::stack(vec![Messages]), Goal::Split(Properties, 3)));
+        l.validate().unwrap();
+        let tabs = l.hosts[0].tabs();
+        assert!(matches!(l.hosts[0].tree, Some(Tree::Split { .. })));
+        d.close(&egui::Context::default(), 0);
+        assert!(d.visible(0).is_none());
+        d.reveal(Messages);
+        d.reveal(Projects);
+        d.reveal(Components);
+        assert!(!d.opened(Properties));
+        assert_eq!(d.layout.hosts[0].tabs(), tabs);
+        assert!(
+            d.layout
+                .relocate(Tree::stack(vec![Properties]), Goal::Join(Messages, true))
+        );
+        assert!(d.layout.relocate(
+            Tree::stack(vec![Messages, Properties]),
+            Goal::Float([40., 30.])
+        ));
+        assert!(matches!(d.layout.hosts[0].tree, Some(Tree::Tabs { .. })));
+        d.layout.validate().unwrap()
+    }
+    #[test]
+    fn editor_eligibility_preserves_active_tabs_and_blocks_wrong_axis() {
+        let mut d = DockState {
+            editor: Editor::Project(Some(Tab::Schematic)),
+            ..Default::default()
+        };
+        d.reveal(SchFilter);
+        assert!(d.showing(SchFilter));
+        d.editor = Editor::Project(Some(Tab::Pcb));
+        assert!(d.showing(Projects));
+        assert!(!d.showing(SchFilter));
+        assert!(d.editor.available(Navigator));
+        d.editor = Editor::Project(Some(Tab::Schematic));
+        assert!(d.showing(SchFilter));
+        d.layout.blocked[1].push(SchFilter);
+        let before = d.layout.clone();
+        let moving = d.layout.hosts[0].tree.clone().unwrap();
+        assert!(!d.layout.relocate(moving, Goal::Edge(2)));
+        assert_eq!(d.layout, before);
+        d.layout.hosts.push(d.layout.hosts[1].clone());
+        assert!(d.layout.validate().is_err());
+    }
+    #[test]
+    fn one_projects_body_per_pass_across_float_and_dock() {
+        let ctx = egui::Context::default();
+        let mut d = DockState::default();
+        for goal in [
+            Goal::Float([30., 30.]),
+            Goal::Edge(0),
+            Goal::Float([30., 30.]),
+            Goal::Edge(0),
+        ] {
+            d.pending = Some((Tree::stack(vec![Projects]), goal));
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1400., 800.))),
+                    ..Default::default()
+                },
+                |ui| {
+                    let mut count = 0;
+                    d.show(
+                        ui,
+                        &PanelSettings::default(),
+                        Editor::Project(Some(Tab::Schematic)),
+                        false,
+                        |_, t, _| {
+                            if t == Projects {
+                                count += 1
+                            }
+                        },
+                    );
+                    assert_eq!(count, 1);
+                },
+            )
+            .textures_delta
+            .clear();
+            d.layout.validate().unwrap()
         }
-        let mut open = true;
-        surface::panel(t.label()).open(&mut open).show(ctx, |ui| {
-            if ui.small_button("Dock").clicked() {
-                self.docks.float = None;
-                let side = usize::from(self.docks.groups[1].contains(&t));
-                self.docks.pinned[side] = true;
-                self.reveal(t);
-            }
-            self.panel_body(ui, t);
-        });
-        if !open {
-            self.set_panel_open(t, false);
-            self.docks.float = None;
-        }
+    }
+    #[test]
+    fn exact_chords_reveal_hide_and_preserve_other_floats() {
+        use egui::{
+            Key::{F4, F11, F12},
+            Modifiers as M,
+        };
+        let ctx = egui::Context::default();
+        let mut d = DockState::default();
+        d.reveal(Storage);
+        d.reveal(Differences);
+        let press = |d: &mut DockState, key, modifiers| {
+            ctx.run_ui(
+                egui::RawInput {
+                    events: vec![egui::Event::Key {
+                        key,
+                        modifiers,
+                        pressed: true,
+                        repeat: false,
+                        physical_key: None,
+                    }],
+                    ..Default::default()
+                },
+                |ui| d.keys(ui, Editor::Project(Some(Tab::Pcb))),
+            )
+            .textures_delta
+            .clear();
+        };
+        press(&mut d, F4, M::CTRL | M::SHIFT);
+        assert!(d.showing(Storage));
+        press(&mut d, F4, M::NONE);
+        assert!(!d.showing(Storage));
+        assert!(d.showing(Projects));
+        d.reveal(Differences);
+        assert!(!d.showing(Storage));
+        press(&mut d, F12, M::SHIFT);
+        assert!(d.showing(PcbList));
+        press(&mut d, F12, M::NONE);
+        assert!(d.showing(PcbFilter));
+        press(&mut d, F12, M::NONE);
+        assert!(!d.opened(PcbFilter));
+        assert!(d.opened(PcbList));
+        press(&mut d, F11, M::NONE);
+        assert!(d.showing(Properties));
+        press(&mut d, F11, M::NONE);
+        assert!(!d.opened(Properties));
+        assert!(!d.popups[1].open && !d.popups[1].latched);
     }
 }

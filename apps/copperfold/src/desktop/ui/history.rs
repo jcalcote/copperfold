@@ -264,10 +264,24 @@ impl DesktopApp {
         {
             self.free.storage.request = Some((path, legacy));
         } else {
-            self.free.storage.open = true;
+            self.reveal(PanelTab::Storage);
         }
     }
+    pub(super) fn history_body(&mut self, ui: &mut egui::Ui, t: PanelTab, refresh: bool) {
+        if self.free.active.is_some() {
+            self.free.history_body(ui, t, refresh);
+            return;
+        }
+        let mut m = std::mem::take(&mut self.free.storage);
+        m.body(ui, t, refresh, &mut Desk::Project(self));
+        self.free.storage = m
+    }
     pub(super) fn history_dialog(&mut self, ctx: &egui::Context) {
+        if self.free.active.is_some() {
+            self.free
+                .standalone_storage(ctx, self.preferences.navigation_dim);
+            return;
+        }
         let mut manager = std::mem::take(&mut self.free.storage);
         for a in self.group.parked.values_mut() {
             if let Some(req) = a.free.storage.request.take() {
@@ -280,6 +294,11 @@ impl DesktopApp {
     }
 }
 impl free::Files {
+    pub(super) fn history_body(&mut self, ui: &mut egui::Ui, t: PanelTab, refresh: bool) {
+        let mut m = std::mem::take(&mut self.storage);
+        m.body(ui, t, refresh, &mut Desk::Free(self));
+        self.storage = m
+    }
     pub(super) fn storage_project(&mut self, ui: &mut egui::Ui) {
         self.storage.physical(ui);
         ui.menu_button("History & Version Control", |ui| {
@@ -298,9 +317,12 @@ impl free::Files {
             ui.menu_button("Project", |ui| self.storage_project(ui));
         }
         ui.menu_button("View", |ui| {
-            ui.menu_button("Panels", |ui| self.storage.panels(ui));
+            ui.menu_button("Panels", |ui| {
+                self.docks.entries(ui, panel_groups::Editor::Free)
+            });
+            ui.menu_button("Desktop Layouts", |ui| self.docks.layouts_menu(ui));
+            ui.checkbox(&mut self.docks.layout.status, "Status Bar");
         });
-        ui.menu_button("Panels", |ui| self.storage.panels(ui));
     }
     pub(super) fn standalone_storage(&mut self, ctx: &egui::Context, dim: u8) {
         let mut manager = std::mem::take(&mut self.storage);
@@ -330,7 +352,6 @@ struct Record {
 #[derive(Default)]
 pub(super) struct Manager {
     pub request: Option<(PathBuf, bool)>,
-    open: bool,
     legacy: bool,
     classic: bool,
     auto: bool,
@@ -350,11 +371,11 @@ pub(super) struct Manager {
     mode: u8,
     minimum: usize,
     differences: bool,
+    loose: bool,
     result: Option<compare::Comparison>,
     subjects: Vec<Doc>,
     watched: Vec<recovery::timeline::Artifact>,
     inspected: Option<Instant>,
-    focused: bool,
     choose: bool,
     advanced: bool,
     pair: [usize; 2],
@@ -368,19 +389,6 @@ enum Dialog {
     Purge,
 }
 impl Manager {
-    pub(super) fn owns_refresh(&self) -> bool {
-        self.open && self.focused
-    }
-    pub(super) fn panels(&mut self, ui: &mut egui::Ui) {
-        if ui.checkbox(&mut self.open, "Storage Manager").clicked() {
-            self.focused = self.open;
-            self.legacy = false;
-            ui.close();
-        }
-        if ui.checkbox(&mut self.differences, "Differences").clicked() {
-            ui.close();
-        }
-    }
     pub(super) fn physical(&mut self, ui: &mut egui::Ui) {
         if ui.button("Show Physical Differences…").clicked() {
             self.choose = true;
@@ -854,26 +862,14 @@ fn actions(ui: &mut egui::Ui, n: usize, one: bool, local: bool) -> Option<usize>
     action
 }
 impl Manager {
-    fn content(&mut self, ui: &mut egui::Ui, desk: &mut Desk) -> Result<()> {
-        if ui.input(|i| i.pointer.any_pressed()) {
-            self.focused = ui
-                .input(|i| i.pointer.interact_pos())
-                .and_then(|p| ui.ctx().layer_id_at(p))
-                == Some(ui.layer_id());
-        }
-        let mut reload = false;
+    fn content(&mut self, ui: &mut egui::Ui, desk: &mut Desk, mut reload: bool) -> Result<()> {
         ui.horizontal_wrapped(|ui| {
             if !self.legacy {
                 reload |= ui.checkbox(&mut self.only, "Project files only").changed();
                 reload |= ui.checkbox(&mut self.classic, "Classic View").changed();
             }
             reload |= ui.checkbox(&mut self.auto, "Show Autobackups").changed();
-            reload |= ui.button("Refresh  F5").clicked()
-                || self.focused
-                    && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F5));
-            if ui.button("Close").clicked() {
-                self.open = false;
-            }
+            reload |= ui.button("Refresh  F5").clicked();
         });
         if let Some(p) = self.tree.selected.first() {
             ui.add(egui::Label::new(p.display().to_string()).truncate())
@@ -1057,13 +1053,24 @@ impl Manager {
         }
     }
     fn show(&mut self, ctx: &egui::Context, desk: &mut Desk, dim: u8) {
+        let loose = matches!(desk, Desk::Free(_));
+        if self.loose != loose {
+            *self = Self {
+                loose,
+                request: self.request.take(),
+                choose: self.choose,
+                ..Default::default()
+            };
+        }
+        if self.request.is_some() {
+            desk.files_mut().docks.reveal(PanelTab::Storage)
+        }
+        let open = desk.files().docks.opened(PanelTab::Storage);
         self.dim = dim.min(100);
         if self.choose {
             self.chooser(ctx, desk);
         }
-        if self.request.is_some() || self.open && self.tree.selected.is_empty() {
-            self.open = true;
-            self.focused = true;
+        if self.request.is_some() || open && self.tree.selected.is_empty() {
             self.error.clear();
             let docs = desk.docs();
             if let Some((path, legacy)) = self.request.take().or_else(|| {
@@ -1080,26 +1087,6 @@ impl Manager {
             } else {
                 self.error = "Save a document first.".into();
             }
-        }
-        if self.open {
-            let mut visible = true;
-            surface::panel(if self.legacy {
-                "Local History (Legacy)"
-            } else {
-                "Storage Manager"
-            })
-            .open(&mut visible)
-            .default_size([680., 530.])
-            .vscroll(true)
-            .show(ctx, |ui| {
-                if let Err(e) = self.content(ui, desk) {
-                    self.error = format!("{e:#}");
-                }
-                if !self.error.is_empty() {
-                    ui.colored_label(Color32::GOLD, &self.error);
-                }
-            });
-            self.open &= visible;
         }
         self.confirm(ctx, desk);
         if self.result.is_some() && !self.watched.is_empty() {
@@ -1127,17 +1114,25 @@ impl Manager {
                 self.result = None;
             }
         }
-        if self.differences {
-            surface::panel("Differences")
-                .default_size([850., 580.])
-                .open(&mut self.differences)
-                .show(ctx, |ui| {
-                    if let Some(result) = &mut self.result {
-                        result.ui(ui);
-                    } else {
-                        ui.label("No current results. Compare again.");
-                    }
-                });
+        if std::mem::take(&mut self.differences) {
+            desk.files_mut().docks.reveal(PanelTab::Differences)
+        }
+    }
+    fn body(&mut self, ui: &mut egui::Ui, t: PanelTab, refresh: bool, desk: &mut Desk) {
+        if t == PanelTab::Storage {
+            if self.legacy {
+                ui.strong("Local History (Legacy)");
+            }
+            if let Err(e) = self.content(ui, desk, refresh) {
+                self.error = format!("{e:#}")
+            }
+            if !self.error.is_empty() {
+                ui.colored_label(Color32::GOLD, &self.error);
+            }
+        } else if let Some(result) = &mut self.result {
+            result.ui(ui)
+        } else {
+            ui.label("No current results. Compare again.");
         }
     }
 }

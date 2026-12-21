@@ -218,7 +218,9 @@ impl DesktopApp {
                 if check == Check::Drc {
                     findings.retain(|f| !self.diagnostics.omitted_batch_rules.contains(&f.rule_id));
                 }
-                self.show_messages |= check == Check::Drc || !findings.is_empty();
+                if check == Check::Drc || !findings.is_empty() {
+                    self.reveal(PanelTab::Messages)
+                }
                 let omitted = if check == Check::Drc {
                     let limits = self.state.as_ref().map(eda_engine::checks::constraints);
                     BATCH_RULES
@@ -305,14 +307,6 @@ impl DesktopApp {
             if !self.diagnostics.eco_active && ui.button(format!("Run {}", check.name())).clicked()
             {
                 self.check(check.operation());
-            }
-            if ui
-                .small_button("×")
-                .on_hover_text("Close Messages")
-                .clicked()
-            {
-                self.show_messages = false;
-                self.diagnostics.marker = None;
             }
         });
         if self.diagnostics.eco_active
@@ -835,9 +829,7 @@ impl DesktopApp {
             )
             .clicked()
         {
-            let messages = self.show_messages;
             self.check(Operation::DrcRun);
-            self.show_messages = messages;
         }
         let Some(report) = &mut self.diagnostics.reports[Check::Drc as usize] else {
             ui.label("Run DRC to inspect violations.");

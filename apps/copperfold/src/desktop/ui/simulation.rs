@@ -1,5 +1,5 @@
 use super::*;
-use crate::desktop::surface;
+
 mod analysis;
 mod markers;
 mod models;
@@ -17,6 +17,7 @@ use std::{collections::BTreeSet, path::PathBuf};
 #[derive(Default)]
 pub(super) struct Dashboard {
     pub open: bool,
+    reveal: bool,
     initialized: bool,
     focus_part: Option<String>,
     file_models: HashMap<String, Vec<sim::spice::SpiceAsset>>,
@@ -45,7 +46,12 @@ pub(super) struct Dashboard {
     measured: String,
 }
 impl DesktopApp {
-    pub(super) fn simulation_window(&mut self, ctx: &egui::Context) {
+    pub(super) fn simulation_window(&mut self, _ctx: &egui::Context) {
+        if self.simulation.reveal {
+            self.reveal(PanelTab::Simulation);
+            self.simulation.reveal = false
+        }
+        self.simulation.open = self.free.docks.opened(PanelTab::Simulation);
         let d = &mut self.simulation;
         if !d.open && !d.initialized && d.requested.is_none() {
             return;
@@ -83,13 +89,6 @@ impl DesktopApp {
             return;
         }
         d.focus_model();
-        let mut open = d.open;
-        surface::tool("Simulation Dashboard")
-            .open(&mut open)
-            .default_size([780., 685.])
-            .min_width(540.)
-            .show(ctx, |ui| d.contents(ui));
-        d.open = open;
         if let Some(label) = d.locate.take() {
             let full = self
                 .documents
@@ -98,6 +97,7 @@ impl DesktopApp {
                 .unwrap_or(&s.schematic);
             if let Some((id, channel, at)) = d.marker_location(full, &label) {
                 d.open = false;
+                self.free.docks.layout.set_open(PanelTab::Simulation, false);
                 d.hidden = false;
                 let tab = self.tab_for_object(id);
                 self.select_tab(tab);
@@ -115,6 +115,7 @@ impl DesktopApp {
             self.simulation.placing = Some(tool);
             self.simulation.hidden = false;
             self.simulation.open = false;
+            self.free.docks.layout.set_open(PanelTab::Simulation, false);
             self.status = match tool {
                 ProbeTool::Voltage => "Voltage probe · click a wire or pin · Esc cancels",
                 ProbeTool::Current => "Current probe · click a modeled pin · Esc cancels",
@@ -203,6 +204,7 @@ impl Dashboard {
         ui.menu_button("Simulate", |ui| {
             if ui.button("Simulation Dashboard").clicked() {
                 self.open = true;
+                self.reveal = true;
                 ui.close();
             }
             self.probe_menu(ui, "Place Probe");
@@ -219,6 +221,7 @@ impl Dashboard {
             }
             if ui.button("Run Simulation    F9").clicked() {
                 self.open = true;
+                self.reveal = true;
                 self.run = true;
                 ui.close();
             }
@@ -249,7 +252,7 @@ impl Dashboard {
             Err(e) => self.message = format!("Cannot load setup · {e:#}"),
         }
     }
-    fn contents(&mut self, ui: &mut egui::Ui) {
+    pub(super) fn contents(&mut self, ui: &mut egui::Ui) {
         if self.worker.as_ref().is_some_and(|w| w.is_finished()) {
             let result = self
                 .worker

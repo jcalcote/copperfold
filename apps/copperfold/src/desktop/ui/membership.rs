@@ -44,6 +44,18 @@ fn file_kind(path: &Path) -> String {
     attachments::kind(path).map_or_else(|| "Attachment".into(), |k| format!("{k:?}"))
 }
 impl Panel {
+    pub(super) fn set_focus(&mut self, on: bool) {
+        if on {
+            self.focus = self
+                .focus
+                .filter(|id| self.rows.iter().any(|r| r.widget == *id))
+                .or_else(|| self.rows.first().map(|r| r.widget));
+            self.reveal = true;
+        } else {
+            self.focus = None
+        }
+    }
+
     fn launch(&mut self, path: &Path) -> Result<()> {
         let program = if cfg!(windows) {
             "explorer.exe"

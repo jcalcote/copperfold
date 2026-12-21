@@ -119,6 +119,7 @@ impl Dashboard {
     }
     fn show_trace(&mut self, label: &str) {
         self.open = true;
+        self.reveal = true;
         if let Some(index) = self
             .plot
             .as_ref()

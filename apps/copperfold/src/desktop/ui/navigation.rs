@@ -423,7 +423,9 @@ impl DesktopApp {
         }
         let active = self.active_view();
         if mods.ctrl && !mods.alt && !mods.shift && key(Key::F4) {
-            if let Some(v) = active {
+            if !ui.ctx().text_edit_focused()
+                && let Some(v) = active
+            {
                 self.close_view(ui.ctx(), v)
             }
             return true;
@@ -1239,6 +1241,29 @@ mod tests {
         );
         app.preferences = Default::default();
         (root, app)
+    }
+    #[test]
+    fn closing_messages_discards_transient_marker_even_when_reopened() {
+        let (_dir, mut app) = fixture();
+        app.reveal(PanelTab::Messages);
+        app.diagnostics.marker = Some((app.tab, Point::new(1, 2), app.revision.unwrap()));
+        let ctx = egui::Context::default();
+        app.free.docks.layout.set_open(PanelTab::Messages, false);
+        for open in [false, true] {
+            if open {
+                app.reveal(PanelTab::Messages)
+            }
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280., 800.))),
+                    ..Default::default()
+                },
+                |ui| app.panel_frame(ui),
+            )
+            .textures_delta
+            .clear();
+            assert!(app.diagnostics.marker.is_none())
+        }
     }
     #[test]
     fn panel_membership_is_revision_checked_and_independent_of_sheet_order() -> anyhow::Result<()> {

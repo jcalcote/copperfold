@@ -119,3 +119,4 @@ Each dated ADR records a decision, its reason, consequences, and the specificati
 | [0113](0113-storage-history.md) | Bind history operations and comparisons to the reviewed owner and event. |
 | [0114](0114-recover-copy.md) | Distinguish verified prior files from independent recovery candidates. |
 | [0115](0115-missing-members.md) | Keep incomplete projects under their original owner and review member repairs together. |
+| [0116](0116-panel-layout.md) | Keep docked and floating panel layouts independent of document ownership. |

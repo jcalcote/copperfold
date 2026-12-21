@@ -35,6 +35,7 @@ impl Dashboard {
             ui.label(name);
             if ui.button("Edit Model…").clicked() {
                 self.open = true;
+                self.reveal = true;
                 self.focus_part = Some(reference.to_owned());
             }
         });

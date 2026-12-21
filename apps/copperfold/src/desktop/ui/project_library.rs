@@ -512,17 +512,6 @@ fn properties(s: &ProjectState, id: Id, pcb: bool) -> String {
     text
 }
 impl DesktopApp {
-    pub(super) fn library_panel_menu(&mut self, ui: &mut egui::Ui) {
-        if let Some(i) = self.tab.library()
-            && self.documents.tabs.contains(&self.tab)
-        {
-            let b = &mut self.libraries[i];
-            if ui.selectable_label(!b.hidden, TITLES[i]).clicked() {
-                b.hidden = !b.hidden;
-                ui.close();
-            }
-        }
-    }
     pub(super) fn library_summary(&self, ui: &mut egui::Ui) {
         if let Some(i) = self.tab.library()
             && let Some(s) = &self.state
@@ -532,10 +521,18 @@ impl DesktopApp {
         }
     }
     pub(super) fn project_library(&mut self, ui: &mut egui::Ui, i: usize) {
+        self.library_part(ui, i, false)
+    }
+    pub(super) fn library_list(&mut self, ui: &mut egui::Ui, i: usize) {
+        self.library_part(ui, i, true)
+    }
+    fn library_part(&mut self, ui: &mut egui::Ui, i: usize, list: bool) {
         let Some(s) = &self.state else { return };
         let pcb = i == 1;
         let browser = &mut self.libraries[i];
-        let action = ui.push_id(TITLES[i], |ui| browser.show(ui, s, pcb)).inner;
+        let action = ui
+            .push_id((TITLES[i], list), |ui| browser.show(ui, s, pcb, Some(list)))
+            .inner;
         if action == Some(Add) {
             let mut editor = component_editor::Editor::new();
             editor.project(pcb, self.revision);
@@ -756,7 +753,7 @@ impl Browser {
         if self.hidden && ui.button("Show library panel").clicked() {
             self.hidden = false;
         }
-        let action = self.show(ui, s, pcb);
+        let action = self.show(ui, s, pcb, None);
         if action == Some(Properties)
             && let Some(id) = self.entries.active
         {
@@ -771,7 +768,13 @@ impl Browser {
         };
         Some((a, ids))
     }
-    fn show(&mut self, ui: &mut egui::Ui, s: &ProjectState, pcb: bool) -> Option<Action> {
+    fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        s: &ProjectState,
+        pcb: bool,
+        list: Option<bool>,
+    ) -> Option<Action> {
         let mut action = None;
         let mut rows = entries(s, pcb, &self.collapsed);
         let mut nav = None;
@@ -785,121 +788,126 @@ impl Browser {
                 }
             }
         }
-        if !self.hidden {
+        if list.unwrap_or(!self.hidden) {
+            let mut draw = |ui: &mut egui::Ui| {
+                ui.horizontal(|ui| {
+                    ui.strong(TITLES[usize::from(pcb)]);
+                    if self.loose && ui.small_button("Hide").clicked() {
+                        self.hidden = true;
+                    }
+                    if ui.small_button("Select All").clicked() {
+                        self.detail_focus = false;
+                        let keys = self.entries.prepare(&mut rows);
+                        self.entries.all(&keys);
+                    }
+                });
+                self.entries.search(ui, "Filter");
+                let keys = self.entries.prepare(&mut rows);
+                if keyboard && !self.detail_focus {
+                    self.entries.keyboard(ui, &rows, &keys);
+                    if ui.input(|i| i.key_pressed(Key::Delete)) {
+                        action = Some(Delete);
+                    }
+                }
+                if !self.entries.prefix.is_empty() {
+                    ui.label(format!("Jump · {}", self.entries.prefix));
+                }
+                let mut toggle = None;
+                let mut all = false;
+                self.entries.table(
+                    ui,
+                    &rows,
+                    if pcb {
+                        &["Name", "Pads", "Primitives"]
+                    } else {
+                        &["Design Item ID", "Description"]
+                    },
+                    (ui.available_height() * 0.31).max(60.),
+                    |r, row| {
+                        if r.clicked() || r.secondary_clicked() {
+                            self.detail_focus = false;
+                        }
+                        if r.double_clicked() {
+                            action = Some(if pcb && !self.loose { Properties } else { Edit });
+                        }
+                        r.context_menu(|ui| {
+                            if self.loose && pcb {
+                                footprint_library::tools(ui, &mut self.tools);
+                            }
+                            if let Some(a) = actions(self.readonly, ui, pcb, true) {
+                                action = Some(a);
+                                ui.close();
+                            }
+                            if ui.button("Select All").clicked() {
+                                all = true;
+                                ui.close();
+                            }
+                            if let Some(family) = row.family
+                                && ui
+                                    .button(if self.collapsed.contains(&family) {
+                                        "Expand parts"
+                                    } else {
+                                        "Collapse parts"
+                                    })
+                                    .clicked()
+                            {
+                                toggle = Some(family);
+                                ui.close();
+                            }
+                        });
+                    },
+                );
+                if all {
+                    self.entries.all(&keys);
+                }
+                ui.horizontal_wrapped(|ui| {
+                    if let Some(a) = actions(self.readonly, ui, pcb, self.entries.active.is_some())
+                    {
+                        action = Some(a);
+                    }
+                    if let Some(family) = rows
+                        .iter()
+                        .find(|x| Some(x.key) == self.entries.active)
+                        .and_then(|x| x.family)
+                        && ui
+                            .small_button(if self.collapsed.contains(&family) {
+                                "Expand parts"
+                            } else {
+                                "Collapse parts"
+                            })
+                            .clicked()
+                    {
+                        toggle = Some(family);
+                    }
+                });
+                if let Some(f) = toggle {
+                    if !self.collapsed.remove(&f) {
+                        self.collapsed.insert(f);
+                    }
+                    self.entries.click(f, &keys, Modifiers::NONE, false);
+                }
+                self.move_item(nav.take(), &keys);
+                ui.separator();
+                egui::ScrollArea::vertical()
+                    .id_salt("primitive_panel")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        if let Some(id) = self.entries.active {
+                            let items = self.sync(s, id, pcb);
+                            self.primitive_panel(ui, &items, pcb, keyboard);
+                        }
+                    });
+            };
+            if list.is_some() {
+                draw(ui);
+                return action;
+            }
+
             egui::Panel::left(("library_list", pcb))
                 .resizable(true)
                 .default_size(306.)
                 .size_range(195. ..=(ui.available_width() - 100.).clamp(195., 700.))
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.strong(TITLES[usize::from(pcb)]);
-                        if ui.small_button("Hide").clicked() {
-                            self.hidden = true;
-                        }
-                        if ui.small_button("Select All").clicked() {
-                            self.detail_focus = false;
-                            let keys = self.entries.prepare(&mut rows);
-                            self.entries.all(&keys);
-                        }
-                    });
-                    self.entries.search(ui, "Filter");
-                    let keys = self.entries.prepare(&mut rows);
-                    if keyboard && !self.detail_focus {
-                        self.entries.keyboard(ui, &rows, &keys);
-                        if ui.input(|i| i.key_pressed(Key::Delete)) {
-                            action = Some(Delete);
-                        }
-                    }
-                    if !self.entries.prefix.is_empty() {
-                        ui.label(format!("Jump · {}", self.entries.prefix));
-                    }
-                    let mut toggle = None;
-                    let mut all = false;
-                    self.entries.table(
-                        ui,
-                        &rows,
-                        if pcb {
-                            &["Name", "Pads", "Primitives"]
-                        } else {
-                            &["Design Item ID", "Description"]
-                        },
-                        (ui.available_height() * 0.31).max(60.),
-                        |r, row| {
-                            if r.clicked() || r.secondary_clicked() {
-                                self.detail_focus = false;
-                            }
-                            if r.double_clicked() {
-                                action = Some(if pcb && !self.loose { Properties } else { Edit });
-                            }
-                            r.context_menu(|ui| {
-                                if self.loose && pcb {
-                                    footprint_library::tools(ui, &mut self.tools);
-                                }
-                                if let Some(a) = actions(self.readonly, ui, pcb, true) {
-                                    action = Some(a);
-                                    ui.close();
-                                }
-                                if ui.button("Select All").clicked() {
-                                    all = true;
-                                    ui.close();
-                                }
-                                if let Some(family) = row.family
-                                    && ui
-                                        .button(if self.collapsed.contains(&family) {
-                                            "Expand parts"
-                                        } else {
-                                            "Collapse parts"
-                                        })
-                                        .clicked()
-                                {
-                                    toggle = Some(family);
-                                    ui.close();
-                                }
-                            });
-                        },
-                    );
-                    if all {
-                        self.entries.all(&keys);
-                    }
-                    ui.horizontal_wrapped(|ui| {
-                        if let Some(a) =
-                            actions(self.readonly, ui, pcb, self.entries.active.is_some())
-                        {
-                            action = Some(a);
-                        }
-                        if let Some(family) = rows
-                            .iter()
-                            .find(|x| Some(x.key) == self.entries.active)
-                            .and_then(|x| x.family)
-                            && ui
-                                .small_button(if self.collapsed.contains(&family) {
-                                    "Expand parts"
-                                } else {
-                                    "Collapse parts"
-                                })
-                                .clicked()
-                        {
-                            toggle = Some(family);
-                        }
-                    });
-                    if let Some(f) = toggle {
-                        if !self.collapsed.remove(&f) {
-                            self.collapsed.insert(f);
-                        }
-                        self.entries.click(f, &keys, Modifiers::NONE, false);
-                    }
-                    self.move_item(nav.take(), &keys);
-                    ui.separator();
-                    egui::ScrollArea::vertical()
-                        .id_salt("primitive_panel")
-                        .auto_shrink([false, false])
-                        .show(ui, |ui| {
-                            if let Some(id) = self.entries.active {
-                                let items = self.sync(s, id, pcb);
-                                self.primitive_panel(ui, &items, pcb, keyboard);
-                            }
-                        });
-                });
+                .show(ui, draw);
         }
         let keys = self.entries.prepare(&mut rows);
         self.move_item(nav, &keys);

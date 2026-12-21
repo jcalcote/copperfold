@@ -88,6 +88,7 @@ pub(super) use edit::{Action, save_menu};
 #[derive(Default)]
 pub(super) struct Files {
     pub storage: history::Manager,
+    pub docks: DockState,
     pub workspace: group::saved::Workspace,
     pub review: Option<Box<group::Review>>,
     pub exit_layout: Option<startup::Layout>,
@@ -1163,7 +1164,11 @@ impl DesktopApp {
                     }
                 });
                 self.free.edit_menu(ui);
-                self.free.storage_menus(ui, true);
+                ui.menu_button("View", |ui| {
+                    ui.menu_button("Panels", |ui| self.panel_entries(ui));
+                    ui.menu_button("Desktop Layouts", |ui| self.free.docks.layouts_menu(ui));
+                    ui.checkbox(&mut self.free.docks.layout.status, "Status Bar");
+                });
                 ui.menu_button("Project", |ui| {
                     self.project_documents_button(ui);
                     self.membership_buttons(ui);
@@ -1184,16 +1189,16 @@ impl DesktopApp {
                 self.open_notice = None;
             }
         }
-        egui::Panel::left("free_projects")
-            .default_size(255.)
-            .size_range(165.0..=380.0)
-            .resizable(true)
-            .show(ui, |ui| {
-                ui.heading("Projects");
-                egui::ScrollArea::vertical()
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| self.projects(ui));
+        if self.free.docks.layout.status {
+            egui::Panel::bottom("status_bar").show(ui, |ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.menu_button("Panels", |ui| self.panel_entries(ui));
+                });
             });
+        }
+        self.history_dialog(ui.ctx());
+        self.panel_frame(ui);
+        self.free.docks.save_layout_dialog(ui.ctx());
         egui::CentralPanel::default().show(ui, |ui| {
             self.document_strip(ui, None);
             self.check_placement(ui);
@@ -1389,6 +1394,8 @@ impl Files {
         open: &mut bool,
         error: &str,
     ) {
+        self.docks.load_layouts(prefs.panels.autosave);
+        self.docks.keys(ui, panel_groups::Editor::Free);
         self.standalone_storage(ui.ctx(), prefs.navigation_dim);
         nav.sync(self.views().collect(), self.active.map(Free));
         self.shortcuts(ui);
@@ -1507,11 +1514,27 @@ impl Files {
                 startup::notice(ui, error);
             }
         });
-        egui::Panel::left("free_projects")
-            .resizable(true)
-            .default_size(255.)
-            .size_range(165.0..=380.0)
-            .show(ui, |ui| {
+        if self.docks.layout.status {
+            egui::Panel::bottom("status_bar").show(ui, |ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.menu_button("Panels", |ui| {
+                        self.docks.entries(ui, panel_groups::Editor::Free)
+                    });
+                });
+            });
+        }
+        let mut docks = std::mem::take(&mut self.docks);
+        docks.owner = panel_groups::BodyOwner::free(self.active);
+        docks.show(
+            ui,
+            &prefs.panels,
+            panel_groups::Editor::Free,
+            false,
+            |ui, t, refresh| {
+                if t != PanelTab::Projects {
+                    self.history_body(ui, t, refresh);
+                    return;
+                }
                 ui.heading("Projects");
                 let group = self.workspace.row(ui, &[]);
                 if group.clicked() || group.secondary_clicked() {
@@ -1575,7 +1598,15 @@ impl Files {
                             _ => {}
                         }
                     });
-            });
+            },
+        );
+        self.docks = docks;
+        if std::mem::take(&mut self.docks.close_document)
+            && let Some(id) = self.active
+        {
+            self.close(nav, prefs, id)
+        }
+        self.docks.save_layout_dialog(ui.ctx());
         egui::CentralPanel::default().show(ui, |ui| {
             let reveal = reveal_active(ui, self.active.map(Free));
             egui::ScrollArea::horizontal()

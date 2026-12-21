@@ -391,7 +391,6 @@ impl DesktopApp {
         swap(&mut self.free, &mut next.free);
         self.documents.nav.transfer(&mut next.documents.nav, |v| v);
         next.preferences = self.preferences.clone();
-        next.show_projects = self.show_projects;
         next.sync_navigation();
         next._host.as_ref().unwrap().activate();
         swap(self, &mut next);

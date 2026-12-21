@@ -161,7 +161,7 @@ impl DesktopApp {
             self.draftsman_canvas(ui);
             return;
         }
-        if self.tab.is_design() {
+        if self.tab.is_design() && self.free.docks.layout.toolbar {
             let canvas = ui.available_rect_before_wrap();
             egui::Area::new(egui::Id::unique("active_bar"))
                 .order(egui::Order::Middle)

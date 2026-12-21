@@ -7,6 +7,7 @@ use std::{io::Write, path::PathBuf};
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub(super) struct Preferences {
+    pub panels: PanelSettings,
     pub navigation_dim: u8,
     pub recovery: eda_format::recovery::Policy,
     pub reopen_group: bool,
@@ -38,6 +39,7 @@ pub(super) struct Preferences {
 impl Default for Preferences {
     fn default() -> Self {
         Self {
+            panels: Default::default(),
             navigation_dim: 65,
             reopen_group: false,
             restore_documents: false,
@@ -438,6 +440,7 @@ impl StartupPreferences {
 
 #[derive(Default)]
 pub(super) struct PreferencesDialog {
+    desktop: layouts::Choice,
     tools: RecoveryTools,
     templates: templates::Manager,
     pub draft: Option<Preferences>,
@@ -456,6 +459,7 @@ enum PreferencePage {
     LocalHistory,
     Projects,
     View,
+    Transparency,
     Locations,
     Templates,
     General,
@@ -473,7 +477,17 @@ impl Preferences {
             PreferencePage::Backup => self.recovery.backup = Default::default(),
             PreferencePage::LocalHistory => self.recovery.history = Default::default(),
             PreferencePage::Projects => self.click_mode = defaults.click_mode,
+            PreferencePage::Transparency => self.panels.transparency_defaults(),
             PreferencePage::View => {
+                let old = self.panels.clone();
+                self.panels = PanelSettings {
+                    fade: old.fade,
+                    near: old.near,
+                    far: old.far,
+                    distance: old.distance,
+                    proximity: old.proximity,
+                    ..Default::default()
+                };
                 self.restore_documents = false;
                 self.last_tab = defaults.last_tab;
                 self.previous_close = defaults.previous_close;
@@ -549,7 +563,7 @@ impl DesktopApp {
                     ui.strong("System");
  ui.selectable_value(&mut dialog.page,PreferencePage::Navigation,"Navigation");
  ui.selectable_value(&mut dialog.page,PreferencePage::Projects,"Projects Panel");
- ui.selectable_value(&mut dialog.page,PreferencePage::View,"View");
+ ui.selectable_value(&mut dialog.page,PreferencePage::View,"View");ui.selectable_value(&mut dialog.page,PreferencePage::Transparency,"Transparency");
                     ui.selectable_value(&mut dialog.page,PreferencePage::Locations,locations_label(draft,&self.preferences));
                     ui.selectable_value(&mut dialog.page, PreferencePage::General, "General");
                     ui.selectable_value(
@@ -581,11 +595,15 @@ ui.selectable_value(&mut dialog.page,PreferencePage::LocalHistory,"Local History
  ui.heading("Projects Panel");
  ui.label("Single click");
  for (i,label) in ["Does nothing","Activates open documents / objects","Opens and shows documents / object"].iter().enumerate(){ui.radio_value(&mut draft.click_mode,i as u8,*label);}
+ }else if dialog.page==PreferencePage::Transparency{
+ draft.panels.transparency(ui);
  }else if dialog.page==PreferencePage::View{
  ui.heading("View");ui.checkbox(&mut draft.restore_documents,"Restore open documents");
  ui.checkbox(&mut draft.last_tab,"Ctrl+Tab switches to the last active document");
  ui.checkbox(&mut draft.previous_close,"Close switches to the last active document");
  ui.checkbox(&mut draft.middle_close,"Middle click closes document tab");
+ draft.panels.view(ui);
+ if let Err(e)=dialog.desktop.ui(ui,&self.free.docks.layout){dialog.error=Some(format!("{e:#}"))}
  }else if dialog.page==PreferencePage::Templates{dialog.templates.controls(ui,&mut draft.templates,&self.preferences.templates);}else if dialog.page==PreferencePage::Locations{draft.locations(ui);}else if dialog.page==PreferencePage::Colors{ui.heading("Schematic Colors");draft.palette.controls(ui);}else if dialog.page == PreferencePage::Providers {
                                 ui.heading("Mouser Electronics");
                                 let status = dialog.mouser_status.get_or_insert_with(|| match mouser_key::configured() {
@@ -696,6 +714,10 @@ ui.selectable_value(&mut dialog.page,PreferencePage::LocalHistory,"Local History
             }
             dialog.error = None;
             self.preferences = draft.clone();
+            if let Err(e) = dialog.desktop.apply(&mut self.free.docks) {
+                dialog.error = Some(format!("{e:#}"));
+                return;
+            }
             if dialog.remove_mouser_key || !dialog.new_mouser_key.trim().is_empty() {
                 let replacement = (!dialog.remove_mouser_key).then(|| dialog.new_mouser_key.trim());
                 if let Err(e) = mouser_key::change(replacement) {
@@ -715,6 +737,7 @@ ui.selectable_value(&mut dialog.page,PreferencePage::LocalHistory,"Local History
             || response.should_close()
             || ctx.input(|i| i.key_pressed(egui::Key::Escape))
         {
+            dialog.desktop = Default::default();
             dialog.draft = None;
             dialog.new_mouser_key.clear();
             dialog.remove_mouser_key = false;
@@ -1115,4 +1138,73 @@ fn restore_navigation_defaults_is_scoped_to_the_current_page() {
             ..changed
         }
     );
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub(super) struct PanelSettings {
+    pub autosave: bool,
+    pub delay: u16,
+    pub hide_delay: u16,
+    pub speed: u16,
+    pub animate: bool,
+    pub disable_fractal: bool,
+    pub hide: bool,
+    pub fade: bool,
+    pub proximity: bool,
+    pub near: u16,
+    pub far: u16,
+    pub distance: u16,
+}
+impl Default for PanelSettings {
+    fn default() -> Self {
+        Self {
+            autosave: true,
+            delay: 200,
+            hide_delay: 300,
+            speed: 120,
+            animate: true,
+            disable_fractal: false,
+            hide: false,
+            fade: false,
+            proximity: true,
+            near: 90,
+            far: 40,
+            distance: 140,
+        }
+    }
+}
+impl PanelSettings {
+    fn view(&mut self, ui: &mut egui::Ui) {
+        ui.strong("Panels");
+        ui.checkbox(&mut self.disable_fractal, "UI.DisableFractalMode");
+        ui.checkbox(&mut self.hide, "Hide floating panels when inactive");
+        ui.add(egui::Slider::new(&mut self.delay, 0..=2000).text("Popup delay (ms)"));
+        ui.add(egui::Slider::new(&mut self.hide_delay, 0..=2000).text("Hide delay (ms)"));
+        ui.checkbox(&mut self.animate, "Animate popups");
+        ui.add(egui::Slider::new(&mut self.speed, 10..=1000).text("Animation time (ms)"));
+        ui.strong("Desktop");
+        ui.checkbox(&mut self.autosave, "Autosave desktop");
+    }
+    fn transparency_defaults(&mut self) {
+        let d = Self::default();
+        (
+            self.fade,
+            self.proximity,
+            self.distance,
+            self.near,
+            self.far,
+        ) = (d.fade, d.proximity, d.distance, d.near, d.far);
+    }
+    fn transparency(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Transparency");
+        ui.checkbox(
+            &mut self.fade,
+            "Fade floating panels during interactive commands",
+        );
+        ui.add(egui::Slider::new(&mut self.far, 1..=100).text("Transparency %"));
+        ui.checkbox(&mut self.proximity, "Increase transparency near pointer");
+        ui.add(egui::Slider::new(&mut self.near, 1..=100).text("Close transparency %"));
+        ui.add(egui::Slider::new(&mut self.distance, 1..=600).text("Distance (points)"));
+    }
 }

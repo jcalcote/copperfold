@@ -23,9 +23,48 @@ pub(super) fn native_window() -> egui::ViewportBuilder {
 pub(super) fn tool<'a>(title: impl Into<String>) -> Window<'a> {
     Window::new(title.into()).constrain(true).collapsible(false)
 }
-/// Detached panels belong to the dock layout and may fold up independently.
-pub(super) fn panel<'a>(title: impl Into<String>) -> Window<'a> {
-    tool(title).collapsible(true)
+pub(super) fn panel_id(id: u64) -> egui::ViewportId {
+    egui::ViewportId::from_hash_of(("desktop panel", id))
+}
+/// Native tool viewport. The shared dock renderer owns caption movement,
+/// hit testing, close semantics and geometry for the complete tiled tree.
+pub(super) fn panel(
+    ctx: &Context,
+    id: u64,
+    title: &str,
+    bounds: [f32; 4],
+    maximized: bool,
+    opacity: f32,
+    mut body: impl FnMut(&mut Ui),
+) {
+    let [x, y, w, h] = bounds;
+    let builder = native_window()
+        .with_title(title)
+        .with_position([x, y])
+        .with_inner_size([w, h])
+        .with_min_inner_size([180., 105.])
+        .with_active(false)
+        .with_decorations(false)
+        .with_transparent(true)
+        .with_always_on_top()
+        .with_resizable(true)
+        .with_maximized(maximized)
+        .with_mouse_passthrough(opacity < 1.);
+    ctx.show_viewport_immediate(panel_id(id), builder, |root, class| {
+        if class != egui::ViewportClass::EmbeddedWindow
+            && root.input(|i| i.viewport().close_requested())
+        {
+            root.ctx()
+                .send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        }
+        root.set_opacity(opacity);
+        if opacity < 1. {
+            root.disable()
+        }
+        egui::CentralPanel::default()
+            .frame(Frame::window(root.style()).inner_margin(5))
+            .show(root, |ui| body(ui));
+    });
 }
 /// Modal tasks share the same foreground, dimming, centering and frame.
 pub(super) fn dialog(ctx: &Context, id: &'static str) -> Modal {

@@ -135,7 +135,8 @@ impl DesktopApp {
             next.free.focus = None;
         }
         next.preferences = self.preferences.clone();
-        next.show_projects = self.show_projects;
+        next.panes.vertical = self.panes.vertical;
+        next.panes.fraction = self.panes.fraction;
         self.documents
             .nav
             .transfer(&mut next.documents.nav, |v| v.rebase(old, id));
