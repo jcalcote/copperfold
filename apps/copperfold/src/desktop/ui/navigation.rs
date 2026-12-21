@@ -720,6 +720,7 @@ impl DesktopApp {
                         );
                         membership::context(&response, |ui| {
                             self.member_actions(ui, m.view);
+                            rename::buttons(ui, Some("Constraints are part of the project file."));
                         });
                     }
                 }

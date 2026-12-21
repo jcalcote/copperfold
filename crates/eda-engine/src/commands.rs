@@ -1,6 +1,6 @@
 pub mod attachments;
 mod membership;
-mod rename;
+pub mod rename;
 use crate::undo::{HistoryAction, Origin};
 use eda_model::units::parse_length;
 use eda_model::{

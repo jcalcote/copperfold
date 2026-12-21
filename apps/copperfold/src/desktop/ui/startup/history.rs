@@ -188,10 +188,10 @@ impl Layout {
         tmp.persist(path)?;
         Ok(())
     }
-    fn closed(&self, after: &Self) -> Result<()> {
+    fn closed(&self, after: &Self, renamed: Option<&Path>) -> Result<()> {
         let closed = self
             .paths()
-            .filter(|p| !after.paths().any(|q| q == *p) && local(p))
+            .filter(|p| Some(p.as_path()) != renamed && !after.paths().any(|q| q == *p) && local(p))
             .collect::<Vec<_>>();
         if closed.is_empty() {
             return Ok(());
@@ -716,6 +716,7 @@ impl eframe::App for Startup {
             .as_ref()
             .map_or_else(Vec::new, |a| a.ordered_paths());
         let files = self.files();
+        files.workspace.rename_dialog(ui.ctx());
         if let Some(as_new) = files.workspace.save.take()
             && let Err(e) = files.workspace.publish(&paths, as_new)
         {
@@ -749,7 +750,26 @@ impl eframe::App for Startup {
         } else {
             self.layout()
         };
-        if let Err(e) = exit.as_ref().unwrap_or(&before).closed(&after) {
+        let renamed = self.files().workspace.renamed.take();
+        if let Some((old, new)) = &renamed
+            && let Err(e) = (|| -> Result<()> {
+                for file in [
+                    recent_file(false)?,
+                    recent_file(true)?,
+                    Preferences::path()?.with_file_name("closed-items.json"),
+                ] {
+                    update_recent(&file, new, Some(old))?;
+                }
+                Ok(())
+            })()
+        {
+            self.feedback(format!("Renamed but unable to update recent items · {e:#}"));
+        }
+        if let Err(e) = exit
+            .as_ref()
+            .unwrap_or(&before)
+            .closed(&after, renamed.as_ref().map(|(old, _)| old.as_path()))
+        {
             let error = format!("Could not record closed items: {e}");
             if exit.is_some() {
                 rfd::MessageDialog::new()

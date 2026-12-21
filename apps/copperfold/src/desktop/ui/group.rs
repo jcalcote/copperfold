@@ -252,6 +252,7 @@ impl DesktopApp {
                 )));
                 ui.close();
             }
+            self.free.workspace.rename_menu(ui);
             self.free.workspace.menu(ui, &mut self.free.requests);
             self.group_save_button(ui);
         });
@@ -313,7 +314,9 @@ impl DesktopApp {
 
             a.naming_dialog(ctx);
             a.requirement_prompts(ctx);
-            a.rename_dialog(ctx);
+            if a.documents.rename.is_some() {
+                self.documents.rename = a.documents.rename.take();
+            }
             if self.group.raise != Some(id) {
                 a.membership_dialog(ctx);
             }

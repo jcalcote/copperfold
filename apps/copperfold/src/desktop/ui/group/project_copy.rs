@@ -255,14 +255,14 @@ impl DesktopApp {
             ui.close();
         }
     }
-    fn copy_ready(&self) -> Result<()> {
+    pub(in crate::desktop::ui) fn copy_ready(&self) -> Result<()> {
         ensure!(
             self._host.is_some(),
             "Use Save Project As in the owning window."
         );
         ensure!(
             !self.stack_ui.editing(),
-            "Apply or cancel the Layer Stack Manager draft before saving a project copy."
+            "Apply or cancel the Layer Stack Manager draft before copying or renaming."
         );
         ensure!(
             self.simulation.copy_ready(),
@@ -311,7 +311,7 @@ impl DesktopApp {
                     .pad_masks
                     .as_ref()
                     .is_some_and(pad_masks::PadMasks::pending_edit),
-            "Apply or discard pending Properties edits before saving a project copy."
+            "Apply or discard pending Properties edits before copying or renaming."
         );
         ensure!(
             !self.snapshot_busy()
@@ -347,7 +347,7 @@ impl DesktopApp {
                     .is_some_and(sheet_page::PageDraft::dirty)
                 && !self.pcb_ui.click_to_place
                 && self.pcb_ui.picker.is_none(),
-            "Finish or cancel the active edit before saving a project copy."
+            "Finish or cancel the active edit before copying or renaming."
         );
         Ok(())
     }

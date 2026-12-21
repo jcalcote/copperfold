@@ -27,6 +27,9 @@ fn planned(job: &eda_model::OutputJob, name: &str) -> Result<()> {
 /// Common no-clobber policy for standalone snapshots and member replacement.
 /// Check ancestor project claims even if a member is temporarily missing.
 pub fn fresh_destination(path: &Path) -> Result<()> {
+    check_destination(path, false)
+}
+pub(in crate::commands) fn check_destination(path: &Path, rename: bool) -> Result<()> {
     ensure!(
         path.is_absolute()
             && !path
@@ -51,7 +54,18 @@ pub fn fresh_destination(path: &Path) -> Result<()> {
         .context("Invalid name")?;
     project_io::new_path(parent, leaf)
         .context("Choose a fresh filename. Use Rename for case-only changes.")?;
-    relative(parent, leaf)?;
+    if !rename {
+        relative(parent, leaf)?;
+    } else {
+        ensure!(!reserved(leaf), "Protected name");
+    }
+    check_claims(path, None)
+}
+
+/// Before unlinking a member, only its own manifest may refer to the
+/// retiring name. Sibling projects can share both IDs and physical files.
+pub(in crate::commands) fn check_claims(path: &Path, member_owner: Option<&Path>) -> Result<()> {
+    let parent = path.parent().context("Missing folder")?;
     for dir in parent.ancestors() {
         ensure!(
             !dir.file_name()
@@ -74,9 +88,10 @@ pub fn fresh_destination(path: &Path) -> Result<()> {
             .replace('\\', "/");
         for entry in fs::read_dir(dir)? {
             let project = entry?.path();
-            if !project
-                .extension()
-                .is_some_and(|s| s.eq_ignore_ascii_case("edaproj"))
+            if member_owner == Some(project.as_path())
+                || !project
+                    .extension()
+                    .is_some_and(|s| s.eq_ignore_ascii_case("edaproj"))
             {
                 continue;
             }
@@ -88,7 +103,7 @@ pub fn fresh_destination(path: &Path) -> Result<()> {
                     .map(|d| &d.path)
                     .chain(m.attachments.values())
                     .any(|p| key(p) == key(&name)),
-                "Path owned by {}",
+                "Path owned by {} · resolve its reference to {name} first",
                 project.display()
             );
             for doc in m

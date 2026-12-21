@@ -72,6 +72,7 @@ mod designators;
 mod documents;
 mod membership;
 mod navigation;
+mod rename;
 use navigation::EditorView;
 mod footprint_batch;
 mod guided;
@@ -2408,12 +2409,6 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                         self.show_owner();
                     }
                 });
-                ui.menu_button("History & Version Control", |ui| {
-                    self.git.menu(ui);
-                    if ui.should_close() {
-                        self.show_owner();
-                    }
-                });
                 if ui.button("Validate Project").clicked() {
                     self.check(Operation::ErcRun);
                     ui.close();
@@ -2429,6 +2424,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                 }
                 self.project_close_menu(ui);
                 self.copy_button(ui, true);
+                self.rename_menu(ui, None);
                 if ui.button("Save Project").clicked() {
                     self.request(Operation::SaveDocument {
                         document_id: project_id,

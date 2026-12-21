@@ -516,6 +516,9 @@ pub(super) fn remember_project(manifest: &Path, closed: bool) -> Result<()> {
     remember_at(&recent_file(closed)?, manifest)
 }
 fn remember_at(path: &Path, manifest: &Path) -> Result<()> {
+    update_recent(path, manifest, None)
+}
+fn update_recent(path: &Path, manifest: &Path, previous: Option<&Path>) -> Result<()> {
     let dir = path.parent().context("Missing preferences directory")?;
     std::fs::create_dir_all(dir)?;
     let lock = std::fs::OpenOptions::new()
@@ -526,6 +529,12 @@ fn remember_at(path: &Path, manifest: &Path) -> Result<()> {
         .open(path.with_extension("lock"))?;
     lock.lock()?;
     let mut recent = read_recent(path)?;
+    if let Some(old) = previous {
+        if !recent.iter().any(|p| p == old) {
+            return Ok(());
+        }
+        recent.retain(|p| p != old);
+    }
     recent.retain(|p| p != manifest);
     recent.insert(0, manifest.to_owned());
     recent.truncate(512);
@@ -1230,6 +1239,7 @@ impl Startup {
                 ui.heading("Projects");
                 let group = self.files.workspace.row(ui, &[]);
                 group.context_menu(|ui| {
+                    self.files.workspace.rename_menu(ui);
                     self.files.workspace.menu(ui, &mut self.files.requests);
                     if ui.button("Save All").clicked() {
                         if self.files.workspace.dirty(&[]) {

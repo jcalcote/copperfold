@@ -476,3 +476,76 @@ fn another_jobs_complete_stack_cannot_supply_missing_inner() {
     assert!(result.err().unwrap().to_string().contains("inner foil"));
     assert!(!dest.exists());
 }
+
+#[test]
+fn rename_chain_tracks_unique_original_after_restart() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path();
+    let old = setup(root);
+    let mut e = Engine::new(load_project(&old).unwrap());
+    let base = run(&old, &mut e, Action::Commit("base".into())).status.head;
+    fs::write(root.join("Other.edagroup"), "group").unwrap();
+    fs::write(root.join("note"), "unrelated").unwrap();
+    git(root, &["add", "note"]);
+    let id = e.snapshot().pcb.id;
+    e.rename_document(&old, id, "Final").unwrap();
+    let p = root.join("Final.edaproj");
+    let temp = root.join("Middle.edaproj");
+    fs::rename(old, &temp).unwrap();
+    fs::rename(temp, &p).unwrap();
+    let mut restarted = Engine::new(load_project(&p).unwrap());
+    let r = Repo::new(&p);
+    let status = r.status(restarted.snapshot()).unwrap();
+    assert_eq!(status.files.len(), 4, "{:?}", status.files);
+    assert!(status.files.contains_key("Power IO.edaproj"));
+    assert!(status.files.contains_key("power_io.edapcb"));
+    assert!(status.files.contains_key("Final.edaproj"));
+    assert!(status.files.contains_key("Final.edapcb"));
+    assert_eq!(git(root, &["diff", "--cached", "--name-only"]), "note");
+    run(&p, &mut restarted, Action::Commit("Rename files".into()));
+    assert_eq!(git(root, &["diff", "--cached", "--name-only"]), "note");
+    assert_eq!(
+        git(root, &["ls-tree", "--name-only", "HEAD"])
+            .lines()
+            .filter(|n| n.ends_with(".edaproj"))
+            .collect::<Vec<_>>(),
+        vec!["Final.edaproj"]
+    );
+    assert!(
+        run(&p, &mut restarted, Action::Compare(base))
+            .comparison
+            .is_some()
+    );
+}
+
+#[test]
+fn rename_refuses_missing_folded_index_paths_and_allows_own_case_change() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path();
+    let p = setup(root);
+    let mut e = Engine::new(load_project(&p).unwrap());
+    let id = e.snapshot().schematic.id;
+    let missing = ["Missing.edasch", "Adopt.edasim"];
+    for path in missing {
+        fs::write(root.join(path), "other").unwrap();
+    }
+    git(root, &["add", "--", missing[0], missing[1]]);
+    git(root, &["commit", "-m", "Unrelated files"]);
+    run(&p, &mut e, Action::Commit("Design".into()));
+    for path in missing {
+        fs::remove_file(root.join(path)).unwrap();
+    }
+    git(root, &["config", "core.ignorecase", "true"]);
+    let before = git(root, &["status", "--porcelain"]);
+    assert!(e.rename_document(&p, id, "missing").is_err());
+    assert!(e.rename_document(&p, id, "POWER_IO").is_err());
+    assert!(
+        Repo::new(&p)
+            .check_destination("adopt.edasim", None)
+            .is_err()
+    );
+    assert_eq!(git(root, &["status", "--porcelain"]), before);
+    git(root, &["config", "core.ignorecase", "false"]);
+    e.rename_document(&p, id, "POWER_IO").unwrap();
+    assert!(root.join("POWER_IO.edasch").is_file());
+}

@@ -1028,3 +1028,11 @@ fn project_copy_checks_plotted_waveforms_before_saving() {
     d.invalidate();
     assert!(!d.copy_ready());
 }
+
+impl Dashboard {
+    pub(super) fn renamed_project(&mut self, old: &std::path::Path, new: &std::path::Path) {
+        if self.file == old.with_extension("edasim") {
+            self.file = new.with_extension("edasim");
+        }
+    }
+}

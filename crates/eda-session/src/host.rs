@@ -18,7 +18,10 @@ pub enum HostError {
     Io(#[from] io::Error),
 }
 
+mod rename;
+pub use rename::Reviewed;
 pub struct Host {
+    owner: Arc<Mutex<ProjectOwner>>,
     pub record: OwnerRecord,
     pub engine: Arc<Mutex<eda_engine::Engine>>,
     disk: Arc<Disk>,
@@ -117,6 +120,8 @@ impl Host {
         let stop = Arc::new(AtomicBool::new(false));
         let ready = std::sync::mpsc::sync_channel(1);
         let stop_thread = stop.clone();
+        let guard = Arc::new(Mutex::new(owner));
+        let owner = guard.clone();
         let worker = thread::spawn(move || {
             let result = serve(owner, live, gate, stop_thread, &ready.0);
             if let Err(error) = result {
@@ -128,6 +133,7 @@ impl Host {
             .recv()
             .map_err(|_| io::Error::other("session listener failed"))??;
         Ok(Self {
+            owner: guard,
             record,
             engine,
             disk,
@@ -158,6 +164,7 @@ struct Disk {
 }
 impl Disk {
     fn review_intent(&self, path: &Path, save: &[eda_model::Id]) -> Result<bool, String> {
+        eda_engine::commands::rename::check_intent(path).map_err(|e| e.to_string())?;
         let journal = path.with_file_name(".eda/save-all.intent");
         let recorded = self.interrupted.lock().unwrap();
         if let Some(bytes) = recorded.as_ref()
@@ -268,13 +275,14 @@ impl Disk {
     }
 }
 fn serve(
-    owner: ProjectOwner,
+    owner: Arc<Mutex<ProjectOwner>>,
     disk: Arc<Disk>,
     accepting: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
     ready: &std::sync::mpsc::SyncSender<io::Result<()>>,
 ) -> io::Result<()> {
-    let name = socket_name(&owner.record.endpoint)?;
+    let endpoint = owner.lock().unwrap().record.endpoint.clone();
+    let name = socket_name(&endpoint)?;
     let listener = match ListenerOptions::new().name(name).create_sync() {
         Ok(listener) => {
             let _ = ready.send(Ok(()));
@@ -296,9 +304,8 @@ fn serve(
         let gate = accepting.clone();
         let disk = disk.clone();
         let release = release.clone();
-        let owner_engine = owner.engine.clone();
-        let owner_record = owner.record.clone();
-        let manifest_path = owner.manifest_path().to_path_buf();
+        let owner_engine = owner.lock().unwrap().engine.clone();
+        let owner_record = owner.clone();
         thread::spawn(move || {
             #[cfg(unix)]
             {
@@ -321,7 +328,6 @@ fn serve(
                 &owner_record,
                 &owner_engine,
                 &gate,
-                &manifest_path,
                 &disk,
                 &release,
                 request,
@@ -336,10 +342,9 @@ fn serve(
 }
 
 fn dispatch(
-    record: &OwnerRecord,
+    live: &Mutex<ProjectOwner>,
     engine: &Mutex<eda_engine::Engine>,
     accepting: &AtomicBool,
-    manifest_path: &Path,
     disk: &Disk,
     review: &Mutex<Review>,
     mut request: Request,
@@ -347,6 +352,8 @@ fn dispatch(
     let owner = engine;
     let mut engine = engine.lock().expect("engine mutex poisoned");
     let revision = engine.revision();
+    let record = live.lock().unwrap().record.clone();
+    let manifest_path = record.manifest_path.as_path();
     if request.project_id != record.project_id
         || request.session_id != record.session_id
         || request.token != record.token
@@ -355,7 +362,7 @@ fn dispatch(
             request.request_id,
             revision,
             "WrongOwner",
-            "owner handshake failed",
+            "Owner changed. Reopen the renamed project and reconnect.",
         );
     }
     if !accepting.load(Ordering::Acquire)
@@ -370,6 +377,14 @@ fn dispatch(
             "SessionUnavailable",
             "Project is opening or closing. Reopen the intended project and reconnect.",
         );
+    }
+    if let Err(e) = eda_engine::commands::rename::check_intent(manifest_path)
+        && !matches!(
+            request.operation,
+            Operation::Snapshot | Operation::DocumentStatus | Operation::EditorDocuments
+        )
+    {
+        return Response::error(request.request_id, revision, "Recovery", e.to_string());
     }
     if let Operation::SaveDependencies { documents } = &request.operation {
         return Response::ok(
@@ -829,6 +844,83 @@ fn dispatch(
             "ExternalChange",
             "Project files changed on disk. Preserve your edits and compare in History & Version Control before saving.",
         );
+    }
+    if let Operation::RenameDocument {
+        document_id,
+        stem,
+        expected_revision,
+    } = request.operation
+    {
+        let result = (|| -> anyhow::Result<_> {
+            anyhow::ensure!(
+                expected_revision == revision,
+                "Project changed. Reopen Rename."
+            );
+            let saved = engine.saved_snapshot().clone();
+            let doc = saved
+                .manifest
+                .documents
+                .iter()
+                .find(|d| d.id == document_id)
+                .ok_or_else(|| anyhow::anyhow!("Save the new document first"))?;
+            let source = manifest_path.with_file_name(&doc.path);
+            let target = source.with_file_name(format!(
+                "{}.{}",
+                stem,
+                source.extension().unwrap_or_default().to_string_lossy()
+            ));
+            let _reservation = crate::lease::Lease::destination(&source, &target)?;
+            let (mut warning, publication) = engine.rename_checked(
+                manifest_path,
+                document_id,
+                &stem,
+                || {
+                    live.lock().unwrap().verify()?;
+                    anyhow::ensure!(
+                        disk.current(manifest_path, &saved),
+                        "Project changed on disk"
+                    );
+                    Ok(())
+                },
+                || live.lock().unwrap().verify(),
+            )?;
+            if let Some(publication) = publication {
+                disk.stamp.lock().unwrap().clear();
+                let adopt = (|| -> anyhow::Result<()> {
+                    let next = crate::lease::Lease::member(&target)?;
+                    let held = disk.members.lock().unwrap();
+                    anyhow::ensure!(
+                        held.iter()
+                            .any(|m| m.path == source && m.identity == next.identity),
+                        "Source identity changed during rename"
+                    );
+                    drop(held);
+                    disk.adopt_snapshot(manifest_path, &engine, vec![next], publication)
+                })();
+                if let Err(e) = adopt {
+                    warning = Some(format!(
+                        "Renamed {} to {}. Preserve changes and reopen for review · {e:#} {}",
+                        source.display(),
+                        target.display(),
+                        warning.unwrap_or_default()
+                    ));
+                }
+            }
+            Ok(warning)
+        })();
+        return match result {
+            Ok(warning) => Response::ok(
+                request.request_id,
+                engine.revision(),
+                serde_json::json!({"warning":warning}),
+            ),
+            Err(e) => Response::error(
+                request.request_id,
+                revision,
+                "RenameFailed",
+                format!("{e:#}"),
+            ),
+        };
     }
     let snapshot = match &request.operation {
         Operation::SaveSnapshot {
@@ -1577,30 +1669,7 @@ fn dispatch_editor(
                 }
             }
         }
-        Operation::RenameDocument {
-            document_id,
-            stem,
-            expected_revision,
-        } => {
-            if revision != expected_revision {
-                return Response::error(
-                    request.request_id,
-                    revision,
-                    "StaleRevision",
-                    "Project changed. Reopen Rename.",
-                );
-            }
-            match engine.rename_document(manifest_path, document_id, &stem) {
-                Ok(warning) => Response::ok(
-                    request.request_id,
-                    engine.revision(),
-                    serde_json::json!({"warning":warning}),
-                ),
-                Err(e) => {
-                    Response::error(request.request_id, revision, "RenameFailed", e.to_string())
-                }
-            }
-        }
+        Operation::RenameDocument { .. } => unreachable!(),
         Operation::SaveAll => {
             let dirty: Vec<_> = engine.dirty_documents().iter().copied().collect();
             match publish(engine.snapshot(), &dirty) {

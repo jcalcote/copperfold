@@ -27,6 +27,9 @@ impl Repo<'_> {
             .file_name()
             .and_then(|n| n.to_str())
             .context("Missing project name")?;
+        self.load_tree(commit, dir, name)
+    }
+    fn load_tree(&self, commit: &str, dir: &Path, name: &str) -> Result<ProjectState> {
         let bytes = self.blob(commit, name)?;
         let manifest = eda_format::manifest::parse_project(std::str::from_utf8(&bytes)?)?;
         fs::create_dir_all(dir)?;
@@ -41,7 +44,11 @@ impl Repo<'_> {
     }
     fn read_revision(&self, id: &str, state: &ProjectState) -> Result<ProjectState> {
         let tmp = tempfile::tempdir()?;
-        let target = self.materialize(id, tmp.path())?;
+        oid(id)?;
+        let (name, _) = self
+            .manifest_at(id, state)?
+            .context("Cannot find this project in the selected revision")?;
+        let target = self.load_tree(id, tmp.path(), &name)?;
         ensure!(
             target.manifest.id == state.manifest.id,
             "Revision belongs to another project"

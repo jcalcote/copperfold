@@ -66,6 +66,7 @@ impl Saved {
             "Choose a local .edagroup file"
         );
         let path = path.canonicalize()?;
+        eda_engine::commands::rename::check_group(&path)?;
         let stamp = Stamp::read(&path)?;
         let list: List = serde_json::from_slice(&stamp.1).context("Invalid project group")?;
         ensure!(
@@ -104,7 +105,11 @@ impl Saved {
         })
     }
 
-    pub(super) fn write(path: &Path, members: &[PathBuf], previous: Option<&Self>) -> Result<Self> {
+    pub(in crate::desktop::ui) fn write(
+        path: &Path,
+        members: &[PathBuf],
+        previous: Option<&Self>,
+    ) -> Result<Self> {
         ensure!(
             local(path) && group_path(path) && !path.is_symlink(),
             "Choose a local .edagroup file"
@@ -115,6 +120,7 @@ impl Saved {
             !parent.metadata()?.permissions().readonly(),
             "Read-only folder"
         );
+        eda_engine::commands::rename::check_group(&path)?;
         let _writer = free::Lease::acquire(&path, true)?;
         let check = || -> Result<()> {
             if let Some(old) = previous {
@@ -172,6 +178,8 @@ impl Saved {
 
 #[derive(Default)]
 pub(in crate::desktop::ui) struct Workspace {
+    pub rename: Option<rename::Dialog>,
+    pub renamed: Option<(PathBuf, PathBuf)>,
     pub saved: Option<Saved>,
     pub focused: bool,
     pub recent: bool,

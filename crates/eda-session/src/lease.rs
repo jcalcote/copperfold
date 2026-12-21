@@ -137,6 +137,15 @@ impl Lease {
     }
     pub fn acquire(path: &Path, write: bool) -> Result<Self> {
         let path = normalized(path);
+        if write
+            && !path
+                .extension()
+                .is_some_and(|s| s.eq_ignore_ascii_case("edagroup"))
+        {
+            for dir in path.ancestors().skip(1) {
+                eda_engine::commands::rename::check_folder(dir)?;
+            }
+        }
         let mut locks = vec![lock(("path", &path), write)?];
         let identity = if path.try_exists()? {
             ensure!(path.is_file(), "Expected a regular file");
@@ -255,4 +264,20 @@ fn final_lease_unlocks_path_and_identity_despite_inherited_descriptors() -> Resu
     })?;
     fs::remove_dir_all(root)?;
     Ok(())
+}
+
+impl Lease {
+    // The source already protects the physical identity. Reserve a distinct
+    // destination name before installation, including on case-sensitive disks.
+    pub fn destination(source: &Path, target: &Path) -> Result<Option<Self>> {
+        ensure!(
+            source.parent() == target.parent(),
+            "Rename within one folder only"
+        );
+        if normalized(source) == normalized(target) {
+            return Ok(None);
+        }
+        ensure!(!target.try_exists()?, "Destination occupied");
+        Ok(Some(Self::member(target)?))
+    }
 }

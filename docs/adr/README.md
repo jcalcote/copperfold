@@ -114,3 +114,4 @@ Each dated ADR records a decision, its reason, consequences, and the specificati
 | [0108](0108-save-review.md) | Review linked changes before saving or closing. |
 | [0109](0109-member-copy.md) | Replace a document link or save an independent copy. |
 | [0110](0110-save-project-as.md) | Open an independent project copy while retaining other live owners and group edits. |
+| [0111](0111-rename-ownership.md) | Preserve the open design through project, document and group renames. |

@@ -1952,3 +1952,10 @@ Linux X11 · [Altium references and derived wizard journey](cm5-import.md) · [d
 
 - **Design result.** Reopened five independent working copies with original folders offline. Compared hierarchy pin groups, all seven document types, RC simulation deck, ERC, DRC, ECO and fabrication output payloads. Only the owner IDs, session IDs and corresponding report hash changed in the routed export.
 - **Interaction.** File and inactive project context Save Project As, sibling folder and dependency preview, stale input rejection, scoped save, Escape, active copy and separate Save Project Group. Copperfold requires a self-contained folder and new identity. Project Packager archives remain a separate PRJ-002 gap. R03 must fix an expanded horizontal scrollbar intercepting clicks over document tabs. Other platforms unverified.
+
+### 2026-12-21 · W01 PRJ-001 · Rename and combined save workflows
+
+[Altium Document Renaming](https://www.altium.com/documentation/altium-designer/managing-project-documents) and [Saving](https://www.altium.com/documentation/altium-designer/saving-projects-documents), checked 2026-12-21. [Contract](retro-02-save.md) and [evidence](../verification/retro-02-save.md). Linux X11 with disposable projects.
+
+- **Design result.** Renamed a closed PCB, hierarchical child, nested sheet, project twice, inactive simulation project and named group. Compared member bytes and IDs, compiled pin groups, RC deck, saved versus pending membership and scoped Git checkout. Reopened the group. Verified interrupted-state refusal with surviving manifest names.
+- **Interaction.** Used direct Projects Rename and History & Version Control → Rename, selected stem, invalid extension then corrected name and Enter. Edited J1 through MCP, renamed its sheet, undid, renamed project, redid, saved and verified the value. Verified the combined submenu after fixing a duplicate. Storage Manager F2 belongs to R02e H3 and child symbol actions to R07a. Native Windows and macOS, every alternate entry per member type and licensed comparisons unverified.

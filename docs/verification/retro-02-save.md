@@ -123,3 +123,31 @@ Linux X11 stack retest. Opened the board in Twin2, Design → Layer Stack Manage
 Final C7 X11 exercise on a synthetic project attachment named credentials.json containing only {}. Save Project As identified the offending path, explained removal and did not open the copy chooser. This is a filename check, not a content scanner. The Layer Stack Manager must be applied or canceled while open.
 
 C3/C6/C7 independently fixed on 0fb3c956. All 22 isolated checks passed, including clean editors, saved plot selection, pending stack and waveform edits, ordinary guide and sensitive-name refusals in both dependency roles. Final Linux workspace gates with extra projects passed, 952 tests passed, 20 ignored. Locked build, formatting, warnings-denied Clippy, MCP and desktop smokes, parity dashboard and Windows GNU compile check passed. Native macOS and Windows, unexercised alternative routes and process-level races beyond injected tests remain unverified.
+
+## D · Projects Rename
+
+Design reviewed 2026-12-21 on b02eabc. Independent review of 493fef50 against public Document Renaming, dialog screenshot, Git, Opening Projects, hierarchical design, shortcuts and Storage Manager identified six omissions. Independent recheck approved [044cf9a2](../specs/retro-02-save.md). Dispositions below concern design only. Implementation and integration checks remain open.
+
+- Blocking. A second writer during project handoff or ambiguous restart could lose edits. Fixed in N6 with continuous ownership, stale endpoint and fault checks.
+- Blocking. Cleanup after manifest failure could remove another file. Fixed in N7 including replacement before rollback and changed hard links.
+- Major. Git could lose the original manifest deletion after multiple renames. Fixed in N8 with restart and scoped checkout checks.
+- Major. A copied project could update the wrong saved reference or adopt a different simulation setup. Fixed in N9 with divergent live and saved membership tests.
+- Major. Inline F2 in Storage Manager omitted. Fixed in N5 and carried to required R02e H3. Separate R07a still covers sheet symbol actions.
+- Major. Logical editor titles could trigger physical extraction. Fixed in N5 with legacy and virtual target tests.
+
+Linux X11 architect exercise on disposable fixtures. Initial active project context showed two History & Version Control menus. Consolidated before review. On the rebuilt binary I found one submenu containing both Rename and Git actions.
+
+- With duplicate Power IO copies edited A's J1 through attached MCP, renamed its schematic through History & Version Control, checked the session ID and unsaved value, used Ctrl+Z, renamed the project, used Ctrl+Y and Ctrl+S. J1 returned to Shifted and the new path became clean. Dropped C and renamed group Two to Pending. A and B stayed on disk until Save Group added C. Other project files matched original hashes.
+- Opened five owners with 28 native members from an isolated Git repository. Changed case on Copy1's closed PCB without opening it. Renamed Copy1 to First. Pasting Second.edaproj showed a protected extension error. Correcting to Second worked. Renamed closed Multi/IO.edasch to Channel. Compiled pin groups, unchanged member bytes, all IDs, group paths and Git index matched expected state. Renamed Orig.edagroup to BoardGroup and restarted. The project title remained Copy1.
+- History & Version Control → Commit displayed exactly four project paths after restart. Local commit in the disposable repository preserved unrelated staged external.txt and left Multi and group changes outside the commit. A fresh clone contained only Second.edaproj for Copy1 and compiled to the original routed pin groups.
+- Renamed inactive Amplified to Passive. Passive.edasim moved with the project and sim-verify returned the original RC deck byte for byte. Renamed the open nested Retained sheet to NestedSheet under the same directory.
+
+Implementation review on 34e29e8d required corrections despite 958 passing workspace tests. Linux reviewer reproduced all three major issues via Projects on isolated Git copies.
+
+1. D-I1 N4/N8. A missing tracked Missing.edasch did not block missing.edasch on a case-folding Git index. Git omitted the new member.
+2. D-I2 N3/N9. With no original setup a missing tracked adopt.edasim could later become the renamed project's default unexpectedly.
+3. D-I3 N2/N4. Renaming a closed PCB also referenced by a neighboring manifest broke that project on reopen.
+
+On revised 4db09c0d simulated interrupted states by placing a durable rename marker in seven fresh RC copies, with varying old and new setup and manifest links, old or updated group reference and partial old-name retirement. All eleven attempts to open a surviving manifest via CLI refused with the interrupted paths and retained the marker. This tests restart against prepared disk states. It does not simulate a hardware power failure, verify every OS sync error or restore unsaved edits after process death.
+
+D-I1 through D-I3 fixed and independently rechecked on 4db09c0d. All three original reproductions refused safely in the Linux UI with byte-identical project files and index. Removing the shared reference allowed retry. Both projects reopened. Reviewer ran 17 matching tests on five fixture copies. Builder isolated competing scratch repositories after two initial Git test failures. Final locked workspace build, fmt, all-target Clippy with warnings denied, workspace tests (961 passed, 20 ignored), MCP and desktop smoke, parity and Windows GNU compile check passed. No native Windows or macOS test. Interaction evidence is limited to the listed routes. Recovery, Storage Manager and separate child actions remain open.

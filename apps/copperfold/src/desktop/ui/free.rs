@@ -1504,6 +1504,7 @@ impl Files {
                     self.focus = None;
                 }
                 group.context_menu(|ui| {
+                    self.workspace.rename_menu(ui);
                     self.workspace.menu(ui, &mut self.requests);
                     if ui.button("Add Existing Project…").clicked() {
                         *open = true;

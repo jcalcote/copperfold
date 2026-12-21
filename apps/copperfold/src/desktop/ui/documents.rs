@@ -1,15 +1,6 @@
 use super::*;
 use crate::desktop::surface;
 
-struct Rename {
-    tab: Tab,
-    revision: ProjectRevision,
-    stem: String,
-    suffix: String,
-    focus: bool,
-    error: String,
-}
-
 struct DefaultRecovery {
     pcb: bool,
     job: bool,
@@ -26,7 +17,7 @@ pub(super) struct Documents {
     naming: Option<Naming>,
     pub coupled_job: Option<Id>,
     pub pending: std::collections::BTreeMap<Id, bool>,
-    rename: Option<Rename>,
+    pub(super) rename: Option<rename::Dialog>,
     pub full_schematic: Option<eda_model::Schematic>,
     pub hierarchy: super::hierarchy::HierarchyUi,
     pub tabs: Vec<Tab>,
@@ -146,132 +137,8 @@ impl DesktopApp {
             if self.documents.tabs.contains(&tab) {
                 self.snapshot_menu(ui, tab);
             }
-            let mut rename = !self.unnamed(tab) && ui.button("Rename…").clicked();
-            ui.menu_button("History & Version Control", |ui| {
-                if !self.unnamed(tab) && !matches!(tab, Tab::Drawing(_)) {
-                    rename |= ui.button("Rename…").clicked();
-                }
-                self.git.menu(ui);
-            });
-            if rename {
-                ui.close();
-                if self.flush_drawing()
-                    && let Some(revision) = self.revision
-                {
-                    let name = self.document_name(tab);
-                    let name = file_name(&name);
-                    let (stem, suffix) = if let Some((stem, ext)) = name.rsplit_once('.') {
-                        (stem.to_owned(), format!(".{ext}"))
-                    } else {
-                        return;
-                    };
-                    self.documents.rename = Some(Rename {
-                        tab,
-                        revision,
-                        stem,
-                        suffix,
-                        focus: true,
-                        error: String::new(),
-                    });
-                }
-            }
+            self.rename_menu(ui, Some(tab));
         });
-    }
-
-    pub(super) fn rename_dialog(&mut self, ctx: &egui::Context) {
-        let Some(mut edit) = self.documents.rename.take() else {
-            return;
-        };
-        let mut cancel = false;
-        let mut ok = false;
-        let response = surface::dialog(ctx, "rename document").show(ctx, |ui| {
-            ui.heading("Rename");
-            ui.label(self.document_name(edit.tab));
-            ui.horizontal(|ui| {
-                let field = ui.text_edit_singleline(&mut edit.stem);
-                if edit.focus {
-                    field.request_focus();
-                    if let Some(mut state) = egui::TextEdit::load_state(ctx, field.id) {
-                        state
-                            .cursor
-                            .set_char_range(Some(egui::text::CCursorRange::two(
-                                egui::text::CCursor::new(0),
-                                egui::text::CCursor::new(edit.stem.chars().count()),
-                            )));
-                        state.store(ctx, field.id);
-                    }
-                    edit.focus = false;
-                }
-                ui.label(&edit.suffix);
-            });
-            ui.small("Renames the file on disk and updates the project immediately.");
-            if !edit.error.is_empty() {
-                ui.colored_label(ui.visuals().error_fg_color, &edit.error);
-            }
-            ui.horizontal(|ui| {
-                ok = ui.button("OK").clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter));
-                cancel = ui.button("Cancel").clicked();
-            });
-        });
-        if cancel || response.should_close() {
-            return;
-        }
-        if ok {
-            match self.apply_rename(&edit) {
-                Ok(()) => return,
-                Err(e) => edit.error = e.to_string(),
-            }
-        }
-        self.documents.rename = Some(edit);
-    }
-
-    fn apply_rename(&mut self, edit: &Rename) -> anyhow::Result<()> {
-        anyhow::ensure!(
-            self.revision == Some(edit.revision),
-            "Project changed. Reopen Rename."
-        );
-        let name = format!("{}{}", edit.stem, edit.suffix);
-        if file_name(&self.document_name(edit.tab)) == name {
-            return Ok(());
-        }
-        anyhow::ensure!(!edit.stem.trim().is_empty(), "Enter a name");
-        {
-            if let Tab::Drawing(id) = edit.tab
-                && let Some(i) = self.drawing_index(id)
-                && let Some(s) = &self.state
-                && s.drawings.is_empty()
-            {
-                let book = eda_engine::publishing::Book::read(s)?;
-                anyhow::ensure!(
-                    book.documents.get(i).is_some()
-                        && self.execute_result(Command::SetDocumentation {
-                            book: serde_json::json!(book)
-                        }),
-                    "{}",
-                    self.status
-                );
-            }
-            let document_id = self
-                .document_id(edit.tab)
-                .ok_or_else(|| anyhow::anyhow!("Document missing"))?;
-            let expected_revision = self.revision.unwrap_or(edit.revision);
-            let stem = edit.stem.clone();
-            let response = self.client.request(Operation::RenameDocument {
-                document_id,
-                expected_revision,
-                stem,
-            })?;
-            if let Some(message) = response.error_message {
-                anyhow::bail!(message);
-            }
-            self.git.refresh = true;
-            self.refresh();
-            self.status = response
-                .result
-                .and_then(|r| r["warning"].as_str().map(String::from))
-                .unwrap_or_else(|| format!("Renamed to {name}"));
-        }
-        Ok(())
     }
 
     pub(super) fn save_tab(&mut self, tab: Tab) {

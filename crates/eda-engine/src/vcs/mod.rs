@@ -182,7 +182,47 @@ impl<'a> Repo<'a> {
     pub fn exists(&self) -> bool {
         self.dir.ancestors().any(|p| p.join(".git").exists())
     }
-    pub(crate) fn check_rename(&self, old: &str, new: &str) -> Result<()> {
+    /// Literal pathspecs do not fold case in the index, even with
+    /// core.ignorecase. Check the directory listing, including deleted
+    /// working files and paths removed or renamed in the index.
+    pub fn check_destination(&self, new: &str, source: Option<&str>) -> Result<()> {
+        if !self.exists() {
+            return Ok(());
+        }
+        safe(new)?;
+        let folded = self
+            .git(&["config", "--bool", "core.ignorecase"])
+            .as_deref()
+            .ok()
+            == Some("true");
+        ensure!(
+            !folded || !source.is_some_and(|old| old.eq_ignore_ascii_case(new)),
+            "This Git repository ignores case. Rename through a distinct name and commit each step."
+        );
+        for listing in [
+            self.raw(&["ls-files", "-z", "--", "."])?,
+            self.raw(&[
+                "diff",
+                "--cached",
+                "--no-renames",
+                "--relative",
+                "--name-only",
+                "-z",
+                "--",
+                ".",
+            ])?,
+        ] {
+            for entry in listing.split(|b| *b == 0) {
+                let own = source.is_some_and(|old| old.as_bytes() == entry && old != new);
+                ensure!(
+                    own || !entry.eq_ignore_ascii_case(new.as_bytes()),
+                    "Destination {new} already tracked or staged by Git. Restore or commit its deletion first."
+                );
+            }
+        }
+        Ok(())
+    }
+    pub fn check_rename(&self, old: &str, new: &str) -> Result<()> {
         if !self.exists() {
             return Ok(());
         }
@@ -208,16 +248,10 @@ impl<'a> Repo<'a> {
             .is_empty(),
             "Commit or unstage pending changes to these files before renaming"
         );
-        if !self.git(&["ls-files", "-z", "--", old])?.is_empty() {
-            ensure!(
-                !old.eq_ignore_ascii_case(new)
-                    || self
-                        .git(&["config", "--bool", "core.ignorecase"])
-                        .as_deref()
-                        .ok()
-                        != Some("true"),
-                "This Git repository ignores case. Rename through a distinct name and commit each step."
-            );
+        self.check_destination(new, Some(old))?;
+        if !self.git(&["ls-files", "-z", "--", old])?.is_empty()
+            || self.raw(&["check-ignore", "--", old])?.is_empty()
+        {
             ensure!(
                 self.raw(&["check-ignore", "--", new])?.is_empty(),
                 "Git ignores the new filename"
@@ -247,22 +281,74 @@ impl<'a> Repo<'a> {
         self.git(&["rev-parse", "--verify", "HEAD"])
             .unwrap_or_default()
     }
+    // HEAD still names the original manifest after any number of unstaged
+    // moves. Only a unique, missing predecessor may enter commit scope.
+    fn original(&self, state: &ProjectState) -> Result<Option<(String, eda_model::Manifest)>> {
+        if self.head().is_empty() {
+            return Ok(None);
+        }
+        let found = self.manifest_at("HEAD", state)?;
+        if let Some((name, _)) = &found {
+            ensure!(
+                self.path.file_name() == Some(std::ffi::OsStr::new(name))
+                    || !self.dir.join(name).try_exists()?,
+                "Ambiguous Git manifest lineage · another file exists at {name}"
+            );
+        }
+        Ok(found)
+    }
+    fn manifest_at(
+        &self,
+        commit: &str,
+        state: &ProjectState,
+    ) -> Result<Option<(String, eda_model::Manifest)>> {
+        let mut found = None;
+        for name in self
+            .git(&["ls-tree", "--name-only", "-z", commit, "--", "."])?
+            .split_terminator('\0')
+            .filter(|n| n.to_ascii_lowercase().ends_with(".edaproj") && !n.contains('/'))
+        {
+            safe(name)?;
+            let Ok(text) = self
+                .blob(commit, name)
+                .and_then(|b| Ok(String::from_utf8(b)?))
+            else {
+                continue;
+            };
+            let Ok(m) = eda_format::manifest::parse_project(&text) else {
+                continue;
+            };
+            if m.id != state.manifest.id {
+                continue;
+            }
+            ensure!(
+                found.is_none(),
+                "Ambiguous Git manifest lineage · resolve duplicate project IDs before committing or renaming"
+            );
+            found = Some((name.to_owned(), m));
+        }
+        Ok(found)
+    }
+    pub fn check_lineage(&self, state: &ProjectState) -> Result<()> {
+        if self.exists()
+            && let Some((original, _)) = self.original(state)?
+        {
+            ensure!(
+                self.git(&["diff", "--cached", "--name-only", "-z", "--", &original])?
+                    .is_empty(),
+                "Commit or unstage the original project file first"
+            );
+        }
+        Ok(())
+    }
     fn managed(&self, state: &ProjectState) -> Result<BTreeSet<String>> {
         let mut paths = files(state, self.path)?;
         for name in state.manifest.attachments.values() {
             safe(name)?;
             paths.insert(name.clone());
         }
-        if !self.head().is_empty()
-            && let Ok(text) = self.git(&[
-                "show",
-                &format!(
-                    "HEAD:./{}",
-                    self.path.file_name().unwrap().to_string_lossy()
-                ),
-            ])
-            && let Ok(old) = eda_format::manifest::parse_project(&text)
-        {
+        if let Some((name, old)) = self.original(state)? {
+            paths.insert(name);
             for name in old.attachments.into_values() {
                 safe(&name)?;
                 paths.insert(name);
@@ -293,6 +379,7 @@ impl<'a> Repo<'a> {
                 paths.insert(p.into());
             }
         }
+        paths.retain(|n| !n.to_ascii_lowercase().ends_with(".edagroup"));
         for name in &paths {
             safe(name)?;
         }

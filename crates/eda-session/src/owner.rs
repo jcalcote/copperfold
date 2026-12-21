@@ -143,6 +143,8 @@ impl ProjectOwner {
     pub fn acquire(manifest_path: &Path, mode: SessionMode) -> Result<Self, OwnerError> {
         let manifest_path = manifest_path.canonicalize()?;
         let lock = lock_project(&manifest_path)?;
+        eda_engine::commands::rename::check_intent(&manifest_path)
+            .map_err(std::io::Error::other)?;
         eda_engine::commands::attachments::recover(&manifest_path, crate::lease::reserve_recovery)
             .map_err(std::io::Error::other)?;
         // Standby and background owners need the same protection as a visible
@@ -248,4 +250,48 @@ fn project_lock_scope_releases_even_with_inherited_descriptor() {
     assert!(matches!(lock_project(&path), Err(OwnerError::AlreadyOwned)));
     drop(next);
     fs::remove_dir_all(root).unwrap();
+}
+
+impl ProjectOwner {
+    pub(crate) fn verify(&self) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            read_record(&self.manifest_path)?.token == self.record.token
+                && same_file::Handle::from_file(self._lock.0.try_clone()?)?
+                    == same_file::Handle::from_path(
+                        self.manifest_path.with_file_name(".eda/owner.lock")
+                    )?,
+            "Project owner changed. Reopen the project."
+        );
+        Ok(())
+    }
+
+    // The listener and directory lock live for the whole session. Rotate
+    // credentials under the engine mutex before retiring the old record.
+    pub(crate) fn stage_record(&self, path: &Path) -> anyhow::Result<(OwnerRecord, PathBuf)> {
+        self.verify()?;
+        let mut record = self.record.clone();
+        record.token = Id::new_v4();
+        record.manifest_path = path.to_owned();
+        let dest = record_path(path)?;
+        let temp = dest.with_extension(record.token.to_string());
+        let mut f = File::create_new(&temp)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            f.set_permissions(fs::Permissions::from_mode(0o600))?;
+        }
+        serde_json::to_writer(&mut f, &record)?;
+        f.sync_all()?;
+        drop(f);
+        fs::rename(temp, &dest)?;
+        Ok((record, dest))
+    }
+    pub(crate) fn switch(&mut self, (record, path): (OwnerRecord, PathBuf)) {
+        if self.record_path != path {
+            let _ = fs::remove_file(&self.record_path);
+        }
+        self.manifest_path = record.manifest_path.clone();
+        self.record_path = path;
+        self.record = record;
+    }
 }
