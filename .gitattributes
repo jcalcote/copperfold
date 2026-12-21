@@ -6,6 +6,7 @@
 *.yaml text eol=lf
 *.edaproj text eol=lf
 *.edaoutjob text eol=lf
+*.edasim text eol=lf
 *.edasch binary
 *.edapcb binary
 *.edaschlib binary

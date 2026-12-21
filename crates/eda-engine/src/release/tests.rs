@@ -302,7 +302,8 @@ fn git_scope_head_and_index() -> Result<()> {
             .unwrap();
         assert!(output.status.success(), "{output:?}");
     };
-    git(&["init", "-b", "main"]);
+    crate::vcs::Repo::new(&path).init()?;
+    git(&["config", "core.autocrlf", "true"]);
     assert!(stage(&s, &path, &c).is_err());
     let setup_path = root.path().join("board.edasim");
     fs::write(

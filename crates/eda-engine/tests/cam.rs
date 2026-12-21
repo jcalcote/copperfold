@@ -278,9 +278,11 @@ fn invalid_utf8_in_skipped_paths_returns_an_error() {
     use std::os::unix::ffi::OsStrExt;
     let d = tempfile::tempdir().unwrap();
     fs::write(d.path().join("top_copper.gbr"), FILM).unwrap();
-    fs::write(d.path().join(std::ffi::OsStr::from_bytes(&[255])), []).unwrap();
+    // APFS can reject the name before the loader sees it.
+    let mut paths = plan(d.path()).unwrap();
+    paths.push(d.path().join(std::ffi::OsStr::from_bytes(&[255])));
     let err = Snapshot::load(
-        &plan(d.path()).unwrap(),
+        &paths,
         Input::Folder {
             gerber: true,
             drill: true,
