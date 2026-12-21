@@ -93,6 +93,8 @@ impl Engine {
         update(&mut candidate);
         candidate.manifest.revision += 1;
         let group = self.related_documents(&[id, candidate.manifest.id]);
+        self.validate_library_save(&group)
+            .map_err(anyhow::Error::msg)?;
         eda_format::project_io::save_documents(manifest, &candidate, Some(&group))?;
         self.state = candidate;
         self.mark_saved(&group);

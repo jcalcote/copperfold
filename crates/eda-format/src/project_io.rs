@@ -853,6 +853,15 @@ fn cfb_bytes(doc: &cfb::NativeDocument, root: &Path) -> Result<Vec<u8>, FormatEr
     let scratch = scratch_dir.join(format!("{}.cfb", eda_model::Id::new_v4()));
     let result = (|| {
         cfb::write(&scratch, doc)?;
+        // CFB storage timestamps would change the target hash on an exact retry.
+        // Filesystem mtime and native revision continue to track actual writes.
+        let mut compound = ::cfb::open_rw(&scratch)?;
+        for entry in compound.walk().collect::<Vec<_>>() {
+            compound.set_modified_time(entry.path(), std::time::UNIX_EPOCH)?;
+            compound.set_created_time(entry.path(), std::time::UNIX_EPOCH)?;
+        }
+        compound.flush()?;
+        drop(compound);
         Ok(fs::read(&scratch)?)
     })();
     let _ = fs::remove_file(&scratch);
@@ -1142,6 +1151,61 @@ fn prepare_save(path: &Path) -> Result<(), FormatError> {
     Ok(())
 }
 
+fn retry_libraries(
+    root: &Path,
+    journal: &Path,
+    pending: &[Pending],
+    pair: [Id; 2],
+) -> Result<(), FormatError> {
+    let bytes = fs::read(journal)?;
+    let intent: SaveIntent =
+        serde_json::from_slice(&bytes).map_err(|e| FormatError::InterruptedSave(e.to_string()))?;
+    if !pair
+        .iter()
+        .all(|id| intent.entries.iter().any(|e| e.document_id == *id))
+    {
+        return Ok(());
+    }
+    let mut remaining = Vec::new();
+    for entry in &intent.entries {
+        let Some(item) = pending
+            .iter()
+            .find(|p| p.id == entry.document_id && p.path == root.join(&entry.path))
+        else {
+            return Ok(());
+        };
+        if item.path.is_symlink()
+            || entry.target_hash != digest(&item.bytes)
+            || entry.target_revision != item.revision
+        {
+            return Ok(());
+        }
+        let current = digest(&fs::read(&item.path)?);
+        if current == entry.target_hash {
+            continue;
+        }
+        if entry.prior_hash.as_ref() != Some(&current) {
+            return Ok(());
+        }
+        remaining.push((item, entry));
+    }
+    for (item, entry) in remaining {
+        if fs::read(journal)? != bytes || Some(digest(&fs::read(&item.path)?)) != entry.prior_hash {
+            return Err(FormatError::InterruptedSave(
+                "Library save changed during retry".into(),
+            ));
+        }
+        save_bytes(
+            &item.path,
+            item.id,
+            entry.prior_revision.unwrap_or_default(),
+            &item.bytes,
+            item.binary,
+        )?;
+    }
+    Ok(())
+}
+
 struct Pending {
     id: Id,
     path: PathBuf,
@@ -1251,7 +1315,6 @@ fn save_group(
         .ok_or_else(|| FormatError::Invalid("project folder".into()))?;
     fs::create_dir_all(root)?;
     eda_model::requirements::native(state).map_err(FormatError::Invalid)?;
-    prepare_save(manifest_path)?;
     let mut pending = Vec::new();
     for reference in &state.manifest.documents {
         if !includes(reference.id) {
@@ -1277,6 +1340,25 @@ fn save_group(
             kind: None,
         });
     }
+    // A live session can retry the exact interrupted library save. Re-render
+    // every intended document and check the whole group before writing any
+    // remaining member. Unknown bytes still require normal crash recovery.
+    let pair = [state.symbols.id, state.footprints.id];
+    if new.is_empty() && pair.iter().all(|id| !id.is_nil() && includes(*id)) {
+        let journal = root.join(".eda/save-all.intent");
+        if journal.try_exists()? {
+            retry_libraries(root, &journal, &pending, pair)?;
+        }
+        // Catch a read-only model directory before the symbol file changes.
+        for item in pending.iter().filter(|p| pair.contains(&p.id)) {
+            let probe = item
+                .path
+                .with_file_name(format!(".{}.pending", Id::new_v4()));
+            drop(fs::File::create_new(&probe)?);
+            fs::remove_file(probe)?;
+        }
+    }
+    prepare_save(manifest_path)?;
     let mut changed = Vec::new();
     for item in pending {
         if new.contains(&item.id) && (item.path.try_exists()? || item.path.is_symlink()) {

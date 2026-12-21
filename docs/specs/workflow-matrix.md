@@ -1867,3 +1867,10 @@ Linux X11 · [Altium references and derived wizard journey](cm5-import.md) · [d
 
 - **Design result.** Twelve sheets with duplicate basenames navigated without revision or file changes. Verified independent sheet and PCB saves, constraint owner drafts, externally replaced drawing and restored split camera. Reopened tagged Power IO with clean ERC, DRC and ECO.
 - **Interaction.** Projects search, context Open All and Open All Schematic Documents, Project → Project Documents and Ctrl+Alt+O, keyboard selection modifiers, Window, tab order, history, middle close, Ctrl+F4 and cancel, Preferences restart and page resets. Subgroup and gesture permutations and other operating systems unverified. R02b2 owns library rows, R02b3 free documents, R02c cross-project navigation and R03 preview and general pane assignment.
+
+### W01 / W02 · Project library documents · 2026-12-21
+
+[Public inventory L1–6](retro-02-libraries.md) · [Linux X11 results](../verification/retro-02-libraries.md) · PRJ-001 CMP-002.
+
+- **Design result.** A 74HC02 B instance on the child sheet reopened on its DIP-14 package. A custom pin and 2 mm pad survived deletion, Undo, Save All and reopen. Selective save refused an unsaved part dependency. Interrupted second-library save resumed after restoring access and rejected a foreign board edit.
+- **Interaction.** Tree double-click, context Open, Libraries Open All, Ctrl+Alt+O mask, both panel restoration routes, filter and jump, PCB navigation, primitive targeting, paired Add and Ctrl+S, placement Escape, next gate and right-click exit. Independent authoring and direct PCB placement remain open. Untested routes and platforms remain unverified.

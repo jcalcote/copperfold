@@ -14,6 +14,7 @@ use self::EditorView::*;
 pub(super) struct Navigation {
     pub order: Vec<EditorView>,
     recent: Vec<EditorView>,
+    last_sheet: Option<Tab>,
     history: Vec<EditorView>,
     cursor: usize,
     search: String,
@@ -49,6 +50,11 @@ impl Navigation {
             self.history = history;
         }
         if let Some(v) = active.filter(|v| self.order.contains(v)) {
+            if let Document(t) = v
+                && t.is_schematic()
+            {
+                self.last_sheet = Some(t);
+            }
             self.recent.retain(|t| *t != v);
             self.recent.push(v);
             if self.history.get(self.cursor) != Some(&v) {
@@ -57,6 +63,16 @@ impl Navigation {
                 self.cursor = self.history.len() - 1;
             }
         }
+    }
+    pub(super) fn placement_sheet(&self) -> Option<Tab> {
+        self.recent
+            .iter()
+            .rev()
+            .find_map(|v| match *v {
+                Document(t) if t.is_schematic() => Some(t),
+                _ => None,
+            })
+            .or(self.last_sheet)
     }
     fn neighbor(&self, v: EditorView, reverse: bool) -> Option<EditorView> {
         let i = self.order.iter().position(|t| *t == v)?;
@@ -90,6 +106,8 @@ impl EditorView {
     fn kind(self) -> &'static str {
         match self {
             Document(Tab::Child(_) | Tab::Schematic) => "Schematic",
+            Document(Tab::Symbols) => "Schematic Library",
+            Document(Tab::Footprints) => "PCB Library",
             Document(Tab::Pcb) => "PCB",
             Document(Tab::Bom) => "ActiveBOM",
             Document(Tab::OutputJob) => "Output Job",
@@ -100,6 +118,8 @@ impl EditorView {
     fn badge(self) -> &'static str {
         match self {
             Document(Tab::Child(_) | Tab::Schematic) => "SCH",
+            Document(Tab::Symbols) => "SCHLIB",
+            Document(Tab::Footprints) => "PCBLIB",
             Document(Tab::Pcb) => "PCB",
             Document(Tab::Bom) => "BOM",
             Document(Tab::OutputJob) => "JOB",
@@ -276,7 +296,12 @@ impl DesktopApp {
             }
             return true;
         }
-        if !editing && mods.alt && !mods.ctrl && !mods.shift {
+        if !editing
+            && (self.tab != Tab::Footprints || self.flow.editing())
+            && mods.alt
+            && !mods.ctrl
+            && !mods.shift
+        {
             for (k, f) in [(Key::ArrowLeft, false), (Key::ArrowRight, true)] {
                 if key(k) {
                     self.travel(f);
@@ -397,6 +422,8 @@ impl DesktopApp {
                 }
                 DocumentKind::Schematic => Tab::Child(d.id),
                 DocumentKind::Pcb => Tab::Pcb,
+                DocumentKind::SymbolLibrary => Tab::Symbols,
+                DocumentKind::FootprintLibrary => Tab::Footprints,
                 DocumentKind::ActiveBom => Tab::Bom,
                 _ => continue,
             };
@@ -443,43 +470,17 @@ impl DesktopApp {
             }
         });
         let search = self.documents.nav.search.trim().to_lowercase();
-        let (source, settings): (Vec<_>, Vec<_>) = self
+        let (libraries, others): (Vec<_>, Vec<_>) = self
             .members()
+            .into_iter()
+            .partition(|m| matches!(m.view,Document(t) if t.library().is_some()));
+        let (source, settings): (Vec<_>, Vec<_>) = others
             .into_iter()
             .partition(|m| !matches!(m.view, Constraint(_) | Document(Tab::OutputJob)));
         self.category(ui, "Source Documents", &source, &search);
         self.category(ui, "Settings", &settings, &search);
-        if let Some(s) = &self.state {
-            let libraries = s
-                .manifest
-                .documents
-                .iter()
-                .filter(|d| {
-                    matches!(
-                        d.kind,
-                        DocumentKind::SymbolLibrary | DocumentKind::FootprintLibrary
-                    ) && format!("{:?} library {}", d.kind, d.path)
-                        .to_lowercase()
-                        .contains(&search)
-                })
-                .collect::<Vec<_>>();
-            if !libraries.is_empty() {
-                header("Libraries", &search).show(ui, |ui| {
-                    for d in libraries {
-                        let marker = if self.documents.dirty.contains(&d.id) {
-                            " *"
-                        } else {
-                            ""
-                        };
-                        let badge = self
-                            .git
-                            .badge(&d.path)
-                            .map(|b| format!("  [{b}]"))
-                            .unwrap_or_default();
-                        ui.label(format!("{}{marker}{badge}", d.path));
-                    }
-                });
-            }
+        if !libraries.is_empty() {
+            self.category(ui, "Libraries", &libraries, &search);
         }
     }
     fn category(&mut self, ui: &mut egui::Ui, title: &str, items: &[Member], search: &str) {
@@ -497,7 +498,18 @@ impl DesktopApp {
         let row = header(title, search)
             .show(ui, |ui| {
                 for m in visible {
-                    if title == "Settings" && m.view == Document(Tab::OutputJob) {
+                    if title == "Libraries" {
+                        self.category(
+                            ui,
+                            if m.view == Document(Tab::Symbols) {
+                                "Schematic Libraries"
+                            } else {
+                                "PCB Libraries"
+                            },
+                            std::slice::from_ref(m),
+                            search,
+                        );
+                    } else if title == "Settings" && m.view == Document(Tab::OutputJob) {
                         self.category(ui, "Output Job Files", std::slice::from_ref(m), search);
                     } else if let Document(t) = m.view {
                         self.document_entry(ui, t)
@@ -946,6 +958,33 @@ mod tests {
         .clear();
     }
     #[test]
+    fn library_tabs_are_session_owned_and_follow_last_open_sheet() {
+        let (_root, mut app) = fixture();
+        let before = app.revision;
+        let child = app
+            .members()
+            .iter()
+            .find_map(|m| match m.view {
+                Document(t @ Tab::Child(_)) => Some(t),
+                _ => None,
+            })
+            .unwrap();
+        app.select_tab(child);
+        for t in [Tab::Symbols, Tab::Footprints, Tab::Symbols] {
+            app.select_tab(t);
+            assert_eq!(app.active_view(), Some(Document(t)));
+            assert_eq!(app.documents.tabs.iter().filter(|x| **x == t).count(), 1);
+            assert_eq!(app.documents.nav.placement_sheet(), Some(child));
+        }
+        let ctx = egui::Context::default();
+        app.close_view(&ctx, Document(child));
+        assert_eq!(app.documents.nav.placement_sheet(), Some(Tab::Schematic));
+        app.close_view(&ctx, Document(Tab::Schematic));
+        assert_eq!(app.documents.nav.placement_sheet(), Some(child));
+        assert_eq!(app.document_status(), before);
+        assert!(app.documents.dirty.is_empty());
+    }
+    #[test]
     fn history_branches_and_cycles_without_mutating_design() {
         let (_root, mut app) = fixture();
         let initial = app.revision;
@@ -1037,13 +1076,14 @@ mod tests {
         );
         let mut c = app.documents.nav.chooser.take().unwrap();
         let all = c.filtered();
-        assert_eq!(all.len(), 4);
-        c.click(&all, 3, false, false);
+        assert_eq!(all.len(), 6);
+        let last = *all.last().unwrap();
+        c.click(&all, last, false, false);
         c.click(&all, 1, true, false);
         c.click(&all, 0, true, false);
         c.click(&all, 0, true, false);
-        assert_eq!(c.selected, vec![3, 1]);
-        c.click(&all, 3, false, true);
+        assert_eq!(c.selected, vec![last, 1]);
+        c.click(&all, last, false, true);
         assert_eq!(c.selected, all);
         c.kind = Some("Schematic");
         c.mask = "i?.EDAsch".into();
@@ -1054,6 +1094,23 @@ mod tests {
         c.mask = "POWER".into();
         assert_eq!(c.filtered().len(), 1);
         assert!(c.selected.is_empty());
+        c.kind = None;
+        c.mask = "*.EDA*LIB".into();
+        let libraries = c.filtered();
+        assert_eq!(libraries.len(), 2);
+        c.click(&libraries, libraries[0], false, false);
+        c.click(&libraries, libraries[1], false, true);
+        assert_eq!(c.selected, libraries);
+        c.kind = Some("Schematic Library");
+        let symbols = c.filtered();
+        assert_eq!(symbols.len(), 1);
+        assert_eq!(c.selected, symbols);
+        assert_eq!(c.members[symbols[0]].view, Document(Tab::Symbols));
+        c.kind = Some("PCB Library");
+        let footprints = c.filtered();
+        assert_eq!(footprints.len(), 1);
+        assert!(c.selected.is_empty());
+        assert_eq!(c.members[footprints[0]].view, Document(Tab::Footprints));
         assert!(matches_mask("Inputs/Meter.edasch", "M?*SCH"));
         assert!(!matches_mask("Inputs/Meter.edasch", "Inputs*"));
     }

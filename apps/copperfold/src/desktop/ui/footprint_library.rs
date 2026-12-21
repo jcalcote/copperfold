@@ -275,6 +275,24 @@ fn resolve_defaults(
 }
 
 impl DesktopApp {
+    fn project_member(&self, path: &Path) -> Option<Tab> {
+        let root = self.client.record.manifest_path.parent()?;
+        self.state
+            .as_ref()?
+            .manifest
+            .documents
+            .iter()
+            .find_map(|doc| {
+                let tab = match doc.kind {
+                    DocumentKind::SymbolLibrary => Tab::Symbols,
+                    DocumentKind::FootprintLibrary => Tab::Footprints,
+                    _ => return None,
+                };
+                let member = root.join(&doc.path);
+                (member == path || same_file::is_same_file(member, path).unwrap_or(false))
+                    .then_some(tab)
+            })
+    }
     pub(super) fn library_file_menu(&mut self, ui: &mut egui::Ui) {
         if ui.button("Open Schematic Library…").clicked() {
             ui.close();
@@ -282,6 +300,10 @@ impl DesktopApp {
                 .add_filter("Schematic Library", &["edaschlib"])
                 .pick_file()
             {
+                if let Some(tab) = self.project_member(&path) {
+                    self.select_tab(tab);
+                    return;
+                }
                 match symbol_library::Editor::open(path) {
                     Ok(e) => self.symbol_library = Some(Box::new(e)),
                     Err(e) => self.library_error = Some(Failure::Open(format!("{e:#}"))),
@@ -294,6 +316,10 @@ impl DesktopApp {
                 .add_filter("PCB Library", &["edapcblib"])
                 .pick_file()
             {
+                if let Some(tab) = self.project_member(&p) {
+                    self.select_tab(tab);
+                    return;
+                }
                 match Editor::open(p) {
                     Ok(e) => self.library = Some(Box::new(e)),
                     Err(e) => self.library_error = Some(Failure::Open(format!("{e:#}"))),

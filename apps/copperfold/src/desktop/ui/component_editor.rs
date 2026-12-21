@@ -38,6 +38,7 @@ pub(super) struct Editor {
     layers: layers::Panel,
     draft: Draft,
     initial: Draft,
+    pub(super) opened: Option<ProjectRevision>,
     previous: Option<String>,
     tab: usize,
     tool: ToolMode,
@@ -54,6 +55,17 @@ pub(super) struct Editor {
     redo: Vec<Draft>,
 }
 impl Editor {
+    pub(super) fn project(&mut self, pcb: bool, revision: Option<ProjectRevision>) {
+        self.opened = revision;
+        if self.previous.is_none() {
+            self.message =
+                "Start from a two-pin example. Both definitions are submitted together.".into();
+        }
+        self.tab = usize::from(pcb);
+        if pcb {
+            self.grid = 0.1;
+        }
+    }
     pub(super) fn request_discard(&mut self) {
         self.discard = true;
     }
@@ -103,6 +115,7 @@ impl Editor {
             layers: Default::default(),
             initial: draft.clone(),
             draft,
+            opened: None,
             previous,
             tab: 0,
             tool: ToolMode::Select,
@@ -151,6 +164,10 @@ impl Editor {
         }
         ui.horizontal_wrapped(|ui| {
             ui.heading("Component Editor");
+            if self.opened.is_some() && self.previous.is_none() {
+                ui.small("Paired symbol and footprint · Choose a unique component name");
+            }
+
             ui.label("Name");
             ui.add(
                 egui::TextEdit::singleline(&mut self.draft.part.symbol.name).desired_width(170.),
@@ -1293,7 +1310,7 @@ impl DesktopApp {
             }else{
                 ui.horizontal_wrapped(|ui|{
                     let save=ui.button("Save to Project").clicked() || ui.input_mut(|i|i.consume_key(egui::Modifiers::COMMAND,egui::Key::S));
-                    if save && stale{e.message="Component changed. Reopen the component or save a copy.".into();}
+                    if save && (stale || e.opened.is_some() && e.opened!=self.revision){e.message="Component changed. Reopen the component or save a copy.".into();}
                     else if save && e.previous.is_some() && e.draft==e.initial{close=true;}
                     else if save {
                         match e.build(){
@@ -1312,7 +1329,7 @@ impl DesktopApp {
                     }
                     let tip="Start an independent draft with new identifiers";
                     if ui.button("Save as Copy").on_hover_text(tip).clicked(){
-                        lib::duplicate(&mut e.draft.part);
+                        lib::duplicate(&mut e.draft.part);e.opened=self.revision;
                         e.previous=None;e.all_pins=false;e.selected=usize::MAX;e.reset_tool();
                         e.draft.part.symbol.name.push_str(" Copy");
                         e.draft.part.footprint.name.push_str(" Copy");

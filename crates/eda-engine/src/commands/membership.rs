@@ -481,6 +481,9 @@ impl Engine {
             candidate.commit_discard(prepared)?;
         }
         project_io::validate_project(&candidate.state)?;
+        candidate
+            .validate_library_save(&group)
+            .map_err(anyhow::Error::msg)?;
         candidate.mark_saved(&group);
         project_io::validate_project(&candidate.saved)?;
         if !group.is_empty() {
@@ -655,6 +658,7 @@ impl Command {
             | Self::SetOutputJob { .. } => &[OutputJob],
             Self::AcquireResistor { .. }
             | Self::SetStepModel { .. }
+            | Self::DeleteCustomParts { .. }
             | Self::SaveCustomPart { .. }
             | Self::UpdateFromLibraries { .. }
             | Self::UseRevision { .. }

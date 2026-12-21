@@ -105,6 +105,7 @@ impl Command {
             Self::AcquireResistor { .. } => "Acquire manufacturer part",
             Self::SetStepModel { .. } => "Change footprint STEP body",
             Self::MechanicalRules { .. } => "Change mechanical rules",
+            Self::DeleteCustomParts { .. } => "Delete custom components",
             Self::SaveCustomPart { .. } => "Save custom component",
             Self::UpdateFromLibraries { .. } => "Update from libraries",
             Self::UseRevision { .. } => "Use component revision",

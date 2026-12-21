@@ -308,6 +308,33 @@ fn dispatch(
             );
         }
     }
+    // Undo after one file was published would leave a clean in-memory
+    // baseline that no longer exists on disk. Keep the exact retry available.
+    if matches!(
+        request.operation,
+        Operation::Execute { .. }
+            | Operation::RestoreLocalVersion { .. }
+            | Operation::AddDocument { .. }
+            | Operation::AddJobDefault { .. }
+            | Operation::AddPcbDefault { .. }
+            | Operation::ResolveDocuments { .. }
+            | Operation::PrepareClose { .. }
+    ) && [
+        engine.snapshot().symbols.id,
+        engine.snapshot().footprints.id,
+    ]
+    .iter()
+    .all(|id| engine.dirty_documents().contains(id))
+        && let Ok(Some(items)) = eda_format::project_io::inspect_save_intent(manifest_path)
+        && items.iter().any(|item| item.state != "target")
+    {
+        return Response::error(
+            request.request_id,
+            revision,
+            "IncompleteSave",
+            "Incomplete library save. Fix the write error and retry Save All before editing.",
+        );
+    }
     let saving = matches!(
         &request.operation,
         Operation::MigrateRequirements { .. }
@@ -520,7 +547,18 @@ fn dispatch(
             ),
         };
     }
-    if (saving || matches!(request.operation, Operation::BomSnapshot)) && changed() {
+    let pair = [
+        engine.snapshot().symbols.id,
+        engine.snapshot().footprints.id,
+    ];
+    let saving_pair = matches!(request.operation, Operation::SaveAll)
+        && pair.iter().all(|id| engine.dirty_documents().contains(id));
+    if (saving || matches!(request.operation, Operation::BomSnapshot))
+        && changed()
+        && !(saving_pair
+            && verified_prior(manifest_path, engine.saved_snapshot(), pair)
+                .is_some_and(|h| h == *disk.lock().unwrap()))
+    {
         return Response::error(
             request.request_id,
             revision,
@@ -528,7 +566,17 @@ fn dispatch(
             "Project files changed on disk. Preserve your edits and compare in History & Version Control before saving.",
         );
     }
-    let response = dispatch_editor(&mut engine, manifest_path, request);
+    let mut response = dispatch_editor(&mut engine, manifest_path, request);
+    if saving_pair
+        && response.error_code.as_deref() == Some("SaveFailed")
+        && let Ok(Some(items)) = eda_format::project_io::inspect_save_intent(manifest_path)
+        && items.iter().all(|i| matches!(i.state, "prior" | "target"))
+    {
+        response.error_message = Some(format!(
+            "Incomplete library save. Fix the write error, then retry Save All before editing. {}",
+            response.error_message.unwrap_or_default()
+        ));
+    }
     if saving && response.error_code.is_none() {
         *disk.lock().unwrap() =
             vcs::fingerprint(manifest_path, engine.saved_snapshot()).unwrap_or_default();
@@ -604,6 +652,42 @@ fn dispatch_editor(
             Ok(doc) => Response::ok(request.request_id, engine.revision(), doc),
             Err(e) => Response::error(request.request_id, revision, "AddFailed", e.to_string()),
         };
+    }
+    // Project library members share a component identity. Never split a pair
+    // through an individual save or a selective close. First-save resources
+    // continue through the existing all-new-documents transaction.
+    let libraries = [
+        engine.snapshot().symbols.id,
+        engine.snapshot().footprints.id,
+    ];
+    let library_dirty =
+        |id: &eda_model::Id| libraries.contains(id) && engine.dirty_documents().contains(id);
+    let unsafe_choice = match &request.operation {
+        Operation::SaveDocument { document_id } | Operation::SaveDocumentAs { document_id, .. } => {
+            libraries.contains(document_id)
+        }
+        Operation::PrepareClose { save, discard, .. }
+        | Operation::ResolveDocuments { save, discard, .. }
+        | Operation::SaveNamed { save, discard, .. } => {
+            discard
+                .iter()
+                .any(|id| library_dirty(id) && !engine.pending().contains_key(id))
+                || (save.iter().any(library_dirty)
+                    && libraries.iter().any(|id| {
+                        library_dirty(id)
+                            && !save.contains(id)
+                            && !engine.pending().contains_key(id)
+                    }))
+        }
+        _ => false,
+    };
+    if unsafe_choice {
+        return Response::error(
+            request.request_id,
+            revision,
+            "LinkedLibraries",
+            "Project libraries are paired. Use Save All or Undo before closing.",
+        );
     }
     let defer = matches!(request.operation, Operation::PrepareClose { .. });
     if !engine.pending().is_empty() {
@@ -1026,6 +1110,9 @@ fn dispatch_editor(
                     }
                 }
             };
+            if let Err(error) = engine.validate_library_save(&save) {
+                return Response::error(request.request_id, revision, "LinkedLibraries", error);
+            }
             if let Err(error) = save_documents(manifest_path, engine.snapshot(), Some(&save)) {
                 return Response::error(
                     request.request_id,
@@ -1159,6 +1246,9 @@ fn dispatch_editor(
                 return Response::ok(request.request_id, revision, true);
             }
             let group = engine.related_documents(&[document_id]);
+            if let Err(error) = engine.validate_library_save(&group) {
+                return Response::error(request.request_id, revision, "LinkedLibraries", error);
+            }
             let saved = if group.len() == 1 {
                 save_one(manifest_path, engine.snapshot(), document_id)
             } else {
@@ -1273,4 +1363,49 @@ struct Review {
     token: eda_model::Id,
     progress: String,
     prepared: Option<eda_engine::release::Prepared>,
+}
+
+/// Reconstruct the owner's pre-write fingerprint, substituting verified
+/// history only for journal targets already published. Unrelated documents
+/// remain covered by the normal disk guard. The format writer checks every
+/// rendered target against the same intent before resuming.
+fn verified_prior(
+    manifest: &Path,
+    saved: &eda_model::ProjectState,
+    pair: [eda_model::Id; 2],
+) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    use std::fs;
+    let root = manifest.parent()?;
+    let journal: eda_format::project_io::SaveIntent =
+        serde_json::from_slice(&fs::read(root.join(".eda/save-all.intent")).ok()?).ok()?;
+    if !pair
+        .iter()
+        .all(|id| journal.entries.iter().any(|e| e.document_id == *id))
+    {
+        return None;
+    }
+    let mut hash = Sha256::new();
+    let digest = |bytes: &[u8]| format!("{:x}", Sha256::digest(bytes));
+    for name in vcs::files(saved, manifest).ok()? {
+        let path = root.join(&name);
+        let mut bytes = fs::read(&path).ok()?;
+        if let Some(e) = journal.entries.iter().find(|e| e.path == name) {
+            let prior = e.prior_hash.as_ref()?;
+            let actual = digest(&bytes);
+            if actual == e.target_hash {
+                bytes = eda_format::history::retained_versions(&path, e.document_id)
+                    .ok()?
+                    .into_iter()
+                    .filter_map(|p| fs::read(p).ok())
+                    .find(|v| &digest(v) == prior)?;
+            } else if &actual != prior {
+                return None;
+            }
+        }
+        hash.update(name.as_bytes());
+        hash.update([0, 1]);
+        hash.update(bytes);
+    }
+    Some(format!("{:x}", hash.finalize()))
 }

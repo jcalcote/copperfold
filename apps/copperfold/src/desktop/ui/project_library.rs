@@ -1,0 +1,997 @@
+//! Project members browse the session snapshot. Only component commands write it.
+use super::*;
+use crate::desktop::surface;
+use eda_engine::library::authoring as lib;
+use eda_model::{Footprint, Symbol};
+use egui::{Key, Modifiers, vec2};
+mod geometry;
+use geometry::Primitive;
+const TITLES: [&str; 2] = ["SCH Library", "PCB Library"];
+
+#[derive(Default)]
+pub(super) struct Browser {
+    hidden: bool,
+    entries: List<Id>,
+    details: List<usize>,
+    collapsed: HashSet<Id>,
+    owner: Option<(Id, u64)>,
+    filter: Filter,
+    camera: Option<Camera>,
+    zoom_to: bool,
+    magnify: Option<f32>,
+    detail_focus: bool,
+    context_hit: Option<usize>,
+    confirm: Option<(ProjectRevision, Vec<Id>, Vec<String>)>,
+    inspection: Option<String>,
+}
+#[derive(Default)]
+struct List<K> {
+    mask: String,
+    prefix: String,
+    active: Option<K>,
+    anchor: Option<K>,
+    selected: Vec<K>,
+    reveal: bool,
+    columns: Vec<usize>,
+    sort: Option<(usize, bool)>,
+}
+struct Row<K> {
+    key: K,
+    cells: Vec<String>,
+    family: Option<Id>,
+}
+#[derive(Clone, Copy, PartialEq)]
+enum Action {
+    Add,
+    Edit,
+    Delete,
+    Properties,
+    Place,
+}
+use Action::*;
+
+fn mask(name: &str, mask: &str) -> bool {
+    let name = name.to_lowercase();
+    let pattern = mask.trim().to_lowercase();
+    if !pattern.contains('*') {
+        return name.contains(&pattern);
+    }
+    let mut rest = name.as_str();
+    for (i, p) in pattern.split('*').enumerate() {
+        let Some(j) = rest.find(p) else { return false };
+        if i == 0 && j != 0 {
+            return false;
+        }
+        rest = &rest[j + p.len()..];
+    }
+    true
+}
+impl<K: Copy + Eq + std::hash::Hash + Default> List<K> {
+    fn click(&mut self, key: K, keys: &[K], mods: Modifiers, context: bool) {
+        if context && self.selected.contains(&key) {
+            self.active = Some(key);
+            return;
+        }
+        if !context
+            && mods.shift
+            && let Some(i) = keys.iter().position(|x| Some(*x) == self.anchor)
+            && let Some(j) = keys.iter().position(|x| *x == key)
+        {
+            self.selected = keys[i.min(j)..=i.max(j)].to_vec();
+        } else {
+            self.anchor = Some(key);
+            if context || !mods.command && !mods.ctrl {
+                self.selected.clear();
+            }
+            if self.selected.contains(&key) {
+                self.selected.retain(|k| *k != key);
+                if self.active == Some(key) {
+                    self.active = self.selected.last().copied();
+                }
+                return;
+            }
+            self.selected.push(key);
+        }
+        self.active = Some(key);
+    }
+    fn retain(&mut self, keys: &[K]) {
+        let visible: HashSet<_> = keys.iter().copied().collect();
+        self.selected.retain(|x| visible.contains(x));
+        if !self.active.is_some_and(|x| self.selected.contains(&x)) {
+            self.active = self.selected.last().copied();
+        }
+        if self.anchor.is_some_and(|x| !visible.contains(&x)) {
+            self.anchor = None;
+        }
+    }
+    fn all(&mut self, keys: &[K]) {
+        self.selected = keys.to_vec();
+        self.active = self.active.or_else(|| keys.first().copied());
+        self.anchor = self.active;
+    }
+    fn navigate(&mut self, keys: &[K], key: Key, mods: Modifiers) {
+        let current = keys.iter().position(|k| Some(*k) == self.active);
+        let i = match key {
+            Key::Home => 0,
+            Key::End => keys.len().saturating_sub(1),
+            Key::ArrowUp | Key::ArrowLeft => current.unwrap_or_default().saturating_sub(1),
+            _ => current.map_or(0, |i| i + 1),
+        };
+        if let Some(k) = keys.get(i) {
+            self.click(*k, keys, mods, false);
+            self.reveal = true;
+        }
+    }
+    fn keyboard(&mut self, ui: &egui::Ui, rows: &[Row<K>], keys: &[K]) {
+        for event in ui.input(|i| i.events.clone()) {
+            match event {
+                egui::Event::Key {
+                    key: Key::A,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } if modifiers.command || modifiers.ctrl => {
+                    self.all(keys);
+                    continue;
+                }
+                egui::Event::Key {
+                    key: key @ (Key::Home | Key::End | Key::ArrowUp | Key::ArrowDown),
+                    pressed: true,
+                    modifiers,
+                    ..
+                } => {
+                    self.prefix.clear();
+                    self.navigate(keys, key, modifiers);
+                    continue;
+                }
+                egui::Event::Key {
+                    key: Key::Backspace,
+                    pressed: true,
+                    ..
+                } => {
+                    self.prefix.pop();
+                }
+                egui::Event::Key {
+                    key: Key::Escape,
+                    pressed: true,
+                    ..
+                } => {
+                    self.prefix.clear();
+                }
+                egui::Event::Text(t) => self.prefix.push_str(&t),
+                _ => continue,
+            }
+            if !self.prefix.is_empty()
+                && let Some(r) = rows.iter().find(|r| {
+                    r.cells[0]
+                        .to_lowercase()
+                        .starts_with(&self.prefix.to_lowercase())
+                })
+            {
+                self.click(r.key, keys, Modifiers::NONE, false);
+                self.reveal = true;
+            }
+        }
+    }
+    fn search(&mut self, ui: &mut egui::Ui, label: &str) {
+        ui.horizontal(|ui| {
+            ui.label(label);
+            ui.add(
+                egui::TextEdit::singleline(&mut self.mask)
+                    .hint_text("Filter (*)")
+                    .desired_width((ui.available_width() - 56.).max(35.)),
+            );
+            if ui.small_button("×").on_hover_text("Clear mask").clicked() {
+                self.mask.clear();
+            }
+        });
+    }
+    fn prepare(&mut self, rows: &mut Vec<Row<K>>) -> Vec<K> {
+        rows.retain(|r| mask(&r.cells[0], &self.mask));
+        if let Some((column, descending)) = self.sort {
+            rows.sort_by(|a, b| {
+                let (a, b) = (&a.cells[column], &b.cells[column]);
+                let cmp = match (a.parse::<i64>(), b.parse::<i64>()) {
+                    (Ok(a), Ok(b)) => a.cmp(&b),
+                    _ => a.to_lowercase().cmp(&b.to_lowercase()),
+                };
+                if descending { cmp.reverse() } else { cmp }
+            });
+        }
+        let keys: Vec<_> = rows.iter().map(|r| r.key).collect();
+        self.retain(&keys);
+        keys
+    }
+    fn table(
+        &mut self,
+        ui: &mut egui::Ui,
+        rows: &[Row<K>],
+        headers: &[&str],
+        height: f32,
+        mut response: impl FnMut(&egui::Response, &Row<K>),
+    ) {
+        if self.columns.is_empty() {
+            self.columns = (0..headers.len()).collect();
+        }
+        let keys: Vec<_> = rows.iter().map(|r| r.key).collect();
+        let widths: Vec<_> = headers
+            .iter()
+            .enumerate()
+            .map(|(i, h)| {
+                let n = rows
+                    .iter()
+                    .map(|r| r.cells[i].chars().count())
+                    .max()
+                    .unwrap_or(0)
+                    .max(h.len() + 2);
+                (n as f32 * 8. + 20.).clamp(74., 235.)
+            })
+            .collect();
+        egui::ScrollArea::both()
+            .id_salt(headers[0])
+            .auto_shrink([false, false])
+            .max_height(height)
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 1.;
+                ui.horizontal(|ui| {
+                    for (pos, i) in self.columns.clone().into_iter().enumerate() {
+                        let down = self.sort == Some((i, true));
+                        let suffix = if down {
+                            " ▼"
+                        } else if self.sort == Some((i, false)) {
+                            " ▲"
+                        } else {
+                            ""
+                        };
+                        let h = ui.add_sized(
+                            [widths[i], 21.],
+                            egui::Button::new(format!("{}{suffix}", headers[i]))
+                                .sense(Sense::click_and_drag()),
+                        );
+                        if h.clicked() {
+                            self.sort = Some((i, self.sort == Some((i, false))));
+                        }
+                        h.dnd_set_drag_payload((headers[0].to_owned(), pos));
+                        if let Some(p) = h.dnd_release_payload::<(String, usize)>()
+                            && p.0 == headers[0]
+                        {
+                            self.columns.swap(p.1, pos);
+                        }
+                        h.context_menu(|ui| {
+                            if ui
+                                .add_enabled(pos > 0, egui::Button::new("Move left"))
+                                .clicked()
+                            {
+                                self.columns.swap(pos, pos - 1);
+                                ui.close();
+                            }
+                            if ui
+                                .add_enabled(
+                                    pos + 1 < headers.len(),
+                                    egui::Button::new("Move right"),
+                                )
+                                .clicked()
+                            {
+                                self.columns.swap(pos, pos + 1);
+                                ui.close();
+                            }
+                        });
+                    }
+                });
+                for row in rows {
+                    let (rect, r) = ui.allocate_exact_size(
+                        vec2(
+                            widths.iter().sum::<f32>()
+                                + (headers.len() - 1) as f32 * ui.spacing().item_spacing.x,
+                            21.,
+                        ),
+                        Sense::click(),
+                    );
+                    if r.clicked() || r.secondary_clicked() {
+                        self.prefix.clear();
+                        self.click(
+                            row.key,
+                            &keys,
+                            ui.input(|i| i.modifiers),
+                            r.secondary_clicked(),
+                        );
+                    }
+                    if self.selected.contains(&row.key) || r.hovered() {
+                        ui.painter().rect_filled(
+                            rect,
+                            2.,
+                            if self.selected.contains(&row.key) {
+                                ui.visuals().selection.bg_fill
+                            } else {
+                                ui.visuals().faint_bg_color
+                            },
+                        );
+                    }
+                    if self.active == Some(row.key) {
+                        ui.painter().rect_stroke(
+                            rect,
+                            2.,
+                            (1., ui.visuals().strong_text_color()),
+                            egui::StrokeKind::Inside,
+                        );
+                        if self.reveal {
+                            r.scroll_to_me(None);
+                            self.reveal = false;
+                        }
+                    }
+                    let mut x = rect.left();
+                    for &i in &self.columns {
+                        let cell =
+                            Rect::from_min_size(egui::pos2(x, rect.top()), vec2(widths[i], 21.));
+                        ui.painter().with_clip_rect(cell).text(
+                            cell.left_center() + vec2(4., 0.),
+                            egui::Align2::LEFT_CENTER,
+                            &row.cells[i],
+                            egui::FontId::proportional(13.),
+                            ui.visuals().text_color(),
+                        );
+                        x += widths[i] + ui.spacing().item_spacing.x;
+                    }
+                    response(&r, row);
+                    r.on_hover_text(row.cells.join(" · "));
+                }
+                if rows.is_empty() {
+                    ui.label("No matching entries");
+                }
+            });
+    }
+}
+#[derive(Default)]
+struct Filter {
+    excluded: HashSet<String>,
+    mode: usize,
+    cleared: bool,
+    select_off: bool,
+    zoom_off: bool,
+    keep: bool,
+    // None is unrestricted. An active filter can match zero occurrences.
+    applied: Option<HashSet<usize>>,
+}
+impl Filter {
+    fn allowed(&self, i: usize) -> bool {
+        self.cleared || self.mode == 0 || self.applied.as_ref().is_none_or(|set| set.contains(&i))
+    }
+    fn apply_selection(&mut self, selected: &[usize], visible: &[usize], total: usize) {
+        self.applied = if !selected.is_empty() {
+            Some(selected.iter().copied().collect())
+        } else if visible.len() != total {
+            Some(visible.iter().copied().collect())
+        } else {
+            None
+        };
+        self.cleared = false;
+    }
+}
+fn description(s: &Symbol) -> String {
+    s.import
+        .as_ref()
+        .and_then(|o| {
+            o.parameters
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case("description"))
+        })
+        .map(|(_, v)| v.clone())
+        .unwrap_or_default()
+}
+fn component(s: &ProjectState, id: Id, pcb: bool) -> anyhow::Result<Id> {
+    let symbol = if pcb {
+        s.symbols
+            .symbols
+            .iter()
+            .find(|v| v.import.as_ref().is_some_and(|o| o.footprint_id == id))
+            .map(|v| v.id)
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "No paired component. Add a custom component or edit the source library"
+                )
+            })?
+    } else {
+        id
+    };
+    lib::owned(s, symbol)?;
+    Ok(symbol)
+}
+fn properties(s: &ProjectState, id: Id, pcb: bool) -> String {
+    use std::fmt::Write;
+    let mut text = String::new();
+    let mut models = HashSet::new();
+    if pcb {
+        models.insert(id);
+    }
+    for sym in &s.symbols.symbols {
+        let related = sym
+            .import
+            .as_ref()
+            .is_some_and(|o| o.footprint_id == id || o.alternate_footprint_ids.contains(&id));
+        if (pcb && related) || (!pcb && sym.id == id) {
+            let _ = writeln!(
+                text,
+                "Symbol {} · {}\n{} pins · {} graphics · {} annotations",
+                sym.name,
+                sym.id,
+                sym.pins.len(),
+                sym.artwork.len(),
+                sym.annotations.len()
+            );
+            if let Some(o) = &sym.import {
+                let _ = writeln!(
+                    text,
+                    "{} · {} · revision {}\nPrefix {} · Footprint {}",
+                    o.provider, o.device_key, o.revision, o.prefix, o.footprint_id
+                );
+                for alt in &o.alternate_footprint_ids {
+                    let _ = writeln!(text, "Alternate footprint {alt}");
+                }
+                for (k, v) in &o.parameters {
+                    let _ = writeln!(text, "{k} · {v}");
+                }
+                for body in &o.bodies {
+                    let _ = writeln!(
+                        text,
+                        "3D body · {:.4} × {:.4} × {:.4} mm · Standoff {:.4} mm",
+                        lib::length(body.width),
+                        lib::length(body.depth),
+                        lib::length(body.height),
+                        lib::length(body.standoff)
+                    );
+                }
+                if let Some(step) = &o.step_model {
+                    let _ = writeln!(text, "STEP {} · {}", step.name, step.placement);
+                }
+                for m in &o.spice_models {
+                    let _ = writeln!(text, "Simulation · {} · {}", m.definition, m.source);
+                }
+                models.insert(o.footprint_id);
+                models.extend(&o.alternate_footprint_ids);
+            } else {
+                text.push_str("No library model link stored\n");
+            }
+        }
+    }
+    for c in &s.symbols.catalog_parts {
+        if if pcb {
+            c.footprint_id == id
+        } else {
+            c.symbol_id == id
+        } {
+            let _ = writeln!(
+                text,
+                "Catalog {} · {} · {} → {}",
+                c.supplier, c.order_code, c.symbol_id, c.footprint_id
+            );
+            models.insert(c.footprint_id);
+        }
+    }
+    for f in s
+        .footprints
+        .footprints
+        .iter()
+        .filter(|f| models.contains(&f.id))
+    {
+        let _ = writeln!(
+            text,
+            "Footprint {} · {}\n{} pads · {} primitives · STEP {}\nFootprint description, type, height, area and parameters unavailable",
+            f.name,
+            f.id,
+            geometry::count(f).0,
+            geometry::count(f).1,
+            f.details
+                .step
+                .as_ref()
+                .map_or("unavailable", |m| m.name.as_str())
+        );
+    }
+    if let Err(e) = component(s, id, pcb) {
+        let _ = writeln!(text, "Read only · {e}");
+    }
+    text
+}
+impl DesktopApp {
+    pub(super) fn library_panel_menu(&mut self, ui: &mut egui::Ui) {
+        if let Some(i) = self.tab.library()
+            && self.documents.tabs.contains(&self.tab)
+        {
+            let b = &mut self.libraries[i];
+            if ui.selectable_label(!b.hidden, TITLES[i]).clicked() {
+                b.hidden = !b.hidden;
+                ui.close();
+            }
+        }
+    }
+    pub(super) fn library_summary(&self, ui: &mut egui::Ui) {
+        if let Some(i) = self.tab.library()
+            && let Some(s) = &self.state
+            && let Some(id) = self.libraries[i].entries.active
+        {
+            ui.label(properties(s, id, i == 1));
+        }
+    }
+    pub(super) fn project_library(&mut self, ui: &mut egui::Ui, i: usize) {
+        let Some(s) = &self.state else { return };
+        let pcb = i == 1;
+        let browser = &mut self.libraries[i];
+        let action = ui.push_id(TITLES[i], |ui| browser.show(ui, s, pcb)).inner;
+        if action == Some(Add) {
+            let mut editor = component_editor::Editor::new();
+            editor.project(pcb, self.revision);
+            self.component_editor = Some(editor);
+            return;
+        }
+        let Some(id) = browser.entries.active else {
+            return;
+        };
+        match action {
+            Some(Delete) => {
+                let mut names = Vec::new();
+                let mut symbols = Vec::new();
+                for &item in &browser.entries.selected {
+                    match component(s, item, pcb) {
+                        Err(e) => {
+                            browser.inspection = Some(format!("Cannot delete selection · {e}"));
+                            return;
+                        }
+                        Ok(symbol) => {
+                            symbols.push(symbol);
+                            let part = lib::owned(s, symbol).unwrap();
+                            names.push(format!(
+                                "{} + {} · {}",
+                                part.symbol.name, part.footprint.name, symbol
+                            ));
+                        }
+                    }
+                }
+                if let Some(rev) = self.revision {
+                    browser.confirm = Some((rev, symbols, names));
+                }
+            }
+            Some(Edit) => match component(s, id, pcb).and_then(|id| lib::owned(s, id)) {
+                Ok(part) => {
+                    let mut editor = component_editor::Editor::edit(part);
+                    editor.project(pcb, self.revision);
+                    self.component_editor = Some(editor);
+                }
+                Err(_) => browser.inspection = Some(properties(s, id, pcb)),
+            },
+            Some(Properties) => browser.inspection = Some(properties(s, id, pcb)),
+            Some(Place) if !pcb => self.place_library(id),
+            _ => {}
+        }
+    }
+    pub(super) fn project_library_dialog(&mut self, ctx: &egui::Context) {
+        let Some(i) = self.tab.library() else { return };
+        let b = &mut self.libraries[i];
+        if let Some(text) = &b.inspection {
+            let mut close = false;
+            let r = surface::dialog(ctx, "library_properties").show(ctx, |ui| {
+                ui.heading("Properties");
+                ui.set_width((ctx.content_rect().width() - 70.).clamp(200., 540.));
+                egui::ScrollArea::vertical()
+                    .max_height(ctx.content_rect().height() * 0.66)
+                    .show(ui, |ui| {
+                        ui.label(text);
+                    });
+                close = ui.button("Close").clicked();
+            });
+            if close || r.should_close() {
+                b.inspection = None;
+            }
+        } else if let Some((revision, symbols, names)) = b.confirm.take() {
+            let mut yes = false;
+            let mut cancel = false;
+            let r = surface::dialog(ctx, "delete_paired").show(ctx, |ui| {
+                ui.heading("Delete paired components?");
+                egui::ScrollArea::vertical()
+                    .max_height(260.)
+                    .show(ui, |ui| {
+                        for n in &names {
+                            ui.label(n);
+                        }
+                    });
+                ui.horizontal(|ui| {
+                    yes = ui.button("Delete").clicked();
+                    cancel = ui.button("Cancel").clicked();
+                });
+            });
+            if yes {
+                if self.revision != Some(revision) {
+                    self.status = "Project changed. Select components again.".into();
+                } else if !self.execute_result(Command::DeleteCustomParts { symbols }) {
+                    self.libraries[i].inspection = Some(self.status.clone());
+                }
+            } else if !cancel && !r.should_close() {
+                b.confirm = Some((revision, symbols, names));
+            }
+        }
+    }
+    fn place_library(&mut self, id: Id) {
+        if self.document_status() != self.revision {
+            self.refresh();
+            self.status = "Project changed. Select the symbol again.".into();
+            return;
+        }
+        let Some(s) = self.state.as_ref() else { return };
+        let Some(sym) = s.symbols.symbols.iter().find(|x| x.id == id) else {
+            self.status = "Symbol removed".into();
+            return;
+        };
+        if eda_engine::generic::family_of(sym).is_some() {
+            self.status = "Configure generic parts in Components before placement".into();
+            return;
+        }
+        let name = sym.name.clone();
+        if s.manifest.has(DocumentKind::Schematic) {
+            let target = self
+                .documents
+                .nav
+                .placement_sheet()
+                .filter(|t| self.document_id(*t).is_some())
+                .unwrap_or(Tab::Schematic);
+            self.select_tab(target);
+            if self.tab != target {
+                return;
+            }
+        } else {
+            self.create_sheet(None);
+            if !self.tab.is_schematic() {
+                return;
+            }
+        }
+        let Some(s) = self.state.as_ref() else { return };
+        self.designator = next_designator(
+            s,
+            self.documents
+                .full_schematic
+                .as_ref()
+                .unwrap_or(&s.schematic),
+            id,
+        );
+        self.placement_catalog = None;
+        self.placement_package = None;
+        self.placement_footprint = None;
+        self.offline.pending = None;
+        self.symbol = Some(id);
+        self.preview_pin = None;
+        self.value = name;
+        self.preview_rotation = 0;
+        self.preview_mirrored = false;
+        self.tool = Tool::Component;
+        self.selection.replace(None);
+        self.placement_paused = false;
+        self.status = "Place component · Click to place · Esc to cancel".into();
+    }
+}
+fn entries(s: &ProjectState, pcb: bool, collapsed: &HashSet<Id>) -> Vec<Row<Id>> {
+    if pcb {
+        return s
+            .footprints
+            .footprints
+            .iter()
+            .map(|f| {
+                let (pads, total) = geometry::count(f);
+                Row {
+                    key: f.id,
+                    cells: vec![f.name.clone(), pads.to_string(), total.to_string()],
+                    family: None,
+                }
+            })
+            .collect();
+    }
+    s.symbols
+        .symbols
+        .iter()
+        .filter_map(|x| {
+            if x.unit
+                .is_some_and(|u| u.family != x.id && collapsed.contains(&u.family))
+            {
+                return None;
+            }
+            let name = x.unit.map_or_else(
+                || x.name.clone(),
+                |u| format!("{} · Part {}", x.name, u.label()),
+            );
+            Some(Row {
+                key: x.id,
+                cells: vec![name, description(x)],
+                family: x.unit.map(|u| u.family),
+            })
+        })
+        .collect()
+}
+fn actions(ui: &mut egui::Ui, pcb: bool, selected: bool) -> Option<Action> {
+    for (label, a) in [
+        ("Add", Add),
+        ("Edit", Edit),
+        ("Delete", Delete),
+        ("Properties", Properties),
+        ("Place", Place),
+    ] {
+        if pcb && a == Place {
+            continue;
+        }
+        if ui
+            .add_enabled(a == Add || selected, egui::Button::new(label).small())
+            .clicked()
+        {
+            return Some(a);
+        }
+    }
+    None
+}
+impl Browser {
+    fn show(&mut self, ui: &mut egui::Ui, s: &ProjectState, pcb: bool) -> Option<Action> {
+        let mut action = None;
+        let mut rows = entries(s, pcb, &self.collapsed);
+        let mut nav = None;
+        let keyboard = !ui.ctx().text_edit_focused()
+            && ui.memory(|m| m.top_modal_layer().is_none())
+            && ui.is_enabled();
+        if pcb && keyboard {
+            for k in [Key::ArrowLeft, Key::ArrowRight] {
+                if ui.input_mut(|i| i.consume_key(Modifiers::ALT, k)) {
+                    nav = Some(k);
+                }
+            }
+        }
+        if !self.hidden {
+            egui::Panel::left(("library_list", pcb))
+                .resizable(true)
+                .default_size(306.)
+                .size_range(195. ..=(ui.available_width() - 100.).clamp(195., 700.))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.strong(TITLES[usize::from(pcb)]);
+                        if ui.small_button("Hide").clicked() {
+                            self.hidden = true;
+                        }
+                        if ui.small_button("Select All").clicked() {
+                            self.detail_focus = false;
+                            let keys = self.entries.prepare(&mut rows);
+                            self.entries.all(&keys);
+                        }
+                    });
+                    self.entries.search(ui, "Filter");
+                    let keys = self.entries.prepare(&mut rows);
+                    if keyboard && !self.detail_focus {
+                        self.entries.keyboard(ui, &rows, &keys);
+                        if ui.input(|i| i.key_pressed(Key::Delete)) {
+                            action = Some(Delete);
+                        }
+                    }
+                    if !self.entries.prefix.is_empty() {
+                        ui.label(format!("Jump · {}", self.entries.prefix));
+                    }
+                    let mut toggle = None;
+                    let mut all = false;
+                    self.entries.table(
+                        ui,
+                        &rows,
+                        if pcb {
+                            &["Name", "Pads", "Primitives"]
+                        } else {
+                            &["Design Item ID", "Description"]
+                        },
+                        (ui.available_height() * 0.31).max(60.),
+                        |r, row| {
+                            if r.clicked() || r.secondary_clicked() {
+                                self.detail_focus = false;
+                            }
+                            if r.double_clicked() {
+                                action = Some(if pcb { Properties } else { Edit });
+                            }
+                            r.context_menu(|ui| {
+                                if let Some(a) = actions(ui, pcb, true) {
+                                    action = Some(a);
+                                    ui.close();
+                                }
+                                if ui.button("Select All").clicked() {
+                                    all = true;
+                                    ui.close();
+                                }
+                                if let Some(family) = row.family
+                                    && ui
+                                        .button(if self.collapsed.contains(&family) {
+                                            "Expand parts"
+                                        } else {
+                                            "Collapse parts"
+                                        })
+                                        .clicked()
+                                {
+                                    toggle = Some(family);
+                                    ui.close();
+                                }
+                            });
+                        },
+                    );
+                    if all {
+                        self.entries.all(&keys);
+                    }
+                    ui.horizontal_wrapped(|ui| {
+                        if let Some(a) = actions(ui, pcb, self.entries.active.is_some()) {
+                            action = Some(a);
+                        }
+                        if let Some(family) = rows
+                            .iter()
+                            .find(|x| Some(x.key) == self.entries.active)
+                            .and_then(|x| x.family)
+                            && ui
+                                .small_button(if self.collapsed.contains(&family) {
+                                    "Expand parts"
+                                } else {
+                                    "Collapse parts"
+                                })
+                                .clicked()
+                        {
+                            toggle = Some(family);
+                        }
+                    });
+                    if let Some(f) = toggle {
+                        if !self.collapsed.remove(&f) {
+                            self.collapsed.insert(f);
+                        }
+                        self.entries.click(f, &keys, Modifiers::NONE, false);
+                    }
+                    self.move_item(nav.take(), &keys);
+                    ui.separator();
+                    egui::ScrollArea::vertical()
+                        .id_salt("primitive_panel")
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            if let Some(id) = self.entries.active {
+                                let items = self.sync(s, id, pcb);
+                                self.primitive_panel(ui, &items, pcb, keyboard);
+                            }
+                        });
+                });
+        }
+        let keys = self.entries.prepare(&mut rows);
+        self.move_item(nav, &keys);
+        if let Some(id) = self.entries.active {
+            let items = self.sync(s, id, pcb);
+            let symbol = s.symbols.symbols.iter().find(|x| x.id == id);
+            let name = rows
+                .iter()
+                .find(|r| r.key == id)
+                .map(|r| r.cells[0].as_str())
+                .unwrap_or_default();
+            ui.horizontal_wrapped(|ui| {
+                ui.strong(name);
+                if ui.small_button("Fit").clicked() {
+                    self.camera = None;
+                }
+                if pcb
+                    && ui
+                        .selectable_label(self.magnify.is_some(), "Magnify")
+                        .clicked()
+                {
+                    self.magnify = if self.magnify.is_some() {
+                        None
+                    } else {
+                        Some(2.)
+                    };
+                }
+            });
+            if pcb && let Some(f) = s.footprints.footprints.iter().find(|x| x.id == id) {
+                let d = &f.details;
+                if d.physical.is_some()
+                    || d.step.is_some()
+                    || !d.legend_text.is_empty()
+                    || d.drawings.iter().any(|l| l.text.is_some())
+                {
+                    ui.small("2D preview only · 3D and physical models, text sources and drawing text are not rendered separately.");
+                }
+            }
+            let (next, a) = self.canvas(ui, symbol, &items, keyboard);
+            self.move_item(next, &keys);
+            if a.is_some() {
+                action = a;
+            }
+        } else {
+            ui.label("Select a library entry to inspect its geometry.");
+        }
+        action
+    }
+    fn move_item(&mut self, key: Option<Key>, keys: &[Id]) {
+        if let Some(k) = key {
+            self.entries.navigate(keys, k, Modifiers::NONE);
+            self.detail_focus = false;
+        }
+    }
+    fn sync<'a>(&mut self, s: &'a ProjectState, id: Id, pcb: bool) -> Vec<Primitive<'a>> {
+        let owner = (
+            id,
+            if pcb {
+                s.footprints.revision
+            } else {
+                s.symbols.revision
+            },
+        );
+        if self.owner != Some(owner) {
+            self.owner = Some(owner);
+            self.context_hit = None;
+            self.filter = Default::default();
+            self.camera = None;
+            self.details = Default::default();
+            self.zoom_to = false;
+            self.magnify = None;
+        }
+        geometry::items(s, id, pcb)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn masks_range_context_and_stable_identity() {
+        for (name, pattern, want) in [
+            ("Alpha", "a*", true),
+            ("A16B", "*16", true),
+            ("a11BC", "a*b", true),
+            ("BAX", "A*", false),
+        ] {
+            assert_eq!(mask(name, pattern), want);
+        }
+        let mut list = List::<usize>::default();
+        let keys = [8, 3, 7];
+        list.click(8, &keys, Modifiers::NONE, false);
+        list.click(3, &keys, Modifiers::SHIFT, false);
+        assert_eq!(list.selected, [8, 3]);
+        list.click(3, &keys, Modifiers::CTRL, false);
+        assert_eq!(list.active, Some(8));
+        list.retain(&keys[1..]);
+        assert!(list.selected.is_empty());
+        list.click(7, &keys, Modifiers::NONE, true);
+        assert_eq!(list.selected, [7]);
+        list.click(7, &keys, Modifiers::CTRL, false);
+        assert_eq!(list.active, None);
+        list.navigate(&keys, Key::End, Modifiers::NONE);
+        list.navigate(&keys, Key::ArrowRight, Modifiers::NONE);
+        assert_eq!(list.active, Some(7));
+    }
+    #[test]
+    fn excluding_the_only_type_blocks_all_hits_until_clear() {
+        let mut filter = Filter::default();
+        let pads = [0, 1, 2, 3];
+        for mode in [1, 2] {
+            filter.mode = mode;
+            filter.excluded.insert("Pad".into());
+            filter.apply_selection(&[], &[], pads.len());
+            assert!(pads.iter().all(|&i| !filter.allowed(i)));
+            filter.cleared = true;
+            assert!(pads.iter().all(|&i| filter.allowed(i)));
+            filter.cleared = false;
+            assert!(pads.iter().all(|&i| !filter.allowed(i)));
+            filter.excluded.clear();
+            filter.apply_selection(&[0], &pads, pads.len());
+            assert!(!filter.allowed(1));
+            filter.apply_selection(&[], &pads, pads.len());
+            assert!(pads.iter().all(|&i| filter.allowed(i)));
+        }
+    }
+    #[test]
+    fn pad_occurrences_and_filter_stay_with_their_owner() {
+        let mut state = eda_engine::fixture::empty_project("Library");
+        let mut f = lib::blank().footprint;
+        f.pads[1].number = f.pads[0].number.clone();
+        let id = f.id;
+        state.footprints.footprints.push(f);
+        let mut browser = Browser::default();
+        let items = browser.sync(&state, id, true);
+        assert!(items.len() >= 2);
+        browser.filter.apply_selection(&[1], &[0, 1], 2);
+        for mode in [1, 2] {
+            browser.filter.mode = mode;
+            assert!(!browser.filter.allowed(0) && browser.filter.allowed(1));
+            browser.filter.cleared = true;
+            assert!(browser.filter.allowed(0));
+            browser.filter.cleared = false;
+        }
+        browser.sync(&state, state.footprints.footprints[0].id, true);
+        assert!(browser.filter.allowed(0) && browser.filter.applied.is_none());
+    }
+}

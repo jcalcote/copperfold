@@ -101,6 +101,8 @@ impl DesktopApp {
                         Id::nil()
                     }
                 }
+                Tab::Symbols => s.symbols.id,
+                Tab::Footprints => s.footprints.id,
                 Tab::Pcb => s.pcb.id,
                 Tab::Bom => s.active_bom.as_ref().map_or(Id::nil(), |d| d.id),
                 Tab::OutputJob => s.output_job.id,
@@ -391,6 +393,13 @@ impl DesktopApp {
         };
         if matches!(target, CloseTarget::Tab(_)) && scope.is_none() {
             self.status = "Document no longer present".into();
+            return;
+        }
+        if matches!(target,CloseTarget::Tab(t) if t.library().is_some())
+            && scope.is_some_and(|id| self.documents.dirty.contains(&id))
+        {
+            self.status =
+                "Project libraries are paired. Use Save All or Undo before closing.".into();
             return;
         }
         let mut choices: Vec<_> = self

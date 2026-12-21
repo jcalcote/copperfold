@@ -62,7 +62,7 @@ pub(super) fn retain_present(ids: &mut Vec<Id>, state: &ProjectState, tab: Tab) 
             include!(state.pcb.vias);
             include!(state.pcb.board.mounting_holes);
         }
-        Tab::Bom | Tab::OutputJob | Tab::Drawing(_) => {}
+        Tab::Symbols | Tab::Footprints | Tab::Bom | Tab::OutputJob | Tab::Drawing(_) => {}
     }
     ids.retain(|id| found.contains(id));
 }

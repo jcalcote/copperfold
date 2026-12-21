@@ -282,6 +282,71 @@ pub fn validate(part: &LibraryPart) -> Result<()> {
 }
 /// Called on the command transaction's private copy. The standard import path
 /// then checks all project references and records both library documents.
+/// A project edit needs an explicit, exclusive model link. Names are labels only.
+pub fn owned(s: &ProjectState, id: Id) -> Result<LibraryPart> {
+    let symbol = s
+        .symbols
+        .symbols
+        .iter()
+        .find(|x| x.id == id)
+        .context("Symbol removed. Reopen the library")?;
+    let part = open(s, symbol).context(
+        "Locked or unpaired entry. Edit in its source library or add a custom component",
+    )?;
+    validate(&part)?;
+    let fp = part.footprint.id;
+    ensure!(
+        !s.symbols.symbols.iter().any(|other| other.id != id
+            && other
+                .import
+                .as_ref()
+                .is_some_and(|o| o.footprint_id == fp || o.alternate_footprint_ids.contains(&fp)))
+            && !s
+                .symbols
+                .catalog_parts
+                .iter()
+                .any(|c| c.symbol_id == id || c.footprint_id == fp)
+            && !s.symbols.swap_groups.contains_key(&id),
+        "Shared model or provider link. Resolve the link before editing"
+    );
+    ensure!(
+        !s.schematic
+            .components
+            .iter()
+            .any(|c| (c.symbol_id == id || c.footprint_id == Some(fp))
+                && c.part_options.library_revision.is_some()),
+        "Linked revision. Update from its library"
+    );
+    Ok(part)
+}
+
+fn in_use(s: &ProjectState, id: Id, fp: Id) -> bool {
+    s.schematic
+        .components
+        .iter()
+        .any(|c| c.symbol_id == id || c.footprint_id == Some(fp))
+        || s.pcb.components.iter().any(|c| c.footprint_id == fp)
+}
+
+pub(crate) fn delete(s: &mut ProjectState, ids: &[Id]) -> Result<crate::commands::ApplyEffects> {
+    ensure!(!ids.is_empty(), "Select a component");
+    let mut models = HashSet::new();
+    for &id in ids {
+        let part = owned(s, id)?;
+        ensure!(
+            !in_use(s, id, part.footprint.id),
+            "{} is placed. Remove its instances before deleting",
+            part.symbol.name
+        );
+        ensure!(models.insert(part.footprint.id), "Duplicate selection");
+    }
+    s.symbols.symbols.retain(|x| !ids.contains(&x.id));
+    s.footprints.footprints.retain(|x| !models.contains(&x.id));
+    let mut objects = ids.to_vec();
+    objects.extend(models);
+    Ok((objects, vec![s.symbols.id, s.footprints.id], vec![]))
+}
+
 pub(crate) fn prepare_save(
     s: &mut ProjectState,
     part: &LibraryPart,
@@ -298,13 +363,7 @@ pub(crate) fn prepare_save(
         "Choose a unique component name"
     );
     if let Some(rev) = previous {
-        let mut old = s
-            .symbols
-            .symbols
-            .iter()
-            .find(|x| x.id == sym.id)
-            .and_then(|x| open(s, x))
-            .context("Original component missing")?;
+        let mut old = owned(s, sym.id)?;
         let prior = old.symbol.import.as_ref().unwrap();
         ensure!(
             prior.revision == rev
@@ -315,12 +374,7 @@ pub(crate) fn prepare_save(
         // A local view can change alongside metadata on a placed part.
         // Compare all other fields, including the footprint identity and pad map.
         old.footprint.details.view.clone_from(&fp.details.view);
-        let placed = s
-            .schematic
-            .components
-            .iter()
-            .any(|c| c.symbol_id == sym.id || c.footprint_id == Some(fp.id))
-            || s.pcb.components.iter().any(|c| c.footprint_id == fp.id);
+        let placed = in_use(s, sym.id, fp.id);
         ensure!(
             !placed || (old.symbol.pins == sym.pins && old.footprint == *fp),
             "Component in use. Save a copy for pin or footprint changes"

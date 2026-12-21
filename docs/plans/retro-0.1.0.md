@@ -63,6 +63,10 @@ Baseline baee93a · [contract](../specs/retro-02-open.md) · [record](../verific
 
 Baseline ebae891 · [contract](../specs/retro-02-documents.md) · [record](../verification/retro-02-documents.md). Design 9973b88b and implementation f2e3ad40 approved after recheck. Linux integration passed. Continue R02b2.
 
+### R02b2 · Open libraries as project members
+
+Baseline 96b20ed · [contract](../specs/retro-02-libraries.md) · [record](../verification/retro-02-libraries.md). Independent review approved a01f4100 after seven findings on 7e042e67. Implementation 219294f4 independently approved after corrections. Linux integration checked. Continue R02b3.
+
 ### Required follow-on coverage
 
 - R02b. File → Open and Project Documents, free documents, document activation, tree, tabs and source membership.

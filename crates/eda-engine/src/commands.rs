@@ -455,6 +455,9 @@ pub enum Command {
         height_um: u32,
         clearance_um: u32,
     },
+    DeleteCustomParts {
+        symbols: Vec<Id>,
+    },
     SaveCustomPart {
         part: Box<crate::library::LibraryPart>,
         previous: Option<String>,
@@ -1057,7 +1060,7 @@ impl Engine {
         group
     }
 
-    pub fn mark_saved(&mut self, ids: &[Id]) {
+    fn published_ids(&self, ids: &[Id]) -> Vec<Id> {
         let mut saved_ids = ids.to_vec();
         if ids.contains(&self.state.manifest.id) {
             saved_ids.extend(
@@ -1078,6 +1081,98 @@ impl Engine {
                     .copied(),
             );
         }
+        saved_ids
+    }
+
+    /// The live design can be valid even when the requested subset would
+    /// publish references to models that exist only in the session.
+    pub fn validate_library_save(&self, ids: &[Id]) -> Result<(), String> {
+        if ids.is_empty()
+            || ![self.state.symbols.id, self.state.footprints.id]
+                .iter()
+                .any(|id| self.dirty.contains(id))
+        {
+            return Ok(());
+        }
+        let ids = self.published_ids(ids);
+        let mut next = self.saved.clone();
+        copy_documents(&self.state, &mut next, &ids);
+        eda_format::project_io::validate_project(&next).map_err(|e| {
+            format!("Save All to keep the design and linked libraries together. {e}")
+        })?;
+        self.check_terminals(&next, &ids, false)
+    }
+
+    // Stable IDs alone are insufficient. A pin or pad may have been
+    // edited after the last instance was removed in just one generation.
+    fn check_terminals(
+        &self,
+        next: &ProjectState,
+        ids: &[Id],
+        discard: bool,
+    ) -> Result<(), String> {
+        use crate::library::authoring::custom;
+        use std::collections::HashSet;
+        let mut symbols = HashSet::new();
+        let mut footprints = HashSet::new();
+        for state in [&self.state, &self.saved] {
+            for sym in state.symbols.symbols.iter().filter(|s| custom(s)) {
+                if !next
+                    .symbols
+                    .symbols
+                    .iter()
+                    .any(|s| s.id == sym.id && s.pins == sym.pins)
+                {
+                    symbols.insert(sym.id);
+                }
+                let fp = sym.import.as_ref().unwrap().footprint_id;
+                if state
+                    .footprints
+                    .footprints
+                    .iter()
+                    .find(|f| f.id == fp)
+                    .map(|f| &f.pads)
+                    != next
+                        .footprints
+                        .footprints
+                        .iter()
+                        .find(|f| f.id == fp)
+                        .map(|f| &f.pads)
+                {
+                    footprints.insert(fp);
+                }
+            }
+        }
+        if symbols.is_empty() && footprints.is_empty() {
+            return Ok(());
+        }
+        // Check only instances sourced from the generation opposite the model.
+        let opposite = |file, library| ids.contains(&file) != ids.contains(&library);
+        let mismatch = next.schematic.components.iter().any(|c| {
+            let Some(sheet) = next.schematic.sheets.iter().find(|x| x.id == c.sheet_id) else {
+                return true;
+            };
+            let file = next.schematic.file_id(sheet);
+            (opposite(file, next.symbols.id) && symbols.contains(&c.symbol_id))
+                || (opposite(file, next.footprints.id)
+                    && c.footprint_id.is_some_and(|f| footprints.contains(&f)))
+        }) || (opposite(next.pcb.id, next.footprints.id)
+            && next
+                .pcb
+                .components
+                .iter()
+                .any(|c| footprints.contains(&c.footprint_id)));
+        if mismatch {
+            let action = if discard { "discard" } else { "save" };
+            return Err(format!(
+                "Cannot {action} separately after terminal changes. Use Save All or Undo."
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn mark_saved(&mut self, ids: &[Id]) {
+        let saved_ids = self.published_ids(ids);
         copy_documents(&self.state, &mut self.saved, &saved_ids);
         self.dirty.retain(|id| !ids.contains(id));
     }
@@ -1097,6 +1192,7 @@ impl Engine {
         }
         copy_documents(&self.saved, &mut next, &ids);
         eda_format::project_io::validate_project(&next).map_err(|e| e.to_string())?;
+        self.check_terminals(&next, &ids, true)?;
         Ok(PreparedDiscard {
             state: next,
             revision: self.revision,
@@ -3669,6 +3765,10 @@ pub(crate) fn apply_with_options(
                 settings.insert(key.into(), value.to_string());
             }
             Ok((vec![state.pcb.board.id], vec![state.manifest.id], vec![]))
+        }
+        Command::DeleteCustomParts { symbols } => {
+            crate::library::authoring::delete(state, &symbols)
+                .map_err(|e| EngineError::LibraryImport(e.to_string()))
         }
         Command::SaveCustomPart { mut part, previous } => {
             if let Some(view) = part.footprint.details.view.take() {

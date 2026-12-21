@@ -332,3 +332,111 @@ fn footprint_hidden_layers_do_not_affect_power_io_outputs() {
     assert_eq!(state.footprints, reopened.footprints);
     assert_eq!(baseline, output("after", &reopened));
 }
+
+#[test]
+fn delete_custom_pairs_rechecks_all_links_and_history() {
+    let mut e = Engine::new(fixture::empty_project("Pairs"));
+    let a = blank();
+    let mut b = blank();
+    b.symbol.name = "Second".into();
+    b.footprint.name = "Second FP".into();
+    for part in [&a, &b] {
+        e.execute(e.revision(), save(part.clone(), None)).unwrap();
+    }
+    let before = e.snapshot().clone();
+    let delete = |symbols| Command::DeleteCustomParts { symbols };
+    let batch = || delete(vec![a.symbol.id, b.symbol.id]);
+    let mut shared = before.clone();
+    shared
+        .symbols
+        .symbols
+        .iter_mut()
+        .find(|x| x.id == b.symbol.id)
+        .unwrap()
+        .import
+        .as_mut()
+        .unwrap()
+        .alternate_footprint_ids
+        .push(a.footprint.id);
+    assert!(owned(&shared, a.symbol.id).is_err());
+    assert!(
+        e.execute(e.revision(), delete(vec![a.symbol.id, Id::new_v4()]))
+            .is_err()
+    );
+    assert_eq!(e.snapshot(), &before);
+    let old = e.revision();
+    e.execute(old, batch()).unwrap();
+    assert!(
+        e.snapshot().symbols.symbols.len() + 2 == before.symbols.symbols.len()
+            && e.snapshot().footprints.footprints.len() + 2 == before.footprints.footprints.len()
+    );
+    let transaction_id = e.undo_tip().unwrap();
+    e.execute(e.revision(), Command::Undo { transaction_id })
+        .unwrap();
+    assert_eq!(e.snapshot().symbols.symbols, before.symbols.symbols);
+    assert_eq!(
+        e.snapshot().footprints.footprints,
+        before.footprints.footprints
+    );
+    assert!(e.execute(old, batch()).is_err());
+    e.execute(e.revision(), Command::Redo { transaction_id })
+        .unwrap();
+    assert!(
+        e.snapshot().symbols.symbols.len() + 2 == before.symbols.symbols.len()
+            && e.snapshot().footprints.footprints.len() + 2 == before.footprints.footprints.len()
+    );
+}
+
+#[test]
+fn library_retry_requires_matching_intent_and_exact_file_contents() {
+    use eda_format::project_io::{SaveEntry, SaveIntent, save_documents};
+    use sha2::{Digest, Sha256};
+    let hash = |b: &[u8]| format!("{:x}", Sha256::digest(b));
+    let dir = tempfile::tempdir().unwrap();
+    let manifest = dir.path().join("pair.edaproj");
+    let mut e = Engine::new(fixture::empty_project("Pair"));
+    save_all(&manifest, e.snapshot()).unwrap();
+    e.execute(e.revision(), save(blank(), None)).unwrap();
+    let state = e.snapshot();
+    let ids = [state.symbols.id, state.footprints.id];
+    let paths = ids.map(|id| {
+        state
+            .manifest
+            .documents
+            .iter()
+            .find(|d| d.id == id)
+            .unwrap()
+            .path
+            .clone()
+    });
+    let read = |i: usize| std::fs::read(dir.path().join(&paths[i])).unwrap();
+    let prior = [read(0), read(1)];
+    save_documents(&manifest, state, Some(&ids)).unwrap();
+    let intent = SaveIntent {
+        operation: Id::new_v4(),
+        entries: (0..2)
+            .map(|i| SaveEntry {
+                document_id: ids[i],
+                path: paths[i].clone(),
+                prior_revision: Some(0),
+                target_revision: [state.symbols.revision, state.footprints.revision][i],
+                prior_hash: Some(hash(&prior[i])),
+                target_hash: hash(&read(i)),
+            })
+            .collect(),
+    };
+    let journal = dir.path().join(".eda/save-all.intent");
+    std::fs::write(&journal, serde_json::to_vec(&intent).unwrap()).unwrap();
+    let second = dir.path().join(&paths[1]);
+    std::fs::write(&second, b"foreign").unwrap();
+    assert!(save_documents(&manifest, state, Some(&ids)).is_err());
+    assert_eq!(read(1), b"foreign");
+    assert!(journal.exists());
+    std::fs::write(&second, &prior[1]).unwrap();
+    save_documents(&manifest, state, Some(&ids)).unwrap();
+    assert!(!journal.exists());
+    assert_eq!(
+        load_project(&manifest).unwrap().footprints,
+        state.footprints
+    );
+}

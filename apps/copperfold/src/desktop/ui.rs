@@ -42,6 +42,7 @@ mod physical;
 mod placement;
 mod polygons;
 mod primitive;
+mod project_library;
 mod releaser;
 mod render3d;
 mod route_pick;
@@ -225,6 +226,8 @@ impl RouteHandle {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Tab {
+    Symbols,
+    Footprints,
     Schematic,
     Child(Id),
     Pcb,
@@ -233,6 +236,13 @@ enum Tab {
     Drawing(Id),
 }
 impl Tab {
+    fn library(self) -> Option<usize> {
+        match self {
+            Self::Symbols => Some(0),
+            Self::Footprints => Some(1),
+            _ => None,
+        }
+    }
     fn is_design(self) -> bool {
         self.is_schematic() || self == Self::Pcb
     }
@@ -612,6 +622,7 @@ pub struct DesktopApp {
     new_symbol: bool,
     new_library: bool,
     library_error: Option<footprint_library::Failure>,
+    libraries: [project_library::Browser; 2],
     component_editor: Option<component_editor::Editor>,
     library_browser: LibraryBrowser,
     offline: offline::Browser,
@@ -913,6 +924,7 @@ impl DesktopApp {
             new_symbol: false,
             new_library: false,
             library_error: None,
+            libraries: Default::default(),
             component_editor: None,
             mechanical: Default::default(),
             library_browser: LibraryBrowser::default(),
@@ -1021,6 +1033,8 @@ impl DesktopApp {
                                 (Tab::Schematic, state.schematic.id),
                                 (Tab::Pcb, state.pcb.id),
                                 (Tab::OutputJob, state.output_job.id),
+                                (Tab::Symbols, state.symbols.id),
+                                (Tab::Footprints, state.footprints.id),
                                 (
                                     Tab::Bom,
                                     state.active_bom.as_ref().map_or(Id::nil(), |b| b.id),
@@ -1033,6 +1047,11 @@ impl DesktopApp {
                                     .then_some(t)
                             })
                             .collect::<Vec<_>>();
+                            for t in &changed {
+                                if let Some(i) = t.library() {
+                                    self.libraries[i] = Default::default();
+                                }
+                            }
                             if changed.contains(&Tab::Bom) {
                                 self.bom_editor = Default::default();
                             }
@@ -1059,6 +1078,12 @@ impl DesktopApp {
                                             state.manifest.has(DocumentKind::Schematic)
                                         }
                                         Tab::Pcb => state.manifest.has(DocumentKind::Pcb),
+                                        Tab::Symbols => {
+                                            state.manifest.has(DocumentKind::SymbolLibrary)
+                                        }
+                                        Tab::Footprints => {
+                                            state.manifest.has(DocumentKind::FootprintLibrary)
+                                        }
                                         Tab::Bom => state.active_bom.is_some(),
                                         Tab::OutputJob => {
                                             state.manifest.has(DocumentKind::OutputJob)
@@ -1293,7 +1318,7 @@ impl DesktopApp {
         match tab {
             Tab::Schematic | Tab::Child(_) => self.load_schematic_grid(),
             Tab::Pcb => self.grid = self.pcb_grid,
-            Tab::Bom | Tab::OutputJob | Tab::Drawing(_) => {}
+            Tab::Symbols | Tab::Footprints | Tab::Bom | Tab::OutputJob | Tab::Drawing(_) => {}
         }
     }
 
@@ -1393,6 +1418,11 @@ impl DesktopApp {
     }
 
     fn request(&mut self, operation: Operation) {
+        if matches!(operation,Operation::SaveDocument{document_id} if self.state.as_ref().is_some_and(|s|[s.symbols.id,s.footprints.id].contains(&document_id)))
+        {
+            self.status = "Project libraries are paired. Use Save All or Undo.".into();
+            return;
+        }
         if !self.save_requirements(&operation) {
             return;
         }
@@ -1578,7 +1608,7 @@ impl DesktopApp {
                     }
                 }),
             Tab::Pcb => self.route_command(&self.path),
-            Tab::Bom | Tab::OutputJob | Tab::Drawing(_) => None,
+            Tab::Symbols | Tab::Footprints | Tab::Bom | Tab::OutputJob | Tab::Drawing(_) => None,
         };
         if let Some(command) = command
             && !self.execute_result(command)
@@ -1745,7 +1775,7 @@ impl DesktopApp {
                     ui.close();
                 }
                 if active && self.tab==Tab::Pcb {ui.menu_button("Export",|ui|{if ui.button("STEP 3D…").clicked(){self.export_step();ui.close();}});}
-                if active && self.tab!=Tab::OutputJob && self.tab!=Tab::Bom && ui.add(egui::Button::new("Print…").shortcut_text("Ctrl+P")).clicked(){self.print_active();ui.close();}
+                if active && self.tab.library().is_none() && self.tab!=Tab::OutputJob && self.tab!=Tab::Bom && ui.add(egui::Button::new("Print…").shortcut_text("Ctrl+P")).clicked(){self.print_active();ui.close();}
                 ui.menu_button("New", |ui| {
                     self.new_documents(ui);
                     if ui.button("Library…").clicked(){self.new_symbol=false;self.new_library=true;ui.close();}
@@ -2210,6 +2240,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
 
     fn panel_menu(&mut self, ui: &mut egui::Ui) {
         ui.checkbox(&mut self.simulation.open, "Simulation Dashboard");
+        self.library_panel_menu(ui);
         self.panel_entries(ui);
         ui.checkbox(&mut self.show_messages, "Messages");
     }
@@ -2376,6 +2407,8 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                     });
             }
             Tab::Bom => (DocumentKind::ActiveBom, "ActiveBOM"),
+            Tab::Symbols => (DocumentKind::SymbolLibrary, "SCH Library"),
+            Tab::Footprints => (DocumentKind::FootprintLibrary, "PCB Library"),
             Tab::OutputJob => (DocumentKind::OutputJob, "Output Job"),
         };
         self.state
@@ -2746,6 +2779,10 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
     }
 
     fn properties(&mut self, ui: &mut egui::Ui) {
+        if self.tab.library().is_some() {
+            self.library_summary(ui);
+            return;
+        }
         if self.tab == Tab::Bom {
             self.bom_properties(ui);
             return;
@@ -3469,7 +3506,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                     }
                 }
             }
-            Tab::Bom | Tab::OutputJob | Tab::Drawing(_) => {
+            Tab::Symbols | Tab::Footprints | Tab::Bom | Tab::OutputJob | Tab::Drawing(_) => {
                 ui.label(&state.output_job.name);
                 ui.label("Output settings are in the active Output Job document.");
             }
@@ -3751,7 +3788,10 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
     }
 
     fn toolbar(&mut self, ui: &mut egui::Ui) {
-        if matches!(self.tab, Tab::Bom | Tab::OutputJob) {
+        if matches!(
+            self.tab,
+            Tab::Symbols | Tab::Footprints | Tab::Bom | Tab::OutputJob
+        ) {
             return;
         }
         if let Some(v) = self
@@ -3837,6 +3877,10 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
     }
 
     fn editor(&mut self, ui: &mut egui::Ui) {
+        if let Some(i) = self.tab.library() {
+            self.project_library(ui, i);
+            return;
+        }
         if self.tab == Tab::Bom {
             self.bom_editor(ui);
             return;
@@ -3904,7 +3948,9 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
         let camera_slot = match self.tab {
             Tab::Schematic | Tab::Child(_) => &mut self.schematic_camera,
             Tab::Pcb => &mut self.pcb_camera,
-            Tab::Bom | Tab::OutputJob | Tab::Drawing(_) => unreachable!(),
+            Tab::Symbols | Tab::Footprints | Tab::Bom | Tab::OutputJob | Tab::Drawing(_) => {
+                unreachable!()
+            }
         };
         let index = usize::from(self.tab == Tab::Pcb);
         let previous = *camera_slot;
@@ -5275,7 +5321,11 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                         .iter()
                         .find(|item| Some(item.id) == self.selection.single())
                         .map(|item| (item.position, item.rotation)),
-                    Tab::Bom | Tab::OutputJob | Tab::Drawing(_) => None,
+                    Tab::Symbols
+                    | Tab::Footprints
+                    | Tab::Bom
+                    | Tab::OutputJob
+                    | Tab::Drawing(_) => None,
                 };
                 if let Some((position, rotation)) = component {
                     self.preview_rotation = rotation;
@@ -6380,6 +6430,7 @@ impl eframe::App for DesktopApp {
                 if !waiting_for_board
                     && !self.documents.tabs.is_empty()
                     && self.tab != Tab::Bom
+                    && self.tab.library().is_none()
                     && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::P))
                 {
                     self.print_active();
@@ -6389,7 +6440,15 @@ impl eframe::App for DesktopApp {
                     if matches!(self.tab, Tab::Drawing(_)) {
                         self.drawing_keys(ui);
                     } else {
-                        self.editor_keys(ui);
+                        if self.tab.library().is_none() {
+                            self.editor_keys(ui);
+                        } else if !ui.ctx().text_edit_focused() {
+                            for (key, redo) in [(egui::Key::Z, false), (egui::Key::Y, true)] {
+                                if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, key)) {
+                                    self.change_history(redo);
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -6553,6 +6612,7 @@ impl eframe::App for DesktopApp {
         self.selected_length_dialog(ui.ctx());
         self.vertex_dialog(ui.ctx());
         self.annotation_dialog(ui.ctx());
+        self.project_library_dialog(ui.ctx());
         self.component_editor_dialog(ui.ctx());
         self.history_dialog(ui.ctx());
         self.git_dialog(ui.ctx());
@@ -6794,7 +6854,7 @@ fn bounds(state: &ProjectState, tab: Tab) -> (Point, Point) {
                     .flat_map(|item| item.vertices.iter().copied()),
             );
         }
-        Tab::Bom | Tab::OutputJob | Tab::Drawing(_) => {}
+        Tab::Symbols | Tab::Footprints | Tab::Bom | Tab::OutputJob | Tab::Drawing(_) => {}
     }
     let margin = (5.0 * NATIVE_PER_MM) as i64;
     let x0 = points.iter().map(|p| p.x).min().unwrap_or(0) - margin;
@@ -6888,7 +6948,7 @@ fn object_position(state: &ProjectState, tab: Tab, id: Id) -> Option<Point> {
                     .find(|shape| shape.object_id == id)
                     .map(|item| item.shape.center())
             }),
-        Tab::Bom | Tab::OutputJob | Tab::Drawing(_) => None,
+        Tab::Symbols | Tab::Footprints | Tab::Bom | Tab::OutputJob | Tab::Drawing(_) => None,
     }
 }
 

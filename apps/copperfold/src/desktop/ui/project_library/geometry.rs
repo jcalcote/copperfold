@@ -1,0 +1,821 @@
+use super::*;
+use eda_model::{PadShape, schematic::SymbolStroke};
+
+pub(super) struct Primitive<'a> {
+    kind: &'static str,
+    layer: String,
+    name: String,
+    points: &'a [Point],
+    size: (i64, i64),
+    radius: i64,
+    drill: (i64, i64),
+    filled: bool,
+    record: String,
+}
+fn xy(p: Point) -> String {
+    format!("{:.5}, {:.5}", lib::length(p.x), lib::length(p.y))
+}
+fn primitive<'a>(
+    kind: &'static str,
+    layer: &str,
+    points: &'a [Point],
+    record: String,
+) -> Primitive<'a> {
+    Primitive {
+        kind,
+        layer: layer.into(),
+        name: String::new(),
+        points,
+        size: (0, 0),
+        radius: 0,
+        drill: (0, 0),
+        filled: false,
+        record,
+    }
+}
+pub(super) fn count(f: &Footprint) -> (usize, usize) {
+    let d = &f.details;
+    (
+        f.pads.len(),
+        f.pads.len()
+            + f.holes.len()
+            + f.legend.len()
+            + f.process_windows.len()
+            + f.keepouts.len()
+            + f.paste_artwork.len()
+            + f.mask_artwork.len()
+            + d.drawings.len()
+            + d.top_legend.len()
+            + d.copper.len()
+            + usize::from(!d.assembly.is_empty())
+            + usize::from(!d.courtyard.is_empty()),
+    )
+}
+pub(super) fn items(s: &ProjectState, id: Id, pcb: bool) -> Vec<Primitive<'_>> {
+    use std::slice::from_ref;
+    if !pcb {
+        let Some(sym) = s.symbols.symbols.iter().find(|x| x.id == id) else {
+            return vec![];
+        };
+        return sym
+            .pins
+            .iter()
+            .map(|p| {
+                let mut item = primitive(
+                    "Pin",
+                    "",
+                    from_ref(&p.position),
+                    format!(
+                        "Required {} · Shared {}\nHidden net {} · Pin ID {}",
+                        p.required,
+                        p.shared,
+                        p.hidden_net.as_deref().unwrap_or("not assigned"),
+                        p.id
+                    ),
+                );
+                item.name = p.number.clone();
+                item.layer = p.name.clone();
+                item.record = format!(
+                    "{:?} · {} · Pads {}\n{}",
+                    p.electrical_type,
+                    if p.hidden { "Hidden" } else { "Visible" },
+                    p.pad_numbers().cloned().collect::<Vec<_>>().join(", "),
+                    item.record
+                );
+                item
+            })
+            .collect();
+    }
+    let Some(f) = s.footprints.footprints.iter().find(|x| x.id == id) else {
+        return vec![];
+    };
+    let d = &f.details;
+    let mut result = Vec::new();
+    for p in &f.pads {
+        let mut item = primitive(
+            "Pad",
+            match p.layer_mask {
+                1 => "Top",
+                2 => "Bottom",
+                3 => "Multi-Layer",
+                _ => "See layer mask",
+            },
+            from_ref(&p.position),
+            format!(
+                "Shape {:?} · Layer mask {:#x}\nFootprint only {} · Pad ID {}",
+                p.shape, p.layer_mask, p.footprint_only, p.id
+            ),
+        );
+        for (name, value) in [
+            ("Clearance", p.clearance),
+            ("Mask expansion", p.mask_expansion),
+            ("Paste expansion", p.paste_expansion),
+        ] {
+            if let Some(n) = value {
+                item.record
+                    .push_str(&format!("\n{name} {:.5} mm", lib::length(n)));
+            }
+        }
+        if let Some(n) = p.package_um {
+            item.record
+                .push_str(&format!("\nPackage length {:.3} mm", n as f64 / 1000.));
+        }
+        if let Some(n) = p.zone_connect {
+            item.record.push_str(&format!("\nZone connection code {n}"));
+        }
+        if let Some(angle) = &p.thermal_angle {
+            item.record.push_str(&format!("\nThermal angle {angle}°"));
+        }
+        if let Some(process) = p.process {
+            use eda_model::schematic::Aperture;
+            for (name, value) in [("Mask", process.mask), ("Paste", process.paste)] {
+                let value = match value {
+                    Aperture::Land => "Land".into(),
+                    Aperture::Closed => "Closed".into(),
+                    Aperture::Window {
+                        width,
+                        height,
+                        radius,
+                    } => format!(
+                        "{:.5} × {:.5} mm, radius {:.5} mm",
+                        lib::length(width),
+                        lib::length(height),
+                        lib::length(radius)
+                    ),
+                };
+                item.record.push_str(&format!("\n{name} · {value}"));
+            }
+        }
+        for sym in &s.symbols.symbols {
+            if sym
+                .import
+                .as_ref()
+                .is_some_and(|o| o.footprint_id == id || o.alternate_footprint_ids.contains(&id))
+            {
+                for pin in &sym.pins {
+                    if !p.footprint_only && pin.pad_numbers().any(|n| n == &p.number) {
+                        item.record
+                            .push_str(&format!("\n{} · Pin {} {}", sym.name, pin.number, pin.name));
+                    }
+                }
+            }
+        }
+        item.size = (p.width, p.height);
+        item.radius = match p.shape {
+            PadShape::Rectangle => 0,
+            PadShape::RoundedRectangle => p.corner_radius.unwrap_or(p.width.min(p.height) / 4),
+            _ => p.width.min(p.height) / 2,
+        };
+        item.drill = (p.drill, p.drill);
+        if let Some(slot) = d.slots.iter().find(|x| x.pad == p.id) {
+            item.drill = (slot.width, slot.height);
+        }
+        item.name = p.number.clone();
+        result.push(item);
+    }
+    for h in &f.holes {
+        let mut item = primitive("Hole", "Non-plated", from_ref(&h.position), String::new());
+        for (label, n) in [
+            ("Clearance", h.clearance),
+            ("Mask expansion", h.mask_expansion),
+        ] {
+            if let Some(n) = n {
+                item.record
+                    .push_str(&format!("{label} {:.5} mm\n", lib::length(n)));
+            }
+        }
+        item.size = (h.diameter, h.diameter);
+        item.radius = h.diameter / 2;
+        result.push(item);
+    }
+    for l in &f.legend {
+        let mut item = primitive(
+            "Line",
+            if l.bottom {
+                "Bottom Overlay"
+            } else {
+                "Top Overlay"
+            },
+            &l.vertices,
+            format!("Line ID {}", l.id),
+        );
+        item.size.0 = l.width;
+        result.push(item);
+    }
+    for w in &f.process_windows {
+        let mut item = primitive(
+            "Window",
+            match (w.mask, w.paste) {
+                (true, true) => "Mask + Paste",
+                (true, false) => "Mask",
+                _ => "Paste",
+            },
+            from_ref(&w.position),
+            String::new(),
+        );
+        item.size = (w.width, w.height);
+        item.radius = w.radius;
+        result.push(item);
+    }
+    for k in &f.keepouts {
+        result.push(primitive(
+            "Keepout",
+            &format!("Layers {:#x}", k.layers),
+            &k.polygon,
+            format!(
+                "Tracks {} · Vias {} · Pads {} · Pours {} · Footprints {}",
+                k.tracks, k.vias, k.pads, k.pours, k.footprints
+            ),
+        ));
+    }
+    for (kind, layer, art) in [
+        ("Mask", "Top Solder", &f.mask_artwork),
+        ("Paste", "Top Paste", &f.paste_artwork),
+        ("Overlay", "Top Overlay", &d.top_legend),
+    ] {
+        for l in art {
+            let mut item = primitive(kind, layer, &l.vertices, format!("Graphic ID {}", l.id));
+            item.size.0 = l.width;
+            item.filled = l.filled;
+            result.push(item);
+        }
+    }
+    for c in &d.copper {
+        let mut item = primitive(
+            "Copper",
+            "Top",
+            &c.outline.vertices,
+            format!("Copper ID {}", c.outline.id),
+        );
+        item.filled = c.outline.filled;
+        item.size.0 = c.outline.width;
+        if let Some(p) = f.pads.iter().find(|p| Some(p.id) == c.pad) {
+            item.name = p.number.clone();
+        }
+        result.push(item);
+    }
+    for l in &d.drawings {
+        let mut item = primitive(
+            "Drawing",
+            &l.layer,
+            &l.points,
+            format!(
+                "Rotation {}° · Text {} · Height {:.5} mm",
+                l.rotation,
+                l.text.as_deref().unwrap_or("—"),
+                lib::length(l.height)
+            ),
+        );
+        item.filled = l.filled;
+        item.size.0 = l.width;
+        result.push(item);
+    }
+    for (kind, path) in [("Courtyard", &d.courtyard), ("Assembly", &d.assembly)] {
+        if !path.is_empty() {
+            result.push(primitive(kind, "", &path[..], String::new()));
+        }
+    }
+    result
+}
+impl Primitive<'_> {
+    fn row(&self, key: usize) -> Row<usize> {
+        let pos = self.points.first().copied().map(xy).unwrap_or_default();
+        let cells = if self.kind == "Pin" {
+            vec![
+                self.name.clone(),
+                self.layer.clone(),
+                pos,
+                self.record.lines().next().unwrap_or_default().into(),
+            ]
+        } else {
+            vec![
+                self.kind.into(),
+                self.name.clone(),
+                self.layer.clone(),
+                if self.size.1 > 0 {
+                    format!(
+                        "{:.5} × {:.5}",
+                        lib::length(self.size.0),
+                        lib::length(self.size.1)
+                    )
+                } else if self.size.0 > 0 {
+                    format!("W {:.5}", lib::length(self.size.0))
+                } else {
+                    String::new()
+                },
+                pos,
+            ]
+        };
+        Row {
+            key,
+            cells,
+            family: None,
+        }
+    }
+    fn inspect(&self) -> String {
+        use std::fmt::Write;
+        let mut text = format!("{} {} · {}\n", self.kind, self.name, self.layer);
+        if let Some(&p) = self.points.first() {
+            let _ = writeln!(text, "X, Y (mm) · {}", xy(p));
+        }
+        if self.size.1 > 0 {
+            let _ = writeln!(
+                text,
+                "Size {:.5} × {:.5} mm · Radius {:.5} mm",
+                lib::length(self.size.0),
+                lib::length(self.size.1),
+                lib::length(self.radius)
+            );
+            if self.kind == "Pad" {
+                let _ = writeln!(
+                    text,
+                    "Drill {:.5} × {:.5} mm",
+                    lib::length(self.drill.0),
+                    lib::length(self.drill.1)
+                );
+            }
+        } else if self.points.len() > 1 {
+            let _ = writeln!(
+                text,
+                "Stroke {:.5} mm · Filled {}\nVertices (mm)",
+                lib::length(self.size.0),
+                self.filled
+            );
+            for &p in self.points {
+                let _ = writeln!(text, "{}", xy(p));
+            }
+        }
+        text.push_str(&self.record);
+        text
+    }
+    fn path(&self, view: &View) -> Vec<Pos2> {
+        let mut pts = self
+            .points
+            .iter()
+            .map(|p| view.screen(*p))
+            .collect::<Vec<_>>();
+        if matches!(self.kind, "Assembly" | "Courtyard" | "Keepout") && !pts.is_empty() {
+            pts.push(pts[0]);
+        }
+        pts
+    }
+    fn paint(
+        &self,
+        p: &egui::Painter,
+        v: &View,
+        selected: bool,
+        mode: usize,
+        pointer: Option<Pos2>,
+    ) -> bool {
+        let Some(&point) = self.points.first() else {
+            return false;
+        };
+        let color = match mode {
+            1 => Color32::from_gray(47),
+            2 => Color32::from_gray(85),
+            _ if selected => Color32::YELLOW,
+            _ if self.layer.contains("Overlay") => Color32::WHITE,
+            _ if self.layer == "Bottom" => Color32::LIGHT_BLUE,
+            _ if self.layer == "Top" => Color32::LIGHT_RED,
+            _ if self.kind == "Pad" => Color32::from_rgb(214, 146, 236),
+            _ => Color32::LIGHT_GREEN,
+        };
+        let center = v.screen(point);
+        let scale = v.camera.scale / NATIVE_PER_MM;
+        if self.kind == "Pin" {
+            if selected {
+                p.circle_stroke(center, 8., (3., Color32::from_rgb(233, 86, 0)));
+            }
+            return pointer.is_some_and(|x| x.distance(center) < 9.);
+        }
+        if self.size.1 > 0 {
+            let rect = Rect::from_center_size(
+                center,
+                vec2(self.size.0 as f32, self.size.1 as f32) * scale,
+            );
+            let radius = self.radius as f32 * scale;
+            let draw = |rect: Rect, r: f32, c| {
+                if r >= rect.width().min(rect.height()) / 2. {
+                    let half = rect.size() * 0.5 - Vec2::splat(r);
+                    p.line_segment([center - half, center + half], (2. * r, c));
+                    p.circle_filled(center - half, r, c);
+                    p.circle_filled(center + half, r, c);
+                } else {
+                    p.rect_filled(rect, r, c);
+                }
+            };
+            draw(rect, radius, color);
+            if self.drill.0 > 0 {
+                let size = vec2(self.drill.0 as f32, self.drill.1 as f32) * scale;
+                draw(
+                    Rect::from_center_size(center, size),
+                    size.min_elem() / 2.,
+                    Color32::BLACK,
+                );
+            }
+            if mode == 0 && rect.width() > 14. {
+                p.text(
+                    center,
+                    egui::Align2::CENTER_CENTER,
+                    &self.name,
+                    egui::FontId::monospace(12.),
+                    if self.drill.0 > 0 {
+                        Color32::WHITE
+                    } else {
+                        Color32::BLACK
+                    },
+                );
+            }
+            return pointer.is_some_and(|x| rect.expand(2.).contains(x));
+        }
+        let path = self.path(v);
+        let width = (self.size.0 as f32 * scale).max(if selected { 3. } else { 1. });
+        let hit = pointer.is_some_and(|x| {
+            let mut inside = false;
+            for pair in path.windows(2) {
+                let (a, b) = (pair[0], pair[1]);
+                let t = ((x - a).dot(b - a) / (b - a).length_sq().max(0.0001)).clamp(0., 1.);
+                if x.distance(a.lerp(b, t)) <= width * 0.5 + 3. {
+                    return true;
+                }
+                if self.filled
+                    && (a.y > x.y) != (b.y > x.y)
+                    && x.x < (b.x - a.x) * (x.y - a.y) / (b.y - a.y) + a.x
+                {
+                    inside = !inside;
+                }
+            }
+            inside
+        });
+        if path.len() > 1 {
+            let stroke = Stroke::new(width, color);
+            if self.filled {
+                let art = SymbolStroke {
+                    id: Id::nil(),
+                    ink: Default::default(),
+                    width: self.size.0,
+                    filled: true,
+                    vertices: self.points.to_vec(),
+                };
+                crate::desktop::symbol_art::draw_stroke(p, &art, path, stroke);
+            } else {
+                p.line(path, stroke);
+            }
+        }
+        hit
+    }
+}
+impl Browser {
+    fn inspect(&mut self, items: &[Primitive<'_>], i: usize) {
+        if self.filter.allowed(i) {
+            self.inspection = Some(items[i].inspect());
+        }
+    }
+    pub(super) fn primitive_panel(
+        &mut self,
+        ui: &mut egui::Ui,
+        items: &[Primitive<'_>],
+        pcb: bool,
+        keyboard: bool,
+    ) {
+        let old = self.details.selected.clone();
+        let mut all = false;
+        let mut changed = false;
+        if pcb {
+            let kinds = items
+                .iter()
+                .map(|p| p.kind)
+                .collect::<std::collections::BTreeSet<_>>();
+            ui.horizontal_wrapped(|ui| {
+                if ui.small_button("All Types").clicked() {
+                    self.filter.excluded.clear();
+                    changed = true;
+                }
+                for k in kinds {
+                    let mut on = !self.filter.excluded.contains(k);
+                    if ui.checkbox(&mut on, k).changed() {
+                        if on {
+                            self.filter.excluded.remove(k);
+                        } else {
+                            self.filter.excluded.insert(k.into());
+                        }
+                        changed = true;
+                    }
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                for (off, label) in [
+                    (&mut self.filter.select_off, "Select"),
+                    (&mut self.filter.zoom_off, "Zoom"),
+                    (&mut self.filter.keep, "Clear Existing"),
+                ] {
+                    let mut on = !*off;
+                    if ui.checkbox(&mut on, label).changed() {
+                        *off = !on;
+                    }
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                for (i, mode) in ["Normal", "Mask", "Dim"].iter().enumerate() {
+                    ui.selectable_value(&mut self.filter.mode, i, *mode);
+                }
+                if ui.small_button("Clear").clicked() {
+                    self.filter.cleared = true;
+                }
+                if ui.small_button("Apply").clicked() {
+                    self.filter.cleared = false;
+                }
+            });
+        }
+        let old_mask = self.details.mask.clone();
+        self.details
+            .search(ui, if pcb { "Primitives" } else { "Pins" });
+        changed |= self.details.mask != old_mask;
+        let mut rows: Vec<_> = items
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| !self.filter.excluded.contains(p.kind))
+            .map(|(i, p)| p.row(i))
+            .collect();
+        let keys = self.details.prepare(&mut rows);
+        ui.horizontal_wrapped(|ui| {
+            all = ui.small_button("Select All").clicked();
+            if !self.details.prefix.is_empty() {
+                ui.label(format!("Jump · {}", self.details.prefix));
+            }
+        });
+        if self.detail_focus && keyboard {
+            self.details.keyboard(ui, &rows, &keys);
+        }
+        let mut inspect = None;
+        let mut click = false;
+        self.details.table(
+            ui,
+            &rows,
+            if pcb {
+                &["Type", "No.", "Layer", "Size mm", "X, Y mm"]
+            } else {
+                &["Number", "Name", "X, Y mm", "Electrical / mapping"]
+            },
+            ui.available_height().max(130.),
+            |r, row| {
+                if r.clicked() || r.secondary_clicked() {
+                    self.detail_focus = true;
+                    click = true;
+                }
+                if r.double_clicked() {
+                    inspect = Some(row.key);
+                }
+                r.context_menu(|ui| {
+                    if ui.button("Properties").clicked() {
+                        inspect = Some(row.key);
+                        ui.close();
+                    }
+                    if ui.button("Select All").clicked() {
+                        all = true;
+                        ui.close();
+                    }
+                });
+            },
+        );
+        if all {
+            self.detail_focus = true;
+            self.details.all(&keys);
+        }
+        if click || all || old != self.details.selected || changed {
+            if self.filter.keep && click && !ui.input(|i| i.modifiers.ctrl || i.modifiers.command) {
+                for k in old {
+                    if keys.contains(&k) && !self.details.selected.contains(&k) {
+                        self.details.selected.push(k);
+                    }
+                }
+            }
+            self.filter
+                .apply_selection(&self.details.selected, &keys, items.len());
+            self.zoom_to = !self.filter.zoom_off && self.details.active.is_some();
+        }
+        if let Some(i) = inspect {
+            self.inspect(items, i);
+        }
+    }
+    fn fit(&self, rect: Rect, sym: Option<&Symbol>, items: &[Primitive<'_>]) -> Camera {
+        let mut min = Point::new(i64::MAX, i64::MAX);
+        let mut max = Point::new(i64::MIN, i64::MIN);
+        let mut include = |p: Point, dx: i64, dy: i64| {
+            min.x = min.x.min(p.x - dx);
+            max.x = max.x.max(p.x + dx);
+            min.y = min.y.min(p.y - dy);
+            max.y = max.y.max(p.y + dy);
+        };
+        if !self.zoom_to
+            && let Some(s) = sym
+        {
+            for p in symbol_body_corners(s) {
+                include(p, 0, 0);
+            }
+            for a in &s.annotations {
+                include(a.position, a.height, a.height);
+            }
+        }
+        for (i, item) in items.iter().enumerate() {
+            if self.zoom_to && !self.details.selected.contains(&i) {
+                continue;
+            }
+            for p in item.points {
+                include(*p, item.size.0 / 2, item.size.1 / 2);
+            }
+        }
+        if min.x > max.x {
+            min = Point::default();
+            max = min;
+        }
+        let mut camera = Camera::fit(rect, (min, max));
+        camera.scale *= if self.zoom_to { 0.45 } else { 0.82 };
+        camera
+    }
+    fn paint(
+        &self,
+        p: &egui::Painter,
+        view: &View,
+        sym: Option<&Symbol>,
+        items: &[Primitive<'_>],
+        pointer: Option<Pos2>,
+    ) -> Option<usize> {
+        p.rect_filled(
+            view.rect,
+            0.,
+            if let Some(_s) = sym {
+                palette::rgb(Palette::get(p).paper)
+            } else {
+                Color32::from_gray(25)
+            },
+        );
+        if let Some(s) = sym {
+            draw_symbol(
+                p,
+                view,
+                s,
+                Point::default(),
+                (0, false),
+                ("", "", None),
+                None,
+            );
+        }
+        let mut hit = None;
+        for selected in [false, true] {
+            for (i, item) in items.iter().enumerate() {
+                let allowed = self.filter.allowed(i);
+                let highlight = allowed
+                    && !self.filter.select_off
+                    && !self.filter.cleared
+                    && self.details.selected.contains(&i);
+                if selected != highlight {
+                    continue;
+                }
+                if item.paint(
+                    p,
+                    view,
+                    selected,
+                    if allowed { 0 } else { self.filter.mode },
+                    pointer,
+                ) && allowed
+                {
+                    hit = Some(i);
+                }
+            }
+        }
+        hit
+    }
+    pub(super) fn canvas(
+        &mut self,
+        ui: &mut egui::Ui,
+        sym: Option<&Symbol>,
+        items: &[Primitive<'_>],
+        keyboard: bool,
+    ) -> (Option<Key>, Option<Action>) {
+        let (rect, r) = ui.allocate_exact_size(
+            ui.available_size().max(vec2(1., 1.)),
+            Sense::click_and_drag(),
+        );
+        let pointer = r.hover_pos();
+        if keyboard && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::PageDown)) {
+            self.camera = None;
+        }
+        let mut camera = self
+            .camera
+            .filter(|_| !self.zoom_to)
+            .unwrap_or_else(|| self.fit(rect, sym, items));
+        self.zoom_to = false;
+        if r.dragged() {
+            camera.pan(r.drag_delta());
+        }
+        let mut zoom = 1.;
+        if keyboard {
+            if ui.input(|i| i.key_pressed(Key::PageUp)) {
+                zoom = 1.5;
+            }
+            if ui.input(|i| i.key_pressed(Key::PageDown)) {
+                zoom = 1. / 1.5;
+            }
+        }
+        if pointer.is_some() {
+            zoom *= ui.input(|i| (i.smooth_scroll_delta.y * 0.01).exp());
+        }
+        if let Some(f) = &mut self.magnify {
+            *f = (*f * zoom).clamp(1.25, 20.);
+        } else if zoom != 1. {
+            camera.zoom_at(rect, pointer.unwrap_or(rect.center()), zoom);
+        }
+        self.camera = Some(camera);
+        let view = View { rect, camera };
+        let p = ui.painter_at(rect);
+        let hit = self.paint(&p, &view, sym, items, pointer);
+        if let Some(f) = self.magnify {
+            if let Some(at) = pointer {
+                let lens = Rect::from_center_size(at, vec2(190., 154.));
+                let mut camera = camera;
+                camera.center = view.world_mm(at);
+                camera.scale *= f;
+                self.paint(
+                    &p.with_clip_rect(lens),
+                    &View { rect: lens, camera },
+                    sym,
+                    items,
+                    None,
+                );
+                p.rect_stroke(lens, 0., (2., Color32::WHITE), egui::StrokeKind::Inside);
+            }
+            if r.clicked() || r.secondary_clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+                self.magnify = None;
+            }
+            return (None, None);
+        }
+        if r.clicked() {
+            self.detail_focus = true;
+            if let Some(i) = hit {
+                if self.filter.cleared {
+                    // Temporary inspection must preserve the saved filter for Apply.
+                    self.inspect(items, i);
+                    return (None, None);
+                }
+                if !self.details.mask.is_empty() || self.filter.excluded.contains(items[i].kind) {
+                    self.details.mask.clear();
+                    self.filter.excluded.remove(items[i].kind);
+                }
+                self.details
+                    .click(i, &[i], ui.input(|i| i.modifiers), false);
+                self.details.reveal = true;
+                let visible: Vec<_> = items
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(j, p)| (!self.filter.excluded.contains(p.kind)).then_some(j))
+                    .collect();
+                self.filter
+                    .apply_selection(&self.details.selected, &visible, items.len());
+                if r.double_clicked() {
+                    self.inspect(items, i);
+                }
+            }
+        }
+        let mut next = None;
+        let mut a = None;
+        if r.secondary_clicked() {
+            self.context_hit = hit;
+        }
+        let context_hit = self.context_hit.filter(|&i| self.filter.allowed(i));
+        r.context_menu(|ui| {
+            ui.menu_button("Tools", |ui| {
+                for (label, key) in [
+                    ("First", Key::Home),
+                    ("Next", Key::ArrowDown),
+                    ("Previous", Key::ArrowUp),
+                    ("Last", Key::End),
+                ] {
+                    if ui.button(label).clicked() {
+                        next = Some(key);
+                        ui.close();
+                    }
+                }
+            });
+            if ui.button("Fit").clicked() {
+                self.camera = None;
+                ui.close();
+            }
+            if sym.is_none() && ui.button("Magnify").clicked() {
+                self.magnify = Some(2.);
+                ui.close();
+            }
+            if let Some(i) = context_hit
+                && ui.button("Primitive Properties").clicked()
+            {
+                self.inspect(items, i);
+                ui.close();
+            }
+            if let Some(cmd) = actions(ui, sym.is_none(), true) {
+                a = Some(cmd);
+                ui.close();
+            }
+        });
+        (next, a)
+    }
+}

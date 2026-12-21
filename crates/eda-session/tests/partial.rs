@@ -903,3 +903,257 @@ fn attached_eco_cannot_bypass_unsaved_rules_or_reuse_a_stale_proposal() {
     drop(host);
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn retry_pair_after_partial_save_keeps_owner_guard() {
+    let root = std::env::temp_dir().join(format!("library-retry-{}", Id::new_v4()));
+    let path = root.join("Retry.edaproj");
+    let mut s = fixture::empty_project("Retry");
+    for d in &mut s.manifest.documents {
+        if matches!(d.kind, SymbolLibrary | FootprintLibrary) {
+            let folder = if d.kind == FootprintLibrary {
+                "Models"
+            } else {
+                "Symbols"
+            };
+            fs::create_dir_all(root.join(folder)).unwrap();
+            d.path = format!("{folder}/{}", d.path);
+        }
+    }
+    save_all(&path, &s).unwrap();
+    let reopened = load_project(&path).unwrap();
+    let second = reopened
+        .manifest
+        .documents
+        .iter()
+        .rfind(|d| matches!(d.kind, SymbolLibrary | FootprintLibrary))
+        .unwrap();
+    let blocked = root
+        .join(&second.path)
+        .parent()
+        .unwrap()
+        .join(".eda/history");
+    let host = Host::start(&path, SessionMode::Visible).unwrap();
+    let c = Client::attach_as(&path, Origin::Desktop).unwrap();
+    let part = eda_engine::library::authoring::blank();
+    let r = c
+        .execute(
+            c.request(Operation::ProjectGet).unwrap().project_revision,
+            Command::SaveCustomPart {
+                part: Box::new(part.clone()),
+                previous: None,
+            },
+        )
+        .unwrap();
+    assert_eq!(r.error_message, None);
+    for id in [s.symbols.id, s.footprints.id] {
+        for op in [
+            Operation::SaveDocument { document_id: id },
+            Operation::ResolveDocuments {
+                expected_revision: r.project_revision,
+                save: vec![],
+                discard: vec![id],
+            },
+        ] {
+            assert_eq!(
+                c.request(op).unwrap().error_code.as_deref(),
+                Some("LinkedLibraries")
+            );
+        }
+    }
+
+    fs::create_dir_all(blocked.parent().unwrap()).unwrap();
+    fs::write(&blocked, b"block directory creation").unwrap();
+    let failure = c.request(Operation::SaveAll).unwrap();
+    assert!(failure.error_message.unwrap().contains("retry Save All"));
+    let intent = eda_format::project_io::inspect_save_intent(&path)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        intent.iter().map(|x| x.state).collect::<Vec<_>>(),
+        ["target", "prior"]
+    );
+    fs::remove_file(blocked).unwrap();
+    let sheet = root.join("Sheet1.edasch");
+    let bytes = fs::read(&sheet).unwrap();
+    fs::write(&sheet, b"foreign").unwrap();
+    assert_eq!(
+        c.request(Operation::SaveAll).unwrap().error_code.as_deref(),
+        Some("ExternalChange")
+    );
+    fs::write(&sheet, bytes).unwrap();
+    assert_eq!(c.request(Operation::SaveAll).unwrap().error_message, None);
+    drop(host);
+    let reopened = load_project(&path).unwrap();
+    assert!(reopened.symbols.symbols.contains(&part.symbol));
+    assert!(reopened.footprints.footprints.contains(&part.footprint));
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn partial_saves_cannot_orphan_new_or_deleted_library_pairs() {
+    let root = std::env::temp_dir().join(format!("library-links-{}", Id::new_v4()));
+    let path = root.join("Links.edaproj");
+    let mut s = fixture::empty_project("Links");
+    s.manifest.documents.retain(|d| d.kind != OutputJob);
+    s.output_job = Default::default();
+    s.manifest.update_membership();
+    save_all(&path, &s).unwrap();
+    let host = Host::start(&path, SessionMode::Visible).unwrap();
+    let c = Client::attach_as(&path, Origin::Desktop).unwrap();
+    let get = |op| c.request(op).unwrap();
+    let revision = || get(Operation::ProjectGet).project_revision;
+    let execute = |cmd| assert_eq!(c.execute(revision(), cmd).unwrap().error_message, None);
+    let mut part = eda_engine::library::authoring::blank();
+    part.symbol.name = "Orphan".into();
+    execute(Command::SaveCustomPart {
+        part: Box::new(part.clone()),
+        previous: None,
+    });
+    execute(Command::AddComponent {
+        catalog_part: None,
+        package_id: None,
+        mirrored: false,
+        cut_wire: None,
+        footprint_id: None,
+        sheet_id: s.schematic.sheets[0].id,
+        symbol_id: part.symbol.id,
+        position: Coordinate {
+            x: "30".into(),
+            y: "30".into(),
+            unit: Unit::Millimeter,
+        },
+        rotation: 0,
+        designator: "U999".into(),
+        value: "Orphan".into(),
+    });
+    execute(Command::SetProjectParameters {
+        parameters: vec![eda_model::parameters::Parameter {
+            name: "Author".into(),
+            value: "Example".into(),
+        }],
+    });
+    assert_eq!(
+        get(Operation::SaveDocument {
+            document_id: s.manifest.id
+        })
+        .error_message,
+        None
+    );
+    let sheet = s.schematic.id;
+    let pair = vec![s.symbols.id, s.footprints.id];
+    let reject = |op| {
+        let before = revision();
+        assert!(get(op).error_message.is_some());
+        assert_eq!(revision(), before);
+        load_project(&path).unwrap();
+    };
+    reject(Operation::SaveDocument { document_id: sheet });
+    reject(Operation::SaveDocumentAs {
+        document_id: sheet,
+        stem: "Detached".into(),
+        expected_revision: revision(),
+    });
+    reject(Operation::ResolveDocuments {
+        expected_revision: revision(),
+        save: vec![sheet],
+        discard: vec![],
+    });
+    reject(Operation::PrepareClose {
+        expected_revision: revision(),
+        save: vec![sheet],
+        discard: vec![],
+        names: Default::default(),
+    });
+    reject(Operation::ResolveDocuments {
+        expected_revision: revision(),
+        save: vec![sheet],
+        discard: pair.clone(),
+    });
+    assert_eq!(
+        get(Operation::AddDocument {
+            expected_revision: revision(),
+            kind: OutputJob,
+            name: None,
+            page: None
+        })
+        .error_message,
+        None
+    );
+    let job = c.snapshot().unwrap().output_job.id;
+    let named = |save| Operation::SaveNamed {
+        expected_revision: revision(),
+        save,
+        discard: vec![],
+        names: [(job, "Release".to_string())].into(),
+    };
+    reject(named(vec![sheet, job]));
+    assert!(!root.join("Release.edaoutjob").exists());
+    assert!(load_project(&path).unwrap().schematic.components.is_empty());
+    assert_eq!(
+        get(named(vec![sheet, job, s.symbols.id, s.footprints.id])).error_message,
+        None
+    );
+    let saved = load_project(&path).unwrap();
+    let instance = &saved.schematic.components[0];
+    assert_eq!(instance.symbol_id, part.symbol.id);
+    assert_eq!(instance.footprint_id, Some(part.footprint.id));
+    execute(Command::DeleteSchematicComponent {
+        component_id: instance.id,
+    });
+    // Same IDs with a different terminal location must also stay together.
+    let mut edited = part.clone();
+    let previous = edited.symbol.import.as_mut().unwrap();
+    let previous = std::mem::replace(&mut previous.revision, Id::new_v4().to_string());
+    edited.footprint.pads[0].position.x -= 100_000;
+    execute(Command::SaveCustomPart {
+        part: Box::new(edited),
+        previous: Some(previous),
+    });
+    reject(Operation::ResolveDocuments {
+        expected_revision: revision(),
+        save: pair.clone(),
+        discard: vec![],
+    });
+    reject(Operation::ResolveDocuments {
+        expected_revision: revision(),
+        save: vec![],
+        discard: vec![sheet],
+    });
+    execute(Command::DeleteCustomParts {
+        symbols: vec![part.symbol.id],
+    });
+    reject(Operation::ResolveDocuments {
+        expected_revision: revision(),
+        save: pair.clone(),
+        discard: vec![],
+    });
+    reject(Operation::PrepareClose {
+        expected_revision: revision(),
+        save: pair.clone(),
+        discard: vec![sheet],
+        names: Default::default(),
+    });
+    reject(Operation::ResolveDocuments {
+        expected_revision: revision(),
+        save: vec![],
+        discard: vec![sheet],
+    });
+    assert_eq!(load_project(&path).unwrap(), saved);
+    assert_eq!(
+        get(Operation::SaveDocument { document_id: sheet }).error_message,
+        None
+    );
+    assert!(load_project(&path).unwrap().schematic.components.is_empty());
+    assert_eq!(get(Operation::SaveAll).error_message, None);
+    drop(host);
+    assert!(
+        !load_project(&path)
+            .unwrap()
+            .symbols
+            .symbols
+            .contains(&part.symbol)
+    );
+    drop(Host::start(&path, SessionMode::Visible).unwrap());
+    fs::remove_dir_all(root).unwrap();
+}
