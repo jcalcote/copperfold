@@ -717,3 +717,27 @@ fn imported_spokes_follow_component_side_rotation_and_undo() {
     assert!(contains(&s, xy(16., 14.149)));
     assert!(!contains(&s, xy(16., 14.151)));
 }
+
+#[test]
+fn background_fill_is_valid_only_for_the_same_board_and_footprints() {
+    let s = board();
+    let prepare = || {
+        let copy = s.clone();
+        std::thread::spawn(move || pours::PreparedFill::compute(copy))
+            .join()
+            .unwrap()
+    };
+    let mut changed = s.clone();
+    changed.pcb.board.pours.polygons[0].shelved = true;
+    assert!(!prepare().install(&changed));
+    assert!(!connected(&changed));
+    changed = s.clone();
+    changed.footprints.revision += 1;
+    assert!(!prepare().install(&changed));
+    let old = pours::fill(&s);
+    assert!(prepare().install(&s));
+    let installed = pours::fill(&s);
+    assert!(!std::rc::Rc::ptr_eq(&old, &installed));
+    assert!(std::rc::Rc::ptr_eq(&installed, &pours::fill(&s)));
+    assert!(connected(&s));
+}

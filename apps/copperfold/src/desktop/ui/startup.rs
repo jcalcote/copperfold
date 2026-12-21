@@ -149,6 +149,7 @@ pub(super) fn recent_choices(ui: &mut egui::Ui, recent: &[PathBuf]) -> Option<Pa
 #[derive(Default)]
 pub(crate) struct Startup {
     editor: Option<Box<DesktopApp>>,
+    opening: Option<Opening>,
     new_project: NewProject,
     import_wizard: super::import_wizard::ImportWizard,
     creating: bool,
@@ -156,21 +157,116 @@ pub(crate) struct Startup {
     error: String,
 }
 
-impl Startup {
-    pub(crate) fn with_editor(mut editor: DesktopApp) -> Self {
-        editor.recent_projects =
-            remember_project(&editor.client.record.manifest_path).unwrap_or_default();
+type Session = (super::Client, Option<super::Host>);
+
+struct Opening {
+    path: PathBuf,
+    recovery: std::sync::mpsc::Receiver<(String, std::sync::mpsc::Sender<bool>)>,
+    worker: std::thread::JoinHandle<Result<Option<Session>>>,
+}
+
+impl Opening {
+    fn start(path: PathBuf) -> Self {
+        let (send, recovery) = std::sync::mpsc::channel();
+        let source = path.clone();
+        let worker = std::thread::spawn(move || {
+            super::super::open_visible(&source, |message| {
+                let (reply, answer) = std::sync::mpsc::channel();
+                send.send((message, reply)).is_ok() && answer.recv().unwrap_or(false)
+            })
+        });
         Self {
-            editor: Some(Box::new(editor)),
+            path,
+            recovery,
+            worker,
+        }
+    }
+}
+
+impl Startup {
+    pub(crate) fn opening(path: PathBuf) -> Self {
+        Self {
+            opening: Some(Opening::start(path)),
             ..Default::default()
+        }
+    }
+
+    fn loading(&mut self, ui: &mut egui::Ui) {
+        let loading = self.opening.as_ref().unwrap();
+        // Keep native prompts on the window thread, including on macOS.
+        if let Ok((message, reply)) = loading.recovery.try_recv() {
+            let answer = rfd::MessageDialog::new()
+                .set_title("Interrupted Save All")
+                .set_description(message)
+                .set_buttons(rfd::MessageButtons::YesNo)
+                .show();
+            let _ = reply.send(answer == rfd::MessageDialogResult::Yes);
+        }
+        egui::CentralPanel::default().show(ui, |ui| {
+            ui.vertical_centered(|ui| {
+                ui.add_space(ui.available_height() * 0.4);
+                ui.spinner();
+                ui.heading("Opening project…");
+                ui.label(loading.path.display().to_string());
+            });
+        });
+        ui.ctx().request_repaint();
+        if !loading.worker.is_finished() {
+            return;
+        }
+        let loading = self.opening.take().unwrap();
+        let result = loading
+            .worker
+            .join()
+            .unwrap_or_else(|_| Err(anyhow::anyhow!("Project loader stopped")));
+        let message = match result {
+            Ok(Some((client, host))) => {
+                if let Some(editor) = &mut self.editor {
+                    // An attached agent may have changed the old project while we waited.
+                    if editor.revision.is_none() || editor.document_status() != editor.revision {
+                        editor.status =
+                            "Current project changed during open. Review it and try again.".into();
+                        return;
+                    }
+                    editor.activate_project(client.record.manifest_path.clone(), client, host);
+                } else {
+                    let mut editor = DesktopApp::new(client, host);
+                    editor.recent_projects =
+                        remember_project(&editor.client.record.manifest_path).unwrap_or_default();
+                    self.editor = Some(Box::new(editor));
+                }
+                self.error.clear();
+                return;
+            }
+            Ok(None) => "Open cancelled".into(),
+            Err(e) => format!("Could not open {}: {e:#}", loading.path.display()),
+        };
+        if let Some(editor) = &mut self.editor {
+            editor.status = message;
+        } else {
+            self.error = message;
         }
     }
 }
 
 impl eframe::App for Startup {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        if self.opening.is_some() {
+            if ui.ctx().input(|i| i.viewport().close_requested()) && self.editor.is_some() {
+                ui.ctx()
+                    .send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                self.opening = None;
+                return;
+            }
+            self.loading(ui);
+            return;
+        }
         if let Some(editor) = &mut self.editor {
             editor.ui(ui, frame);
+            if let Some(path) = editor.open_requested.take() {
+                self.opening = Some(Opening::start(path));
+                ui.ctx().request_repaint();
+            }
             if editor.documents.project_closed {
                 self.recent = Some(editor.recent_projects.clone());
                 self.editor = None;
@@ -238,13 +334,30 @@ impl eframe::App for Startup {
             selected
         };
         if let Some(p) = path {
-            match super::super::open_visible(&p) {
-                Ok(Some((client, host))) => {
-                    *self = Self::with_editor(DesktopApp::new(client, host))
-                }
-                Ok(None) => (),
-                Err(e) => self.error = format!("Could not open {}: {e:#}", p.display()),
-            }
+            self.opening = Some(Opening::start(p));
+            ui.ctx().request_repaint();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Opening;
+
+    #[test]
+    fn loading_reuses_the_visible_session_and_releases_the_lock() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("test.edaproj");
+        let start = || Opening::start(path.clone()).worker.join().unwrap();
+        assert!(start().is_err());
+        eda_format::project_io::save_all(&path, &eda_engine::fixture::empty_project("test"))
+            .unwrap();
+        let (client, owner) = start().unwrap().unwrap();
+        assert!(owner.is_some());
+        let (attached, other) = start().unwrap().unwrap();
+        assert!(other.is_none());
+        assert_eq!(attached.record.session_id, client.record.session_id);
+        drop(owner);
+        assert!(start().unwrap().unwrap().1.is_some());
     }
 }

@@ -57,6 +57,14 @@ The steps above define the visible user journey. CLI and MCP operations act on t
 - Routing preview follows the cursor. Click places a segment; target-pad click completes the route; `Backspace` removes the most recent segment of the active route; right-click drops the active connection, and a second right-click exits routing mode. `Tab` exposes active routing settings. The first slice supports manual routing with basic corner direction and layer changes; track pushing follows the Push Obstacles behavior below. Automatic route completion remains deferred. [Routing tutorial](https://www.altium.com/documentation/altium-designer/tutorial/component-placement-routing-board)
 - A batch DRC shows violations in Messages and a report, with links to affected board locations. Clearing a marker must not make the underlying violation disappear from a new check. [DRC tutorial](https://www.altium.com/documentation/altium-designer/tutorial/verifying-board-design) · [PCB transfer tutorial](https://www.altium.com/documentation/altium-designer/tutorial/creating-configuring-pcb-document)
 
+## Opening larger projects · 2026-12-20
+
+[Altium opening projects and documents](https://www.altium.com/documentation/altium-designer/opening-projects-documents) describes File » Open Project, recent projects and document navigation. The following scheduling and feedback are Copperfold engineering choices. Keep one desktop owner and the existing save and recovery decisions.
+
+- A launch path, project picker or recent project starts a worker to open or attach. Show **Opening project…** with the path while waiting. Keep recovery prompts on the window thread. If opening fails, show the error in Projects or return to the previous editor. Recheck its revision before switching.
+- On initial load, start the schematic without waiting for polygon or plane fills. Show **Preparing PCB copper…** in the status bar. A PCB pane requested before completion shows progress in place of the board. Keep the project tree and document tabs usable. Do not display temporary airwires calculated without the copper.
+- Install prepared copper only when both PCB and footprint library still match the snapshot. If geometry changed, prepare current data before showing the board. Switching projects abandons the previous result. The existing shared engine remains authoritative for checks, commands and exports. This change addresses opening, leaving explicit repours and interactive PCB edits on their existing paths.
+
 ## First-slice verification
 
 1. The implementation team runs the reference-board journey in this application's desktop on each platform, from a new local project to saved and reopened outputs. Record menu/panel access, action order, selection, preview, feedback, and recovery against the documented target above. This verifies our own workflow, not Altium experiential parity.

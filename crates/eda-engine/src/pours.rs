@@ -47,6 +47,39 @@ thread_local! {static LAST:RefCell<Option<Cache>>=const{RefCell::new(None)};}
 pub fn invalidate() {
     LAST.with(|c| *c.borrow_mut() = None);
 }
+/// A cold pour built off the editor thread. Keep geometry and its cache key
+/// together so a concurrent board or footprint edit cannot install stale copper.
+pub struct PreparedFill {
+    pcb: eda_model::Pcb,
+    parts: eda_model::FootprintLibrary,
+    islands: Vec<Island>,
+}
+
+impl PreparedFill {
+    pub fn compute(state: ProjectState) -> Self {
+        let islands = build(&state, None);
+        Self {
+            pcb: state.pcb,
+            parts: state.footprints,
+            islands,
+        }
+    }
+
+    pub fn install(self, current: &ProjectState) -> bool {
+        if self.pcb != current.pcb || self.parts != current.footprints {
+            return false;
+        }
+        LAST.with(|slot| {
+            *slot.borrow_mut() = Some(Cache {
+                pcb: self.pcb,
+                parts: self.parts,
+                result: Rc::new(self.islands),
+            });
+        });
+        true
+    }
+}
+
 pub fn fill(s: &ProjectState) -> Rc<Vec<Island>> {
     if s.pcb.board.pours.polygons.is_empty() && s.pcb.board.stack.iter().all(|r| r.plane.is_none())
     {

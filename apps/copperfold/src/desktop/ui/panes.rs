@@ -364,6 +364,10 @@ impl DesktopApp {
 
 impl DesktopApp {
     fn pane_content(&mut self, ui: &mut egui::Ui, tab: Tab, active: bool) {
+        if tab == Tab::Pcb && (self.preparing.is_some() || self.board_failed) {
+            self.board_progress(ui);
+            return;
+        }
         if tab == Tab::Pcb && self.mechanical.active && active {
             self.mechanical_view(ui);
             return;

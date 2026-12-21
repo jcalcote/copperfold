@@ -386,6 +386,9 @@ pub struct DesktopApp {
     docks: DockState,
     client: Client,
     _host: Option<Host>,
+    open_requested: Option<std::path::PathBuf>,
+    board_failed: bool,
+    preparing: Option<std::thread::JoinHandle<eda_engine::pours::PreparedFill>>,
     state: Option<ProjectState>,
     revision: Option<ProjectRevision>,
     refreshed: Instant,
@@ -681,6 +684,9 @@ impl DesktopApp {
             docks: DockState::default(),
             client,
             _host: host,
+            open_requested: None,
+            board_failed: false,
+            preparing: None,
             state: None,
             revision: None,
             refreshed: Instant::now(),
@@ -950,7 +956,14 @@ impl DesktopApp {
                                 .map(|fp| (fp.id, FootprintBody::from_model(fp)))
                                 .collect();
                             self.colors.refresh(&state);
-                            self.ratsnest = ratsnest(&state);
+                            if self.preparing.is_none() && !self.board_failed {
+                                if self.state.is_none() && needs_pour(&state) {
+                                    self.preparing = Some(prepare_board(state.clone()));
+                                    self.ratsnest.clear();
+                                } else {
+                                    self.ratsnest = ratsnest(&state);
+                                }
+                            }
                             self.variants.refresh(&state);
                             self.documents.full_schematic = state
                                 .schematic
@@ -2190,6 +2203,11 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
 
     fn status_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
+            if self.preparing.is_some() {
+                ui.spinner();
+                ui.label("Preparing PCB copper…");
+                ui.separator();
+            }
             ui.label(&self.status);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.menu_button("Panels", |ui| self.panel_menu(ui));
@@ -5514,16 +5532,6 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
         self.start_close(ctx, CloseTarget::Open(path));
     }
 
-    fn open_path(&mut self, path: &std::path::Path) {
-        match super::open_visible(path) {
-            Ok(Some((client, host))) => {
-                self.activate_project(client.record.manifest_path.clone(), client, host);
-            }
-            Ok(None) => self.status = "Open cancelled".into(),
-            Err(error) => self.status = format!("Could not open project: {error}"),
-        }
-    }
-
     fn activate_project(&mut self, path: std::path::PathBuf, client: Client, host: Option<Host>) {
         self.simulation = Default::default();
         self.recent_projects =
@@ -5548,6 +5556,8 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
         self.client = client;
         self.mechanical = Default::default();
         self._host = host;
+        self.preparing = None;
+        self.board_failed = false;
         self.state = None;
         self.revision = None;
         self.eco = None;
@@ -6105,6 +6115,63 @@ impl DesktopApp {
     }
 }
 
+fn needs_pour(state: &ProjectState) -> bool {
+    !state.pcb.board.pours.polygons.is_empty()
+        || state
+            .pcb
+            .board
+            .stack
+            .iter()
+            .any(|layer| layer.plane.is_some())
+}
+
+fn prepare_board(state: ProjectState) -> std::thread::JoinHandle<eda_engine::pours::PreparedFill> {
+    std::thread::spawn(move || eda_engine::pours::PreparedFill::compute(state))
+}
+
+impl DesktopApp {
+    fn board_progress(&mut self, ui: &mut egui::Ui) {
+        ui.vertical_centered(|ui| {
+            ui.add_space((ui.available_height() * 0.4).max(0.));
+            if self.board_failed {
+                ui.heading("PCB preparation failed");
+                if ui.button("Retry").clicked()
+                    && let Some(s) = &self.state
+                {
+                    self.board_failed = false;
+                    self.status = "Retrying PCB preparation".into();
+                    self.preparing = Some(prepare_board(s.clone()));
+                }
+            } else {
+                ui.spinner();
+                ui.heading("Preparing PCB copper…");
+            }
+        });
+    }
+
+    fn poll_board(&mut self) {
+        if !self.preparing.as_ref().is_some_and(|job| job.is_finished()) {
+            return;
+        }
+        let result = self.preparing.take().unwrap().join();
+        let Some(state) = &self.state else { return };
+        match result {
+            Ok(fill) => {
+                if !fill.install(state) && needs_pour(state) {
+                    // Coalesce edits while working. Only one job per open board.
+                    self.preparing = Some(prepare_board(state.clone()));
+                    return;
+                }
+                self.ratsnest = ratsnest(state);
+            }
+            Err(_) => {
+                self.status = "PCB preparation failed. Select the board to retry.".into();
+                self.board_failed = true;
+            }
+        }
+    }
+}
+
 impl eframe::App for DesktopApp {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         self.preferences.palette.install(ui.ctx());
@@ -6120,6 +6187,7 @@ impl eframe::App for DesktopApp {
         if self.refreshed.elapsed() > Duration::from_millis(500) {
             self.refresh();
         }
+        self.poll_board();
         self.ensure_drawing();
         ui.ctx().request_repaint_after(Duration::from_millis(500));
         self.stack_window(ui.ctx());
@@ -6134,18 +6202,21 @@ impl eframe::App for DesktopApp {
                 e.request_discard();
             }
         }
+        let waiting_for_board =
+            self.tab == Tab::Pcb && (self.preparing.is_some() || self.board_failed);
         if self.component_editor.is_none()
             && self.styles.is_none()
             && !self.closing()
             && self.preferences_dialog.draft.is_none()
         {
-            if !self.documents.tabs.is_empty()
+            if !waiting_for_board
+                && !self.documents.tabs.is_empty()
                 && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::P))
             {
                 self.print_active();
             }
             self.document_keys(ui);
-            if !self.documents.tabs.is_empty() && !self.closing() {
+            if !waiting_for_board && !self.documents.tabs.is_empty() && !self.closing() {
                 if matches!(self.tab, Tab::Drawing(_)) {
                     self.drawing_keys(ui);
                 } else {
@@ -6154,6 +6225,9 @@ impl eframe::App for DesktopApp {
             }
         }
         egui::Panel::top("menu").show(ui, |ui| {
+            if waiting_for_board {
+                ui.disable();
+            }
             ui.horizontal(|ui| {
                 if ui
                     .add_enabled(
@@ -6208,7 +6282,7 @@ impl eframe::App for DesktopApp {
             }
             self.design_space(ui);
         });
-        if self.tab == Tab::Pcb {
+        if self.tab == Tab::Pcb && self.preparing.is_none() && !self.board_failed {
             self.workspace_dialogs(ui.ctx());
         }
         self.design_rule_checker(ui.ctx());

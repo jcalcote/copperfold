@@ -8,7 +8,10 @@ use eda_session::ipc::{Client, Operation};
 use eda_session::owner::{OwnerError, SessionMode};
 use std::path::Path;
 
-fn open_visible(source: &Path) -> Result<Option<(Client, Option<Host>)>> {
+fn open_visible(
+    source: &Path,
+    confirm: impl FnOnce(String) -> bool,
+) -> Result<Option<(Client, Option<Host>)>> {
     let mut path = source.canonicalize()?;
     let origin = eda_engine::undo::Origin::Desktop;
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
@@ -55,15 +58,10 @@ fn open_visible(source: &Path) -> Result<Option<(Client, Option<Host>)>> {
                     path.file_stem().unwrap().to_string_lossy(),
                     eda_model::Id::new_v4().simple()
                 ));
-                let answer = rfd::MessageDialog::new()
-                    .set_title("Interrupted Save All")
-                    .set_description(format!(
-                        "{rows}\n\nOpen a copy of the project as it was before Save All?\n\n{}",
-                        folder.display()
-                    ))
-                    .set_buttons(rfd::MessageButtons::YesNo)
-                    .show();
-                if answer != rfd::MessageDialogResult::Yes {
+                if !confirm(format!(
+                    "{rows}\n\nOpen a copy of the project as it was before Save All?\n\n{}",
+                    folder.display()
+                )) {
                     return Ok(None);
                 }
                 eda_format::project_io::recover_prior_copy(&path, &folder)?;
@@ -92,12 +90,7 @@ pub fn choose_and_open() -> Result<()> {
 }
 
 pub fn run(path: &Path) -> Result<()> {
-    let Some((client, host)) = open_visible(path)? else {
-        return Ok(());
-    };
-    run_window(Box::new(ui::startup::Startup::with_editor(
-        ui::DesktopApp::new(client, host),
-    )))
+    run_window(Box::new(ui::startup::Startup::opening(path.to_owned())))
 }
 
 fn run_window(app: Box<dyn eframe::App>) -> Result<()> {
