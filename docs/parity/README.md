@@ -6,6 +6,8 @@ The inventory answers which Altium tasks Copperfold must support and what remain
 
 ## Topic register
 
+The [M11 audit](../verification/0.10.0-audit.md) revisits all 13 topics on 2026-12-20. The table preserves the earlier review windows. See the audit for current owners and dates.
+
 Each file owns its task IDs. Use the topic prefix and the next unused number, such as `CMP-008`. Keep IDs stable when sorting or revising tasks. Link related work across topics by ID. The existing W, PCB and SCH rule references retain their original meanings. Use the hyphen to distinguish inventory entries from those references.
 
 | Topic | Prefix | Proposed review window | Chapter audit |
@@ -36,7 +38,7 @@ Follow the [website build instructions](../website.md) to preview the dashboard 
 | --- | --- | --- |
 | Baseline | Before P11 | Record current scope, evidence, gaps and unreviewed areas. |
 | Release | Before every release | Review changed tasks, ordinary follow-on edits, reported regressions and affected adjacent workflows. Reopen stale evidence. Compare the candidate with the previous snapshot. |
-| Comprehensive | Every three to four development releases, next around 0.9.0 or 0.10.0 | Revisit all public chapters, including new features, deferred areas and prior scope decisions. Update the roadmap and refresh evidence for critical workflows. |
+| Comprehensive | Every three to four development releases, next around 0.13.0 or 0.14.0 | Revisit all public chapters, including new features, deferred areas and prior scope decisions. Update the roadmap and refresh evidence for critical workflows. |
 
 After reviewing the report, run `python3 scripts/parity.py --snapshot YYYY-MM-DD-label --update-readme` with a dated release or audit label. Commit the new file in [history](history/) with the inventory and verification notes. Keep previous snapshots unchanged. Each preserves task IDs, scope and status. Git retains the corresponding source and evidence links. Compare the same IDs before interpreting changes in totals. A newly discovered requirement can increase the open count without any regression.
 

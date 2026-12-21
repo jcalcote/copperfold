@@ -60,6 +60,7 @@ These specifications turn the Altium Designer clone goal into observable behavio
 | [Manufacturing drawings](manufacturing-drawings.md) | Implemented subset | PDF containers, print profiles, variants and drawing freshness. |
 | [Local release](local-release-flow.md) | Implemented subset | Validation, staging, review and reproducible folder or ZIP delivery. |
 | [Manufacturing qualification](manufacturing-qualification.md) | Verification scope | Independent release, CAM, drawing and external board controls. |
+| [Comprehensive audit](comprehensive-audit.md) | Verification scope | Public chapters, inventory and release evidence. |
 | [Assembly publication](assembly-publication.md) | Implemented subset | Approved alternatives, job and generator population, BOM and placement reports. |
 | [Assembly variants and placement outputs](assembly-variants.md) | Implemented subset | Population management, comparison, manufacturing drawings and variant-aware purchasing and placement. |
 | [Reference board](reference-board.md) | Proposed fixture | Datasheet-backed power and I/O netlist, package mappings, board constraints, and acceptance journeys. |

@@ -14,9 +14,9 @@ Version numbers describe successive releases. After 0.9.0 comes 0.10.0. Insert o
 
 ## Engineering priorities
 
-The documentation milestone covers printing, drawing revisions and publishing. The [Draftsman review](../verification/0.9.0-draftsman.md) records which editing tasks have been exercised. The [remaining work](draftsman-audit.md) includes physical print tests and more advanced views and annotations.
+The [0.10.0 audit](../verification/0.10.0-audit.md) keeps the single-board criterion in force. Revise a routed board before trusting its release. In 0.11.0 prioritize connectivity across hatch gaps, constrained routing, signal paths and clearance checks. Repeat independent film and drill comparisons after each change. A successful release on Power IO cannot qualify a different stack or a board with unresolved checks.
 
-Manufacturing follows documentation. The goal is to take a revised design, regenerate the right files for each assembly variant and check the resulting geometry and data independently. Interactive routing and simulation follow that work.
+Carry earlier gaps forward. Test vendor models and real waveform interaction in 0.12.0, migration including the full CM5 mechanical dependency in 0.13.0 and schematic, library, drawing and shortcut follow-ups in 0.14.0. Include platform printing, portable installation, project recovery and enclosure checks in 0.15.0. Revisit release validation, report templates, CAM, local collaboration and undecided single-board requirements by 0.16.0. Repeat the comprehensive audit at 0.13.0 or 0.14.0, with changed workflows checked every release.
 
 ## Development releases
 

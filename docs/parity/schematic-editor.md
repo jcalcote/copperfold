@@ -9,6 +9,8 @@
 - Copperfold specifications — [schematic wiring](../specs/schematic-wiring.md) · [connected drag](../specs/connected-drag.md) · [power ports](../specs/power-ports.md) · [schematic buses](../specs/schematic-buses.md) · [multi part components](../specs/multi-part-components.md) · [schematic symbol rendering](../specs/schematic-symbol-rendering.md) · [schematic colors](../specs/schematic-colors.md)
 - [Workflow matrix](../specs/workflow-matrix.md) — W02, W03
 
+[M11 audit](../verification/0.10.0-audit.md) · 2026-12-20 · Current chapter comparison and follow-up schedule.
+
 ## Tasks
 
 | ID and user task | Altium source and date | Required for 1.0 | Status | Counterpart | Design evidence | Interaction evidence | Gap, next release or deferral reason |
@@ -28,3 +30,4 @@
 | SCH-013 Synchronize an interface across sibling sheets | [AD](https://www.altium.com/documentation/altium-designer/schematic/creating-circuit-connectivity) 2026-12-18 | Yes | Partial | Native | [Tests](../../crates/eda-engine/tests/hierarchical_sheet.rs) | [Matrix](../specs/workflow-matrix.md#s5s6--2026-12-18) | Synchronized four entries in one command. Desktop bulk action unverified. |
 | SCH-014 Reuse page settings | [AD](https://www.altium.com/documentation/altium-designer/schematic/setting-up-document) 2026-12-18 | Yes | Partial | Native | [Tests](../../crates/eda-engine/tests/sheet_drawing.rs) | [Matrix](../specs/workflow-matrix.md#s9--2026-12-18) | Local style copy with preserved destination fields. File chooser and template artwork remain open. |
 | SCH-015 Place text and decorative shapes | [AD](https://www.altium.com/documentation/altium-designer/schematic/drawing-objects) 2026-12-18 | Yes | Partial | Native | [Tests](../../crates/eda-engine/tests/sheet_drawing.rs) | [Matrix](../specs/workflow-matrix.md#s9--2026-12-18) | Text and rectangle placed and reopened. Test ellipse, redraw and cancellation interactively. |
+| SCH-016 Number a project hierarchy and print separately numbered compiled sheets | [AD](https://www.altium.com/documentation/altium-designer/schematic/numbering-sheets) 2026-12-20 | Yes | Absent | — | [Page model](../../crates/eda-model/src/schematic.rs) and [print code](../../crates/eda-engine/src/publishing/schematic.rs) | Unverified | Per-source document numbers and page counters only. In 0.14.0 add a sheet, renumber logical sheets, annotate physical instances and verify DOC-002 after reopening. |

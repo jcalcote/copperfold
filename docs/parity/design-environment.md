@@ -9,6 +9,8 @@
 - Copperfold specifications — [design environment](../specs/design-environment.md) · [ui](../specs/ui.md)
 - [Workflow matrix](../specs/workflow-matrix.md) — W11
 
+[M11 audit](../verification/0.10.0-audit.md) · 2026-12-20 · Current chapter comparison and follow-up schedule.
+
 ## Tasks
 
 | ID and user task | Altium source and date | Required for 1.0 | Status | Counterpart | Design evidence | Interaction evidence | Gap, next release or deferral reason |
@@ -20,3 +22,4 @@
 | ENV-005 Cross-probe a schematic pin and PCB pad | [AD](https://www.altium.com/documentation/altium-designer/sch-pcb/cross-probing-selecting) 2026-12-18 | Yes | Verified | Native | [Walkthrough](../verification/paired-editors/README.md) | [Walkthrough](../verification/paired-editors/README.md) | Power IO J3 probed both ways with applied binding. |
 | ENV-006 Find similar objects and edit a selection | [AD](https://www.altium.com/documentation/altium-designer/find-similar-objects-tools) 2026-12-18 | Yes | Partial | Native | [Desktop](../../apps/copperfold/src/desktop/ui/similar.rs) | [Walkthrough](../verification/power-io-test/README.md) | Check combined predicates and mixed values in both editors. |
 | ENV-007 Filter a design with a saved expression | [AD](https://www.altium.com/documentation/altium-designer/design-object-selection) 2026-12-18 | Yes | Partial | Native | [Tests](../../crates/eda-engine/tests/filter.rs) | [Walkthrough](../verification/power-io-test/README.md) | Power IO filter favorites exercised. Expand query language comparison. |
+| ENV-008 Install and start a local project after an upgrade | [AD](https://www.altium.com/documentation/altium-designer/installation-management) 2026-12-20 | Yes | Partial | Alternative | [Linux checks](../verification/0.10.0-m11.md) | [Linux checks](../verification/0.10.0-m11.md) | Portable extraction and Recent Projects. Test clean installs and upgrades on all three platforms in 0.15.0. |

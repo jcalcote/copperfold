@@ -9,6 +9,8 @@
 - Copperfold specifications — [component management](../specs/component-management.md) · [component authoring](../specs/component-authoring.md) · [library import](../specs/library-import.md) · [generic library](../specs/generic-library.md) · [parametric packaging](../specs/parametric-packaging.md) · [part providers](../specs/part-providers.md)
 - [Workflow matrix](../specs/workflow-matrix.md) — P5–P11
 
+[M11 audit](../verification/0.10.0-audit.md) · 2026-12-20 · Current chapter comparison and follow-up schedule.
+
 ## Tasks
 
 | ID and user task | Altium source and date | Required for 1.0 | Status | Counterpart | Design evidence | Interaction evidence | Gap, next release or deferral reason |
@@ -22,3 +24,4 @@
 | CMP-007 Replace a device and verify pin mapping | [AD](https://www.altium.com/documentation/altium-designer/schematic/item-manager) 2026-12-18 | Yes | Partial | Alternative | [Tests](../../crates/eda-engine/tests/library_updates.rs) | [Matrix](../specs/workflow-matrix.md#p11) | Mapped replacement and PCB review for single-part project symbols. Multipart and hidden pins remain open. |
 | CMP-008 Transfer a reusable generic revision between projects | [AD](https://www.altium.com/documentation/altium-designer/schematic/updating-components-database-file-based-libraries) [AD2](https://www.altium.com/documentation/altium-designer/activebom/managing-solutions) 2026-12-18 | Yes | Verified | Alternative | [Tests](../../crates/eda-engine/tests/active_bom.rs) | [Matrix](../specs/workflow-matrix.md#p7--portable-generic-design-revisions) | Local revision files. Destination must review supplier choices. See P7 for desktop evidence. |
 | CMP-009 Generate a batch of footprint variants | [AD](https://www.altium.com/documentation/altium-designer/components-libraries/creating-pcb-footprint) 2026-12-18 | Yes | Verified | Alternative | [Tests](../../crates/eda-engine/tests/generic.rs) | [Matrix](../specs/workflow-matrix.md#p4-project-footprint-batches) | Local tables, fixture templates and repeated generation tested. |
+| CMP-010 Copy and edit components in batches | [AD](https://www.altium.com/documentation/altium-designer/components-libraries/batch-component-editing) 2026-12-20 | Undecided | Unassessed | — | [M11 audit](../verification/0.10.0-audit.md) | Unverified | Investigate reusable parameter and model copies separately from footprint generation in 0.16.0. |

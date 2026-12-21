@@ -9,6 +9,8 @@
 - Copperfold specifications — [simulation](../specs/simulation.md)
 - [Workflow matrix](../specs/workflow-matrix.md) — Simulation Dashboard
 
+[M11 audit](../verification/0.10.0-audit.md) · 2026-12-20 · Current chapter comparison and follow-up schedule.
+
 ## Tasks
 
 | ID and user task | Altium source and date | Required for 1.0 | Status | Counterpart | Design evidence | Interaction evidence | Gap, next release or deferral reason |

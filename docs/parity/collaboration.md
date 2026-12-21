@@ -10,6 +10,8 @@
 - [Workflow matrix](../specs/workflow-matrix.md) — W12, W13 for Copperfold agent integration
 - Track MCP as a Copperfold extension. Agent actions alone do not demonstrate coverage of human collaboration features.
 
+[M11 audit](../verification/0.10.0-audit.md) · 2026-12-20 · Current chapter comparison and follow-up schedule.
+
 ## Tasks
 
 | ID and user task | Altium source and date | Required for 1.0 | Status | Counterpart | Design evidence | Interaction evidence | Gap, next release or deferral reason |
@@ -18,4 +20,6 @@
 | COL-002 Recover a previous design revision | [AD](https://www.altium.com/documentation/altium-designer/using-external-version-control/storage-manager-panel) 2026-12-18 | Yes | Verified | Alternative | [Tests](../../crates/eda-engine/tests/vcs.rs) | [Matrix](../specs/workflow-matrix.md#project-version-control) | Restore and undo retained clean disk state. |
 | COL-003 Resolve concurrent changes on separate branches | [AD](https://www.altium.com/documentation/altium-designer/using-external-version-control/git) 2026-12-18 | Yes | Partial | Alternative | [Tests](../../crates/eda-engine/tests/vcs.rs) | [Matrix](../specs/workflow-matrix.md#project-version-control) | Local three-way merge. Competing edits rejected. Review manual conflict resolution. |
 | COL-004 Review design feedback from a collaborator | [AD](https://www.altium.com/documentation/altium-designer/document-commenting) 2026-12-18 | Undecided | Absent | — | [Spec](../specs/version-control.md) | Unverified | No object-linked comment review workflow found. |
-| COL-005 Share managed design data across a team | [AD](https://www.altium.com/documentation/altium-designer/sharing-design) 2026-12-18 | No | Deferred | — | [Spec](../specs/version-control.md) | Unverified | Team hosting deferred. Independent local version control remains in scope. |
+| COL-005 Share managed design data across a team | [AD](https://www.altium.com/documentation/altium-designer/sharing-design) 2026-12-18 | No | Deferred | — | [Spec](../specs/version-control.md) | Unverified | Team hosting and Renesas 365 system model ECOs deferred to post-1.0. Independent local version control remains in scope. |
+| COL-006 Configure Workspace roles and lifecycle permissions | [AD](https://www.altium.com/documentation/altium-designer/connected-workspace) 2026-12-20 | No | Deferred | — | [M11 audit](../verification/0.10.0-audit.md) | Unverified | Post-1.0 hosting review including assigned process tasks and PLM approvals. Local revisions cannot enforce Workspace promotion rights. |
+| COL-007 Reconcile live PCB or BOM edits by another designer | [AD](https://www.altium.com/documentation/altium-designer/pcb/codesign) 2026-12-20 | No | Deferred | — | [M11 audit](../verification/0.10.0-audit.md) | Unverified | Post-1.0 collaboration review including presence indicators and soft locks. Manual local reconciliation remains under COL-003. |

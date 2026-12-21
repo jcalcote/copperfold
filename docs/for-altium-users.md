@@ -49,6 +49,7 @@ Check the observation date, currency, board count and order multiples before exp
 - **Reuse.** Press **Ctrl+R** to duplicate a selection repeatedly. Press **Esc** to stop. For another project, use **Edit → Design Reuse → Save Selection**. Place the snippet from the same folder. The new copy is independent. A conflicting library definition blocks placement.
 - **Channels.** Open the child sheet and select a physical tab to inspect a channel. Use **Editor** to revise the shared drawing. Preview the effects with **Design → Update PCB Document**.
 - **Sheet graphics.** Use **Place → Text String** or **Place → Drawing Tools**. Click empty space and open **Sheet text and drawings** in Properties to make changes. Templates copy page settings and keep the destination sheet’s own title and revision.
+- **Sheet numbers.** A printed set includes each source sheet once, even when several channels use it. Check document numbers and page counts after adding a sheet. Project-wide hierarchical numbering and distinct printed numbers for each channel are unavailable.
 - **Engineering changes.** Choose **Design → Update PCB Document**. Validate the enabled changes and inspect each row before executing. Refresh the comparison after other edits. A successful ECO can still leave copper to repair. Check the nets and run DRC. Changing just one of several matching labels can split a net.
 
 ### Try the eight-channel example
@@ -67,7 +68,9 @@ On **Bus Demo**, choose **Route → Auto Route → All** and **Route All in Scop
 
 For manual routing use **Ctrl+W**. If a via refuses to move during Push or HugNPush, check **Allow Via Pushing** in Properties. It starts off. When no legal route is available the editor may retain the last valid preview. Try a different waypoint or layer.
 
-Press **3** from PCB layout to inspect the assembly and **2** to return. Missing bodies leave gaps in the view. Height and clearance screening uses bounding boxes and can flag separated solids. Verify tight fits in a mechanical tool using a STEP export with all required models present.
+Check pads and vias that fall between hatch lines after a repour. Copperfold adds no automatic links across those gaps, even on the same net. Inspect the plotted copper and run DRC. Route any missing connection and recheck before release. The stack supports up to 64 copper layers including planes.
+
+Press **3** from PCB layout to inspect the assembly and **2** to return. Missing bodies leave gaps in the view. Height and clearance screening uses bounding boxes and can flag separated solids. Verify tight fits in a mechanical tool using a STEP export with all required models present. STEP exchange gives you a snapshot. Review and apply changes manually. There is no CoDesigner push or pull.
 
 ## Simulate a circuit
 
@@ -76,6 +79,8 @@ Use **Generic RC/rc.edaproj** from the archive. Keep the bundled simulation fold
 Use **Simulate → Place Probe**, click a wire for voltage or a modeled pin for current, then press **F9**. An operating point gives individual readings. Choose a transient or AC analysis for a graph. Save the setup separately as an `.edasim` file. Only supported model syntax can be imported.
 
 ## Check and release
+
+Copperfold cannot force an extra batch check against a lower-priority manufacturer rule set. Check the applicable width limits before relying on a clean DRC report.
 
 Use **Project → Project Options → Error Reporting** to configure schematic findings. On the PCB, open **Design → Constraint Manager → Physical by Net**. Select the copper layer and click a net name to inspect the rule that supplied each value.
 
@@ -121,7 +126,7 @@ The PDF BOM uses the report's columns, groups and filters. It wraps long values,
 1. Under **Validation Outputs**, add Electrical Rules Check or Design Rules Check. Each assigned job runs every check it defines, even if the report is disabled. Enable the row to write a JSON report. Remove the row to remove that check from the job. An unchecked result means that coverage is missing.
 2. For additional material, choose **Add New PostProcess Output → Copy Files → Configure**. Add literal project-relative paths such as `notes/assembly.txt`. Enable the row in a managed folder. The release preserves those paths in both the output and source snapshot. Save All. In a Git project, commit the selected project files including the additional material.
 3. With a schematic or PCB active choose **Project → Project Releaser**, or right-click the project and choose **Project Releaser**. Choose Folder or Zip and a new destination. Check the required Sources list, enable the desired data sets and assign their jobs. Assembly uses the population shown on the data set. Fabrication and Custom use the base design. Use `[ProjectName]` in destination names and `[VariantName]` in child names. Match each Draftsman document to the assigned population.
-4. Choose **Prepare**. Review checks, warnings and pending ECOs. Use **Details** for hashes, and **View** or double-click for a text or hex preview. **Cancel → Discard** returns to configuration. After repairs save and prepare again. Finish with **Publish Folder** or **Pack Data**. **Prepare & Explore** and **Prepare & Pack** skip interactive review and publish after checks. **Explore** on the execution report opens the destination folder or the archive’s parent. This workflow stays local and places no orders.
+4. Choose **Prepare**. Review checks, warnings and pending ECOs. Use **Details** for hashes, and **View** or double-click for a text or hex preview. **Cancel → Discard** returns to configuration. After repairs save and prepare again. Finish with **Publish Folder** or **Pack Data**. **Prepare & Explore** and **Prepare & Pack** skip interactive review and publish after checks. **Explore** on the execution report opens the destination folder or the archive’s parent. This workflow stays local and places no orders. After a source edit prepare again and review the new contents. Keep Sources with the package. A board can pass assigned checks while others remain unchecked.
 
 For a disposable example outside Git, run these commands from the repository root.
 

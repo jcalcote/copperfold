@@ -13,18 +13,19 @@ Copperfold is an independent project. It is not affiliated with, sponsored by or
 <!-- parity:start -->
 ## Progress toward 1.0
 
-The development branch tracks **109 workflows in 13 areas**. The [latest download](https://github.com/jcalcote/copperfold/releases/latest) may have fewer features. The latest audit snapshot is dated 2026-12-20.
+The development branch tracks **121 workflows in 13 areas**. The [latest download](https://github.com/jcalcote/copperfold/releases/latest) may have fewer features. The latest audit snapshot is dated 2026-12-20.
 
 | Workflow status | All tracked | Required for 1.0 |
 | --- | ---: | ---: |
 | Verified | 37 | 37 |
-| Implemented | 6 | 6 |
-| Partial | 55 | 52 |
-| Absent | 4 | 0 |
-| Deferred | 7 | 0 |
-| **Total** | **109** | **95** |
+| Implemented | 5 | 5 |
+| Partial | 58 | 55 |
+| Absent | 8 | 1 |
+| Unassessed | 2 | 0 |
+| Deferred | 11 | 0 |
+| **Total** | **121** | **98** |
 
-Verified means the recorded example passed its design and interaction checks. Scope is still open for 7 workflows. Counts cover the inventoried tasks only.
+Verified means the recorded example passed its design and interaction checks. Scope is still open for 12 workflows. Counts cover the inventoried tasks only.
 
 [Interactive dashboard](https://jcalcote.github.io/copperfold/progress/) · [Guide for Altium users](docs/for-altium-users.md) · [Roadmap](docs/plans/road-to-1.0.md) · [Workflow inventory](docs/parity/README.md)
 

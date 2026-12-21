@@ -13,6 +13,8 @@
 - Copperfold specifications — [assembly variants](../specs/assembly-variants.md) · [outputs](../specs/outputs.md) · [ui](../specs/ui.md)
 - [Workflow matrix](../specs/workflow-matrix.md) — Page Options
 
+[M11 audit](../verification/0.10.0-audit.md) · 2026-12-20 · Current chapter comparison and follow-up schedule.
+
 ## Tasks
 
 | ID and user task | Altium source and date | Required for 1.0 | Status | Counterpart | Design evidence | Interaction evidence | Gap, next release or deferral reason |
