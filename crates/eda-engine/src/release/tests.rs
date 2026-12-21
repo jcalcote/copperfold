@@ -224,7 +224,7 @@ fn assigned_checks_run_before_generation_even_unlinked() -> Result<()> {
 }
 #[test]
 fn no_source_unsafe_names_duplicate_destinations_and_cancel() -> Result<()> {
-    let (root, path, mut s, mut c) = setup();
+    let (_root, path, mut s, mut c) = setup();
     for name in [
         "",
         "../a",
@@ -285,8 +285,8 @@ fn no_source_unsafe_names_duplicate_destinations_and_cancel() -> Result<()> {
     assert!(!c.destination.exists());
     #[cfg(unix)]
     {
-        std::os::unix::fs::symlink(root.path(), root.path().join("link"))?;
-        c.destination = root.path().join("link/sub");
+        std::os::unix::fs::symlink(_root.path(), _root.path().join("link"))?;
+        c.destination = _root.path().join("link/sub");
         assert!(error(&s, &path, &c).contains("symbolic"));
     }
     Ok(())

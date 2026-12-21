@@ -298,11 +298,11 @@ Linux CI compares the reference row sets, registry, engine literals, live scenar
 | `Zone` | `Pour Cutout Keepout` |
 | `Layer` | `Inner TopCopper BottomCopper TopSilkscreen BottomSilkscreen Outline` |
 | `MountingHole` | `mask_open id position diameter` |
-| `Polygon` | `voids thermal_angle relief surface pattern id name zone layer outline priority shelved clearance gap width spokes pads vias neck remove_dead min_area` |
+| `Polygon` | `kicad_thermals voids thermal_angle relief surface pattern id name zone layer outline priority shelved clearance gap width spokes pads vias neck remove_dead min_area` |
 | `Schematic` | `id revision sheets components wires junctions labels bindings` |
 | `Footprint` | `details paste_artwork mask_artwork keepouts holes process_windows legend id name pads` |
-| `FootprintDetails` | `drawings assembly courtyard pad_arrays physical step slots copper top_legend` |
-| `FootprintPad` | `clearance paste_expansion zone_connect thermal_angle footprint_only corner_radius process mask_expansion id number position width height drill layer_mask shape` |
+| `FootprintDetails` | `legend_text mounting_hole drawings assembly courtyard pad_arrays physical step slots copper top_legend` |
+| `FootprintPad` | `package_um clearance paste_expansion zone_connect thermal_angle footprint_only corner_radius process mask_expansion id number position width height drill layer_mask shape` |
 | `PadShape` | `Rectangle RoundedRectangle Obround Circle` |
 | `Aperture` | `Land Closed Window` |
 | `FootprintKeepout` | `polygon layers tracks vias pads pours footprints` |
@@ -322,3 +322,9 @@ Linux CI compares the reference row sets, registry, engine literals, live scenar
 2026-12-16 · Track and via locks restrict editing. Locked copper participates in the same DRC, connectivity checks and manufacturing outputs as unlocked copper. See [W08-12](workflow-matrix.md#w08-12) and `copper_locks`.
 
 2026-12-18 · `FootprintDetails.physical` stores a package recipe and drawing evidence. The recipe drives generation and fit review. Board checks and plots use the applied geometry. See [generic tests](../../crates/eda-engine/tests/generic.rs), especially `radial_checks_limits_drill_pitch_and_polarity`, `density_change_reaches_cam_only_after_reviewed_eco` and `physical_qfn_exports_windowed_paste_and_keeps_the_center_pad_electrical`. A successful generation does not certify mechanical fit or add a new board rule.
+
+2026-12-20 · Import fields reconciled during the [candidate check](../verification/0.10.0-readiness.md). These affect geometry and design inputs without adding violation IDs.
+
+- Polygon `kicad_thermals` enables imported solid-pour treatment for orthogonal rectangular surface pads without an explicit relief override. Native and diagonal cases remain separate. See [polygons](../../crates/eda-engine/tests/polygons.rs) `imported_thermal_rechecks_neck_and_disconnected_neighbors`.
+- Footprint `legend_text` records local overlay text, including hidden entries. A linked `mounting_hole` can survive reopen without becoming a placed assembly part. See [KiCad checks](../../crates/eda-engine/tests/kicad_rules.rs) `repeated_overlay_text_is_compared_locally_with_multiplicity` and `mounting_pair_is_linked_after_reopen_but_never_assembled`.
+- Footprint pad `package_um` is optional pin package length. See [library import](../../crates/eda-engine/tests/library_import.rs) `library_bores_follow_source_version_and_survive_reopen` and [ECO](../../crates/eda-engine/src/eco.rs) for positive values. Import alone establishes no timing margin.
