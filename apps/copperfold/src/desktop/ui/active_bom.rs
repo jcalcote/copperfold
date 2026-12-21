@@ -9,13 +9,29 @@ use eda_model::sourcing::*;
 #[derive(Default)]
 pub(super) struct Dialog {
     project: library_updates::ProjectView,
-    selected: Option<Id>,
+    selected: Option<RowKey>,
     boards: u32,
     query: String,
     draft: Option<(Option<usize>, Choice)>,
     revision: Option<ProjectRevision>,
     message: String,
     search: bool,
+}
+#[derive(PartialEq, Eq)]
+struct RowKey {
+    design: Id,
+    designators: Vec<String>,
+}
+impl RowKey {
+    fn new(l: &assembly::BomLine<'_>) -> Self {
+        Self {
+            design: bom::design_id(l),
+            designators: l.designators.clone(),
+        }
+    }
+    fn matches(&self, l: &assembly::BomLine<'_>) -> bool {
+        self.designators == l.designators && self.design == bom::design_id(l)
+    }
 }
 fn field(ui: &mut egui::Ui, label: &str, s: &mut String) {
     ui.label(label);
@@ -162,8 +178,15 @@ impl DesktopApp {
         d.boards = d.boards.max(1);
         let mut close = false;
         let mut edit = None;
-        let lines = assembly::bom_for(s, assembly::job_variant(s), true);
-        if d.selected.is_none() {
+        let lines = assembly::bom_for(
+            s,
+            assembly::population(s, eda_model::outputs::Generator::Bom),
+            true,
+        );
+        if !lines
+            .iter()
+            .any(|l| d.selected.as_ref().is_some_and(|key| key.matches(l)))
+        {
             d.selected = s
                 .schematic
                 .components
@@ -171,21 +194,24 @@ impl DesktopApp {
                 .find(|c| Some(c.id) == self.selection.single())
                 .and_then(|c| lines.iter().find(|l| l.designators.contains(&c.designator)))
                 .or(lines.first())
-                .map(bom::design_id);
+                .map(RowKey::new);
         }
         let modal = surface::dialog(ctx, "active_bom").show(ctx, |ui| {
             (edit, close) = d.contents(ui, s, &lines, &mut self.sourcing);
         });
         if d.search {
             d.search = false;
-            if let Some(l) = lines.iter().find(|l| Some(bom::design_id(l)) == d.selected) {
+            if let Some(l) = lines
+                .iter()
+                .find(|l| d.selected.as_ref().is_some_and(|key| key.matches(l)))
+            {
                 self.sourcing.start("");
                 self.sourcing.linking = true;
                 self.sourcing.set_query(l.value);
             }
         }
         if let Some(edit) = edit
-            && let Some(design_id) = d.selected
+            && let Some(design_id) = d.selected.as_ref().map(|key| key.design)
         {
             if self.execute_result(Command::EditSolutions {
                 design_id,
@@ -218,8 +244,15 @@ impl Dialog {
         ui.set_width(870.);
         ui.set_min_height(540.);
         ui.heading("ActiveBOM");
+        let checked = bom::check_population(s);
+        if let Err(msg) = &checked {
+            ui.colored_label(Color32::DARK_RED, msg);
+        }
         ui.horizontal(|ui| {
-            ui.label(assembly::job_variant(s).map_or("Base design", |v| &v.name));
+            ui.label(
+                assembly::population(s, eda_model::outputs::Generator::Bom)
+                    .map_or("Base design", |v| &v.name),
+            );
             ui.label("Boards");
             ui.add(egui::DragValue::new(&mut d.boards).range(1..=1000000));
             ui.add(
@@ -227,7 +260,9 @@ impl Dialog {
                     .hint_text("Designator, value, MPN…")
                     .desired_width(200.),
             );
-            if ui.button("Export order review…").clicked()
+            if ui
+                .add_enabled(checked.is_ok(), egui::Button::new("Export order review…"))
+                .clicked()
                 && let Some(path) = rfd::FileDialog::new()
                     .set_file_name("procurement.csv")
                     .save_file()
@@ -271,10 +306,13 @@ impl Dialog {
                                 continue;
                             }
                             if ui
-                                .selectable_label(d.selected == Some(row.design_id), &refs)
+                                .selectable_label(
+                                    d.selected.as_ref().is_some_and(|key| key.matches(l)),
+                                    &refs,
+                                )
                                 .clicked()
                             {
-                                d.selected = Some(row.design_id);
+                                d.selected = Some(RowKey::new(l));
                                 d.message.clear();
                             }
                             ui.label(l.value);
@@ -300,7 +338,10 @@ impl Dialog {
                 });
         }
         ui.separator();
-        if let Some(l) = lines.iter().find(|l| Some(bom::design_id(l)) == d.selected) {
+        if let Some(l) = lines
+            .iter()
+            .find(|l| d.selected.as_ref().is_some_and(|key| key.matches(l)))
+        {
             let row = bom::line(s, l, d.boards);
             ui.strong(format!(
                 "{}   ·   {}   ·   {}",
@@ -364,7 +405,19 @@ impl Dialog {
                         d.search = true;
                     }
                 });
-                ui.small("First approved choice wins. Offers use recorded stock and extended cost in a common currency. Verify quotes before ordering.");
+                if !l.fitted {
+                    ui.small("Not Fitted · excluded from orders.");
+                } else if let Some(a) = l.alternate {
+                    ui.small(format!(
+                        "Variant alternate · {} {} · ranking does not override this selection.",
+                        a.manufacturer, a.mpn
+                    ));
+                } else {
+                    ui.small(
+                        "Uses the first approved choice unless the variant specifies an alternate.",
+                    );
+                }
+                ui.small("Offers use recorded stock and extended cost in a common currency. Verify quotes before ordering.");
                 egui::ScrollArea::vertical()
                     .id_salt("choices")
                     .max_height(215.)
@@ -452,4 +505,26 @@ impl Dialog {
 
         (edit, close)
     }
+}
+
+#[test]
+fn selection_distinguishes_purchase_rows_sharing_a_design() {
+    let s = eda_engine::fixture::power_io();
+    let mut rows = assembly::bom_for(&s, None, true);
+    let mut first = rows.remove(0);
+    first.designators = vec!["R1".into()];
+    let mut other = assembly::bom_for(&s, None, true).remove(0);
+    other.designators = vec!["R2X".into()];
+    assert_eq!(bom::design_id(&first), bom::design_id(&other));
+    let key = RowKey::new(&other);
+    assert!(!key.matches(&first));
+    assert!(key.matches(&other));
+    assert_eq!(
+        [first, other]
+            .iter()
+            .find(|l| key.matches(l))
+            .unwrap()
+            .designators,
+        ["R2X"]
+    );
 }

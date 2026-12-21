@@ -11,6 +11,7 @@ use std::collections::HashSet;
 pub enum VariationEdit {
     NotFitted(bool),
     Comment(Option<String>),
+    Alternate(Option<eda_model::project::Alternate>),
     Reset,
 }
 pub(crate) fn name(
@@ -37,11 +38,40 @@ pub(crate) fn edit_parts(
     parts: &[Id],
     edit: VariationEdit,
 ) -> Result<(), EngineError> {
-    let v = s
-        .manifest
-        .variants
-        .get_mut(&id)
-        .ok_or(EngineError::UnknownId)?;
+    let variant = s.manifest.variants.get(&id).ok_or(EngineError::UnknownId)?;
+    if let VariationEdit::Alternate(Some(a)) = &edit {
+        for source in parts {
+            let c = s
+                .schematic
+                .components
+                .iter()
+                .find(|c| c.id == *source)
+                .ok_or(EngineError::UnknownId)?;
+            if !alternatives(s, Some(variant), c).contains(a) {
+                return Err(EngineError::InvalidVariant(format!(
+                    "{}: choose an approved part for a unique, fitted occurrence",
+                    c.designator
+                )));
+            }
+        }
+    }
+    let v = s.manifest.variants.get_mut(&id).unwrap();
+    if matches!(edit, VariationEdit::Reset | VariationEdit::Alternate(None))
+        && parts.len() == 1
+        && v.parts.contains_key(&parts[0])
+        && !s
+            .schematic
+            .components
+            .iter()
+            .any(|p| p.physical_id() == parts[0] || p.id == parts[0])
+    {
+        let part = v.parts.get_mut(&parts[0]).unwrap();
+        part.alternate = None;
+        if edit == VariationEdit::Reset || *part == PartVariation::default() {
+            v.parts.remove(&parts[0]);
+        }
+        return Ok(());
+    }
     let ids: HashSet<_> = parts.iter().copied().collect();
     let current = s
         .schematic
@@ -66,6 +96,7 @@ pub(crate) fn edit_parts(
         match &edit {
             VariationEdit::NotFitted(value) => part.not_fitted = *value,
             VariationEdit::Comment(value) => part.comment = value.clone(),
+            VariationEdit::Alternate(a) => part.alternate = a.clone(),
             VariationEdit::Reset => *part = PartVariation::default(),
         }
         if *part == PartVariation::default() {
@@ -123,6 +154,10 @@ pub fn consolidated_bom(s: &ProjectState) -> String {
     if sourced {
         header.extend(crate::assembly::SOURCING_COLUMNS);
     }
+    let ids = crate::assembly::duplicate_footprints(s);
+    if ids {
+        header.extend(["Symbol ID", "Footprint ID"]);
+    }
     crate::assembly::csv_row(&mut out, &header);
     let mut groups = BTreeMap::new();
     for (col, variant) in std::iter::once(None)
@@ -145,11 +180,11 @@ pub fn consolidated_bom(s: &ProjectState) -> String {
                     std::collections::BTreeSet::new(),
                 )
             });
-            counts[col] = line.designators.len();
+            counts[col] += line.designators.len();
             designators.extend(line.designators);
         }
     }
-    for ((symbol, value, fp, _, _, rating, sourcing), (counts, designators)) in groups {
+    for ((symbol, value, fp, symbol_id, fp_id, rating, sourcing), (counts, designators)) in groups {
         let counts: Vec<_> = counts.iter().map(usize::to_string).collect();
         let designators = designators.into_iter().collect::<Vec<_>>().join(", ");
         let mut cells = vec![symbol, value, fp, &designators];
@@ -160,6 +195,11 @@ pub fn consolidated_bom(s: &ProjectState) -> String {
         }
         if sourced {
             cells.extend(sourcing);
+        }
+        let symbol_id = symbol_id.to_string();
+        let fp_id = fp_id.map(|id| id.to_string()).unwrap_or_default();
+        if ids {
+            cells.extend([symbol_id.as_str(), fp_id.as_str()])
         }
         crate::assembly::csv_row(&mut out, &cells);
     }
@@ -190,6 +230,17 @@ pub fn detail_report(s: &ProjectState, v: Option<&AssemblyVariant>) -> String {
         escape_markup(title),
         escape_markup(v.map_or("", |v| &v.description))
     );
+    let lines = crate::assembly::bom_for(s, v, true);
+    let sourced = !s.symbols.solutions.is_empty()
+        || lines
+            .iter()
+            .any(|l| !crate::active_bom::cells(s, l)[1].is_empty());
+    if sourced {
+        out = out.replace(
+            "</tr></thead>",
+            "<th>Manufacturer</th><th>MPN</th><th>Source</th></tr></thead>",
+        )
+    }
     let excluded = crate::assembly::assembly_exclusions(s);
     let mut parts: Vec<_> = s
         .schematic
@@ -201,9 +252,32 @@ pub fn detail_report(s: &ProjectState, v: Option<&AssemblyVariant>) -> String {
     let mut seen = HashSet::new();
     for p in parts.into_iter().filter(|c| seen.insert(c.physical_id())) {
         let (fitted, comment) = effective(v, p.physical_id(), &p.value);
+        let mut extra = String::new();
+        if sourced {
+            let fields = lines
+                .iter()
+                .find(|l| l.designators.contains(&p.designator))
+                .map_or([""; 4], |l| crate::active_bom::cells(s, l));
+            let source = match v
+                .and_then(|v| v.parts.get(&p.physical_id()))
+                .and_then(|p| p.alternate.as_ref())
+            {
+                None => "Base".into(),
+                Some(a) if !fitted || p.part_options.dnp => {
+                    format!("{} {}", alternate_status(s, v, p, a), a.mpn)
+                }
+                Some(_) => "Alternate".into(),
+            };
+            extra = format!(
+                "<td>{}</td><td>{}</td><td>{}</td>",
+                escape_markup(fields[0]),
+                escape_markup(fields[1]),
+                escape_markup(&source)
+            );
+        }
         writeln!(
             out,
-            "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+            "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td>{extra}</tr>",
             escape_markup(&p.designator),
             escape_markup(&p.value),
             escape_markup(comment),
@@ -242,6 +316,19 @@ pub fn physical_output_requested(s: &ProjectState, v: &AssemblyVariant) -> bool 
 /// Placement files depend on the applied ECO. A variant cannot assign a physical
 /// placement to a missing, stale or ambiguous source footprint.
 pub fn placement_problems(s: &ProjectState, v: &AssemblyVariant) -> Vec<String> {
+    physical_problems(
+        s,
+        Some(v),
+        s.output_job
+            .assembly_enabled(eda_model::project::AssemblyOutput::AssemblyDrawings)
+            || variant_stencil(s, v),
+    )
+}
+pub(crate) fn physical_problems(
+    s: &ProjectState,
+    v: Option<&AssemblyVariant>,
+    include_absent: bool,
+) -> Vec<String> {
     let expanded = crate::channels::expanded(s);
     let s = expanded.as_ref();
     use std::collections::HashMap;
@@ -260,18 +347,22 @@ pub fn placement_problems(s: &ProjectState, v: &AssemblyVariant) -> Vec<String> 
         .filter(|c| c.part_options.mechanical.is_none() && seen.insert(c.physical_id()))
     {
         let pcb = physical.remove(&p.physical_id());
-        if !effective(Some(v), p.physical_id(), &p.value).0
-            && !s
-                .output_job
-                .assembly_enabled(eda_model::project::AssemblyOutput::AssemblyDrawings)
-            && !variant_stencil(s, v)
-        {
+        if (!effective(v, p.physical_id(), &p.value).0 || p.part_options.dnp) && !include_absent {
             continue;
         }
         match pcb {
             None => errors.push(format!("{} has no PCB placement", p.designator)),
             Some(c) if c.designator != p.designator || Some(c.footprint_id) != p.footprint_id => {
                 errors.push(format!("{} has a stale PCB placement", p.designator))
+            }
+            Some(c)
+                if !s
+                    .footprints
+                    .footprints
+                    .iter()
+                    .any(|f| f.id == c.footprint_id) =>
+            {
+                errors.push(format!("{} has a missing footprint", p.designator))
             }
             _ => {}
         }
@@ -283,4 +374,93 @@ pub fn placement_problems(s: &ProjectState, v: &AssemblyVariant) -> Vec<String> 
     );
     errors.sort();
     errors
+}
+
+pub fn alternatives(
+    s: &ProjectState,
+    v: Option<&AssemblyVariant>,
+    c: &eda_model::Component,
+) -> Vec<eda_model::project::Alternate> {
+    if c.part_options.dnp || !effective(v, c.physical_id(), &c.value).0 {
+        return vec![];
+    }
+    reviewed_choices(s, v, c)
+}
+fn reviewed_choices(
+    s: &ProjectState,
+    v: Option<&AssemblyVariant>,
+    c: &eda_model::Component,
+) -> Vec<eda_model::project::Alternate> {
+    use crate::active_bom::*;
+    if crate::channels::occurrences(&s.schematic)
+        .filter(|(p, _, name)| {
+            p.id == c.id || (name == &c.designator && p.physical_id() != c.physical_id())
+        })
+        .count()
+        != 1
+    {
+        return vec![];
+    }
+    let Some(line) = crate::assembly::bom_for(s, v, true)
+        .into_iter()
+        .find(|l| l.designators.contains(&c.designator))
+    else {
+        return vec![];
+    };
+    let design = design_id(&line);
+    group(s, design)
+        .into_iter()
+        .flat_map(|g| &g.choices)
+        .filter(|choice| approved(s, &line, choice))
+        .map(|choice| eda_model::project::Alternate {
+            design,
+            manufacturer: choice.part.manufacturer.clone(),
+            mpn: choice.part.mpn.clone(),
+            source: c.designator.clone(),
+        })
+        .collect()
+}
+pub fn alternate_status(
+    s: &ProjectState,
+    v: Option<&AssemblyVariant>,
+    c: &eda_model::Component,
+    a: &eda_model::project::Alternate,
+) -> &'static str {
+    let suspended = c.part_options.dnp || !effective(v, c.physical_id(), &c.value).0;
+    let approved = reviewed_choices(s, v, c).iter().any(|other| {
+        other.design == a.design && other.manufacturer == a.manufacturer && other.mpn == a.mpn
+    });
+    match (suspended, approved) {
+        (true, false) => "Suspended · stale",
+        (true, true) => "Suspended · approved",
+        (false, true) => "Approved",
+        (false, false) => "Stale",
+    }
+}
+pub fn check_alternates(s: &ProjectState, v: &AssemblyVariant) -> Result<(), String> {
+    for (&id, part) in &v.parts {
+        let Some(a) = &part.alternate else { continue };
+        let Some(c) = s
+            .schematic
+            .components
+            .iter()
+            .find(|c| c.physical_id() == id)
+        else {
+            return Err(format!("{}: missing source for {}", a.source, a.mpn));
+        };
+        if !part.not_fitted
+            && !c.part_options.dnp
+            && !alternatives(s, Some(v), c).iter().any(|other| {
+                other.design == a.design
+                    && other.manufacturer == a.manufacturer
+                    && other.mpn == a.mpn
+            })
+        {
+            return Err(format!(
+                "{}: stale alternate {} {}. Clear or review in Variant Management",
+                c.designator, a.manufacturer, a.mpn
+            ));
+        }
+    }
+    Ok(())
 }

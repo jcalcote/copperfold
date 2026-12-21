@@ -3,7 +3,7 @@ use crate::{Id, OutputJob};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, Hash)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, PartialOrd, Ord, Serialize, Deserialize, Hash)]
 #[serde(rename_all = "snake_case")]
 pub enum Generator {
     Gerber,
@@ -60,6 +60,8 @@ pub struct Folder {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Profile {
+    #[serde(default)]
+    pub publication: Publication,
     pub id: Id,
     pub rows: Vec<Generator>,
     pub selected: Id,
@@ -70,6 +72,7 @@ impl Profile {
         Self {
             id,
             selected,
+            publication: Publication::default(),
             rows: vec![],
             folders: vec![Folder {
                 id: selected,
@@ -147,6 +150,14 @@ impl OutputJob {
                 || !distinct(&p.rows)
             {
                 return Err("Invalid job settings, rows or folder selection");
+            }
+            if p.publication.variants.keys().any(|g| !g.population())
+                || p.publication
+                    .reports
+                    .keys()
+                    .any(|g| !matches!(g, Generator::Bom | Generator::PickPlace))
+            {
+                return Err("Invalid assembly row");
             }
             let selected = p.folder().ok_or("Missing selected folder")?;
             if Generator::ALL.into_iter().any(|g| {
@@ -275,5 +286,61 @@ impl Registration {
                 .origin_nm
                 .iter()
                 .all(|n| n.unsigned_abs() <= 1_000_000_000_000)
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Publication {
+    pub separate: bool,
+    pub variants: std::collections::BTreeMap<Generator, Option<Id>>,
+    pub reports: std::collections::BTreeMap<Generator, Report>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Report {
+    pub columns: Vec<String>,
+    pub designators: Vec<String>,
+    pub bottom: Option<bool>,
+    pub exclude_filter: bool,
+    pub flat: bool,
+    pub no_bom: bool,
+    pub show_units: bool,
+    pub space: bool,
+    pub text: bool,
+    pub omit_csv: bool,
+}
+impl Generator {
+    pub fn population(self) -> bool {
+        matches!(
+            self,
+            Self::Gerber | Self::Bom | Self::PickPlace | Self::Drawings | Self::Variants
+        )
+    }
+}
+impl OutputJob {
+    pub fn population(&self, generator: Generator) -> Option<Id> {
+        if let Some(layout) = &self.layout
+            && layout.active.publication.separate
+            && generator.population()
+        {
+            return layout
+                .active
+                .publication
+                .variants
+                .get(&generator)
+                .copied()
+                .flatten();
+        }
+        self.variant_id
+    }
+    pub fn report(&self, generator: Generator) -> Option<&Report> {
+        self.layout
+            .as_ref()?
+            .active
+            .publication
+            .reports
+            .get(&generator)
     }
 }

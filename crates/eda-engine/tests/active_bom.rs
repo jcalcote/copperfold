@@ -390,6 +390,7 @@ fn variants_do_not_order_unfitted_or_different_value() {
             parts: [(
                 r,
                 PartVariation {
+                    alternate: None,
                     not_fitted: true,
                     comment: None,
                 },
@@ -429,4 +430,115 @@ fn variants_do_not_order_unfitted_or_different_value() {
         .pads[0]
         .width += 1;
     assert!(!bom::procurement(&state, 20).contains("Part-01"));
+}
+
+#[test]
+fn stable_alternate_across_review_reorder_suspend_and_reopen() {
+    use eda_model::outputs::Generator as G;
+    use variants::VariationEdit as V;
+    let (mut e, id, mut c) = example();
+    for i in 0..2 {
+        c.part.mpn = format!("Option-{i}");
+        run(&mut e, id, save(None, c.clone()));
+        run(&mut e, id, Edit::Approve { index: i });
+    }
+    let mut s = e.snapshot().clone();
+    let r = s
+        .schematic
+        .components
+        .iter()
+        .find(|p| p.designator == "R1")
+        .unwrap()
+        .clone();
+    let mut second = r.clone();
+    second.id = Id::new_v4();
+    second.designator = "R2X".into();
+    s.schematic.components.push(second);
+    let alt = variants::alternatives(&s, None, &r)[1].clone();
+    let mut e = Engine::new(s);
+    let variant_id = e
+        .execute(
+            e.revision(),
+            Command::CreateVariant {
+                name: "Alternate".into(),
+                description: String::new(),
+                copy_from: None,
+            },
+        )
+        .unwrap()
+        .changed_object_ids[0];
+    let change = |change| Command::VaryComponents {
+        variant_id,
+        component_ids: vec![r.id],
+        change,
+    };
+    e.execute(e.revision(), change(V::Alternate(Some(alt))))
+        .unwrap();
+    e.execute(
+        e.revision(),
+        Command::SetOutputVariant {
+            variant_id: Some(variant_id),
+        },
+    )
+    .unwrap();
+    let assert_split = |s: &eda_model::ProjectState| {
+        let lines = bom::report(s, 4);
+        for (d, mpn) in [("R1", "Option-1"), ("R2X", "Option-0")] {
+            let row = lines
+                .iter()
+                .find(|l| l.designators.iter().any(|x| x == d))
+                .unwrap();
+            assert_eq!(row.mpn, mpn);
+            assert_eq!(row.quantity, 4);
+        }
+        assert!(variants::detail_report(s, assembly::job_variant(s)).contains("Option-1"));
+        assert!(variants::consolidated_bom(s).contains("Option-1"));
+    };
+    assert_split(e.snapshot());
+    run(&mut e, id, Edit::Prefer { index: 1 });
+    let lines = bom::report(e.snapshot(), 4);
+    assert!(lines.iter().any(|l| l.mpn == "Option-1" && l.quantity == 8));
+    run(&mut e, id, Edit::Prefer { index: 1 });
+    assert_split(e.snapshot());
+    e.execute(e.revision(), change(V::Alternate(None))).unwrap();
+    let transaction_id = e.undo_tip().unwrap();
+    e.execute(e.revision(), Command::Undo { transaction_id })
+        .unwrap();
+    assert_split(e.snapshot());
+    let manifest = eda_format::manifest::write_project(&e.snapshot().manifest).unwrap();
+    assert_eq!(
+        eda_format::manifest::parse_project(&manifest).unwrap(),
+        e.snapshot().manifest
+    );
+    run(&mut e, id, Edit::Withdraw { index: 1 });
+    assert!(
+        assembly::review(e.snapshot(), G::Bom)
+            .unwrap_err()
+            .contains("R1")
+    );
+    assert!(
+        bom::report(e.snapshot(), 1)
+            .iter()
+            .any(|l| l.designators == ["R1"] && l.mpn.is_empty() && l.order.is_none())
+    );
+    e.execute(e.revision(), change(V::NotFitted(true))).unwrap();
+    assert!(assembly::review(e.snapshot(), G::Bom).is_ok());
+    let v = assembly::job_variant(e.snapshot()).unwrap();
+    let a = v.parts[&r.id].alternate.as_ref().unwrap();
+    assert_eq!(
+        variants::alternate_status(e.snapshot(), Some(v), &r, a),
+        "Suspended · stale"
+    );
+    assert!(variants::alternatives(e.snapshot(), Some(v), &r).is_empty());
+    assert!(variants::detail_report(e.snapshot(), Some(v)).contains("Suspended · stale Option-1"));
+    assert!(
+        bom::report(e.snapshot(), 1)
+            .iter()
+            .any(|l| l.designators == ["R1"] && l.quantity == 0 && l.order.is_none())
+    );
+    e.execute(e.revision(), change(V::NotFitted(false)))
+        .unwrap();
+    assert!(assembly::review(e.snapshot(), G::Bom).is_err());
+    e.execute(e.revision(), change(V::Reset)).unwrap();
+    assert!(assembly::review(e.snapshot(), G::Bom).is_ok());
 }

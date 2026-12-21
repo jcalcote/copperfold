@@ -2900,6 +2900,20 @@ pub(crate) fn apply_with_options(
             Ok((vec![variant_id], vec![state.manifest.id], vec![]))
         }
         Command::DeleteVariant { variant_id } => {
+            if let Some(l) = &state.output_job.layout
+                && std::iter::once(&l.active)
+                    .chain(l.inactive.iter().map(|(p, _)| p))
+                    .any(|p| {
+                        p.publication
+                            .variants
+                            .values()
+                            .any(|v| *v == Some(variant_id))
+                    })
+            {
+                return Err(EngineError::InvalidVariant(
+                    "Clear per-output variant selections before deleting".into(),
+                ));
+            }
             if let Some((_, j)) = state.output_job.layout.as_ref().and_then(|l| {
                 l.inactive
                     .iter()

@@ -220,6 +220,12 @@ pub fn parse_project(source: &str) -> Result<Manifest, FormatError> {
                 let variation = parts.entry(id).or_default();
                 match field {
                     "not_fitted" if get_u64(&section, key)? == 1 => variation.not_fitted = true,
+                    "alternate" => {
+                        variation.alternate = Some(
+                            serde_json::from_str(&get_string(&section, key)?)
+                                .map_err(|_| FormatError::Invalid("variant alternate".into()))?,
+                        )
+                    }
                     "comment" => variation.comment = Some(get_string(&section, key)?),
                     _ => return Err(FormatError::Invalid("invalid component variation".into())),
                 }
@@ -292,6 +298,12 @@ pub fn write_project(manifest: &Manifest) -> Result<String, FormatError> {
             fields.insert("vary_paste".into(), "1".into());
         }
         for (part, variation) in &variant.parts {
+            if let Some(a) = &variation.alternate {
+                fields.insert(
+                    format!("alternate.{part}"),
+                    q(&serde_json::to_string(a).unwrap()),
+                );
+            }
             if variation.not_fitted {
                 fields.insert(format!("not_fitted.{part}"), "1".into());
             }

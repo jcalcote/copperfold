@@ -366,3 +366,141 @@ fn an_added_bom_can_be_disconnected_and_reenabled_without_losing_its_job_entry()
         assert!(engine.snapshot().output_job.has_job_output(output));
     }
 }
+
+#[test]
+fn direct_text_filters_signed_units_duplicate_pin_and_no_bom() {
+    use eda_model::outputs::{Generator, Report};
+    let mut s = board();
+    let r = s
+        .pcb
+        .components
+        .iter_mut()
+        .find(|c| c.designator == "R1")
+        .unwrap();
+    r.bottom = true;
+    r.position.y = 200000;
+    let fp = s
+        .footprints
+        .footprints
+        .iter_mut()
+        .find(|f| f.id == r.footprint_id)
+        .unwrap();
+    for pad in &mut fp.pads {
+        pad.number = "1".into()
+    }
+    let c = s
+        .schematic
+        .components
+        .iter_mut()
+        .find(|c| c.id == r.source_component_id)
+        .unwrap();
+    c.part_options.exclude_from_bom = true;
+    c.value = "=SUM(1,2)".into();
+    let mut settings = export::DirectReport {
+        generator: Generator::PickPlace,
+        report: Report {
+            designators: vec!["R1".into()],
+            bottom: Some(true),
+            exclude_filter: true,
+            show_units: true,
+            space: true,
+            text: true,
+            ..Default::default()
+        },
+        flags: vec![
+            AssemblyOutput::PlacementMils,
+            AssemblyOutput::FlipBottomY,
+            AssemblyOutput::PlacementPadOne,
+        ],
+        variant: None,
+    };
+    assert!(
+        placement_table(&settings.snapshot(&s).unwrap())
+            .rows
+            .is_empty()
+    );
+    settings.report.no_bom = true;
+    let direct = settings.snapshot(&s).unwrap();
+    let table = placement_table(&direct);
+    assert_eq!(table.rows.len(), 1);
+    assert!(!table.columns.iter().any(|x| x == "Side"));
+    let cell = |name: &str| &table.rows[0].1[table.columns.iter().position(|x| x == name).unwrap()];
+    assert_eq!(cell("Ref Y (mil)"), "-20.000000 mil");
+    assert_eq!(cell("Pad X (mil)"), "");
+    assert_eq!(cell("Comment"), "'=SUM(1,2)");
+    assert!(assembly::placement_text(&direct).contains("\t-20.000000 mil\t"));
+    assert!(assembly::pick_place(&direct).contains("\"'=SUM(1,2)\""));
+    settings.report.bottom = Some(false);
+    assert!(
+        placement_table(&settings.snapshot(&s).unwrap())
+            .rows
+            .is_empty()
+    );
+}
+
+#[test]
+fn placement_requires_complete_unambiguous_pad_links_after_reopen() {
+    use eda_model::outputs::Generator as G;
+    let s = board();
+    let r = s
+        .pcb
+        .components
+        .iter()
+        .find(|p| p.designator == "R1")
+        .unwrap();
+    let fp = s
+        .footprints
+        .footprints
+        .iter()
+        .find(|f| f.id == r.footprint_id)
+        .unwrap();
+    let pad2 = fp.pads.iter().find(|p| p.number == "2").unwrap().id;
+    let direct = export::DirectReport {
+        generator: G::PickPlace,
+        report: Default::default(),
+        flags: vec![AssemblyOutput::PlacementPadOne],
+        variant: None,
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let rev = eda_model::ProjectRevision::new_session();
+    direct.generate(&s, rev, &tmp.path().join("ok")).unwrap();
+    for mode in ["absent", "duplicate", "unknown"] {
+        let mut malformed = s.clone();
+        if mode == "absent" {
+            malformed.pcb.pads.retain(|p| p.component_id != r.id)
+        } else {
+            for pad in malformed
+                .pcb
+                .pads
+                .iter_mut()
+                .filter(|p| p.component_id == r.id)
+            {
+                pad.footprint_pad_id = if mode == "duplicate" {
+                    pad2
+                } else {
+                    Id::new_v4()
+                };
+            }
+        }
+        if mode == "duplicate" {
+            let path = tmp.path().join("saved.edaproj");
+            eda_format::project_io::save_all(&path, &malformed).unwrap();
+            malformed = eda_format::project_io::load_project(&path).unwrap();
+        }
+        let preview = direct.snapshot(&malformed).unwrap();
+        assert!(
+            assembly::review(&preview, G::PickPlace)
+                .unwrap_err()
+                .contains("R1")
+        );
+        let output = tmp.path().join(mode);
+        assert!(
+            direct
+                .generate(&malformed, rev, &output)
+                .unwrap_err()
+                .to_string()
+                .contains("R1")
+        );
+        assert!(!output.exists());
+    }
+}

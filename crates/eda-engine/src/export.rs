@@ -1,6 +1,6 @@
 mod registration;
 use eda_model::outputs::{Registration, Zeroes};
-pub(crate) use registration::Cam;
+pub(crate) use registration::{Cam, checked_footprints};
 mod silkscreen;
 use crate::checks::drc;
 use crate::geometry::{P, Shape, copper};
@@ -54,6 +54,8 @@ pub struct Selection {
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct OutputManifest {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub populations: Vec<crate::assembly::Population>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fabrication: Option<Fabrication>,
 
@@ -307,7 +309,7 @@ fn items_for_layer(state: &ProjectState, layer: &str) -> Vec<Item> {
             &shapes,
             bit,
             expansion.unwrap_or_default(),
-            crate::assembly::job_variant(state),
+            crate::assembly::population(state, G::Gerber),
         )
     } else {
         shapes
@@ -352,7 +354,7 @@ fn items_for_layer(state: &ProjectState, layer: &str) -> Vec<Item> {
             state,
             bit,
             layer.ends_with("_paste"),
-            crate::assembly::job_variant(state),
+            crate::assembly::population(state, G::Gerber),
         ) {
             let mut points: Vec<_> = path.vertices.into_iter().map(P::from).collect();
             if path.filled {
@@ -973,6 +975,49 @@ pub fn direct(
         Some(if drill { G::Drill } else { G::Gerber }),
     )
 }
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct DirectReport {
+    pub generator: G,
+    pub report: eda_model::outputs::Report,
+    pub flags: Vec<eda_model::project::AssemblyOutput>,
+    pub variant: Option<Id>,
+}
+impl DirectReport {
+    pub fn snapshot(&self, state: &ProjectState) -> Result<ProjectState, String> {
+        let mut s = state.clone();
+        let j = &mut s.output_job;
+        j.extensions.clear();
+        j.registration = None;
+        j.variant_id = self.variant;
+        j.drill_enabled = false;
+        j.drc_enabled = false;
+        let mut active = eda_model::outputs::Profile::new(j.id, Id::from_u128(j.id.as_u128() ^ 1));
+        active.rows.push(self.generator);
+        active.folders[0].links.push(self.generator);
+        crate::assembly::configure(
+            j,
+            &mut active,
+            self.generator,
+            self.report.clone(),
+            &self.flags,
+        )?;
+        j.set_assembly_enabled(self.generator.assembly().unwrap(), true);
+        j.layout = Some(eda_model::outputs::Layout {
+            active,
+            inactive: vec![],
+        });
+        Ok(s)
+    }
+    pub fn generate(
+        &self,
+        state: &ProjectState,
+        revision: ProjectRevision,
+        destination: &Path,
+    ) -> Result<OutputManifest, ExportError> {
+        let s = self.snapshot(state).map_err(ExportError::Variant)?;
+        generate_set(&s, revision, destination, Some(self.generator))
+    }
+}
 fn generate_set(
     state: &ProjectState,
     revision: ProjectRevision,
@@ -1017,11 +1062,24 @@ fn generate_set(
     let destination = &actual;
     reject_links(destination)?;
     let variant = crate::assembly::job_variant(state);
-    if job.variant_id.is_some() && variant.is_none() {
+    if order.contains(&G::Pdf)
+        && job.layout.is_some()
+        && job.variant_id.is_some()
+        && variant.is_none()
+    {
         return Err(ExportError::Variant(
             "The selected variant is missing. Choose another in the Output Job".into(),
         ));
     }
+    let populations = order
+        .iter()
+        .copied()
+        .filter(|g| g.population() || *g == G::Consolidated)
+        .map(|g| {
+            crate::assembly::review(state, g)
+                .map_err(|msg| ExportError::Variant(format!("{g:?}: {msg}")))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     if destination.exists() && fs::read_dir(destination)?.next().is_some() {
         return Err(ExportError::DestinationExists);
     }
@@ -1063,31 +1121,18 @@ fn generate_set(
             );
         }
         // A consolidated base-job BOM also consumes all manifest-owned populations.
-        if variant.is_none()
-            && order.contains(&G::Consolidated)
-            && state
-                .output_job
-                .assembly_enabled(AssemblyOutput::ConsolidatedBom)
+        if populations.iter().any(|p| p.requested.is_some())
+            || order.contains(&G::Consolidated)
+                && state
+                    .output_job
+                    .assembly_enabled(AssemblyOutput::ConsolidatedBom)
         {
             document_revisions.insert(state.manifest.id.to_string(), state.manifest.revision);
         }
 
         let mut passed = true;
         for &generator in &order {
-            if let Some(v) = variant
-                && (matches!(generator, G::PickPlace | G::Drawings)
-                    || (generator == G::Gerber
-                        && v.vary_paste
-                        && job.gerber_layers.iter().any(|l| l.ends_with("_paste"))))
-            {
-                let problems = crate::variants::placement_problems(state, v);
-                if !problems.is_empty() {
-                    return Err(ExportError::Variant(format!(
-                        "Update PCB before generating assembly outputs: {}",
-                        problems.join(", ")
-                    )));
-                }
-            }
+            let variant = crate::assembly::population(state, generator);
             match generator {
                 G::Gerber => {
                     if job.gerber_layers.is_empty() {
@@ -1250,6 +1295,16 @@ fn generate_set(
                     }
                 }
                 G::PickPlace => {
+                    let report = job.report(generator);
+                    if report.is_some_and(|r| r.text) {
+                        add(
+                            "pick-place.txt",
+                            crate::assembly::placement_text(state).as_bytes(),
+                        )?
+                    }
+                    if report.is_some_and(|r| r.omit_csv) {
+                        continue;
+                    }
                     add(
                         "pick-place.csv",
                         crate::assembly::pick_place(state).as_bytes(),
@@ -1330,13 +1385,21 @@ fn generate_set(
             document_revisions,
             job_id: profile.id,
             container,
-            assembly_variant: state.output_job.variant_id.zip(variant).map(|(id, v)| {
-                ReleasedVariant {
+            populations,
+            assembly_variant: state
+                .output_job
+                .variant_id
+                .zip(variant)
+                .filter(|_| {
+                    !job.layout
+                        .as_ref()
+                        .is_some_and(|l| l.active.publication.separate)
+                })
+                .map(|(id, v)| ReleasedVariant {
                     id,
                     name: v.name.clone(),
                     manifest_revision: state.manifest.revision,
-                }
-            }),
+                }),
             job_settings_sha256: hash(&serde_json::to_vec(&state.output_job)?),
             validation_status: validation_status.into(),
             files,

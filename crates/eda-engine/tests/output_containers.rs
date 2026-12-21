@@ -359,3 +359,192 @@ fn conflicting_enable_flags_and_empty_drill_are_rejected() {
     j.layout.as_mut().unwrap().inactive[0].1.drill_enabled = false;
     assert!(write_output_job(&j).is_err());
 }
+
+#[test]
+fn separate_populations_and_layouts_survive_switch_and_reopen() {
+    use eda_model::{outputs::Report, project::AssemblyOutput as A};
+    let mut e = fixture();
+    let id = e
+        .execute(
+            e.revision(),
+            Command::CreateVariant {
+                name: "Alternate".into(),
+                description: String::new(),
+                copy_from: None,
+            },
+        )
+        .unwrap()
+        .changed_object_ids[0];
+    let r = e
+        .snapshot()
+        .schematic
+        .components
+        .iter()
+        .find(|p| p.designator == "R1")
+        .unwrap()
+        .id;
+    e.execute(
+        e.revision(),
+        Command::VaryComponents {
+            variant_id: id,
+            component_ids: vec![r],
+            change: eda_engine::variants::VariationEdit::NotFitted(true),
+        },
+    )
+    .unwrap();
+    apply(
+        &mut e,
+        AddJob {
+            name: "Assembly".into(),
+        },
+    );
+    for generator in [Bom, PickPlace] {
+        apply(&mut e, Add { generator })
+    }
+    apply(
+        &mut e,
+        SetLinks {
+            links: vec![Bom, PickPlace],
+        },
+    );
+    apply(&mut e, SetSeparate { separate: true });
+    apply(
+        &mut e,
+        SetPopulation {
+            generator: Bom,
+            variant_id: Some(id),
+        },
+    );
+    let report = Report {
+        designators: vec!["R1".into()],
+        ..Default::default()
+    };
+    apply(
+        &mut e,
+        ConfigureReport {
+            generator: Bom,
+            report: Report {
+                flat: true,
+                ..report.clone()
+            },
+            flags: vec![A::BomNotFitted],
+        },
+    );
+    reject(
+        &mut e,
+        ConfigureReport {
+            generator: PickPlace,
+            report: Report {
+                omit_csv: true,
+                ..report.clone()
+            },
+            flags: vec![],
+        },
+    );
+    apply(
+        &mut e,
+        ConfigureReport {
+            generator: PickPlace,
+            report: Report {
+                text: true,
+                show_units: true,
+                space: true,
+                ..report
+            },
+            flags: vec![A::PlacementMils, A::PlacementPadOne],
+        },
+    );
+    let original = profile(e.snapshot());
+    apply(
+        &mut e,
+        DuplicateJob {
+            name: "Copy".into(),
+        },
+    );
+    assert_eq!(profile(e.snapshot()).publication, original.publication);
+    apply(&mut e, SetSeparate { separate: false });
+    apply(&mut e, SelectJob { id: original.id });
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("test.edaproj");
+    save_all(&path, e.snapshot()).unwrap();
+    let mut s = load_project(&path).unwrap();
+    assert_eq!(profile(&s), original);
+    let dir = tmp.path().join("export");
+    let manifest = generate(&s, e.revision(), &dir).unwrap();
+    assert_eq!(manifest.populations[0].applied, Some(id));
+    assert_eq!(manifest.populations[1].applied, None);
+    let bom = fs::read_to_string(dir.join("bill-of-materials.csv")).unwrap();
+    assert_eq!(bom.lines().count(), 2);
+    assert!(bom.contains("0,R1,") && bom.contains("Not Fitted"));
+    let txt = fs::read_to_string(dir.join("pick-place.txt")).unwrap();
+    assert!(txt.contains("R1\t") && txt.contains(" mil\t"));
+    assert!(dir.join("pick-place.csv").exists());
+    s.manifest.variants.clear();
+    let failed = tmp.path().join("failed");
+    assert!(
+        generate(&s, e.revision(), &failed)
+            .unwrap_err()
+            .to_string()
+            .contains("Bom")
+    );
+    assert!(!failed.exists());
+}
+
+#[test]
+fn explicit_coordinate_columns_require_their_flags() {
+    use eda_model::{outputs::Report, project::AssemblyOutput as A};
+    let mut e = fixture();
+    apply(
+        &mut e,
+        AddJob {
+            name: "Reports".into(),
+        },
+    );
+    apply(
+        &mut e,
+        Add {
+            generator: PickPlace,
+        },
+    );
+    let report = Report {
+        columns: [
+            "Designator",
+            "Footprint ID",
+            "Center X",
+            "Center Y",
+            "Pad X",
+            "Pad Y",
+        ]
+        .map(str::to_owned)
+        .to_vec(),
+        ..Default::default()
+    };
+    for flags in [vec![], vec![A::PlacementCenters], vec![A::PlacementPadOne]] {
+        let direct = eda_engine::export::DirectReport {
+            generator: PickPlace,
+            report: report.clone(),
+            flags: flags.clone(),
+            variant: None,
+        };
+        assert!(direct.snapshot(e.snapshot()).is_err());
+        reject(
+            &mut e,
+            ConfigureReport {
+                generator: PickPlace,
+                report: report.clone(),
+                flags,
+            },
+        );
+    }
+    apply(
+        &mut e,
+        ConfigureReport {
+            generator: PickPlace,
+            report: report.clone(),
+            flags: vec![A::PlacementCenters, A::PlacementPadOne],
+        },
+    );
+    let t = eda_engine::assembly::placement_table(e.snapshot());
+    assert_eq!(t.columns.len(), 6);
+    assert!(t.rows.iter().all(|(_, row)| row.len() == 6));
+}

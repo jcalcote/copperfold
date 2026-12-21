@@ -1,7 +1,7 @@
 use super::*;
 use crate::desktop::surface;
 use eda_engine::variants::{VariationEdit, effective, sorted};
-use eda_model::project::{AssemblyOutput, AssemblyVariant};
+use eda_model::project::AssemblyVariant;
 
 pub(super) const BASE: &str = "[No Variations]";
 
@@ -84,7 +84,7 @@ fn name(s: &ProjectState, id: Option<Id>) -> &str {
             .map_or("Missing variant", |v| v.name.as_str())
     })
 }
-fn choice(ui: &mut egui::Ui, s: &ProjectState, key: &str, id: &mut Option<Id>) {
+pub(super) fn choice(ui: &mut egui::Ui, s: &ProjectState, key: &str, id: &mut Option<Id>) {
     egui::ComboBox::from_id_salt(key)
         .selected_text(name(s, *id))
         .show_ui(ui, |ui| {
@@ -362,6 +362,14 @@ impl DesktopApp {
                 }
                 let query = m.filter.trim().to_lowercase();
                 let mut seen = HashSet::new();
+                let alternate=|v:Option<&AssemblyVariant>,id:Id|v.and_then(|v|v.parts.get(&id)).and_then(|p|p.alternate.clone());
+                if let (Some(variant_id),Some(v))=(m.active,current){
+                    for (&id,part) in &v.parts{
+                        if let Some(a)=&part.alternate && !s.schematic.components.iter().any(|c|c.physical_id()==id) && ui.button(format!("{} · missing source · Reset to Base",a.source)).clicked(){
+                            command=Some(Command::VaryComponents{variant_id,component_ids:vec![id],change:VariationEdit::Reset});
+                        }
+                    }
+                }
                 let mut rows: Vec<_> = s
                     .schematic
                     .components
@@ -373,9 +381,10 @@ impl DesktopApp {
                     })
                     .filter(|p| seen.insert(p.physical_id()))
                     .filter_map(|p| {
-                        let actual = effective(current, p.physical_id(), &p.value);
-                        let compare = effective(comparison, p.physical_id(), &p.value);
-                        ((!m.differences || actual != compare)
+                        let mut actual = effective(current, p.physical_id(), &p.value);
+                        let mut compare = effective(comparison, p.physical_id(), &p.value);
+                        if p.part_options.dnp{actual.0=false;compare.0=false;}
+                        ((!m.differences || actual != compare || alternate(current,p.physical_id())!=alternate(comparison,p.physical_id()))
                             && [p.designator.as_str(), actual.1, compare.1]
                                 .iter()
                                 .any(|v| v.to_lowercase().contains(&query)))
@@ -428,15 +437,18 @@ impl DesktopApp {
                                     "Designator",
                                     "Assembly",
                                     "Comment",
+                                    "Part Choice · source / status",
                                     "Compared assembly",
                                     "Compared comment",
+                                    "Compared part",
                                 ] {
                                     ui.strong(label);
                                 }
                                 ui.end_row();
                                 for (p, (fitted, comment), (other, comp_comment)) in rows {
                                     let mut selected = m.selected.contains(&p.id);
-                                    if ui.checkbox(&mut selected, &p.designator).changed() {
+                                    let response=ui.checkbox(&mut selected,&p.designator);
+                                    if response.changed() {
                                         if selected {
                                             m.selected.insert(p.id);
                                         } else {
@@ -446,8 +458,26 @@ impl DesktopApp {
                                     }
                                     ui.label(if fitted { "Fitted" } else { "Not Fitted" });
                                     ui.label(comment);
+                                    let a=alternate(current,p.physical_id());
+                                    let choices=eda_engine::variants::alternatives(s,current,p);
+                                    let picker=|ui:&mut egui::Ui,command:&mut Option<Command>|{
+                                        if let Some(variant_id)=m.active{
+                                        let mut set=|choice|*command=Some(Command::VaryComponents{variant_id,component_ids:vec![p.id],change:VariationEdit::Alternate(choice)});
+                                        for c in &choices{
+                                            if ui.button(format!("Approved · {} {}",c.manufacturer,c.mpn)).clicked(){set(Some(c.clone()));ui.close();}
+                                        }
+                                        if choices.is_empty(){ui.label("No approved choices for this fitted design. Check ActiveBOM or repeated sheets.");}
+                                        if ui.button("Clear alternate").clicked(){set(None);ui.close();}
+                                        }
+                                    };
+                                    response.context_menu(|ui|picker(ui,&mut command));
+                                    let label=if let Some(a)=a{
+                                        format!("{} · {} {}",eda_engine::variants::alternate_status(s,current,p,&a),a.manufacturer,a.mpn)
+                                    }else{choices.first().map_or_else(||"Base · unassigned".into(),|a|format!("Base · {} {}",a.manufacturer,a.mpn))};
+                                    ui.menu_button(label,|ui|picker(ui,&mut command));
                                     ui.label(if other { "Fitted" } else { "Not Fitted" });
                                     ui.label(comp_comment);
+                                    ui.label(alternate(comparison,p.physical_id()).map_or_else(||"Base".into(),|a|format!("{} {}",a.manufacturer,a.mpn)));
                                     ui.end_row();
                                 }
                             });
@@ -583,67 +613,5 @@ impl DesktopApp {
                 );
             }
         }
-    }
-    pub(super) fn assembly_job_controls(&mut self, ui: &mut egui::Ui, s: &ProjectState, bom: bool) {
-        if bom {
-            let output = AssemblyOutput::BomNotFitted;
-            let mut enabled = s.output_job.assembly_enabled(output);
-            if ui
-                .checkbox(&mut enabled, "Show Not Fitted in BOM")
-                .changed()
-            {
-                self.execute(Command::SetAssemblyOutput { output, enabled });
-            }
-            return;
-        }
-        egui::CollapsingHeader::new("Pick and Place Setup")
-            .default_open(true)
-            .show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    for (output, label) in [
-                        (AssemblyOutput::PlacementCenters, "Center X/Y"),
-                        (AssemblyOutput::PlacementPadOne, "Pad 1 X/Y"),
-                        (AssemblyOutput::PlacementMils, "Imperial (mil)"),
-                        (AssemblyOutput::FlipBottomY, "Y-flip bottom Ref and Pad"),
-                    ] {
-                        let mut enabled = s.output_job.assembly_enabled(output);
-                        if ui.checkbox(&mut enabled, label).changed() {
-                            self.execute(Command::SetAssemblyOutput { output, enabled });
-                        }
-                    }
-                });
-                let table = eda_engine::assembly::placement_table(s);
-                ui.label(format!("{} placements", table.rows.len()));
-                egui::ScrollArea::both()
-                    .id_salt("placement_preview")
-                    .max_height(180.)
-                    .show(ui, |ui| {
-                        egui::Grid::new("preview_placement_grid")
-                            .striped(true)
-                            .show(ui, |ui| {
-                                for title in table.columns {
-                                    ui.strong(title);
-                                }
-                                ui.end_row();
-                                for (id, row) in table.rows {
-                                    let mut cells = row.into_iter();
-                                    if let Some(designator) = cells.next()
-                                        && ui.link(designator).clicked()
-                                        && let Some(p) =
-                                            s.pcb.components.iter().find(|p| p.id == id)
-                                    {
-                                        self.select_tab(Tab::Pcb);
-                                        self.selection.replace(Some(id));
-                                        self.focused = Some((Tab::Pcb, p.position));
-                                        self.jump_marker = self.focused;
-                                    }
-                                    for cell in cells {
-                                        ui.label(cell);
-                                    }
-                                    ui.end_row();
-                                }
-                            });
-                    });
-            });
     }
 }

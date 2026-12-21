@@ -87,6 +87,7 @@ mod probe_report;
 mod probe_rules;
 mod publishing;
 mod query_panel;
+mod reports;
 mod sheet_page;
 pub(super) mod startup;
 mod testpoints;
@@ -602,6 +603,7 @@ pub struct DesktopApp {
     output_ui: outputs::Editor,
     exchange: Option<exchange::Draft>,
     plot_setup: Option<plot_setup::Draft>,
+    report_setup: Option<reports::Draft>,
     output_generated_dir: Option<std::path::PathBuf>,
     import_wizard: import_wizard::ImportWizard,
     new_project_open: bool,
@@ -890,6 +892,7 @@ impl DesktopApp {
             output_ui: Default::default(),
             exchange: None,
             plot_setup: None,
+            report_setup: None,
             output_generated_dir: None,
             import_wizard: Default::default(),
             new_project_open: false,
@@ -1623,6 +1626,7 @@ impl DesktopApp {
                     ] {
                         ui.menu_button(label, |ui| {
                             if matches!(stage,Stage::Fabrication){self.direct_menu(ui);}
+                            else if ui.button("Generates pick and place files…").clicked(){self.open_report(eda_model::outputs::Generator::PickPlace,true);ui.close();}
                             if ui.button("Test Point Report…").clicked() {
                                 self.probe_report = Some(probe_report::Report::new(stage));
                                 ui.close();
@@ -1887,6 +1891,7 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                 if active && self.tab.is_schematic(){self.simulation.menu(ui);}
             if active && self.tab == Tab::Pcb {
                 ui.menu_button("Reports", |ui| {
+                    if ui.button("Bill of Materials…").clicked(){self.open_report(eda_model::outputs::Generator::Bom,true);ui.close();}
                     if ui.button("Board Information…").clicked(){self.show_board_report=true;ui.close();}
                     if ui.button("Netlist Status…").clicked(){self.report_mils=self.pcb_grid_mils;self.generate_net_status();self.net_status_open=true;ui.close();}
                     if self.mechanical.active{
@@ -2084,6 +2089,10 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                 self.documents.focus = None;
             }
             project.context_menu(|ui| {
+                if ui.button("Variants…").clicked() {
+                    self.variants.open_all();
+                    ui.close();
+                }
                 ui.menu_button("Add New to Project", |ui| {
                     if ui.button("Draftsman Document…").clicked() {
                         self.new_drawing = Some(0);
@@ -3291,49 +3300,6 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
         }
     }
 
-    fn preview_bom(&mut self, ui: &mut egui::Ui, state: &ProjectState) {
-        egui::CollapsingHeader::new("Preview Bill of Materials").show(ui, |ui| {
-            egui::ScrollArea::vertical()
-                .id_salt("bom_rows")
-                .max_height(180.0)
-                .show(ui, |ui| {
-                    egui::Grid::new("bom_preview").striped(true).show(ui, |ui| {
-                        for name in [
-                            "Qty",
-                            "Designators",
-                            "Comment",
-                            "Library Reference",
-                            "Footprint",
-                        ] {
-                            ui.strong(name);
-                        }
-                        let lines = eda_engine::assembly::bill_of_materials(state);
-                        let sourced = lines.iter().any(|l| l.catalog.is_some());
-                        if sourced {
-                            ui.strong("Manufacturer part");
-                            ui.strong("Order code");
-                        }
-                        ui.end_row();
-                        for line in lines {
-                            ui.label(line.designators.len().to_string());
-                            ui.label(line.designators.join(", "));
-                            ui.label(if line.fitted {
-                                line.value.to_owned()
-                            } else {
-                                format!("{} (Not Fitted)", line.value)
-                            });
-                            ui.label(line.library_reference);
-                            ui.label(line.footprint);
-                            if sourced {
-                                ui.label(line.catalog.map_or("", |p| p.resistor.mpn.as_str()));
-                                ui.label(line.catalog.map_or("", |p| p.order_code.as_str()));
-                            }
-                            ui.end_row();
-                        }
-                    });
-                });
-        });
-    }
     fn output_job_editor(&mut self, ui: &mut egui::Ui, state: &ProjectState) {
         self.output_controls(ui, state);
         ui.horizontal(|ui| {
@@ -3359,6 +3325,13 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
         if let Some(result) = &self.output_result {
             ui.separator();
             ui.heading("Generated Files");
+            for p in &result.populations {
+                ui.label(format!("{:?} · {}", p.generator, p.name));
+                if !p.warnings.is_empty() {
+                    ui.label(format!("{} warnings", p.warnings.len()))
+                        .on_hover_text(p.warnings.join("\n"));
+                }
+            }
             if let Some(c) = &result.container {
                 ui.label(format!("{} / {}", c.job_name, c.name));
             }
@@ -6326,6 +6299,7 @@ impl eframe::App for DesktopApp {
         }
         self.eco_dialog(ui);
         self.plot_dialog(ui.ctx());
+        self.report_dialog(ui.ctx());
         self.exchange_dialog(ui.ctx());
         self.new_project_dialog(ui);
         if let Some(path) = self.import_wizard.show(ui.ctx()) {

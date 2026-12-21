@@ -113,6 +113,14 @@ def check_population(folder, variant):
     assert result["assembly_variant"] == archived["assembly_variant"]
     verify_routed(fresh, state=native)
     for entry in result["files"]:
+        if entry["path"] == "bill-of-materials.csv":
+            expected = table(outputs, entry["path"])
+            for row in expected:
+                assert int(row["Quantity"]) == len(row["Designators"].split(", "))
+                if row["Fitted"] == "Not Fitted":
+                    row["Quantity"] = "0"
+            assert table(fresh, entry["path"]) == expected
+            continue
         # The DRC envelope and release manifest carry the new session revision.
         # The archived top legend predates edge clipping. Both plots are checked above.
         if entry["path"] not in ("drc.json", "top_silkscreen.gbr"):

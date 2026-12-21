@@ -121,6 +121,26 @@ impl Repo<'_> {
                 "Link all physical copper, outline, drill, DRC, BOM and placement in the selected folder"
             );
         }
+        let mut selected = None;
+        for g in crate::outputs::profile(&state)
+            .folder()
+            .unwrap()
+            .links
+            .iter()
+            .copied()
+            .filter(|g| g.population())
+        {
+            if g == eda_model::outputs::Generator::Gerber
+                && !job.gerber_layers.iter().any(|l| l.ends_with("_paste"))
+            {
+                continue;
+            }
+            let v = job.population(g);
+            ensure!(
+                *selected.get_or_insert(v) == v,
+                "Select a single assembly population for tagged release"
+            );
+        }
         let manifest = crate::export::generate(&state, revision, &root.join("Outputs"))?;
         ensure!(
             job.layout.is_none() || manifest.validation_status == "passed",

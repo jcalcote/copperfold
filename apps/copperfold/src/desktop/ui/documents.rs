@@ -383,6 +383,14 @@ impl DesktopApp {
             return;
         }
         if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::S)) {
+            if self.variants.open
+                && let Some(s) = &self.state
+            {
+                self.request(Operation::SaveDocument {
+                    document_id: s.manifest.id,
+                });
+                return;
+            }
             self.save_tab(self.tab);
         }
         if ui.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::F4)) {

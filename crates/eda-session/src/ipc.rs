@@ -95,6 +95,11 @@ pub enum Operation {
         checked_revision: ProjectRevision,
         settings: eda_engine::exchange::Settings,
     },
+    DirectReport {
+        destination: PathBuf,
+        checked_revision: ProjectRevision,
+        choices: Box<eda_engine::export::DirectReport>,
+    },
     DirectFabrication {
         destination: PathBuf,
         checked_revision: ProjectRevision,

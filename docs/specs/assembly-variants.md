@@ -1,18 +1,18 @@
 # Assembly variants and placement outputs
 
-Implemented subset, 2026-12-03.
+Implemented subset, updated 2026-12-20. See [assembly publication](assembly-publication.md) for the dated references and acceptance scope.
 
 **Project → Variants** opens Variant Management. Add a named variant, copy an existing population, edit its name and description, or delete it after confirmation. Names are unique without regard to case. Select the working variant in the manager or the Projects tree. The base design and a named variant can be inspected independently of the variant saved in the Output Job. [Altium Variant Management dialog](https://www.altium.com/documentation/altium-designer/variant-management-dialog)
 
-A source component starts fitted with its base value. **Not Fitted** excludes its assembly placement. **Fitted** restores it and retains a local comment. **Set Comment** permits a deliberately empty value. **Inherit Comment** restores the source value. **Reset to Base** removes both overrides. The edits can apply to a filtered group as one transaction. Compare any two populations by fitted state and effective comment, filter by designator or comment, and use **Differences only** to narrow the table. A single row can locate its source symbol or placed footprint.
+A source component starts fitted with its base value. **Not Fitted** excludes its assembly placement. **Fitted** restores it and retains a local comment. **Set Comment** permits a deliberately empty value. **Inherit Comment** restores the source value. **Reset to Base** removes comment, fitted-state and alternate overrides. The edits can apply to a filtered group as one transaction. Compare any two populations by fitted state and effective comment, filter by designator or comment, and use **Differences only** to narrow the table. A single row can locate its source symbol or placed footprint.
 
 The schematic displays varied comments and crosses unfitted symbols. The PCB editing view keeps the footprints visible and resolves visible comments using the active population. **View Configuration → Mark Not Fitted components** adds crosses on request. This optional Copperfold inspection overlay provides a 2D cue while the application lacks a 3D body view. The plotted overlay view retains the manufactured artwork. The assembly SVGs separately identify fitted and unfitted parts. [Altium design and output views](https://www.altium.com/documentation/altium-designer/variants-in-design)
 
-**Assembly variant** in the Output Job applies to the BOM, placements, drawings and detailed variant report. A purchase BOM excludes unfitted parts by default. **Show Not Fitted in BOM** adds a Fitted column and includes those rows at their design count. The consolidated CSV groups by symbol identity, effective comment and footprint identity, lists contributing designators and reports fitted quantities for the base and every named variant. A varied comment can move a component into another purchase group. The HTML report lists the base and effective values and fitted state, including omitted parts. [Altium BOM controls](https://www.altium.com/documentation/altium-designer/activebom/finalizing-bom)
+**Assembly variant** in the Output Job applies to the BOM, placements, drawings and detailed variant report. A purchase BOM excludes unfitted parts by default. **Show Not Fitted in BOM** adds a Fitted column and includes those rows at zero purchase quantity. The consolidated CSV groups by symbol identity, effective comment and footprint identity, lists contributing designators and reports fitted quantities for the base and every named variant. A varied comment can move a component into another purchase group. The HTML report lists the base and effective values and fitted state, including omitted parts. [Altium BOM controls](https://www.altium.com/documentation/altium-designer/activebom/finalizing-bom)
 
 **Pick and Place Setup** previews the exported rows and locates the footprint from its designator. Default CSV fields retain footprint-origin coordinates in mm. Optional Center X/Y are the midpoint of the extreme pad centers. Pad X/Y refer to the center of the unique pad numbered 1. Unavailable reference geometry yields empty fields. Imperial coordinates use mil. For bottom components the Y-flip option reverses reference Y and pad Y while preserving center Y and physical rotation. [Altium pick and place setup](https://www.altium.com/documentation/altium-designer/preparing-for-manufacture/output-jobs/assembly-data)
 
-**Assembly Drawings** generates two millimetre-scale SVGs with the board outline, component-side pad geometry, available footprint legend, reference labels, drill bores, pad 1 markers and unfitted crosses. The bottom view mirrors the board about its outline bounds and keeps text readable. Copperfold uses SVG for the printable drawing. Print-layer composition, Alternate Part substitution and general parameter dictionaries remain open. [Altium assembly outputs](https://www.altium.com/documentation/altium-designer/preparing-for-manufacture/output-jobs/assembly-data)
+**Assembly Drawings** generates two millimetre-scale SVGs with the board outline, component-side pad geometry, available footprint legend, reference labels, drill bores, pad 1 markers and unfitted crosses. The bottom view mirrors the board about its outline bounds and keeps text readable. Copperfold uses SVG for the printable drawing. Print-layer composition, symbol substitution and general parameter dictionaries remain open. [Altium assembly outputs](https://www.altium.com/documentation/altium-designer/preparing-for-manufacture/output-jobs/assembly-data)
 
 ### Select an existing drawing group and prepare its stencil
 
@@ -21,3 +21,30 @@ The schematic displays varied comments and crosses unfitted symbols. The PCB edi
 Each variant starts with the base stencil policy. **Allow variation for paste mask** in Variant Management excludes stencil apertures for Not Fitted components on their actual footprint side. A copied variant inherits the policy. The active PCB view uses the inspection variant for Top Paste and Bottom Paste. The OutJob uses its own selected variant. Copper, solder mask and NC drill geometry stay common to both assemblies. Generation checks source-to-footprint correspondence before producing a population-specific stencil. [Altium variant paste settings](https://www.altium.com/documentation/altium-designer/variants-in-design)
 
 The detailed and consolidated assembly reports use the saved project population. A named release records its source manifest revision. A base-design job producing a consolidated BOM also includes the project manifest in its document revision vector.
+
+### Alternate manufacturer parts
+
+Approve candidates in **ActiveBOM** for the effective design. In **Project → Variants** or the Projects project context menu choose a named variant, then use the Part Choice menu or right-click a designator. Choose an approved manufacturer and MPN or **Clear alternate**. Ctrl+S in the manager saves the project manifest. Save the edited symbol library too if approvals changed.
+
+An override follows the physical source and the design, manufacturer and MPN across ranking and offer changes. Repeated-sheet assignments with ambiguous physical targets are unavailable. Not Fitted suspends an override. Refitting rechecks it. A stale assignment blocks dependent publication until it is cleared or reapproved. A legacy design without an approved solution keeps existing catalog or generic sourcing and reports a warning. Placement and purchase quantities omit physical DNP parts by default. Showing those parts in the BOM never orders them.
+
+### Report settings and output populations
+
+In an Output Job add **Report → Bill of Materials** or **Assembly → Pick and Place**. Double-click the row, use **Configure** from the row or context menu, or select it and press Alt+Enter. Use comma-separated exact designators. **Clear filter** restores the full list. The BOM groups the filtered designators for one board, or lists each separately in Flat mode. Expand **All Columns** to choose and reorder fields. Required identity columns stay visible. The placement preview links designators to the board. Its Side filter survives hiding the Side field. Units always appear in coordinate headings. CSV uses commas and optional text uses tabs. Both are UTF-8. Spreadsheet formula-like text gets a leading apostrophe. Confirm with **OK**, enable the rows for a folder and save the job.
+
+**Choose variants separately for each output** selects per-row populations, initially base. Switching modes preserves the row choices. The consolidated BOM always includes all populations. A Gerber population only affects paste when the variant permits it. Check the manifest populations for requested and applied IDs, applied names and warnings. A tagged release requires consistent population choices.
+
+From the PCB use **File → Assembly Outputs → Generates pick and place files** or **Reports → Bill of Materials** for direct generation. Each opens on the displayed population, permits an independent selection and remembers its own settings after successful generation. Choose an empty or new folder. Direct preferences are local to this project path. Cancel leaves defaults and files unchanged. Component heights, custom parameter fields, expressions, templates and supplier pages are outside this report subset.
+
+The shared command and MCP interfaces accept the same edits. For example, supply an alternate to **eda.variant_set_components** with the ActiveBOM design UUID, manufacturer, MPN and current source designator in the change object. Set alternate to null to clear it. **eda.outputs_edit** supports the following edit objects.
+
+```json
+[
+  {"action":"set_separate","separate":true},
+  {"action":"set_population","generator":"bom","variant_id":null},
+  {"action":"configure_report","generator":"bom","report":{"designators":["R1"],"flat":true},"flags":["bom_not_fitted"]},
+  {"action":"configure_report","generator":"pick_place","report":{"text":true,"show_units":true,"space":true,"bottom":true},"flags":["placement_centers","placement_pad_one","flip_bottom_y"]}
+]
+```
+
+Submit each edit separately with the current revision. Report edits replace the row settings, including flags. Empty columns select all enabled fields. Supply coordinate names without unit suffixes when ordering fields. Explicit Center and Pad columns require placement_centers and placement_pad_one respectively.

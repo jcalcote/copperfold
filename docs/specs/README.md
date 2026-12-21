@@ -56,6 +56,7 @@ These specifications turn the Altium Designer clone goal into observable behavio
 | [Plot and drill setup](plot-drill-setup.md) | Implemented subset | Direct and job Gerber, X2 and NC registration and validation. |
 | [IPC-2581 electrical review](intelligent-exchange.md) | Implemented subset | Direct revision A export for two-layer boards, independent readback and exclusions. |
 | [CAM inspection](cam-inspection.md) | Implemented subset | Read exported Gerber and NC files, verify physical order and registration, inspect and measure. |
+| [Assembly publication](assembly-publication.md) | Implemented subset | Approved alternatives, job and generator population, BOM and placement reports. |
 | [Assembly variants and placement outputs](assembly-variants.md) | Implemented subset | Population management, comparison, manufacturing drawings and variant-aware purchasing and placement. |
 | [Reference board](reference-board.md) | Proposed fixture | Datasheet-backed power and I/O netlist, package mappings, board constraints, and acceptance journeys. |
 

@@ -45,6 +45,18 @@ pub enum Edit {
     Add {
         generator: G,
     },
+    SetSeparate {
+        separate: bool,
+    },
+    SetPopulation {
+        generator: G,
+        variant_id: Option<Id>,
+    },
+    ConfigureReport {
+        generator: G,
+        report: eda_model::outputs::Report,
+        flags: Vec<eda_model::project::AssemblyOutput>,
+    },
     ConfigurePlots {
         registration: eda_model::outputs::Registration,
         layers: Vec<String>,
@@ -144,6 +156,7 @@ pub(crate) fn edit(s: &mut ProjectState, edit: Edit) -> Result<Vec<Id>, String> 
             next.name = name;
             let mut next_profile = Profile::new(Id::new_v4(), Id::new_v4());
             if duplicate {
+                next_profile.publication = p.publication.clone();
                 next_profile.rows = p.rows.clone();
                 next_profile.folders = p.folders.clone();
                 for (i, f) in next_profile.folders.iter_mut().enumerate() {
@@ -217,6 +230,29 @@ pub(crate) fn edit(s: &mut ProjectState, edit: Edit) -> Result<Vec<Id>, String> 
             if let Some(a) = generator.assembly() {
                 j.add_job_output(a);
             }
+        }
+        SetSeparate { separate } => p.publication.separate = separate,
+        SetPopulation {
+            generator,
+            variant_id,
+        } => {
+            if !p.rows.contains(&generator)
+                || !generator.population()
+                || variant_id.is_some_and(|id| !s.manifest.variants.contains_key(&id))
+            {
+                return Err("Missing output or variant".into());
+            }
+            p.publication.variants.insert(generator, variant_id);
+        }
+        ConfigureReport {
+            generator,
+            report,
+            flags,
+        } => {
+            if !p.rows.contains(&generator) {
+                return Err("Add output first".into());
+            }
+            crate::assembly::configure(j, p, generator, report, &flags)?;
         }
         ConfigurePlots {
             registration,

@@ -347,6 +347,9 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
  {"required":["action","id"],"properties":{"action":{"enum":["select_job","delete_job","select_folder","delete_folder"]},"id":{"type":"string","format":"uuid"}}},
  {"required":["action","name","child"],"properties":{"action":{"enum":["add_folder","duplicate_folder","change_folder"]},"name":{"type":"string"},"child":{"type":"string","description":"Portable single subfolder or empty for root"}}},
  {"required":["action","generator"],"properties":{"action":{"const":"add"},"generator":generator}},
+ {"required":["action","separate"],"properties":{"action":{"const":"set_separate"},"separate":{"type":"boolean"}}},
+ {"required":["action","generator","variant_id"],"properties":{"action":{"const":"set_population"},"generator":generator,"variant_id":{"type":["string","null"]}}},
+ {"required":["action","generator","report","flags"],"properties":{"action":{"const":"configure_report"},"generator":{"enum":["bom","pick_place"]},"report":{"type":"object","description":"columns (ordered strings), designators (exact strings), bottom (bool or null), exclude_filter, flat, no_bom, show_units, space, text, omit_csv (booleans)"},"flags":{"type":"array","items":{"enum":["bom_not_fitted","placement_centers","placement_pad_one","placement_mils","flip_bottom_y"]}}}},
  {"required":["action","registration","layers"],"properties":{"action":{"const":"configure_plots"},"layers":{"type":"array","uniqueItems":true,"items":{"type":"string"}},"registration":{"type":"object","additionalProperties":false,"required":["format","zeroes","x2","absolute","origin_nm"],"properties":{"format":{"enum":eda_model::outputs::Grid::ALL},"zeroes":{"enum":["keep","suppress_leading","suppress_trailing"]},"x2":{"type":"boolean"},"absolute":{"type":"boolean"},"origin_nm":{"type":"array","minItems":2,"maxItems":2,"items":{"type":"integer"},"description":"Relative X,Y in nm. Use [0,0] for absolute."}}}}},
  {"required":["action","links"],"properties":{"action":{"const":"set_links"},"links":{"type":"array","uniqueItems":true,"items":generator}}}
  ]}));
@@ -399,7 +402,7 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
         properties.insert("variant_id".into(), json!({"type":["string","null"]}));
     }
     if tool == "eda.variant_set_components" {
-        properties.insert("change".into(),json!({"oneOf":[{"const":"reset"},{"type":"object","required":["not_fitted"],"properties":{"not_fitted":{"type":"boolean"}},"additionalProperties":false},{"type":"object","required":["comment"],"properties":{"comment":{"type":["string","null"]}},"additionalProperties":false}]}));
+        properties.insert("change".into(),json!({"oneOf":[{"const":"reset"},{"type":"object","required":["alternate"],"properties":{"alternate":{"type":["object","null"],"required":["design","manufacturer","mpn","source"],"description":"Approved design UUID, manufacturer, MPN and source designator. Null clears."}}},{"type":"object","required":["not_fitted"],"properties":{"not_fitted":{"type":"boolean"}},"additionalProperties":false},{"type":"object","required":["comment"],"properties":{"comment":{"type":["string","null"]}},"additionalProperties":false}]}));
     }
     if matches!(tool, "eda.pcb_set_testpoint" | "eda.pcb_manage_testpoints") {
         properties.insert("stage".into(), json!({"enum":["fabrication","assembly"]}));
@@ -684,7 +687,7 @@ fn definitions() -> Vec<Tool> {
         ("eda.variant_edit","Edit variant name and description without changing its identity.",vec!["expected_revision","variant_id","name","description"]),
         ("eda.variant_set_paste","Control whether Not Fitted components receive stencil openings in this variant.",vec!["expected_revision","variant_id","enabled"]),
         ("eda.variant_delete","Remove a variant that is not selected by the Output Job.",vec!["expected_revision","variant_id"]),
-        ("eda.variant_set_components","Edit fitted state or comment, or reset component variations by schematic ID.",vec!["expected_revision","variant_id","component_ids","change"]),
+        ("eda.variant_set_components","Edit fitted state, alternate or comment, or reset component variations by schematic ID.",vec!["expected_revision","variant_id","component_ids","change"]),
         ("eda.outputs_set_variant","Select a saved variant for assembly outputs. Null selects the base design.",vec!["expected_revision","variant_id"]),
         ("eda.history_actions","Describe the undo and redo tips, including action, origin and transaction ID.",vec![]),
         ("eda.mechanical_report","Report board and fitted component bounding boxes, missing models and potential mechanical conflicts in mm for the output variant.",vec![]),
@@ -1073,7 +1076,8 @@ impl EdaMcp {
  "eda.active_bom"=>{
  let boards=match args.get("boards"){None=>1,Some(v)=>v.as_u64().filter(|n|(1..=1_000_000).contains(n)).ok_or("Invalid board count")? as u32};
  let state=self.client.snapshot().map_err(|e|e.to_string())?;
- return Ok(CallToolResult::structured(json!({"lines":eda_engine::active_bom::report(&state,boards),"csv":eda_engine::active_bom::procurement(&state,boards)})))
+ let checked=eda_engine::active_bom::check_population(&state);
+ return Ok(CallToolResult::structured(json!({"lines":eda_engine::active_bom::report(&state,boards),"csv":checked.is_ok().then(||eda_engine::active_bom::procurement(&state,boards)),"error":checked.err()})))
  },
  "eda.generic_preview"=>{
     let spec:eda_engine::generic::Spec=serde_json::from_value(args.remove("spec").ok_or("missing spec")?).map_err(|e|e.to_string())?;

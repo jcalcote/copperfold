@@ -668,6 +668,9 @@ fn dispatch_editor(
         Operation::Ipc2581 {
             checked_revision, ..
         }
+        | Operation::DirectReport {
+            checked_revision, ..
+        }
         | Operation::DirectFabrication {
             checked_revision, ..
         }
@@ -695,6 +698,19 @@ fn dispatch_editor(
                 ),
             }
         }
+        Operation::DirectReport {
+            destination,
+            choices,
+            ..
+        } => match choices.generate(engine.snapshot(), revision, &destination) {
+            Ok(result) => Response::ok(request.request_id, revision, result),
+            Err(error) => Response::error(
+                request.request_id,
+                revision,
+                "OutputFailed",
+                error.to_string(),
+            ),
+        },
         Operation::DirectFabrication {
             destination,
             registration,

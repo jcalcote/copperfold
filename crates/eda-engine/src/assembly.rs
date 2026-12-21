@@ -1,4 +1,11 @@
 use crate::variants::effective;
+use eda_model::outputs::{Generator as G, Report};
+pub fn population(s: &ProjectState, g: G) -> Option<&AssemblyVariant> {
+    s.output_job
+        .population(g)
+        .and_then(|id| s.manifest.variants.get(&id))
+}
+
 use eda_model::{
     Id, Point, ProjectState,
     project::{AssemblyOutput, AssemblyVariant},
@@ -53,11 +60,31 @@ pub fn placements(state: &ProjectState) -> Vec<Placement<'_>> {
 }
 
 pub(crate) fn csv_row(out: &mut String, fields: &[&str]) {
+    separated(out, fields, ',')
+}
+fn formula(value: &str) -> bool {
+    let trimmed = value.trim_start_matches(|c: char| c.is_whitespace() || c.is_control());
+    let numeric = trimmed.strip_suffix('V').unwrap_or(trimmed);
+    let numeric = numeric
+        .strip_suffix("mil")
+        .or_else(|| numeric.strip_suffix("mm"))
+        .unwrap_or(numeric)
+        .trim_end();
+    trimmed.starts_with(['=', '+', '-', '@']) && numeric.parse::<f64>().is_err()
+}
+fn separated(out: &mut String, fields: &[&str], separator: char) {
     for (i, value) in fields.iter().enumerate() {
         if i != 0 {
-            out.push(',');
+            out.push(separator);
         }
-        if value.contains([',', '"', '\n', '\r']) {
+        let protected;
+        let value = if formula(value) {
+            protected = format!("'{value}");
+            protected.as_str()
+        } else {
+            *value
+        };
+        if value.contains([separator, '"', '\n', '\r']) {
             out.push('"');
             out.push_str(&value.replace('"', "\"\""));
             out.push('"');
@@ -77,7 +104,18 @@ pub fn placement_table(state: &ProjectState) -> PlacementTable {
     let enabled = |key| state.output_job.assembly_enabled(key);
     let mils = enabled(AssemblyOutput::PlacementMils);
     let unit = if mils { "mil" } else { "mm" };
-    let format = |value: f64| format!("{:.6}", value * if mils { 0.0001 } else { 0.00000254 });
+    let report = state.output_job.report(G::PickPlace);
+    let suffix = if report.is_some_and(|r| r.show_units) {
+        format!("{}{unit}", if report.unwrap().space { " " } else { "" })
+    } else {
+        String::new()
+    };
+    let format = |value: f64| {
+        format!(
+            "{:.6}{suffix}",
+            value * if mils { 0.0001 } else { 0.00000254 }
+        )
+    };
     let centers = enabled(AssemblyOutput::PlacementCenters);
     let pad_one = enabled(AssemblyOutput::PlacementPadOne);
     let mut columns = vec![
@@ -94,7 +132,19 @@ pub fn placement_table(state: &ProjectState) -> PlacementTable {
             columns.extend([format!("{label} X ({unit})"), format!("{label} Y ({unit})")]);
         }
     }
-    let variant = job_variant(state);
+    let variant = population(state, G::PickPlace);
+    let lines = bom_for(state, variant, false);
+    let sources: HashMap<_, _> = crate::channels::occurrences(&state.schematic)
+        .map(|(c, id, _)| (id, c))
+        .collect();
+    let variation = report.is_some() || lines.iter().any(|l| l.alternate.is_some());
+    if variation {
+        columns.push("Variation Component".into());
+    }
+    let ids = report.is_some() || duplicate_footprints(state);
+    if ids {
+        columns.push("Footprint ID".into());
+    }
     let footprints: HashMap<_, _> = state
         .footprints
         .footprints
@@ -103,14 +153,24 @@ pub fn placement_table(state: &ProjectState) -> PlacementTable {
         .collect();
     let mut rows = Vec::new();
     for p in placements(state) {
-        if p.dnp {
+        if p.dnp
+            || sources.get(&p.source_id).is_none_or(|c| {
+                c.part_options.mechanical.is_some()
+                    || (c.part_options.exclude_from_bom && !report.is_some_and(|r| r.no_bom))
+            })
+            || report.is_some_and(|r| {
+                r.bottom.is_some_and(|b| b != p.bottom)
+                    || (!r.designators.is_empty()
+                        && !r.designators.iter().any(|d| d == p.designator))
+            })
+        {
             continue;
         }
         let (fitted, value) = effective(variant, p.source_id, p.value);
         if !fitted
             || footprints
                 .get(&p.footprint_id)
-                .is_some_and(|f| f.details.mounting_hole)
+                .is_none_or(|f| f.details.mounting_hole || f.pads.is_empty())
         {
             continue;
         }
@@ -169,25 +229,45 @@ pub fn placement_table(state: &ProjectState) -> PlacementTable {
                 row.extend(pad.unwrap_or_default());
             }
         }
+        if variation {
+            let mpn = lines
+                .iter()
+                .find(|l| l.designators.iter().any(|d| d == p.designator))
+                .map_or("", |l| crate::active_bom::cells(state, l)[1]);
+            row.push(format!(
+                "{} · {value} · {mpn}",
+                variant.map_or("Base design", |v| &v.name)
+            ));
+        }
+        if ids {
+            row.push(p.footprint_id.to_string())
+        }
         rows.push((p.id, row));
     }
-    PlacementTable { columns, rows }
+    project(PlacementTable { columns, rows }, report)
 }
 
 pub fn pick_place(state: &ProjectState) -> String {
-    let table = placement_table(state);
+    render(placement_table(state), ',')
+}
+pub fn placement_text(state: &ProjectState) -> String {
+    render(placement_table(state), '\t')
+}
+pub fn render(table: PlacementTable, separator: char) -> String {
     let mut out = String::new();
     for row in std::iter::once(table.columns).chain(table.rows.into_iter().map(|(_, cells)| cells))
     {
-        csv_row(
+        separated(
             &mut out,
             &row.iter().map(String::as_str).collect::<Vec<_>>(),
+            separator,
         );
     }
     out
 }
 
 pub struct BomLine<'a> {
+    pub alternate: Option<&'a eda_model::project::Alternate>,
     pub generic: Option<&'a eda_model::schematic::GenericRatings>,
     pub catalog: Option<&'a eda_model::schematic::CatalogPart>,
     pub library_reference: &'a str,
@@ -210,12 +290,13 @@ pub(crate) fn assembly_exclusions(state: &ProjectState) -> std::collections::Has
 }
 
 pub fn bill_of_materials(state: &ProjectState) -> Vec<BomLine<'_>> {
-    bom_for(
+    grouped(
         state,
-        job_variant(state),
+        population(state, G::Bom),
         state
             .output_job
             .assembly_enabled(AssemblyOutput::BomNotFitted),
+        state.output_job.report(G::Bom),
     )
 }
 
@@ -229,6 +310,14 @@ pub fn bom_for<'a>(
     state: &'a ProjectState,
     variant: Option<&'a AssemblyVariant>,
     include_not_fitted: bool,
+) -> Vec<BomLine<'a>> {
+    grouped(state, variant, include_not_fitted, None)
+}
+fn grouped<'a>(
+    state: &'a ProjectState,
+    variant: Option<&'a AssemblyVariant>,
+    include_not_fitted: bool,
+    report: Option<&Report>,
 ) -> Vec<BomLine<'a>> {
     let symbols: HashMap<_, _> = state
         .symbols
@@ -250,12 +339,17 @@ pub fn bom_for<'a>(
     {
         let (fitted, comment) = effective(variant, id, &part.value);
         let fitted = fitted && !part.part_options.dnp;
-        if part.part_options.exclude_from_bom
+        if report.is_some_and(|r| !r.designators.is_empty() && !r.designators.contains(&designator))
+            || part.part_options.exclude_from_bom
             || part.footprint_id.is_some_and(|id| excluded.contains(&id))
-            || (!fitted && !include_not_fitted && !part.part_options.dnp)
+            || (!fitted && !include_not_fitted)
         {
             continue;
         }
+        let alternate = variant
+            .and_then(|v| v.parts.get(&id))
+            .and_then(|p| p.alternate.as_ref())
+            .filter(|_| fitted);
         groups
             .entry((
                 state
@@ -270,16 +364,23 @@ pub fn bom_for<'a>(
                 part.part_options.catalog_part,
                 part.part_options.generic.as_ref(),
                 fitted,
+                alternate.map(|a| (a.design, &a.manufacturer, &a.mpn)),
+                report.filter(|r| r.flat).map(|_| id),
             ))
-            .or_insert_with(Vec::new)
+            .or_insert_with(|| (alternate, Vec::new()))
+            .1
             .push(designator);
     }
     let mut lines: Vec<_> = groups
         .into_iter()
         .map(
-            |((symbol, value, fp, catalog, generic, fitted), mut designators)| {
+            |(
+                (symbol, value, fp, catalog, generic, fitted, _, _),
+                (alternate, mut designators),
+            )| {
                 designators.sort_unstable();
                 BomLine {
+                    alternate,
                     generic,
                     catalog: catalog
                         .and_then(|id| state.symbols.catalog_parts.iter().find(|p| p.id == id)),
@@ -294,6 +395,27 @@ pub fn bom_for<'a>(
             },
         )
         .collect();
+    // Explicit and inherited choices for the same approved part form one purchase line.
+    if !report.is_some_and(|r| r.flat) && lines.iter().any(|l| l.alternate.is_some()) {
+        let mut merged: Vec<BomLine<'a>> = vec![];
+        for line in lines {
+            if let Some(choice) = crate::active_bom::selected(state, &line)
+                && let Some(same) = merged.iter_mut().find(|l| {
+                    l.fitted == line.fitted
+                        && l.generic == line.generic
+                        && l.catalog == line.catalog
+                        && crate::active_bom::selected(state, l)
+                            .is_some_and(|other| std::ptr::eq(choice, other))
+                })
+            {
+                same.designators.extend(line.designators);
+                same.designators.sort_unstable();
+            } else {
+                merged.push(line)
+            }
+        }
+        lines = merged;
+    }
     lines.sort_by(|a, b| a.designators.cmp(&b.designators));
     lines
 }
@@ -350,9 +472,14 @@ pub(crate) fn sourcing_cells<'a>(
     })
 }
 pub fn bom_csv(state: &ProjectState) -> String {
-    let mut out = String::new();
+    render(bom_table(state), ',')
+}
+pub fn bom_table(state: &ProjectState) -> PlacementTable {
+    let report = state.output_job.report(G::Bom);
+    let mut rows = Vec::new();
     let lines = bill_of_materials(state);
-    let annotated = lines.iter().any(|line| !line.fitted)
+    let annotated = report.is_some()
+        || lines.iter().any(|line| !line.fitted)
         || state
             .output_job
             .assembly_enabled(AssemblyOutput::BomNotFitted);
@@ -366,24 +493,34 @@ pub fn bom_csv(state: &ProjectState) -> String {
     if annotated {
         header.push("Fitted");
     }
-    let sourced = lines
-        .iter()
-        .any(|l| crate::active_bom::selected(state, l).is_some())
+    let sourced = report.is_some()
+        || lines
+            .iter()
+            .any(|l| crate::active_bom::selected(state, l).is_some())
         || lines.iter().any(|l| {
             l.catalog.is_some()
                 || l.generic
                     .is_some_and(|r| !r.mpn.is_empty() || !r.order_code.is_empty())
         });
-    let generic = lines.iter().any(|l| l.generic.is_some());
+    let generic = report.is_some() || lines.iter().any(|l| l.generic.is_some());
     if generic {
         header.extend(GENERIC_COLUMNS);
     }
     if sourced {
         header.extend(SOURCING_COLUMNS);
     }
-    csv_row(&mut out, &header);
+    let ids = report.is_some() || duplicate_footprints(state);
+    if ids {
+        header.extend(["Symbol ID", "Footprint ID"]);
+    }
+    let columns = header.iter().map(|x| x.to_string()).collect();
     for line in lines {
-        let quantity = line.designators.len().to_string();
+        let quantity = if line.fitted {
+            line.designators.len()
+        } else {
+            0
+        }
+        .to_string();
         let refs = line.designators.join(", ");
         let mut row = vec![
             quantity.as_str(),
@@ -402,9 +539,17 @@ pub fn bom_csv(state: &ProjectState) -> String {
         if sourced {
             row.extend(crate::active_bom::cells(state, &line));
         }
-        csv_row(&mut out, &row);
+        let symbol = line.symbol_id.to_string();
+        let fp = line
+            .footprint_id
+            .map(|id| id.to_string())
+            .unwrap_or_default();
+        if ids {
+            row.extend([symbol.as_str(), fp.as_str()]);
+        }
+        rows.push((line.symbol_id, row.into_iter().map(str::to_owned).collect()));
     }
-    out
+    project(PlacementTable { columns, rows }, report)
 }
 
 #[cfg(test)]
@@ -416,4 +561,249 @@ mod tests {
         csv_row(&mut out, &["R1, R2", "half \"watt\"", "a\nb", "plain"]);
         assert_eq!(out, "\"R1, R2\",\"half \"\"watt\"\"\",\"a\nb\",plain\r\n");
     }
+}
+
+pub fn duplicate_footprints(s: &ProjectState) -> bool {
+    let mut seen = std::collections::HashSet::new();
+    s.footprints
+        .footprints
+        .iter()
+        .any(|f| !seen.insert(&f.name))
+}
+pub fn key(column: &str) -> &str {
+    column
+        .strip_suffix(" (mm)")
+        .or_else(|| column.strip_suffix(" (mil)"))
+        .unwrap_or(column)
+}
+fn project(mut t: PlacementTable, report: Option<&Report>) -> PlacementTable {
+    // Keep every cell in the live preview identical to parsed CSV and text.
+    for (_, row) in &mut t.rows {
+        for value in row {
+            if formula(value) {
+                value.insert(0, '\'')
+            }
+        }
+    }
+    let Some(r) = report else { return t };
+    let mut order: Vec<_> = r
+        .columns
+        .iter()
+        .filter_map(|c| t.columns.iter().position(|name| key(name) == c))
+        .collect();
+    if r.columns.is_empty() {
+        order.extend(0..t.columns.len())
+    }
+    if r.exclude_filter && r.bottom.is_some() {
+        order.retain(|&i| t.columns[i] != "Side")
+    }
+    let select = |row: &Vec<String>| order.iter().map(|&i| row[i].clone()).collect();
+    t.columns = select(&t.columns);
+    for (_, row) in &mut t.rows {
+        *row = select(row)
+    }
+    t
+}
+pub fn flags(g: G) -> &'static [AssemblyOutput] {
+    use AssemblyOutput::*;
+    if g == G::Bom {
+        &[BomNotFitted]
+    } else {
+        &[
+            PlacementCenters,
+            PlacementPadOne,
+            PlacementMils,
+            FlipBottomY,
+        ]
+    }
+}
+pub fn required(g: G) -> &'static [&'static str] {
+    if g == G::Bom {
+        &[
+            "Designators",
+            "Quantity",
+            "Comment",
+            "Library Reference",
+            "Footprint",
+            "Symbol ID",
+            "Footprint ID",
+            "Manufacturer",
+            "Manufacturer Part Number",
+            "Fitted",
+        ]
+    } else {
+        &["Designator", "Footprint ID"]
+    }
+}
+fn validate_coordinates(
+    r: &Report,
+    enabled: impl Fn(AssemblyOutput) -> bool,
+) -> Result<(), String> {
+    for (prefix, flag) in [
+        ("Center ", AssemblyOutput::PlacementCenters),
+        ("Pad ", AssemblyOutput::PlacementPadOne),
+    ] {
+        if !enabled(flag) && r.columns.iter().any(|c| c.starts_with(prefix)) {
+            return Err(format!(
+                "Enable {flag:?} before selecting {} coordinates",
+                prefix.trim()
+            ));
+        }
+    }
+    Ok(())
+}
+pub fn configure(
+    j: &mut eda_model::OutputJob,
+    p: &mut eda_model::outputs::Profile,
+    g: G,
+    r: Report,
+    enabled: &[AssemblyOutput],
+) -> Result<(), String> {
+    validate(g, &r)?;
+    validate_coordinates(&r, |f| enabled.contains(&f))?;
+    if enabled.iter().any(|f| !flags(g).contains(f)) {
+        return Err("Invalid report flag".into());
+    }
+    for &f in flags(g) {
+        j.set_assembly_enabled(f, enabled.contains(&f))
+    }
+    p.publication.reports.insert(g, r);
+    Ok(())
+}
+pub fn validate(g: G, r: &Report) -> Result<(), String> {
+    if g == G::Bom
+        && (r.text || r.omit_csv || r.bottom.is_some() || r.no_bom || r.space || r.show_units)
+        || g == G::PickPlace && r.flat
+        || !matches!(g, G::Bom | G::PickPlace)
+    {
+        return Err("Invalid report settings".into());
+    }
+    if !r.text && r.omit_csv {
+        return Err("Select CSV or text".into());
+    }
+    let mut seen = std::collections::HashSet::new();
+    if r.designators
+        .iter()
+        .any(|d| d.is_empty() || d.trim() != d || !seen.insert(d))
+    {
+        return Err("Enter distinct designators".into());
+    }
+    if !r.columns.is_empty() {
+        let mut allowed = required(g).to_vec();
+        if g == G::Bom {
+            allowed.extend(GENERIC_COLUMNS);
+            allowed.extend(SOURCING_COLUMNS)
+        } else {
+            allowed.extend([
+                "Comment",
+                "Footprint",
+                "Ref X",
+                "Ref Y",
+                "Rotation (deg)",
+                "Side",
+                "Center X",
+                "Center Y",
+                "Pad X",
+                "Pad Y",
+                "Variation Component",
+            ])
+        }
+        seen.clear();
+        if r.columns
+            .iter()
+            .any(|c| !allowed.contains(&c.as_str()) || !seen.insert(c))
+            || required(g)
+                .iter()
+                .any(|&c| !r.columns.iter().any(|s| s == c))
+        {
+            return Err("Missing identity, duplicate or unknown column".into());
+        }
+    }
+    Ok(())
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct Population {
+    pub generator: G,
+    pub requested: Option<Id>,
+    pub applied: Option<Id>,
+    pub name: String,
+    pub warnings: Vec<String>,
+}
+pub fn review(s: &ProjectState, g: G) -> Result<Population, String> {
+    use crate::active_bom::*;
+    let j = &s.output_job;
+    let mut requested = j.population(g);
+    let mut warnings = vec![];
+    let mut check = |v: Option<&AssemblyVariant>| -> Result<(), String> {
+        if let Some(v) = v {
+            crate::variants::check_alternates(s, v)?
+        }
+        if matches!(g, G::Bom | G::Consolidated) {
+            for line in bom_for(s, v, false) {
+                if selected(s, &line).is_none() {
+                    let msg = format!("{}: No approved choice", line.designators.join(", "));
+                    warnings.push(msg)
+                }
+            }
+        }
+        Ok(())
+    };
+    if g == G::Consolidated {
+        for v in std::iter::once(None).chain(s.manifest.variants.values().map(Some)) {
+            check(v)?
+        }
+        return Ok(Population {
+            generator: g,
+            requested: None,
+            applied: None,
+            name: "All populations".into(),
+            warnings,
+        });
+    }
+    if g == G::Gerber && !j.gerber_layers.iter().any(|l| l.ends_with("_paste")) {
+        requested = None
+    }
+    let v = population(s, g);
+    if requested.is_some() && v.is_none() {
+        return Err("Selected variant missing".into());
+    }
+    if matches!(g, G::PickPlace | G::Drawings)
+        || g == G::Gerber && requested.is_some() && v.is_some_and(|v| v.vary_paste)
+    {
+        crate::export::checked_footprints(s).map_err(|e| e.to_string())?;
+        let problems = crate::variants::physical_problems(s, v, g != G::PickPlace);
+        if !problems.is_empty() {
+            return Err(format!(
+                "Update PCB before generating assembly outputs: {}",
+                problems.join(", ")
+            ));
+        }
+    }
+    if let Some(r) = j.report(g) {
+        validate(g, r)?;
+        validate_coordinates(r, |f| j.assembly_enabled(f))?;
+        for d in &r.designators {
+            if !crate::channels::occurrences(&s.schematic).any(|(_, _, name)| &name == d) {
+                return Err(format!("Unknown designator {d}"));
+            }
+        }
+    }
+    if g != G::Gerber || requested.is_some() && v.is_some_and(|v| v.vary_paste) {
+        check(v)?
+    }
+    let mut applied = requested;
+    if g == G::Gerber && requested.is_some() && v.is_some_and(|v| !v.vary_paste) {
+        warnings.push("Paste variation disabled. Using base stencil".into());
+        applied = None;
+    }
+    Ok(Population {
+        generator: g,
+        requested,
+        applied,
+        name: applied
+            .and_then(|id| s.manifest.variants.get(&id))
+            .map_or_else(|| "Base design".into(), |v| v.name.clone()),
+        warnings,
+    })
 }

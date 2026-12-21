@@ -589,12 +589,21 @@ fn split_package_and_mechanical_hardware_roundtrip() {
             .iter()
             .any(|f| f.rule_id == "ERC_MISSING_FOOTPRINT")
     );
-    let lines = assembly::bill_of_materials(&state);
+    assert!(!assembly::bom_csv(&state).contains("U5"));
+    let mut shown = state.clone();
+    shown
+        .output_job
+        .set_assembly_enabled(eda_model::project::AssemblyOutput::BomNotFitted, true);
+    let lines = assembly::bill_of_materials(&shown);
     assert_eq!(lines.len(), 2);
     assert_eq!(lines[0].designators, ["M3"]);
     assert_eq!(lines[1].designators, ["U5"]);
     assert!(!lines[1].fitted);
-    assert!(assembly::bom_csv(&state).contains("Not Fitted"));
+    assert!(
+        assembly::bom_csv(&shown)
+            .lines()
+            .any(|l| l.starts_with("0,U5,") && l.contains("Not Fitted"))
+    );
     let mut engine = Engine::new(state);
     let proposal = eco::propose(engine.snapshot(), engine.revision());
     assert!(proposal.rows.iter().all(|r| r.valid));

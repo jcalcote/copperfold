@@ -60,6 +60,14 @@ fn options(g: G) -> bool {
 fn planned(s: &ProjectState, g: G) -> String {
     let mut files = vec![];
     match g {
+        G::PickPlace if s.output_job.report(g).is_some_and(|r| r.text) => {
+            return if s.output_job.report(g).unwrap().omit_csv {
+                "pick-place.txt"
+            } else {
+                "pick-place.csv, pick-place.txt"
+            }
+            .into();
+        }
         G::Pdf => {
             if let Ok(b) = eda_engine::publishing::Book::read(s) {
                 if b.schematic_pdf {
@@ -234,7 +242,16 @@ impl DesktopApp {
         ui.weak(
             "All jobs save together in one .edaoutjob. Save to retain the selected job and folder.",
         );
-        self.job_variant(ui, s);
+        let mut separate = p.publication.separate;
+        if ui
+            .checkbox(&mut separate, "Choose variants separately for each output")
+            .changed()
+        {
+            self.apply_output(SetSeparate { separate });
+        }
+        if !separate {
+            self.job_variant(ui, s);
+        }
         ui.separator();
         ui.horizontal(|ui| {
             ui.heading(format!("Output Containers · {}", f.name));
@@ -395,7 +412,33 @@ impl DesktopApp {
                         },
                     );
                 });
-                if self.output_ui.configure == Some(g) && matches!(g, G::Gerber | G::Drill) {
+                if g == G::Consolidated {
+                    ui.label("All populations");
+                }
+                if g.population() {
+                    if separate {
+                        let mut id = j.population(g);
+                        variants::choice(ui, s, &format!("variant_{g:?}"), &mut id);
+                        if id != j.population(g) {
+                            self.apply_output(SetPopulation {
+                                generator: g,
+                                variant_id: id,
+                            });
+                        }
+                    }
+                    if let Some(v) = eda_engine::assembly::population(s, g) {
+                        if g == G::Gerber && !v.vary_paste {
+                            ui.label("Paste variation disabled · base stencil");
+                        }
+                        if let Err(e) = eda_engine::variants::check_alternates(s, v) {
+                            ui.colored_label(Color32::DARK_RED, e);
+                        }
+                    }
+                }
+                if self.output_ui.configure == Some(g) && matches!(g, G::PickPlace | G::Bom) {
+                    self.output_ui.configure = None;
+                    self.open_report(g, false);
+                } else if self.output_ui.configure == Some(g) && matches!(g, G::Gerber | G::Drill) {
                     self.output_ui.configure = None;
                     self.open_plot_setup(g == G::Drill, None);
                 } else if self.output_ui.configure == Some(g) {
@@ -406,12 +449,6 @@ impl DesktopApp {
                         match g {
                             G::Fabrication => self.fabrication_controls(ui, s),
                             G::Pdf => self.documentation_job(ui, s),
-                            G::PickPlace | G::Bom => {
-                                self.assembly_job_controls(ui, s, g == G::Bom);
-                                if g == G::Bom {
-                                    self.preview_bom(ui, s);
-                                }
-                            }
                             _ => (),
                         }
                     });

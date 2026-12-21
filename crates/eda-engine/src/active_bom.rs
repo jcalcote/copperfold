@@ -166,7 +166,11 @@ pub(crate) fn valid(c: &Choice) -> Result<()> {
     Ok(())
 }
 pub(crate) fn apply(s: &mut ProjectState, id: Id, edit: Edit) -> Result<ApplyEffects> {
-    let lines = assembly::bom_for(s, assembly::job_variant(s), true);
+    let lines = assembly::bom_for(
+        s,
+        assembly::population(s, eda_model::outputs::Generator::Bom),
+        true,
+    );
     let l = lines
         .iter()
         .find(|l| design_id(l) == id)
@@ -281,10 +285,11 @@ pub fn selected<'a>(s: &'a ProjectState, l: &BomLine<'_>) -> Option<&'a Choice> 
     if s.symbols.solutions.is_empty() {
         return None;
     }
-    group(s, design_id(l))?
-        .choices
-        .iter()
-        .find(|c| approved(s, l, c))
+    group(s, design_id(l))?.choices.iter().find(|c| {
+        l.alternate.is_none_or(|a| {
+            a.design == design_id(l) && a.manufacturer == c.part.manufacturer && a.mpn == c.part.mpn
+        }) && approved(s, l, c)
+    })
 }
 pub fn cells<'a>(s: &'a ProjectState, l: &BomLine<'a>) -> [&'a str; 4] {
     if let Some(c) = selected(s, l) {
@@ -296,7 +301,11 @@ pub fn cells<'a>(s: &'a ProjectState, l: &BomLine<'a>) -> [&'a str; 4] {
             o.map_or("", |x| &x.order_code),
         ];
     }
-    assembly::sourcing_cells(l.catalog, l.generic)
+    if l.alternate.is_some() {
+        [""; 4]
+    } else {
+        assembly::sourcing_cells(l.catalog, l.generic)
+    }
 }
 
 pub fn blank(l: &BomLine<'_>) -> Choice {
@@ -405,8 +414,19 @@ pub fn line<'a>(s: &'a ProjectState, l: &BomLine<'a>, boards: u32) -> Line<'a> {
             offer.map_or("", |o| o.order_code.as_str()),
         ]
     } else {
-        warnings.push("No approved choice".into());
-        assembly::sourcing_cells(l.catalog, l.generic)
+        warnings.push(
+            if l.alternate.is_some() {
+                "Stale alternate"
+            } else {
+                "No approved choice"
+            }
+            .into(),
+        );
+        if l.alternate.is_some() {
+            [""; 4]
+        } else {
+            assembly::sourcing_cells(l.catalog, l.generic)
+        }
     };
     if l.generic.is_some_and(|r| !r.reviewed) {
         warnings.push("Generic placeholder".into());
@@ -448,10 +468,14 @@ pub fn line<'a>(s: &'a ProjectState, l: &BomLine<'a>, boards: u32) -> Line<'a> {
     }
 }
 pub fn report(s: &ProjectState, boards: u32) -> Vec<Line<'_>> {
-    assembly::bom_for(s, assembly::job_variant(s), true)
-        .iter()
-        .map(|l| line(s, l, boards))
-        .collect()
+    assembly::bom_for(
+        s,
+        assembly::population(s, eda_model::outputs::Generator::Bom),
+        true,
+    )
+    .iter()
+    .map(|l| line(s, l, boards))
+    .collect()
 }
 pub fn procurement(s: &ProjectState, boards: u32) -> String {
     let mut out = String::new();
@@ -478,10 +502,11 @@ pub fn procurement(s: &ProjectState, boards: u32) -> String {
         let offer = l
             .solutions
             .and_then(|g| {
-                g.choices
-                    .iter()
-                    .zip(&l.reviews)
-                    .find(|(_, issues)| issues.is_empty())
+                g.choices.iter().zip(&l.reviews).find(|(c, issues)| {
+                    issues.is_empty()
+                        && c.part.manufacturer == l.manufacturer
+                        && c.part.mpn == l.mpn
+                })
             })
             .and_then(|(c, _)| best_offer(c, l.quantity));
         assembly::csv_row(
@@ -505,4 +530,15 @@ pub fn procurement(s: &ProjectState, boards: u32) -> String {
         );
     }
     out
+}
+
+/// Order review uses the BOM population and every designator, independent of
+/// Report Manager filters. Keep stale rows inspectable for repair.
+pub fn check_population(s: &ProjectState) -> Result<(), String> {
+    let g = eda_model::outputs::Generator::Bom;
+    if s.output_job.population(g).is_some() {
+        let v = assembly::population(s, g).ok_or("Missing BOM variant")?;
+        crate::variants::check_alternates(s, v)?;
+    }
+    Ok(())
 }

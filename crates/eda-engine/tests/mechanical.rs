@@ -129,6 +129,7 @@ fn rotation_bottom_and_variant_follow_board() {
             parts: [(
                 c.source_component_id,
                 PartVariation {
+                    alternate: None,
                     not_fitted: true,
                     comment: None,
                 },
@@ -174,6 +175,7 @@ fn model_checks_report_overlaps_and_omit_unfitted_bodies() {
             parts: [(
                 c.source_component_id,
                 PartVariation {
+                    alternate: None,
                     not_fitted: true,
                     comment: None,
                 },

@@ -57,6 +57,8 @@ impl AssemblyVariant {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PartVariation {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alternate: Option<Alternate>,
     pub not_fitted: bool,
     pub comment: Option<String>,
 }
@@ -267,4 +269,13 @@ impl OutputJob {
             }
         }
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Alternate {
+    pub design: Id,
+    pub manufacturer: String,
+    pub mpn: String,
+    pub source: String,
 }

@@ -182,41 +182,7 @@ impl Cam {
         // Rendering skips unresolved references so the editor can still
         // display a partial board. Never publish that incomplete artwork.
         // Match the placed footprint only, independently of pending ECOs.
-        let library: BTreeMap<_, _> = s.footprints.footprints.iter().map(|f| (f.id, f)).collect();
-        let mut used = BTreeSet::new();
-        let mut expected = BTreeSet::new();
-        for c in &s.pcb.components {
-            let fp = library.get(&c.footprint_id).ok_or(ExportError::Layout(
-                "Missing placed footprint. Restore the PCB library before generating fabrication files",
-            ))?;
-            used.insert(fp.id);
-            expected.extend(fp.pads.iter().map(|p| (c.id, p.id)));
-        }
-        for p in &s.pcb.pads {
-            if !expected.remove(&(p.component_id, p.footprint_pad_id)) {
-                // A removed component can also leave dangling pads. Preserve
-                // actionable placement diagnostics, including designators.
-                if let Some(v) = crate::assembly::job_variant(s) {
-                    let problems = crate::variants::placement_problems(s, v);
-                    if !problems.is_empty() {
-                        return Err(ExportError::Variant(format!(
-                            "Missing or duplicate PCB pad source. Update PCB: {}",
-                            problems.join(", ")
-                        )));
-                    }
-                }
-                return Err(ExportError::Layout(
-                    "Missing or duplicate PCB pad source. Repair component and footprint references before plotting or drilling",
-                ));
-            }
-        }
-        if !expected.is_empty() {
-            return Err(ExportError::Layout(
-                "PCB pad missing from a placed footprint. Restore its lands before plotting or drilling",
-            ));
-        }
-        for id in used {
-            let fp = library[&id];
+        for fp in checked_footprints(s)?.values() {
             let mut ids = BTreeSet::new();
             if !fp.valid_process_geometry()
                 || fp
@@ -267,6 +233,55 @@ impl Cam {
         }
         Ok(())
     }
+}
+
+/// Both placement coordinates and fabrication plots require a bijection
+/// between the placed lands and their footprint pad UUIDs. Numbers may repeat.
+pub(crate) fn checked_footprints(
+    s: &ProjectState,
+) -> Result<BTreeMap<Id, &eda_model::schematic::Footprint>, ExportError> {
+    let library: BTreeMap<_, _> = s.footprints.footprints.iter().map(|f| (f.id, f)).collect();
+    let mut used = BTreeMap::new();
+    let mut expected = BTreeMap::new();
+    let mut components = BTreeMap::new();
+    for c in &s.pcb.components {
+        let fp = *library.get(&c.footprint_id).ok_or(ExportError::Layout(
+            "Missing placed footprint. Restore the PCB library before generating files",
+        ))?;
+        used.insert(fp.id, fp);
+        components.insert(c.id, c.designator.as_str());
+        for p in &fp.pads {
+            if expected.insert((c.id, p.id), &c.designator).is_some() {
+                return Err(ExportError::Variant(format!(
+                    "{}: duplicate PCB pad source in footprint",
+                    c.designator
+                )));
+            }
+        }
+    }
+    for p in &s.pcb.pads {
+        if expected
+            .remove(&(p.component_id, p.footprint_pad_id))
+            .is_none()
+        {
+            let name = components
+                .get(&p.component_id)
+                .copied()
+                .unwrap_or("Unknown component");
+            let details = crate::assembly::population(s, eda_model::outputs::Generator::Gerber)
+                .map(|v| crate::variants::placement_problems(s, v).join(", "))
+                .unwrap_or_default();
+            return Err(ExportError::Variant(format!(
+                "{name}: Missing or duplicate PCB pad source. Update PCB. {details}"
+            )));
+        }
+    }
+    if let Some(name) = expected.values().next() {
+        return Err(ExportError::Variant(format!(
+            "{name}: PCB pad missing from a placed footprint. Restore its lands before generating files"
+        )));
+    }
+    Ok(used)
 }
 
 #[cfg(test)]

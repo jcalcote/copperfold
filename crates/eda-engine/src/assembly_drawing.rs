@@ -1,6 +1,6 @@
 //! Assembly-side drawings use millimetres and keep lettering legible from the viewing side.
 use crate::{
-    assembly::{job_variant, placements},
+    assembly::{placements, population},
     variants::{effective, escape_markup},
 };
 use eda_model::{PadShape, Point, ProjectState};
@@ -31,7 +31,7 @@ fn render(state: &ProjectState, bottom: bool, mut bodies: Option<&mut Bodies>) -
             -(p.y as f64) * MM,
         )
     };
-    let variant = job_variant(state);
+    let variant = population(state, eda_model::outputs::Generator::Drawings);
     let side = if bottom { "Bottom" } else { "Top" };
     let title = format!(
         "{side} assembly · {}",
