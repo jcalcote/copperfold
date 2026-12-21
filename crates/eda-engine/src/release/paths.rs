@@ -90,7 +90,7 @@ pub(super) fn read(root: &Path, name: &str, copy: bool) -> Result<Vec<u8>> {
     }
     Ok(fs::read(path)?)
 }
-pub(super) fn available(path: &Path) -> Result<()> {
+pub fn available(path: &Path) -> Result<()> {
     export::reject_links(path)?;
     ensure!(
         !path.try_exists()?,

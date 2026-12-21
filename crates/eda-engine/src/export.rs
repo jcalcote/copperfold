@@ -885,7 +885,7 @@ fn plot_for(
     Ok(items)
 }
 
-pub(crate) fn reject_links(path: &Path) -> Result<(), ExportError> {
+pub fn reject_links(path: &Path) -> Result<(), ExportError> {
     let normalized: PathBuf = path.components().collect();
     for p in normalized.ancestors().filter(|p| !p.as_os_str().is_empty()) {
         match fs::symlink_metadata(p) {

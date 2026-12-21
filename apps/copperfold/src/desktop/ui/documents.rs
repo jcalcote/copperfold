@@ -7,6 +7,7 @@ pub(super) enum CloseTarget {
     Window,
     Project,
     Open(PathBuf),
+    Template(Box<templates::EditRequest>),
     New,
 }
 
@@ -403,6 +404,7 @@ impl DesktopApp {
                 self.documents.exiting = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
+            CloseTarget::Template(p) => self.template_edit = Some(p),
             CloseTarget::Open(path) => self.open_requested = Some(path),
             CloseTarget::New => self.create_project_files(),
         }

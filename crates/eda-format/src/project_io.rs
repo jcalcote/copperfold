@@ -811,6 +811,16 @@ fn native_bytes(
     cfb_bytes(&doc, root)
 }
 
+/// When cloning, project-scoped PCB rules need the new project ID.
+/// Preserve native extensions just as a normal in-place save would.
+pub fn render_rebound_board(
+    original: &Path,
+    scratch_root: &Path,
+    state: &ProjectState,
+) -> Result<Vec<u8>, FormatError> {
+    native_bytes(original, encode_pcb(&state.pcb)?, scratch_root)
+}
+
 fn save_bytes(
     path: &Path,
     id: Id,

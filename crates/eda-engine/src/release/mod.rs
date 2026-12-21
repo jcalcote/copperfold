@@ -17,7 +17,7 @@ use std::{
 };
 mod paths;
 pub(crate) use paths::check_copies;
-pub use paths::{check_names, child, destination};
+pub use paths::{available, check_names, child, destination};
 type Tree = BTreeMap<String, Vec<u8>>;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -206,6 +206,53 @@ fn insert(files: &mut Tree, n: String, bytes: Vec<u8>) -> Result<()> {
     files.insert(n, bytes);
     Ok(())
 }
+/// Validate embedded resources for both release and local project copies.
+/// Simulation setups are inspected as data without running a simulation.
+pub fn check_source_assets<'a>(
+    s: &ProjectState,
+    setups: impl IntoIterator<Item = (&'a str, &'a [u8])>,
+) -> Result<()> {
+    for (n, bytes) in setups {
+        let setup: crate::simulation::Setup = serde_json::from_slice(bytes)
+            .with_context(|| format!("Invalid simulation setup {n}"))?;
+        for part in setup.parts {
+            if let crate::simulation::Model::Spice(a) = part.model {
+                crate::simulation::spice::definition(&a.asset)
+                    .with_context(|| format!("Missing or damaged model in {n}"))?;
+            }
+        }
+    }
+    for symbol in &s.symbols.symbols {
+        if let Some(i) = &symbol.import {
+            ensure!(
+                i.datasheet_pdf.is_empty() || i.datasheet_pdf.starts_with(b"%PDF-"),
+                "Damaged embedded PDF for {}",
+                symbol.name
+            );
+            ensure!(
+                i.step_model
+                    .as_ref()
+                    .is_none_or(|m| !m.contents.trim().is_empty())
+                    && i.spice_models.iter().all(|m| !m.contents.trim().is_empty()
+                        && digest(m.contents.as_bytes()) == m.sha256),
+                "Missing or damaged embedded model for {}",
+                symbol.name
+            );
+        }
+    }
+    for f in &s.footprints.footprints {
+        ensure!(
+            f.details
+                .step
+                .as_ref()
+                .is_none_or(|m| !m.contents.trim().is_empty()),
+            "Missing STEP model for {}",
+            f.name
+        );
+    }
+    Ok(())
+}
+
 pub fn prepare(
     s: &ProjectState,
     path: &Path,
@@ -268,44 +315,14 @@ pub fn prepare(
         &eda_format::project_io::load_project(path)? == s,
         "Project differs from disk · save or reopen"
     );
-    for n in inputs.sources.iter().filter(|n| n.ends_with(".edasim")) {
-        let setup: crate::simulation::Setup = serde_json::from_slice(&inputs.files[n])
-            .with_context(|| format!("Invalid simulation setup {n}"))?;
-        for part in setup.parts {
-            if let crate::simulation::Model::Spice(a) = part.model {
-                crate::simulation::spice::definition(&a.asset)
-                    .with_context(|| format!("Missing or damaged model in {n}"))?;
-            }
-        }
-    }
-    for symbol in &s.symbols.symbols {
-        if let Some(i) = &symbol.import {
-            ensure!(
-                i.datasheet_pdf.is_empty() || i.datasheet_pdf.starts_with(b"%PDF-"),
-                "Damaged embedded PDF for {}",
-                symbol.name
-            );
-            ensure!(
-                i.step_model
-                    .as_ref()
-                    .is_none_or(|m| !m.contents.trim().is_empty())
-                    && i.spice_models.iter().all(|m| !m.contents.trim().is_empty()
-                        && digest(m.contents.as_bytes()) == m.sha256),
-                "Missing or damaged embedded model for {}",
-                symbol.name
-            );
-        }
-    }
-    for f in &s.footprints.footprints {
-        ensure!(
-            f.details
-                .step
-                .as_ref()
-                .is_none_or(|m| !m.contents.trim().is_empty()),
-            "Missing STEP model for {}",
-            f.name
-        );
-    }
+    check_source_assets(
+        s,
+        inputs
+            .sources
+            .iter()
+            .filter(|n| n.ends_with(".edasim"))
+            .map(|n| (n.as_str(), inputs.files[n].as_slice())),
+    )?;
     let recheck = || -> Result<()> {
         anchor.verify(&dest)?;
         ensure!(

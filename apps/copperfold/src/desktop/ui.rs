@@ -92,6 +92,7 @@ mod query_panel;
 mod reports;
 mod sheet_page;
 pub(super) mod startup;
+mod templates;
 mod testpoints;
 use super::library::LibraryBrowser;
 use eda_engine::eco::{EcoOperation, EcoProposal};
@@ -392,6 +393,7 @@ pub struct DesktopApp {
     docks: DockState,
     client: Client,
     _host: Option<Host>,
+    template_edit: Option<Box<templates::EditRequest>>,
     open_requested: Option<std::path::PathBuf>,
     board_failed: bool,
     preparing: Option<std::thread::JoinHandle<eda_engine::pours::PreparedFill>>,
@@ -694,6 +696,7 @@ impl DesktopApp {
             docks: DockState::default(),
             client,
             _host: host,
+            template_edit: None,
             open_requested: None,
             board_failed: false,
             preparing: None,
@@ -2168,6 +2171,24 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                 self.documents.focus = None;
             }
             project.context_menu(|ui| {
+                if ui.button("Explore").clicked() {
+                    let program = if cfg!(target_os = "windows") {
+                        "explorer.exe"
+                    } else if cfg!(target_os = "macos") {
+                        "open"
+                    } else {
+                        "xdg-open"
+                    };
+                    let folder = self.client.record.manifest_path.parent().unwrap();
+                    self.status = match std::process::Command::new(program).arg(folder).status() {
+                        Ok(status) if status.success() || cfg!(windows) => {
+                            format!("Explore {}", folder.display())
+                        }
+                        Ok(status) => format!("Could not explore {} · {status}", folder.display()),
+                        Err(e) => format!("Could not explore {} · {e}", folder.display()),
+                    };
+                    ui.close();
+                }
                 if ui.button("Project Options…").clicked() {
                     self.show_project_options = true;
                     ui.close();

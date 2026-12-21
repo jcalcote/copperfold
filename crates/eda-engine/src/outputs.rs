@@ -456,3 +456,64 @@ pub(crate) fn edit(s: &mut ProjectState, edit: Edit) -> Result<Vec<Id>, String> 
     }
     Ok(ids)
 }
+
+/// Rebinding project-scoped PCB rules changes the Draftsman source hash.
+/// Keep current drawings current and leave stale drawings stale. Inspect
+/// every logical job, including inactive containers, without generating files.
+pub fn prepare_template_outputs(
+    original: &ProjectState,
+    copy: &mut ProjectState,
+) -> anyhow::Result<()> {
+    use anyhow::ensure;
+    let mut book = Book::read(original)?;
+    for drawing in &mut book.documents {
+        ensure!(
+            drawing
+                .variant
+                .is_none_or(|id| copy.manifest.variants.contains_key(&id)),
+            "Missing drawing variant"
+        );
+        if !drawing.stale(original) {
+            drawing.refresh(copy);
+            if let Some(file) = copy.drawings.get_mut(&drawing.id) {
+                file.content["source"] = drawing.source.clone().into();
+            }
+        }
+    }
+    if original.drawings.is_empty() && !book.documents.is_empty() {
+        let raw = serde_json::to_string(&serde_json::to_string(&book)?)?;
+        copy.output_job
+            .extensions
+            .entry("extension.documentation".into())
+            .or_default()
+            .insert("book".into(), raw);
+    }
+
+    let mut review = copy.clone();
+    for (profile, _) in crate::release::jobs(copy) {
+        if profile.id != self::profile(&review).id {
+            edit(&mut review, Edit::SelectJob { id: profile.id }).map_err(anyhow::Error::msg)?;
+        }
+        Book::read(&review)?;
+        for id in profile
+            .publication
+            .variants
+            .values()
+            .copied()
+            .chain([review.output_job.variant_id])
+            .flatten()
+        {
+            ensure!(
+                review.manifest.variants.contains_key(&id),
+                "Missing job variant"
+            );
+        }
+        for folder in &profile.folders {
+            if let Some(layout) = &mut review.output_job.layout {
+                layout.active.selected = folder.id;
+            }
+            crate::publishing::check_paths(&review)?;
+        }
+    }
+    Ok(())
+}

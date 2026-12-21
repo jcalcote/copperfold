@@ -34,7 +34,7 @@ Baseline 171ec29 · [contract](../specs/retro-01-empty.md) · [record](../verifi
 
 ### R01d · Local project templates
 
-C7, local templates and automated document naming. Required. Next detailed design after R01c.
+C7. R01d1 project templates and automated document naming · baseline b0c0ed1 · [contract](../specs/retro-01-templates.md) · [record](../verification/retro-01-templates.md). Contract ec4fe45 approved on recheck. Independent implementation review and integration passed after four corrections. R01d2 document defaults required separately.
 
 ### R01e · PCB constraint mode
 

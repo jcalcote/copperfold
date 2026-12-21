@@ -7,6 +7,7 @@ use std::{io::Write, path::PathBuf};
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub(super) struct Preferences {
+    pub templates: templates::Settings,
     pub document_path: String,
     pub routing_strategies:
         std::collections::BTreeMap<String, eda_engine::planning::batch::Request>,
@@ -26,6 +27,7 @@ pub(super) struct Preferences {
 impl Default for Preferences {
     fn default() -> Self {
         Self {
+            templates: Default::default(),
             document_path: String::new(),
             routing_strategies: Default::default(),
             route_favorites: vec![],
@@ -231,6 +233,8 @@ impl Preferences {
 }
 
 pub(super) struct StartupPreferences {
+    pub templates: templates::Manager,
+    show_templates: bool,
     saved: Preferences,
     draft: Preferences,
     error: String,
@@ -240,6 +244,8 @@ impl StartupPreferences {
     pub fn load() -> anyhow::Result<Self> {
         let saved = Preferences::load()?;
         Ok(Self {
+            templates: Default::default(),
+            show_templates: false,
             draft: saved.clone(),
             saved,
             error: String::new(),
@@ -255,38 +261,71 @@ impl StartupPreferences {
                     close |= ui.button("×").clicked()
                 });
             });
-            ui.label(format!(
-                "System · {}",
-                locations_label(&self.draft, &self.saved)
-            ));
-            self.draft.locations(ui);
+            ui.horizontal_wrapped(|ui| {
+                ui.selectable_value(
+                    &mut self.show_templates,
+                    false,
+                    format!("System · {}", locations_label(&self.draft, &self.saved)),
+                );
+                ui.selectable_value(
+                    &mut self.show_templates,
+                    true,
+                    "Data Management · Templates",
+                );
+            });
+            egui::ScrollArea::vertical()
+                .max_height(ctx.content_rect().height() * 0.6)
+                .show(ui, |ui| {
+                    if self.show_templates {
+                        self.templates.controls(
+                            ui,
+                            &mut self.draft.templates,
+                            &self.saved.templates,
+                        );
+                    } else {
+                        self.draft.locations(ui);
+                    }
+                });
             if !self.error.is_empty() {
                 ui.colored_label(Color32::LIGHT_RED, &self.error);
             }
             ui.horizontal_wrapped(|ui| {
                 if ui.button("Restore page defaults").clicked() {
-                    self.draft.document_path.clear();
+                    if self.show_templates {
+                        self.draft.templates = Default::default()
+                    } else {
+                        self.draft.document_path.clear();
+                    }
                     self.error.clear();
                 }
-                if ui.button("OK").clicked() {
+                let ok = ui.button("OK").clicked();
+                if ok || ui.button("Apply").clicked() {
                     match self
                         .draft
                         .validate_location()
                         .and_then(|()| self.draft.save())
                     {
-                        Ok(()) => close = true,
+                        Ok(()) => {
+                            self.saved = self.draft.clone();
+                            self.error.clear();
+                            close = ok;
+                        }
                         Err(e) => self.error = e.to_string(),
                     }
                 }
                 close |= ui.button("Cancel").clicked();
             });
         });
-        close || modal.should_close() || ctx.input(|i| i.key_pressed(egui::Key::Escape))
+        self.templates.edit.is_some()
+            || close
+            || modal.should_close()
+            || ctx.input(|i| i.key_pressed(egui::Key::Escape))
     }
 }
 
 #[derive(Default)]
 pub(super) struct PreferencesDialog {
+    templates: templates::Manager,
     pub draft: Option<Preferences>,
     page: PreferencePage,
     new_mouser_key: String,
@@ -299,6 +338,7 @@ enum PreferencePage {
     #[default]
     Wheel,
     Locations,
+    Templates,
     General,
     Wiring,
     Graphical,
@@ -308,6 +348,11 @@ enum PreferencePage {
 }
 impl DesktopApp {
     pub(super) fn open_preferences(&mut self) {
+        // Another desktop may have applied a template location meanwhile.
+        if let Ok(saved) = Preferences::load() {
+            self.preferences.templates = saved.templates;
+        }
+        self.preferences_dialog.templates = Default::default();
         self.preferences_dialog.draft = Some(self.preferences.clone());
         self.preferences_dialog.error = None;
         self.preferences_dialog.mouser_status = None;
@@ -324,6 +369,7 @@ impl DesktopApp {
             return;
         };
         let mut edit_sheet = false;
+        let mut apply = false;
         let mut save = false;
         let mut cancel = false;
         let response = surface::dialog(ctx,"preferences").show(ctx, |ui| {
@@ -345,6 +391,8 @@ impl DesktopApp {
                         "Mouse Wheel Configuration",
                     );
                     ui.selectable_value(&mut dialog.page, PreferencePage::Providers, "Parts Providers");
+                    ui.strong("Data Management");
+                    ui.selectable_value(&mut dialog.page, PreferencePage::Templates, "Templates");
                     ui.strong("Schematic");
                     ui.selectable_value(&mut dialog.page,PreferencePage::Colors,"Colors");
                     ui.selectable_value(&mut dialog.page, PreferencePage::Wiring, "General");
@@ -360,7 +408,7 @@ impl DesktopApp {
                     egui::ScrollArea::vertical()
                         .max_height((ctx.content_rect().height() * 0.60).min(530.))
                         .show(ui, |ui| {
-                            if dialog.page==PreferencePage::Locations{draft.locations(ui);}else if dialog.page==PreferencePage::Colors{ui.heading("Schematic Colors");draft.palette.controls(ui);}else if dialog.page == PreferencePage::Providers {
+                            if dialog.page==PreferencePage::Templates{dialog.templates.controls(ui,&mut draft.templates,&self.preferences.templates);}else if dialog.page==PreferencePage::Locations{draft.locations(ui);}else if dialog.page==PreferencePage::Colors{ui.heading("Schematic Colors");draft.palette.controls(ui);}else if dialog.page == PreferencePage::Providers {
                                 ui.heading("Mouser Electronics");
                                 let status = dialog.mouser_status.get_or_insert_with(|| match mouser_key::configured() {
                                     Ok(true) => "Search API key saved".into(),
@@ -437,7 +485,7 @@ impl DesktopApp {
             }
             ui.horizontal(|ui| {
                 if dialog.page != PreferencePage::Providers && ui.button("Restore page defaults").clicked() {
-                    if dialog.page==PreferencePage::Locations{draft.document_path.clear();dialog.error=None;}else if dialog.page==PreferencePage::Colors{draft.palette=Default::default();}else if dialog.page == PreferencePage::Sheet {
+                    if dialog.page==PreferencePage::Templates{draft.templates=Default::default();}else if dialog.page==PreferencePage::Locations{draft.document_path.clear();dialog.error=None;}else if dialog.page==PreferencePage::Colors{draft.palette=Default::default();}else if dialog.page == PreferencePage::Sheet {
                         draft.new_sheet = Default::default();
                     } else if dialog.page == PreferencePage::Graphical {
                         draft.reset_designators_on_paste = true;
@@ -454,6 +502,7 @@ impl DesktopApp {
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     cancel |= ui.button("Cancel").clicked();
+                    apply=ui.add_enabled(draft.new_sheet.valid() && draft.wheel.valid(),egui::Button::new("Apply")).clicked();
                     save = ui
                         .add_enabled(
                             draft.new_sheet.valid() && draft.wheel.valid(),
@@ -463,7 +512,7 @@ impl DesktopApp {
                 });
             });
         });
-        if save || (edit_sheet && *draft != self.preferences) {
+        if apply || save || (edit_sheet && *draft != self.preferences) {
             if let Err(e) = (if draft.document_path != self.preferences.document_path {
                 draft.validate_location()
             } else {
@@ -479,6 +528,7 @@ impl DesktopApp {
                 dialog.error = Some(e.to_string());
                 return;
             }
+            dialog.error = None;
             self.preferences = draft.clone();
             if dialog.remove_mouser_key || !dialog.new_mouser_key.trim().is_empty() {
                 let replacement = (!dialog.remove_mouser_key).then(|| dialog.new_mouser_key.trim());
@@ -487,9 +537,13 @@ impl DesktopApp {
                     return;
                 }
                 self.sourcing.mouser_key_changed();
+                dialog.remove_mouser_key = false;
+                dialog.new_mouser_key.clear();
             }
         }
+        let edit = dialog.templates.edit.take();
         if save
+            || edit.is_some()
             || cancel
             || edit_sheet
             || response.should_close()
@@ -498,6 +552,9 @@ impl DesktopApp {
             dialog.draft = None;
             dialog.new_mouser_key.clear();
             dialog.remove_mouser_key = false;
+        }
+        if let Some(p) = edit {
+            self.start_close(ctx, CloseTarget::Template(p));
         }
         if edit_sheet {
             self.select_tab(Tab::Schematic);

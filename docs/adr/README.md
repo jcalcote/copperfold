@@ -91,3 +91,4 @@ Each dated ADR records a decision, its reason, consequences, and the specificati
 | [0085](0085-local-starter-publication.md) | Publish the local starter without overwriting an occupied destination. |
 | [0086](0086-local-project-parameters.md) | Resolve project parameters in title fields without replacing stored expressions. |
 | [0087](0087-explicit-document-membership.md) | Declare intentional document absence and couple first saves with project membership. |
+| [0088](0088-local-template-ownership.md) | Reuse native projects without taking ownership of shared template files. |

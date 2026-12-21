@@ -1790,3 +1790,10 @@ Linux X11 · [Altium references and derived wizard journey](cm5-import.md) · [d
 
 - **Design result.** Filter reopened with a wired 10k resistor before PCB creation. Adding a PCB gave a 152.4 × 101.6 mm outline. One ECO added R1. Reopening and comparing gave zero changes. Board-first retained board bytes when adding a sheet. Adding an Output Job first retained settings without creating board data. All 31 subsets of missing standard references were rejected on tagged Power IO copies.
 - **Interaction.** Exercised Empty, context Schematic, Project menu PCB, File menu Output Job File, PCB and Schematic, native Browse, Escape, conflict and retry, Recent, Undo/Redo, Validate and Execute. Distinguished active-editor Save from focused Projects Save with two dirty sources and separate hash checks. First save collects all draft names together. Copperfold supports one root board and one file containing multiple logical jobs. Additional menu permutations, other native platforms and live Altium comparison remain unverified.
+
+### W01 / PRJ-001 · Local templates · 2026-12-21
+
+[Public references and requirements](retro-01-templates.md) · [T1–4/T6 evidence](../verification/retro-01-templates.md). Linux X11 disposable copies.
+
+- **Design.** Reused a two-sheet project twice, with changes to the closed source between runs. Verified separate identities, nested substitutions, job and library paths, title expressions on two-page PDFs, clean ECO after source relocation, optional files and independent job saves.
+- **Interaction.** Tested Preferences at startup, Projects → Explore using a recorder, Apply/Cancel, Add via native chooser, server-only visibility, context Delete with external replacement, toolbar Delete after Refresh, Edit, startup and editor creation, parameter overrides and attachment selection. Removal retains supporting files. Untested native file managers and other OS interactions remain unverified. Document defaults have their own R01d2 gate.

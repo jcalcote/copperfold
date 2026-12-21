@@ -12,6 +12,7 @@ pub(super) struct NewProject {
     location: String,
     git: bool,
     starter: bool,
+    picker: super::templates::Picker,
     parameters: super::parameters::Grid,
     pub(super) error: String,
 }
@@ -33,6 +34,7 @@ impl Default for NewProject {
             name: "New PCB Project".into(),
             git: false,
             starter: false,
+            picker: Default::default(),
             parameters: Default::default(),
             error: String::new(),
             location: location.display().to_string(),
@@ -79,6 +81,18 @@ fn stage_project(
     state: &eda_model::ProjectState,
     before_publish: impl FnOnce(&Path) -> Result<()>,
 ) -> Result<()> {
+    stage_files(
+        path,
+        |manifest| Ok(eda_format::project_io::render_starter(manifest, state)?),
+        before_publish,
+    )
+}
+
+pub(super) fn stage_files(
+    path: &Path,
+    render: impl FnOnce(&Path) -> Result<Vec<(PathBuf, Vec<u8>)>>,
+    before_publish: impl FnOnce(&Path) -> Result<()>,
+) -> Result<()> {
     use std::io::Write;
     let folder = path.parent().context("missing project folder")?;
     let parent = folder.parent().context("missing parent folder")?;
@@ -92,9 +106,10 @@ fn stage_project(
             && same_file::Handle::from_path(&staging).is_ok_and(|h| h == directory)
     };
     let manifest = staging.join(path.file_name().unwrap());
+    let mut directories = Vec::<(PathBuf, same_file::Handle)>::new();
     let mut files = Vec::new();
     let result = (|| -> Result<()> {
-        let rendered = eda_format::project_io::render_starter(&manifest, state);
+        let rendered = render(&manifest);
         ensure!(intact(), "Staging directory changed");
         // The native encoder uses a scratch folder for CFB serialization.
         let local = staging.join(".eda");
@@ -104,6 +119,23 @@ fn stage_project(
         }
         for (path, bytes) in rendered? {
             ensure!(intact(), "Staging directory changed");
+            let mut parent = staging.clone();
+            for component in path.strip_prefix(&staging)?.parent().unwrap().components() {
+                ensure!(
+                    matches!(component, std::path::Component::Normal(_)),
+                    "Invalid staged path"
+                );
+                parent.push(component);
+                if let Some((_, handle)) = directories.iter().find(|(p, _)| p == &parent) {
+                    ensure!(
+                        !parent.is_symlink() && &same_file::Handle::from_path(&parent)? == handle,
+                        "Directory changed"
+                    );
+                } else {
+                    fs::create_dir(&parent)?;
+                    directories.push((parent.clone(), same_file::Handle::from_path(&parent)?));
+                }
+            }
             let mut file = fs::File::create_new(&path)?;
             let handle = same_file::Handle::from_file(file.try_clone()?)?;
             let mut written = 0;
@@ -134,7 +166,16 @@ fn stage_project(
             "Destination already exists"
         );
         ensure!(
-            fs::read_dir(&staging)?.count() == files.len()
+            directories
+                .iter()
+                .all(|(p, h)| !p.is_symlink()
+                    && same_file::Handle::from_path(p).is_ok_and(|a| &a == h))
+                && directories
+                    .iter()
+                    .map(|(p, _)| p)
+                    .chain([&staging])
+                    .try_fold(0usize, |n, p| fs::read_dir(p).map(|d| n + d.count()))?
+                    == files.len() + directories.len()
                 && files.iter().all(StagedFile::unchanged),
             "Staged files changed"
         );
@@ -150,8 +191,19 @@ fn stage_project(
     })();
     if let Err(error) = result {
         for file in files {
-            if intact() && file.unchanged() {
+            if intact()
+                && eda_engine::export::reject_links(file.path.parent().unwrap()).is_ok()
+                && file.unchanged()
+            {
                 let _ = fs::remove_file(&file.path);
+            }
+        }
+        for (p, h) in directories.into_iter().rev() {
+            if intact()
+                && eda_engine::export::reject_links(&p).is_ok()
+                && same_file::Handle::from_path(&p).is_ok_and(|a| a == h)
+            {
+                let _ = fs::remove_dir(p);
             }
         }
         if !intact() || fs::remove_dir(&staging).is_err() {
@@ -170,6 +222,7 @@ fn stage_project(
         // Windows may deny a directory move while child files are open.
         // Once handles are closed we cannot prove ownership for cleanup.
         drop(files);
+        drop(directories);
         drop(directory);
         publish(&staging, folder).with_context(|| {
             format!(
@@ -189,6 +242,8 @@ impl NewProject {
         if !parent.is_empty() {
             self.location = parent.into();
         }
+        self.picker
+            .start(Preferences::load().unwrap_or_default().templates);
         self.choose_available_name();
         *open = true;
     }
@@ -256,7 +311,17 @@ impl NewProject {
         format: &PageFormat,
         before_publish: impl FnOnce(&Path) -> Result<()>,
     ) -> Result<PathBuf> {
+        ensure!(
+            self.picker.ready(),
+            "Select a project template, starter or <Empty> before creating"
+        );
         let path = self.destination()?;
+        if self.picker.has_preview() {
+            self.picker
+                .copy(&path, self.name.trim(), &self.parameters, before_publish)?;
+            self.setup_git(&path)?;
+            return Ok(path);
+        }
         let mut state = if self.starter {
             eda_engine::fixture::empty_project(self.name.trim())
         } else {
@@ -290,9 +355,13 @@ impl NewProject {
         ui.group(|ui| {
             ui.label("Location  ·  Local Projects");
             ui.label("Project Type  ·  PCB");
-            ui.radio_value(&mut self.starter, false, "<Empty>");
-            ui.radio_value(&mut self.starter, true, "Copperfold starter")
-                .on_hover_text("Schematic, PCB, symbol and footprint libraries and Output Job");
+            self.picker.controls(
+                ui,
+                &mut self.starter,
+                &mut self.parameters,
+                &self.name,
+                &mut self.error,
+            );
         });
         ui.label("Project name");
         if ui
@@ -371,7 +440,7 @@ impl NewProject {
             ui.horizontal(|ui| {
                 create = ui
                     .add_enabled(
-                        self.destination().is_ok() && valid.is_ok(),
+                        self.destination().is_ok() && valid.is_ok() && self.picker.ready(),
                         egui::Button::new("Create"),
                     )
                     .clicked();
@@ -450,6 +519,25 @@ struct Opening {
 }
 
 impl Opening {
+    fn edit(p: Box<super::templates::EditRequest>) -> Self {
+        let path = p.path().to_owned();
+        let (_, recovery) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            p.check()?;
+            let source = p.path();
+            let host = super::Host::start(source, eda_session::owner::SessionMode::Visible)
+                .context("Edit needs a closed template")?;
+            p.check()?;
+            let client = super::Client::attach_as(source, eda_engine::undo::Origin::Desktop)?;
+            Ok(Some((client, Some(host))))
+        });
+        Self {
+            path,
+            recovery,
+            worker,
+        }
+    }
+
     fn start(path: PathBuf) -> Self {
         let (send, recovery) = std::sync::mpsc::channel();
         let source = path.clone();
@@ -564,7 +652,10 @@ impl eframe::App for Startup {
         }
         if let Some(editor) = &mut self.editor {
             editor.ui(ui, frame);
-            if let Some(path) = editor.open_requested.take() {
+            if let Some(p) = editor.template_edit.take() {
+                self.opening = Some(Opening::edit(p));
+                ui.ctx().request_repaint();
+            } else if let Some(path) = editor.open_requested.take() {
                 self.opening = Some(Opening::start(path));
                 ui.ctx().request_repaint();
             }
@@ -608,6 +699,14 @@ impl eframe::App for Startup {
             .as_mut()
             .is_some_and(|p| p.closed(ui.ctx()))
         {
+            if let Some(edit) = self
+                .preferences
+                .as_mut()
+                .and_then(|p| p.templates.edit.take())
+            {
+                self.opening = Some(Opening::edit(edit));
+                ui.ctx().request_repaint();
+            }
             self.preferences = None;
         }
         egui::CentralPanel::default().show(ui, |ui| {
