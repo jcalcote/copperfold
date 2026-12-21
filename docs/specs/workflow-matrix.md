@@ -1937,3 +1937,11 @@ Linux X11 · [Altium references and derived wizard journey](cm5-import.md) · [d
 
 - **Design result.** First saves of Multivibrator schematic and PCB, independent board change, mixed save and discard across matching project copies, verified hashes and reopened contents. An interrupted two-file save blocked discard, retained the open session and completed on retry without changing the previously written sheet. Legacy MCP saves exercised with and without revision guards.
 - **Interaction.** Tree Save As and Save, filtered category actions, modified tab and editor toolbar Save, File and Quick Access Save All, window close, name/path selection with Ctrl and Shift, context decisions, Cancel, Esc, stale client refusal and retry. Linked changes require review. Grouped tabs tracked under R03. Native Windows and macOS interactions unverified.
+
+### W01 / PRJ-001 · Document Save As and Save Copy As · 2026-12-21
+
+[Public inventory S3, B1–5](retro-02-save.md) · [Linux X11 exercise](../verification/retro-02-save.md).
+
+- **Design result.** Verified stable identity and preserved originals on seven kinds, nested child pin groups, independent inspection copies, distinct routed edits, retained history across directory changes and save/reopen. A copy of one member can still need its project.
+- **Interaction.** File and Projects context routes, native picker, suffix completion and error, right-click activation, backup notice, late change refusal with retry, Ctrl+Z/Y and subsequent Ctrl+S. Native replacement commits the parent link immediately. A named external path offers a backup. Multiple logical jobs share a file. Template conversion tracked under DOC-004. Native Windows and macOS and unexercised alternates remain unverified.
+- **Open under PRJ-003.** R02e H2 owns identification of unused archive copies left by failed first replacements.

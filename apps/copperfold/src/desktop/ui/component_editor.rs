@@ -55,6 +55,13 @@ pub(super) struct Editor {
     redo: Vec<Draft>,
 }
 impl Editor {
+    pub(super) fn gesture(&self) -> bool {
+        self.tool != ToolMode::Select
+            || self.pending_pin
+            || self.start.is_some()
+            || self.drag_recorded
+    }
+
     pub(super) fn project(&mut self, pcb: bool, revision: Option<ProjectRevision>) {
         self.opened = revision;
         if self.previous.is_none() {

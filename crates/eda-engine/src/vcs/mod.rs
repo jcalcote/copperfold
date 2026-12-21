@@ -85,10 +85,24 @@ pub fn fingerprint(path: &Path, state: &ProjectState) -> Result<String> {
     )
 }
 fn digest(dir: &Path, names: BTreeSet<String>) -> Result<String> {
+    reviewed_digest(dir, names, &BTreeMap::new())
+}
+/// Predict the post-publication stamp using staged bytes for changed files.
+/// Unchanged peers use the same paths and byte order as the live disk guard.
+pub(crate) fn reviewed_digest(
+    dir: &Path,
+    names: BTreeSet<String>,
+    replacements: &BTreeMap<&str, &[u8]>,
+) -> Result<String> {
     let mut h = Sha256::new();
     for n in names {
         h.update(n.as_bytes());
         h.update([0]);
+        if let Some(bytes) = replacements.get(n.as_str()) {
+            h.update([1]);
+            h.update(bytes);
+            continue;
+        }
         let path = dir.join(n);
         match fs::File::open(&path) {
             Ok(mut f) => {

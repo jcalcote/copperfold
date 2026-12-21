@@ -2,7 +2,6 @@ use super::*;
 use crate::desktop::surface;
 
 struct Rename {
-    save_as: bool,
     tab: Tab,
     revision: ProjectRevision,
     stem: String,
@@ -144,13 +143,10 @@ impl DesktopApp {
                 ui.close();
             }
 
-            if self.unnamed(tab) && ui.button("Save As…").clicked() {
-                self.save_tab(tab);
-                ui.close();
+            if self.documents.tabs.contains(&tab) {
+                self.snapshot_menu(ui, tab);
             }
-            let save_as =
-                matches!(tab, Tab::Bom | Tab::Drawing(_)) && ui.button("Save As…").clicked();
-            let mut rename = !self.unnamed(tab) && ui.button("Rename…").clicked() || save_as;
+            let mut rename = !self.unnamed(tab) && ui.button("Rename…").clicked();
             ui.menu_button("History & Version Control", |ui| {
                 if !self.unnamed(tab) && !matches!(tab, Tab::Drawing(_)) {
                     rename |= ui.button("Rename…").clicked();
@@ -164,21 +160,12 @@ impl DesktopApp {
                 {
                     let name = self.document_name(tab);
                     let name = file_name(&name);
-                    let (stem, suffix) = if save_as && tab != Tab::Bom {
-                        (
-                            self.drawing_title(match tab {
-                                Tab::Drawing(id) => self.drawing_index(id).unwrap_or_default(),
-                                _ => unreachable!(),
-                            }),
-                            ".edadwf".into(),
-                        )
-                    } else if let Some((stem, ext)) = name.rsplit_once('.') {
+                    let (stem, suffix) = if let Some((stem, ext)) = name.rsplit_once('.') {
                         (stem.to_owned(), format!(".{ext}"))
                     } else {
                         return;
                     };
                     self.documents.rename = Some(Rename {
-                        save_as,
                         tab,
                         revision,
                         stem,
@@ -198,7 +185,7 @@ impl DesktopApp {
         let mut cancel = false;
         let mut ok = false;
         let response = surface::dialog(ctx, "rename document").show(ctx, |ui| {
-            ui.heading(if edit.save_as { "Save As" } else { "Rename" });
+            ui.heading("Rename");
             ui.label(self.document_name(edit.tab));
             ui.horizontal(|ui| {
                 let field = ui.text_edit_singleline(&mut edit.stem);
@@ -217,11 +204,7 @@ impl DesktopApp {
                 }
                 ui.label(&edit.suffix);
             });
-            ui.small(if edit.save_as {
-                "Save in the project folder and keep the previous file on disk."
-            } else {
-                "Renames the file on disk and updates the project immediately."
-            });
+            ui.small("Renames the file on disk and updates the project immediately.");
             if !edit.error.is_empty() {
                 ui.colored_label(ui.visuals().error_fg_color, &edit.error);
             }
@@ -248,7 +231,7 @@ impl DesktopApp {
             "Project changed. Reopen Rename."
         );
         let name = format!("{}{}", edit.stem, edit.suffix);
-        if !edit.save_as && file_name(&self.document_name(edit.tab)) == name {
+        if file_name(&self.document_name(edit.tab)) == name {
             return Ok(());
         }
         anyhow::ensure!(!edit.stem.trim().is_empty(), "Enter a name");
@@ -273,18 +256,10 @@ impl DesktopApp {
                 .ok_or_else(|| anyhow::anyhow!("Document missing"))?;
             let expected_revision = self.revision.unwrap_or(edit.revision);
             let stem = edit.stem.clone();
-            let response = self.client.request(if edit.save_as {
-                Operation::SaveDocumentAs {
-                    document_id,
-                    expected_revision,
-                    stem,
-                }
-            } else {
-                Operation::RenameDocument {
-                    document_id,
-                    expected_revision,
-                    stem,
-                }
+            let response = self.client.request(Operation::RenameDocument {
+                document_id,
+                expected_revision,
+                stem,
             })?;
             if let Some(message) = response.error_message {
                 anyhow::bail!(message);
@@ -294,13 +269,7 @@ impl DesktopApp {
             self.status = response
                 .result
                 .and_then(|r| r["warning"].as_str().map(String::from))
-                .unwrap_or_else(|| {
-                    if edit.save_as {
-                        format!("Saved as {name}")
-                    } else {
-                        format!("Renamed to {name}")
-                    }
-                });
+                .unwrap_or_else(|| format!("Renamed to {name}"));
         }
         Ok(())
     }
@@ -401,6 +370,7 @@ impl DesktopApp {
 }
 
 struct Naming {
+    activate: Option<Tab>,
     revision: ProjectRevision,
     save: Vec<Id>,
     fields: Vec<(Id, String, String)>,
@@ -738,6 +708,7 @@ impl DesktopApp {
             return false;
         }
         self.documents.naming = Some(Naming {
+            activate: None,
             revision,
             save,
             fields,
@@ -817,6 +788,10 @@ impl DesktopApp {
                 Ok(r) if r.error_code.is_none() => {
                     self.git.refresh = true;
                     self.refresh();
+                    if let Some(tab) = form.activate {
+                        self.show_owner();
+                        self.select_tab(tab);
+                    }
                     let mut paths = vec![self.client.record.manifest_path.clone()];
                     if let Some(s) = &self.state {
                         paths.extend(
@@ -843,6 +818,209 @@ impl DesktopApp {
             }
         }
         self.documents.naming = Some(form);
+    }
+}
+
+pub(super) fn confirm_copy(path: &std::path::Path, kind: usize, external: bool) -> bool {
+    let needs = [
+        "Matching symbol and footprint libraries, linked sheets and project settings",
+        "Matching project rules, footprint library and linked models",
+        "Companion footprint library and linked models",
+        "Companion symbol library and linked models",
+        "Inspection only. BOM reports need the source project and component data",
+        "Inspection only. Drawing views need the linked board and project",
+        "Inspection only. The whole job file includes all job definitions. Generation needs the project, source documents and job inputs",
+    ];
+    let title = if external {
+        "Outside project · Save Copy As instead?"
+    } else {
+        "Save standalone file?"
+    };
+    rfd::MessageDialog::new()
+        .set_title(title)
+        .set_description(format!(
+            "{}\n\nRequired for reuse\n{}.",
+            path.display(),
+            needs[kind]
+        ))
+        .set_buttons(rfd::MessageButtons::OkCancel)
+        .show()
+        == rfd::MessageDialogResult::Ok
+}
+
+impl DesktopApp {
+    pub(super) fn snapshot_menu(&mut self, ui: &mut egui::Ui, tab: Tab) {
+        for (label, copy) in [("Save As…", false), ("Save Copy As…", true)] {
+            if ui.button(label).clicked() {
+                self.group.snapshot = Some((tab, copy));
+                ui.close();
+            }
+        }
+    }
+    pub(super) fn snapshot_busy(&self) -> bool {
+        self.tool != Tool::Select
+            || self.dragging
+            || self.free.gesture()
+            || self.documents.hierarchy.gesture()
+            || (matches!(self.tab, Tab::Drawing(_))
+                && self.draftsman.as_ref().is_some_and(|e| e.gesture()))
+    }
+    pub(super) fn run_snapshot(&mut self, session: Id, tab: Tab, copy: bool) {
+        self.status.clear();
+        if self.snapshot_busy() {
+            self.open_feedback("Finish or cancel the current command before saving.".into());
+            return;
+        }
+        if !self.can_activate() {
+            self.open_feedback(self.status.clone());
+            return;
+        }
+        let Some(owner) = self.owner_mut(session) else {
+            return;
+        };
+        owner.status.clear();
+        if let Err(e) = owner.choose_snapshot(tab, copy) {
+            self.status = format!("{e:#}");
+            self.open_feedback(self.status.clone());
+        }
+    }
+    fn choose_snapshot(&mut self, tab: Tab, copy: bool) -> anyhow::Result<()> {
+        use anyhow::{Context, ensure};
+        ensure!(
+            self.documents.tabs.contains(&tab),
+            "Open the document first"
+        );
+        ensure!(
+            !self.snapshot_busy() && self.can_activate(),
+            "Finish or cancel the current command before saving."
+        );
+        if self.unnamed(tab) && !copy {
+            self.save_tab(tab);
+            if let Some(form) = &mut self.documents.naming {
+                form.activate = Some(tab)
+            }
+            return Ok(());
+        }
+        let expected_revision = self.revision.context("Project unavailable")?;
+        let document_id = self.document_id(tab).context("Missing document")?;
+        let state = self.state.as_ref().context("Project unavailable")?;
+        let doc = state
+            .manifest
+            .documents
+            .iter()
+            .find(|d| d.id == document_id)
+            .context("Missing member")?;
+        ensure!(
+            !matches!(tab, Tab::Drawing(_)) || doc.kind == DocumentKind::Drawing,
+            "Save the embedded drawing as a project drawing first"
+        );
+        let project = &self.client.record.manifest_path;
+        let source = project.with_file_name(&doc.path);
+        let kind = free::TYPES
+            .iter()
+            .position(|(ext, _)| {
+                source
+                    .extension()
+                    .is_some_and(|s| s.eq_ignore_ascii_case(ext))
+            })
+            .context("Unsupported native document")?;
+        let (ext, description) = free::TYPES[kind];
+        let Some(mut destination) = rfd::FileDialog::new()
+            .set_title(if copy { "Save Copy As" } else { "Save As" })
+            .set_directory(source.parent().unwrap())
+            .add_filter(description, &[ext])
+            .save_file()
+        else {
+            return Ok(());
+        };
+        if destination.extension().is_none() {
+            destination.set_extension(ext);
+        }
+        ensure!(
+            destination
+                .extension()
+                .is_some_and(|s| s.eq_ignore_ascii_case(ext)),
+            "Choose a .{ext} filename"
+        );
+        if !copy && destination.as_os_str() == source.as_os_str() {
+            ensure!(
+                self.document_status() == Some(expected_revision),
+                "Project changed. Reopen Save As."
+            );
+            self.save_tab(tab);
+            return Ok(());
+        }
+        let external = !destination.starts_with(project.parent().unwrap());
+        if copy || external {
+            if !confirm_copy(&destination, kind, external && !copy) {
+                return Ok(());
+            }
+        } else {
+            let note = if tab == Tab::OutputJob {
+                "All job definitions share this file.\n"
+            } else {
+                ""
+            };
+            let extra = if matches!(tab, Tab::Drawing(_)) {
+                state
+                    .manifest
+                    .documents
+                    .iter()
+                    .filter(|d| {
+                        d.kind == DocumentKind::Drawing
+                            && d.id != document_id
+                            && self.documents.dirty.contains(&d.id)
+                    })
+                    .map(|d| format!("\nOther new drawings save together if unnamed · {}", d.path))
+                    .collect::<String>()
+            } else {
+                String::new()
+            };
+            let message = format!(
+                "{note}Save {} as {} and immediately save its new link in {}? The original file stays on disk.{extra}",
+                source.display(),
+                destination.display(),
+                project.display()
+            );
+            if rfd::MessageDialog::new()
+                .set_title("Save As")
+                .set_description(message)
+                .set_buttons(rfd::MessageButtons::OkCancel)
+                .show()
+                != rfd::MessageDialogResult::Ok
+            {
+                return Ok(());
+            }
+        }
+        let copy = copy || external;
+        let response = self.client.request(Operation::SaveSnapshot {
+            document_id,
+            destination: destination.clone(),
+            copy,
+            expected_revision,
+        })?;
+        if let Some(message) = response.error_message {
+            anyhow::bail!(message)
+        }
+        if !copy {
+            self.git.refresh = true;
+            self.refresh();
+            ensure!(
+                self.state
+                    .as_ref()
+                    .is_some_and(|s| s.manifest.documents.iter().any(|d| d.id == document_id
+                        && self.client.record.manifest_path.with_file_name(&d.path)
+                            == destination)),
+                "Saved {}. Reopen {} to refresh the editor.",
+                destination.display(),
+                self.client.record.manifest_path.display()
+            );
+            self.reserve_members()?;
+            self.show_owner();
+            self.select_tab(tab);
+        }
+        self.status = format!("Saved {}", destination.display());
+        Ok(())
     }
 }
 

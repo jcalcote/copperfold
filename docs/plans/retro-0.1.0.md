@@ -89,7 +89,7 @@ Baseline 02cacab · [contract](../specs/retro-02-groups.md) · [record](../verif
 
 ### R02d · Save, copy, rename and close
 
-Baseline fccbe68 · [contract](../specs/retro-02-save.md) · [record](../verification/retro-02-save.md). Design 46f95773 independently approved after six findings on 3d017f13. A accepted on Linux at 38f42445 after A1–4, independent retest and 937 passing workspace tests. Recheck B against the new baseline. B–D and integrated acceptance remain required.
+Baseline fccbe68 · [contract](../specs/retro-02-save.md) · [record](../verification/retro-02-save.md). Design 46f95773 independently approved after six findings on 3d017f13. A accepted on Linux at 38f42445 after A1–4, independent retest and 937 passing workspace tests. B on 1fe38c0 reopened for five design findings, amended and independently approved at 0513e05e. Focus clarification approved at 9723b6d6. B accepted at e210d29d after B1, D3 and B2 corrections to bbd6fb30 and independent retest, 944 passing tests. C–D and integrated acceptance remain required.
 
 ### Required follow-on coverage
 

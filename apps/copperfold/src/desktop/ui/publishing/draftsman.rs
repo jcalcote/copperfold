@@ -322,6 +322,13 @@ impl DesktopApp {
     }
 }
 impl Editor {
+    pub(in crate::desktop::ui) fn gesture(&self) -> bool {
+        self.placing.is_some()
+            || self.title_drag.is_some()
+            || self.drag.is_some()
+            || self.painting
+            || self.pick.is_some()
+    }
     fn busy(&self) -> bool {
         self.refreshing.is_some() || self.output.is_some()
     }

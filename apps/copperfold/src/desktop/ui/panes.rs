@@ -496,8 +496,8 @@ impl DesktopApp {
                                                 self.group_save_button(ui);
                                             }
                                             EditorView::Free(id) => {
-                                                if self.free.design(id)
-                                                    && let Some(a) = free::save_menu(ui)
+                                                if let Some(a) =
+                                                    free::save_menu(ui, self.free.design(id))
                                                 {
                                                     self.free_action(id, a);
                                                 }

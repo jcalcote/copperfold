@@ -171,6 +171,13 @@ fn profile(lib: &eda_model::FootprintLibrary) -> Result<eda_model::footprint_vie
     .map_err(anyhow::Error::msg)
 }
 impl Library {
+    pub(super) fn busy(&self) -> bool {
+        self.dragging
+            || self.place.is_some()
+            || self.editor.as_ref().is_some_and(|(_, c)| c.gesture())
+            || self.wizard.is_some()
+    }
+
     fn tool(
         &mut self,
         d: &mut Draft,

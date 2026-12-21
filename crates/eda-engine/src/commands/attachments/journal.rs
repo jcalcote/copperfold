@@ -121,7 +121,7 @@ pub(super) fn publish(
     after: &[u8],
     (copies, generated): Copies,
     deletes: Vec<String>,
-    check: impl FnOnce() -> Result<()>,
+    check: impl FnOnce(&Path) -> Result<()>,
     save: impl FnOnce() -> Result<(), eda_format::FormatError>,
 ) -> Result<()> {
     let root = project.parent().unwrap();
@@ -161,7 +161,7 @@ pub(super) fn publish(
     };
     stage(&temp.path().join("intent"), &serde_json::to_vec(&intent)?)?;
     sync(temp.path())?;
-    check()?;
+    check(temp.path())?;
     ensure!(fs::read(project)? == before, "Manifest changed");
     fs::rename(temp.path(), &dir)?;
     let commit = (|| -> Result<()> {

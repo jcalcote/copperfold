@@ -35,9 +35,10 @@ fn document(
     Ok((doc.kind, manifest_path.with_file_name(&doc.path)))
 }
 pub fn versions(path: &Path, manifest: &Manifest, id: Id) -> Result<Vec<Version>, FormatError> {
-    let (_, doc) = document(path, manifest, id)?;
+    document(path, manifest, id)?;
+    let dir = history::member_dir(path.parent().unwrap(), manifest, id)?;
     let mut entries = Vec::new();
-    for backup in history::retained_versions(&doc, id)? {
+    for backup in history::retained_in(&dir)? {
         let Some(key) = backup.file_name().and_then(|s| s.to_str()) else {
             continue;
         };
@@ -71,7 +72,8 @@ pub fn restore(
     key: &str,
 ) -> Result<Command, FormatError> {
     let (kind, doc) = document(path, &state.manifest, id)?;
-    let archive = history::retained_versions(&doc, id)?
+    let dir = history::member_dir(path.parent().unwrap(), &state.manifest, id)?;
+    let archive = history::retained_in(&dir)?
         .into_iter()
         .find(|f| f.file_name().and_then(|n| n.to_str()) == Some(key))
         .ok_or_else(|| FormatError::Invalid("Version is no longer retained".into()))?;

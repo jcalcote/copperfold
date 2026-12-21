@@ -1197,3 +1197,211 @@ fn membership_restart_reserves_whole_group_before_rollback() -> anyhow::Result<(
     fs::remove_dir_all(root)?;
     Ok(())
 }
+
+#[test]
+fn snapshot_reserves_and_replaces_one_member_at_a_time() -> anyhow::Result<()> {
+    let root = std::env::temp_dir().join(format!("snapshot-{}", Id::new_v4()));
+    let path = root.join("Complete.edaproj");
+    let mut e = eda_engine::Engine::new(fixture::power_io());
+    save_all(&path, e.snapshot())?;
+    e.add_bom(&path, "Parts", Default::default())?;
+    let s = load_project(&path)?;
+    fs::create_dir(root.join("nested"))?;
+    let host = Host::start(&path, SessionMode::Visible)?;
+    let c = Client::attach_as(&path, Origin::Desktop)?;
+    let rev = || {
+        c.request(Operation::DocumentStatus)
+            .unwrap()
+            .project_revision
+    };
+    let snapshot = |id, name: &str, copy, expected_revision| {
+        c.request(Operation::SaveSnapshot {
+            document_id: id,
+            destination: root.join(name),
+            copy,
+            expected_revision,
+        })
+        .unwrap()
+    };
+    for doc in &s.manifest.documents {
+        let before = rev();
+        let old = fs::read(root.join(&doc.path))?;
+        let name = format!("nested/{}", doc.path);
+        let backup = format!("copy-{}", doc.path);
+        let lock = eda_session::lease::Lease::acquire(&root.join(&name), true)?;
+        assert!(
+            snapshot(doc.id, &name, false, before)
+                .error_message
+                .is_some()
+        );
+        drop(lock);
+        assert_eq!(snapshot(doc.id, &backup, true, before).error_message, None);
+        assert_eq!(rev(), before);
+        assert_eq!(fs::read(root.join(&backup))?, old);
+        assert!(
+            snapshot(doc.id, &backup, false, before)
+                .error_message
+                .is_some()
+        );
+        #[cfg(unix)]
+        assert!(
+            snapshot(doc.id, &name.replace('/', "\\"), false, before)
+                .error_message
+                .is_some()
+        );
+        assert_eq!(snapshot(doc.id, &name, false, before).error_message, None);
+        assert_ne!(rev(), before);
+        assert!(eda_session::lease::Lease::acquire(&root.join(&name), true).is_err());
+        assert_eq!(fs::read(root.join(&name))?, old);
+        assert_eq!(fs::read(root.join(&doc.path))?, old);
+        assert_eq!(
+            snapshot(doc.id, "bad", true, before).error_code.as_deref(),
+            Some("StaleRevision")
+        );
+        assert_eq!(
+            load_project(&path)?
+                .manifest
+                .documents
+                .iter()
+                .find(|v| v.id == doc.id)
+                .unwrap()
+                .path,
+            name
+        );
+    }
+    let bom = s.active_bom.unwrap();
+    let mut settings = bom.settings;
+    settings.quantity = 99;
+    let r = c.execute(
+        rev(),
+        Command::SetActiveBom {
+            settings: Box::new(settings),
+        },
+    )?;
+    assert_eq!(r.error_message, None);
+    let transaction_id = host.engine.lock().unwrap().undo_tip().unwrap();
+    let before = rev();
+    assert_eq!(
+        snapshot(bom.id, "parts-copy.edabom", true, before).error_message,
+        None
+    );
+    assert_eq!(rev(), before);
+    assert_eq!(
+        eda_format::project_io::parse_bom(&fs::read(root.join("parts-copy.edabom"))?)?
+            .settings
+            .quantity,
+        99
+    );
+    assert_eq!(
+        snapshot(bom.id, "New.edabom", false, before).error_message,
+        None
+    );
+    assert_eq!(
+        c.execute(rev(), Command::Undo { transaction_id })?
+            .error_message,
+        None
+    );
+    assert_ne!(c.snapshot()?.active_bom.unwrap().settings.quantity, 99);
+    assert_eq!(
+        snapshot(s.pcb.id, "Later.edapcb", false, rev()).error_message,
+        None
+    );
+    assert_eq!(
+        load_project(&path)?.active_bom.unwrap().settings.quantity,
+        99
+    );
+    assert_eq!(
+        c.request(Operation::SaveDocument {
+            document_id: bom.id
+        })?
+        .error_message,
+        None
+    );
+    assert_ne!(
+        load_project(&path)?.active_bom.unwrap().settings.quantity,
+        99
+    );
+    assert_eq!(
+        c.execute(rev(), Command::Redo { transaction_id })?
+            .error_message,
+        None
+    );
+    assert_eq!(c.snapshot()?.active_bom.unwrap().settings.quantity, 99);
+    assert_eq!(
+        c.execute(
+            rev(),
+            Command::SetProjectParameters {
+                parameters: vec![eda_model::parameters::Parameter {
+                    name: "Test".into(),
+                    value: "1".into()
+                }]
+            }
+        )?
+        .error_message,
+        None
+    );
+    assert!(
+        snapshot(s.pcb.id, "Blocked.edapcb", false, rev())
+            .error_message
+            .is_some()
+    );
+    assert_eq!(
+        snapshot(s.pcb.id, "Backup.edapcb", true, rev()).error_message,
+        None
+    );
+    drop(host);
+    fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[test]
+fn nested_snapshot_keeps_owner_history_without_source_folder_or_neighbor_archives()
+-> anyhow::Result<()> {
+    use eda_format::{history, project_io};
+    use eda_session::local_history::{restore, versions};
+    let root = std::env::temp_dir().join(format!("history-{}", Id::new_v4()));
+    let path = root.join("A.edaproj");
+    let mut state = fixture::power_io();
+    let pcb = state.pcb.id;
+    state
+        .manifest
+        .documents
+        .iter_mut()
+        .find(|d| d.id == pcb)
+        .unwrap()
+        .path = "old/Board.edapcb".into();
+    fs::create_dir_all(root.join("old"))?;
+    let mut e = eda_engine::Engine::new(state);
+    save_all(&path, e.snapshot())?;
+    let source = root.join("old/Board.edapcb");
+    let target = root.join("nested/Board.edapcb");
+    fs::create_dir(target.parent().unwrap())?;
+    let peer = target.with_file_name("Previous.edapcb");
+    fs::copy(&source, &peer)?;
+    for (name, n) in [(&source, 42), (&peer, 314)] {
+        history::save_document(name, pcb, n, &fs::read(name)?, |_| Ok(()))?;
+    }
+    let prior = versions(&path, &e.snapshot().manifest, pcb)?;
+    assert_eq!(prior[0].revision, 42);
+    let foreign = history::retained_versions(&peer, pcb)?[0]
+        .file_name()
+        .unwrap()
+        .to_owned();
+    e.publish_snapshot(&path, pcb, &target, false, |_, _| Ok(()), || Ok(()))?;
+    history::save_document(&source, pcb, 77, &fs::read(&source)?, |_| Ok(()))?;
+    fs::remove_dir_all(root.join("old"))?;
+    let mut reopened = load_project(&path)?;
+    let retained = versions(&path, &reopened.manifest, pcb)?;
+    assert_eq!(retained.len(), 1);
+    assert_eq!(retained[0].key, prior[0].key);
+    restore(&path, &reopened, pcb, &prior[0].key)?;
+    assert!(restore(&path, &reopened, pcb, foreign.to_str().unwrap()).is_err());
+    reopened.pcb.revision += 1;
+    project_io::save_one(&path, &reopened, pcb)?;
+    assert_eq!(versions(&path, &reopened.manifest, pcb)?.len(), 2);
+    assert_eq!(history::retained_versions(&peer, pcb)?.len(), 1);
+    fs::remove_dir_all(root.join(".eda/history"))?;
+    assert!(versions(&path, &load_project(&path)?.manifest, pcb)?.is_empty());
+    fs::remove_dir_all(root)?;
+    Ok(())
+}

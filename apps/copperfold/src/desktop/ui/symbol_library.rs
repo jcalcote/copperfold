@@ -189,7 +189,11 @@ impl Editor {
             }),
         ))
     }
-    fn save(&mut self, as_new: bool) -> Result<()> {
+    fn save(&mut self, as_new: bool, copy: bool) -> Result<()> {
+        ensure!(
+            !as_new || !self.canvas.gesture(),
+            "Finish or cancel the current tool before saving"
+        );
         let path = if !as_new && let Some(file) = &self.file {
             file.path.clone()
         } else {
@@ -199,17 +203,35 @@ impl Editor {
             else {
                 return Ok(());
             };
-            if !path
-                .extension()
-                .is_some_and(|e| e.eq_ignore_ascii_case("edaschlib"))
-            {
+            if path.extension().is_none() {
                 path.set_extension("edaschlib");
+            }
+            ensure!(
+                path.extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case("edaschlib")),
+                "Choose a .edaschlib file"
+            );
+            if copy {
+                ensure!(
+                    !self
+                        .file
+                        .as_ref()
+                        .is_some_and(|file| file.lease.matches(&path)),
+                    "Choose a separate path for the copy"
+                );
+                if !documents::confirm_copy(&path, 2, false) {
+                    return Ok(());
+                }
             }
             path
         };
-        self.write(path)
+        self.write_snapshot(path, copy)
     }
+    #[cfg(test)]
     fn write(&mut self, path: PathBuf) -> Result<()> {
+        self.write_snapshot(path, false)
+    }
+    fn write_snapshot(&mut self, path: PathBuf, copy: bool) -> Result<()> {
         for s in &self.draft.lib.symbols {
             if !linked(&self.draft.lib, s) {
                 let mut numbers = std::collections::HashSet::new();
@@ -227,7 +249,12 @@ impl Editor {
             model_codec::editable_symbols(&doc)? == self.draft.lib,
             "Cannot save without changing library data"
         );
-        self.file = Some(LocalFile::save(self.file.as_ref(), &path, &doc)?);
+        let next = LocalFile::save(self.file.as_ref(), &path, &doc)?;
+        if copy {
+            self.message = format!("Copy saved {}", path.display());
+            return Ok(());
+        }
+        self.file = Some(next);
         self.saved = Some(self.draft.lib.clone());
         self.message = format!("Saved {}", path.display());
         Ok(())
@@ -295,13 +322,17 @@ impl Editor {
             }
             if self.naming.is_none() && self.canvas.general.is_none() {
                 ui.horizontal_wrapped(|ui| {
-                    for (as_new, title) in [(false, "Save"), (true, "Save As…")] {
+                    for (as_new, copy, title) in [
+                        (false, false, "Save"),
+                        (true, false, "Save As…"),
+                        (true, true, "Save Copy As…"),
+                    ] {
                         if (ui.button(title).clicked()
                             || !as_new
                                 && ui.input_mut(|i| {
                                     i.consume_key(egui::Modifiers::COMMAND, egui::Key::S)
                                 }))
-                            && let Err(err) = self.save(as_new)
+                            && let Err(err) = self.save(as_new, copy)
                         {
                             self.message = format!("{err:#}")
                         }

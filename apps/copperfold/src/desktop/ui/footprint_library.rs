@@ -55,10 +55,19 @@ impl LocalFile {
                 .context("Library changed or unavailable. Reopen it or Save As another name.")?;
             staged.persist(path)?;
         } else {
+            eda_engine::commands::attachments::fresh_destination(path)?;
             staged
                 .persist_noclobber(path)
                 .context("Choose an unused filename. Open an existing library to edit it.")?;
         }
+        #[cfg(unix)]
+        std::fs::File::open(parent)?.sync_all().with_context(|| {
+            format!(
+                "Published {}. Verify durability before retrying.",
+                path.display()
+            )
+        })?;
+        snapshot.verify(path)?;
         Ok(Self {
             lease,
             path: path.into(),
@@ -150,7 +159,11 @@ impl Editor {
         self.draft.lib.footprints.push(f);
         Ok(())
     }
-    fn save(&mut self, as_new: bool) -> Result<()> {
+    fn save(&mut self, as_new: bool, copy: bool) -> Result<()> {
+        ensure!(
+            !as_new || !self.canvas.gesture(),
+            "Finish or cancel the current tool before saving"
+        );
         let lib = &self.draft.lib;
         let mut names = std::collections::HashSet::new();
         for f in &lib.footprints {
@@ -179,11 +192,25 @@ impl Editor {
             else {
                 return Ok(());
             };
-            if !path
-                .extension()
-                .is_some_and(|x| x.eq_ignore_ascii_case("edapcblib"))
-            {
+            if path.extension().is_none() {
                 path.set_extension("edapcblib");
+            }
+            ensure!(
+                path.extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case("edapcblib")),
+                "Choose a .edapcblib file"
+            );
+            if copy {
+                ensure!(
+                    !self
+                        .file
+                        .as_ref()
+                        .is_some_and(|file| file.lease.matches(&path)),
+                    "Choose a separate path for the copy"
+                );
+                if !documents::confirm_copy(&path, 3, false) {
+                    return Ok(());
+                }
             }
             path
         };
@@ -191,7 +218,12 @@ impl Editor {
         if let Some(file) = &self.file {
             model_codec::preserve_unknown(&cfb::read_bytes(&file.snapshot.bytes)?, &mut doc)?
         }
-        self.file = Some(LocalFile::save(self.file.as_ref(), &path, &doc)?);
+        let next = LocalFile::save(self.file.as_ref(), &path, &doc)?;
+        if copy {
+            self.message = format!("Copy saved {}", path.display());
+            return Ok(());
+        }
+        self.file = Some(next);
         self.saved = Some(lib.clone());
         self.message = format!("Saved {}", path.display());
         Ok(())
@@ -526,11 +558,15 @@ impl DesktopApp {
         ));
         ui.horizontal_wrapped(|ui| {
             ui.menu_button("Tools", |ui| tools(ui, request));
-            for (as_new, title) in [(false, "Save"), (true, "Save As…")] {
+            for (as_new, copy, title) in [
+                (false, false, "Save"),
+                (true, false, "Save As…"),
+                (true, true, "Save Copy As…"),
+            ] {
                 if (ui.button(title).clicked()
                     || !as_new
                         && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::S)))
-                    && let Err(err) = e.save(as_new)
+                    && let Err(err) = e.save(as_new, copy)
                 {
                     e.message = format!("{err:#}")
                 }

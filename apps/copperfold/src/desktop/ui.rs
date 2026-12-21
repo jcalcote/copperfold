@@ -1865,10 +1865,7 @@ impl DesktopApp {
                     self.save_tab(self.tab);
                     ui.close();
                 }
-                if active && self.unnamed(self.tab) && ui.button("Save As…").clicked() {
-                    self.save_tab(self.tab);
-                    ui.close();
-                }
+                if active { self.snapshot_menu(ui,self.tab); }
                 if ui
                     .add_enabled(
                         !self.documents.tabs.is_empty(),

@@ -25,6 +25,14 @@ pub(super) struct HierarchyUi {
     property: Option<(SheetTerminal, String, PortDirection, PortFacing)>,
 }
 impl HierarchyUi {
+    pub(super) fn gesture(&self) -> bool {
+        self.transfer.is_some()
+            || self.drag.is_some()
+            || self.sync_placement.is_some()
+            || self.placing.is_some()
+            || self.terminal.is_some()
+    }
+
     pub(super) fn cancel_placement(&mut self) {
         self.transfer = None;
         self.drag = None;

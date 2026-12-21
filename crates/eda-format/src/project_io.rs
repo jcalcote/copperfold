@@ -1060,20 +1060,27 @@ pub fn render_rebound_board(
 
 fn save_bytes(
     path: &Path,
-    id: Id,
+    archive: &Path,
     previous_revision: u64,
     bytes: &[u8],
     binary: bool,
 ) -> Result<(), FormatError> {
-    history::save_document(path, id, previous_revision, bytes, |temp| {
-        if binary {
-            cfb::read(temp).map(|_| ())
-        } else {
-            std::str::from_utf8(&fs::read(temp)?)
-                .map(|_| ())
-                .map_err(|_| FormatError::Invalid("UTF-8".into()))
-        }
-    })?;
+    history::save_checked(
+        path,
+        archive,
+        previous_revision,
+        bytes,
+        |temp| {
+            if binary {
+                cfb::read(temp).map(|_| ())
+            } else {
+                std::str::from_utf8(&fs::read(temp)?)
+                    .map(|_| ())
+                    .map_err(|_| FormatError::Invalid("UTF-8".into()))
+            }
+        },
+        || Ok(()),
+    )?;
     Ok(())
 }
 
@@ -1109,10 +1116,38 @@ fn digest(bytes: &[u8]) -> String {
         .collect()
 }
 
+/// Render against the source, preserving native extensions. A draft has
+/// no disk source, even when another file occupies its provisional name.
+pub fn snapshot_bytes(
+    manifest: &Path,
+    state: &ProjectState,
+    reference: &DocumentRef,
+    saved: &eda_model::Manifest,
+) -> Result<Vec<u8>, FormatError> {
+    let root = manifest
+        .parent()
+        .ok_or_else(|| FormatError::Invalid("project folder".into()))?;
+    let mut doc = reference.clone();
+    let draft = !saved.documents.iter().any(|d| d.id == doc.id);
+    if draft {
+        doc.path = format!("{}.snapshot", Id::new_v4());
+    }
+    let (_, _, bytes, _) = render_member(root, &doc, state, saved)?;
+    Ok(bytes)
+}
+
 fn render_reference(
     root: &Path,
     reference: &DocumentRef,
     state: &ProjectState,
+) -> Result<(PathBuf, u64, Vec<u8>, bool), FormatError> {
+    render_member(root, reference, state, &state.manifest)
+}
+fn render_member(
+    root: &Path,
+    reference: &DocumentRef,
+    state: &ProjectState,
+    saved: &eda_model::Manifest,
 ) -> Result<(PathBuf, u64, Vec<u8>, bool), FormatError> {
     let path = document_path(root, reference, false)?;
     let mut doc = match reference.kind {
@@ -1180,8 +1215,7 @@ fn render_reference(
     if reference.kind == DocumentKind::Schematic {
         // A component moved between documents keeps extensions attached to its
         // identity. Read peer files before publishing any part of the save group.
-        for peer in state
-            .manifest
+        for peer in saved
             .documents
             .iter()
             .filter(|d| d.kind == DocumentKind::Schematic && d.id != reference.id)
@@ -1330,6 +1364,7 @@ fn prepare_save(path: &Path) -> Result<(), FormatError> {
 
 fn retry_documents(
     root: &Path,
+    project: &eda_model::Manifest,
     journal: &Path,
     pending: &[Pending],
     required: &[Id],
@@ -1374,7 +1409,7 @@ fn retry_documents(
         }
         save_bytes(
             &item.path,
-            item.id,
+            &history::member_dir(root, project, item.id)?,
             entry.prior_revision.unwrap_or_default(),
             &item.bytes,
             item.binary,
@@ -1536,7 +1571,13 @@ fn save_group(
     if paired || resume {
         let journal = root.join(".eda/save-all.intent");
         if journal.try_exists()? {
-            retry_documents(root, &journal, &pending, if resume { &[] } else { &pair })?;
+            retry_documents(
+                root,
+                &state.manifest,
+                &journal,
+                &pending,
+                if resume { &[] } else { &pair },
+            )?;
         }
     }
     if paired {
@@ -1651,7 +1692,7 @@ fn save_group(
                 }
                 save_bytes(
                     &item.path,
-                    item.id,
+                    &history::member_dir(root, &state.manifest, item.id)?,
                     entry.prior_revision.unwrap_or(0),
                     &item.bytes,
                     item.binary,
@@ -1709,7 +1750,7 @@ fn save_group(
     fs::remove_file(&intent_path)?;
     history::sync_parent(&intent_path)?;
     for item in pending {
-        history::prune_history(&item.path, item.id)?;
+        history::prune_in(&history::member_dir(root, &state.manifest, item.id)?)?;
     }
     Ok(())
 }
@@ -1750,8 +1791,9 @@ pub fn save_one(
             DocumentKind::ActiveBom | DocumentKind::OutputJob | DocumentKind::Drawing
         )
     });
-    save_bytes(&path, document_id, previous, &bytes, binary)?;
-    history::prune_history(&path, document_id)
+    let dir = history::member_dir(root, &state.manifest, document_id)?;
+    save_bytes(&path, &dir, previous, &bytes, binary)?;
+    history::prune_in(&dir)
 }
 
 /// Reconstruct the last pre-intent bytes in a new directory. The caller holds
@@ -1774,7 +1816,10 @@ pub fn recover_prior_copy(manifest: &Path, destination: &Path) -> Result<(), For
             return Err(FormatError::InterruptedSave("duplicate intent path".into()));
         }
     }
-    let prior = |path: &Path, relative: &str| -> Result<Vec<u8>, FormatError> {
+    let prior = |path: &Path,
+                 relative: &str,
+                 project: Option<&eda_model::Manifest>|
+     -> Result<Vec<u8>, FormatError> {
         let read = |p: &Path| -> Result<Vec<u8>, FormatError> {
             let actual = p.canonicalize()?;
             if !actual.starts_with(root) {
@@ -1794,7 +1839,12 @@ pub fn recover_prior_copy(manifest: &Path, destination: &Path) -> Result<(), For
                 return Ok(bytes);
             }
         }
-        for archived in history::retained_versions(path, entry.document_id)? {
+        let archives = if let Some(project) = project {
+            history::retained_in(&history::member_dir(root, project, entry.document_id)?)?
+        } else {
+            history::retained_versions(path, entry.document_id)?
+        };
+        for archived in archives {
             let bytes = read(&archived)?;
             if digest(&bytes) == *hash {
                 return Ok(bytes);
@@ -1804,7 +1854,7 @@ pub fn recover_prior_copy(manifest: &Path, destination: &Path) -> Result<(), For
             "missing verified prior bytes for {relative}"
         )))
     };
-    let old_manifest = prior(&manifest, name)?;
+    let old_manifest = prior(&manifest, name, None)?;
     let project = parse_project(
         std::str::from_utf8(&old_manifest)
             .map_err(|_| FormatError::Invalid("manifest UTF-8".into()))?,
@@ -1812,7 +1862,7 @@ pub fn recover_prior_copy(manifest: &Path, destination: &Path) -> Result<(), For
     let mut files = Vec::new();
     for doc in &project.documents {
         let path = document_path(root, doc, false)?;
-        files.push((&doc.path, prior(&path, &doc.path)?));
+        files.push((&doc.path, prior(&path, &doc.path, Some(&project))?));
     }
     // The destination must be new. Keep the source and its intent for inspection.
     fs::create_dir(destination)?;

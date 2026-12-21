@@ -14,6 +14,8 @@ use std::{
 use unicode_normalization::UnicodeNormalization;
 
 mod journal;
+mod save_as;
+pub use save_as::{Publication, fresh_destination};
 mod native;
 pub use journal::{pending, recover};
 pub use native::kind;
@@ -533,7 +535,7 @@ impl Engine {
             after.as_bytes(),
             (copies, generated),
             deletes,
-            || {
+            |_| {
                 for (path, stamp) in &checks {
                     ensure!(
                         &stamp_if_present(path)? == stamp,

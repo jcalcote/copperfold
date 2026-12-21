@@ -184,18 +184,22 @@ impl Disk {
         Ok(true)
     }
 
-    fn files(&self, path: &Path, engine: &eda_engine::Engine) -> crate::ipc::DesktopFiles {
-        use crate::ipc::{DesktopFiles, file_identity};
+    fn current(&self, path: &Path, saved: &eda_model::ProjectState) -> bool {
         let manifest = self.manifest.lock().unwrap();
         let members = self.members.lock().unwrap();
-        let current = manifest
+        manifest
             .as_ref()
             .is_some_and(|h| same_file::Handle::from_path(path).is_ok_and(|live| *h == live))
-            && vcs::fingerprint(path, engine.saved_snapshot())
-                .is_ok_and(|h| h == *self.stamp.lock().unwrap())
+            && vcs::fingerprint(path, saved).is_ok_and(|h| h == *self.stamp.lock().unwrap())
             && members.iter().all(|m| {
                 m.identity.as_deref() == same_file::Handle::from_path(&m.path).ok().as_ref()
-            });
+            })
+    }
+    fn files(&self, path: &Path, engine: &eda_engine::Engine) -> crate::ipc::DesktopFiles {
+        use crate::ipc::{DesktopFiles, file_identity};
+        let current = self.current(path, engine.saved_snapshot());
+        let manifest = self.manifest.lock().unwrap();
+        let members = self.members.lock().unwrap();
         DesktopFiles {
             current,
             manifest: manifest.as_ref().map(file_identity),
@@ -206,6 +210,49 @@ impl Disk {
         }
     }
 
+    fn adopt_snapshot(
+        &self,
+        manifest_path: &Path,
+        engine: &eda_engine::Engine,
+        leases: Vec<crate::lease::Lease>,
+        publication: eda_engine::commands::attachments::Publication,
+    ) -> anyhow::Result<()> {
+        // Fence first. Neither a failed lock transition nor a foreign edit can
+        // authorize a retry against the old membership or a fresh disk sample.
+        self.stamp.lock().unwrap().clear();
+        let mut held = self.members.lock().unwrap().clone();
+        for lease in leases {
+            held.push(lease.into_member()?);
+        }
+        let saved = engine.saved_snapshot();
+        let mut next = Vec::new();
+        for d in &saved.manifest.documents {
+            let path = manifest_path.with_file_name(&d.path);
+            let lease = held
+                .iter()
+                .find(|l| l.path == crate::lease::normalized(&path))
+                .ok_or_else(|| anyhow::anyhow!("Missing reservation for {}", path.display()))?;
+            anyhow::ensure!(
+                lease.identity.as_deref() == Some(&same_file::Handle::from_path(&path)?),
+                "Changed file · {}",
+                path.display()
+            );
+            next.push(lease.clone());
+        }
+        anyhow::ensure!(
+            same_file::Handle::from_path(manifest_path)? == publication.parent
+                && vcs::fingerprint(manifest_path, saved)? == publication.stamp,
+            "Published files changed before adoption"
+        );
+        *self.manifest.lock().unwrap() = Some(publication.parent);
+        *self.members.lock().unwrap() = next;
+        *self.stamp.lock().unwrap() = publication.stamp;
+        if !self.current(manifest_path, saved) {
+            self.stamp.lock().unwrap().clear();
+            anyhow::bail!("Published files changed during adoption");
+        }
+        Ok(())
+    }
     fn published(&self, path: &Path, engine: &eda_engine::Engine) {
         *self.manifest.lock().unwrap() = same_file::Handle::from_path(path).ok();
         // Acquire before retiring the previous set. Atomic replacements
@@ -330,6 +377,22 @@ fn dispatch(
             revision,
             engine.save_dependencies(documents),
         );
+    }
+    if let Operation::SaveSnapshot {
+        document_id,
+        destination,
+        copy: false,
+        expected_revision,
+    } = &request.operation
+        && engine.saved_snapshot().manifest.documents.iter().any(|d| {
+            d.id == *document_id
+                && manifest_path.with_file_name(&d.path).as_os_str() == destination.as_os_str()
+        })
+    {
+        request.operation = Operation::SaveCurrent {
+            expected_revision: Some(*expected_revision),
+            document_id: Some(*document_id),
+        };
     }
     if let Operation::SaveCurrent {
         expected_revision,
@@ -491,6 +554,7 @@ fn dispatch(
                 kind: ActiveBom,
                 ..
             }
+            | Operation::SaveSnapshot { .. }
             | Operation::SaveDrawingAs { .. }
             | Operation::SaveDocumentAs { .. }
             | Operation::RenameDocument { .. }
@@ -766,6 +830,90 @@ fn dispatch(
             "Project files changed on disk. Preserve your edits and compare in History & Version Control before saving.",
         );
     }
+    let snapshot = match &request.operation {
+        Operation::SaveSnapshot {
+            document_id,
+            destination,
+            copy,
+            expected_revision,
+        } => Some((
+            *document_id,
+            Ok(destination.clone()),
+            *copy,
+            *expected_revision,
+        )),
+        Operation::SaveDocumentAs {
+            document_id,
+            stem,
+            expected_revision,
+        }
+        | Operation::SaveDrawingAs {
+            document_id,
+            stem,
+            expected_revision,
+        } => Some((
+            *document_id,
+            engine.member_destination(manifest_path, *document_id, stem),
+            false,
+            *expected_revision,
+        )),
+        _ => None,
+    };
+    if let Some((id, path, copy, expected)) = snapshot {
+        if expected != revision {
+            return Response::error(
+                request.request_id,
+                revision,
+                "StaleRevision",
+                "Project changed. Reopen Save As.",
+            );
+        }
+        let result = (|| -> anyhow::Result<()> {
+            let path = path?;
+            let mut leases = vec![];
+            let saved = engine.saved_snapshot().clone();
+            let publication = engine.publish_snapshot(
+                manifest_path,
+                id,
+                &path,
+                copy,
+                |target, stage| {
+                    let writer = crate::lease::Lease::acquire(target, true)?;
+                    anyhow::ensure!(writer.identity.is_none(), "Destination appeared");
+                    leases.push(writer.saved(stage)?);
+                    Ok(())
+                },
+                || {
+                    anyhow::ensure!(
+                        disk.current(manifest_path, &saved),
+                        "Project files changed during save"
+                    );
+                    Ok(())
+                },
+            )?;
+            if let Some(publication) = publication {
+                let adopt = disk.adopt_snapshot(manifest_path, &engine, leases, publication);
+                if let Err(e) = adopt {
+                    disk.stamp.lock().unwrap().clear();
+                    anyhow::bail!(
+                        "Published {} and {}. Preserve both files and reopen before saving. {e:#}",
+                        path.display(),
+                        manifest_path.display()
+                    )
+                }
+            }
+            Ok(())
+        })();
+        return match result {
+            Ok(()) => Response::ok(request.request_id, engine.revision(), serde_json::json!({})),
+            Err(e) => Response::error(
+                request.request_id,
+                engine.revision(),
+                "SaveFailed",
+                format!("{e:#}"),
+            ),
+        };
+    }
     let mut response = dispatch_editor(&mut engine, manifest_path, request, resume);
     if reviewed
         && response.error_code.as_deref() == Some("SaveFailed")
@@ -886,9 +1034,7 @@ fn dispatch_editor(
     let library_dirty =
         |id: &eda_model::Id| libraries.contains(id) && engine.dirty_documents().contains(id);
     let unsafe_choice = match &request.operation {
-        Operation::SaveDocument { document_id } | Operation::SaveDocumentAs { document_id, .. } => {
-            libraries.contains(document_id)
-        }
+        Operation::SaveDocument { document_id } => libraries.contains(document_id),
         Operation::PrepareClose { save, discard, .. }
         | Operation::ResolveDocuments { save, discard, .. }
         | Operation::SaveNamed { save, discard, .. } => {
@@ -917,14 +1063,6 @@ fn dispatch_editor(
     if !engine.pending().is_empty() {
         let mut names = Default::default();
         let choices = match &request.operation {
-            Operation::SaveDrawingAs { .. } | Operation::SaveDocumentAs { .. } => {
-                return Response::error(
-                    request.request_id,
-                    revision,
-                    "NameRequired",
-                    "Save new documents before Save As.",
-                );
-            }
             Operation::SaveAll => {
                 Some((engine.dirty_documents().iter().copied().collect(), vec![]))
             }
@@ -1402,33 +1540,9 @@ fn dispatch_editor(
             }
             Response::ok(request.request_id, engine.revision(), true)
         }
-        Operation::SaveDrawingAs {
-            document_id,
-            stem,
-            expected_revision,
-        }
-        | Operation::SaveDocumentAs {
-            document_id,
-            stem,
-            expected_revision,
-        } => {
-            if revision != expected_revision {
-                return Response::error(
-                    request.request_id,
-                    revision,
-                    "StaleRevision",
-                    "Project changed. Reopen Save As.",
-                );
-            }
-            match engine.save_document_as(manifest_path, document_id, &stem) {
-                Ok(()) => {
-                    Response::ok(request.request_id, engine.revision(), serde_json::json!({}))
-                }
-                Err(e) => {
-                    Response::error(request.request_id, revision, "SaveFailed", e.to_string())
-                }
-            }
-        }
+        Operation::SaveSnapshot { .. }
+        | Operation::SaveDrawingAs { .. }
+        | Operation::SaveDocumentAs { .. } => unreachable!("handled with disk reservations"),
         Operation::AddBom {
             expected_revision,
             name,
@@ -1651,11 +1765,13 @@ fn verified_prior(manifest: &Path, saved: &eda_model::ProjectState) -> Option<St
             let prior = e.prior_hash.as_ref()?;
             let actual = digest(&bytes);
             if actual == e.target_hash {
-                bytes = eda_format::history::retained_versions(&path, e.document_id)
-                    .ok()?
-                    .into_iter()
-                    .filter_map(|p| fs::read(p).ok())
-                    .find(|v| &digest(v) == prior)?;
+                bytes = eda_format::history::retained_in(
+                    &eda_format::history::member_dir(root, &saved.manifest, e.document_id).ok()?,
+                )
+                .ok()?
+                .into_iter()
+                .filter_map(|p| fs::read(p).ok())
+                .find(|v| &digest(v) == prior)?;
             } else if &actual != prior {
                 return None;
             }
@@ -1665,4 +1781,71 @@ fn verified_prior(manifest: &Path, saved: &eda_model::ProjectState) -> Option<St
         hash.update(bytes);
     }
     Some(format!("{:x}", hash.finalize()))
+}
+
+#[cfg(test)]
+#[test]
+fn failed_snapshot_adoption_does_not_rebase_onto_a_changed_destination() -> anyhow::Result<()> {
+    use crate::lease::Lease;
+    use std::fs;
+    for changed in ["target", "manifest", "peer"] {
+        for replace in [true, false] {
+            let root = std::env::temp_dir().join(format!("adopt-{}", eda_model::Id::new_v4()));
+            let path = root.join("A.edaproj");
+            let mut e = eda_engine::Engine::new(eda_engine::fixture::power_io());
+            eda_format::project_io::save_all(&path, e.snapshot())?;
+            let disk = Disk {
+                interrupted: Mutex::new(None),
+                manifest: Mutex::new(None),
+                stamp: Mutex::new(String::new()),
+                members: Default::default(),
+            };
+            disk.published(&path, &e);
+            assert!(disk.files(&path, &e).current);
+            let mut leases = vec![];
+            let target = root.join("Board.edapcb");
+            let publication = e.publish_snapshot(
+                &path,
+                e.snapshot().pcb.id,
+                &target,
+                false,
+                |name, stage| {
+                    leases.push(Lease::acquire(name, true)?.saved(stage)?);
+                    Ok(())
+                },
+                || Ok(()),
+            )?;
+            let subject = match changed {
+                "manifest" => path.clone(),
+                "peer" => path.with_file_name(
+                    &e.snapshot()
+                        .manifest
+                        .documents
+                        .iter()
+                        .find(|d| d.id == e.snapshot().schematic.id)
+                        .unwrap()
+                        .path,
+                ),
+                _ => target.clone(),
+            };
+            let bytes = if replace {
+                fs::rename(&subject, root.join("prior"))?;
+                fs::read(root.join("prior"))?
+            } else {
+                b"foreign".to_vec()
+            };
+            fs::write(&subject, &bytes)?;
+            assert!(
+                disk.adopt_snapshot(&path, &e, leases, publication.unwrap())
+                    .is_err(),
+                "{changed} {replace}"
+            );
+            assert!(!disk.files(&path, &e).current);
+            assert!(disk.stamp.lock().unwrap().is_empty());
+            assert_eq!(fs::read(subject)?, bytes);
+            drop(disk);
+            fs::remove_dir_all(root)?;
+        }
+    }
+    Ok(())
 }

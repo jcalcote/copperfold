@@ -158,6 +158,12 @@ pub enum Operation {
     SaveDependencies {
         documents: Vec<Id>,
     },
+    SaveSnapshot {
+        document_id: Id,
+        destination: PathBuf,
+        copy: bool,
+        expected_revision: ProjectRevision,
+    },
     SaveDrawingAs {
         document_id: Id,
         stem: String,

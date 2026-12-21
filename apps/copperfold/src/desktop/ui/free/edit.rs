@@ -438,6 +438,7 @@ impl Draft {
                     !p.try_exists()? && !p.is_symlink(),
                     "Destination exists · choose an unused name"
                 );
+                eda_engine::commands::attachments::fresh_destination(p)?;
                 let l = Lease::acquire(p, true)?;
                 ensure!(
                     l.identity.is_none(),
@@ -796,7 +797,62 @@ impl Snapshot {
     pub(super) fn dirty(&self) -> bool {
         self.draft.as_ref().is_some_and(Draft::dirty)
     }
+    fn publish_settings(&mut self, path: &Path, copy: bool) -> Result<()> {
+        let check = || -> Result<Vec<u8>> {
+            let bytes = fs::read(&self.lease.path)?;
+            ensure!(
+                Some(Sha256::digest(&bytes).into()) == self.settings_digest
+                    && Handle::from_path(&self.lease.path).ok().as_ref()
+                        == self.lease.identity.as_deref(),
+                "Source changed. Reopen before saving."
+            );
+            Ok(bytes)
+        };
+        let bytes = check()?;
+        if !copy && path == self.lease.path {
+            return Ok(());
+        }
+        ensure!(
+            path.extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case(TYPES[self.kind].0)),
+            "Keep the native extension"
+        );
+        eda_engine::commands::attachments::fresh_destination(path)?;
+        let target = Lease::acquire(path, true)?;
+        ensure!(target.identity.is_none(), "Choose a fresh filename");
+        let parent = path.parent().unwrap();
+        let mut stage = tempfile::NamedTempFile::new_in(parent)?;
+        stage.write_all(&bytes)?;
+        stage.as_file().sync_all()?;
+        let next = target.saved(stage.path())?;
+        check()?;
+        stage.persist_noclobber(path)?;
+        #[cfg(unix)]
+        fs::File::open(parent)?.sync_all().with_context(|| {
+            format!(
+                "Published {}. Verify durability before retrying.",
+                path.display()
+            )
+        })?;
+        ensure!(
+            next.identity.as_deref() == Some(&Handle::from_path(path)?) && fs::read(path)? == bytes,
+            "Destination changed · verify {}",
+            path.display()
+        );
+        if !copy {
+            self.lease = next;
+        }
+        Ok(())
+    }
     fn execute(&mut self, action: Action) -> Result<bool> {
+        if self.draft.is_none() && matches!(action, As | Copy) {
+            let Some(path) = choose(self.kind, self.lease.path.parent().unwrap(), action == Copy)?
+            else {
+                return Ok(false);
+            };
+            self.publish_settings(&path, action == Copy)?;
+            return Ok(true);
+        }
         let Some(draft) = &mut self.draft else {
             anyhow::bail!("Inspection only · open the project")
         };
@@ -815,30 +871,14 @@ impl Snapshot {
         let dest = if action == Save && !draft.unsaved {
             None
         } else {
-            let (ext, name) = TYPES[self.kind];
-            let Some(mut p) = rfd::FileDialog::new()
-                .set_title(if action == Copy {
-                    "Save Copy As"
-                } else {
-                    "Save As"
-                })
-                .set_directory(if draft.unsaved {
-                    startup::default_parent()
-                } else {
-                    self.lease.path.parent().unwrap().into()
-                })
-                .add_filter(name, &[ext])
-                .save_file()
-            else {
+            let parent = if draft.unsaved {
+                startup::default_parent()
+            } else {
+                self.lease.path.parent().unwrap().into()
+            };
+            let Some(p) = choose(self.kind, &parent, action == Copy)? else {
                 return Ok(false);
             };
-            if p.extension().is_none() {
-                p.set_extension(ext);
-            }
-            ensure!(
-                p.extension().is_some_and(|x| x.eq_ignore_ascii_case(ext)),
-                "Choose a .{ext} file"
-            );
             Some(p)
         };
         draft.publish(&mut self.lease, dest.as_deref(), action == Copy)?;
@@ -857,9 +897,33 @@ impl Snapshot {
     }
 }
 
-pub(in crate::desktop::ui) fn save_menu(ui: &mut egui::Ui) -> Option<Action> {
+fn choose(kind: usize, parent: &Path, copy: bool) -> Result<Option<PathBuf>> {
+    let (ext, name) = TYPES[kind];
+    let Some(mut path) = rfd::FileDialog::new()
+        .set_title(if copy { "Save Copy As" } else { "Save As" })
+        .set_directory(parent)
+        .add_filter(name, &[ext])
+        .save_file()
+    else {
+        return Ok(None);
+    };
+    if path.extension().is_none() {
+        path.set_extension(ext);
+    }
+    ensure!(
+        path.extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case(ext)),
+        "Choose a .{ext} file"
+    );
+    if (copy || kind >= 4) && !super::super::documents::confirm_copy(&path, kind, false) {
+        return Ok(None);
+    }
+    Ok(Some(path))
+}
+
+pub(in crate::desktop::ui) fn save_menu(ui: &mut egui::Ui, editable: bool) -> Option<Action> {
     for (name, action) in [("Save", Save), ("Save As…", As), ("Save Copy As…", Copy)] {
-        if ui.button(name).clicked() {
+        if (editable || action != Save) && ui.button(name).clicked() {
             ui.close();
             return Some(action);
         }
@@ -882,7 +946,21 @@ impl Files {
     pub(in crate::desktop::ui) fn design(&self, id: Id) -> bool {
         self.tabs.iter().any(|s| s.key == id && s.draft.is_some())
     }
+    pub(in crate::desktop::ui) fn gesture(&self) -> bool {
+        self.tabs.iter().any(|s| {
+            s.draft
+                .as_ref()
+                .is_some_and(|d| d.pickup.is_some() || d.placing.is_some())
+                || matches!(&s.data,Content::Library(l) if l.busy())
+        })
+    }
     pub(in crate::desktop::ui) fn execute(&mut self, id: Id, action: Action) -> bool {
+        if matches!(action, As | Copy) && self.gesture() {
+            rfd::MessageDialog::new()
+                .set_description("Finish or cancel the current command before saving.")
+                .show();
+            return false;
+        }
         let Some(s) = self.tabs.iter_mut().find(|s| s.key == id) else {
             return false;
         };
@@ -991,8 +1069,8 @@ impl Files {
         }
     }
     pub(super) fn file_menu(&mut self, ui: &mut egui::Ui, mixed: bool) {
-        if self.active.is_some_and(|id| self.design(id))
-            && let Some(a) = save_menu(ui)
+        if let Some(id) = self.active
+            && let Some(a) = save_menu(ui, self.design(id))
         {
             self.active_action(a)
         }
@@ -1033,7 +1111,11 @@ impl DesktopApp {
     pub(in crate::desktop::ui) fn free_action(&mut self, id: Id, a: Action) {
         // Both context menus can target an inactive tab. Save As must be
         // able to select its replacement before the picker can publish it.
-        if a == As && !self.can_activate_free() {
+        if matches!(a, As | Copy) && self.snapshot_busy() {
+            self.open_feedback("Finish or cancel the current command before saving.".into());
+            return;
+        }
+        if matches!(a, As | Copy) && !self.can_activate_free() {
             return;
         }
         if self.free.execute(id, a) && a == As {

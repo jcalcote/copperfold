@@ -221,6 +221,7 @@ impl Snapshot {
                             !doc.id.is_nil() && doc.id == drawing.id && !drawing.sheets.is_empty(),
                             "Invalid drawing definition"
                         );
+                        drawing.check()?;
                         writeln!(
                             text,
                             "{}   {}   {}\nSource   {}",
@@ -853,9 +854,7 @@ impl Files {
                                     }
                                 });
                             }
-                            if s.draft.is_some()
-                                && let Some(a) = save_menu(ui)
-                            {
+                            if let Some(a) = save_menu(ui, s.draft.is_some()) {
                                 action = Tree::Save(s.key, a);
                             }
                             if ui.button("Open").clicked() {
@@ -1589,8 +1588,7 @@ impl Files {
                                         self.close_matching(nav, prefs, Some(self.kind(id)));
                                         ui.close();
                                     }
-                                    if self.design(id)
-                                        && let Some(a) = save_menu(ui)
+                                    if let Some(a) = save_menu(ui, self.design(id))
                                         && self.execute(id, a)
                                         && a == Action::As
                                     {

@@ -459,3 +459,63 @@ fn standalone_save_all_reports_cancellation_without_publishing_membership() -> R
     assert_eq!(fs::read(&group)?, original);
     Ok(())
 }
+
+#[test]
+fn inspection_snapshots_are_lossless_independent_and_stale_checked() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let source = dir.path().join("source");
+    let project = source.join("Board.edaproj");
+    let mut engine = eda_engine::Engine::new(fixture());
+    eda_format::project_io::save_all(&project, engine.snapshot())?;
+    engine.add_bom(&project, "Parts", Default::default())?;
+    let drawing = eda_engine::publishing::Drawing::new(engine.snapshot(), "Sheet");
+    let book = eda_engine::publishing::Book {
+        documents: vec![drawing.clone()],
+        ..Default::default()
+    };
+    engine.execute(
+        engine.revision(),
+        eda_engine::Command::SetDocumentation {
+            book: serde_json::json!(book),
+        },
+    )?;
+    engine.save_drawing_as(&project, drawing.id, "Assembly")?;
+    let mut count = 0;
+    for doc in &engine.snapshot().manifest.documents {
+        let mut tab = Snapshot::read(&source.join(&doc.path))?;
+        if tab.kind < 4 {
+            continue;
+        }
+        count += 1;
+        let id = tab.key;
+        let original = tab.lease.path.clone();
+        let bytes = fs::read(&original)?;
+        let copy = dir.path().join(format!("copy-{}", doc.path));
+        let next = dir.path().join(&doc.path);
+        assert!(tab.publish_settings(&original, true).is_err());
+        tab.publish_settings(&copy, true)?;
+        assert_eq!(tab.lease.path, original);
+        assert!(tab.publish_settings(&copy, false).is_err());
+        tab.publish_settings(&next, false)?;
+        assert_eq!(tab.key, id);
+        assert!(tab.draft.is_none() && !tab.dirty());
+        assert_eq!(tab.lease.path, next.canonicalize()?);
+        assert_eq!(fs::read(&original)?, bytes);
+        assert_eq!(fs::read(&next)?, bytes);
+        assert_eq!(fs::read(&copy)?, bytes);
+        fs::write(&next, b"foreign")?;
+        assert!(
+            tab.publish_settings(&dir.path().join(format!("bad-{}", doc.path)), true)
+                .is_err()
+        );
+    }
+    assert_eq!(count, 3);
+    fs::remove_dir_all(source)?;
+    for doc in &engine.snapshot().manifest.documents {
+        let copy = dir.path().join(format!("copy-{}", doc.path));
+        if copy.exists() {
+            assert!(Snapshot::read(&copy)?.draft.is_none());
+        }
+    }
+    Ok(())
+}

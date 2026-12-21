@@ -11,6 +11,7 @@ pub(super) mod saved;
 pub(super) use review::{Review, Scope};
 #[derive(Default)]
 pub(super) struct Group {
+    pub snapshot: Option<(Tab, bool)>,
     pub replacement: Option<saved::Replacement>,
     pub ready: bool,
     pub template: bool,
@@ -283,8 +284,16 @@ impl DesktopApp {
     }
 
     pub(super) fn dispatch_group(&mut self, ctx: &egui::Context) {
+        let mut snapshot = self
+            .group
+            .snapshot
+            .take()
+            .map(|(tab, copy)| (self.session(), tab, copy));
         let mut close = self.group.close.take();
         for (&id, a) in &mut self.group.parked {
+            if let Some((tab, copy)) = a.group.snapshot.take() {
+                snapshot = Some((id, tab, copy));
+            }
             if a.group.raise.take().is_some() {
                 self.group.raise = Some(id);
             }
@@ -304,6 +313,9 @@ impl DesktopApp {
             if a.documents.nav.has_progress() {
                 self.documents.nav.take_progress(&mut a.documents.nav, id);
             }
+        }
+        if let Some((id, tab, copy)) = snapshot {
+            self.run_snapshot(id, tab, copy);
         }
         if let Some(scope) = close {
             self.begin_group_review(ctx, scope);

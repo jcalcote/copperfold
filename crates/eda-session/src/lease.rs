@@ -188,6 +188,16 @@ impl Lease {
             identity: Some(Arc::new(h)),
         })
     }
+    /// The project owner keeps shared reservations, which exclude free
+    /// writers while permitting another inspection of the saved document.
+    pub(crate) fn into_member(self) -> Result<Self> {
+        for guard in &self._locks {
+            #[cfg(windows)]
+            guard.0.unlock()?;
+            guard.0.try_lock_shared()?;
+        }
+        Ok(self)
+    }
     pub fn matches(&self, path: &Path) -> bool {
         self.path == normalized(path)
             || self
