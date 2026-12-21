@@ -2,6 +2,7 @@ use super::*;
 #[derive(Clone, Copy, PartialEq)]
 pub(in crate::desktop::ui) enum Scope {
     Save,
+    BeforeCopy(Id),
     Selection(Id, bool),
     Linked(Id, Id),
     Exit,
@@ -17,7 +18,8 @@ use std::collections::BTreeMap;
 impl Scope {
     fn includes(self, id: Id) -> bool {
         match self {
-            Self::Selection(x, _)
+            Self::BeforeCopy(x)
+            | Self::Selection(x, _)
             | Self::Linked(x, _)
             | Self::Project(x)
             | Self::Documents(Some(x)) => id == x,
@@ -27,7 +29,7 @@ impl Scope {
     fn saving(self) -> bool {
         matches!(
             self,
-            Self::Save | Self::Selection(_, true) | Self::Linked(..)
+            Self::Save | Self::BeforeCopy(_) | Self::Selection(_, true) | Self::Linked(..)
         )
     }
     fn closes(self) -> bool {
@@ -39,7 +41,7 @@ impl Scope {
     fn view(self, app: &DesktopApp, v: EditorView) -> bool {
         match self {
             Self::Selection(..) => !matches!(v, Free(_)) && app.group.targets.contains(&v),
-            Self::Linked(..) => false,
+            Self::Linked(..) | Self::BeforeCopy(_) => false,
             Self::Same(kind) => app.editor_kind(v) == kind,
             Self::Replace | Self::Documents(Some(_)) | Self::Project(_) => !matches!(v, Free(_)),
             _ => true,
@@ -206,7 +208,7 @@ impl Review {
             .chain(&mut self.free)
             .chain(&mut self.group)
     }
-    fn apply(&mut self, a: &mut DesktopApp, ctx: &egui::Context) -> Result<()> {
+    pub(super) fn apply(&mut self, a: &mut DesktopApp, ctx: &egui::Context) -> Result<()> {
         for owner in &self.owners {
             let app = a
                 .owner_mut(owner.revision.session_id)
@@ -228,7 +230,7 @@ impl Review {
             let app = a.owner_mut(owner.revision.session_id).unwrap();
             owner.prepare(app).with_context(|| owner.title.clone())?;
         }
-        if self.scope == Scope::Save || self.scope.closes() {
+        if matches!(self.scope, Scope::Save | Scope::BeforeCopy(_)) || self.scope.closes() {
             for owner in &self.owners {
                 let app = a.owner_mut(owner.revision.session_id).unwrap();
                 ensure!(
@@ -442,7 +444,7 @@ impl Owner {
                 .filter(|id| a.documents.dirty.contains(id))
                 .collect()
         };
-        let selected = if scope.closes() || scope == Scope::Save {
+        let selected = if scope.closes() || matches!(scope, Scope::Save | Scope::BeforeCopy(_)) {
             a.documents.dirty.iter().copied().collect()
         } else {
             a.dependencies(targets, revision)?
@@ -794,6 +796,8 @@ impl DesktopApp {
             }
         } else if !review.scope.closes() && !review.disconnected.is_empty() {
             self.open_feedback(format!("Skipped disconnected project views: {}. Close those projects and reopen to reconnect.",review.disconnected.iter().map(|(_,p)|p.as_str()).collect::<Vec<_>>().join(", ")));
+        } else if let Scope::BeforeCopy(id) = review.scope {
+            self.preview_copy(id, review.owners[0].revision);
         } else if review.scope.saving() {
             self.status = format!(
                 "Saved {}",
@@ -1100,6 +1104,9 @@ impl Review {
                 .show(ui, |ui| {
                     ui.colored_label(ui.visuals().error_fg_color, &self.error);
                 });
+        }
+        if matches!(self.scope, Scope::BeforeCopy(_)) {
+            ui.label("Save Project As requires saving these changes to the original. Cancelling the copy later keeps these saves.");
         }
         ui.label("Linked files outside the selection are included.");
         if self.choices().any(|r| r.name.is_some()) {

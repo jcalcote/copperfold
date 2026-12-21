@@ -113,3 +113,4 @@ Each dated ADR records a decision, its reason, consequences, and the specificati
 | [0107](0107-project-transfers.md) | Keep transferred sources and acquired logical definitions independent. |
 | [0108](0108-save-review.md) | Review linked changes before saving or closing. |
 | [0109](0109-member-copy.md) | Replace a document link or save an independent copy. |
+| [0110](0110-save-project-as.md) | Open an independent project copy while retaining other live owners and group edits. |

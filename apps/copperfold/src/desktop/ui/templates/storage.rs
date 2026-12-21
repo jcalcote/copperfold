@@ -68,7 +68,7 @@ impl Snapshot {
         *budget -= size;
         Ok(Self { handle, bytes })
     }
-    pub(super) fn fingerprint(&self) -> Result<String> {
+    pub(in crate::desktop::ui) fn fingerprint(&self) -> Result<String> {
         use sha2::{Digest, Sha256};
         use std::hash::{Hash, Hasher};
         let mut key = std::hash::DefaultHasher::new();
@@ -327,9 +327,9 @@ pub(super) fn delete(entries: &[Entry], check: impl Fn() -> Result<()>) -> Resul
     Ok(())
 }
 
-fn attachment(s: &str) -> bool {
+fn sensitive(s: &str) -> bool {
     let s = s.to_lowercase();
-    ![
+    [
         "credential",
         "secret",
         "passwd",
@@ -346,9 +346,28 @@ fn attachment(s: &str) -> bool {
         "keychain",
         "cookies",
         "access_key",
+        "id_ed25519",
+        "id_ecdsa",
+        "id_dsa",
+        "netrc",
     ]
     .iter()
     .any(|v| s.contains(v))
+        || matches!(
+            s.rsplit_once('.').map(|(_, x)| x),
+            Some("pem" | "p12" | "pfx" | "key" | "jks" | "kdbx" | "keystore" | "env")
+        )
+}
+fn check_support(name: &str) -> Result<()> {
+    ensure!(
+        !sensitive(name),
+        "Possible credential file · {name}. Remove this attachment or Copy Files reference from the project before using Save Project As."
+    );
+    Ok(())
+}
+fn attachment(s: &str) -> bool {
+    let s = s.to_lowercase();
+    !sensitive(&s)
         && !s.split('/').any(excluded)
         && matches!(
             s.rsplit_once('.').map(|(_, x)| x),
@@ -424,12 +443,13 @@ fn check_ownership(manifest: &Path, path: &Path, depth: usize, count: &mut usize
 
 pub struct Preview {
     pub entry: Entry,
-    pub(super) state: ProjectState,
+    pub(in crate::desktop::ui) state: ProjectState,
     files: BTreeMap<String, Snapshot>,
     pub optional: BTreeSet<String>,
     pub selected: BTreeSet<String>,
     pub omitted: Vec<String>,
     inventory: BTreeSet<PathBuf>,
+    directories: BTreeMap<PathBuf, Handle>,
 }
 fn relative(root: &Path, p: &Path) -> Result<String> {
     Ok(p.strip_prefix(root)?
@@ -439,10 +459,16 @@ fn relative(root: &Path, p: &Path) -> Result<String> {
 }
 impl Preview {
     pub fn load(entry: Entry) -> Result<Self> {
+        Self::read(entry, false)
+    }
+    pub(in crate::desktop::ui) fn live(path: &Path) -> Result<Self> {
+        Self::read(Entry::read(path.into(), &mut { MAX_BYTES })?, true)
+    }
+    fn read(entry: Entry, live: bool) -> Result<Self> {
         entry.verify()?;
         let root = entry.root();
         // Preview must not create lock files in an untouched template.
-        let _lock = if root.join(".eda/owner.lock").try_exists()? {
+        let _lock = if !live && root.join(".eda/owner.lock").try_exists()? {
             Some(entry.lock()?)
         } else {
             None
@@ -450,11 +476,16 @@ impl Preview {
         let tree = Tree::complete(root)?;
         let manifest = manifest::parse_project(std::str::from_utf8(&entry.manifest.bytes)?)?;
         let mut required: BTreeSet<_> = manifest.documents.iter().map(|d| d.path.clone()).collect();
+        if live {
+            for n in manifest.attachments.values() {
+                check_support(n)?;
+            }
+        }
         required.extend(
             manifest
                 .attachments
                 .values()
-                .filter(|p| root.join(p).exists())
+                .filter(|p| live || root.join(p).exists())
                 .cloned(),
         );
         let mut budget = MAX_BYTES;
@@ -464,9 +495,17 @@ impl Preview {
             .iter()
             .map(|p| relative(root, p))
             .collect::<Result<BTreeSet<_>>>()?;
+        if live {
+            for setup in fs::read_dir(root)? {
+                let p = setup?.path();
+                if p.extension().is_some_and(|x| x == "edasim") {
+                    required.insert(relative(root, &p)?);
+                }
+            }
+        }
         for path in &required {
             ensure!(
-                listed.contains(path),
+                listed.contains(path) && root.join(path) != entry.path,
                 "Missing, excluded or linked document · {path}"
             );
             files.insert(path.clone(), Snapshot::read(&root.join(path), &mut budget)?);
@@ -482,8 +521,14 @@ impl Preview {
         }
         for (profile, _) in release::jobs(&state) {
             for n in profile.copies {
+                if live
+                    && root.join(&n) != entry.path
+                    && !manifest.documents.iter().any(|d| d.path == n)
+                {
+                    check_support(&n)?;
+                }
                 ensure!(
-                    listed.contains(&n) && (required.contains(&n) || attachment(&n)),
+                    listed.contains(&n) && (required.contains(&n) || live || attachment(&n)),
                     "Missing or unsafe Copy Files dependency · {n}"
                 );
                 required.insert(n);
@@ -500,7 +545,7 @@ impl Preview {
                 continue;
             }
             if !required.contains(&n) {
-                if !attachment(&n) {
+                if live || !attachment(&n) {
                     omitted.push(n);
                     continue;
                 }
@@ -520,7 +565,35 @@ impl Preview {
                 .filter(|(n, _)| n.ends_with(".edasim"))
                 .map(|(n, s)| (n.as_str(), s.bytes.as_slice())),
         )?;
+        let mut directories = BTreeMap::new();
+        if live {
+            for file in files
+                .keys()
+                .map(|n| root.join(n))
+                .chain([entry.path.clone()])
+            {
+                for dir in file.ancestors().skip(1) {
+                    if directories.contains_key(dir) {
+                        break;
+                    }
+                    if dir != root {
+                        for marker in [".git", ".hg", ".svn"] {
+                            ensure!(
+                                !dir.join(marker).try_exists()?,
+                                "Nested repository · {}",
+                                dir.display()
+                            );
+                        }
+                    }
+                    directories.insert(dir.into(), Handle::from_path(dir)?);
+                    if dir == root {
+                        break;
+                    }
+                }
+            }
+        }
         let preview = Self {
+            directories,
             inventory: tree.files.into_iter().collect(),
             entry,
             state,
@@ -535,14 +608,35 @@ impl Preview {
     pub fn parameters(&self) -> Result<Vec<Parameter>> {
         self.state.manifest.parameters().map_err(anyhow::Error::msg)
     }
-    fn verify(&self) -> Result<()> {
+    pub(in crate::desktop::ui) fn verify(&self) -> Result<()> {
         self.entry.verify()?;
+        for (dir, id) in &self.directories {
+            ensure!(
+                Handle::from_path(dir)? == *id,
+                "Folder changed · {}",
+                dir.display()
+            );
+        }
+        let tree = Tree::complete(self.entry.root())?;
+        if !self.directories.is_empty() {
+            let skipped = tree
+                .skipped
+                .iter()
+                .map(|p| relative(self.entry.root(), p))
+                .collect::<Result<BTreeSet<_>>>()?;
+            ensure!(
+                skipped
+                    == self
+                        .omitted
+                        .iter()
+                        .filter(|n| !self.inventory.contains(&self.entry.root().join(n)))
+                        .cloned()
+                        .collect(),
+                "Exclusions changed. Review again."
+            );
+        }
         ensure!(
-            Tree::complete(self.entry.root())?
-                .files
-                .into_iter()
-                .collect::<BTreeSet<_>>()
-                == self.inventory,
+            tree.files.into_iter().collect::<BTreeSet<_>>() == self.inventory,
             "Source inventory changed. Refresh and review again."
         );
         for (n, s) in &self.files {
@@ -645,6 +739,58 @@ impl Preview {
         let _lock = self.entry.lock()?;
         self.verify()?;
         let names = self.targets(overrides.map(|(name, _)| name));
+        self.publish(
+            path,
+            names,
+            overrides.map(|(name, p)| (name, Some(p))),
+            mode,
+            before_publish,
+        )
+    }
+    pub(in crate::desktop::ui) fn live_names(
+        &self,
+        name: &str,
+    ) -> Result<BTreeMap<String, String>> {
+        let mut names = self.targets(None);
+        let default = relative(self.entry.root(), &self.entry.path.with_extension("edasim"))?;
+        let new = format!("{name}.edasim");
+        if new != default {
+            ensure!(
+                !names
+                    .keys()
+                    .any(|n| n.eq_ignore_ascii_case(&new) && n != &default),
+                "Secondary setup would become the default · {new}"
+            );
+        }
+        if let Some(to) = names.get_mut(&default) {
+            *to = new;
+        }
+        Ok(names)
+    }
+    pub(in crate::desktop::ui) fn publish_live(
+        &self,
+        path: &Path,
+        name: &str,
+        before_publish: impl FnOnce(&Path) -> Result<()>,
+    ) -> Result<()> {
+        ensure!(!self.directories.is_empty(), "Expected live source");
+        self.verify()?;
+        self.publish(
+            path,
+            self.live_names(name)?,
+            Some((name, None)),
+            None,
+            before_publish,
+        )
+    }
+    fn publish(
+        &self,
+        path: &Path,
+        names: BTreeMap<String, String>,
+        overrides: Option<(&str, Option<&[Parameter]>)>,
+        mode: Option<bool>,
+        before_publish: impl FnOnce(&Path) -> Result<()>,
+    ) -> Result<()> {
         self.destination(path, &names)?;
         let mut state = self.state.clone();
         if let Some(managed) = mode {
@@ -682,10 +828,16 @@ impl Preview {
         state.manifest.id = Id::new_v4();
         if let Some((name, parameters)) = overrides {
             state.manifest.name = name.into();
-            state
-                .manifest
-                .set_parameters(parameters)
-                .map_err(anyhow::Error::msg)?;
+            if let Some(parameters) = parameters {
+                state
+                    .manifest
+                    .set_parameters(parameters)
+                    .map_err(anyhow::Error::msg)?;
+            } else {
+                for n in state.manifest.attachments.values_mut() {
+                    *n = names[n].clone();
+                }
+            }
         }
         for d in &mut state.manifest.documents {
             d.path = names[&d.path].clone();
@@ -704,7 +856,14 @@ impl Preview {
         if let Some(l) = &mut state.output_job.layout {
             for p in std::iter::once(&mut l.active).chain(l.inactive.iter_mut().map(|(p, _)| p)) {
                 for n in &mut p.copies {
-                    *n = names[n].clone();
+                    *n = if self.entry.root().join(&*n) == self.entry.path {
+                        relative(path.parent().unwrap(), path)?
+                    } else {
+                        names
+                            .get(n)
+                            .with_context(|| format!("Unresolved Copy Files input · {n}"))?
+                            .clone()
+                    };
                 }
                 release::check_names(&p.copies)?;
             }

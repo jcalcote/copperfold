@@ -124,7 +124,10 @@ impl Dashboard {
             .as_ref()
             .and_then(|p| p.traces.iter().position(|t| t.label == label))
         {
-            self.trace = index;
+            if self.trace != index {
+                self.trace = index;
+                self.record_waveforms();
+            }
             self.page = 2;
             self.measured.clear();
         } else {

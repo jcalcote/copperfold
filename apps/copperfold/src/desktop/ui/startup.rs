@@ -512,7 +512,7 @@ fn read_recent(path: &Path) -> Result<Vec<PathBuf>> {
     }
 }
 
-fn remember_project(manifest: &Path, closed: bool) -> Result<()> {
+pub(super) fn remember_project(manifest: &Path, closed: bool) -> Result<()> {
     remember_at(&recent_file(closed)?, manifest)
 }
 fn remember_at(path: &Path, manifest: &Path) -> Result<()> {
@@ -976,7 +976,7 @@ impl Startup {
             return;
         }
         if let Some(editor) = &mut self.editor
-            && editor.group_dialog(ui.ctx())
+            && (editor.copy_dialog(ui.ctx()) || editor.group_dialog(ui.ctx()))
         {
             return;
         }
@@ -1201,6 +1201,8 @@ impl Startup {
                     });
                     self.import_wizard.menu(ui);
                     self.files.standalone_menu(ui);
+                    ui.add_enabled(false, egui::Button::new("Save Project As…"))
+                        .on_disabled_hover_text("Open a project first.");
                     if ui.button("Open Project…").clicked() {
                         open = true;
                         ui.close();

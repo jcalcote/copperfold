@@ -28,6 +28,7 @@ pub(super) struct Dashboard {
     pub run: bool,
     file: PathBuf,
     setup: Setup,
+    saved_setup: Setup,
     parts: Catalog,
     revision: Option<ProjectRevision>,
     search: String,
@@ -38,6 +39,7 @@ pub(super) struct Dashboard {
     pass: usize,
     stacked: BTreeSet<String>,
     trace: usize,
+    default_trace: usize,
     sample: usize,
     phase: bool,
     measured: String,
@@ -234,6 +236,7 @@ impl Dashboard {
     fn read(&mut self, path: PathBuf) {
         match sim::load(&path) {
             Ok(s) => {
+                self.saved_setup = s.clone();
                 self.setup = s;
                 self.file_models.clear();
                 self.stacked = self.setup.waveforms.iter().skip(1).cloned().collect();
@@ -284,6 +287,7 @@ impl Dashboard {
                             })
                         })
                         .unwrap_or(0);
+                    self.default_trace = self.trace;
                     if let Some(name) = self.setup.waveforms.first()
                         && let Some(i) = plot.traces.iter().position(|t| &t.label == name)
                     {
@@ -345,14 +349,10 @@ impl Dashboard {
                     .set_file_name(self.file.file_name().unwrap_or_default().to_string_lossy())
                     .save_file()
             {
-                if let Some(plot) = &self.plot {
-                    let name = &plot.traces[self.trace].label;
-                    self.setup.waveforms = std::iter::once(name.clone())
-                        .chain(self.stacked.iter().filter(|t| *t != name).cloned())
-                        .collect();
-                }
+                self.record_waveforms();
                 match sim::save(&p, &self.setup) {
                     Ok(()) => {
+                        self.saved_setup = self.setup.clone();
                         self.file = p;
                         self.message = "Saved simulation setup".into();
                     }
@@ -371,7 +371,7 @@ impl Dashboard {
                 ui.selectable_value(&mut self.page, i, *name);
             }
         });
-        let old = self.setup.clone();
+        let mut old = self.setup.clone();
         ui.separator();
         egui::ScrollArea::vertical()
             .id_salt("simulation_body")
@@ -408,6 +408,8 @@ impl Dashboard {
             }
             _ => {}
         });
+        // A display change belongs to the setup, but doesn't invalidate samples.
+        old.waveforms.clone_from(&self.setup.waveforms);
         if old != self.setup {
             self.invalidate();
             self.message = "Setup changed · verify before running".into();
@@ -745,17 +747,33 @@ impl Dashboard {
             }
         });
     }
+    fn waveforms(&self) -> Option<Vec<String>> {
+        let plot = self.plot.as_ref()?;
+        let name = &plot.traces.get(self.trace)?.label;
+        Some(
+            std::iter::once(name.clone())
+                .chain(self.stacked.iter().filter(|t| *t != name).cloned())
+                .collect(),
+        )
+    }
+    fn record_waveforms(&mut self) {
+        if let Some(names) = self.waveforms() {
+            self.setup.waveforms = names;
+        }
+    }
     fn results(&mut self, ui: &mut egui::Ui) {
         let Some(p) = &self.plot else {
             ui.label("Run a simulation to see results.");
             return;
         };
         let p = analysis::passes(ui, p, &mut self.pass, &mut self.sample, &mut self.measured);
+        let mut changed = false;
         ui.horizontal_wrapped(|ui| {
             ui.menu_button("Add waveform…", |ui| {
                 for t in &p.traces {
                     let mut on = self.stacked.contains(&t.label);
                     if ui.checkbox(&mut on, &t.label).changed() {
+                        changed = true;
                         if on {
                             self.stacked.insert(t.label.clone());
                         } else {
@@ -764,12 +782,14 @@ impl Dashboard {
                     }
                 }
                 if ui.button("Clear additional plots").clicked() {
+                    changed |= !self.stacked.is_empty();
                     self.stacked.clear();
                     ui.close();
                 }
             });
             for (i, t) in p.traces.iter().enumerate() {
                 if ui.selectable_value(&mut self.trace, i, &t.label).changed() {
+                    changed = true;
                     self.measured.clear();
                 }
             }
@@ -941,6 +961,9 @@ impl Dashboard {
                 ui.label(format!("Measured − simulated   {:.5e}", m - y));
             }
         });
+        if changed {
+            self.record_waveforms();
+        }
     }
 }
 fn empty_diode() -> Model {
@@ -950,4 +973,58 @@ fn empty_diode() -> Model {
         amps: [0.; 2],
         reviewed: false,
     })
+}
+
+impl Dashboard {
+    pub(super) fn copy_ready(&self) -> bool {
+        let current = self.waveforms().is_none_or(|selection| {
+            if self.saved_setup.waveforms.is_empty() {
+                self.trace == self.default_trace && self.stacked.is_empty()
+            } else {
+                selection.first() == self.saved_setup.waveforms.first()
+                    && selection.iter().skip(1).collect::<BTreeSet<_>>()
+                        == self.saved_setup.waveforms.iter().skip(1).collect()
+            }
+        });
+        current
+            && self.setup == self.saved_setup
+            && self.placing.is_none()
+            && self.requested.is_none()
+    }
+}
+
+#[test]
+fn project_copy_checks_plotted_waveforms_before_saving() {
+    let mut d = Dashboard {
+        plot: Some(Plot {
+            more: vec![],
+            varied: Default::default(),
+            readings: vec![],
+            comparisons: vec![],
+            axis: vec![0.],
+            traces: ["A", "B"]
+                .map(|label| sim::Trace {
+                    label: label.into(),
+                    values: vec![0.],
+                    phase_deg: vec![],
+                })
+                .into(),
+            analysis: Analysis::OperatingPoint,
+        }),
+        trace: 1,
+        default_trace: 1,
+        ..Default::default()
+    };
+    assert!(d.copy_ready());
+    d.trace = 0;
+    assert!(!d.copy_ready());
+    d.stacked.insert("B".into());
+    d.record_waveforms();
+    d.saved_setup = d.setup.clone();
+    assert!(d.copy_ready());
+    d.stacked.clear();
+    assert!(!d.copy_ready());
+    d.record_waveforms();
+    d.invalidate();
+    assert!(!d.copy_ready());
 }

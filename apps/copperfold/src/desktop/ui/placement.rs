@@ -7,6 +7,11 @@ pub(super) struct PositionDraft {
     x: String,
     y: String,
 }
+impl PositionDraft {
+    pub(super) fn pending_edit(&self) -> bool {
+        self.x != selection::width_mm(self.origin.x) || self.y != selection::width_mm(self.origin.y)
+    }
+}
 impl DesktopApp {
     pub(super) fn position_editor(
         &mut self,
@@ -84,6 +89,12 @@ pub(super) struct ViaDraft {
     original: eda_model::Via,
     diameter: String,
     drill: String,
+}
+impl ViaDraft {
+    pub(super) fn pending_edit(&self) -> bool {
+        self.diameter != selection::width_mm(self.original.diameter)
+            || self.drill != selection::width_mm(self.original.drill)
+    }
 }
 impl DesktopApp {
     pub(super) fn via_dimensions(&mut self, ui: &mut egui::Ui, via: &eda_model::Via) {

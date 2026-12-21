@@ -11,6 +11,11 @@ pub(super) struct Editor {
     placing: Option<Placement>,
     revision: Option<ProjectRevision>,
 }
+impl Editor {
+    pub(super) fn busy(&self) -> bool {
+        self.dialog.is_some() || self.placing.is_some()
+    }
+}
 enum Placement {
     Text(Option<usize>, SymbolText),
     Figure(Option<usize>, DrawingKind, Option<Point>),

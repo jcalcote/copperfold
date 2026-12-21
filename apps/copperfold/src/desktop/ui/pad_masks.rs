@@ -5,6 +5,11 @@ pub(super) struct PadMasks {
     original: PcbPad,
     values: [String; 2],
 }
+impl PadMasks {
+    pub(super) fn pending_edit(&self) -> bool {
+        self.values != Self::from(&self.original).values
+    }
+}
 impl From<&PcbPad> for PadMasks {
     fn from(pad: &PcbPad) -> Self {
         Self {

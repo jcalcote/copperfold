@@ -1866,6 +1866,7 @@ impl DesktopApp {
                     ui.close();
                 }
                 if active { self.snapshot_menu(ui,self.tab); }
+                self.copy_button(ui,false);
                 if ui
                     .add_enabled(
                         !self.documents.tabs.is_empty(),
@@ -2427,6 +2428,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                     self.show_owner();
                 }
                 self.project_close_menu(ui);
+                self.copy_button(ui, true);
                 if ui.button("Save Project").clicked() {
                     self.request(Operation::SaveDocument {
                         document_id: project_id,

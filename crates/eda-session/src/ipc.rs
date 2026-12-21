@@ -361,7 +361,10 @@ impl Client {
                 }
             }
         }
-        Err(ClientError::Io(last_error.expect("attempts")))
+        Err(ClientError::Io(io::Error::other(format!(
+            "Project session disconnected. Reopen the intended project and reconnect. {}",
+            last_error.expect("attempts")
+        ))))
     }
 
     pub fn snapshot(&self) -> Result<ProjectState, ClientError> {

@@ -1945,3 +1945,10 @@ Linux X11 · [Altium references and derived wizard journey](cm5-import.md) · [d
 - **Design result.** Verified stable identity and preserved originals on seven kinds, nested child pin groups, independent inspection copies, distinct routed edits, retained history across directory changes and save/reopen. A copy of one member can still need its project.
 - **Interaction.** File and Projects context routes, native picker, suffix completion and error, right-click activation, backup notice, late change refusal with retry, Ctrl+Z/Y and subsequent Ctrl+S. Native replacement commits the parent link immediately. A named external path offers a backup. Multiple logical jobs share a file. Template conversion tracked under DOC-004. Native Windows and macOS and unexercised alternates remain unverified.
 - **Open under PRJ-003.** R02e H2 owns identification of unused archive copies left by failed first replacements.
+
+### W01 / PRJ-001–002 · Local Save Project As · 2026-12-21
+
+[Public inventory S4 and C1–8](retro-02-save.md) · [Linux X11 exercise](../verification/retro-02-save.md).
+
+- **Design result.** Reopened five independent working copies with original folders offline. Compared hierarchy pin groups, all seven document types, RC simulation deck, ERC, DRC, ECO and fabrication output payloads. Only the owner IDs, session IDs and corresponding report hash changed in the routed export.
+- **Interaction.** File and inactive project context Save Project As, sibling folder and dependency preview, stale input rejection, scoped save, Escape, active copy and separate Save Project Group. Copperfold requires a self-contained folder and new identity. Project Packager archives remain a separate PRJ-002 gap. R03 must fix an expanded horizontal scrollbar intercepting clicks over document tabs. Other platforms unverified.

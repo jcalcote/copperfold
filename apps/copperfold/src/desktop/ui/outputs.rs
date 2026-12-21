@@ -14,6 +14,11 @@ pub(super) struct Editor {
     order: Option<(ProjectRevision, usize, usize)>,
     error: String,
 }
+impl Editor {
+    pub(super) fn pending_edit(&self) -> bool {
+        self.dialog.is_some() || self.order.is_some() || self.print.is_some()
+    }
+}
 fn row(g: G) -> (&'static str, &'static str, &'static str) {
     match g {
         G::Gerber => (
@@ -216,9 +221,7 @@ impl DesktopApp {
             && !egui::Popup::is_any_open(ui.ctx())
             && ui.memory(|m| m.is_above_modal_layer(ui.layer_id()))
             && self.publisher.is_none()
-            && self.output_ui.dialog.is_none()
-            && self.output_ui.order.is_none()
-            && self.output_ui.print.is_none()
+            && !self.output_ui.pending_edit()
         {
             for (key, redo) in [(egui::Key::Z, false), (egui::Key::Y, true)] {
                 if ui.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, key)) {

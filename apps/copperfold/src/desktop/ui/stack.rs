@@ -12,6 +12,15 @@ pub(super) struct Editor {
     width: u32,
     length: u32,
 }
+impl Editor {
+    #[cfg(test)]
+    pub(super) fn change_thickness(&mut self) {
+        self.draft.as_mut().unwrap()[0].copper_um += 10;
+    }
+    pub(super) fn editing(&self) -> bool {
+        self.draft.is_some()
+    }
+}
 // Removing and adding a row in one draft can recycle an inner slot without
 // changing the final layer mask. Guard destructive controls at the point of edit.
 #[derive(Default)]

@@ -14,6 +14,11 @@ pub(super) struct Selection {
     geometry: Option<(GeometryKey, PickGeometry)>,
     draft: Option<PropertyDraft>,
 }
+impl Selection {
+    pub(super) fn pending_edit(&self) -> bool {
+        self.draft.as_ref().is_some_and(|d| d.text != d.baseline)
+    }
+}
 struct PropertyDraft {
     ids: Vec<Id>,
     values: Vec<String>,

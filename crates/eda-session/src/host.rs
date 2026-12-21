@@ -368,7 +368,7 @@ fn dispatch(
             request.request_id,
             revision,
             "SessionUnavailable",
-            "Project is opening or closing. Retry after the transition.",
+            "Project is opening or closing. Reopen the intended project and reconnect.",
         );
     }
     if let Operation::SaveDependencies { documents } = &request.operation {

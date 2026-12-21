@@ -10,6 +10,11 @@ pub(super) struct Editor {
     drag: Option<(Point, bool, Option<usize>)>,
 }
 impl Editor {
+    pub(super) fn pending_edit(&self) -> bool {
+        self.placing || self.drag.is_some() || self.draft != self.original
+    }
+}
+impl Editor {
     pub(super) fn selected_arc(&self) -> Option<Id> {
         self.original
             .as_ref()

@@ -5,12 +5,15 @@ use navigation::{EditorView::*, ProjectView};
 use std::mem::{swap, take};
 use std::path::Path;
 
+mod project_copy;
 mod review;
 pub(super) mod saved;
 
 pub(super) use review::{Review, Scope};
 #[derive(Default)]
 pub(super) struct Group {
+    pub copy_requested: bool,
+    copy: Option<Box<project_copy::Chooser>>,
     pub snapshot: Option<(Tab, bool)>,
     pub replacement: Option<saved::Replacement>,
     pub ready: bool,
@@ -290,7 +293,11 @@ impl DesktopApp {
             .take()
             .map(|(tab, copy)| (self.session(), tab, copy));
         let mut close = self.group.close.take();
+        let mut copy = take(&mut self.group.copy_requested).then(|| self.session());
         for (&id, a) in &mut self.group.parked {
+            if take(&mut a.group.copy_requested) {
+                copy = Some(id);
+            }
             if let Some((tab, copy)) = a.group.snapshot.take() {
                 snapshot = Some((id, tab, copy));
             }
@@ -316,6 +323,9 @@ impl DesktopApp {
         }
         if let Some((id, tab, copy)) = snapshot {
             self.run_snapshot(id, tab, copy);
+        }
+        if let Some(id) = copy {
+            self.begin_copy(ctx, id);
         }
         if let Some(scope) = close {
             self.begin_group_review(ctx, scope);
@@ -416,5 +426,6 @@ impl DesktopApp {
             }
         });
         self.saved_menu(ui);
+        self.copy_button(ui, false);
     }
 }

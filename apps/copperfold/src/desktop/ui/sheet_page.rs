@@ -206,6 +206,11 @@ pub(super) struct PageDraft {
     original: PageFormat,
     edited: PageFormat,
 }
+impl PageDraft {
+    pub(super) fn dirty(&self) -> bool {
+        self.original != self.edited
+    }
+}
 impl DesktopApp {
     pub(super) fn document_options(&mut self, ui: &mut egui::Ui, sheet: &Sheet) {
         ui.strong("Document Options");

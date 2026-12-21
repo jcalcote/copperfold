@@ -26,6 +26,11 @@ pub(super) struct View3d {
     editor: Option<BodyEditor>,
     message: String,
 }
+impl View3d {
+    pub(super) fn pending_edit(&self) -> bool {
+        self.editor.is_some()
+    }
+}
 fn export(s: &ProjectState, scene: &Scene) -> String {
     let Some(path) = rfd::FileDialog::new()
         .add_filter("STEP", &["step", "stp"])

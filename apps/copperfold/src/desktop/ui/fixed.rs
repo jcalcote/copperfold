@@ -9,6 +9,16 @@ pub(super) struct Editor {
     drag: Option<Drag>,
     properties: Option<(FixedCopper, FixedCopper)>,
 }
+impl Editor {
+    pub(super) fn pending_edit(&self) -> bool {
+        self.placement.is_some()
+            || self.drag.is_some()
+            || self
+                .properties
+                .as_ref()
+                .is_some_and(|(old, edited)| old != edited)
+    }
+}
 struct Placement {
     item: FixedCopper,
     auto: bool,

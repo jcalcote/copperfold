@@ -29,6 +29,11 @@ pub(super) struct Dialog {
     message: String,
     search: bool,
 }
+impl Dialog {
+    pub(super) fn pending_edit(&self) -> bool {
+        self.draft.is_some() || self.alias.is_some() || self.rename.is_some()
+    }
+}
 #[derive(Clone, PartialEq, Eq)]
 struct RowKey {
     design: Id,
