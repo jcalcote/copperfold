@@ -1,4 +1,5 @@
 //! Shared local template browser for startup and editor.
+mod defaults;
 mod storage;
 use super::{parameters::Grid, preferences::Preferences};
 use anyhow::{Context, Result, ensure};
@@ -17,6 +18,8 @@ enum Visibility {
 }
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Settings {
+    #[serde(default)]
+    registry: defaults::Registry,
     folder: String,
     visibility: Visibility,
 }
@@ -31,6 +34,9 @@ impl Settings {
             "Template settings changed. Cancel and reopen Preferences to review the current folder and visibility."
         );
         Ok(())
+    }
+    fn same_folder(&self, other: &Self) -> bool {
+        self.folder == other.folder && self.visibility == other.visibility
     }
     fn enabled(&self) -> bool {
         !self.folder.is_empty() && self.visibility != Visibility::Server
@@ -192,7 +198,10 @@ impl Picker {
                 action = Some(Choice::Empty)
             }
             if ui
-                .radio(self.ready() && *starter, "Copperfold starter")
+                .radio(
+                    self.ready() && *starter,
+                    "Copperfold starter · bypass document defaults",
+                )
                 .on_hover_text("Schematic, PCB, symbol and footprint libraries and Output Job")
                 .clicked()
                 && (!self.ready() || !*starter)
@@ -325,6 +334,7 @@ pub(super) struct Manager {
     browser: Browser,
     selected: Vec<usize>,
     defaults: bool,
+    sheets: defaults::Editor,
     add: Option<(Box<Preview>, String)>,
     delete: Vec<Entry>,
     message: String,
@@ -435,9 +445,13 @@ impl Manager {
             ui.selectable_value(&mut self.defaults, true, "Defaults");
         });
         if self.defaults {
-            ui.label(
-                "Document defaults are unavailable. Projects and bare PCBs cannot have a default.",
-            );
+            if !s.same_folder(saved) {
+                ui.label("Apply folder and visibility changes before reviewing defaults.");
+            } else if s.visibility == Visibility::Server {
+                ui.weak("Local defaults hidden · Server templates unavailable.");
+            } else {
+                self.sheets.controls(ui, s, saved, None);
+            }
             return;
         }
         ui.label("Templates visibility");
@@ -465,17 +479,33 @@ impl Manager {
                 s.folder.clear();
             }
         });
-        if self.browser.source.as_ref() != Some(s) {
+        if self
+            .browser
+            .source
+            .as_ref()
+            .is_none_or(|old| !old.same_folder(s))
+        {
             *self = Self::default();
             self.browser.source = Some(s.clone());
-            if s == saved {
+            if s.same_folder(saved) {
                 self.browser.refresh(s);
             } else {
                 self.browser.source = None;
             }
         }
-        if s != saved {
+        if !s.same_folder(saved) {
             ui.label("Apply changes before managing files.");
+            return;
+        }
+        if s.visibility != Visibility::Server && self.add.is_none() && self.delete.is_empty() {
+            self.sheets.controls(ui, s, saved, Some(&mut self.browser));
+            if self.sheets.pending() {
+                self.selected.clear();
+                return;
+            }
+        }
+        if s != saved {
+            ui.label("Apply changes before managing project files.");
             return;
         }
         if !s.enabled() {
@@ -618,6 +648,7 @@ fn changed_preferences_block_pending_operations_and_mid_copy_changes() -> Result
     let settings = Settings {
         folder: source.display().to_string(),
         visibility: Visibility::Local,
+        ..Default::default()
     };
     let stale = || {
         Ok(Settings {

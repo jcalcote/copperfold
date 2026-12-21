@@ -44,12 +44,12 @@ fn ordinary(path: &Path) -> Result<fs::Metadata> {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-struct Snapshot {
+pub(super) struct Snapshot {
     handle: Handle,
-    bytes: Vec<u8>,
+    pub(super) bytes: Vec<u8>,
 }
 impl Snapshot {
-    fn read(path: &Path, budget: &mut u64) -> Result<Self> {
+    pub(super) fn read(path: &Path, budget: &mut u64) -> Result<Self> {
         let size = ordinary(path)?.len();
         ensure!(
             size <= *budget,
@@ -68,7 +68,19 @@ impl Snapshot {
         *budget -= size;
         Ok(Self { handle, bytes })
     }
-    fn verify(&self, path: &Path) -> Result<()> {
+    pub(super) fn fingerprint(&self) -> Result<String> {
+        use sha2::{Digest, Sha256};
+        use std::hash::{Hash, Hasher};
+        let mut key = std::hash::DefaultHasher::new();
+        self.handle.hash(&mut key);
+        let created = self.handle.as_file().metadata()?.created().ok();
+        Ok(format!(
+            "{:016x}-{created:?}-{:x}",
+            key.finish(),
+            Sha256::digest(&self.bytes)
+        ))
+    }
+    pub(super) fn verify(&self, path: &Path) -> Result<()> {
         ensure!(
             &Self::read(path, &mut (self.bytes.len() as u64))? == self,
             "{} changed. Refresh and review again.",
@@ -226,7 +238,18 @@ impl Entry {
 #[derive(Default)]
 pub(super) struct Catalog {
     pub entries: Vec<Entry>,
+    pub sheets: Vec<PathBuf>,
     pub messages: Vec<String>,
+}
+pub(super) fn project_directory(folder: &Path) -> bool {
+    folder.ancestors().any(|p| {
+        fs::read_dir(p).map_or(true, |mut entries| {
+            entries.any(|e| match e {
+                Ok(e) => project(&e.path()),
+                Err(_) => true,
+            })
+        })
+    })
 }
 pub(super) fn discover(root: &Path) -> Catalog {
     let mut tree = Tree::default();
@@ -238,6 +261,18 @@ pub(super) fn discover(root: &Path) -> Catalog {
         messages: tree.errors,
         ..Default::default()
     };
+    // Reserve entire project directories, including nested documents and
+    // malformed projects. Explicit From File is still available there.
+    let mut reserved = BTreeMap::new();
+    for path in tree.files.iter().filter(|p| super::defaults::schematic(p)) {
+        let folder = path.parent().unwrap();
+        if !*reserved
+            .entry(folder)
+            .or_insert_with(|| project_directory(folder))
+        {
+            result.sheets.push(path.clone());
+        }
+    }
     let mut budget = 32 * 1024 * 1024;
     for p in tree.files.into_iter().filter(|p| project(p)) {
         if result.entries.len() >= 256 {

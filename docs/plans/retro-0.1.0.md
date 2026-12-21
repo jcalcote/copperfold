@@ -36,6 +36,18 @@ Baseline 171ec29 · [contract](../specs/retro-01-empty.md) · [record](../verifi
 
 C7. R01d1 project templates and automated document naming · baseline b0c0ed1 · [contract](../specs/retro-01-templates.md) · [record](../verification/retro-01-templates.md). Contract ec4fe45 approved on recheck. Independent implementation review and integration passed after four corrections. R01d2 document defaults required separately.
 
+### R01d2 · Document defaults
+
+Baseline 0d8453e · [contract](../specs/retro-01-defaults.md) · [record](../verification/retro-01-defaults.md). T5 reopened. Required in order, each independently reviewed.
+
+- R01d2a · Defaults controls and schematic. Contract 0224b81 approved after recheck. Implementation a5201684 approved after three corrections and independent retest. Linux integration passed.
+- R01d2b · PCB from file.
+- R01d2c · Output Job.
+- R01d2d · Draftsman document.
+- R01d2e · Footprint library settings.
+- R01d2f · Symbol.
+- R01d2g · ActiveBOM and simultaneous default regression.
+
 ### R01e · PCB constraint mode
 
 C9, project setup and downstream rules presentation with R08. Required. Verify both paths and reopen before parent acceptance.

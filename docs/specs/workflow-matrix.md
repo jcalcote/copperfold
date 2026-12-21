@@ -1797,3 +1797,10 @@ Linux X11 · [Altium references and derived wizard journey](cm5-import.md) · [d
 
 - **Design.** Reused a two-sheet project twice, with changes to the closed source between runs. Verified separate identities, nested substitutions, job and library paths, title expressions on two-page PDFs, clean ECO after source relocation, optional files and independent job saves.
 - **Interaction.** Tested Preferences at startup, Projects → Explore using a recorder, Apply/Cancel, Add via native chooser, server-only visibility, context Delete with external replacement, toolbar Delete after Refresh, Edit, startup and editor creation, parameter overrides and attachment selection. Removal retains supporting files. Untested native file managers and other OS interactions remain unverified. Document defaults have their own R01d2 gate.
+
+### W01 / PRJ-001 · Local schematic defaults · 2026-12-21
+
+[Data Management, document creation and template sources](retro-01-defaults.md) · [D1–3 review and evidence](../verification/retro-01-defaults.md). Linux X11 disposable projects.
+
+- **Design.** A reviewed native Power IO sheet gave a new Sheet1 three drawings, a note and destination title fields. Reopened with no source. No bindings, components, junctions, labels or wires transferred. A default affects future desktop additions. Saved sheets own the copied decoration. Linked artwork updates and sheet parameter modes remain R06.
+- **Interaction.** Startup and editor Preferences, folder Default, Add → From File, picker, Replace, confirm, Apply, Cancel, context Revoke and restart. File → New → Schematic, Ctrl+S cancel and retry. Removed and substituted files prompted recovery. Context Replace, native Windows and macOS and live Altium interaction remain unverified. Separate document types remain R01d2b–g.

@@ -1,0 +1,630 @@
+//! Local registrations live only in Preferences. A default is a reviewed
+//! snapshot reference, never a link from the destination project.
+use super::super::sheet_page::PageFormat;
+use super::*;
+use eda_model::schematic::SheetDefaults;
+use std::collections::BTreeSet;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct Registry {
+    registered: BTreeSet<PathBuf>,
+    schematic: Option<Source>,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct Source {
+    path: PathBuf,
+    fingerprint: String,
+}
+
+fn page_file(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("edatemplate"))
+}
+pub(super) fn schematic(path: &Path) -> bool {
+    page_file(path)
+        || path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("edasch"))
+}
+
+struct Review {
+    source: Source,
+    page: SheetDefaults,
+    snapshot: storage::Snapshot,
+}
+impl Review {
+    fn read(path: &Path) -> Result<Self> {
+        ensure!(
+            path.is_absolute() && path.to_str().is_some() && schematic(path),
+            "Choose a local .edatemplate or .edasch with an absolute UTF-8 path"
+        );
+        let snapshot = storage::Snapshot::read(path, &mut (128 * 1024 * 1024))?;
+        let page = if page_file(path) {
+            PageFormat::decode(&snapshot.bytes)?.template().defaults()
+        } else {
+            let doc = eda_format::cfb::read_bytes(&snapshot.bytes)?;
+            let sheet = eda_format::model_codec::decode_sheet_template(&doc)?;
+            let mut page = PageFormat::from(&sheet).template().defaults();
+            if !page.style.drawn_by.starts_with('=') {
+                page.style.drawn_by.clear();
+            }
+            page.graphics = sheet.graphics;
+            page.notes = sheet.notes;
+            page
+        };
+        ensure!(page.valid(), "Invalid schematic page, note or graphic");
+        let source = Source {
+            path: path.into(),
+            fingerprint: snapshot.fingerprint()?,
+        };
+        Ok(Self {
+            source,
+            page,
+            snapshot,
+        })
+    }
+    fn summary(&self, ui: &mut egui::Ui) {
+        let p = &self.page;
+        let style = &p.style;
+        ui.strong("Review schematic default");
+        ui.label(self.source.path.display().to_string());
+        ui.label(format!(
+            "{:.2} × {:.2} mm · {} × {} zones ({:?}) · title block {}",
+            p.width as f64 * 127. / 50_000_000.,
+            p.height as f64 * 127. / 50_000_000.,
+            style.columns,
+            style.rows,
+            style.origin,
+            if style.title_block { "on" } else { "off" }
+        ));
+        ui.label(format!(
+            "Title {:?} · Number {:?} · Revision {:?} · Drawn By {:?}",
+            style.title, style.document_number, style.revision, style.drawn_by
+        ));
+        ui.label(format!("{} editable graphics, {} notes. Literal notes may include confidential source information.",p.graphics.len(),p.notes.len()));
+        ui.label("Excludes electrical objects, hierarchy, component data, literal title, number and revision. Expressions use destination parameters.");
+        if page_file(&self.source.path) {
+            ui.label("Page templates retain literal Drawn By.");
+        }
+    }
+}
+
+impl Source {
+    fn load(&self) -> Result<SheetDefaults> {
+        let review = Review::read(&self.path)?;
+        ensure!(
+            review.source == *self,
+            "Default changed. Review it again in Preferences."
+        );
+        Ok(review.page)
+    }
+}
+
+impl Settings {
+    pub(in super::super) fn validate_change(&self, saved: &Self) -> Result<()> {
+        if let Some(source) = &self.registry.schematic
+            && saved.registry.schematic.as_ref() != Some(source)
+        {
+            source.load()?;
+        }
+        Ok(())
+    }
+    pub(in super::super) fn new_schematic(&self, standard: &PageFormat) -> Result<SheetDefaults> {
+        if self.visibility != Visibility::Server
+            && let Some(source) = &self.registry.schematic
+        {
+            return source
+                .load()
+                .with_context(|| format!("Cannot use {}", source.path.display()));
+        }
+        Ok(standard.defaults())
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Editor {
+    preview: Option<Review>,
+    reveal: bool,
+    delete: Option<Review>,
+    error: String,
+}
+
+enum Action {
+    Pick,
+    Set(PathBuf),
+    Revoke,
+    Forget(PathBuf),
+    Delete(PathBuf),
+}
+
+fn add(ui: &mut egui::Ui, choice: &mut Option<Action>) {
+    ui.menu_button("Add", |ui| {
+        ui.menu_button("From File", |ui| {
+            if ui.button("Schematic…").clicked() {
+                *choice = Some(Action::Pick);
+                ui.close();
+            }
+        });
+    });
+}
+
+impl Editor {
+    pub(super) fn pending(&self) -> bool {
+        self.preview.is_some() || self.delete.is_some()
+    }
+    fn act(&mut self, action: Action, s: &mut Settings) -> Result<()> {
+        self.error.clear();
+        match action {
+            Action::Pick => {
+                if let Some(path) = rfd::FileDialog::new()
+                    .add_filter("Schematic", &["edatemplate", "edasch"])
+                    .pick_file()
+                {
+                    self.preview = Some(Review::read(&path)?);
+                }
+            }
+            Action::Set(path) => self.preview = Some(Review::read(&path)?),
+            Action::Revoke => s.registry.schematic = None,
+            Action::Forget(path) => {
+                s.registry.registered.remove(&path);
+            }
+            Action::Delete(path) => self.delete = Some(Review::read(&path)?),
+        }
+        Ok(())
+    }
+
+    fn review(
+        &mut self,
+        ui: &mut egui::Ui,
+        s: &mut Settings,
+        saved: &Settings,
+        browser: Option<&mut Browser>,
+    ) -> Result<()> {
+        if let Some(review) = &self.preview {
+            if std::mem::take(&mut self.reveal) {
+                ui.scroll_to_cursor(Some(egui::Align::TOP));
+            }
+            review.summary(ui);
+            if ui.button("Confirm default").clicked() {
+                let review = self.preview.take().unwrap();
+                review.snapshot.verify(&review.source.path)?;
+                s.registry.registered.insert(review.source.path.clone());
+                s.registry.schematic = Some(review.source);
+                self.error.clear();
+            } else if ui.button("Cancel preview").clicked() {
+                self.preview = None;
+            }
+            return Ok(());
+        }
+        if browser.is_none() {
+            self.delete = None;
+        }
+        if let Some(review) = &self.delete {
+            if std::mem::take(&mut self.reveal) {
+                ui.scroll_to_cursor(Some(egui::Align::TOP));
+            }
+            ui.strong("Permanently delete this page template? Cancel cannot undo deletion.");
+            ui.label(review.source.path.display().to_string());
+            if ui.button("Confirm Delete").clicked() {
+                let review = self.delete.take().unwrap();
+                let path = &review.source.path;
+                ensure!(
+                    s == saved
+                        && page_file(path)
+                        && path.starts_with(&s.folder)
+                        && !storage::project_directory(path.parent().unwrap()),
+                    "Apply settings and isolate the page template first"
+                );
+                s.require_current(Settings::load)?;
+                review.snapshot.verify(path)?;
+                std::fs::remove_file(path)?;
+                if let Some(b) = browser {
+                    b.refresh(s);
+                }
+                self.error.clear();
+            } else if ui.button("Cancel Delete").clicked() {
+                self.delete = None;
+            }
+            return Ok(());
+        }
+
+        let mut action = None;
+        let default = s.registry.schematic.as_ref().map(|x| &x.path);
+        if let Some(browser) = browser {
+            ui.strong("Local · Schematic");
+            let local = &browser.catalog.sheets;
+            let mut paths = s.registry.registered.clone();
+            paths.extend(local.iter().cloned());
+            if paths.is_empty() {
+                ui.weak("Use Defaults → Add for files outside the folder or inside projects.");
+            }
+            for path in paths {
+                ui.push_id(&path, |ui| {
+                    let active = default == Some(&path);
+                    let registered = s.registry.registered.contains(&path);
+                    let source = if local.contains(&path) {
+                        "Folder"
+                    } else {
+                        "Registered"
+                    };
+                    let row = ui.horizontal_top(|ui| {
+                        let size = egui::vec2(104., ui.spacing().interact_size.y);
+                        let hover = ui.rect_contains_pointer(egui::Rect::from_min_size(
+                            ui.next_widget_position(),
+                            size,
+                        ));
+                        let caption = if hover {
+                            "Set as Default"
+                        } else if active {
+                            "My Default"
+                        } else {
+                            "Default"
+                        };
+                        let button = ui.add_sized(size, egui::Button::new(caption));
+                        if button.clicked() {
+                            action = Some(Action::Set(path.clone()));
+                        }
+                        button.union(
+                            ui.add(
+                                egui::Label::new(format!("{source} · {}", path.display()))
+                                    .wrap()
+                                    .sense(egui::Sense::click()),
+                            ),
+                        )
+                    });
+                    row.inner.context_menu(|ui| {
+                        if ui.button("Set as Default").clicked() {
+                            action = Some(Action::Set(path.clone()));
+                        }
+                        if registered
+                            && !active
+                            && ui
+                                .button("Remove registration")
+                                .on_hover_text("Keep the source file")
+                                .clicked()
+                        {
+                            action = Some(Action::Forget(path.clone()));
+                        }
+                        if !registered
+                            && page_file(&path)
+                            && s == saved
+                            && ui.button("Delete…").clicked()
+                        {
+                            action = Some(Action::Delete(path.clone()));
+                        }
+                        if action.is_some() {
+                            ui.close();
+                        }
+                    });
+                });
+            }
+        } else {
+            ui.strong("Local · Document defaults");
+            let menu = ui.horizontal(|ui| add(ui, &mut action));
+            menu.response.context_menu(|ui| add(ui, &mut action));
+            if let Some(path) = default {
+                let row = ui.add(
+                    egui::Label::new(format!("Schematic · {}", path.display()))
+                        .wrap()
+                        .sense(egui::Sense::click()),
+                );
+                row.context_menu(|ui| {
+                    add(ui, &mut action);
+                    if ui.button("Replace…").clicked() {
+                        action = Some(Action::Pick);
+                    }
+                    if ui.button("Revoke").clicked() {
+                        action = Some(Action::Revoke);
+                    }
+                    if action.is_some() {
+                        ui.close();
+                    }
+                });
+                ui.horizontal(|ui| {
+                    if ui
+                        .button("Replace…")
+                        .on_hover_text("Replace schematic default from file")
+                        .clicked()
+                    {
+                        action = Some(Action::Pick);
+                    }
+                    if ui.button("× Revoke").clicked() {
+                        action = Some(Action::Revoke);
+                    }
+                });
+            } else {
+                ui.add(
+                    egui::Label::new("No default · use saved sheet settings")
+                        .sense(egui::Sense::click()),
+                )
+                .context_menu(|ui| add(ui, &mut action));
+            }
+            ui.weak("Apply or OK saves changes. Revoking keeps the registered file.");
+        }
+        if let Some(action) = action {
+            self.act(action, s)?;
+            self.reveal = self.pending();
+        }
+        Ok(())
+    }
+    pub(super) fn controls(
+        &mut self,
+        ui: &mut egui::Ui,
+        s: &mut Settings,
+        saved: &Settings,
+        browser: Option<&mut Browser>,
+    ) {
+        if let Err(e) = self.review(ui, s, saved, browser) {
+            self.error = format!("{e:#}");
+        }
+        if !self.error.is_empty() {
+            ui.colored_label(ui.visuals().error_fg_color, &self.error);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use eda_engine::{Command, Coordinate, Engine, fixture, publishing};
+    use eda_format::{cfb, model_codec, project_io};
+    use eda_model::{
+        DocumentKind, Point, Unit,
+        parameters::Parameter,
+        schematic::{DrawingKind, SheetGraphic, SymbolText, TextAnchor, ZoneOrigin},
+    };
+    use std::fs;
+
+    #[test]
+    fn replacement_visibility_and_restart() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let mut format = PageFormat::default();
+        format.style.title = "=Owner".into();
+        format.style.drawn_by = "Literal".into();
+        format.style.revision = "SECRET".into();
+        format.style.margins = [100, 200, 300, 400];
+        format.style.origin = ZoneOrigin::BottomRight;
+        let saved = serde_json::to_vec(&format.template())?;
+        let a = tmp.path().join("A/Sheet.edatemplate");
+        let b = tmp.path().join("B/Sheet.edatemplate");
+        for path in [&a, &b] {
+            fs::create_dir(path.parent().unwrap())?;
+            fs::write(path, &saved)?;
+        }
+        assert_eq!(storage::discover(tmp.path()).sheets, [a.clone(), b.clone()]);
+        let mut s = Settings::default();
+        for path in [&a, &b] {
+            let r = Review::read(path)?;
+            assert_eq!(r.page, format.template().defaults());
+            assert_eq!(r.page.style.title, "=Owner");
+            assert!(r.page.style.revision.is_empty());
+            s.registry.registered.insert(path.clone());
+            s.registry.schematic = Some(r.source);
+        }
+        let standard = PageFormat::default();
+        let mut s: Settings = serde_json::from_slice(&serde_json::to_vec(&s)?)?;
+        assert_eq!(s.new_schematic(&standard)?, format.template().defaults());
+        s.visibility = Visibility::Server;
+        assert_eq!(s.new_schematic(&standard)?, standard.defaults());
+        s.visibility = Visibility::Both;
+        let old = Review::read(&b)?;
+        fs::rename(&b, b.with_extension("old"))?;
+        assert!(s.new_schematic(&standard).is_err());
+        fs::write(&b, &saved)?;
+        assert!(old.snapshot.verify(&b).is_err());
+        assert!(s.new_schematic(&standard).is_err());
+        s.registry.schematic = Some(Review::read(&b)?.source);
+        fs::write(&b, serde_json::to_vec(&standard)?)?;
+        assert!(s.validate_change(&Settings::default()).is_err());
+        assert!(s.new_schematic(&standard).is_err());
+        let mut invalid = standard.clone();
+        invalid.style.drawn_by = "An\0Author".into();
+        fs::write(&b, serde_json::to_vec(&invalid)?)?;
+        assert!(Review::read(&b).is_err());
+        invalid.style.drawn_by = "Aurélie 李".into();
+        fs::write(&b, serde_json::to_vec(&invalid)?)?;
+        assert_eq!(
+            Review::read(&b)?.page.style.drawn_by,
+            invalid.style.drawn_by
+        );
+        let mut newer = serde_json::to_value(&standard)?;
+        newer["style"]["new_field"] = true.into();
+        fs::write(&b, serde_json::to_vec(&newer)?)?;
+        assert!(Review::read(&b).is_err());
+        fs::write(&b, b"{}")?;
+        assert!(s.new_schematic(&standard).is_err());
+        Editor::default().act(Action::Revoke, &mut s)?;
+        assert_eq!(s.registry.registered.len(), 2);
+        assert_eq!(s.new_schematic(&standard)?, standard.defaults());
+        Editor::default().act(Action::Forget(b.clone()), &mut s)?;
+        assert!(b.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn populated_sheet_owns_only_its_destination_decoration() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let source = tmp.path().join("source");
+        fs::create_dir(&source)?;
+        let fixture =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/power_io_hierarchical");
+        for entry in fs::read_dir(fixture)? {
+            let e = entry?;
+            if e.file_type()?.is_file() {
+                fs::copy(e.path(), source.join(e.file_name()))?;
+            }
+        }
+        let path = source.join("power_io.edasch");
+        assert!(storage::discover(&source).sheets.is_empty());
+        let mut model = model_codec::decode_schematic(&cfb::read(&path)?)?;
+        assert!(!model.components.is_empty() && !model.wires.is_empty());
+        let sheet = &mut model.sheets[0];
+        assert!(!sheet.symbols.is_empty());
+        let original = sheet.id;
+        sheet.page.title = "=Title".into();
+        sheet.page.document_number = "EXCLUDE".into();
+        sheet.page.revision = "SECRET".into();
+        sheet.page.drawn_by = "=Author".into();
+        sheet.page.origin = ZoneOrigin::BottomLeft;
+        sheet.page.rows = 6;
+        sheet.page.columns = 11;
+        sheet.page.margins = [1_200_000; 4];
+        sheet.graphics = [
+            DrawingKind::Line,
+            DrawingKind::Rectangle,
+            DrawingKind::Ellipse,
+        ]
+        .map(|kind| SheetGraphic {
+            kind,
+            start: Point::new(2_000_000, 5_000_000),
+            end: Point::new(9_000_000, 8_000_000),
+            width_um: 200,
+            color: [10, 40, 80],
+        })
+        .to_vec();
+        sheet.notes = vec![SymbolText {
+            value: "Literal note".into(),
+            position: Point::new(8_000_000, 9_000_000),
+            height: 800_000,
+            rotation: 0,
+            horizontal: TextAnchor::Start,
+            vertical: TextAnchor::Start,
+            spans: vec![],
+            bold: false,
+            italic: false,
+        }];
+        let mut invalid = model.clone();
+        invalid.sheets[0].notes[0].value.push('\u{ffff}');
+        cfb::write(&path, &model_codec::encode_schematic(&invalid)?)?;
+        assert!(Review::read(&path).is_err());
+        let doc = model_codec::encode_schematic(&model)?;
+        cfb::write(&path, &doc)?;
+        let bytes = fs::read(&path)?;
+        let review = Review::read(&path)?;
+        let settings = review.source.load()?;
+        assert!(settings.style.document_number.is_empty() && settings.style.revision.is_empty());
+        assert_eq!(settings.graphics, model.sheets[0].graphics);
+        let mut project = fixture::project_only("Destination");
+        project
+            .manifest
+            .set_parameters(&[
+                Parameter {
+                    name: "Title".into(),
+                    value: "NewDesign".into(),
+                },
+                Parameter {
+                    name: "Author".into(),
+                    value: "Target".into(),
+                },
+            ])
+            .unwrap();
+        let dest = tmp.path().join("Destination.edaproj");
+        project_io::save_all(&dest, &project)?;
+        let mut engine = Engine::new(project);
+        let stale = engine.revision();
+        let mut bad = settings.clone();
+        bad.graphics[2].width_um = 0;
+        assert!(
+            engine
+                .add_document(&dest, DocumentKind::Schematic, None, Some(bad.clone()))
+                .is_err()
+        );
+        assert!(engine.pending().is_empty());
+        let root =
+            engine.add_document(&dest, DocumentKind::Schematic, None, Some(settings.clone()))?;
+        assert!(engine.pending()[&root.id]);
+        engine.resolve_pending(
+            &dest,
+            &[root.id],
+            &[],
+            &[(root.id, "UniqueNewName".into())].into(),
+        )?;
+        let parent = engine.snapshot().schematic.sheets[0].id;
+        assert_ne!(original, parent);
+        let child = |page| Command::AddFormattedChildSheet {
+            parent,
+            name: "Child".into(),
+            position: Coordinate {
+                x: "25".into(),
+                y: "30".into(),
+                unit: Unit::Millimeter,
+            },
+            page: Box::new(page),
+        };
+        assert!(engine.execute(stale, child(settings.clone())).is_err());
+        assert!(engine.execute(engine.revision(), child(bad)).is_err());
+        assert_eq!(engine.snapshot().schematic.sheets.len(), 1);
+        engine.execute(engine.revision(), child(settings.clone()))?;
+        let id = engine.snapshot().schematic.sheets[1].id;
+        engine.execute(
+            engine.revision(),
+            Command::SetSheetDrawing {
+                sheet_id: id,
+                notes: vec![],
+                graphics: vec![],
+            },
+        )?;
+        assert_eq!(
+            engine.snapshot().schematic.sheets[0].graphics,
+            settings.graphics
+        );
+        let transaction_id = engine.undo_tip().unwrap();
+        engine.execute(engine.revision(), Command::Undo { transaction_id })?;
+        engine.execute(engine.revision(), Command::Redo { transaction_id })?;
+        assert!(engine.snapshot().schematic.sheets[1].notes.is_empty());
+        engine.execute(engine.revision(), Command::Undo { transaction_id })?;
+        project_io::save_all(&dest, engine.snapshot())?;
+        assert_eq!(fs::read(&path)?, bytes);
+        fs::rename(&source, tmp.path().join("moved"))?;
+        let state = project_io::load_project(&dest)?;
+        assert!(
+            state.schematic.components.is_empty()
+                && state.schematic.wires.is_empty()
+                && state.schematic.bindings.is_empty()
+        );
+        assert_eq!(state.schematic.sheets.len(), 2);
+        for sheet in &state.schematic.sheets {
+            assert_eq!(sheet.page, settings.style);
+            assert_eq!(sheet.graphics, settings.graphics);
+            assert_eq!(sheet.notes, settings.notes);
+            assert_eq!(state.manifest.resolved_page(&sheet.page).drawn_by, "Target");
+        }
+        let pages = publishing::schematics(&state, &Default::default())?;
+        for page in &pages {
+            for text in ["NewDesign", "Target", "Literal note", "<ellipse"] {
+                assert!(page.svg.contains(text), "{text}");
+            }
+        }
+        assert!(pages[0].svg.contains("UniqueNewName.edasch"));
+        assert!(pages[1].svg.contains("Child.edasch"));
+        assert!(publishing::pdf(&pages)?.starts_with(b"%PDF"));
+        let mut state = state;
+        state.schematic.sheets[0].page.title.clear();
+        state.schematic.sheets[0].page.document_number = "ExplicitNumber".into();
+        let page = publishing::schematic_page(&state, &Default::default(), 0)?;
+        assert!(page.svg.contains("Sheet1"));
+        assert!(page.svg.contains("ExplicitNumber"));
+        assert!(!page.svg.contains("UniqueNewName.edasch"));
+        Ok(())
+    }
+    #[test]
+    fn reject_wrong_kind_multiple_sheets_and_unknown_payloads() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("source.edasch");
+        fs::write(&path, b"broken")?;
+        assert!(Review::read(&path).is_err());
+        let mut project = fixture::empty_project("Test");
+        cfb::write(&path, &model_codec::encode_pcb(&project.pcb)?)?;
+        assert!(Review::read(&path).is_err());
+        let mut new = model_codec::encode_schematic(&project.schematic)?;
+        new.extra_streams.insert("Future".into(), vec![1]);
+        cfb::write(&path, &new)?;
+        assert!(Review::read(&path).is_err());
+        let mut extra = project.schematic.sheets[0].clone();
+        extra.id = eda_model::Id::new_v4();
+        project.schematic.sheets.push(extra);
+        cfb::write(&path, &model_codec::encode_schematic(&project.schematic)?)?;
+        assert!(Review::read(&path).is_err());
+        Ok(())
+    }
+}

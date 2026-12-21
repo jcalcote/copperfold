@@ -35,12 +35,16 @@ impl Engine {
         manifest: &Path,
         kind: Kind,
         name: Option<&str>,
-        page: Option<(i64, i64, eda_model::schematic::PageStyle)>,
+        page: Option<eda_model::schematic::SheetDefaults>,
     ) -> Result<DocumentRef> {
         use Kind::*;
         ensure!(
             !self.state.manifest.has(kind),
             "A {kind:?} already exists. Only one root of each type is supported. Use Add Child Sheet for hierarchy or the existing Output Job File for additional jobs."
+        );
+        ensure!(
+            kind == Schematic || page.is_none(),
+            "Sheet settings require a schematic"
         );
         let mut seed = crate::fixture::empty_project(&self.state.manifest.name);
         let mut next = self.state.clone();
@@ -71,12 +75,9 @@ impl Engine {
         }
         match kind {
             Schematic => {
-                if let Some((width, height, style)) = page {
-                    ensure!(style.fits(width, height), "Invalid sheet format");
-                    let sheet = &mut seed.schematic.sheets[0];
-                    sheet.page = style;
-                    sheet.width = width;
-                    sheet.height = height;
+                if let Some(page) = page {
+                    page.install(&mut seed.schematic.sheets[0])
+                        .map_err(anyhow::Error::msg)?;
                 }
                 next.schematic = seed.schematic;
             }
@@ -276,6 +277,7 @@ impl Command {
             }
             | Self::PlaceSheetInstance { .. }
             | Self::AddChildSheet { .. }
+            | Self::AddFormattedChildSheet { .. }
             | Self::SetSheetGeometry { .. }
             | Self::RefactorToSheet { .. }
             | Self::TransferToSheet { .. }

@@ -854,26 +854,7 @@ impl DesktopApp {
                         }
                         return true;
                     }
-                    if self.execute_result(Command::AddChildSheet {
-                        parent: sheet.id,
-                        name: name.clone(),
-                        position: coordinate(position),
-                    }) {
-                        let tab = self
-                            .documents
-                            .full_schematic
-                            .as_ref()
-                            .and_then(|s| {
-                                s.sheets
-                                    .iter()
-                                    .find(|p| p.name == name.trim() && p.file.is_some())
-                            })
-                            .and_then(|p| p.file)
-                            .map(|f| Tab::Child(f.0));
-                        if let Some(tab) = tab {
-                            self.select_tab(tab);
-                        }
-                    }
+                    self.create_sheet(Some((sheet.id, name, position)));
                 } else {
                     let painter = ui.painter_at(view.rect);
                     self.paint_sheet(&painter, state, view, &self.selection);

@@ -586,6 +586,43 @@ pub fn encode_schematic(model: &Schematic) -> Result<NativeDocument, FormatError
     Ok(doc)
 }
 
+/// A new design cannot preserve opaque template extensions in their source
+/// context. Refuse them here even if an in-place editor can round-trip them.
+pub fn decode_sheet_template(doc: &NativeDocument) -> Result<Sheet, FormatError> {
+    if !doc.extra_streams.is_empty()
+        || doc.streams.iter().any(|(name, records)| {
+            records.iter().any(|r| {
+                known_fields(doc.kind, name, r.tag)
+                    .is_none_or(|known| r.fields.iter().any(|f| !known.contains(&f.id)))
+            })
+        })
+    {
+        return Err(FormatError::Invalid(
+            "Unsupported schematic template extension".into(),
+        ));
+    }
+    let mut schematic = decode_schematic(doc)?;
+    if schematic.sheets.len() != 1 {
+        return Err(FormatError::Invalid(
+            "Choose a single-sheet document or save a page template".into(),
+        ));
+    }
+    let sheet = schematic.sheets.remove(0);
+    for row in stream(doc, "Main")?.iter().filter(|r| r.tag == 1) {
+        for field in &row.fields {
+            let expected = match field.id {
+                24 => serde_json::to_value(&sheet.notes),
+                25 => serde_json::to_value(&sheet.graphics),
+                _ => continue,
+            };
+            if serde_json::from_slice::<serde_json::Value>(&field.bytes).ok() != expected.ok() {
+                return Err(FormatError::Invalid("Unsupported sheet artwork".into()));
+            }
+        }
+    }
+    Ok(sheet)
+}
+
 pub fn decode_schematic(doc: &NativeDocument) -> Result<Schematic, FormatError> {
     validate_supported(doc)?;
     if doc.kind != 1 {

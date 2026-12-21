@@ -149,7 +149,10 @@ impl Preferences {
         Ok(dirs.config_dir().join("preferences.json"))
     }
     pub(super) fn load() -> anyhow::Result<Self> {
-        match std::fs::read(Self::path()?) {
+        Self::load_at(&Self::path()?)
+    }
+    fn load_at(path: &std::path::Path) -> anyhow::Result<Self> {
+        match std::fs::read(path) {
             Ok(bytes) => {
                 let p: Self = serde_json::from_slice(&bytes)?;
                 anyhow::ensure!(
@@ -162,10 +165,25 @@ impl Preferences {
             Err(e) => Err(e.into()),
         }
     }
-    pub(super) fn save(&self) -> anyhow::Result<()> {
-        let path = Self::path()?;
+    pub(super) fn save_checked(&self, expected: &Self) -> anyhow::Result<()> {
+        self.save_at(&Self::path()?, expected)
+    }
+    fn save_at(&self, path: &std::path::Path, expected: &Self) -> anyhow::Result<()> {
         let parent = path.parent().expect("user settings folder");
         std::fs::create_dir_all(parent)?;
+        let lock = std::fs::File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(parent.join("preferences.lock"))?;
+        lock.try_lock()
+            .map_err(|_| anyhow::anyhow!("Preferences busy. Try again."))?;
+        let current = Self::load_at(path)?;
+        anyhow::ensure!(
+            expected == &current,
+            "Preferences changed. Cancel and reopen Preferences."
+        );
+        self.templates.validate_change(&current.templates)?;
         let mut file = tempfile::NamedTempFile::new_in(parent)?;
         file.write_all(&serde_json::to_vec_pretty(self)?)?;
         file.as_file().sync_all()?;
@@ -303,7 +321,7 @@ impl StartupPreferences {
                     match self
                         .draft
                         .validate_location()
-                        .and_then(|()| self.draft.save())
+                        .and_then(|()| self.draft.save_checked(&self.saved))
                     {
                         Ok(()) => {
                             self.saved = self.draft.clone();
@@ -350,7 +368,7 @@ impl DesktopApp {
     pub(super) fn open_preferences(&mut self) {
         // Another desktop may have applied a template location meanwhile.
         if let Ok(saved) = Preferences::load() {
-            self.preferences.templates = saved.templates;
+            self.preferences = saved;
         }
         self.preferences_dialog.templates = Default::default();
         self.preferences_dialog.draft = Some(self.preferences.clone());
@@ -358,6 +376,10 @@ impl DesktopApp {
         self.preferences_dialog.mouser_status = None;
         self.preferences_dialog.new_mouser_key.clear();
         self.preferences_dialog.remove_mouser_key = false;
+    }
+    pub(super) fn open_template_preferences(&mut self) {
+        self.open_preferences();
+        self.preferences_dialog.page = PreferencePage::Templates;
     }
     pub(super) fn open_supplier_preferences(&mut self) {
         self.open_preferences();
@@ -520,7 +542,7 @@ impl DesktopApp {
             })
             .and_then(|()| {
                 if *draft != self.preferences {
-                    draft.save()
+                    draft.save_checked(&self.preferences)
                 } else {
                     Ok(())
                 }
@@ -586,6 +608,30 @@ pub(super) fn preferences_button(ui: &mut egui::Ui) -> egui::Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn concurrent_settings_and_failed_writes_preserve_last_apply() -> anyhow::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("preferences.json");
+        let old = Preferences::load_at(&path)?;
+        let mut draft = old.clone();
+        draft.new_sheet.style.title = "Applied".into();
+        draft.new_sheet.style.columns = 29;
+        draft.save_at(&path, &old)?;
+        let mut stale = old.clone();
+        stale
+            .route_favorites
+            .push(["0.3".into(), "0.6".into(), "0.2".into()]);
+        assert!(stale.save_at(&path, &old).is_err());
+        assert_eq!(Preferences::load_at(&path)?.new_sheet.style.columns, 29);
+        let lock = std::fs::File::options()
+            .write(true)
+            .open(tmp.path().join("preferences.lock"))?;
+        lock.try_lock()?;
+        assert!(old.save_at(&path, &draft).is_err());
+        assert_eq!(Preferences::load_at(&path)?, draft);
+        Ok(())
+    }
+
     #[test]
     fn parameter_project_location_is_optional_and_never_creates_directories() {
         let mut p: Preferences = serde_json::from_str("{}").unwrap();

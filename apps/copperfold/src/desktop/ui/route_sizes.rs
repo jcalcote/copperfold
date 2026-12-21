@@ -128,7 +128,7 @@ impl DesktopApp {
                 "Use the minimum track width where the selected width cannot clear nearby copper.",
             );
         ui.collapsing("Routing favorites", |ui| {
-            let mut changed = false;
+            let mut favorites = self.preferences.route_favorites.clone();
             if let (Ok(w), Ok((d, h))) = (mm(&self.width), self.routing_via(state)) {
                 let fav = [w, d, h].map(selection::width_mm);
                 if ui
@@ -138,8 +138,7 @@ impl DesktopApp {
                     )
                     .clicked()
                 {
-                    self.preferences.route_favorites.push(fav);
-                    changed = true;
+                    favorites.push(fav);
                 }
             }
             let rules = eda_engine::checks::physical::settings(
@@ -147,7 +146,7 @@ impl DesktopApp {
                 self.net.unwrap_or_default(),
                 self.layer.bit(),
             );
-            for [w, d, h] in self.preferences.route_favorites.clone() {
+            for [w, d, h] in favorites.clone() {
                 ui.horizontal(|ui| {
                     let valid = mm(&w).is_ok_and(|v| {
                         v >= rules.default_track_width
@@ -169,15 +168,17 @@ impl DesktopApp {
                         .on_hover_text("Remove favorite")
                         .clicked()
                     {
-                        self.preferences
-                            .route_favorites
-                            .retain(|f| f != &[w.clone(), d.clone(), h.clone()]);
-                        changed = true;
+                        favorites.retain(|f| f != &[w.clone(), d.clone(), h.clone()]);
                     }
                 });
             }
-            if changed && let Err(e) = self.preferences.save() {
-                self.status = format!("Could not save routing favorites · {e}");
+            if favorites != self.preferences.route_favorites {
+                let mut draft = self.preferences.clone();
+                draft.route_favorites = favorites;
+                match draft.save_checked(&self.preferences) {
+                    Ok(()) => self.preferences = draft,
+                    Err(e) => self.status = format!("Could not save routing favorites · {e}"),
+                }
             }
         });
         if ui.button("Choose Width…  Shift+W").clicked() {

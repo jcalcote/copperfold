@@ -28,7 +28,15 @@ struct Rename {
     error: String,
 }
 
+struct SheetRecovery {
+    revision: ProjectRevision,
+    child: Option<(Id, String, Point)>,
+    error: String,
+    standard: sheet_page::PageFormat,
+}
+
 pub(super) struct Documents {
+    recovery: Option<SheetRecovery>,
     naming: Option<Naming>,
     pub pending: std::collections::BTreeMap<Id, bool>,
     rename: Option<Rename>,
@@ -53,6 +61,7 @@ impl Default for Documents {
             selections: Default::default(),
             dirty: Default::default(),
             naming: None,
+            recovery: None,
             pending: Default::default(),
             rename: None,
             review: None,
@@ -602,26 +611,132 @@ impl DesktopApp {
                 let Some(expected_revision) = self.revision else {
                     return;
                 };
-                let p = &self.preferences.new_sheet;
-                let page = (kind == DocumentKind::Schematic)
-                    .then(|| Box::new((p.width, p.height, p.style.clone())));
-                match self.client.request(Operation::AddDocument {
-                    kind,
-                    expected_revision,
-                    name: None,
-                    page,
-                }) {
-                    Ok(r) if r.error_code.is_none() => {
-                        self.refresh();
-                        self.select_tab(tab);
-                        self.status = format!(
-                            "Added {label}. Save As to name all new documents and save project settings together."
-                        );
-                    }
-                    Ok(r) => self.status = r.error_message.unwrap_or_default(),
-                    Err(e) => self.status = e.to_string(),
+                if kind == DocumentKind::Schematic {
+                    self.create_sheet(None);
+                } else {
+                    self.add_root(expected_revision, kind, tab, label, None);
                 }
             }
+        }
+    }
+
+    pub(super) fn create_sheet(&mut self, child: Option<(Id, String, Point)>) {
+        let Some(revision) = self.revision else {
+            return;
+        };
+        let mut standard = self.preferences.new_sheet.clone();
+        let result = preferences::Preferences::load().and_then(|saved| {
+            standard = saved.new_sheet;
+            saved.templates.new_schematic(&standard)
+        });
+        match result {
+            Ok(page) => self.install_sheet(revision, child, page),
+            Err(e) => {
+                self.documents.recovery = Some(SheetRecovery {
+                    revision,
+                    child,
+                    error: format!("{e:#}"),
+                    standard,
+                })
+            }
+        }
+    }
+
+    pub(super) fn sheet_recovery(&mut self, ctx: &egui::Context) {
+        let Some(r) = self.documents.recovery.as_ref() else {
+            return;
+        };
+        let mut fallback = false;
+        let mut preferences = false;
+        let mut cancel = false;
+        let dialog=surface::dialog(ctx,"schematic default").show(ctx,|ui|{
+            ui.set_width(360.);
+            ui.heading("Schematic default unavailable");
+            ui.label(&r.error);
+            ui.label("Review the default in Preferences and retry, or use standard sheet settings this time.");
+            ui.horizontal_wrapped(|ui|{
+                preferences=ui.button("Preferences…").clicked();
+                fallback=ui.button("Use standard settings").clicked();
+                cancel=ui.button("Cancel").clicked();
+            });
+        });
+        if preferences
+            || fallback
+            || cancel
+            || dialog.should_close()
+            || ctx.input(|i| i.key_pressed(egui::Key::Escape))
+        {
+            let r = self.documents.recovery.take().unwrap();
+            if preferences {
+                self.open_template_preferences();
+            } else if fallback {
+                self.install_sheet(r.revision, r.child, r.standard.defaults());
+            }
+        }
+    }
+
+    fn install_sheet(
+        &mut self,
+        revision: ProjectRevision,
+        child: Option<(Id, String, Point)>,
+        page: eda_model::schematic::SheetDefaults,
+    ) {
+        if self.revision != Some(revision) {
+            self.status = "Project changed. Retry schematic creation.".into();
+            return;
+        }
+        if let Some((parent, name, position)) = child {
+            if self.execute_result(Command::AddFormattedChildSheet {
+                parent,
+                name: name.clone(),
+                position: coordinate(position),
+                page: Box::new(page),
+            }) && let Some((file, _)) = self
+                .documents
+                .full_schematic
+                .as_ref()
+                .and_then(|s| {
+                    s.sheets
+                        .iter()
+                        .find(|p| p.name == name.trim() && p.file.is_some())
+                })
+                .and_then(|p| p.file)
+            {
+                self.select_tab(Tab::Child(file));
+            }
+        } else {
+            self.add_root(
+                revision,
+                DocumentKind::Schematic,
+                Tab::Schematic,
+                "Schematic",
+                Some(Box::new(page)),
+            );
+        }
+    }
+    fn add_root(
+        &mut self,
+        expected_revision: ProjectRevision,
+        kind: DocumentKind,
+        tab: Tab,
+        label: &str,
+        page: Option<Box<eda_model::schematic::SheetDefaults>>,
+    ) {
+        match self.client.request(Operation::AddDocument {
+            kind,
+            expected_revision,
+            name: None,
+            page,
+        }) {
+            Ok(r) if r.error_code.is_none() => {
+                self.refresh();
+                self.select_tab(tab);
+                self.status = format!(
+                    "Added {label}. Save As to name all new documents and save project settings together."
+                );
+            }
+            Ok(r) => self.status = r.error_message.unwrap_or_default(),
+            Err(e) => self.status = e.to_string(),
         }
     }
     pub(super) fn unnamed(&self, tab: Tab) -> bool {

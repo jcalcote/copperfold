@@ -128,7 +128,7 @@ impl Panel {
                 } else {
                     copy.routing_strategies.remove(name);
                 }
-                self.note = match copy.save() {
+                self.note = match copy.save_checked(prefs) {
                     Ok(()) => {
                         *prefs = copy;
                         "Saved".into()

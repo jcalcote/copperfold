@@ -322,7 +322,17 @@ pub fn write(path: &Path, document: &NativeDocument) -> Result<(), FormatError> 
 }
 
 pub fn read(path: &Path) -> Result<NativeDocument, FormatError> {
-    let mut file = cfb::open(path)?;
+    read_compound(cfb::open(path)?)
+}
+
+/// Decode exactly the bytes reviewed by a local template picker.
+pub fn read_bytes(bytes: &[u8]) -> Result<NativeDocument, FormatError> {
+    read_compound(cfb::CompoundFile::open(std::io::Cursor::new(bytes))?)
+}
+
+fn read_compound<T: Read + std::io::Seek>(
+    mut file: cfb::CompoundFile<T>,
+) -> Result<NativeDocument, FormatError> {
     let mut integrity = Vec::new();
     file.open_stream("/Integrity")?
         .read_to_end(&mut integrity)?;

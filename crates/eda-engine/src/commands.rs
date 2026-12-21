@@ -140,6 +140,12 @@ pub enum Command {
         name: String,
         position: Coordinate,
     },
+    AddFormattedChildSheet {
+        parent: Id,
+        name: String,
+        position: Coordinate,
+        page: Box<eda_model::schematic::SheetDefaults>,
+    },
     AddChildSheet {
         parent: Id,
         name: String,
@@ -2453,6 +2459,27 @@ pub(crate) fn apply_with_options(
                 position.to_native()?,
             )?;
             Ok((vec![id], vec![state.schematic.id], vec![]))
+        }
+        Command::AddFormattedChildSheet {
+            parent,
+            name,
+            position,
+            page,
+        } => {
+            let id = crate::hierarchy::add_child(state, parent, &name, position.to_native()?)?;
+            let sheet = state
+                .schematic
+                .sheets
+                .iter_mut()
+                .find(|s| s.id == id)
+                .ok_or(EngineError::UnknownId)?;
+            page.install(sheet)
+                .map_err(|e| EngineError::Hierarchy(e.into()))?;
+            Ok((
+                vec![id],
+                vec![state.schematic.id, state.manifest.id],
+                vec![],
+            ))
         }
         Command::AddChildSheet {
             parent,

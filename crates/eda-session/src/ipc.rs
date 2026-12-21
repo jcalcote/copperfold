@@ -29,7 +29,7 @@ pub enum Operation {
         expected_revision: ProjectRevision,
         kind: eda_model::DocumentKind,
         name: Option<String>,
-        page: Option<Box<(i64, i64, eda_model::schematic::PageStyle)>>,
+        page: Option<Box<eda_model::schematic::SheetDefaults>>,
     },
     EditorDocuments,
     SaveNamed {

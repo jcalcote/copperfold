@@ -6445,6 +6445,7 @@ impl eframe::App for DesktopApp {
         self.constraint_manager(ui);
         self.floating_panel(ui.ctx());
         self.preferences_window(ui.ctx());
+        self.sheet_recovery(ui.ctx());
         self.styles_dialog(ui.ctx());
         self.recovery_dialog(ui.ctx());
         self.drawing_frame(ui.ctx());

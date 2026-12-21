@@ -377,6 +377,53 @@ impl Default for PageStyle {
     }
 }
 
+/// Destination-owned decoration for a newly created sheet. This deliberately
+/// cannot carry source identity, hierarchy, electrical objects or a file path.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SheetDefaults {
+    pub width: i64,
+    pub height: i64,
+    pub style: PageStyle,
+    pub notes: Vec<SymbolText>,
+    pub graphics: Vec<SheetGraphic>,
+}
+
+impl SheetDefaults {
+    pub fn valid(&self) -> bool {
+        // Publishing emits XML. Reject characters which would otherwise
+        // be substituted before they reach the PDF renderer.
+        let printable = |text: &str| {
+            text.chars().all(|c|matches!(c,'\t'|'\r'|'\n'|' '..='\u{d7ff}'|'\u{e000}'..='\u{fffd}'|'\u{10000}'..='\u{10ffff}'))
+        };
+        self.style.fits(self.width, self.height)
+            && [
+                &self.style.title,
+                &self.style.revision,
+                &self.style.drawn_by,
+                &self.style.document_number,
+            ]
+            .iter()
+            .all(|field| printable(field))
+            && self
+                .notes
+                .iter()
+                .all(|n| n.valid() && !n.value.trim().is_empty() && printable(&n.value))
+            && self.graphics.iter().all(|g| g.valid())
+    }
+
+    pub fn install(self, sheet: &mut Sheet) -> Result<(), &'static str> {
+        if !self.valid() {
+            return Err("Invalid schematic format, note or graphic");
+        }
+        sheet.width = self.width;
+        sheet.height = self.height;
+        sheet.page = self.style;
+        sheet.notes = self.notes;
+        sheet.graphics = self.graphics;
+        Ok(())
+    }
+}
+
 impl PageStyle {
     pub fn fits(&self, width: i64, height: i64) -> bool {
         let [l, t, r, b] = self.margins;

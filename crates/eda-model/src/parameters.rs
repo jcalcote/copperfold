@@ -69,6 +69,19 @@ impl Manifest {
         Ok(())
     }
 
+    /// Empty source fields fall back to literal sheet and file names.
+    /// Expressions resolving to an empty string remain intentionally empty.
+    pub fn sheet_title_block(&self, sheet: &crate::Sheet, file: &str) -> PageStyle {
+        let mut page = self.resolved_page(&sheet.page);
+        if sheet.page.title.is_empty() {
+            page.title.clone_from(&sheet.name);
+        }
+        if sheet.page.document_number.is_empty() {
+            page.document_number = file.into();
+        }
+        page
+    }
+
     /// One substitution per explicit title field. Sheet/file fallbacks stay literal.
     pub fn resolved_page(&self, source: &PageStyle) -> PageStyle {
         let mut page = source.clone();

@@ -1,6 +1,6 @@
 use super::*;
 use eda_model::{
-    Component, Sheet,
+    Component,
     schematic::{DrawingKind, PortFacing, PowerStyle, SymbolText, TextAnchor, ZoneOrigin},
 };
 const NET: &str = "#132a9c";
@@ -43,7 +43,15 @@ fn render(s: &ProjectState, print: &Print, only: Option<usize>) -> Result<Vec<Pa
         let mut p = Page::new(sheet.name.clone(), size, print.color);
         p.id = Some(sheet.id);
         p.group(origin, z);
-        p.border(&s.manifest, sheet, dims, i + 1, sheets.len());
+        let file = s
+            .manifest
+            .documents
+            .iter()
+            .find(|d| d.id == sch.file_id(sheet))
+            .map(|d| d.path.rsplit('/').next().unwrap_or(&d.path))
+            .unwrap_or("Schematic");
+        let fields = s.manifest.sheet_title_block(sheet, file);
+        p.border(&fields, dims, i + 1, sheets.len());
         for g in &sheet.graphics {
             let [x, y] = xy(g.start);
             let [a, b] = xy(g.end);
@@ -307,15 +315,7 @@ impl Page {
         self.text([0., v], &n.value, h, INK);
         self.end();
     }
-    fn border(
-        &mut self,
-        manifest: &eda_model::Manifest,
-        s: &Sheet,
-        [w, h]: XY,
-        i: usize,
-        total: usize,
-    ) {
-        let f = manifest.resolved_page(&s.page);
+    fn border(&mut self, f: &eda_model::schematic::PageStyle, [w, h]: XY, i: usize, total: usize) {
         let [l, t, r, b] = f.margins.map(|n| n as f64 * MM);
         let (x, y) = (w - r, h - b);
         self.rect([l, t], [x - l, y - t], INK, "none");
@@ -349,11 +349,6 @@ impl Page {
             }
         }
         if f.title_block {
-            let title = if s.page.title.is_empty() {
-                &s.name
-            } else {
-                &f.title
-            };
             self.group(
                 [x - (x - l).min(77.), y - (y - t).min(14.)],
                 ((x - l) / 77.).min((y - t) / 14.).min(1.),
@@ -361,7 +356,7 @@ impl Page {
             self.rect([0., 0.], [77., 14.], INK, "white");
             self.line([0., 7.], [77., 7.], INK, 0.15);
             self.svg.push_str(r#"<g xml:space="preserve">"#);
-            self.title_cell(1., 3.5, 56., title, 3.);
+            self.title_cell(1., 3.5, 56., &f.title, 3.);
             self.title_cell(60., 3.5, 16., &format!("Rev {}", f.revision), 2.4);
             self.title_cell(1., 10.5, 34., &f.document_number, 2.4);
             self.title_cell(37., 10.5, 20., &f.drawn_by, 2.4);

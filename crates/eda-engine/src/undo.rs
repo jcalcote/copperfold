@@ -31,7 +31,9 @@ impl Command {
     pub(crate) fn history_label(&self) -> &'static str {
         match self {
             Self::PlaceSheetInstance { .. } => "Create Sheet Symbol From Sheet",
-            Self::AddChildSheet { .. } => "Add child schematic",
+            Self::AddChildSheet { .. } | Self::AddFormattedChildSheet { .. } => {
+                "Add child schematic"
+            }
             Self::SetSheetGeometry { .. } => "Edit sheet geometry",
             Self::RefactorToSheet { .. } => "Move selection to different sheet",
             Self::TransferToSheet { .. } => "Move selection to child sheet",

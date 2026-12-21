@@ -39,12 +39,37 @@ impl From<&Sheet> for PageFormat {
     }
 }
 impl PageFormat {
-    fn template(&self) -> Self {
+    pub(super) fn template(&self) -> Self {
         let mut t = self.clone();
-        t.style.title.clear();
-        t.style.document_number.clear();
-        t.style.revision.clear();
+        for field in [
+            &mut t.style.title,
+            &mut t.style.document_number,
+            &mut t.style.revision,
+        ] {
+            if !field.starts_with('=') {
+                field.clear();
+            }
+        }
         t
+    }
+    pub(super) fn decode(bytes: &[u8]) -> anyhow::Result<Self> {
+        let page: Self = serde_json::from_slice(bytes)?;
+        anyhow::ensure!(
+            page.defaults().valid()
+                && serde_json::to_value(&page)?
+                    == serde_json::from_slice::<serde_json::Value>(bytes)?,
+            "Incomplete or unsupported page template"
+        );
+        Ok(page)
+    }
+    pub(super) fn defaults(&self) -> eda_model::schematic::SheetDefaults {
+        eda_model::schematic::SheetDefaults {
+            width: self.width,
+            height: self.height,
+            style: self.style.clone(),
+            notes: vec![],
+            graphics: vec![],
+        }
     }
     fn apply_template(&mut self, mut style: Self) {
         style.style.title.clone_from(&self.style.title);
@@ -216,7 +241,7 @@ impl DesktopApp {
             {
                 match std::fs::read(path)
                     .ok()
-                    .and_then(|b| serde_json::from_slice::<PageFormat>(&b).ok())
+                    .and_then(|b| PageFormat::decode(&b).ok())
                     .filter(PageFormat::valid)
                 {
                     Some(style) => {
@@ -377,18 +402,13 @@ pub(super) fn draw(
         }
     }
     if sheet.page.title_block {
-        let page = manifest.resolved_page(&sheet.page);
+        let page = manifest.sheet_title_block(sheet, file);
         let size = Vec2::new(
             (77. * scale).min(frame.width()),
             (14. * scale).min(frame.height()),
         );
         let block = Rect::from_min_max(frame.max - size, frame.max);
         let row = block.top() + size.y * 0.5;
-        let title = if sheet.page.title.is_empty() {
-            &sheet.name
-        } else {
-            &page.title
-        };
         let cell = |x0: f32, x1: f32, y0: f32, y1: f32, caption: &str, value: &str| {
             let rect = Rect::from_min_max(
                 Pos2::new(block.left() + size.x * x0, y0),
@@ -424,7 +444,7 @@ pub(super) fn draw(
                 cp.add(shape);
             }
         };
-        cell(0., 0.76, block.top(), row, "TITLE", title);
+        cell(0., 0.76, block.top(), row, "TITLE", &page.title);
         cell(0.76, 1., block.top(), row, "REVISION", &page.revision);
         let number = &page.document_number;
         cell(
@@ -437,11 +457,7 @@ pub(super) fn draw(
             } else {
                 "NUMBER"
             },
-            if sheet.page.document_number.is_empty() {
-                file
-            } else {
-                number
-            },
+            number,
         );
         cell(0.47, 0.76, row, block.bottom(), "DRAWN BY", &page.drawn_by);
         cell(

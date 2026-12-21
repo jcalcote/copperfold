@@ -17,6 +17,7 @@ eda-model = { path = "../../crates/eda-model" }
 eda-session = { path = "../../crates/eda-session" }
 directories = "6.0.0"
 tempfile = "3.27.0"
+sha2.workspace = true
 same-file = "1.0.6"
 anyhow.workspace = true
 bytemuck = "1.25"
