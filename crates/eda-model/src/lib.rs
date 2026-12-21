@@ -8,6 +8,7 @@ pub mod placement;
 pub mod planning;
 pub mod primitive;
 pub mod project;
+pub mod requirements;
 pub mod routing;
 pub mod rules;
 pub mod schematic;

@@ -8,6 +8,8 @@ use std::{io::Write, path::PathBuf};
 #[serde(default)]
 pub(super) struct Preferences {
     pub templates: templates::Settings,
+    pub manager: bool,
+    pub migration: bool,
     pub document_path: String,
     pub routing_strategies:
         std::collections::BTreeMap<String, eda_engine::planning::batch::Request>,
@@ -28,6 +30,8 @@ impl Default for Preferences {
     fn default() -> Self {
         Self {
             templates: Default::default(),
+            manager: true,
+            migration: true,
             document_path: String::new(),
             routing_strategies: Default::default(),
             route_favorites: vec![],
@@ -221,6 +225,31 @@ impl Preferences {
         );
         Ok(())
     }
+    fn advanced(&mut self, ui: &mut egui::Ui) {
+        ui.collapsing("Advanced", |ui| {
+            let id = ui.scope_id().with("advanced search");
+            let mut q = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_default();
+            ui.add(egui::TextEdit::singleline(&mut q).hint_text("Search"));
+            for (key, value) in [
+                ("System.ConstraintManager", &mut self.manager),
+                (
+                    "ConstraintManager.ProjectMigrationWizard",
+                    &mut self.migration,
+                ),
+            ] {
+                if key.to_lowercase().contains(&q.to_lowercase()) {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.checkbox(value, key);
+                        ui.small("Default true");
+                        if ui.button("Reset").clicked() {
+                            *value = true;
+                        }
+                    });
+                }
+            }
+            ui.data_mut(|d| d.insert_temp(id, q));
+        });
+    }
     fn locations(&mut self, ui: &mut egui::Ui) {
         ui.heading("Default Locations");
         ui.label("Document Path");
@@ -301,6 +330,7 @@ impl StartupPreferences {
                             &self.saved.templates,
                         );
                     } else {
+                        ui.collapsing("General", |ui| self.draft.advanced(ui));
                         self.draft.locations(ui);
                     }
                 });
@@ -312,6 +342,8 @@ impl StartupPreferences {
                     if self.show_templates {
                         self.draft.templates = Default::default()
                     } else {
+                        self.draft.manager = true;
+                        self.draft.migration = true;
                         self.draft.document_path.clear();
                     }
                     self.error.clear();
@@ -484,7 +516,7 @@ impl DesktopApp {
                                         "Components Cut Wires",
                                     ),
                                 );
-                            } else if dialog.page == PreferencePage::General {
+                            } else if dialog.page == PreferencePage::General {draft.advanced(ui);
                                 ui.heading("General");
                                 ui.checkbox(
                                     &mut draft.numeric_unit_suffix,
@@ -516,7 +548,7 @@ impl DesktopApp {
                         draft.components_cut_wires = true;
                         draft.optimize_wires = true;
                     } else if dialog.page == PreferencePage::General {
-                        draft.directional_selection = true;
+                        draft.manager=true;draft.migration=true;draft.directional_selection = true;
                         draft.numeric_unit_suffix = false;
                     } else {
                         draft.wheel = Default::default();

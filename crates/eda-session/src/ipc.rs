@@ -98,6 +98,13 @@ pub enum Operation {
         expected_revision: ProjectRevision,
         command: Box<Command>,
     },
+    GuardRequirements {
+        drafts: [bool; 2],
+    },
+    MigrateRequirements {
+        expected_revision: ProjectRevision,
+    },
+    Requirements,
     EcoPropose,
     EcoValidate {
         proposal: EcoProposal,

@@ -13,12 +13,14 @@ Usage: copperfold [project.edaproj]
        copperfold background <project.edaproj>
        copperfold mcp <project.edaproj> [attach|background|visible]
        copperfold cli <project.edaproj> add-document <schematic|pcb|output_job|active_bom> <relative-name>
+       copperfold cli <project.edaproj> constraints
+       copperfold cli <project.edaproj> set-constraints <expected-revision-json> <rows-json>
        copperfold cli <project.edaproj> active-bom
        copperfold cli <project.edaproj> set-active-bom <expected-revision-json> <settings-json>
        copperfold cli <project.edaproj> ipc2581 <new.cvg> [mm|inch PRECISION [REVISION_JSON]]
        copperfold cli <project.edaproj> pdf <schematics|pcb|drawings> <new.pdf> [profile-json]
        copperfold cli <project.edaproj> <project|mechanical|step-attach|step-export|git-status|git-compare|filter|testpoints|sim-parts|sim-verify|simulate|erc|drc|eco|apply-eco|save|export|local-release|library-refresh|library-search|library-preview|library-import> [arguments]
-       copperfold project create <directory> <name>
+       copperfold project create <directory> <name> [managed|rules]
        copperfold project import-kicad <project.kicad_pro> <new-directory>
        copperfold project import-kicad-schematic <project.kicad_pro> <new-directory>
        copperfold project import-kicad-masks <project.edaproj> <project.kicad_pro> <new-directory>
@@ -183,11 +185,19 @@ async fn main() -> anyhow::Result<()> {
             let report = eda_engine::kicad_project::inspect(std::path::Path::new(project))?;
             println!("{}", serde_json::to_string_pretty(&report)?);
         }
-        [project, create, folder, name] if project == "project" && create == "create" => {
+        [project, create, folder, name, options @ ..]
+            if project == "project" && create == "create" =>
+        {
             let folder = std::path::Path::new(folder);
             let name = name.trim();
             let path = folder.join(manifest_filename(name)?);
-            let state = eda_engine::fixture::empty_project(name);
+            let mut state = eda_engine::fixture::empty_project(name);
+            state.manifest.set_workflow(match options {
+                [] => true,
+                [mode] if mode == "managed" => true,
+                [mode] if mode == "rules" => false,
+                _ => anyhow::bail!("Choose managed or rules"),
+            });
             for target in std::iter::once(path.clone()).chain(
                 state
                     .manifest
@@ -203,6 +213,7 @@ async fn main() -> anyhow::Result<()> {
             }
             eda_format::project_io::save_all(&path, &state)?;
             println!("{}", path.display());
+            eprintln!("Workflow: {}", state.manifest.workflow());
         }
         [fixture, create, folder] if fixture == "fixture" && create == "create" => {
             let folder = std::path::Path::new(folder);

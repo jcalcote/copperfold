@@ -669,6 +669,9 @@ pub enum Command {
     DeleteNetLabel {
         label_id: Id,
     },
+    ReplaceRequirements {
+        rows: Vec<Constraint>,
+    },
     RemoveConstraint {
         constraint_id: Id,
     },
@@ -916,6 +919,7 @@ pub struct PreparedDiscard {
 }
 
 pub struct Engine {
+    drafts: [bool; 2],
     pending: std::collections::BTreeMap<Id, bool>,
     saved: ProjectState,
     dirty: std::collections::BTreeSet<Id>,
@@ -928,6 +932,7 @@ pub struct Engine {
 impl Engine {
     pub fn new(state: ProjectState) -> Self {
         Self {
+            drafts: [false; 2],
             pending: Default::default(),
             saved: state.clone(),
             dirty: Default::default(),
@@ -938,6 +943,61 @@ impl Engine {
         }
     }
 
+    pub fn guard_requirements(&mut self, drafts: [bool; 2]) {
+        if self.drafts != drafts {
+            self.drafts = drafts;
+            self.revision = self.revision.next();
+        }
+    }
+    pub fn eco_warning(&self) -> Option<&'static str> {
+        match self.drafts {
+            [true, true] => {
+                Some("Unsaved source and PCB constraints. Save or discard both, then review again.")
+            }
+            [true, false] => {
+                Some("Unsaved source constraints. Save or discard, then review again.")
+            }
+            [false, true] => Some("Unsaved PCB rules. Apply or discard, then review again."),
+            _ => None,
+        }
+    }
+    pub fn migrate_requirements(
+        &mut self,
+        path: &std::path::Path,
+        expected: ProjectRevision,
+    ) -> Result<(), String> {
+        if self.revision != expected
+            || !self.dirty.is_empty()
+            || self.eco_warning().is_some()
+            || self.state.manifest.managed() != Some(false)
+        {
+            return Err("Start with a clean, current Rules project".into());
+        }
+        let saved = eda_format::project_io::load_project(path).map_err(|e| e.to_string())?;
+        // Manifest sections are written in key order, while the session
+        // keeps insertion order for newly authored rows and documents.
+        let mut expected_saved = self.saved.clone();
+        expected_saved.manifest = eda_format::manifest::parse_project(
+            &eda_format::manifest::write_project(&self.saved.manifest)
+                .map_err(|e| e.to_string())?,
+        )
+        .map_err(|e| e.to_string())?;
+        if saved != expected_saved {
+            return Err("Project files changed. Reload before migration.".into());
+        }
+        crate::requirements::compatible(&self.state)?;
+        let mut next = self.state.clone();
+        next.manifest.set_workflow(true);
+        next.manifest.revision = next
+            .manifest
+            .revision
+            .checked_add(1)
+            .ok_or("Project revision exhausted")?;
+        eda_format::project_io::save_one(path, &next, next.manifest.id)
+            .map_err(|e| e.to_string())?;
+        self.reload_checkout(next);
+        Ok(())
+    }
     pub fn revision(&self) -> ProjectRevision {
         self.revision
     }
@@ -1198,6 +1258,11 @@ impl Engine {
                 actual: self.revision,
             });
         }
+        if matches!(command, Command::ApplyEco { .. })
+            && let Some(msg) = self.eco_warning()
+        {
+            return Err(EngineError::Signal(msg.into()));
+        }
         if let Command::ApplyEco { ref proposal, .. } = command
             && proposal.project_revision != self.revision
         {
@@ -1306,6 +1371,19 @@ impl Engine {
             } else {
                 apply_with_options(&mut next, command, optimize_wires)?
             };
+        if next.manifest.managed().is_some() {
+            if next.manifest.constraints != self.state.manifest.constraints {
+                crate::requirements::validate_source(&next).map_err(EngineError::Signal)?;
+            }
+            if next.pcb.applied_constraints != self.state.pcb.applied_constraints
+                || next.pcb.board.routing != self.state.pcb.board.routing
+                || next.pcb.nets != self.state.pcb.nets
+                || next.pcb.tracks != self.state.pcb.tracks
+                || next.pcb.vias != self.state.pcb.vias
+            {
+                crate::requirements::board(&next).map_err(EngineError::Signal)?;
+            }
+        }
         if documents.contains(&Id::nil()) {
             return Err(EngineError::Hierarchy(
                 "Required project document is missing".into(),
@@ -4778,6 +4856,10 @@ pub(crate) fn apply_with_options(
             state.schematic.labels.remove(index);
             Ok((vec![label_id], vec![state.schematic.id], vec![]))
         }
+        Command::ReplaceRequirements { rows } => {
+            crate::requirements::replace(state, rows)?;
+            Ok((vec![state.manifest.id], vec![state.manifest.id], vec![]))
+        }
         Command::RemoveConstraint { constraint_id } => {
             let index = state
                 .manifest
@@ -5276,7 +5358,8 @@ pub(crate) fn apply_with_options(
             {
                 return Err(EngineError::StaleEco);
             }
-            let result = crate::eco::execute(state, &proposal, &enabled_row_ids);
+            crate::eco::verify(state, &proposal).map_err(EngineError::Signal)?;
+            let result = crate::eco::execute_verified(state, &proposal, &enabled_row_ids);
             if proposal.rows.iter().any(|r| {
                 result.executed.contains(&r.id)
                     && matches!(
@@ -5304,7 +5387,9 @@ pub(crate) fn apply_with_options(
 impl Engine {
     pub(crate) fn reload_checkout(&mut self, state: ProjectState) {
         let next = self.revision.next();
+        let drafts = self.drafts;
         *self = Self::new(state);
+        self.drafts = drafts;
         self.revision = next;
     }
     pub(crate) fn stage_revision(

@@ -18,7 +18,7 @@ If a local task is missing, expand the contract or create a required reviewed ch
 
 ## R01 · Local PCB project creation
 
-Baseline 59bb19c · [contract](../specs/retro-01-create.md) · [record](../verification/retro-01-create.md). Reopened fc5cffb after source coverage check. Required children below. Parent open.
+Baseline 59bb19c · [contract](../specs/retro-01-create.md) · [record](../verification/retro-01-create.md). Reopened fc5cffb after source coverage check. Required children below. Local creation accepted 2026-12-21 after all children.
 
 ### R01a · Safe populated starter
 
@@ -38,7 +38,7 @@ C7. R01d1 project templates and automated document naming · baseline b0c0ed1 ·
 
 ### R01d2 · Document defaults
 
-Baseline 0d8453e · [contract](../specs/retro-01-defaults.md) · [record](../verification/retro-01-defaults.md). T5 reopened. Required in order, each independently reviewed.
+Baseline 0d8453e · [contract](../specs/retro-01-defaults.md) · [record](../verification/retro-01-defaults.md). T5 reopened and resolved by R01d2a–g for supported local editors. Required in order, each independently reviewed.
 
 - R01d2a · Defaults controls and schematic. Contract 0224b81 approved after recheck. Implementation a5201684 approved after three corrections and independent retest. Linux integration passed.
 - R01d2b · PCB from file. Baseline 47f673f · [contract](../specs/retro-01-pcb-default.md) · [record](../verification/retro-01-pcb-default.md). Design 8cfc098 approved on recheck. Implementation e19f5ce approved after corrections. Linux integration passed.
@@ -51,6 +51,7 @@ Baseline 0d8453e · [contract](../specs/retro-01-defaults.md) · [record](../ver
 ### R01e · PCB constraint mode
 
 C9, project setup and downstream rules presentation with R08. Required. Verify both paths and reopen before parent acceptance.
+Baseline e47673a · [contract](../specs/retro-01-constraint-mode.md) · [record](../verification/retro-01-constraint-mode.md). Design 4f9d8e4e approved after recheck. Implementation 1795f273 approved after eight fixes. Linux acceptance passed. Continue R02.
 
 ## Queue
 

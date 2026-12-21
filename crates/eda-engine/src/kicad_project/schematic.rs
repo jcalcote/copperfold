@@ -1140,6 +1140,7 @@ pub fn convert_schematic(project: &Path) -> Result<(ProjectState, Conversion)> {
         nets,
         notices,
     };
+    state.manifest.set_workflow(false);
     Ok((state, result))
 }
 

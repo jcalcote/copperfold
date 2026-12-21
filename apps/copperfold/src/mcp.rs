@@ -241,6 +241,12 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
         ];
         properties.insert("spec".into(), json!({"type":"object","oneOf":variants}));
     }
+    if tool == "eda.constraints_replace" {
+        properties.insert(
+            "rows".into(),
+            json!({"type":"array","items":{"type":"object"}}),
+        );
+    }
     if tool == "eda.pcb_set_routing_policy" {
         let text = json!({"type":"string","minLength":1,"maxLength":128});
         let id = json!({"type":"string","format":"uuid"});
@@ -853,6 +859,7 @@ fn definitions() -> Vec<Tool> {
         ("eda.schematic_delete_net_label","Remove a schematic net label.",vec!["expected_revision","label_id"]),
         ("eda.schematic_place_net_label", "Place a net label with explicit-unit position and expected_revision.", vec!["expected_revision", "sheet_id", "position", "name"]),
         ("eda.constraints_remove","Remove a source constraint by ID for subsequent ECO transfer.",vec!["expected_revision","constraint_id"]),
+        ("eda.constraints_get","Read source rows and compiled net identities.",vec![]),("eda.constraints_replace","Replace source rows. SOURCE_WIDTHS class or source_net has native JSON value with name, nets and width triple.",vec!["expected_revision","rows"]),
         ("eda.constraints_set", "Set a supported project or net constraint with expected_revision.", vec!["expected_revision", "scope_kind", "scope_id", "rule_id", "value", "unit"]),
         ("eda.pcb_drag_component","Translate a PCB component and its attached track ends as one edit.",vec!["expected_revision","component_id","position"]),
         ("eda.pcb_move_component", "Move or rotate a PCB component with expected_revision.", vec!["expected_revision", "component_id", "position", "rotation", "bottom"]),
@@ -1223,7 +1230,7 @@ let boards=match args.get("boards"){None=>state.active_bom.as_ref().map_or(1,|d|
  return Ok(CallToolResult::structured(json!({"swap_groups":s.symbols.swap_groups,"timing":s.pcb.board.timing,"paths":signals::timing::reports(&s),"plan":s.pcb.board.signals,"reports":signals::reports(&s),"candidates":signals::discover(&s.pcb,"_P","_N"),"sheets":sheets})));
  }
  "eda.document_add"=>self.client.request(Operation::AddDocument{expected_revision:arg_revision(&mut args)?,kind:serde_json::from_value(args.remove("kind").ok_or("Required kind")?).map_err(|e|e.to_string())?,name:Some(args.get("name").and_then(Value::as_str).ok_or("Required relative name")?.into()),page:None}),
- "eda.project_get" => {
+ "eda.constraints_get"=>self.client.request(Operation::Requirements), "eda.project_get" => {
      let mut reply = self.client.request(Operation::ProjectGet).map_err(|e|e.to_string())?;
      if let Some(result) = &mut reply.result {
          let manifest: eda_model::Manifest = serde_json::from_value(result.clone()).map_err(|e|e.to_string())?;
@@ -1444,7 +1451,7 @@ let boards=match args.get("boards"){None=>state.active_bom.as_ref().map_or(1,|d|
                     "eda.schematic_delete_net_label" => "delete_net_label",
                     "eda.schematic_place_net_label" => "place_net_label",
                     "eda.constraints_remove" => "remove_constraint",
-                    "eda.constraints_set" => "set_constraint",
+                    "eda.constraints_replace"=>"replace_requirements","eda.constraints_set" => "set_constraint",
                     "eda.outputs_edit"=>"edit_outputs",
                     "eda.outputs_set" => "set_output_job",
                     "eda.pcb_slide_track_segment" => "slide_track_segment",

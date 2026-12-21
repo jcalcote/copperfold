@@ -347,6 +347,14 @@ impl DesktopApp {
     }
 
     pub(super) fn start_close(&mut self, ctx: &egui::Context, target: CloseTarget) {
+        if !matches!(target, CloseTarget::Tab(_))
+            && let Some(i) = self.flow.pending()
+        {
+            self.open_requirement(i);
+            self.review_requirement(i, true);
+            self.status = "Resolve the draft, then repeat Close or Open.".into();
+            return;
+        }
         if !self.flush_drawing() {
             return;
         }

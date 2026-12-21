@@ -198,7 +198,11 @@ pub(crate) fn islands(state: &ProjectState, nets: &[Net]) -> Vec<CopperIsland> {
     result
 }
 
-pub(super) fn compare(state: &ProjectState, desired: &[Desired]) -> Vec<EcoRow> {
+pub(super) fn compare(
+    state: &ProjectState,
+    desired: &[Desired],
+    next_id: &mut impl FnMut() -> Id,
+) -> Vec<EcoRow> {
     let old = &state.pcb.nets;
     let mut by_pad = HashMap::new();
     for (i, net) in old.iter().enumerate() {
@@ -301,7 +305,7 @@ pub(super) fn compare(state: &ProjectState, desired: &[Desired]) -> Vec<EcoRow> 
             }
         };
         rows.push(EcoRow {
-            id: Id::new_v4(),
+            id: next_id(),
             enabled: true,
             valid: reason.is_none(),
             reason,
@@ -315,7 +319,7 @@ pub(super) fn compare(state: &ProjectState, desired: &[Desired]) -> Vec<EcoRow> 
         .filter_map(|(i, net)| reverse[i].is_empty().then_some(net))
     {
         rows.push(EcoRow {
-            id: Id::new_v4(),
+            id: next_id(),
             enabled: true,
             valid: true,
             reason: None,

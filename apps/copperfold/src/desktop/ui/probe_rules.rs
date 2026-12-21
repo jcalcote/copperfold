@@ -85,6 +85,10 @@ impl DesktopApp {
         let applied = style(target, d.stage, project);
         let modal = surface::dialog(ctx, "probe_rules").show(ctx, |ui| {
             ui.heading(format!("{:?} Testpoint Rules", d.stage));
+            ui.label(format!(
+                "{} · Project source · apply by Update PCB",
+                s.manifest.workflow()
+            ));
             egui::ScrollArea::vertical()
                 .max_height(430.)
                 .show(ui, |ui| {
@@ -233,10 +237,23 @@ impl DesktopApp {
         }
         if let Some(cmd) = command {
             if self.execute_result(cmd) {
+                if self
+                    .state
+                    .as_ref()
+                    .is_some_and(|s| s.manifest.managed().is_some())
+                {
+                    self.request(Operation::SaveDocument {
+                        document_id: project,
+                    });
+                }
                 let s = self.state.as_ref().unwrap();
                 d.baseline = style(&s.manifest.constraints, d.stage, project);
                 d.old_count = specified(&s.manifest.constraints, d.stage, scope);
-                d.message = "Project rule saved. Review PCB Update to apply it.".into();
+                d.message = if self.documents.dirty.contains(&project) {
+                    format!("Project changed. Save before PCB update. {}", self.status)
+                } else {
+                    "Project rule saved. Review PCB Update to apply it.".into()
+                };
             } else {
                 d.message = self.status.clone();
             }

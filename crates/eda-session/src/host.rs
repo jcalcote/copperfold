@@ -232,9 +232,42 @@ fn dispatch(
     if let Err(e) = engine.snapshot().manifest.require(dependencies) {
         return Response::error(request.request_id, revision, "MissingDocument", e);
     }
+    if matches!(
+        request.operation,
+        Operation::GuardRequirements { .. } | Operation::MigrateRequirements { .. }
+    ) && request.origin != eda_engine::undo::Origin::Desktop
+    {
+        return Response::error(
+            request.request_id,
+            revision,
+            "DesktopOnly",
+            "Review constraints in the desktop editor",
+        );
+    }
+    if matches!(
+        &request.operation,
+        Operation::EcoPropose | Operation::EcoValidate { .. }
+    ) || matches!(&request.operation,Operation::Execute{command,..} if matches!(command.as_ref(),eda_engine::Command::ApplyEco{..}))
+    {
+        if let Some(msg) = engine.eco_warning() {
+            return Response::error(request.request_id, revision, "UnsavedConstraints", msg);
+        }
+        if engine.snapshot().manifest.managed().is_some()
+            && engine.snapshot().manifest.constraints
+                != engine.saved_snapshot().manifest.constraints
+        {
+            return Response::error(
+                request.request_id,
+                revision,
+                "UnsavedConstraints",
+                "Save source constraints in the project before Update PCB",
+            );
+        }
+    }
     let saving = matches!(
         &request.operation,
-        Operation::SaveNamed { .. }
+        Operation::MigrateRequirements { .. }
+            | Operation::SaveNamed { .. }
             | Operation::AddBom { .. }
             | Operation::RemoveBom { .. }
             | Operation::AddDocument {
@@ -612,8 +645,28 @@ fn dispatch_editor(
             "Review the new documents again",
         ),
         Operation::Release { .. } | Operation::VersionControl { .. } => unreachable!(),
+        Operation::GuardRequirements { drafts } => {
+            engine.guard_requirements(drafts);
+            Response::ok(request.request_id, engine.revision(), true)
+        }
+        Operation::MigrateRequirements { expected_revision } => {
+            match engine.migrate_requirements(manifest_path, expected_revision) {
+                Ok(()) => Response::ok(request.request_id, engine.revision(), true),
+                Err(m) => Response::error(request.request_id, revision, "Migration", m),
+            }
+        }
+        Operation::Requirements => {
+            let s = engine.snapshot();
+            Response::ok(
+                request.request_id,
+                revision,
+                serde_json::json!({"project_id":s.manifest.id,"manifest_revision":s.manifest.revision,"schematic_revision":s.schematic.revision,"pcb_revision":s.pcb.revision,"mode":s.manifest.workflow(),"rows":s.manifest.constraints,"nets":eda_engine::requirements::nets(s)}),
+            )
+        }
         Operation::ProjectGet => {
-            Response::ok(request.request_id, revision, &engine.snapshot().manifest)
+            let mut result = serde_json::to_value(&engine.snapshot().manifest).unwrap();
+            result["workflow"] = engine.snapshot().manifest.workflow().into();
+            Response::ok(request.request_id, revision, result)
         }
         Operation::EditorDocuments => Response::ok(
             request.request_id,
@@ -705,7 +758,7 @@ fn dispatch_editor(
                 Response::ok(
                     request.request_id,
                     revision,
-                    serde_json::json!({"settings":r.settings,"profile":policy.profile(),"size_sources":{"width":r.sources[0].map(name),"diameter":r.sources[1].map(name),"drill":r.sources[2].map(name)},"overrides":{"width":name(r.width),"clearance":name(r.clearance),"diameter":name(r.diameter),"drill":name(r.drill)}}),
+                    serde_json::json!({"source_widths":eda_engine::requirements::scoped(&s.pcb.applied_constraints,net_id),"settings":r.settings,"profile":policy.profile(),"size_sources":{"width":r.sources[0].map(name),"diameter":r.sources[1].map(name),"drill":r.sources[2].map(name)},"overrides":{"width":name(r.width),"clearance":name(r.clearance),"diameter":name(r.diameter),"drill":name(r.drill)}}),
                 )
             }
         }
@@ -813,6 +866,9 @@ fn dispatch_editor(
             proposal,
             enabled_row_ids,
         } => {
+            if let Some(message) = proposal.unavailable {
+                return Response::error(request.request_id, revision, "UnavailableEco", message);
+            }
             if proposal.project_revision != revision
                 || proposal.schematic_revision != engine.snapshot().schematic.revision
                 || proposal.pcb_revision != engine.snapshot().pcb.revision
@@ -827,7 +883,20 @@ fn dispatch_editor(
                     "ECO proposal inputs changed",
                 )
             } else {
-                let rows = eco::validate_rows(&proposal, &enabled_row_ids);
+                if let Err(reason) = eco::verify(engine.snapshot(), &proposal) {
+                    return Response::error(request.request_id, revision, "StaleEco", reason);
+                }
+                let mut rows = eco::validate_rows(&proposal, &enabled_row_ids);
+                if engine.snapshot().manifest.managed().is_some() {
+                    let mut trial = engine.snapshot().clone();
+                    eco::execute(&mut trial, &proposal, &enabled_row_ids);
+                    if let Err(reason) = eda_engine::requirements::board(&trial) {
+                        for check in rows.iter_mut().filter(|r| r.enabled && r.valid) {
+                            check.valid = false;
+                            check.reason = Some(reason.clone());
+                        }
+                    }
+                }
                 Response::ok(
                     request.request_id,
                     revision,

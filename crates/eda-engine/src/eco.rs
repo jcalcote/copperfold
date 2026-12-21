@@ -199,7 +199,51 @@ pub fn mapped_footprint_pad(
     }
 }
 
+impl EcoProposal {
+    /// An unavailable comparison must never look like a synchronized design.
+    pub fn pending_count(&self) -> anyhow::Result<usize> {
+        if let Some(message) = &self.unavailable {
+            anyhow::bail!("Cannot compare schematic and PCB · {message}")
+        }
+        Ok(self.rows.len())
+    }
+}
 pub fn propose(state: &ProjectState, revision: ProjectRevision) -> EcoProposal {
+    propose_with_id(state, revision, Id::new_v4())
+}
+
+// Rebuild the reviewed comparison against the current owner state. Only row
+// selection and the chosen survivor of a net change are user-editable.
+pub fn verify(state: &ProjectState, proposal: &EcoProposal) -> Result<(), String> {
+    if state.manifest.managed().is_none() {
+        return Ok(());
+    }
+    let mut current = propose_with_id(state, proposal.project_revision, proposal.id);
+    for (row, sent) in current.rows.iter_mut().zip(&proposal.rows) {
+        row.enabled = sent.enabled;
+        if let (EcoOperation::ReviewNets { change: a }, EcoOperation::ReviewNets { change: b }) =
+            (&mut row.operation, &sent.operation)
+        {
+            a.retain = b.retain;
+        }
+    }
+    if current != *proposal {
+        return Err("Comparison changed. Refresh and review before applying.".into());
+    }
+    current.pending_count().map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn propose_with_id(state: &ProjectState, revision: ProjectRevision, id: Id) -> EcoProposal {
+    use sha2::{Digest, Sha256};
+    let mut index = 0_u64;
+    let mut next_id = || {
+        index += 1;
+        let mut h = Sha256::new();
+        h.update(id.as_bytes());
+        h.update(index.to_le_bytes());
+        Id::from_bytes(h.finalize()[..16].try_into().unwrap())
+    };
     let mut proposal = EcoProposal {
         unavailable: state
             .manifest
@@ -208,7 +252,7 @@ pub fn propose(state: &ProjectState, revision: ProjectRevision) -> EcoProposal {
                 eda_model::DocumentKind::Pcb,
             ])
             .err(),
-        id: Id::new_v4(),
+        id,
         project_revision: revision,
         schematic_revision: state.schematic.revision,
         symbol_revision: state.symbols.revision,
@@ -280,7 +324,7 @@ pub fn propose(state: &ProjectState, revision: ProjectRevision) -> EcoProposal {
                 .find(|component| component.id == *existing_id)
                 .expect("mapped PCB component");
             if existing.footprint_id != source.footprint_id.unwrap_or_else(Id::nil) {
-                let row_id = Id::new_v4();
+                let row_id = next_id();
                 let footprint = source.footprint_id.and_then(|id| {
                     state
                         .footprints
@@ -314,7 +358,7 @@ pub fn propose(state: &ProjectState, revision: ProjectRevision) -> EcoProposal {
                                         mask_expansion: pad.mask_expansion,
                                         testpoints: [false; 4],
                                         paste_expansion: pad.paste_expansion,
-                                        id: Id::new_v4(),
+                                        id: next_id(),
                                         component_id: *existing_id,
                                         footprint_pad_id: pad.id,
                                         number: pad.number.clone(),
@@ -443,7 +487,7 @@ pub fn propose(state: &ProjectState, revision: ProjectRevision) -> EcoProposal {
             }
             if existing.designator != source.designator {
                 rows.push(EcoRow {
-                    id: Id::new_v4(),
+                    id: next_id(),
                     enabled: true,
                     valid: true,
                     reason: None,
@@ -456,8 +500,8 @@ pub fn propose(state: &ProjectState, revision: ProjectRevision) -> EcoProposal {
             }
             continue;
         }
-        let row_id = Id::new_v4();
-        let pcb_id = Id::new_v4();
+        let row_id = next_id();
+        let pcb_id = next_id();
         let footprint = source.footprint_id.and_then(|id| {
             state
                 .footprints
@@ -505,7 +549,7 @@ pub fn propose(state: &ProjectState, revision: ProjectRevision) -> EcoProposal {
                             mask_expansion: pad.mask_expansion,
                             testpoints: [false; 4],
                             paste_expansion: pad.paste_expansion,
-                            id: Id::new_v4(),
+                            id: next_id(),
                             component_id: pcb_id,
                             footprint_pad_id: pad.id,
                             number: pad.number.clone(),
@@ -586,7 +630,7 @@ pub fn propose(state: &ProjectState, revision: ProjectRevision) -> EcoProposal {
         desired.push(net_changes::Desired {
             net: Net {
                 color: crate::appearance::net_color(state, &net),
-                id: Id::new_v4(),
+                id: next_id(),
                 name: if name.is_empty() {
                     "(unnamed)".into()
                 } else {
@@ -619,7 +663,7 @@ pub fn propose(state: &ProjectState, revision: ProjectRevision) -> EcoProposal {
             }
         }
     }
-    rows.extend(net_changes::compare(state, &desired));
+    rows.extend(net_changes::compare(state, &desired, &mut next_id));
     let source_ids: HashSet<_> = state
         .schematic
         .components
@@ -629,7 +673,7 @@ pub fn propose(state: &ProjectState, revision: ProjectRevision) -> EcoProposal {
     for component in &state.pcb.components {
         if !source_ids.contains(&component.source_component_id) {
             rows.push(EcoRow {
-                id: Id::new_v4(),
+                id: next_id(),
                 enabled: true,
                 valid: true,
                 reason: None,
@@ -641,20 +685,60 @@ pub fn propose(state: &ProjectState, revision: ProjectRevision) -> EcoProposal {
         }
     }
     let first_rule = rows.len();
-    for source in &state.manifest.constraints {
+    let mut sources = state.manifest.constraints.clone();
+    let mut members = HashMap::new();
+    if state.manifest.managed().is_some() {
+        if let Err(msg) = crate::requirements::validate_source(state) {
+            proposal.unavailable = Some(msg);
+            return proposal;
+        }
+        let names = crate::requirements::nets(state);
+        for row in &mut sources {
+            let Some(mut g) = crate::requirements::group(row) else {
+                continue;
+            };
+            let mut deps = vec![];
+            for id in &mut g.nets {
+                let name = &names[id];
+                if let Some((target,dep))=rows.iter().find_map(|r|match &r.operation{EcoOperation::UpsertNet{net} if net.name==*name=>Some((net.id,r.id)),_=>None}){
+ *id=target;deps.push(dep);
+ }else if let Some(n)=state.pcb.nets.iter().find(|n|n.name==*name) && !rows.iter().any(|r|matches!(&r.operation,EcoOperation::ReviewNets{change} if change.before.iter().any(|b|b.id==n.id))){
+ *id=n.id;
+ }else{proposal.unavailable=Some(format!("{}: review ambiguous or missing member {name}",g.name));return proposal}
+            }
+            if row.scope_kind == "class"
+                && state
+                    .pcb
+                    .board
+                    .routing
+                    .classes
+                    .iter()
+                    .any(|c| c.name.eq_ignore_ascii_case(&g.name))
+            {
+                proposal.unavailable =
+                    Some(format!("Rename local class {} before transfer", g.name));
+                return proposal;
+            }
+            row.value = serde_json::to_string(&g).unwrap();
+            members.insert(row.id, deps);
+        }
+    }
+    for source in &sources {
         let existing = state.pcb.applied_constraints.iter().find(|item| {
             item.rule_id == source.rule_id
                 && item.scope_kind == source.scope_kind
                 && item.scope_id == source.scope_id
         });
         let target = Constraint {
-            id: existing.map_or_else(Id::new_v4, |item| item.id),
+            id: existing.map_or_else(&mut next_id, |item| item.id),
             ..source.clone()
         };
         if existing.is_some_and(|item| item == &target) {
             continue;
         }
-        let dependencies: Vec<_> = if source.scope_kind == "net" {
+        let dependencies: Vec<_> = if let Some(deps) = members.get(&source.id) {
+            deps.clone()
+        } else if source.scope_kind == "net" {
             rows.iter()
                 .filter_map(|row| match &row.operation {
                     EcoOperation::UpsertNet { net } if net.id == source.scope_id => Some(row.id),
@@ -669,11 +753,11 @@ pub fn propose(state: &ProjectState, revision: ProjectRevision) -> EcoProposal {
         } else {
             vec![]
         };
-        let valid = (source.scope_kind == "project" && source.scope_id == state.manifest.id)
+        let valid = members.contains_key(&source.id) || (source.scope_kind == "project" && source.scope_id == state.manifest.id)
             || (source.scope_kind == "net" && (state.pcb.nets.iter().any(|net| net.id == source.scope_id)
                 || rows.iter().any(|row| matches!(&row.operation, EcoOperation::UpsertNet { net } if net.id == source.scope_id))));
         rows.push(EcoRow {
-            id: Id::new_v4(),
+            id: next_id(),
             enabled: true,
             valid,
             reason: (!valid).then(|| "constraint scope has no PCB target".into()),
@@ -688,7 +772,7 @@ pub fn propose(state: &ProjectState, revision: ProjectRevision) -> EcoProposal {
                 && source.scope_id == target.scope_id
         }) {
             rows.push(EcoRow {
-                id: Id::new_v4(),
+                id: next_id(),
                 enabled: true,
                 valid: true,
                 reason: None,
@@ -701,7 +785,7 @@ pub fn propose(state: &ProjectState, revision: ProjectRevision) -> EcoProposal {
     }
     order_width_updates(&mut rows[first_rule..], &state.pcb.applied_constraints);
     proposal.rows = rows;
-    crate::signals::propose(state, &mut proposal);
+    crate::signals::propose(state, &mut proposal, next_id());
     proposal
 }
 
@@ -856,6 +940,19 @@ fn seed_lengths(state: &mut ProjectState, footprint: Id, pads: &[PcbPad]) {
 }
 
 pub fn execute(state: &mut ProjectState, proposal: &EcoProposal, enabled: &[Id]) -> EcoExecution {
+    if verify(state, proposal).is_err() {
+        return EcoExecution {
+            executed: vec![],
+            pending: enabled.to_vec(),
+        };
+    }
+    execute_verified(state, proposal, enabled)
+}
+pub(crate) fn execute_verified(
+    state: &mut ProjectState,
+    proposal: &EcoProposal,
+    enabled: &[Id],
+) -> EcoExecution {
     if proposal.unavailable.is_some() || state.schematic.id.is_nil() || state.pcb.id.is_nil() {
         return EcoExecution {
             executed: vec![],

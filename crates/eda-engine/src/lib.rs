@@ -77,6 +77,7 @@ pub mod outputs;
 pub mod pours;
 pub mod primitive;
 pub mod release;
+pub mod requirements;
 pub mod simulation;
 pub mod vcs;
 mod wire_cleanup;

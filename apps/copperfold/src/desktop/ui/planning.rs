@@ -490,7 +490,7 @@ impl DesktopApp {
             }
         } else if rules {
             self.physical_ui.tab = 5;
-            self.show_constraints = true;
+            self.open_requirement(1);
         } else if !close && !modal.should_close() {
             if restart || review.is_some() {
                 e.job = Job::start(s.clone(), e.rev, e.scope.clone(), review.clone());

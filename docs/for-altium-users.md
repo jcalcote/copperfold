@@ -93,7 +93,13 @@ Use **Simulate → Place Probe**, click a wire for voltage or a modeled pin for 
 
 Copperfold cannot force an extra batch check against a lower-priority manufacturer rule set. Check the applicable width limits before relying on a clean DRC report.
 
-Use **Project → Project Options → Error Reporting** to configure schematic findings. On the PCB, open **Design → Constraint Manager → Physical by Net**. Select the copper layer and click a net name to inspect the rule that supplied each value.
+Use **Project → Project Options → Error Reporting** to configure schematic findings.
+
+When creating a project, **Constraint Management** enables **Design → Constraint Manager**. On the schematic, save the project constraints and review **Design → Update PCB Document**. Copperfold stores source constraints in the project manifest. On the PCB, **Save to PCB** applies edits to the board in memory. Save the PCB to keep them. Use **Physical** to inspect widths.
+
+With the box clear, use schematic **Design → Source Rules** and PCB **Design → Rules**. The PCB dialog’s **Switch to Document View** changes presentation. **Migrate Project to Constraint Manager Flow** changes the project permanently. Save a separate copy before migration.
+
+Older Power IO examples use **Design → Constraint Manager → Physical by Net**. Select the copper layer and click a net name to inspect the rule that supplied each value.
 
 ![Power IO width limits and clearance by net in micrometers](images/desktop/constraint-grid.png)
 

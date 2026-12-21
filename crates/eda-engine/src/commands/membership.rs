@@ -624,6 +624,7 @@ impl Command {
             | Self::SetProjectParameters { .. }
             | Self::SetErcMode { .. }
             | Self::RemoveConstraint { .. }
+            | Self::ReplaceRequirements { .. }
             | Self::SetConstraint { .. }
             | Self::Undo { .. }
             | Self::Redo { .. } => &[],

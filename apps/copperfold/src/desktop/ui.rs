@@ -93,6 +93,7 @@ mod probe_rules;
 mod publishing;
 mod query_panel;
 mod reports;
+mod requirements;
 mod sheet_page;
 pub(super) mod startup;
 mod templates;
@@ -570,6 +571,7 @@ pub struct DesktopApp {
     show_messages: bool,
     show_status: bool,
     show_schematic_grid: bool,
+    flow: requirements::Flow,
     show_constraints: bool,
     physical_ui: physical::Editor,
     snippets: schematic_blocks::Snippets,
@@ -867,6 +869,7 @@ impl DesktopApp {
             show_messages: false,
             show_status: true,
             show_schematic_grid: true,
+            flow: Default::default(),
             show_constraints: false,
             physical_ui: Default::default(),
             snippets: Default::default(),
@@ -1143,6 +1146,7 @@ impl DesktopApp {
     }
 
     fn select_tab(&mut self, tab: Tab) {
+        self.flow.active = None;
         if !matches!(tab, Tab::Drawing(_)) && self.document_id(tab).is_none() {
             self.status = "Add the requested document to this project first.".into();
             return;
@@ -1297,6 +1301,9 @@ impl DesktopApp {
     }
 
     fn request(&mut self, operation: Operation) {
+        if !self.save_requirements(&operation) {
+            return;
+        }
         if matches!(
             operation,
             Operation::SaveAll | Operation::SaveDocument { .. }
@@ -1406,6 +1413,11 @@ impl DesktopApp {
         }
         match self.client.propose_eco() {
             Ok(proposal) => {
+                if let Some(m) = proposal.unavailable {
+                    self.status = m;
+                    self.eco = None;
+                    return;
+                }
                 self.eco_checks.clear();
                 self.eco_done = None;
                 self.enabled = proposal
@@ -1918,10 +1930,7 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                         }
                     });
                 }
-                if ui.button("Constraint Manager").clicked() {
-                    self.show_constraints = true;
-                    ui.close();
-                }
+self.requirement_menu(ui,active);
             });
             if active && self.tab == Tab::Pcb {
                 ui.menu_button("Route", |ui| {
@@ -2122,6 +2131,8 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
 
     fn projects(&mut self, ui: &mut egui::Ui) {
         if let Some(state) = &self.state {
+            let has_constraints =
+                state.manifest.managed() == Some(true) && state.manifest.constraints_saved();
             let project_name = state.manifest.name.clone();
             let root_id = self
                 .documents
@@ -2290,6 +2301,13 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
             egui::CollapsingHeader::new("Settings")
                 .default_open(true)
                 .show(ui, |ui| {
+                    if has_constraints
+                        && ui
+                            .selectable_label(self.flow.active == Some(0), "Constraints")
+                            .double_clicked()
+                    {
+                        self.open_requirement(0);
+                    }
                     for document in &documents {
                         if document.kind == DocumentKind::OutputJob {
                             egui::CollapsingHeader::new("Output Job Files")
@@ -5709,6 +5727,9 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
         self.eco_view = Default::default();
         self.diagnostics = Default::default();
         self.show_project_options = false;
+        self.flow = Default::default();
+        self.physical_ui = Default::default();
+        self.show_constraints = false;
         self.constraint_net = None;
         self.sch_nets = Default::default();
         self.drill_group = None;
@@ -6425,23 +6446,31 @@ impl eframe::App for DesktopApp {
             && self.preferences_dialog.draft.is_none()
             && !self.show_project_options
         {
-            if !waiting_for_board
-                && !self.documents.tabs.is_empty()
-                && self.tab != Tab::Bom
-                && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::P))
-            {
-                self.print_active();
-            }
-            self.document_keys(ui);
-            if !waiting_for_board && !self.documents.tabs.is_empty() && !self.closing() {
-                if matches!(self.tab, Tab::Drawing(_)) {
-                    self.drawing_keys(ui);
-                } else {
-                    self.editor_keys(ui);
+            if let Some(i) = self.flow.active {
+                self.requirement_keys(ui, i);
+            } else {
+                if !waiting_for_board
+                    && !self.documents.tabs.is_empty()
+                    && self.tab != Tab::Bom
+                    && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::P))
+                {
+                    self.print_active();
+                }
+                self.document_keys(ui);
+                if !waiting_for_board && !self.documents.tabs.is_empty() && !self.closing() {
+                    if matches!(self.tab, Tab::Drawing(_)) {
+                        self.drawing_keys(ui);
+                    } else {
+                        self.editor_keys(ui);
+                    }
                 }
             }
         }
         egui::Panel::top("menu").show(ui, |ui| {
+            if let Some(i) = self.flow.active {
+                self.requirement_toolbar(ui, i);
+                return;
+            }
             if waiting_for_board {
                 ui.disable();
             }
@@ -6491,6 +6520,14 @@ impl eframe::App for DesktopApp {
         self.side_group(ui, 0);
         self.side_group(ui, 1);
         egui::CentralPanel::default().show(ui, |ui| {
+            self.requirement_tabs(ui);
+            if self.flow.editing() {
+                self.document_strip(ui, None);
+                if let Some(i) = self.flow.active {
+                    self.requirements_view(ui, i);
+                }
+                return;
+            }
             if self.documents.tabs.is_empty() {
                 ui.centered_and_justified(|ui| {
                     ui.label("Double-click a document in Projects to open it.")
@@ -6505,6 +6542,7 @@ impl eframe::App for DesktopApp {
         self.design_rule_checker(ui.ctx());
         self.shortcut_window(ui.ctx());
         self.constraint_manager(ui);
+        self.requirement_prompts(ui.ctx());
         self.floating_panel(ui.ctx());
         self.preferences_window(ui.ctx());
         self.sheet_recovery(ui.ctx());

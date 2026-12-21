@@ -294,7 +294,7 @@ pub(crate) fn resolve(s: &ProjectState) -> Result<Vec<Pair>> {
     validate(&s.pcb, &plan)?;
     Ok(out)
 }
-pub(crate) fn propose(s: &ProjectState, proposal: &mut EcoProposal) {
+pub(crate) fn propose(s: &ProjectState, proposal: &mut EcoProposal, id: Id) {
     if s.schematic.sheets.iter().all(|sh| sh.pairs.is_empty())
         && !s.pcb.board.signals.pairs.iter().any(|p| p.schematic)
     {
@@ -314,14 +314,14 @@ pub(crate) fn propose(s: &ProjectState, proposal: &mut EcoProposal) {
         })
         .map(|r| r.id)
         .collect();
-    eco::execute(&mut trial, proposal, &dependencies);
+    eco::execute_verified(&mut trial, proposal, &dependencies);
     let (pairs, reason) = match resolve(&trial) {
         Ok(pairs) if pairs == s.pcb.board.signals.pairs => return,
         Ok(pairs) => (pairs, None),
         Err(e) => (vec![], Some(e.to_string())),
     };
     proposal.rows.push(EcoRow {
-        id: Id::new_v4(),
+        id,
         enabled: true,
         valid: reason.is_none(),
         reason,

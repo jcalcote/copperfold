@@ -426,3 +426,32 @@ fn project_template_keeps_constituent_active_bom() -> Result<()> {
     assert_eq!(copy.settings.quantity, 125);
     Ok(())
 }
+
+#[test]
+fn requirements_template_preserves_class_and_refuses_lossy_override() -> Result<()> {
+    use eda_engine::requirements;
+    let tmp = tempfile::tempdir()?;
+    let mut s = fixture::power_io();
+    s.manifest.set_workflow(true);
+    let group = requirements::Group {
+        name: "Power".into(),
+        nets: requirements::nets(&s).into_keys().take(2).collect(),
+        width: [None, Some(196850), None],
+    };
+    let row = group.row(Id::new_v4(), false);
+    s.manifest.constraints.push(row.clone());
+    let path = source(tmp.path(), "Original", &s);
+    let p = preview(&path);
+    let target = tmp.path().join("Copy/Copy.edaproj");
+    assert!(
+        p.copy_mode(&target, Some(("Copy", &[])), Some(false), |_| Ok(()))
+            .is_err()
+    );
+    assert!(!target.parent().unwrap().exists());
+    p.copy_mode(&target, Some(("Copy", &[])), Some(true), |_| Ok(()))?;
+    let copy = load_project(&target)?;
+    assert_eq!(copy.manifest.constraints, vec![row]);
+    assert_eq!(copy.manifest.managed(), Some(true));
+    assert!(requirements::validate_source(&copy).is_ok());
+    Ok(())
+}

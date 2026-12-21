@@ -856,3 +856,50 @@ fn active_bom_first_save_history_and_external_change() {
     assert!(load_project(&path).is_err());
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn attached_eco_cannot_bypass_unsaved_rules_or_reuse_a_stale_proposal() {
+    let root = std::env::temp_dir().join(format!("constraints-{}", Id::new_v4()));
+    let path = root.join("Power.edaproj");
+    let mut s = fixture::power_io();
+    s.manifest.set_workflow(true);
+    save_all(&path, &s).unwrap();
+    let host = Host::start(&path, SessionMode::Visible).unwrap();
+    let desktop = Client::attach_as(&path, Origin::Desktop).unwrap();
+    let client = Client::attach_as(&path, Origin::Mcp).unwrap();
+    let proposal = client.propose_eco().unwrap();
+    let enabled_row_ids: Vec<_> = proposal.rows.iter().map(|r| r.id).collect();
+    let validate = || {
+        client
+            .request(Operation::EcoValidate {
+                proposal: proposal.clone(),
+                enabled_row_ids: enabled_row_ids.clone(),
+            })
+            .unwrap()
+    };
+    assert!(validate().error_code.is_none());
+    for drafts in [[true, false], [false, true], [true, true]] {
+        let response = desktop
+            .request(Operation::GuardRequirements { drafts })
+            .unwrap();
+        assert!(client.propose_eco().is_err());
+        assert_eq!(validate().error_code.as_deref(), Some("UnsavedConstraints"));
+        let failed = client
+            .execute(
+                response.project_revision,
+                Command::ApplyEco {
+                    proposal: proposal.clone(),
+                    enabled_row_ids: enabled_row_ids.clone(),
+                },
+            )
+            .unwrap();
+        assert!(failed.error_message.unwrap().contains("Unsaved"));
+    }
+    desktop
+        .request(Operation::GuardRequirements { drafts: [false; 2] })
+        .unwrap();
+    assert_eq!(validate().error_code.as_deref(), Some("StaleEco"));
+    assert!(client.propose_eco().is_ok());
+    drop(host);
+    fs::remove_dir_all(root).unwrap();
+}

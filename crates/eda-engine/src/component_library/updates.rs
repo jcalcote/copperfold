@@ -604,6 +604,14 @@ pub fn preview(
         });
     }
     let eco = eco::propose(&trial, revision);
+    let (eco_before, eco_after) = if s.pcb.id.is_nil() {
+        (0, 0)
+    } else {
+        (
+            eco::propose(s, revision).pending_count()?,
+            eco.pending_count()?,
+        )
+    };
     let mut routes = vec![];
     for row in &eco.rows {
         if let eco::EcoOperation::UpdateFootprint {
@@ -623,8 +631,8 @@ pub fn preview(
     let report = Review {
         project_revision: revision,
         changes,
-        eco_before: eco::propose(s, revision).rows.len(),
-        eco_after: eco.rows.len(),
+        eco_before,
+        eco_after,
         routes_at_risk: routes,
         erc_before: crate::checks::erc(s).len(),
         erc_after: findings.len(),

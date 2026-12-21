@@ -1,0 +1,1222 @@
+//! Separate working copies for the project and PCB editors.
+use super::*;
+use eda_engine::requirements::{self as req, Group, WIDTH};
+use eda_model::{Constraint, Unit, routing::Policy, units::parse_length};
+use std::collections::BTreeMap;
+
+#[derive(Default)]
+pub(super) struct Flow {
+    pub active: Option<usize>,
+    open: [bool; 2],
+    source: Draft<Vec<Constraint>>,
+    board: Draft<Policy>,
+    dialog: bool,
+    guarded: [bool; 2],
+    confirm: Option<(usize, bool)>,
+    migration: Option<(usize, ProjectRevision)>,
+    source_ui: Source,
+}
+#[derive(Default)]
+struct Draft<T> {
+    base: T,
+    value: T,
+    undo: Vec<T>,
+    redo: Vec<T>,
+    revision: u64,
+    nets: BTreeMap<Id, String>,
+}
+impl<T: Default + Clone + PartialEq> Draft<T> {
+    fn load(&mut self, value: T, revision: u64, nets: BTreeMap<Id, String>) {
+        *self = Self {
+            base: value.clone(),
+            value,
+            revision,
+            nets,
+            ..Default::default()
+        }
+    }
+    fn edit(&mut self, before: T) {
+        if before != self.value {
+            self.undo.push(before);
+            self.redo.clear();
+        }
+    }
+    fn history(&mut self, redo: bool) {
+        let (a, b) = if redo {
+            (&mut self.redo, &mut self.undo)
+        } else {
+            (&mut self.undo, &mut self.redo)
+        };
+        if let Some(v) = a.pop() {
+            b.push(std::mem::replace(&mut self.value, v))
+        }
+    }
+}
+#[derive(Default)]
+struct Source {
+    page: u8,
+    mm: bool,
+    defaults: bool,
+    expanded: HashSet<Id>,
+    selected: HashSet<Id>,
+    class: Option<(Id, Group)>,
+    edit: Option<Cell>,
+}
+struct Cell {
+    scope: Id,
+    rule: String,
+    initial: String,
+    text: String,
+    mm: bool,
+    focus: bool,
+    error: String,
+}
+pub(super) fn length(v: i64, mm: bool) -> String {
+    let unit = if mm { Unit::Millimeter } else { Unit::Mil };
+    let full = i128::from(v).abs() * if mm { 254 } else { 10_000 };
+    let sign = if v < 0 { "-" } else { "" };
+    for digits in 0..=8 {
+        let factor = 10_i128.pow(8 - digits);
+        let n = (full + factor / 2) / factor;
+        let scale = 10_i128.pow(digits);
+        let text = if digits == 0 {
+            format!("{sign}{n}")
+        } else {
+            format!(
+                "{sign}{}.{:0width$}",
+                n / scale,
+                n % scale,
+                width = digits as usize
+            )
+        };
+        if parse_length(&text, unit) == Ok(v) {
+            return text;
+        }
+    }
+    unreachable!("Exact native conversion")
+}
+impl Source {
+    fn units(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut self.mm, false, "mil");
+            ui.selectable_value(&mut self.mm, true, "mm");
+        });
+    }
+    fn commit(
+        &mut self,
+        rows: &mut Vec<Constraint>,
+        project: Id,
+        nets: &BTreeMap<Id, String>,
+    ) -> bool {
+        let Some(cell) = &mut self.edit else {
+            return true;
+        };
+        if cell.initial == cell.text {
+            self.edit = None;
+            return true;
+        }
+        let unit = if cell.mm { Unit::Millimeter } else { Unit::Mil };
+        let empty = cell.text.trim().is_empty();
+        let value = parse_length(cell.text.trim(), unit).ok();
+        if !empty && value.is_none() {
+            cell.error = "Invalid number".into();
+            return false;
+        }
+        let id = cell.scope;
+        if id == project
+            && value.is_some()
+            && rows.iter().any(|c| {
+                c.rule_id == cell.rule && c.scope_kind == "project" && req::number(c) == value
+            })
+        {
+            self.edit = None;
+            return true;
+        }
+        if id == project {
+            let i = rows
+                .iter()
+                .position(|c| c.scope_kind == "project" && c.rule_id == cell.rule);
+            let c = Constraint {
+                id: i.map_or_else(Id::new_v4, |i| rows[i].id),
+                scope_kind: "project".into(),
+                scope_id: id,
+                rule_id: cell.rule.clone(),
+                unit: if cell.mm { "mm" } else { "mil" }.into(),
+                value: cell.text.trim().into(),
+            };
+            match (i, empty) {
+                (Some(i), true) => {
+                    rows.remove(i);
+                }
+                (Some(i), false) => rows[i] = c,
+                (None, false) => rows.push(c),
+                _ => {}
+            }
+        } else {
+            let slot = WIDTH.iter().position(|&r| r == cell.rule).unwrap();
+            let net = nets.get(&id);
+            if let Some(i) = rows
+                .iter()
+                .position(|c| c.scope_kind == "net" && c.scope_id == id && c.rule_id == cell.rule)
+            {
+                if empty {
+                    rows.remove(i);
+                } else {
+                    rows[i].value = cell.text.trim().into();
+                    rows[i].unit = if cell.mm { "mm" } else { "mil" }.into();
+                }
+            } else {
+                let i = rows
+                    .iter()
+                    .position(|c| c.rule_id == req::GROUP && c.scope_id == id);
+                let mut g = i
+                    .and_then(|i| req::group(&rows[i]))
+                    .unwrap_or_else(|| Group {
+                        name: net.cloned().unwrap_or_default(),
+                        nets: vec![id],
+                        ..Default::default()
+                    });
+                g.width[slot] = value;
+                if let Some(i) = i {
+                    if net.is_some() && g.width == [None; 3] {
+                        rows.remove(i);
+                    } else {
+                        rows[i].value = serde_json::to_string(&g).unwrap()
+                    }
+                } else if !empty {
+                    rows.push(g.row(id, true))
+                }
+            }
+        }
+        self.edit = None;
+        true
+    }
+    fn cell(
+        &mut self,
+        ui: &mut egui::Ui,
+        id: Id,
+        key: &str,
+        explicit: Option<i64>,
+        fallback: Option<(i64, String)>,
+    ) {
+        let hint = fallback
+            .as_ref()
+            .map_or("No explicit limit".into(), |(_, s)| {
+                format!("Inherited from {s}")
+            });
+        let text = explicit.map(|v| length(v, self.mm)).unwrap_or_else(|| {
+            if self.defaults {
+                fallback.map_or("—".into(), |(v, _)| format!("({})", length(v, self.mm)))
+            } else {
+                "—".into()
+            }
+        });
+        if ui
+            .add_sized([86., 21.], egui::Button::new(text))
+            .on_hover_text(if explicit.is_some() {
+                "Explicit · clear to inherit".into()
+            } else {
+                hint
+            })
+            .clicked()
+            && self.edit.as_ref().is_none_or(|c| c.text == c.initial)
+        {
+            self.edit = Some(Cell {
+                scope: id,
+                rule: key.into(),
+                initial: explicit.map(|v| length(v, self.mm)).unwrap_or_default(),
+                text: explicit.map(|v| length(v, self.mm)).unwrap_or_default(),
+                mm: self.mm,
+                focus: true,
+                error: String::new(),
+            })
+        }
+    }
+    fn show(&mut self, ui: &mut egui::Ui, s: &ProjectState, d: &mut Draft<Vec<Constraint>>) {
+        let project = s.manifest.id;
+        let rows = &mut d.value;
+        let nets = &d.nets;
+        let managed = s.manifest.managed() == Some(true);
+        ui.horizontal_wrapped(|ui| {
+            for (i, k) in ["Clearances", "Physical", "Electrical"].iter().enumerate() {
+                ui.selectable_value(&mut self.page, i as u8, *k);
+            }
+            ui.checkbox(&mut self.defaults, "Show Default Values");
+            ui.menu_button("Properties", |ui| self.units(ui));
+            ui.label(if self.mm { "mm" } else { "mil" });
+        });
+        ui.small("Explicit cells override (inherited values). Click to edit below, Enter to set, clear to inherit.");
+        let defaults = eda_model::RuleSettings::default();
+        let project_value = |key: &str| {
+            rows.iter()
+                .find(|c| c.scope_kind == "project" && c.rule_id == key)
+                .and_then(req::number)
+        };
+        egui::ScrollArea::both()
+            .id_salt("source matrix")
+            .max_height((ui.available_height() - 155.).max(105.))
+            .show(ui, |ui| {
+                egui::Grid::new(("matrix", self.page))
+                    .striped(true)
+                    .show(ui, |ui| match self.page {
+                        0 => {
+                            ui.strong("Different nets");
+                            ui.strong("All Nets");
+                            ui.end_row();
+                            ui.label("All Nets");
+                            self.cell(
+                                ui,
+                                project,
+                                "DRC_CLEARANCE",
+                                project_value("DRC_CLEARANCE"),
+                                Some((defaults.copper_clearance, "default".into())),
+                            );
+                            ui.end_row();
+                        }
+                        1 => {
+                            for k in [
+                                "Width",
+                                "Min",
+                                "Preferred",
+                                "Max",
+                                "Via Style · Diameter",
+                                "Hole",
+                            ] {
+                                ui.strong(k);
+                            }
+                            ui.end_row();
+                            ui.strong("All Nets");
+                            for key in WIDTH {
+                                self.cell(
+                                    ui,
+                                    project,
+                                    key,
+                                    project_value(key),
+                                    (key == WIDTH[0])
+                                        .then(|| (defaults.default_track_width, "default".into())),
+                                )
+                            }
+                            for key in ["VIA_DIAMETER_PREFERRED", "VIA_DRILL_PREFERRED"] {
+                                self.cell(ui, project, key, project_value(key), None);
+                            }
+                            ui.end_row();
+                            for c in rows.iter().filter(|c| c.scope_kind == "class") {
+                                if let Some(g) = req::group(c) {
+                                    ui.horizontal(|ui| {
+                                        if ui
+                                            .small_button(format!(
+                                                "{} {}",
+                                                if self.expanded.contains(&c.scope_id) {
+                                                    "[-]"
+                                                } else {
+                                                    "[+]"
+                                                },
+                                                g.name
+                                            ))
+                                            .clicked()
+                                            && !self.expanded.insert(c.scope_id)
+                                        {
+                                            self.expanded.remove(&c.scope_id);
+                                        }
+                                        if ui.small_button("Members…").clicked() {
+                                            self.class = Some((c.scope_id, g.clone()))
+                                        }
+                                    });
+                                    for (i, key) in WIDTH.into_iter().enumerate() {
+                                        self.cell(
+                                            ui,
+                                            c.scope_id,
+                                            key,
+                                            g.width[i],
+                                            project_value(key)
+                                                .or_else(|| {
+                                                    (key == WIDTH[0])
+                                                        .then_some(defaults.default_track_width)
+                                                })
+                                                .map(|v| (v, "All Nets".into())),
+                                        )
+                                    }
+                                    ui.end_row();
+                                    if self.expanded.contains(&c.scope_id) {
+                                        for n in &g.nets {
+                                            ui.label(format!(
+                                                "    - {}",
+                                                nets.get(n)
+                                                    .map_or("Missing member", String::as_str)
+                                            ));
+                                            ui.end_row();
+                                        }
+                                    }
+                                }
+                            }
+                            let mut sorted = nets.iter().collect::<Vec<_>>();
+                            sorted.sort_by_key(|(_, v)| *v);
+                            for (&id, name) in sorted {
+                                let r = ui.selectable_label(self.selected.contains(&id), name);
+                                if r.clicked() {
+                                    if !ui.input(|i| i.modifiers.command) {
+                                        self.selected.clear();
+                                    }
+                                    if !self.selected.insert(id) {
+                                        self.selected.remove(&id);
+                                    }
+                                }
+                                if managed {
+                                    if r.secondary_clicked() && !self.selected.contains(&id) {
+                                        self.selected.clear();
+                                        self.selected.insert(id);
+                                    }
+                                    r.context_menu(|ui| {
+                                        ui.menu_button("Classes", |ui| {
+                                            ui.menu_button("Add Selected to Class", |ui| {
+                                                if ui.button("New Class").clicked() {
+                                                    self.class = Some((
+                                                        Id::new_v4(),
+                                                        Group {
+                                                            nets: self
+                                                                .selected
+                                                                .iter()
+                                                                .copied()
+                                                                .collect(),
+                                                            ..Default::default()
+                                                        },
+                                                    ));
+                                                    ui.close();
+                                                }
+                                            });
+                                        });
+                                    });
+                                }
+                                let resolved = match req::scoped(rows, id) {
+                                    Ok(v) => v,
+                                    Err(e) => {
+                                        ui.colored_label(Color32::ORANGE, e);
+                                        ui.end_row();
+                                        continue;
+                                    }
+                                };
+                                let legacy =
+                                    s.pcb.nets.iter().find(|n| n.name == *name).map(|n| n.id);
+                                let own = rows
+                                    .iter()
+                                    .find(|c| c.scope_id == id && c.scope_kind == "source_net")
+                                    .and_then(req::group);
+                                for (i, key) in WIDTH.into_iter().enumerate() {
+                                    self.cell(
+                                        ui,
+                                        legacy
+                                            .filter(|&n| {
+                                                rows.iter().any(|c| {
+                                                    c.scope_kind == "net"
+                                                        && c.scope_id == n
+                                                        && c.rule_id == key
+                                                })
+                                            })
+                                            .unwrap_or(id),
+                                        key,
+                                        own.as_ref().and_then(|g| g.width[i]).or_else(|| {
+                                            rows.iter()
+                                                .find(|c| {
+                                                    c.scope_kind == "net"
+                                                        && Some(c.scope_id) == legacy
+                                                        && c.rule_id == key
+                                                })
+                                                .and_then(req::number)
+                                        }),
+                                        resolved[i].clone().or_else(|| {
+                                            if key == WIDTH[0] {
+                                                Some((
+                                                    req::inherited_minimum(
+                                                        s,
+                                                        name,
+                                                        project_value(key),
+                                                    ),
+                                                    "Project or power fallback".into(),
+                                                ))
+                                            } else {
+                                                project_value(key).map(|v| (v, "All Nets".into()))
+                                            }
+                                        }),
+                                    )
+                                }
+                                ui.end_row();
+                            }
+                            for c in rows.iter().filter(|c| {
+                                c.scope_kind == "source_net" && !nets.contains_key(&c.scope_id)
+                            }) {
+                                ui.colored_label(Color32::ORANGE, "Missing net · review");
+                                ui.label(&c.value);
+                                ui.end_row();
+                            }
+                        }
+                        _ => {
+                            for key in [
+                                "DRC_DRILL_COPPER",
+                                "DRC_ANNULAR_RING",
+                                "DRC_MIN_HOLE_SIZE",
+                                "DRC_MAX_HOLE_SIZE",
+                                "MASK_EXPANSION_TOP",
+                                "MASK_EXPANSION_BOTTOM",
+                                "PASTE_EXPANSION_TOP",
+                                "PASTE_EXPANSION_BOTTOM",
+                                "DRC_SILK_MASK",
+                                "DRC_SILK_CLEARANCE",
+                                "DRC_SILK_TEXT_WIDTH",
+                                "DRC_MASK_SLIVER",
+                                "DRC_HOLE_CLEARANCE",
+                                "DRC_NET_ANTENNAE",
+                                "DRC_BOARD_EDGE",
+                            ]
+                            .into_iter()
+                            .chain(eda_engine::checks::via::RULES)
+                            {
+                                ui.label(key);
+                                self.cell(ui, project, key, project_value(key), None);
+                                ui.end_row();
+                            }
+                        }
+                    });
+            });
+        if self.page == 1
+            && rows
+                .iter()
+                .any(|c| c.scope_kind == "source_net" && !nets.contains_key(&c.scope_id))
+            && ui.button("Remove missing net overrides").clicked()
+        {
+            rows.retain(|c| c.scope_kind != "source_net" || nets.contains_key(&c.scope_id));
+        }
+        if let Some(c) = &mut self.edit {
+            let mut apply = false;
+            let mut cancel = false;
+            ui.horizontal_wrapped(|ui| {
+                ui.label(&c.rule);
+                let r = ui.add(egui::TextEdit::singleline(&mut c.text).desired_width(128.));
+                if c.focus {
+                    r.request_focus();
+                    let mut st = egui::TextEdit::load_state(ui.ctx(), r.id).unwrap_or_default();
+                    st.cursor.set_char_range(Some(egui::text::CCursorRange::two(
+                        egui::text::CCursor::new(0),
+                        egui::text::CCursor::new(c.text.len()),
+                    )));
+                    st.store(ui.ctx(), r.id);
+                    c.focus = false;
+                }
+                ui.label(if c.mm { "mm" } else { "mil" });
+                apply = ui.button("Set").clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter));
+                cancel =
+                    ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape));
+                ui.colored_label(Color32::ORANGE, &c.error);
+            });
+            if apply {
+                self.commit(rows, project, nets);
+            } else if cancel {
+                self.edit = None;
+            }
+        }
+        if let Some((id, g)) = &mut self.class {
+            let mut close = false;
+            surface::dialog(ui.ctx(), "class members").show(ui.ctx(), |ui| {
+                ui.heading("Net Class");
+                ui.text_edit_singleline(&mut g.name);
+                egui::ScrollArea::vertical()
+                    .max_height(260.)
+                    .show(ui, |ui| {
+                        for (&n, name) in nets {
+                            let mut selected = g.nets.contains(&n);
+                            if ui.checkbox(&mut selected, name).changed() {
+                                if selected {
+                                    g.nets.push(n)
+                                } else {
+                                    g.nets.retain(|v| *v != n)
+                                }
+                            }
+                        }
+                        if g.nets.iter().any(|n| !nets.contains_key(n))
+                            && ui.button("Remove missing members").clicked()
+                        {
+                            g.nets.retain(|n| nets.contains_key(n))
+                        }
+                    });
+                ui.horizontal(|ui| {
+                    let index = rows
+                        .iter()
+                        .position(|c| c.scope_id == *id && c.scope_kind == "class");
+                    if ui
+                        .add_enabled(
+                            !g.name.trim().is_empty() && !g.nets.is_empty(),
+                            egui::Button::new("OK"),
+                        )
+                        .clicked()
+                    {
+                        if let Some(i) = index {
+                            rows[i].value = serde_json::to_string(g).unwrap()
+                        } else {
+                            rows.push(g.row(*id, false))
+                        }
+                        close = true;
+                    }
+                    if let Some(i) = index
+                        && ui.button("Delete Class").clicked()
+                    {
+                        rows.remove(i);
+                        close = true
+                    }
+                    close |= ui.button("Cancel").clicked();
+                });
+            });
+            if close {
+                self.class = None;
+            }
+        }
+    }
+}
+impl Flow {
+    pub(super) fn dirty(&self, i: usize) -> bool {
+        self.open[i]
+            && if i == 0 {
+                self.source.value != self.source.base
+                    || self
+                        .source_ui
+                        .edit
+                        .as_ref()
+                        .is_some_and(|c| c.text != c.initial)
+                    || self.source_ui.class.is_some()
+            } else {
+                self.board.value != self.board.base
+            }
+    }
+    pub fn editing(&self) -> bool {
+        self.active.is_some()
+    }
+    pub fn pending(&self) -> Option<usize> {
+        (0..2).find(|&i| self.dirty(i))
+    }
+}
+impl DesktopApp {
+    fn requirement_state(&self) -> ProjectState {
+        let mut s = self.state.clone().unwrap();
+        if let Some(full) = &self.documents.full_schematic {
+            s.schematic = full.clone();
+        }
+        s
+    }
+    pub(super) fn sync_guard(&mut self) {
+        let drafts = [self.flow.dirty(0), self.flow.dirty(1)];
+        if self.flow.guarded != drafts {
+            match self.client.request(Operation::GuardRequirements { drafts }) {
+                Ok(r) if r.error_code.is_none() => {
+                    self.flow.guarded = drafts;
+                    self.refresh();
+                }
+                _ => self.status = "Cannot synchronize unsaved constraint status".into(),
+            }
+        }
+    }
+    fn load_requirement(&mut self, i: usize) {
+        let s = self.requirement_state();
+        if i == 0 {
+            self.flow.source.load(
+                s.manifest.constraints.clone(),
+                s.manifest.revision,
+                req::nets(&s),
+            );
+            if self.flow.open[0] {
+                self.flow.source_ui.edit = None;
+                self.flow.source_ui.class = None;
+                self.flow
+                    .source_ui
+                    .selected
+                    .retain(|n| self.flow.source.nets.contains_key(n));
+            } else {
+                self.flow.source_ui = Source {
+                    defaults: true,
+                    ..Default::default()
+                };
+            }
+        } else {
+            self.flow.board.load(
+                s.pcb.board.routing.clone(),
+                s.pcb.revision,
+                Default::default(),
+            );
+        }
+        self.flow.open[i] = true;
+    }
+    pub(super) fn open_probe_requirements(&mut self) {
+        if self
+            .state
+            .as_ref()
+            .is_some_and(|s| s.manifest.managed().is_some() && !s.schematic.id.is_nil())
+        {
+            self.open_requirement(0);
+            self.flow.source_ui.page = 2;
+            if self.flow.dirty(0) {
+                self.testpoints.rules = None;
+                self.status =
+                    "Save or discard source changes before editing project testpoint rules.".into();
+            }
+        }
+    }
+    pub(super) fn open_requirement(&mut self, i: usize) {
+        let Some(s) = &self.state else { return };
+        if s.manifest.managed().is_none() {
+            self.show_constraints = true;
+            return;
+        }
+        if (i == 0 && s.schematic.id.is_nil()) || (i == 1 && s.pcb.id.is_nil()) {
+            self.status = "Add the owner document first".into();
+            return;
+        }
+        let rules = s.manifest.managed() == Some(false);
+        if !self.flow.open[i] {
+            self.load_requirement(i);
+            if i == 1 {
+                self.flow.dialog = rules;
+                self.physical_ui.mm = (!rules).then_some(false);
+            }
+        }
+        self.reset_editor_interaction();
+        self.flow.active = Some(i);
+    }
+    pub(super) fn requirement_menu(&mut self, ui: &mut egui::Ui, active: bool) {
+        let mode = self.state.as_ref().and_then(|s| s.manifest.managed());
+        if mode.is_none() {
+            if ui.button("Constraint Manager").clicked() {
+                self.show_constraints = true;
+                ui.close();
+            }
+        } else if active && self.tab.is_design() {
+            let i = usize::from(self.tab == Tab::Pcb);
+            if ui
+                .button(if mode == Some(true) {
+                    "Constraint Manager"
+                } else if i == 0 {
+                    "Source Rules"
+                } else {
+                    "Rules"
+                })
+                .clicked()
+            {
+                self.open_requirement(i);
+                ui.close();
+            }
+            if mode == Some(false)
+                && self.preferences.migration
+                && ui
+                    .button("Migrate Project to Constraint Manager Flow")
+                    .clicked()
+            {
+                self.flow.migration = self.revision.map(|r| (i, r));
+                ui.close();
+            }
+        }
+    }
+    fn stale_requirement(&self, i: usize, s: &ProjectState) -> bool {
+        if i == 0 {
+            self.flow.source.revision != s.manifest.revision
+                || self.flow.source.nets != req::nets(s)
+        } else {
+            self.flow.board.revision != s.pcb.revision
+        }
+    }
+    fn save_requirement(&mut self, i: usize) -> bool {
+        self.refresh();
+        let s = self.requirement_state();
+        if self.stale_requirement(i, &s) {
+            self.status = "Constraints changed. Refresh and review before saving.".into();
+            return false;
+        }
+        if i == 0 {
+            let d = &mut self.flow.source;
+            if self.flow.source_ui.class.is_some()
+                || !self
+                    .flow
+                    .source_ui
+                    .commit(&mut d.value, s.manifest.id, &d.nets)
+            {
+                return false;
+            }
+            if (d.base != d.value || !s.manifest.constraints_saved())
+                && !self.execute_result(Command::ReplaceRequirements {
+                    rows: self.flow.source.value.clone(),
+                })
+            {
+                return false;
+            }
+            self.load_requirement(0);
+            self.sync_guard();
+            self.request(Operation::SaveDocument {
+                document_id: s.manifest.id,
+            });
+            if self.documents.dirty.contains(&s.manifest.id) {
+                return false;
+            }
+        } else {
+            if self.flow.dirty(1)
+                && !self.execute_result(Command::SetRoutingPolicy {
+                    policy: self.flow.board.value.clone(),
+                })
+            {
+                return false;
+            }
+            self.load_requirement(1);
+            self.sync_guard();
+            self.status = "Applied to PCB. Save the PCB document to persist rules.".into();
+        }
+        true
+    }
+    pub(super) fn save_requirements(&mut self, op: &Operation) -> bool {
+        for i in [0, 1] {
+            if self.flow.dirty(i)
+                && (matches!(op, Operation::SaveAll)
+                    || matches!(op,Operation::SaveDocument{document_id} if i==0 && self.state.as_ref().is_some_and(|s|s.manifest.id==*document_id)))
+                && !self.save_requirement(i)
+            {
+                return false;
+            }
+        }
+        true
+    }
+    fn end_requirement(&mut self, i: usize, close: bool) {
+        if close {
+            self.flow.open[i] = false;
+            if self.flow.active == Some(i) {
+                self.flow.active = None;
+            }
+        } else {
+            self.load_requirement(i);
+        }
+        self.sync_guard();
+    }
+    pub(super) fn review_requirement(&mut self, i: usize, close: bool) {
+        if self.flow.dirty(i) {
+            self.flow.confirm = Some((i, close));
+        } else {
+            self.end_requirement(i, close);
+        }
+    }
+    pub(super) fn requirement_prompts(&mut self, ctx: &egui::Context) {
+        if let Some((i, close)) = self.flow.confirm {
+            surface::dialog(ctx, "Unsaved constraints").show(ctx, |ui| {
+                ui.heading(if i == 0 {
+                    "Unsaved project constraints"
+                } else {
+                    "Unsaved PCB rules"
+                });
+                ui.label(if close {
+                    "Save before closing this editor?"
+                } else {
+                    "Refresh discards the working copy. Continue?"
+                });
+                if close
+                    && ui
+                        .button(if i == 0 { "Save" } else { "Save to PCB" })
+                        .clicked()
+                    && self.save_requirement(i)
+                {
+                    self.end_requirement(i, true);
+                    self.flow.confirm = None;
+                }
+                if ui.button("Discard").clicked() {
+                    self.end_requirement(i, close);
+                    self.flow.confirm = None;
+                }
+                if ui.button("Cancel").clicked() {
+                    self.flow.confirm = None;
+                }
+                ui.small(&self.status);
+            });
+        }
+        if let Some((i, expected_revision)) = self.flow.migration {
+            surface::dialog(ctx,"migration").show(ctx,|ui|{
+ ui.heading("Migration Required");
+ ui.label("This change is irreversible. Constraint Manager will replace Rules. Existing overrides, priorities, defaults and copper remain unchanged. Save all documents first.");
+ let s=self.requirement_state();
+ ui.label(format!("{} source constraints · {} applied · {} local rules",s.manifest.constraints.len(),s.pcb.applied_constraints.len(),s.pcb.board.routing.rules.len()));
+ let ready=self.preferences.migration && self.flow.pending().is_none()&& self.documents.dirty.is_empty()&&self.revision==Some(expected_revision);
+ if !ready{ui.colored_label(Color32::ORANGE,"Project changed or unsaved. Cancel, save and retry.");}
+ if ui.add_enabled(ready,egui::Button::new("Migrate Project")).clicked(){
+ match self.client.request(Operation::MigrateRequirements{expected_revision}){
+ Ok(r) if r.error_code.is_none()=>{self.flow=Flow::default();self.refresh();self.open_requirement(i);}
+ Ok(r)=>self.status=r.error_message.unwrap_or_default(),
+ Err(e)=>self.status=e.to_string(),
+ }
+ }
+ if ui.button("Cancel").clicked(){self.flow.migration=None;}
+ ui.small(&self.status);
+ });
+        }
+    }
+    fn draft_history(&mut self, i: usize, redo: bool) {
+        let d = &mut self.flow;
+        if i == 0 && d.source_ui.edit.take().is_some_and(|c| c.text != c.initial) {
+            self.sync_guard();
+            return;
+        }
+        let available = if i == 0 {
+            if redo {
+                !d.source.redo.is_empty()
+            } else {
+                !d.source.undo.is_empty()
+            }
+        } else if redo {
+            !d.board.redo.is_empty()
+        } else {
+            !d.board.undo.is_empty()
+        };
+        if available {
+            if i == 0 {
+                d.source.history(redo)
+            } else {
+                d.board.history(redo)
+            }
+            self.sync_guard();
+        } else if !self.flow.dirty(i)
+            && self.history_actions[usize::from(redo)]
+                .as_ref()
+                .is_some_and(|a| {
+                    a.label
+                        == if i == 0 {
+                            "Save source constraints"
+                        } else {
+                            "Edit physical constraints"
+                        }
+                })
+        {
+            self.change_history(redo);
+            self.load_requirement(i);
+        }
+    }
+    pub(super) fn requirement_keys(&mut self, ui: &mut egui::Ui, i: usize) {
+        let key = |k| ui.input_mut(|v| v.consume_key(egui::Modifiers::COMMAND, k));
+        if key(egui::Key::S) {
+            self.save_requirement(i);
+        }
+        if key(egui::Key::Q) {
+            if i == 1 {
+                self.physical_ui.mm = Some(!self.physical_ui.mm.unwrap_or(true));
+            } else {
+                self.flow.source_ui.mm = !self.flow.source_ui.mm;
+            }
+        }
+        if key(egui::Key::Z) {
+            self.draft_history(i, false);
+        }
+        if key(egui::Key::Y)
+            || ui.input_mut(|v| {
+                v.consume_key(
+                    egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+                    egui::Key::Z,
+                )
+            })
+        {
+            self.draft_history(i, true);
+        }
+        if key(egui::Key::F4) {
+            self.review_requirement(i, true);
+        }
+    }
+    pub(super) fn requirement_toolbar(&mut self, ui: &mut egui::Ui, i: usize) {
+        let rules = i == 1 && self.state.as_ref().unwrap().manifest.managed() == Some(false);
+        egui::MenuBar::new().ui(ui, |ui| {
+            ui.menu_button("File", |ui| {
+                if ui
+                    .button(if i == 0 {
+                        "Save    Ctrl+S"
+                    } else {
+                        "Save to PCB    Ctrl+S"
+                    })
+                    .clicked()
+                {
+                    self.save_requirement(i);
+                    ui.close();
+                }
+                if ui.button("Save All").clicked() {
+                    self.request(Operation::SaveAll);
+                    ui.close();
+                }
+                if ui.button("Close").clicked() {
+                    self.review_requirement(i, true);
+                    ui.close();
+                }
+                if ui.button("Close Project").clicked() {
+                    self.start_close(ui.ctx(), CloseTarget::Project);
+                    ui.close();
+                }
+            });
+            ui.menu_button("Edit", |ui| {
+                for (k, label) in ["Undo", "Redo"].into_iter().enumerate() {
+                    if ui.button(label).clicked() {
+                        self.draft_history(i, k == 1);
+                        ui.close();
+                    }
+                }
+            });
+            for menu in ["Tools", "Properties"] {
+                ui.menu_button(menu, |ui| {
+                    if i == 0 {
+                        ui.menu_button("Measurement Units", |ui| self.flow.source_ui.units(ui));
+                    } else {
+                        ui.menu_button("Measurement Units", |ui| {
+                            ui.selectable_value(&mut self.physical_ui.mm, Some(false), "mil");
+                            ui.selectable_value(&mut self.physical_ui.mm, Some(true), "mm");
+                        });
+                    }
+                    if rules && ui.button("Switch to Dialog View").clicked() {
+                        self.flow.dialog = true;
+                        ui.close();
+                    }
+                    if ui.button("Refresh").clicked() {
+                        self.review_requirement(i, false);
+                        ui.close();
+                    }
+                });
+            }
+            if ui
+                .button(if i == 0 { "Save" } else { "Save to PCB" })
+                .clicked()
+            {
+                self.save_requirement(i);
+            }
+            if ui.button("Refresh").clicked() {
+                self.review_requirement(i, false);
+            }
+        });
+    }
+    pub(super) fn requirement_tabs(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal_wrapped(|ui| {
+            for i in [0, 1] {
+                if self.flow.open[i] {
+                    let label = if i == 0 {
+                        "Project [Constraints]"
+                    } else {
+                        "PCB [Constraints]"
+                    };
+                    let r = ui.selectable_label(
+                        self.flow.active == Some(i),
+                        format!("{label}{}", if self.flow.dirty(i) { " *" } else { "" }),
+                    );
+                    if r.clicked() {
+                        self.open_requirement(i);
+                    }
+                    r.context_menu(|ui| {
+                        if ui.button("Close").clicked() {
+                            self.review_requirement(i, true);
+                            ui.close();
+                        }
+                    });
+                    if ui.small_button("×").clicked() {
+                        self.review_requirement(i, true);
+                    }
+                }
+            }
+        });
+    }
+    pub(super) fn requirements_view(&mut self, ui: &mut egui::Ui, i: usize) {
+        let s = self.requirement_state();
+        let stale = self.stale_requirement(i, &s);
+        if stale && !self.flow.dirty(i) {
+            self.load_requirement(i);
+        } else if stale {
+            ui.colored_label(
+                Color32::ORANGE,
+                "Owner or membership changed. Refresh before saving.",
+            );
+        }
+        if i == 0 {
+            ui.heading(if s.manifest.managed() == Some(true) {
+                "Constraint Manager · Project"
+            } else {
+                "Source Rules · Project"
+            });
+            ui.small("Save writes the project manifest and any grouped documents. Update PCB by ECO to transfer.");
+            let d = &mut self.flow.source;
+            let before = d.value.clone();
+            self.flow.source_ui.show(ui, &s, d);
+
+            d.edit(before);
+        } else {
+            let dialog = self.flow.dialog;
+            let mut show = |ui: &mut egui::Ui| {
+                let d = &mut self.flow.board;
+                let before = d.value.clone();
+                let (apply, ok, cancel, switch) =
+                    self.physical_ui
+                        .document(ui, s.clone(), &mut d.value, dialog);
+                d.edit(before);
+                if switch {
+                    self.flow.dialog = false
+                }
+                if cancel {
+                    self.end_requirement(1, true);
+                }
+                if (apply || ok) && self.save_requirement(1) && ok {
+                    self.end_requirement(1, true);
+                }
+            };
+            if dialog {
+                let mut open = true;
+                surface::tool("PCB Rules and Constraints Editor")
+                    .default_width(865.)
+                    .open(&mut open)
+                    .show(ui.ctx(), show);
+                if !open {
+                    self.review_requirement(1, true);
+                }
+            } else {
+                show(ui)
+            }
+        }
+        self.sync_guard();
+    }
+}
+
+impl Drop for DesktopApp {
+    fn drop(&mut self) {
+        if self.flow.guarded != [false; 2] {
+            let _ = self
+                .client
+                .request(Operation::GuardRequirements { drafts: [false; 2] });
+        }
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn compact_display_round_trips_exactly() {
+        for v in [
+            i64::MAX,
+            i64::MIN,
+            0,
+            1,
+            123,
+            -123,
+            78740,
+            98425,
+            196850,
+            393701,
+        ] {
+            for mm in [false, true] {
+                assert_eq!(
+                    parse_length(
+                        &length(v, mm),
+                        if mm { Unit::Millimeter } else { Unit::Mil }
+                    ),
+                    Ok(v)
+                )
+            }
+        }
+        assert_eq!(length(98425, true), "0.25");
+    }
+    #[test]
+    fn expanded_members_have_their_own_grid_rows() {
+        let ctx = egui::Context::default();
+        let mut s = eda_engine::fixture::power_io();
+        s.manifest.set_workflow(true);
+        let nets = req::nets(&s);
+        let id = Id::new_v4();
+        let mut d = Draft::default();
+        let g = Group {
+            name: "Power".into(),
+            nets: nets
+                .iter()
+                .filter(|(_, name)| matches!(name.as_str(), "VIN12" | "GND"))
+                .map(|(&id, _)| id)
+                .collect(),
+            width: Default::default(),
+        };
+        d.load(vec![g.row(id, false)], 1, nets);
+        let mut source = Source {
+            page: 1,
+            ..Default::default()
+        };
+        source.expanded.insert(id);
+        let mut positions = vec![];
+        for _ in 0..3 {
+            let mut out = ctx.run_ui(Default::default(), |ui| source.show(ui, &s, &mut d));
+            out.textures_delta.clear();
+            positions = out
+                .shapes
+                .iter()
+                .filter_map(|shape| {
+                    let egui::epaint::Shape::Text(t) = &shape.shape else {
+                        return None;
+                    };
+                    let label = t.galley.text();
+                    (label.starts_with("    - ") || label == "+5V").then_some(t.pos.y)
+                })
+                .collect::<Vec<_>>();
+        }
+        assert_eq!(positions.len(), 3);
+        assert!(positions.windows(2).all(|w| w[1] - w[0] > 12.));
+    }
+
+    #[test]
+    fn drafts_are_independent_and_keep_edits_on_stale_save() {
+        use eda_engine::undo::Origin;
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("demo.edaproj");
+        let mut s = eda_engine::fixture::power_io();
+        s.manifest.set_workflow(true);
+        eda_format::project_io::save_all(&path, &s).unwrap();
+        let host = Host::start(&path, SessionMode::Visible).unwrap();
+        let mut app = DesktopApp::new(Client::attach_as(&path, Origin::Desktop).unwrap(), None);
+        let client = Client::attach_as(&path, Origin::Cli).unwrap();
+        app.refresh();
+        app.open_requirement(0);
+        let row = Constraint {
+            id: Id::new_v4(),
+            rule_id: "DRC_CLEARANCE".into(),
+            scope_kind: "project".into(),
+            scope_id: s.manifest.id,
+            value: "0.25".into(),
+            unit: "mm".into(),
+        };
+        app.flow.source.value.push(row.clone());
+        app.open_requirement(1);
+        let rule = eda_model::routing::Rule {
+            name: "Board".into(),
+            clearance: Some(400),
+            ..Default::default()
+        };
+        app.flow.board.value.rules.push(rule.clone());
+        app.flow.board.edit(Default::default());
+        app.sync_guard();
+        assert!(client.propose_eco().is_err());
+        app.draft_history(1, false);
+        assert!(!app.flow.dirty(1));
+        assert!(app.flow.dirty(0));
+        app.draft_history(1, true);
+        assert!(app.flow.dirty(1));
+        assert!(app.save_requirement(0), "{}", app.status);
+        assert_eq!(
+            eda_format::project_io::load_project(&path)
+                .unwrap()
+                .manifest
+                .constraints,
+            vec![row]
+        );
+        assert!(client.propose_eco().is_err());
+        let mut policy = Policy::default();
+        policy.rules.push(eda_model::routing::Rule {
+            name: "Other".into(),
+            clearance: Some(350),
+            ..Default::default()
+        });
+        let response = client
+            .execute(app.revision.unwrap(), Command::SetRoutingPolicy { policy })
+            .unwrap();
+        assert!(response.error_code.is_none());
+        assert!(!app.save_requirement(1));
+        assert_eq!(app.flow.board.value.rules, vec![rule]);
+        assert!(client.propose_eco().is_err());
+        app.review_requirement(1, false);
+        assert_eq!(app.flow.confirm, Some((1, false)));
+        app.flow.confirm = None;
+        assert!(app.flow.dirty(1));
+        drop(app);
+        assert!(client.propose_eco().is_ok());
+        drop(host);
+    }
+}

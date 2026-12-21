@@ -1611,7 +1611,18 @@ fn decode_faces(row: &Record) -> Result<[bool; 2], FormatError> {
         read_optional_bool(row, 5)?.unwrap_or_default(),
     ])
 }
+fn validate_synced(p: &Pcb) -> Result<(), FormatError> {
+    if p.applied_constraints.iter().any(|c| {
+        c.rule_id == eda_model::requirements::GROUP
+            || matches!(c.scope_kind.as_str(), "class" | "source_net")
+    }) {
+        eda_model::requirements::validate(&p.applied_constraints, Some(true), Some(p), None)
+            .map_err(FormatError::Invalid)?;
+    }
+    Ok(())
+}
 pub fn encode_pcb(model: &Pcb) -> Result<NativeDocument, FormatError> {
+    validate_synced(model)?;
     let mut doc = NativeDocument::new(2, model.id)?;
     doc.revision = model.revision;
     if !model.valid_stack() {
@@ -2183,6 +2194,7 @@ pub fn decode_pcb(doc: &NativeDocument) -> Result<Pcb, FormatError> {
         vias,
         applied_constraints,
     };
+    validate_synced(&pcb)?;
     pcb.board
         .routing
         .validate(&pcb)

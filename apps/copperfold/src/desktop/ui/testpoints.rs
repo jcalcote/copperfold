@@ -276,6 +276,9 @@ impl DesktopApp {
             self.focused = Some((Tab::Pcb, p));
             self.jump_marker = self.focused;
         }
+        if rules {
+            self.open_probe_requirements();
+        }
         if let Some(command) = command {
             self.execute(command);
         }

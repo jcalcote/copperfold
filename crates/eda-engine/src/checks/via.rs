@@ -9,15 +9,7 @@ pub enum SizeMode {
     Maximum,
 }
 
-pub const RULES: [&str; 6] = [
-    "VIA_DIAMETER_MIN",
-    "VIA_DIAMETER_PREFERRED",
-    "VIA_DIAMETER_MAX",
-    "VIA_DRILL_MIN",
-    "VIA_DRILL_PREFERRED",
-    "VIA_DRILL_MAX",
-];
-
+pub use eda_model::requirements::VIA as RULES;
 fn choose(range: [Option<i64>; 3], mode: SizeMode, fallback: i64) -> Result<i64, EngineError> {
     let [lo, preferred, hi] = range;
     let min = lo.unwrap_or(1);

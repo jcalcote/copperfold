@@ -522,7 +522,7 @@ impl DesktopApp {
         if let Some((tab, row)) = edit {
             self.physical_ui.tab = tab;
             self.physical_ui.row = row;
-            self.show_constraints = true;
+            self.open_requirement(1);
         }
         if let Some((finding, target)) = jump {
             self.locate_finding(check, &finding, target);
@@ -608,6 +608,7 @@ impl DesktopApp {
             .open(&mut self.show_project_options)
             .show(ctx, |ui| {
                 ui.horizontal_wrapped(|ui| {
+                    ui.label(state.manifest.workflow());
                     for (page, label) in ["Error Reporting", "Connection Matrix", "Parameters"]
                         .into_iter()
                         .enumerate()

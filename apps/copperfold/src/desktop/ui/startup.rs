@@ -11,6 +11,7 @@ pub(super) struct NewProject {
     name: String,
     location: String,
     git: bool,
+    managed: bool,
     starter: bool,
     picker: super::templates::Picker,
     parameters: super::parameters::Grid,
@@ -33,6 +34,7 @@ impl Default for NewProject {
             edit_session: egui::Id::unique(eda_model::Id::new_v4()),
             name: "New PCB Project".into(),
             git: false,
+            managed: Preferences::load().unwrap_or_default().manager,
             starter: false,
             picker: Default::default(),
             parameters: Default::default(),
@@ -317,8 +319,13 @@ impl NewProject {
         );
         let path = self.destination()?;
         if self.picker.has_preview() {
-            self.picker
-                .copy(&path, self.name.trim(), &self.parameters, before_publish)?;
+            self.picker.copy(
+                &path,
+                self.name.trim(),
+                &self.parameters,
+                self.managed,
+                before_publish,
+            )?;
             self.setup_git(&path)?;
             return Ok(path);
         }
@@ -327,6 +334,7 @@ impl NewProject {
         } else {
             eda_engine::fixture::project_only(self.name.trim())
         };
+        state.manifest.set_workflow(self.managed);
         state
             .manifest
             .set_parameters(&self.parameters.rows)
@@ -352,6 +360,7 @@ impl NewProject {
     }
 
     fn fields(&mut self, ui: &mut egui::Ui) {
+        let prior = self.picker.selection();
         ui.group(|ui| {
             ui.label("Location  ·  Local Projects");
             ui.label("Project Type  ·  PCB");
@@ -362,6 +371,25 @@ impl NewProject {
                 &self.name,
                 &mut self.error,
             );
+        });
+        if prior != self.picker.selection() {
+            self.managed = self
+                .picker
+                .mode()
+                .unwrap_or_else(|| Preferences::load().unwrap_or_default().manager);
+        }
+        if self.picker.has_preview() {
+            ui.label(match self.picker.mode() {
+                Some(true) => "Template · Constraint Manager",
+                Some(false) => "Template · Rules",
+                None => "Legacy template · user default",
+            });
+        }
+        ui.checkbox(&mut self.managed, "Constraint Management");
+        ui.small(if self.managed {
+            "Use Constraint Manager on schematic and PCB."
+        } else {
+            "Use PCB Rules and separate schematic Source Rules."
         });
         ui.label("Project name");
         if ui

@@ -142,6 +142,12 @@ impl Picker {
         self.browser.refresh(&settings);
         self.settings = settings;
     }
+    pub fn selection(&self) -> Option<PathBuf> {
+        self.preview.as_ref().map(|p| p.entry.path.clone())
+    }
+    pub fn mode(&self) -> Option<bool> {
+        self.preview.as_ref()?.state.manifest.managed()
+    }
     pub fn has_preview(&self) -> bool {
         self.preview.is_some()
     }
@@ -153,6 +159,7 @@ impl Picker {
         path: &Path,
         name: &str,
         parameters: &Grid,
+        managed: bool,
         hook: impl FnOnce(&Path) -> Result<()>,
     ) -> Result<()> {
         let preview = self.preview.as_ref().context("Select a project template")?;
@@ -160,10 +167,15 @@ impl Picker {
             Preferences::load()?.templates == self.settings,
             "Template preferences changed. Reopen Create Project."
         );
-        preview.copy(path, Some((name, &parameters.rows)), |staged| {
-            hook(staged)?;
-            self.settings.require_current(Settings::load)
-        })?;
+        preview.copy_mode(
+            path,
+            Some((name, &parameters.rows)),
+            Some(managed),
+            |staged| {
+                hook(staged)?;
+                self.settings.require_current(Settings::load)
+            },
+        )?;
         Ok(())
     }
     pub fn controls(
@@ -704,5 +716,29 @@ fn changed_preferences_block_pending_operations_and_mid_copy_changes() -> Result
         .unwrap_err();
     assert_eq!(std::fs::read_dir(folder)?.count(), 0);
     assert!(path.exists());
+    Ok(())
+}
+
+#[test]
+fn same_mode_templates_are_distinct_selections() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut picker = Picker::default();
+    let mut last = None;
+    for name in ["First", "Second"] {
+        let path = root.path().join(name).join("Source.edaproj");
+        let mut state = eda_engine::fixture::project_only(name);
+        state.manifest.set_workflow(false);
+        eda_format::project_io::save_all(&path, &state)?;
+        picker.choose(
+            Choice::Local(Entry::read(path, &mut 100000)?),
+            true,
+            &mut false,
+            &mut Grid::default(),
+            &mut String::new(),
+        );
+        assert_ne!(last, picker.selection());
+        assert_eq!(picker.mode(), Some(false));
+        last = picker.selection();
+    }
     Ok(())
 }

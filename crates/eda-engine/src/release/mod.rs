@@ -274,6 +274,11 @@ pub fn prepare(
             eda_model::DocumentKind::OutputJob,
         ])
         .map_err(anyhow::Error::msg)?;
+    let stable = ProjectRevision {
+        session_id: Id::nil(),
+        sequence: s.manifest.revision,
+    };
+    let pending = crate::eco::propose(s, stable).pending_count()?;
     progress("Prepare · checking saved project and destination")?;
     let dest = destination(s, &config)?;
     paths::available(&dest)?;
@@ -351,11 +356,6 @@ pub fn prepare(
         Ok(())
     };
     recheck()?;
-    let stable = ProjectRevision {
-        session_id: Id::nil(),
-        sequence: s.manifest.revision,
-    };
-    let pending = crate::eco::propose(s, stable).rows.len();
     let mut checks = vec![];
     let mut failures = Vec::new();
     let mut summaries = Vec::new();

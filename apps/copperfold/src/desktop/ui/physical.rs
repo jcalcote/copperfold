@@ -3,6 +3,8 @@ use crate::desktop::surface;
 use eda_model::routing::{Build, NetClass, Policy, Profile, Rule};
 #[derive(Default)]
 pub(super) struct Editor {
+    pub(super) mm: Option<bool>,
+    pub(super) hide_defaults: bool,
     planning: super::planning::Controls,
     draft: Option<Policy>,
     revision: Option<ProjectRevision>,
@@ -54,7 +56,7 @@ impl DesktopApp {
                     match ed.tab {
                         0 => ed.rules(ui, &mut p, &state),
                         1 => ed.classes(ui, &mut p, &state),
-                        2 => profiles(ui, &mut p),
+                        2 => profiles(ui, &mut p, None),
                         3 => {
                             state.pcb.board.routing = p.clone();
                             ed.inspect(ui, &state)
@@ -118,8 +120,32 @@ impl DesktopApp {
         self.show_constraints = open;
     }
 }
-fn field(ui: &mut egui::Ui, v: &mut u32) {
-    ui.add(egui::DragValue::new(v).range(1..=100000));
+fn display(v: u32, mm: Option<bool>) -> String {
+    match mm {
+        None => v.to_string(),
+        Some(true) => format!("{:.3}", f64::from(v) / 1000.),
+        Some(false) => format!("{:.4}", f64::from(v) / 25.4),
+    }
+}
+fn field(ui: &mut egui::Ui, v: &mut u32, mm: Option<bool>, native: Option<i64>) -> egui::Response {
+    let mut drag = egui::DragValue::new(v)
+        .range(1..=100000)
+        .update_while_editing(false);
+    if let Some(metric) = mm {
+        drag = drag
+            .custom_formatter(move |x, _| {
+                native
+                    .filter(|n| (*n as f64 * 0.00254).round() == x)
+                    .map_or_else(
+                        || display(x as u32, mm),
+                        |n| super::requirements::length(n, metric),
+                    )
+            })
+            .custom_parser(move |text| {
+                Some(text.trim().parse::<f64>().ok()? * if metric { 1000. } else { 25.4 })
+            });
+    }
+    ui.add(drag)
 }
 pub(super) fn pick<T: PartialEq + Clone>(
     ui: &mut egui::Ui,
@@ -250,12 +276,12 @@ impl Editor {
                 }
                 let range = |v: Option<[Option<u32>; 3]>| {
                     v.map_or("—".into(), |r| {
-                        r.map(|v| v.map_or("—".into(), |n| n.to_string()))
+                        r.map(|v| v.map_or("—".into(), |n| display(n, self.mm)))
                             .join(" / ")
                     })
                 };
                 ui.label(range(r.width));
-                ui.label(r.clearance.map_or("—".into(), |v| v.to_string()));
+                ui.label(r.clearance.map_or("—".into(), |v| display(v, self.mm)));
                 ui.label(range(r.diameter));
                 ui.label(range(r.drill));
                 ui.end_row();
@@ -357,7 +383,7 @@ impl Editor {
         let title = format!("Minimum Clearance Matrix ({} overrides)", r.pair_um.len());
         egui::CollapsingHeader::new(title).id_salt("physical_clearances").show(ui,|ui|{
             use eda_model::routing::{OBJECTS,pair_name};
-            ui.small("Additional spacing in µm. Click + to set a pair. Right-click to inherit. The larger floor applies.");
+            ui.small("Additional spacing. Click + to set a pair. Right-click to inherit. The larger floor applies.");
             pick(ui,"Opposing net (matrix only)", &mut r.opposing_net,s.pcb.nets.iter().map(|n|(n.id,n.name.clone())));
             egui::Grid::new("pair_clearances").striped(true).show(ui,|ui|{
                 ui.label("");
@@ -368,7 +394,7 @@ impl Editor {
                     for j in 0..=i {
                         let key=pair_name(i,j);
                         if let Some(value)=r.pair_um.get_mut(key){
-                            if ui.add(egui::DragValue::new(value).range(1..=100000)).on_hover_text("Right-click to inherit").secondary_clicked(){
+                            if field(ui,value,self.mm,None).on_hover_text("Right-click to inherit").secondary_clicked(){
                                 r.pair_um.remove(key);
                                 if r.pair_um.is_empty(){r.opposing_net=None;}
                             }
@@ -406,7 +432,7 @@ impl Editor {
                                 *v = set.then_some(start);
                             }
                             if let Some(n) = v {
-                                field(ui, n);
+                                field(ui, n, self.mm, None);
                             }
                         });
                     }
@@ -418,7 +444,7 @@ impl Editor {
                 r.clearance = enabled.then_some(250);
             }
             if let Some(v) = &mut r.clearance {
-                field(ui, v)
+                field(ui, v, self.mm, None);
             }
             ui.end_row();
         });
@@ -461,6 +487,14 @@ impl Editor {
         let base = eda_engine::checks::constraints(s);
         let r = eda_engine::checks::physical::resolve(s, id, layer.bit(), &base);
         let v = &r.settings;
+        if let Ok(cells) = eda_engine::requirements::scoped(&s.pcb.applied_constraints, id) {
+            ui.label(format!(
+                "Source widths · min / preferred / max · {}",
+                cells
+                    .map(|v| v.map_or("All Nets".to_owned(), |(_, name)| name))
+                    .join(" / ")
+            ));
+        }
         ui.label(format!(
             "Draft including manufacturing limits · {}",
             p.active.as_deref().unwrap_or("No active profile")
@@ -497,8 +531,13 @@ impl Editor {
                 ui.label(label);
                 let mut seen = vec![];
                 for (x, source) in values.into_iter().zip(sources) {
-                    let mut display =
-                        x.map_or("—".into(), |n| format!("{} mm", selection::width_mm(n)));
+                    let mut display = x.map_or("—".into(), |n| {
+                        if self.mm == Some(false) {
+                            format!("{} mil", super::requirements::length(n, false))
+                        } else {
+                            format!("{} mm", super::requirements::length(n, true))
+                        }
+                    });
                     if let Some(i) = source {
                         display.push_str(&format!("  #{}", i + 1));
                         if !seen.contains(&i) {
@@ -539,7 +578,7 @@ impl Editor {
         ui.small("A via uses the first matching size rule across its span. Different nets use the larger clearance on each shared layer.");
     }
 }
-fn profiles(ui: &mut egui::Ui, p: &mut Policy) {
+fn profiles(ui: &mut egui::Ui, p: &mut Policy, mm: Option<bool>) {
     ui.horizontal(|ui| {
         if ui.button("Add Profile").clicked() {
             p.profiles.push(Profile {
@@ -577,7 +616,7 @@ fn profiles(ui: &mut egui::Ui, p: &mut Policy) {
                 p.active = Some(f.name.clone())
             }
             for v in [&mut f.width, &mut f.clearance, &mut f.drill, &mut f.ring] {
-                field(ui, v)
+                field(ui, v, mm, None);
             }
             let builds = [
                 (Build::Review, "Review only"),
@@ -649,7 +688,12 @@ fn scoped_cell(
         triple[column] = value;
         r.width = triple.iter().any(Option::is_some).then_some(triple);
     }
-    if r.width.is_none() && r.clearance.is_none() && r.diameter.is_none() && r.drill.is_none() {
+    if r.width.is_none()
+        && r.clearance.is_none()
+        && r.diameter.is_none()
+        && r.drill.is_none()
+        && r.pair_um.is_empty()
+    {
         p.rules.remove(i);
     }
 }
@@ -673,7 +717,7 @@ impl Editor {
             ui.text_edit_singleline(&mut self.filter);
         });
         self.layer = Some(layer);
-        ui.small("Effective µm · Drag or click a value to override this net on this layer. Right-click a local value to inherit. Select a net for details.");
+        ui.small("Effective values · Drag or click a value to override this net on this layer. Right-click a local value to inherit. Select a net for details.");
         let base = eda_engine::checks::constraints(s);
         let query = self.filter.to_lowercase();
         let mut nets: Vec<_> = s
@@ -727,17 +771,15 @@ impl Editor {
                         );
                         let mut um =
                             (cell.unwrap_or(v.default_track_width) as f64 * 0.00254).round() as u32;
-                        let response = if cell.is_some() {
-                            ui.add(
-                                egui::DragValue::new(&mut um)
-                                    .range(1..=100000)
-                                    .update_while_editing(false),
-                            )
+                        let hidden = self.hide_defaults && src.is_none();
+                        let response = if cell.is_some() && !hidden {
+                            field(ui, &mut um, self.mm, cell)
                         } else {
                             ui.button("+")
                         }
                         .on_hover_text(label);
-                        if response.changed() || (cell.is_none() && response.clicked()) {
+                        if response.changed() || ((cell.is_none() || hidden) && response.clicked())
+                        {
                             edit = Some((n.id, col, src, Some(um.clamp(1, 100000))));
                         }
                         if response.secondary_clicked() {
@@ -764,6 +806,74 @@ impl Editor {
     }
 }
 
+impl Editor {
+    pub(super) fn document(
+        &mut self,
+        ui: &mut egui::Ui,
+        mut s: ProjectState,
+        p: &mut Policy,
+        dialog: bool,
+    ) -> (bool, bool, bool, bool) {
+        let mut action = (false, false, false, false);
+        ui.horizontal_wrapped(|ui| {
+            for (i, title) in [
+                (9, "Clearances"),
+                (8, "Physical"),
+                (10, "Electrical"),
+                (0, "All Rules"),
+                (1, "Net Classes"),
+                (2, "Fabrication"),
+                (3, "Applicable Rules"),
+                (5, "Routing Topology"),
+                (6, "Clearance & Escape"),
+                (7, "Routing Costs"),
+            ] {
+                ui.selectable_value(&mut self.tab, i, title);
+            }
+        });
+        ui.horizontal_wrapped(|ui|{
+ if self.mm.is_some(){let mut show=!self.hide_defaults;ui.checkbox(&mut show,"Show Default Values");self.hide_defaults = !show;}
+ ui.strong(match self.mm{None=>"µm",Some(true)=>"mm",Some(false)=>"mil"});
+ ui.small("PCB overrides · Whole µm precision. First enabled match per cell. Save PCB separately.");
+ });
+        let mut candidate = s.clone();
+        candidate.pcb.board.routing = p.clone();
+        let valid = p
+            .validate(&s.pcb)
+            .map_err(str::to_owned)
+            .and_then(|_| eda_engine::requirements::board(&candidate));
+        if let Err(e) = &valid {
+            ui.colored_label(Color32::ORANGE, e);
+        }
+        if dialog {
+            ui.horizontal(|ui| {
+                action.0 = ui
+                    .add_enabled(valid.is_ok(), egui::Button::new("Apply"))
+                    .clicked();
+                action.1 = ui
+                    .add_enabled(valid.is_ok(), egui::Button::new("OK"))
+                    .clicked();
+                action.2 = ui.button("Cancel").clicked();
+                action.3 = ui.button("Switch to Document View").clicked();
+            });
+        }
+        egui::ScrollArea::both().id_salt(("pcb rules",self.tab)).max_height((ui.ctx().content_rect().height()-260.).max(170.)).show(ui,|ui|{
+ ui.set_min_width(815.);
+ match self.tab{
+ 1=>{for g in s.pcb.applied_constraints.iter().filter_map(eda_engine::requirements::group){ui.label(format!("Source · {} · {}",g.name,s.pcb.nets.iter().filter(|n|g.nets.contains(&n.id)).map(|n|n.name.as_str()).collect::<Vec<_>>().join(", ")));}self.classes(ui,p,&s)}
+ 2=>profiles(ui,p,self.mm),
+ 3=>{s.pcb.board.routing=p.clone();self.inspect(ui,&s)}
+ 5=>self.planning.intent(ui,&s,&mut p.planning),
+ 6=>super::planning::escape(ui,&s,&mut p.planning),
+ 7=>super::planning::weights(ui,&s,&mut p.planning),
+ 8=>{s.pcb.board.routing=p.clone();self.sheet(ui,&s,p);}
+ 10=>{ui.label("Applied source values · edit in the schematic and transfer by ECO");for c in &s.pcb.applied_constraints{ui.label(format!("{}  {} {}",c.rule_id,c.value,c.unit));}super::planning::escape(ui,&s,&mut p.planning)}
+ _=>{if self.tab==9{ui.label("All Nets · use an unscoped clearance rule. Object pairs are under Minimum Clearance Matrix.");}self.rules(ui,p,&s)}
+ }
+ });
+        action
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;

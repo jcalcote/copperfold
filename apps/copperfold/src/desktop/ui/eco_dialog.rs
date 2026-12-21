@@ -39,6 +39,41 @@ fn describe(
             .map_or_else(|| id.to_string(), |p| p.designator.clone())
     };
     let rule = |c: &eda_model::Constraint| {
+        if let Some(g) = eda_engine::requirements::group(c) {
+            let members = g
+                .nets
+                .iter()
+                .map(|id| {
+                    proposal
+                        .rows
+                        .iter()
+                        .find_map(|r| match &r.operation {
+                            EcoOperation::UpsertNet { net } if net.id == *id => {
+                                Some(net.name.clone())
+                            }
+                            _ => None,
+                        })
+                        .or_else(|| {
+                            state?
+                                .pcb
+                                .nets
+                                .iter()
+                                .find(|n| n.id == *id)
+                                .map(|n| n.name.clone())
+                        })
+                        .unwrap_or_else(|| id.to_string())
+                })
+                .collect::<Vec<_>>();
+            return format!(
+                "{} · {} · {} · width (mm) {}",
+                c.scope_kind,
+                g.name,
+                members.join(", "),
+                g.width
+                    .map(|v| v.map_or("inherit".into(), |v| super::requirements::length(v, true)))
+                    .join(" / ")
+            );
+        }
         let scope = if c.scope_kind == "net" {
             state
                 .and_then(|s| s.pcb.nets.iter().find(|n| n.id == c.scope_id))

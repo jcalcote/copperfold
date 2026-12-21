@@ -137,6 +137,7 @@ pub fn convert_project(path: &Path) -> Result<(ProjectState, Conversion)> {
     };
     let rev = eda_model::ProjectRevision::new_session();
     let proposal = eco::propose(&state, rev);
+    proposal.pending_count()?;
     let ids = proposal.rows.iter().map(|r| r.id).collect::<Vec<_>>();
     ensure!(
         eco::execute(&mut state, &proposal, &ids).pending.is_empty(),
@@ -613,7 +614,7 @@ pub fn convert_project(path: &Path) -> Result<(ProjectState, Conversion)> {
     report.notices.insert("Review custom rules, net classes, keepouts and regenerated thermal reliefs. Output uses Copperfold fabrication defaults.".into());
     eda_format::project_io::validate_project(&state)?;
     ensure!(
-        eco::propose(&state, rev).rows.is_empty(),
+        eco::propose(&state, rev).pending_count()? == 0,
         "Imported board still requires synchronization"
     );
     let b = &state.pcb;
@@ -640,6 +641,7 @@ pub fn convert_project(path: &Path) -> Result<(ProjectState, Conversion)> {
         b.board.routing.profiles.len(),
         findings.len()
     ));
+    state.manifest.set_workflow(false);
     Ok((state, report))
 }
 

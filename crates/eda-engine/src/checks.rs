@@ -662,39 +662,45 @@ pub fn applied_widths(s: &ProjectState, id: Id, base: &RuleSettings) -> [Option<
             widths[slot] = Some(v);
         }
     }
+    if let Ok(values) = crate::requirements::scoped(&p.applied_constraints, id) {
+        for (cell, source) in widths.iter_mut().zip(values) {
+            if let Some((v, _)) = source {
+                *cell = Some(v);
+            }
+        }
+    }
     widths
 }
 
 pub fn route_width(state: &ProjectState, net_id: Id, rules: &RuleSettings) -> i64 {
-    let net_name = state
+    if let Ok(cells) = crate::requirements::scoped(&state.pcb.applied_constraints, net_id)
+        && let Some((v, _)) = cells[0]
+    {
+        return v;
+    }
+    let name = state
         .pcb
         .nets
         .iter()
-        .find(|net| net.id == net_id)
-        .map(|net| net.name.as_str())
-        .unwrap_or("");
-    state
+        .find(|n| n.id == net_id)
+        .map_or("", |n| n.name.as_str());
+    let explicit = state
         .pcb
         .applied_constraints
         .iter()
-        .find(|constraint| {
-            constraint.rule_id == "DRC_TRACK_WIDTH"
-                && constraint.scope_kind == "net"
-                && constraint.scope_id == net_id
-        })
-        .and_then(|constraint| {
-            let unit = if constraint.unit == "mm" {
-                Unit::Millimeter
-            } else {
-                Unit::Mil
-            };
-            parse_length(&constraint.value, unit).ok()
-        })
-        .unwrap_or(if matches!(net_name, "VIN12" | "VIN_FUSED" | "+5V") {
-            rules.power_track_width
-        } else {
-            rules.default_track_width
-        })
+        .any(|c| c.rule_id == "DRC_TRACK_WIDTH" && c.scope_kind == "project");
+    if state.manifest.managed().is_some() {
+        return crate::requirements::inherited_minimum(
+            state,
+            name,
+            explicit.then_some(rules.default_track_width),
+        );
+    }
+    if matches!(name, "VIN12" | "VIN_FUSED" | "+5V") {
+        rules.power_track_width
+    } else {
+        rules.default_track_width
+    }
 }
 
 /// Advisory during manual routing. The full DRC also checks drills and connectivity.

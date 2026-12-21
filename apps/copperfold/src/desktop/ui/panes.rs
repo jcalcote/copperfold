@@ -407,7 +407,7 @@ impl DesktopApp {
             self.peer_canvas(&mut canvas, tab);
         }
     }
-    fn document_strip(&mut self, ui: &mut egui::Ui, pane: Option<Tab>) {
+    pub(super) fn document_strip(&mut self, ui: &mut egui::Ui, pane: Option<Tab>) {
         ui.horizontal(|ui| {
             for tab in self.documents.tabs.clone().into_iter().filter(|t| {
                 pane.is_none_or(|p| {
@@ -415,7 +415,7 @@ impl DesktopApp {
                 })
             }) {
                 let name = self.document_label(tab);
-                let response = ui.selectable_label(self.tab == tab, name);
+                let response = ui.selectable_label(!self.flow.editing() && self.tab == tab, name);
                 if response.clicked() {
                     self.select_tab(tab);
                 }

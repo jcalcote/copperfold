@@ -424,7 +424,7 @@ fn check_ownership(manifest: &Path, path: &Path, depth: usize, count: &mut usize
 
 pub struct Preview {
     pub entry: Entry,
-    state: ProjectState,
+    pub(super) state: ProjectState,
     files: BTreeMap<String, Snapshot>,
     pub optional: BTreeSet<String>,
     pub selected: BTreeSet<String>,
@@ -626,11 +626,51 @@ impl Preview {
         overrides: Option<(&str, &[Parameter])>,
         before_publish: impl FnOnce(&Path) -> Result<()>,
     ) -> Result<()> {
+        self.copy_mode(path, overrides, None, before_publish)
+    }
+    pub fn copy_mode(
+        &self,
+        path: &Path,
+        overrides: Option<(&str, &[Parameter])>,
+        mode: Option<bool>,
+        before_publish: impl FnOnce(&Path) -> Result<()>,
+    ) -> Result<()> {
         let _lock = self.entry.lock()?;
         self.verify()?;
         let names = self.targets(overrides.map(|(name, _)| name));
         self.destination(path, &names)?;
         let mut state = self.state.clone();
+        if let Some(managed) = mode {
+            if !managed
+                && state
+                    .manifest
+                    .constraints
+                    .iter()
+                    .chain(&state.pcb.applied_constraints)
+                    .any(|c| c.scope_kind == "class")
+            {
+                anyhow::bail!(
+                    "Template contains synchronized classes. Select Constraint Management to retain them."
+                );
+            }
+            if managed && state.manifest.managed() != Some(true) {
+                eda_engine::requirements::compatible(&state).map_err(anyhow::Error::msg)?;
+            }
+            if state.manifest.managed().is_none()
+                && state
+                    .manifest
+                    .constraints
+                    .iter()
+                    .chain(&state.pcb.applied_constraints)
+                    .any(|c| c.rule_id == "DRC_TRACK_WIDTH" && c.scope_kind == "project")
+            {
+                state.manifest.extensions.insert(
+                    "extension.legacy_power_width".into(),
+                    std::collections::BTreeMap::from([("version".into(), "1".into())]),
+                );
+            }
+            state.manifest.set_workflow(managed);
+        }
         let old = state.manifest.id;
         state.manifest.id = Id::new_v4();
         if let Some((name, parameters)) = overrides {

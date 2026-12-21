@@ -209,6 +209,10 @@ fn valid_probe_constraint(c: &eda_model::Constraint) -> bool {
 }
 
 pub fn validate_project(state: &ProjectState) -> Result<(), FormatError> {
+    eda_model::requirements::native(state).map_err(FormatError::Invalid)?;
+    if !state.manifest.valid_workflow() {
+        return Err(FormatError::Invalid("Unknown constraint workflow".into()));
+    }
     if !state.manifest.valid_membership() {
         return Err(FormatError::Invalid(
             "Inconsistent document membership".into(),
@@ -332,6 +336,17 @@ pub fn validate_project(state: &ProjectState) -> Result<(), FormatError> {
         .any(|c| !valid_probe_constraint(c))
     {
         return Err(FormatError::Invalid("Invalid testpoint constraint".into()));
+    }
+    for class in state
+        .manifest
+        .constraints
+        .iter()
+        .chain(&state.pcb.applied_constraints)
+        .filter(|c| c.scope_kind == "class")
+        .map(|c| c.scope_id)
+        .collect::<HashSet<_>>()
+    {
+        unique(class)?;
     }
     for item in &state.manifest.constraints {
         unique(item.id)?;
@@ -813,7 +828,10 @@ pub fn validate_project(state: &ProjectState) -> Result<(), FormatError> {
     }
     for rule in &state.pcb.applied_constraints {
         unique(rule.id)?;
-        let scope_valid = (rule.scope_kind == "project" && rule.scope_id == state.manifest.id)
+        let scope_valid = (rule.rule_id == "SOURCE_WIDTHS"
+            && matches!(rule.scope_kind.as_str(), "class" | "source_net")
+            && state.manifest.managed().is_some())
+            || (rule.scope_kind == "project" && rule.scope_id == state.manifest.id)
             || (rule.scope_kind == "net" && pcb_net_ids.contains(&rule.scope_id));
         if !scope_valid {
             return Err(FormatError::Invalid(
@@ -1227,6 +1245,7 @@ fn save_group(
         .parent()
         .ok_or_else(|| FormatError::Invalid("project folder".into()))?;
     fs::create_dir_all(root)?;
+    eda_model::requirements::native(state).map_err(FormatError::Invalid)?;
     prepare_save(manifest_path)?;
     let mut pending = Vec::new();
     for reference in &state.manifest.documents {
@@ -1422,6 +1441,7 @@ pub fn save_one(
     state: &ProjectState,
     document_id: Id,
 ) -> Result<(), FormatError> {
+    eda_model::requirements::native(state).map_err(FormatError::Invalid)?;
     prepare_save(manifest_path)?;
     let root = manifest_path
         .parent()

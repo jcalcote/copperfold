@@ -272,6 +272,9 @@ pub fn parse_project(source: &str) -> Result<Manifest, FormatError> {
         variants,
         extensions,
     };
+    if !manifest.valid_workflow() {
+        return Err(FormatError::Invalid("Unknown constraint workflow".into()));
+    }
     manifest.parameters().map_err(FormatError::Invalid)?;
     Ok(manifest)
 }

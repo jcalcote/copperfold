@@ -83,7 +83,7 @@ impl Repo<'_> {
             .iter()
             .filter(|f| f.severity != Severity::Warning)
             .count();
-        let pending = crate::eco::propose(&state, revision).rows.len();
+        let pending = crate::eco::propose(&state, revision).pending_count()?;
         ensure!(
             errors == 0 && pending == 0,
             "Release blocked · {errors} ERC/DRC errors, {pending} pending ECO rows"
@@ -251,6 +251,10 @@ impl Repo<'_> {
                     compare::diff(&target, state)?
                 });
                 if apply {
+                    ensure!(
+                        target.manifest.managed() == state.manifest.managed(),
+                        "Constraint workflows differ. Open this revision in a separate checkout."
+                    );
                     ensure!(
                         target.manifest.documents == state.manifest.documents,
                         "Document list differs. Open this revision in a separate checkout."

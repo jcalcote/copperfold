@@ -371,3 +371,45 @@ impl Manifest {
             && !self.documents.iter().any(|d| d.id.is_nil())
     }
 }
+
+impl Manifest {
+    const FLOW: &str = "extension.constraint_flow";
+    pub fn managed(&self) -> Option<bool> {
+        self.extensions
+            .get(Self::FLOW)
+            .map(|s| s.get("mode").is_some_and(|v| v == "\"managed\""))
+    }
+    pub fn workflow(&self) -> &'static str {
+        match self.managed() {
+            Some(true) => "Constraint Manager",
+            Some(false) => "Rules",
+            None => "Legacy (mixed)",
+        }
+    }
+    pub fn set_workflow(&mut self, managed: bool) {
+        self.extensions
+            .entry(Self::FLOW.into())
+            .or_default()
+            .insert(
+                "mode".into(),
+                if managed { "\"managed\"" } else { "\"rules\"" }.into(),
+            );
+    }
+    pub fn constraints_saved(&self) -> bool {
+        self.extensions
+            .get(Self::FLOW)
+            .is_some_and(|s| s.contains_key("saved"))
+            || !self.constraints.is_empty()
+    }
+    pub fn mark_constraints_saved(&mut self) {
+        if let Some(s) = self.extensions.get_mut(Self::FLOW) {
+            s.insert("saved".into(), "1".into());
+        }
+    }
+    pub fn valid_workflow(&self) -> bool {
+        self.extensions.get(Self::FLOW).is_none_or(|s| {
+            s.get("mode")
+                .is_some_and(|v| matches!(v.as_str(), "\"managed\"" | "\"rules\""))
+        })
+    }
+}

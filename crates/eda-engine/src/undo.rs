@@ -150,6 +150,7 @@ impl Command {
             Self::SetNetLabel { .. } => "Set net label",
             Self::DeleteNetLabel { .. } => "Delete net label",
             Self::RemoveConstraint { .. } => "Remove constraint",
+            Self::ReplaceRequirements { .. } => "Save source constraints",
             Self::SetConstraint { .. } => "Set constraint",
             Self::SetDocumentation { .. } => "Edit technical documentation",
             Self::EditOutputs { .. } => "Edit Output Job",

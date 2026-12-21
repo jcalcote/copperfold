@@ -147,8 +147,12 @@ pub fn run(arguments: &[String]) -> Result<()> {
                 expected_revision: client.request(Operation::DocumentStatus)?.project_revision,
             })?
         }
-        "active-bom" => {
-            let response = client.request(Operation::BomSnapshot)?;
+        "constraints" | "active-bom" => {
+            let response = client.request(if action == "constraints" {
+                Operation::Requirements
+            } else {
+                Operation::BomSnapshot
+            })?;
             if response.result.is_some() {
                 let mut json = serde_json::to_value(&response)?;
                 json["expected_revision"] = if host.is_some() {
@@ -161,16 +165,22 @@ pub fn run(arguments: &[String]) -> Result<()> {
             }
             response
         }
-        "set-active-bom" => {
+        "set-constraints" | "set-active-bom" => {
             let [expected, settings] = rest else {
-                bail!("Supply expected_revision JSON from active-bom and settings JSON")
+                bail!(
+                    "Supply expected_revision JSON from the corresponding query and the new JSON value"
+                )
             };
             let revision = if host.is_some() {
-                let snapshot = client.request(Operation::BomSnapshot)?;
+                let snapshot = client.request(if action == "set-constraints" {
+                    Operation::Requirements
+                } else {
+                    Operation::BomSnapshot
+                })?;
                 if saved_revision(&snapshot)?
                     != serde_json::from_str::<serde_json::Value>(expected)?
                 {
-                    bail!("StaleRevision: review active-bom again")
+                    bail!("StaleRevision: review the current snapshot again")
                 }
                 snapshot.project_revision
             } else {
@@ -178,8 +188,14 @@ pub fn run(arguments: &[String]) -> Result<()> {
             };
             client.execute(
                 revision,
-                Command::SetActiveBom {
-                    settings: serde_json::from_str(settings)?,
+                if action == "set-constraints" {
+                    Command::ReplaceRequirements {
+                        rows: serde_json::from_str(settings)?,
+                    }
+                } else {
+                    Command::SetActiveBom {
+                        settings: serde_json::from_str(settings)?,
+                    }
                 },
             )?
         }
@@ -319,7 +335,12 @@ pub fn run(arguments: &[String]) -> Result<()> {
     };
     if matches!(
         action.as_str(),
-        "set-active-bom" | "add-document" | "apply-eco" | "library-import" | "step-attach"
+        "set-constraints"
+            | "set-active-bom"
+            | "add-document"
+            | "apply-eco"
+            | "library-import"
+            | "step-attach"
     ) && host.is_some()
         && response.error_code.is_none()
     {
@@ -342,10 +363,7 @@ pub fn run(arguments: &[String]) -> Result<()> {
 // edit to the contents and revisions reviewed, including the design sources.
 fn saved_revision(snapshot: &eda_session::ipc::Response) -> Result<serde_json::Value> {
     use sha2::{Digest, Sha256};
-    let state = snapshot
-        .result
-        .as_ref()
-        .context("Cannot verify ActiveBOM snapshot")?;
+    let state = snapshot.result.as_ref().context("Cannot verify snapshot")?;
     let digest = Sha256::digest(serde_json::to_vec(state)?);
     Ok(serde_json::json!({"saved":format!("{digest:x}")}))
 }
