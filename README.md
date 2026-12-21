@@ -66,6 +66,14 @@ cargo run --locked -p copperfold
 
 Install ngspice on your `PATH` for simulation. On Linux, `python3 scripts/install_linux_desktop.py target/debug/copperfold` installs an application-menu entry and icon for the built executable.
 
+### Work with multiple projects
+
+In the source build, choose **File → Open Project** again or drop several local `.edaproj` files into the window. The Projects panel lists them under **Project Group 1**. Press **Ctrl+Alt+O**, choose **All Projects**, and Ctrl-click sheets from different projects. The last selected sheet becomes active. Use **Ctrl+Tab** to switch between open documents.
+
+**Ctrl+S** saves the active document. To save another project’s settings, right-click its name and choose **Save Project**. **Save All** covers every project and free document. **Window → Close Documents** keeps the projects loaded. **Window → Close All** closes the projects too. Review the checked items before confirming. Unchecked changes are discarded when the close succeeds, except for changes retained by a separate owning window.
+
+The [project group](docs/specs/retro-02-groups.md) is temporary. Saving group membership and transferring documents or placing library parts between projects are still pending.
+
 ### Explore Power IO
 
 Power IO has 17 parts and seven nets on a 50 × 30 mm board. Use the packaged example or make a writable copy from a checkout. On Linux or macOS, run the following commands in one shell.
@@ -183,7 +191,7 @@ Install Git and configure your author name and email. Select **Use Git version c
 
 ## Use the CLI or connect an agent
 
-The desktop, CLI and built-in Model Context Protocol (MCP) server share one Rust engine and one project session. An attached agent can change a design while you watch and undo its edits. With the Power IO copy above, run:
+The desktop, CLI and built-in Model Context Protocol (MCP) server share one Rust engine and one session per open project. An attached agent can change a design while you watch and undo its edits. With the Power IO copy above, run:
 
 ```sh
 ./target/debug/copperfold cli "$board_dir/power_io.edaproj" drc

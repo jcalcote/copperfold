@@ -102,9 +102,6 @@ impl LayerSets {
         self.entries = saved;
         Ok(())
     }
-    pub(super) fn clear_project(&mut self) {
-        self.previous = None;
-    }
 }
 impl DesktopApp {
     fn layer_snapshot(&self) -> Layers {

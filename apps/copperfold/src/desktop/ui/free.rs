@@ -82,10 +82,11 @@ mod edit;
 mod parts;
 mod place;
 use edit::*;
-pub(super) use edit::{Action, mixed_warning, save_menu};
+pub(super) use edit::{Action, save_menu};
 
 #[derive(Default)]
 pub(super) struct Files {
+    pub new_project: bool,
     tabs: Vec<Snapshot>,
     pub active: Option<Id>,
     pub focus: Option<Id>,
@@ -939,7 +940,11 @@ impl DesktopApp {
                 egui::StrokeKind::Inside,
             );
             if let Some(transfer) = r.dnd_release_payload::<Transfer>() {
-                self.transfer_free(transfer.0);
+                if self.group.inactive {
+                    self.open_feedback("Activate this project before adding a free file.".into());
+                } else {
+                    self.transfer_free(transfer.0);
+                }
             }
         }
     }
@@ -959,6 +964,7 @@ impl DesktopApp {
         }
     }
     pub(super) fn free_tree(&mut self, ui: &mut egui::Ui, search: &str) {
+        let project = self.owner_suffix(self);
         let action = self.free.tree(
             ui,
             search,
@@ -966,7 +972,7 @@ impl DesktopApp {
             self.state
                 .as_ref()
                 .filter(|_| !self.documents.project_closed)
-                .map(|s| s.manifest.name.as_str()),
+                .map(|_| project.as_str()),
         );
         if !matches!(action, Tree::None) {
             self.documents.nav.panel.attachment = None;
@@ -1071,11 +1077,10 @@ impl DesktopApp {
             && !self.show_project_options
             && !self.import_wizard.open
             && ui.memory(|m| m.top_modal_layer().is_none())
-            && self.tool == Tool::Select
             && !self.dragging
     }
     pub(super) fn pick_files(&mut self) {
-        if self.tool != Tool::Select || self.dragging {
+        if self.dragging {
             self.open_feedback("Finish or cancel the active command before opening files.".into());
             return;
         }
@@ -1094,10 +1099,13 @@ impl DesktopApp {
                     self.pick_files();
                 }
                 self.free.quick_save(ui, true);
+                self.group_save_button(ui);
             });
             egui::MenuBar::new().ui(ui, |ui| {
                 ui.menu_button("File", |ui| {
                     self.free.file_menu(ui, true);
+                    self.group_save_button(ui);
+                    self.group_file_menu(ui);
                     if menu(ui) {
                         self.pick_files();
                     }
@@ -1114,7 +1122,7 @@ impl DesktopApp {
                         ui.close();
                     }
                     if ui.button("Close Project").clicked() {
-                        self.start_close(ui.ctx(), CloseTarget::Project);
+                        self.group.close = Some(group::Scope::Project(self.session()));
                         ui.close();
                     }
                 });
@@ -1144,20 +1152,9 @@ impl DesktopApp {
             .resizable(true)
             .show(ui, |ui| {
                 ui.heading("Projects");
-                self.free.project_button(ui);
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        if let Some(s) = &self.state {
-                            let row = ui.strong(&s.manifest.name);
-                            self.drop_free(&row);
-                            row.context_menu(|ui| {
-                                self.membership_buttons(ui);
-                                self.project_close_menu(ui);
-                            });
-                        }
-                        self.member_tree(ui);
-                    });
+                    .show(ui, |ui| self.projects(ui));
             });
         egui::CentralPanel::default().show(ui, |ui| {
             self.document_strip(ui, None);
@@ -1179,13 +1176,10 @@ impl DesktopApp {
 }
 
 pub(super) fn split(paths: &mut Vec<PathBuf>) -> Result<Option<PathBuf>> {
-    let mut projects = paths.iter().filter(|p| project_picker::manifest(p));
-    let manifest = projects.next().cloned();
-    ensure!(
-        projects.next().is_none(),
-        "Choose only one project per Open. Project groups are unavailable."
-    );
-    paths.retain(|p| !project_picker::manifest(p));
+    let manifest = paths
+        .iter()
+        .position(|p| project_picker::manifest(p))
+        .map(|i| paths.remove(i));
     Ok(manifest)
 }
 pub(super) struct Batch(std::thread::JoinHandle<Vec<(PathBuf, Result<Snapshot>)>>);
@@ -1215,6 +1209,12 @@ impl Batch {
         };
         let mut errors = vec![];
         if let Some(app) = editor.as_mut() {
+            for a in app.group.parked.values_mut() {
+                a.refresh();
+                if let Err(e) = a.reserve_members() {
+                    return format!("{e:#}");
+                }
+            }
             app.refresh();
             if let Err(e) = app.reserve_members() {
                 return format!("{e:#}");
@@ -1224,7 +1224,14 @@ impl Batch {
             }
         }
         for (path, result) in rows {
-            let owned = editor.as_ref().and_then(|app| app.owner(&path));
+            let owned = editor.as_ref().and_then(|app| {
+                app.owner(&path).or_else(|| {
+                    app.group
+                        .parked
+                        .values()
+                        .find_map(|a| a.owner(&path).map(|v| v.owned(a.session())))
+                })
+            });
             let current = editor
                 .as_deref_mut()
                 .map_or(&mut *files, |app| &mut app.free);
@@ -1259,6 +1266,7 @@ impl Batch {
                     errors.push(format!("{} · {}", path.display(), app.status));
                     break;
                 }
+                app.finish_activation();
             } else if let Free(id) = target {
                 files.select(nav, id);
             }
@@ -1298,6 +1306,19 @@ impl Files {
             self.select(nav, key);
         }
         nav.sync(self.views().collect(), self.active.map(Free));
+    }
+    fn close_matching(&mut self, nav: &mut Navigation, prefs: &Preferences, kind: Option<&str>) {
+        let ids = self
+            .tabs
+            .iter()
+            .filter(|s| kind.is_none_or(|k| k == TYPES[s.kind].1))
+            .map(|s| s.key)
+            .collect::<Vec<_>>();
+        if self.confirm(&ids) {
+            for id in ids {
+                self.remove_tab(nav, prefs, id);
+            }
+        }
     }
     pub fn standalone(
         &mut self,
@@ -1357,6 +1378,16 @@ impl Files {
         egui::Panel::top("standalone").show(ui, |ui| {
             egui::MenuBar::new().ui(ui, |ui| {
                 ui.menu_button("File", |ui| {
+                    ui.menu_button("New", |ui| {
+                        if ui.button("Design Project Group").clicked() {
+                            self.close_matching(nav, prefs, None);
+                            ui.close();
+                        }
+                        if ui.button("Project…").clicked() {
+                            self.new_project = true;
+                            ui.close();
+                        }
+                    });
                     self.file_menu(ui, false);
                     if menu(ui) {
                         self.requests = pick();
@@ -1374,6 +1405,12 @@ impl Files {
                 });
                 self.edit_menu(ui);
                 ui.menu_button("Window", |ui| {
+                    for name in ["Close Documents", "Close All"] {
+                        if ui.button(name).clicked() {
+                            self.close_matching(nav, prefs, None);
+                            ui.close();
+                        }
+                    }
                     let order = nav.order.clone();
                     let mut rows = |ui: &mut egui::Ui, start, end| {
                         for (i, v) in order.iter().enumerate().take(end).skip(start) {
@@ -1412,6 +1449,16 @@ impl Files {
             .size_range(165.0..=380.0)
             .show(ui, |ui| {
                 ui.heading("Projects");
+                ui.strong("Project Group 1").context_menu(|ui| {
+                    if ui.button("Add Existing Project…").clicked() {
+                        *open = true;
+                        ui.close();
+                    }
+                    if ui.button("Save All").clicked() {
+                        self.save_all();
+                        ui.close();
+                    }
+                });
                 self.project_button(ui);
                 ui.horizontal(|ui| {
                     ui.add(
@@ -1475,6 +1522,10 @@ impl Files {
                                 }
                                 let mut close = false;
                                 r.context_menu(|ui| {
+                                    if ui.button("Close All of Same Editor").clicked() {
+                                        self.close_matching(nav, prefs, Some(self.kind(id)));
+                                        ui.close();
+                                    }
                                     if self.design(id)
                                         && let Some(a) = save_menu(ui)
                                         && self.execute(id, a)
@@ -1519,6 +1570,22 @@ pub(super) fn reveal_active(ui: &egui::Ui, active: Option<EditorView>) -> bool {
     })
 }
 
+impl Files {
+    pub(super) fn kind(&self, id: Id) -> &'static str {
+        self.tabs
+            .iter()
+            .find(|s| s.key == id)
+            .map_or("Free Document", |s| TYPES[s.kind].1)
+    }
+    pub(super) fn dirty_files(&self) -> Vec<(Id, String)> {
+        self.tabs
+            .iter()
+            .filter(|s| s.dirty())
+            .map(|s| (s.key, s.label()))
+            .collect()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1560,7 +1627,10 @@ mod tests {
                 .short_label(files.existing(&b).unwrap())
                 .contains("other")
         );
-        assert!(split(&mut vec!["A.edaproj".into(), "B.edaproj".into()]).is_err());
+        assert_eq!(
+            split(&mut vec!["A.edaproj".into(), "B.edaproj".into()])?,
+            Some("A.edaproj".into())
+        );
         Ok(())
     }
     #[test]

@@ -652,7 +652,7 @@ impl DesktopApp {
             dialog.remove_mouser_key = false;
         }
         if let Some(p) = edit {
-            self.start_close(ctx, CloseTarget::Template(p));
+            self.template_edit = Some(p);
         }
         if edit_sheet {
             self.select_tab(Tab::Schematic);

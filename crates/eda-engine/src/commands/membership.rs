@@ -347,6 +347,32 @@ impl Engine {
         self.resolve_pending_for_close(path, save, discard, names, false)
     }
 
+    /// Stage first-save group removal without touching the live editor. Call
+    /// under the same engine lock as the eventual replacement. As with a
+    /// single pending group removal, its undo chain cannot survive removal.
+    pub fn stage_pending_discard(&self, path: &Path, discard: &[Id]) -> Result<Self> {
+        ensure!(
+            discard.iter().any(|id| self.pending.contains_key(id)),
+            "No pending document selected"
+        );
+        ensure!(
+            self.state.manifest.documents.iter().all(|d| {
+                !self.pending.contains_key(&d.id)
+                    || matches!(d.kind, Kind::SymbolLibrary | Kind::FootprintLibrary)
+                    || discard.contains(&d.id)
+            }),
+            "Review all pending documents before discarding drafts"
+        );
+        let mut next = Self::new(self.saved.clone());
+        next.state = self.state.clone();
+        next.pending = self.pending.clone();
+        next.dirty = self.dirty.clone();
+        next.revision = self.revision;
+        next.drafts = self.drafts;
+        next.resolve_pending_for_close(path, &[], discard, &BTreeMap::new(), false)?;
+        Ok(next)
+    }
+
     pub fn resolve_pending_for_close(
         &mut self,
         path: &Path,

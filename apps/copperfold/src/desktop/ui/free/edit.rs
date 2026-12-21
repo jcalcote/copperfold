@@ -959,11 +959,7 @@ impl Files {
             self.execute(id, Save);
         }
     }
-    fn save_all(&mut self, mixed: bool) {
-        if mixed {
-            mixed_warning();
-            return;
-        }
+    pub(super) fn save_all(&mut self) {
         for id in self
             .tabs
             .iter()
@@ -987,8 +983,8 @@ impl Files {
         {
             self.active_action(Save)
         }
-        if ui.small_button("Save All").clicked() {
-            self.save_all(mixed)
+        if !mixed && ui.small_button("Save All").clicked() {
+            self.save_all()
         }
     }
     pub(super) fn file_menu(&mut self, ui: &mut egui::Ui, mixed: bool) {
@@ -997,9 +993,9 @@ impl Files {
         {
             self.active_action(a)
         }
-        if ui.button("Save All").clicked() {
+        if !mixed && ui.button("Save All").clicked() {
             ui.close();
-            self.save_all(mixed)
+            self.save_all()
         }
     }
     pub(super) fn edit_menu(&mut self, ui: &mut egui::Ui) {
@@ -1029,9 +1025,6 @@ impl Files {
             }
         }
     }
-}
-pub(in crate::desktop::ui) fn mixed_warning() {
-    rfd::MessageDialog::new().set_title("Free Documents").set_description("Save or close free documents individually before saving or closing the entire workspace.").show();
 }
 impl DesktopApp {
     pub(in crate::desktop::ui) fn free_action(&mut self, id: Id, a: Action) {

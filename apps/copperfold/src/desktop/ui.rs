@@ -21,6 +21,7 @@ mod footprint_layers;
 mod footprint_library;
 mod free;
 mod graphics;
+mod group;
 mod hierarchy;
 mod history;
 mod holes;
@@ -82,7 +83,7 @@ mod route_display;
 mod route_edit;
 mod signal_tools;
 mod timing;
-use documents::{CloseTarget, Documents};
+use documents::Documents;
 mod alignment;
 mod drawing;
 mod drill_plots;
@@ -405,6 +406,7 @@ fn sync_component_draft(
 }
 
 pub struct DesktopApp {
+    group: group::Group,
     free: free::Files,
     mechanical: mechanical::View3d,
     simulation: simulation::Dashboard,
@@ -767,6 +769,7 @@ impl DesktopApp {
             drc_dialog: false,
             picker: None,
             free: Default::default(),
+            group: Default::default(),
             resolve: None,
             tool: Tool::Select,
             cross_select: false,
@@ -1310,6 +1313,7 @@ impl DesktopApp {
         self.documents.nav.constraint_focus = false;
         self.documents.nav.panel.attachment = None;
         self.documents.focus = Some(tab);
+        self.group.focus = None;
         self.tab = tab;
         self.sync_navigation();
         if tab == Tab::Bom {
@@ -1426,8 +1430,19 @@ impl DesktopApp {
     }
 
     fn request(&mut self, operation: Operation) {
-        if matches!(operation, Operation::SaveAll) && self.free.has_dirty() {
-            free::mixed_warning();
+        let report = self.group.inactive && matches!(operation, Operation::SaveDocument { .. });
+        self.request_local(operation);
+        if report && !self.closing() {
+            self.open_feedback(format!(
+                "{} · {}",
+                self.client.record.manifest_path.display(),
+                self.status
+            ));
+        }
+    }
+    fn request_local(&mut self, operation: Operation) {
+        if matches!(operation, Operation::SaveAll) {
+            self.group.close = Some(group::Scope::Save);
             return;
         }
         if matches!(operation,Operation::SaveDocument{document_id} if self.state.as_ref().is_some_and(|s|[s.symbols.id,s.footprints.id].contains(&document_id)))
@@ -1789,7 +1804,7 @@ impl DesktopApp {
                 }
                 if active && self.tab==Tab::Pcb {ui.menu_button("Export",|ui|{if ui.button("STEP 3D…").clicked(){self.export_step();ui.close();}});}
                 if active && self.tab.library().is_none() && self.tab!=Tab::OutputJob && self.tab!=Tab::Bom && ui.add(egui::Button::new("Print…").shortcut_text("Ctrl+P")).clicked(){self.print_active();ui.close();}
-                ui.menu_button("New", |ui| {
+                ui.menu_button("New", |ui| {self.new_group_button(ui);
                     self.new_documents(ui);
                     if ui.button("Library…").clicked(){self.new_symbol=false;self.new_library=true;ui.close();}
                     if ui.button("CAM Document").clicked(){self.cam.get_or_insert_with(Default::default).focus=true;ui.close();}
@@ -1808,7 +1823,7 @@ impl DesktopApp {
                 }
                 self.library_file_menu(ui);
                 self.import_wizard.menu(ui);
-                if let Some(path) = startup::recent_menu(ui, Some(&self.client.record.manifest_path), &mut self.picker) {self.resolve=Some(project_picker::Resolve::new(path));}
+                if let Some(path) = startup::recent_menu(ui, &self.open_paths(), &mut self.picker) {self.resolve=Some(project_picker::Resolve::new(path));}
                 if ui
                     .add_enabled(
                         !self.documents.tabs.is_empty(),
@@ -1830,11 +1845,11 @@ impl DesktopApp {
                     )
                     .clicked()
                 {
-                    self.start_close(ui.ctx(), CloseTarget::Tab(self.tab));
+                    self.start_close(ui.ctx(), self.tab);
                     ui.close();
                 }
                 if ui.button("Close Project").clicked() {
-                    self.start_close(ui.ctx(), CloseTarget::Project);
+                    self.group.close=Some(group::Scope::Project(self.session()));
                     ui.close();
                 }
                 if ui.button("Save All").clicked() {
@@ -1987,7 +2002,7 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                     });
                 }
                 if ui.button("Close Project").clicked() {
-                    self.start_close(ui.ctx(), CloseTarget::Project);
+                    self.group.close=Some(group::Scope::Project(self.session()));
                     ui.close();
                 }
                 let project_name = self.state.as_ref().map_or("", |s| s.manifest.name.as_str());
@@ -2261,7 +2276,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
         ui.checkbox(&mut self.show_messages, "Messages");
     }
 
-    fn projects(&mut self, ui: &mut egui::Ui) {
+    fn project_rows(&mut self, ui: &mut egui::Ui) {
         if let Some(state) = &self.state {
             let project_name = state.manifest.name.clone();
             let documents = state.manifest.documents.clone();
@@ -2300,46 +2315,40 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                 project_name
             };
             self.git.summary(ui);
-            if self.free.focus.is_some() {
-                self.free.project_button(ui);
-            } else if ui
-                .add_enabled(self.free.focus.is_none(), egui::Button::new("Save").small())
-                .clicked()
-            {
-                if let Some(tab) = self.documents.focus {
-                    if let Some(document_id) = self.document_id(tab) {
-                        self.request(Operation::SaveDocument { document_id });
-                    }
-                } else {
-                    self.request(Operation::SaveDocument {
-                        document_id: project_id,
-                    });
+            if !self.group.inactive {
+                if ui.small_button("Validate Project").clicked() {
+                    self.check(Operation::ErcRun);
+                }
+                if ui
+                    .add_enabled(
+                        self.free.focus.is_none()
+                            && self.documents.focus.is_none()
+                            && !self.documents.nav.constraint_focus,
+                        egui::Button::new("Project Options…").small(),
+                    )
+                    .on_disabled_hover_text("Select the project name below to edit Project Options")
+                    .clicked()
+                {
+                    self.show_project_options = true;
                 }
             }
-            if ui.small_button("Validate Project").clicked() {
-                self.check(Operation::ErcRun);
-            }
-            if ui
-                .add_enabled(
-                    self.free.focus.is_none()
-                        && self.documents.focus.is_none()
-                        && !self.documents.nav.constraint_focus,
-                    egui::Button::new("Project Options…").small(),
-                )
-                .on_disabled_hover_text("Select the project name below to edit Project Options")
-                .clicked()
-            {
-                self.show_project_options = true;
-            }
+            let label = if self.group.inactive {
+                label
+            } else {
+                format!("[Active] {label}")
+            };
             let project = ui.selectable_label(
-                self.free.focus.is_none()
+                self.group.selected
+                    && self.free.focus.is_none()
                     && self.documents.focus.is_none()
                     && self.documents.nav.panel.attachment.is_none()
                     && !self.documents.nav.constraint_focus,
                 egui::RichText::new(label).strong(),
             );
+            ui.small(self.client.record.manifest_path.display().to_string());
             self.drop_free(&project);
             if project.clicked() || project.secondary_clicked() {
+                self.group.selected = true;
                 self.documents.nav.panel.attachment = None;
                 self.free.focus = None;
                 self.documents.nav.constraint_focus = false;
@@ -2347,30 +2356,36 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
             }
             project.context_menu(|ui| {
                 self.membership_buttons(ui);
-                self.close_project_documents_button(ui);
+
                 if ui.button("Explore").clicked() {
                     self.explore_project();
                     ui.close();
                 }
                 if ui.button("Project Options…").clicked() {
                     self.show_project_options = true;
+                    self.show_owner();
                     ui.close();
                 }
                 self.release_button(ui);
                 if ui.button("Variants…").clicked() {
                     self.variants.open_all();
+                    self.show_owner();
                     ui.close();
                 }
                 ui.menu_button("Add New to Project", |ui| {
                     self.new_documents(ui);
+                    if ui.should_close() {
+                        self.show_owner();
+                    }
                 });
-                ui.menu_button("History & Version Control", |ui| self.git.menu(ui));
+                ui.menu_button("History & Version Control", |ui| {
+                    self.git.menu(ui);
+                    if ui.should_close() {
+                        self.show_owner();
+                    }
+                });
                 if ui.button("Validate Project").clicked() {
                     self.check(Operation::ErcRun);
-                    ui.close();
-                }
-                if ui.button("Close Project").clicked() {
-                    self.start_close(ui.ctx(), CloseTarget::Project);
                     ui.close();
                 }
 
@@ -2379,6 +2394,10 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                     self.open_bom();
                     ui.close();
                 }
+                if ui.should_close() {
+                    self.show_owner();
+                }
+                self.project_close_menu(ui);
                 if ui.button("Save Project").clicked() {
                     self.request(Operation::SaveDocument {
                         document_id: project_id,
@@ -5746,8 +5765,9 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
         if self
             .new_project
             .dialog(ui.ctx(), &mut self.new_project_open)
+            && let Some(rev) = self.revision
         {
-            self.start_close(ui.ctx(), CloseTarget::New);
+            self.create_project_files(rev);
         }
     }
 }
@@ -6368,6 +6388,10 @@ impl eframe::App for DesktopApp {
                 self.resolve = None;
                 return;
             }
+            let open = self.open_paths();
+            if let Some(p) = &mut self.picker {
+                p.exclude = open;
+            }
             if let Some(path) = project_picker::show(ctx, &mut self.picker) {
                 self.resolve = Some(project_picker::Resolve::new(path));
             }
@@ -6377,7 +6401,7 @@ impl eframe::App for DesktopApp {
                         self.free.requests = std::mem::take(&mut self.free.pending);
                         self.open_feedback(format!("Already open: {}", dest.path.display()));
                     }
-                    Ok(dest) => self.start_close(ctx, CloseTarget::Open(dest)),
+                    Ok(dest) => self.switch_requested = Some(dest),
                     Err(e) => self.open_feedback(e),
                 }
             }

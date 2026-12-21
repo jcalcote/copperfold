@@ -787,7 +787,7 @@ impl DesktopApp {
         }
         true
     }
-    fn end_requirement(&mut self, i: usize, close: bool) {
+    pub(super) fn end_requirement(&mut self, i: usize, close: bool) {
         if close {
             self.flow.open[i] = false;
             self.closed_view(EditorView::Constraint(i));
@@ -928,6 +928,7 @@ impl DesktopApp {
                 self.pick_files();
             }
             ui.menu_button("File", |ui| {
+                self.group_file_menu(ui);
                 if free::menu(ui) {
                     self.pick_files();
                 }
@@ -957,7 +958,7 @@ impl DesktopApp {
                     ui.close();
                 }
                 if ui.button("Close Project").clicked() {
-                    self.start_close(ui.ctx(), CloseTarget::Project);
+                    self.group.close = Some(group::Scope::Project(self.session()));
                     ui.close();
                 }
             });

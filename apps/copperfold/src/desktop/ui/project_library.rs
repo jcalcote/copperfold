@@ -614,6 +614,13 @@ impl DesktopApp {
             return;
         }
         let name = sym.name.clone();
+        if matches!(
+            self.free.target(&self.documents.nav),
+            Some(EditorView::Other(..))
+        ) {
+            self.open_feedback("Cross-project placement unavailable. Activate a schematic in this project or a free sheet.".into());
+            return;
+        }
         let Some(navigation::EditorView::Document(target)) = self.free.target(&self.documents.nav)
         else {
             self.project_to_free(id);

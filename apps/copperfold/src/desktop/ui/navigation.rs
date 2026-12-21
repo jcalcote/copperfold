@@ -4,7 +4,13 @@ use super::*;
 use crate::desktop::surface;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum ProjectView {
+    Tab(Tab),
+    Constraint(usize),
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum EditorView {
+    Other(Id, ProjectView),
     Document(Tab),
     Free(Id),
     Constraint(usize),
@@ -26,6 +32,39 @@ pub(super) struct Navigation {
     pub drawing_views: HashMap<Id, (Id, f32, Option<usize>)>,
 }
 impl Navigation {
+    pub(super) fn has_progress(&self) -> bool {
+        self.progress.is_some()
+    }
+    pub(super) fn take_progress(&mut self, other: &mut Self, id: Id) {
+        self.progress = other.progress.take();
+        if let Some(p) = &mut self.progress {
+            for m in &mut p.items {
+                m.view = m.view.owned(id)
+            }
+        }
+    }
+    pub(super) fn transfer(&mut self, to: &mut Self, map: impl Fn(EditorView) -> EditorView) {
+        for list in [&mut self.order, &mut self.history, &mut self.recent] {
+            for v in list {
+                *v = map(*v)
+            }
+        }
+        if let Some(p) = &mut self.progress {
+            for item in &mut p.items {
+                item.view = map(item.view);
+            }
+            p.original = p.original.map(map);
+        }
+        macro_rules! move_fields {
+            ($($name:ident),*)=>{$(std::mem::swap(&mut self.$name,&mut to.$name);)*}
+        }
+        move_fields!(order, history, recent, cursor, search, progress);
+        self.order.clear();
+        self.history.clear();
+        self.recent.clear();
+        self.cursor = 0;
+    }
+
     pub(super) fn replace(&mut self, from: EditorView, to: EditorView) {
         for v in self
             .order
@@ -74,19 +113,10 @@ impl Navigation {
     }
     pub(super) fn placement_sheet(&self, free: impl Fn(Id) -> bool) -> Option<EditorView> {
         self.recent.iter().rev().copied().find(|v| match *v {
-            Document(t) => t.is_schematic(),
+            Document(t) | Other(_, ProjectView::Tab(t)) => t.is_schematic(),
             Free(id) => free(id),
             _ => false,
         })
-    }
-    // Newly opened project tabs come after the prior owner's free views.
-    pub(super) fn inherit_free(&mut self, prior: &Self) {
-        let free = prior
-            .recent
-            .iter()
-            .copied()
-            .filter(|v| matches!(v, Free(_)));
-        self.recent.splice(..0, free);
     }
     pub(super) fn into_standalone(self, files: &mut free::Files) -> Self {
         // Preserve free tab order, activation and travel. No pending project dialog,
@@ -147,8 +177,9 @@ pub(super) fn drawings(s: &ProjectState) -> Vec<Id> {
         .collect()
 }
 impl EditorView {
-    fn kind(self) -> &'static str {
+    pub(super) fn kind(self) -> &'static str {
         match self {
+            Other(..) => self.local().kind(),
             Document(Tab::Child(_) | Tab::Schematic) => "Schematic",
             Document(Tab::Symbols) => "Schematic Library",
             Document(Tab::Footprints) => "PCB Library",
@@ -162,6 +193,7 @@ impl EditorView {
     }
     fn badge(self) -> &'static str {
         match self {
+            Other(..) => self.local().badge(),
             Document(Tab::Child(_) | Tab::Schematic) => "SCH",
             Document(Tab::Symbols) => "SCHLIB",
             Document(Tab::Footprints) => "PCBLIB",
@@ -195,7 +227,22 @@ impl DesktopApp {
             }
         }
         views.extend(self.free.views());
-        self.documents.nav.sync(views, self.active_view());
+        for app in self.group.parked.values() {
+            views.extend(
+                app.documents
+                    .nav
+                    .order
+                    .iter()
+                    .copied()
+                    .map(|v| v.owned(app.session())),
+            );
+        }
+        let active = if self.group.raise.is_some() {
+            None
+        } else {
+            self.active_view()
+        };
+        self.documents.nav.sync(views, active);
     }
     pub(super) fn closed_view(&mut self, v: EditorView) {
         let nav = &self.documents.nav;
@@ -261,7 +308,9 @@ impl DesktopApp {
         self.finish_label_name() && self.flush_drawing()
     }
     pub(super) fn activate(&mut self, v: EditorView) -> bool {
+        self.group.focus = None;
         match v {
+            Other(id, _) => return self.foreign_activate(id, v.local()),
             Free(id) => self.activate_free(id),
             Document(t) => self.select_tab(t),
             Constraint(i) => self.open_requirement(i),
@@ -270,6 +319,7 @@ impl DesktopApp {
     }
     pub(super) fn view_label(&self, v: EditorView) -> String {
         match v {
+            Other(..) => self.group_label(v),
             Free(id) => self.free.label(id),
             Document(t) => self.document_label(t),
             Constraint(i) => {
@@ -289,12 +339,17 @@ impl DesktopApp {
     }
     pub(super) fn close_view(&mut self, ctx: &egui::Context, v: EditorView) {
         match v {
+            Other(id, _) => {
+                if let Some(a) = self.group.parked.get_mut(&id) {
+                    a.close_view(ctx, v.local());
+                }
+            }
             Free(id) => {
                 if self.free.confirm(&[id]) {
                     self.remove_free(id);
                 }
             }
-            Document(t) => self.start_close(ctx, CloseTarget::Tab(t)),
+            Document(t) => self.start_close(ctx, t),
             Constraint(i) => self.review_requirement(i, true),
         }
     }
@@ -377,13 +432,22 @@ impl DesktopApp {
     }
     pub(super) fn window_documents(&mut self, ui: &mut egui::Ui) {
         ui.menu_button("Window", |ui| {
+            if ui.button("Close Documents").clicked() {
+                self.group.close = Some(group::Scope::Documents(None));
+                ui.close();
+            }
+            if ui.button("Close All").clicked() {
+                self.group.close = Some(group::Scope::All);
+                ui.close();
+            }
+            ui.separator();
             let views = self.documents.nav.order.clone();
             let mut list = |ui: &mut egui::Ui, start: usize, end: usize| {
                 for (i, &v) in views.iter().enumerate().take(end).skip(start) {
                     if ui
                         .selectable_label(
                             self.active_view() == Some(v),
-                            format!("{}  {}", i + 1, self.view_label(v)),
+                            format!("{}  {}", i + 1, self.short_group_label(v)),
                         )
                         .clicked()
                     {
@@ -402,6 +466,11 @@ impl DesktopApp {
             }
         });
     }
+    pub(super) fn activate_row(&mut self, v: EditorView) {
+        if self.activate(v) {
+            self.show_owner();
+        }
+    }
     pub(super) fn member_row(
         &mut self,
         ui: &mut egui::Ui,
@@ -409,9 +478,12 @@ impl DesktopApp {
         name: String,
     ) -> egui::Response {
         let open = self.documents.nav.order.contains(&v);
-        let active = self.active_view() == Some(v);
+        let active = !self.group.inactive && self.active_view() == Some(v);
+        // Activation changes the number of controls above this row. Its
+        // popup must survive the move, including a switch from a free tab.
+        let row_id = egui::Id::unique(("project member", self.session(), v));
         let row = ui
-            .push_id(v, |ui| {
+            .scope_builder(egui::UiBuilder::new().scope_id(row_id), |ui| {
                 ui.add(
                     egui::Button::selectable(active, format!("     {name}"))
                         .sense(egui::Sense::click_and_drag()),
@@ -429,15 +501,17 @@ impl DesktopApp {
             ui.painter().circle_filled(at, 3.5, tint);
         }
         if row.clicked() || row.secondary_clicked() || row.double_clicked() {
+            self.group.selected = true;
             self.free.focus = None;
             self.documents.focus = if let Document(t) = v { Some(t) } else { None };
             self.documents.nav.constraint_focus = v == Constraint(0);
-            if row.double_clicked()
+            if row.secondary_clicked() && open
+                || row.double_clicked()
                 || row.clicked()
                     && (self.preferences.click_mode == 2
                         || self.preferences.click_mode == 1 && open)
             {
-                self.activate(v);
+                self.activate_row(v);
             }
         }
         let id = match v {
@@ -449,11 +523,11 @@ impl DesktopApp {
             self.panel_row(ui, &row, id, Some(v));
         }
         let focused = match v {
-            Free(_) => false,
+            Other(..) | Free(_) => false,
             Document(t) => self.documents.focus == Some(t),
             Constraint(_) => self.documents.nav.constraint_focus && self.documents.focus.is_none(),
         };
-        if focused {
+        if focused && self.group.selected {
             ui.painter().rect_stroke(
                 row.rect,
                 2.,
@@ -466,7 +540,7 @@ impl DesktopApp {
     pub(super) fn member_actions(&mut self, ui: &mut egui::Ui, v: EditorView) -> bool {
         let open = self.documents.nav.order.contains(&v);
         if ui.button("Open").clicked() {
-            self.activate(v);
+            self.activate_row(v);
             ui.close();
         }
         if open {
@@ -474,9 +548,9 @@ impl DesktopApp {
                 self.close_view(ui.ctx(), v);
                 ui.close();
             }
-            if self.free.active.is_none() && ui.button("Save").clicked() {
+            if ui.button("Save").clicked() {
                 match v {
-                    Free(_) => {}
+                    Other(..) | Free(_) => {}
                     Document(t) => self.save_tab(t),
                     Constraint(i) => {
                         self.save_requirement(i);
@@ -542,7 +616,7 @@ impl DesktopApp {
         }
         members
     }
-    pub(super) fn member_tree(&mut self, ui: &mut egui::Ui) {
+    pub(super) fn search_box(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.add(
                 egui::TextEdit::singleline(&mut self.documents.nav.search)
@@ -553,6 +627,8 @@ impl DesktopApp {
                 self.documents.nav.search.clear();
             }
         });
+    }
+    pub(super) fn member_tree(&mut self, ui: &mut egui::Ui) {
         let search = self.documents.nav.search.trim().to_lowercase();
         let (libraries, others): (Vec<_>, Vec<_>) = self
             .members()
@@ -567,7 +643,6 @@ impl DesktopApp {
             self.category(ui, "Libraries", &libraries, &search);
         }
         self.attachment_tree(ui, &search);
-        self.free_tree(ui, &search);
     }
     fn category(&mut self, ui: &mut egui::Ui, title: &str, items: &[Member], search: &str) {
         let visible = items
@@ -634,6 +709,7 @@ impl DesktopApp {
                         ui.label("ActiveBOM");
                         if ui.button("+ Create").clicked() {
                             self.new_bom();
+                            self.show_owner();
                         }
                     });
                 }
@@ -679,10 +755,35 @@ impl DesktopApp {
             result: None,
         });
     }
+    fn all_members(&self) -> Vec<Member> {
+        let mut editors = self.editors().collect::<Vec<_>>();
+        editors.sort_by_key(|a| self.group.order.iter().position(|id| *id == a.session()));
+        editors
+            .into_iter()
+            .flat_map(|a| {
+                a.members().into_iter().map(move |mut m| {
+                    if self.session() != a.session() {
+                        m.view = m.view.owned(a.session());
+                    }
+                    m
+                })
+            })
+            .collect()
+    }
     fn launch_chooser(&mut self) {
-        let members = self.members();
+        let members = self.all_members();
         if !members.is_empty() {
             self.documents.nav.chooser = Some(Chooser {
+                current: Some(self.group.focus.filter(|id| *id != self.session())),
+                owners: self
+                    .editors()
+                    .map(|a| {
+                        (
+                            (a.session() != self.session()).then(|| a.session()),
+                            self.owner_suffix(a),
+                        )
+                    })
+                    .collect(),
                 members,
                 ..Default::default()
             });
@@ -691,7 +792,7 @@ impl DesktopApp {
     pub(super) fn project_documents_button(&mut self, ui: &mut egui::Ui) {
         if ui
             .add_enabled(
-                !self.members().is_empty(),
+                !self.all_members().is_empty(),
                 egui::Button::new("Project Documents…").shortcut_text("Alt+Ctrl+O"),
             )
             .clicked()
@@ -715,7 +816,24 @@ impl DesktopApp {
                         cancel |= ui.button("×").clicked()
                     });
                 });
-                ui.label("Look in     Current Project");
+                ui.horizontal(|ui| {
+                    ui.label("Look in");
+                    let current = chooser.current;
+                    if ui
+                        .selectable_label(!chooser.all, "Current Project")
+                        .clicked()
+                    {
+                        chooser.all = false;
+                    }
+                    if ui.selectable_label(chooser.all, "All Projects").clicked() {
+                        chooser.all = true;
+                    }
+                    if !chooser.all
+                        && let Some(path) = chooser.owners.get(&current.flatten())
+                    {
+                        ui.label(path);
+                    }
+                });
                 ui.horizontal(|ui| {
                     ui.label("File name mask");
                     ui.text_edit_singleline(&mut chooser.mask);
@@ -752,7 +870,15 @@ impl DesktopApp {
                                                 .add(
                                                     egui::Button::selectable(
                                                         chooser.selected.contains(&i),
-                                                        format!("             {}", m.name),
+                                                        format!(
+                                                            "             {}   {}",
+                                                            m.name,
+                                                            if chooser.all {
+                                                                chooser.owner_name(m.view)
+                                                            } else {
+                                                                ""
+                                                            }
+                                                        ),
                                                     )
                                                     .wrap_mode(egui::TextWrapMode::Extend),
                                                 )
@@ -838,7 +964,7 @@ impl DesktopApp {
             }
             let total = progress.items.len();
             if progress.result.is_none() {
-                let members = self.members();
+                let members = self.all_members();
                 let missing = progress
                     .items
                     .iter()
@@ -847,7 +973,13 @@ impl DesktopApp {
                 let error = if let Some(index) = missing {
                     i = index;
                     Some("Document removed".to_string())
-                } else if self.document_status() != self.revision {
+                } else if self.document_status() != self.revision
+                    || self
+                        .group
+                        .parked
+                        .values_mut()
+                        .any(|a| a.document_status() != a.revision)
+                {
                     Some("Project changed. Retry opening.".into())
                 } else if !self.can_activate() || !self.activate(progress.items[i].view) {
                     Some(self.status.clone())
@@ -904,17 +1036,32 @@ impl DesktopApp {
                 match &progress.result {
                     None => {
                         ui.label(&progress.items[progress.done].name);
+                        if ui.button("Cancel").clicked() {
+                            close = true;
+                        }
                     }
                     Some(Err(msg)) => {
                         ui.label(msg);
                         close = ui.button("OK").clicked();
                     }
                     Some(Ok(start)) => {
-                        ui.label(&self.status);
+                        ui.label(format!("Opened {total} documents"));
                         close = start.elapsed() >= Duration::from_millis(450);
                     }
                 }
             });
+            if (close || response.should_close()) && progress.result.is_none() {
+                if let Some(v) = progress.original
+                    && self.documents.nav.order.contains(&v)
+                {
+                    self.group.raise = None;
+                    self.activate(v);
+                }
+                self.open_feedback(format!(
+                    "Opening cancelled after {} documents",
+                    progress.done
+                ));
+            }
             if !close && !response.should_close() {
                 self.documents.nav.progress = Some(progress);
                 ctx.request_repaint_after(Duration::from_millis(25));
@@ -945,6 +1092,9 @@ struct Progress {
 }
 #[derive(Default)]
 struct Chooser {
+    current: Option<Option<Id>>,
+    all: bool,
+    owners: HashMap<Option<Id>, String>,
     members: Vec<Member>,
     mask: String,
     kind: Option<&'static str>,
@@ -952,14 +1102,23 @@ struct Chooser {
     anchor: Option<usize>,
 }
 impl Chooser {
+    fn owner(v: EditorView) -> Option<Id> {
+        if let Other(id, _) = v { Some(id) } else { None }
+    }
+    fn owner_name(&self, v: EditorView) -> &str {
+        self.owners.get(&Self::owner(v)).map_or("", String::as_str)
+    }
+
     fn filtered(&mut self) -> Vec<usize> {
         let visible = self
             .members
             .iter()
             .enumerate()
             .filter_map(|(i, m)| {
-                (self.kind.is_none_or(|k| k == m.view.kind()) && matches_mask(&m.name, &self.mask))
-                    .then_some(i)
+                ((self.all || self.current.is_none_or(|c| c == Self::owner(m.view)))
+                    && self.kind.is_none_or(|k| k == m.view.kind())
+                    && matches_mask(&m.name, &self.mask))
+                .then_some(i)
             })
             .collect::<Vec<_>>();
         self.selected.retain(|i| visible.contains(i));
@@ -1137,6 +1296,7 @@ mod tests {
         assert!(app.activate(Free(id)));
         let ctx = egui::Context::default();
         app.close_project_documents(&ctx);
+        app.dispatch_group(&ctx);
         assert_eq!(app.documents.nav.order, vec![Free(id)]);
         assert_eq!(app.active_view(), Some(Free(id)));
         assert_eq!(app.revision, revision);

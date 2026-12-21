@@ -192,7 +192,7 @@ impl DesktopApp {
             .button(format!("Close {}", self.document_name(tab)))
             .clicked()
         {
-            self.start_close(ui.ctx(), CloseTarget::Tab(tab));
+            self.start_close(ui.ctx(), tab);
             ui.close();
         }
         if self.free.active.is_none()
@@ -423,7 +423,8 @@ impl DesktopApp {
             let layout = egui::Layout::left_to_right(egui::Align::Center);
             ui.allocate_ui_with_layout(egui::vec2(width, 22.), layout, |ui| {
                 ui.set_width(width);
-                let reveal = free::reveal_active(ui, self.active_view());
+                let reveal =
+                    free::reveal_active(ui, self.active_view().map(|v| v.owned(self.session())));
                 egui::ScrollArea::horizontal()
                     .id_salt(("project_tabs", pane))
                     .max_width(width)
@@ -439,7 +440,7 @@ impl DesktopApp {
                                 let label = if let EditorView::Free(id) = v {
                                     self.free.short_label(id)
                                 } else {
-                                    self.view_label(v)
+                                    self.short_group_label(v)
                                 };
                                 let font = egui::TextStyle::Button.resolve(ui.style());
                                 let text = ui.painter().layout_no_wrap(
@@ -451,7 +452,7 @@ impl DesktopApp {
                                 ui.allocate_ui_with_layout(size, layout, |ui| {
                                     ui.spacing_mut().item_spacing.x = 2.;
                                     let response = ui
-                                        .push_id(v, |ui| {
+                                        .push_id(v.owned(self.session()), |ui| {
                                             ui.add(
                                                 egui::Button::selectable(
                                                     self.active_view() == Some(v),
@@ -461,30 +462,56 @@ impl DesktopApp {
                                             )
                                         })
                                         .inner
-                                        .on_hover_text(self.view_label(v));
+                                        .on_hover_text(self.group_label(v));
                                     if reveal && self.active_view() == Some(v) {
                                         response.scroll_to_me(Some(egui::Align::Center));
                                     }
                                     if response.clicked() {
                                         self.activate(v);
                                     }
-                                    response.context_menu(|ui| match v {
-                                        EditorView::Free(id) => {
-                                            if self.free.design(id)
-                                                && let Some(a) = free::save_menu(ui)
-                                            {
-                                                self.free_action(id, a);
-                                            }
-                                            if ui.button("Close").clicked() {
-                                                self.close_view(ui.ctx(), v);
-                                                ui.close();
-                                            }
+                                    response.context_menu(|ui| {
+                                        if ui.button("Close All of Same Editor").clicked() {
+                                            self.group.close =
+                                                Some(group::Scope::Same(self.editor_kind(v)));
+                                            ui.close();
                                         }
-                                        EditorView::Document(t) => self.split_menu(ui, t),
-                                        EditorView::Constraint(i) => {
-                                            if ui.button("Close").clicked() {
-                                                self.review_requirement(i, true);
-                                                ui.close();
+                                        match v {
+                                            EditorView::Other(id, _) => {
+                                                if ui.button("Close").clicked() {
+                                                    self.close_view(ui.ctx(), v);
+                                                    ui.close();
+                                                }
+                                                if let Some(a) = self.group.parked.get_mut(&id)
+                                                    && ui.button("Save").clicked()
+                                                {
+                                                    match v.local() {
+                                                        EditorView::Document(t) => a.save_tab(t),
+                                                        EditorView::Constraint(i) => {
+                                                            a.save_requirement(i);
+                                                        }
+                                                        _ => {}
+                                                    }
+                                                    ui.close();
+                                                }
+                                                self.group_save_button(ui);
+                                            }
+                                            EditorView::Free(id) => {
+                                                if self.free.design(id)
+                                                    && let Some(a) = free::save_menu(ui)
+                                                {
+                                                    self.free_action(id, a);
+                                                }
+                                                if ui.button("Close").clicked() {
+                                                    self.close_view(ui.ctx(), v);
+                                                    ui.close();
+                                                }
+                                            }
+                                            EditorView::Document(t) => self.split_menu(ui, t),
+                                            EditorView::Constraint(i) => {
+                                                if ui.button("Close").clicked() {
+                                                    self.review_requirement(i, true);
+                                                    ui.close();
+                                                }
                                             }
                                         }
                                     });

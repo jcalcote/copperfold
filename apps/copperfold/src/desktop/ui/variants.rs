@@ -166,6 +166,7 @@ impl DesktopApp {
         let Some(s) = &self.state else {
             return;
         };
+        let mut raise = false;
         egui::CollapsingHeader::new("Variants").show(ui, |ui| {
             let previous = self.variants.active;
             ui.selectable_value(&mut self.variants.active, None, BASE);
@@ -180,8 +181,12 @@ impl DesktopApp {
             }
             if ui.button("Variant Management…").clicked() {
                 self.variants.open_all();
+                raise = true;
             }
         });
+        if raise {
+            self.show_owner();
+        }
     }
     pub(super) fn variant_manager(&mut self, ctx: &egui::Context) {
         if !self.variants.open {

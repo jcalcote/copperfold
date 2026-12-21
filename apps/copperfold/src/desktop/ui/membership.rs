@@ -547,6 +547,16 @@ impl DesktopApp {
             r.dnd_set_drag_payload(Drag(id, group, revision));
         }
         if let Some(drag) = r.dnd_hover_payload::<Drag>()
+            && drag.2.session_id != self.session()
+        {
+            if r.dnd_release_payload::<Drag>().is_some() {
+                self.open_feedback(
+                    "Cross-project transfer is unavailable. No files changed.".into(),
+                );
+            }
+            return;
+        }
+        if let Some(drag) = r.dnd_hover_payload::<Drag>()
             && drag.1 == group
             && drag.0 != id
         {
@@ -624,7 +634,7 @@ impl DesktopApp {
         } else if key(Enter) {
             match row.member {
                 Some((_, Some(v))) => {
-                    self.activate(v);
+                    self.activate_row(v);
                 }
                 Some((id, None)) => self.open_attachment(id),
                 None => {

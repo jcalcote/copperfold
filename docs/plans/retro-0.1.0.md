@@ -83,6 +83,10 @@ Baseline c04360b · [contract](../specs/retro-02-free-parts.md) · [record](../v
 
 Baseline b2fdeeb · [contract](../specs/retro-02-membership.md) · [record](../verification/retro-02-membership.md). Design approved on 0ffec2cb after six findings on 4da86c68. A independently approved on 0b77a2b7 after four findings. Linux integrated. B design c93dd88a approved after D6 on 1c6d312. B independently approved on cbaabe1c after four fixes. Linux integrated. Continue R02c.
 
+### R02c · Multiple projects and project groups
+
+Baseline 02cacab · [contract](../specs/retro-02-groups.md) · [record](../verification/retro-02-groups.md). Design af5e1de4 independently approved after six findings on b12bdea5. A independently approved on db5962ba after six findings and Linux integration. B saved groups and recents next, C transfers and integrated retest required.
+
 ### Required follow-on coverage
 
 - R02b. File → Open and Project Documents, free documents, document activation, tree, tabs and source membership.

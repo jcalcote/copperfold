@@ -164,6 +164,7 @@ fn list(location: Location, dir: &Path, current: Option<&Path>) -> Result<Vec<Ro
 }
 
 pub(super) struct Picker {
+    pub exclude: Vec<PathBuf>,
     dir: PathBuf,
     current: Option<PathBuf>,
     location: Location,
@@ -191,6 +192,7 @@ impl Picker {
             folder.into()
         };
         let mut picker = Self {
+            exclude: vec![],
             location,
             dir,
             current: current.map(Path::to_owned),
@@ -239,6 +241,9 @@ impl Picker {
                 {
                     Ok(rows) => {
                         self.rows = rows;
+                        if self.location != Location::Local {
+                            self.rows.retain(|r| !self.exclude.contains(&r.path));
+                        }
                         self.sort();
                     }
                     Err(e) => self.error = Some(format!("Unavailable · {e:#}")),

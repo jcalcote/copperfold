@@ -1909,3 +1909,10 @@ Linux X11 · [Altium references and derived wizard journey](cm5-import.md) · [d
 
 - **Design result.** Two label sheets joined four pins. Adding a port sheet split them into local pairs. A second matching port joined only the port sheets. Removing both restored the original pin group. All seven native types transferred together. A relocated routed project retained connectivity, empty ECO, clean DRC and required Copy Files input. KiCad Dual retained its board summary and pin groups. A matched 74HC02 definition and explicit assignment produced one 14-pad package in engine tests.
 - **Interaction.** Project menu picker, multiple selection, before/after net preview, free and project context commands, drag to join, open-tab detachment, cancellation, dependency refusal and template creation exercised. Native transfers require clean state and clear design undo after confirmation. Swap mappings that cannot be verified are refused. Automatic independent sheets refuse mixed hierarchy, imported scope, local power and buses pending R07. Windows and macOS unverified.
+
+### W01 / PRJ-001 · Switching between open project copies · 2026-12-21
+
+[Public inventory G1, G3, G5](retro-02-groups.md) · [Linux X11 evidence](../verification/retro-02-groups.md).
+
+- **Design result.** Two routed Power IO copies with identical internal IDs retained separate J1 edits. Ctrl+S saved only the active sheet. Save All persisted both through reopen. An intervening client edit invalidated a pending discard. A separate background owner kept its unsaved change after a refused open.
+- **Interaction.** Mixed drop, Projects context commands on inactive owners, Ctrl+Alt+O with Ctrl and Shift selection across projects, Window menu, Ctrl+Tab, selective Close Documents and window exit exercised. Saved group lifecycle, extended recents and inter-project transfers remain open. Native Windows and macOS unverified.

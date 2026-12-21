@@ -563,8 +563,8 @@ mod tests {
         assert!(app.documents.dirty.is_empty());
         render(&mut app, egui::RawInput::default());
         app.label_draft.as_mut().unwrap().name = "PENDING".into();
-        app.start_close(&ctx, CloseTarget::Window);
-        assert!(app.closing());
+        app.begin_group_review(&ctx, group::Scope::Exit);
+        assert!(app.group.review.is_some());
         assert!(app.documents.dirty.contains(&state.schematic.id));
         assert_eq!(
             app.client
