@@ -108,6 +108,7 @@ pub struct Review {
     index: PathBuf,
     current: Artifact,
     pub events: Vec<Event>,
+    pub warnings: Vec<String>,
 }
 fn read_index(path: &Path) -> Result<Index> {
     safe(path)?;
@@ -198,6 +199,11 @@ pub fn native_revision(
 }
 impl Review {
     pub fn read(source: Source, manifest: Option<&eda_model::Manifest>) -> Result<Self> {
+        let review = Self::browse(source, manifest)?;
+        ensure!(review.warnings.is_empty(), "{}", review.warnings.join("\n"));
+        Ok(review)
+    }
+    pub fn browse(source: Source, manifest: Option<&eda_model::Manifest>) -> Result<Self> {
         let dir = match (&source.project, manifest) {
             (Some(project), Some(m)) => crate::history::member_dir(
                 project.parent().context("No owner folder")?,
@@ -226,11 +232,29 @@ impl Review {
             index,
             current,
             events: vec![],
+            warnings: vec![],
         };
-        review.events = review.collect(&read_index(&review.index)?)?;
+        let index = match read_index(&review.index) {
+            Ok(i) => i,
+            Err(e) => {
+                review
+                    .warnings
+                    .push(format!("{} · {e:#}", review.index.display()));
+                Index::default()
+            }
+        };
+        let mut warnings = vec![];
+        match review.collect(&index, &mut warnings) {
+            Ok(events) => review.events = events,
+            Err(e) => {
+                warnings.push(format!("{} · {e:#}", review.index.display()));
+                review.events = review.collect(&Index::default(), &mut warnings)?;
+            }
+        }
+        review.warnings.extend(warnings);
         Ok(review)
     }
-    fn collect(&self, index: &Index) -> Result<Vec<Event>> {
+    fn collect(&self, index: &Index, warnings: &mut Vec<String>) -> Result<Vec<Event>> {
         safe(&self.dir)?;
         let mut result = Vec::new();
         let mut numbers = std::collections::HashSet::new();
@@ -250,43 +274,62 @@ impl Review {
                     .iter()
                     .position(|p| p.file_name() == v.native.file_name())
                 {
-                    let path = natives.swap_remove(i);
-                    let (a, data) = Artifact::read(&path)?;
-                    ensure!(
-                        native_revision(
-                            &self.source.path,
-                            self.source.id,
-                            &path,
-                            &data,
-                            self.source.project.is_none()
-                        )?
-                        .1 == v.revision,
-                        "Index revision mismatch"
-                    );
-                    ensure!(
-                        a.hash == v.content,
-                        "Changed native backup {}",
-                        v.native.display()
-                    );
-                    native = Some(path.clone());
-                    artifacts.push(a);
-                    if provenance(&path)?.is_some() {
-                        artifacts.push(Artifact::read(&path.with_extension("origin"))?.0);
+                    let path = natives[i].clone();
+                    let checked = (|| -> Result<_> {
+                        let (a, data) = Artifact::read(&path)?;
+                        ensure!(
+                            native_revision(
+                                &self.source.path,
+                                self.source.id,
+                                &path,
+                                &data,
+                                self.source.project.is_none()
+                            )?
+                            .1 == v.revision,
+                            "Index revision mismatch"
+                        );
+                        ensure!(
+                            a.hash == v.content,
+                            "Changed native backup {}",
+                            v.native.display()
+                        );
+                        let mut artifacts = vec![a];
+                        if provenance(&path)?.is_some() {
+                            artifacts.push(Artifact::read(&path.with_extension("origin"))?.0);
+                        }
+                        Ok(artifacts)
+                    })();
+                    match checked {
+                        Ok(items) => {
+                            native = Some(natives.swap_remove(i));
+                            artifacts = items
+                        }
+                        Err(e) => warnings.push(format!("{} · {e:#}", path.display())),
                     }
                 } else if index.retired.iter().any(|r| r.sequence == v.sequence) {
                     continue;
                 }
             }
             let mut zip = None;
-            if !index.retired.iter().any(|r| r.sequence == v.sequence) && v.archive.try_exists()? {
-                let (a, bytes) = Artifact::read(&v.archive)?;
-                let data = verify(&bytes, v)?;
-                ensure!(
-                    checked_revision(&self.source.path, self.source.id, &data)? == v.revision,
-                    "ZIP revision mismatch"
-                );
-                artifacts.push(a);
-                zip = Some(serde_json::to_vec(v)?);
+            if !index.retired.iter().any(|r| r.sequence == v.sequence)
+                && (v.archive.is_symlink() || v.archive.try_exists().unwrap_or(true))
+            {
+                let checked = (|| -> Result<_> {
+                    let (a, bytes) = Artifact::read(&v.archive)?;
+                    let data = verify(&bytes, v)?;
+                    ensure!(
+                        checked_revision(&self.source.path, self.source.id, &data)? == v.revision,
+                        "ZIP revision mismatch"
+                    );
+                    Ok((a, serde_json::to_vec(v)?))
+                })();
+                match checked {
+                    Ok((a, b)) => {
+                        artifacts.push(a);
+                        zip = Some(b)
+                    }
+                    Err(e) => warnings.push(format!("{} · {e:#}", v.archive.display())),
+                }
             }
             if !artifacts.is_empty() {
                 result.push(Event {
@@ -303,39 +346,51 @@ impl Review {
             }
         }
         for path in natives {
-            let (a, bytes) = Artifact::read(&path)?;
-            let (time, revision) = native_revision(
-                &self.source.path,
-                self.source.id,
-                &path,
-                &bytes,
-                self.source.project.is_none(),
-            )?;
-            let label = index.labels.get(&path).cloned().or(provenance(&path)?);
-            let content = a.hash.clone();
-            let mut artifacts = vec![a];
-            if provenance(&path)?.is_some() {
-                artifacts.push(Artifact::read(&path.with_extension("origin"))?.0);
+            let checked = (|| -> Result<()> {
+                let (a, bytes) = Artifact::read(&path)?;
+                let (time, revision) = native_revision(
+                    &self.source.path,
+                    self.source.id,
+                    &path,
+                    &bytes,
+                    self.source.project.is_none(),
+                )?;
+                let label = index.labels.get(&path).cloned().or(provenance(&path)?);
+                let content = a.hash.clone();
+                let mut artifacts = vec![a];
+                if provenance(&path)?.is_some() {
+                    artifacts.push(Artifact::read(&path.with_extension("origin"))?.0);
+                }
+                result.push(Event {
+                    sequence: None,
+                    revision,
+                    time,
+                    label,
+                    auto: false,
+                    native: Some(path.clone()),
+                    content,
+                    artifacts,
+                    zip: None,
+                });
+                Ok(())
+            })();
+            if let Err(e) = checked {
+                warnings.push(format!("{} · {e:#}", path.display()));
             }
-            result.push(Event {
-                sequence: None,
-                revision,
-                time,
-                label,
-                auto: false,
-                native: Some(path),
-                content,
-                artifacts,
-                zip: None,
-            });
         }
         result.sort_by_key(|e| std::cmp::Reverse((e.time, e.sequence)));
         Ok(result)
     }
     pub fn check(&self) -> Result<()> {
-        self.current.check()?;
         ensure!(
-            self.events == self.collect(&read_index(&self.index)?)?,
+            self.warnings.is_empty(),
+            "Repair invalid history before making changes"
+        );
+        self.current.check()?;
+        let mut warnings = vec![];
+        ensure!(
+            self.events == self.collect(&read_index(&self.index)?, &mut warnings)?
+                && warnings.is_empty(),
             "History changed. Refresh and select again"
         );
         Ok(())
@@ -646,4 +701,103 @@ impl Review {
         }
         result
     }
+}
+
+/// Enumerate even when the current file cannot be opened. A broken index
+/// cannot authorize mutation, but local ZIPs and native rows stand alone.
+pub fn offline(
+    source: &Source,
+    manifest: &eda_model::Manifest,
+    issues: &mut Vec<String>,
+) -> Vec<PathBuf> {
+    let mut paths = std::collections::BTreeSet::new();
+    let Some(owner) = source.project.as_ref() else {
+        return vec![];
+    };
+    let Some(root) = owner.parent() else {
+        return vec![];
+    };
+    let indexed = || -> Result<Vec<PathBuf>> {
+        let file = profile()?
+            .join("HistoryIndex")
+            .join(source.key())
+            .join("versions.json");
+        let index = read_index(&file).with_context(|| file.display().to_string())?;
+        Ok(index
+            .versions
+            .into_iter()
+            .filter(|v| !v.pending)
+            .map(|v| v.archive)
+            .collect())
+    };
+    match indexed() {
+        Ok(p) => paths.extend(p),
+        Err(e) => issues.push(format!("{e:#}")),
+    }
+    let native = || -> Result<_> {
+        let dir = crate::history::member_dir(root, manifest, source.id)?;
+        safe(&dir)?;
+        Ok(crate::history::retained_in(&dir)?)
+    };
+    match native() {
+        Ok(p) => paths.extend(p),
+        Err(e) => issues.push(format!("{e:#}")),
+    }
+    let mut dirs = vec![
+        root.join("History")
+            .join(source.path.parent().unwrap().strip_prefix(root).unwrap()),
+    ];
+    match Policy::load().and_then(|p| source.destination(&p)) {
+        Ok(dir) if !dirs.contains(&dir) => dirs.push(dir),
+        Err(e) => issues.push(format!("{e:#}")),
+        _ => {}
+    }
+    for dir in dirs {
+        let mut scan = || -> Result<()> {
+            safe(&dir)?;
+            if dir.try_exists()? {
+                let (stem, ext) = source
+                    .leaf()?
+                    .rsplit_once('.')
+                    .context("Missing file type")?;
+                for e in fs::read_dir(&dir)? {
+                    let path = e?.path();
+                    let name = path.file_name().unwrap().to_string_lossy();
+                    if name.contains(&format!("{stem}.~("))
+                        && name
+                            .to_lowercase()
+                            .ends_with(&format!(").{ext}.zip").to_lowercase())
+                    {
+                        paths.insert(path);
+                    }
+                }
+            }
+            Ok(())
+        };
+        if let Err(e) = scan() {
+            issues.push(format!("{} · {e:#}", dir.display()));
+        }
+    }
+    paths.into_iter().collect()
+}
+pub fn offline_bytes(source: &Source, path: &Path, bytes: &[u8]) -> Result<Vec<u8>> {
+    if path.extension().is_some_and(|s| s == "bak") {
+        native_revision(&source.path, source.id, path, bytes, false)?;
+        return Ok(bytes.to_vec());
+    }
+    let mut archive = zip::ZipArchive::new(Cursor::new(bytes))?;
+    ensure!(archive.len() == 1, "Expected one archived document");
+    let mut file = archive.by_index(0)?;
+    let size = file.size();
+    ensure!(
+        file.is_file()
+            && !file.is_symlink()
+            && file.name_raw() == source.leaf()?.as_bytes()
+            && size <= 256 * 1024 * 1024,
+        "Unexpected ZIP member"
+    );
+    let mut unpacked = vec![];
+    (&mut file).take(size + 1).read_to_end(&mut unpacked)?;
+    ensure!(unpacked.len() as u64 == size, "Wrong ZIP size");
+    Ok(unpacked)
 }

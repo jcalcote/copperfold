@@ -217,7 +217,7 @@ impl Desk<'_> {
         };
         let id = identity(&d.path)?;
         ensure!(d.id.is_none_or(|v| v == id), "Document identity changed");
-        let review = Review::read(
+        let mut review = Review::browse(
             recovery::Source {
                 project: d.project.clone(),
                 path: d.path.clone(),
@@ -228,9 +228,18 @@ impl Desk<'_> {
             m,
         )?;
         if attachments::kind(&d.path) == Some(DocumentKind::Drawing) {
-            for event in &review.events {
-                eda_session::local_history::validate_payload(&d.path, &event.bytes()?)?;
-            }
+            review.events.retain(|event| {
+                if let Err(e) = event.bytes().and_then(|b| {
+                    eda_session::local_history::validate_payload(&d.path, &b).map(|_| ())
+                }) {
+                    review
+                        .warnings
+                        .push(format!("{:?} · {e:#}", event.paths().next()));
+                    false
+                } else {
+                    true
+                }
+            });
         }
         Ok(review)
     }
@@ -443,6 +452,9 @@ impl Manager {
                         continue;
                     }
                 };
+                if !review.warnings.is_empty() {
+                    self.error = review.warnings.join("\n");
+                }
                 for (i, e) in review.events.iter().enumerate() {
                     if !e.auto || self.auto {
                         row(format!("{leaf} · {}", e.name()), e.time, Origin::Local(i));
@@ -517,7 +529,9 @@ impl Manager {
                 desk.check(doc)?;
                 subjects.push(doc.clone());
             }
-            if let Ok(r) = self.record(&row.path) {
+            if let Ok(r) = self.record(&row.path)
+                && r.review.warnings.is_empty()
+            {
                 r.review.check()?;
             }
             let bytes = match &row.origin {
@@ -828,6 +842,7 @@ fn actions(ui: &mut egui::Ui, n: usize, one: bool, local: bool) -> Option<usize>
         ("Restore to Editor", one),
         ("Delete", local),
         ("Purge History", true),
+        ("Extract Copy…", one),
     ]
     .into_iter()
     .enumerate()
@@ -947,6 +962,29 @@ impl Manager {
             self.error.clear();
             match n {
                 0 | 1 => self.view(desk, n == 1)?,
+                7 => {
+                    let (record, i) = self.selected_local()?;
+                    let source = &record.doc.path;
+                    let Some(destination) = rfd::FileDialog::new()
+                        .set_title("Extract Local History to a new file")
+                        .set_file_name(source.file_name().unwrap().to_string_lossy())
+                        .save_file()
+                    else {
+                        return Ok(());
+                    };
+                    ensure!(
+                        destination.extension() == source.extension(),
+                        "Keep the document extension"
+                    );
+                    attachments::fresh_destination(&destination)?;
+                    desk.check(&record.doc)?;
+                    let data = record.review.events[i].bytes()?;
+                    let mut file = fs::File::create_new(&destination)?;
+                    std::io::Write::write_all(&mut file, &data)?;
+                    file.sync_all()?;
+                    ensure!(fs::read(&destination)? == data, "Extracted copy changed");
+                    self.error = format!("Extracted {}", destination.display());
+                }
                 4 => {
                     self.restore(desk)?;
                     self.load(desk)?;
@@ -1166,7 +1204,15 @@ mod tests {
             &recovery::digest(&old)[..12]
         ));
         fs::copy(archive, &wrong)?;
-        assert!(desk.review(&m.records[0].doc).is_err());
+        let partial = desk.review(&m.records[0].doc)?;
+        assert!(
+            partial
+                .warnings
+                .iter()
+                .any(|w| w.contains(wrong.to_str().unwrap()))
+        );
+        assert_eq!(partial.events[0].bytes()?, old);
+        assert!(partial.apply(&[0], None, false).is_err());
         assert!(eda_session::local_history::versions(&project, &state.manifest, id).is_err());
         fs::remove_file(wrong)?;
         r.check()?;

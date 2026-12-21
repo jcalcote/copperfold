@@ -570,10 +570,17 @@ pub(crate) struct Startup {
 
 type Session = (super::Client, Option<super::Host>);
 
+struct Offer {
+    report: super::salvage::Report,
+    path: PathBuf,
+    reply: std::sync::mpsc::Sender<String>,
+}
 struct Opening {
     template: bool,
     path: PathBuf,
-    recovery: std::sync::mpsc::Receiver<(String, std::sync::mpsc::Sender<bool>)>,
+    recovery: std::sync::mpsc::Receiver<Offer>,
+    offer: Option<Offer>,
+    publishing: Option<PathBuf>,
     worker: std::thread::JoinHandle<Result<Option<Session>>>,
 }
 
@@ -594,6 +601,8 @@ impl Opening {
             template: true,
             path,
             recovery,
+            offer: None,
+            publishing: None,
             worker,
         }
     }
@@ -619,9 +628,15 @@ impl Opening {
                 Ok(())
             };
             check()?;
-            let session = super::super::open_visible(&source, |message| {
+            let session = super::super::open_visible(&source, |report, path| {
                 let (reply, answer) = std::sync::mpsc::channel();
-                send.send((message, reply)).is_ok() && answer.recv().unwrap_or(false)
+                send.send(Offer {
+                    report,
+                    path: path.into(),
+                    reply,
+                })
+                .ok()?;
+                answer.recv().ok()
             })?;
             check()?;
             Ok(session)
@@ -630,6 +645,8 @@ impl Opening {
             template: false,
             path,
             recovery,
+            offer: None,
+            publishing: None,
             worker,
         }
     }
@@ -651,26 +668,61 @@ impl Startup {
     }
 
     fn loading(&mut self, ui: &mut egui::Ui) {
-        let loading = self.opening.as_ref().unwrap();
-        // Keep native prompts on the window thread, including on macOS.
-        if let Ok((message, reply)) = loading.recovery.try_recv() {
-            let answer = rfd::MessageDialog::new()
-                .set_title("Interrupted Save All")
-                .set_description(message)
-                .set_buttons(rfd::MessageButtons::YesNo)
-                .show();
-            let _ = reply.send(answer == rfd::MessageDialogResult::Yes);
+        let loading = self.opening.as_mut().unwrap();
+        if let Ok(offer) = loading.recovery.try_recv() {
+            loading.offer = Some(offer);
         }
-        let mut cancel = ui.input(|i| i.key_pressed(egui::Key::Escape));
+        let mut cancel =
+            loading.publishing.is_none() && ui.input(|i| i.key_pressed(egui::Key::Escape));
+        let mut selected = None;
         egui::CentralPanel::default().show(ui, |ui| {
-            ui.vertical_centered(|ui| {
-                ui.add_space(ui.available_height() * 0.4);
+            if let Some(path) = &loading.publishing {
                 ui.spinner();
-                ui.heading("Opening project…");
-                ui.add(egui::Label::new(loading.path.display().to_string()).truncate());
+                ui.heading("Recovering and opening project…");
+                ui.label(path.display().to_string());
+            } else if let Some(offer) = &loading.offer {
+                ui.heading("Project Recovery");
+                ui.label(loading.path.display().to_string());
+                ui.label(concat!(
+                    "The original will remain unchanged. Salvage files can come from ",
+                    "another project copy or a different save. Check the revision and dependencies."
+                ));
+                ui.label(format!("Open a new project at {}", offer.path.display()));
                 cancel |= ui.button("Cancel").clicked();
-            });
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    for diagnostic in &offer.report.diagnostics {
+                        ui.label(diagnostic);
+                    }
+                    for choice in &offer.report.candidates {
+                        ui.separator();
+                        ui.strong(&choice.title);
+                        ui.push_id(&choice.token, |ui| {
+                            ui.collapsing("Files and hash evidence", |ui| {
+                                for file in &choice.files {
+                                    ui.label(file);
+                                }
+                            });
+                            if ui.button("Recover and Open Copy").clicked() && !cancel {
+                                selected = Some(choice.token.clone());
+                            }
+                        });
+                    }
+                });
+            } else {
+                ui.vertical_centered(|ui| {
+                    ui.spinner();
+                    ui.heading("Opening project…");
+                    ui.add(egui::Label::new(loading.path.display().to_string()).truncate());
+                    cancel |= ui.button("Cancel").clicked();
+                });
+            }
         });
+        if let Some(token) = selected
+            && let Some(offer) = loading.offer.take()
+        {
+            loading.publishing = Some(offer.path);
+            let _ = offer.reply.send(token);
+        }
         ui.ctx().request_repaint();
         if cancel {
             self.opening = None;
@@ -687,6 +739,10 @@ impl Startup {
             .unwrap_or_else(|_| Err(anyhow::anyhow!("Project loader stopped")));
         let message = match result {
             Ok(Some((client, host))) => {
+                if let Some(path) = &loading.publishing {
+                    self.results
+                        .push(format!("Recovered project at {}", path.display()));
+                }
                 let mut next = Box::new(DesktopApp::new(client, host));
                 next.group.template = loading.template;
                 if next.state.is_none() {
@@ -931,6 +987,14 @@ impl Startup {
             if ui.ctx().input(|i| i.viewport().close_requested()) && self.editor.is_some() {
                 ui.ctx()
                     .send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                if self
+                    .opening
+                    .as_ref()
+                    .is_some_and(|o| o.publishing.is_some())
+                {
+                    self.loading(ui);
+                    return;
+                }
                 let opening = self.opening.take().unwrap();
                 self.stop_open(format!(
                     "Opening cancelled. Use File > Open Project to retry {}",
@@ -1332,6 +1396,45 @@ mod tests {
     use super::*;
     use eda_format::project_io::{load_project, save_all};
     use std::fs;
+
+    #[test]
+    fn escape_during_recovery_waits_for_publication() {
+        let (finish, done) = std::sync::mpsc::channel();
+        let mut app = Startup {
+            opening: Some(Opening {
+                path: "source.edaproj".into(),
+                template: false,
+                recovery: std::sync::mpsc::channel().1,
+                offer: None,
+                publishing: Some("copy.edaproj".into()),
+                worker: std::thread::spawn(move || {
+                    done.recv()?;
+                    anyhow::bail!("Publication failed")
+                }),
+            }),
+            ..Default::default()
+        };
+        let ctx = egui::Context::default();
+        let mut input = egui::RawInput::default();
+        input.events.push(egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        });
+        ctx.run_ui(input, |ui| app.loading(ui))
+            .textures_delta
+            .clear();
+        assert!(app.opening.is_some());
+        finish.send(()).unwrap();
+        while app.opening.is_some() {
+            ctx.run_ui(Default::default(), |ui| app.loading(ui))
+                .textures_delta
+                .clear();
+        }
+        assert!(app.error.contains("Publication failed"));
+    }
 
     #[test]
     fn concurrent_history_preserves_legacy_entries_and_rejects_invalid_json() {

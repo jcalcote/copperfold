@@ -90,7 +90,7 @@ impl Snapshot {
     }
 }
 
-fn excluded(s: &str) -> bool {
+pub(in crate::desktop::ui) fn excluded(s: &str) -> bool {
     let s = s.to_lowercase();
     s.starts_with('.')
         || matches!(
@@ -358,7 +358,7 @@ fn sensitive(s: &str) -> bool {
             Some("pem" | "p12" | "pfx" | "key" | "jks" | "kdbx" | "keystore" | "env")
         )
 }
-fn check_support(name: &str) -> Result<()> {
+pub(in crate::desktop::ui) fn check_support(name: &str) -> Result<()> {
     ensure!(
         !sensitive(name),
         "Possible credential file · {name}. Remove this attachment or Copy Files reference from the project before using Save Project As."

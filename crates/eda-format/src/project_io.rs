@@ -14,6 +14,20 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+pub fn kind(path: &Path) -> Option<DocumentKind> {
+    use DocumentKind::*;
+    Some(match path.extension()?.to_str()?.to_lowercase().as_str() {
+        "edasch" => Schematic,
+        "edapcb" => Pcb,
+        "edaschlib" => SymbolLibrary,
+        "edapcblib" => FootprintLibrary,
+        "edabom" => ActiveBom,
+        "edadwf" => Drawing,
+        "edaoutjob" => OutputJob,
+        _ => return None,
+    })
+}
+
 fn document_path(root: &Path, doc: &DocumentRef, must_exist: bool) -> Result<PathBuf, FormatError> {
     let path = root.join(&doc.path);
     if must_exist || path.exists() || path.is_symlink() {
@@ -78,6 +92,27 @@ pub fn preview_member(
     let root = manifest_path
         .parent()
         .ok_or_else(|| FormatError::Invalid("project folder".into()))?;
+    decode_snapshot(manifest, Some(root), |d| {
+        Ok(replacement.filter(|(id, _)| *id == d.id).map(|(_, b)| b))
+    })
+}
+/// Decode a complete in-memory set without consulting a damaged working tree.
+pub fn recovery_snapshot(
+    manifest: eda_model::Manifest,
+    files: &std::collections::BTreeMap<String, Vec<u8>>,
+) -> Result<ProjectState, FormatError> {
+    decode_snapshot(manifest, None, |d| {
+        files
+            .get(&d.path)
+            .map(|b| Some(b.as_slice()))
+            .ok_or_else(|| FormatError::Invalid(format!("Missing {}", d.path)))
+    })
+}
+fn decode_snapshot<'a>(
+    manifest: eda_model::Manifest,
+    root: Option<&Path>,
+    replacement: impl Fn(&DocumentRef) -> Result<Option<&'a [u8]>, FormatError>,
+) -> Result<ProjectState, FormatError> {
     let mut schematic = None;
     let mut children = Vec::new();
     let mut pcb = None;
@@ -88,15 +123,18 @@ pub fn preview_member(
     let mut output_job = None;
     let mut resolved_paths = HashSet::new();
     for reference in &manifest.documents {
-        let path = document_path(root, reference, true)?;
-        if !resolved_paths.insert(path.canonicalize()?) {
-            return Err(FormatError::Invalid(
-                "two documents resolve to the same file".into(),
-            ));
-        }
-        let alternate = replacement
-            .filter(|(id, _)| *id == reference.id)
-            .map(|(_, bytes)| bytes);
+        let path = if let Some(root) = root {
+            let path = document_path(root, reference, true)?;
+            if !resolved_paths.insert(path.canonicalize()?) {
+                return Err(FormatError::Invalid(
+                    "two documents resolve to the same file".into(),
+                ));
+            }
+            path
+        } else {
+            PathBuf::from(&reference.path)
+        };
+        let alternate = replacement(reference)?;
         let native = || match alternate {
             Some(bytes) => cfb::read_bytes(bytes),
             None => cfb::read(&path),
@@ -1123,6 +1161,7 @@ pub struct SaveIntent {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SaveEntry {
     pub document_id: Id,
     pub path: String,
@@ -1315,61 +1354,11 @@ pub fn prior_revision(path: &Path, kind: Option<DocumentKind>) -> Result<Option<
     }
 }
 
-pub fn inspect_save_intent(manifest_path: &Path) -> Result<Option<Vec<RecoveryItem>>, FormatError> {
-    let root = manifest_path
-        .parent()
-        .ok_or_else(|| FormatError::Invalid("project folder".into()))?;
-    let path = root.join(".eda").join("save-all.intent");
-    if path.is_symlink() {
-        return Err(FormatError::InterruptedSave("invalid intent link".into()));
-    }
-    if !path.try_exists()? {
-        return Ok(None);
-    }
-    let intent: SaveIntent = serde_json::from_slice(&fs::read(&path)?)
-        .map_err(|error| FormatError::InterruptedSave(format!("invalid intent: {error}")))?;
-    if intent.entries.is_empty() {
-        return Err(FormatError::InterruptedSave("empty intent".into()));
-    }
-    let mut result = Vec::new();
-    for entry in intent.entries {
-        let relative = Path::new(&entry.path);
-        if relative.is_absolute()
-            || relative
-                .components()
-                .any(|part| matches!(part, std::path::Component::ParentDir))
-        {
-            return Err(FormatError::InterruptedSave(
-                "intent path escapes project".into(),
-            ));
-        }
-        let document = root.join(relative);
-        let state = if document.exists() {
-            let bytes = fs::read(&document)?;
-            let hash = digest(&bytes);
-            if hash == entry.target_hash {
-                "target"
-            } else if entry.prior_hash.as_deref() == Some(hash.as_str()) {
-                "prior"
-            } else {
-                "changed"
-            }
-        } else {
-            "missing"
-        };
-        result.push(RecoveryItem {
-            document_id: entry.document_id,
-            path: entry.path,
-            state,
-            prior_revision: entry.prior_revision,
-            target_revision: entry.target_revision,
-        });
-    }
-    Ok(Some(result))
-}
+mod intent;
+pub use intent::{Prior, inspect_save_intent, prior_files};
 
 fn ensure_recovery_clear(manifest_path: &Path) -> Result<bool, FormatError> {
-    if let Some(items) = inspect_save_intent(manifest_path)? {
+    if let Some(items) = intent::writable_intent(manifest_path)? {
         let incomplete: Vec<_> = items
             .iter()
             .map(|item| format!("{}={}", item.path, item.state))
@@ -1386,8 +1375,21 @@ fn ensure_recovery_clear(manifest_path: &Path) -> Result<bool, FormatError> {
 }
 
 fn prepare_save(path: &Path) -> Result<(), FormatError> {
+    let intent = path.with_file_name(".eda").join("save-all.intent");
+    let snapshot = if intent.try_exists()? {
+        Some(
+            crate::recovery::timeline::Artifact::read(&std::path::absolute(&intent)?)
+                .map_err(intent::interrupted)?
+                .0,
+        )
+    } else {
+        None
+    };
     if ensure_recovery_clear(path)? {
-        let intent = path.with_file_name(".eda").join("save-all.intent");
+        snapshot
+            .ok_or_else(|| FormatError::InterruptedSave("Intent changed during retirement".into()))?
+            .check()
+            .map_err(intent::interrupted)?;
         fs::remove_file(&intent)?;
         history::sync_parent(&intent)?;
     }
@@ -1403,7 +1405,11 @@ fn retry_documents(
     pending: &[Pending],
     required: &[Id],
 ) -> Result<(), FormatError> {
-    let bytes = fs::read(journal)?;
+    let snapshot = crate::recovery::timeline::Artifact::read(&std::path::absolute(journal)?)
+        .map_err(intent::interrupted)?
+        .0;
+    intent::writable_intent(manifest_path)?;
+    let bytes = snapshot.check().map_err(intent::interrupted)?;
     let intent: SaveIntent =
         serde_json::from_slice(&bytes).map_err(|e| FormatError::InterruptedSave(e.to_string()))?;
     if !required
@@ -1697,11 +1703,22 @@ fn replace_group(
     fs::create_dir_all(&local_dir)?;
     let intent_path = local_dir.join("save-all.intent");
     history::sync_parent(&local_dir)?;
-    history::publish_bytes(
-        &intent_path,
-        &serde_json::to_vec_pretty(&intent)
-            .map_err(|error| FormatError::Invalid(error.to_string()))?,
-    )?;
+    let journal_bytes =
+        intent::encode(manifest_path, &intent, &pending).map_err(intent::interrupted)?;
+    history::publish_bytes(&intent_path, &journal_bytes)?;
+    let journal_handle = same_file::Handle::from_path(&intent_path)?;
+    let retire = || -> Result<(), FormatError> {
+        if intent_path.is_symlink()
+            || same_file::Handle::from_path(&intent_path)? != journal_handle
+            || fs::read(&intent_path)? != journal_bytes
+        {
+            return Err(FormatError::InterruptedSave(
+                "Save intent changed during write".into(),
+            ));
+        }
+        fs::remove_file(&intent_path)?;
+        history::sync_parent(&intent_path)
+    };
     // Install a completed and synced temporary file exclusively. Keep track
     // only of destinations actually created by this invocation.
     let mut published = Vec::new();
@@ -1788,8 +1805,7 @@ fn replace_group(
                     .filter(|e| !new.contains(&e.document_id))
                     .all(unchanged)
             {
-                fs::remove_file(&intent_path)?;
-                history::sync_parent(&intent_path)?;
+                retire()?;
                 return Err(err);
             }
         }
@@ -1805,9 +1821,16 @@ fn replace_group(
     }
     #[cfg(test)]
     crate::save_crash_tests::boundary("before_intent_removal");
-    fs::remove_file(&intent_path)?;
-    history::sync_parent(&intent_path)?;
-    Ok(())
+    for entry in &intent.entries {
+        let path = root.join(&entry.path);
+        if path.is_symlink() || digest(&fs::read(&path)?) != entry.target_hash {
+            return Err(FormatError::InterruptedSave(format!(
+                "Changed before completion · {}",
+                entry.path
+            )));
+        }
+    }
+    retire()
 }
 
 pub fn save_one(
@@ -1861,91 +1884,4 @@ pub fn save_one(
         ticket.finish();
     }
     Ok(())
-}
-
-/// Reconstruct the last pre-intent bytes in a new directory. The caller holds
-/// the source project lock. The prior manifest determines which documents belong.
-pub fn recover_prior_copy(manifest: &Path, destination: &Path) -> Result<(), FormatError> {
-    let manifest = manifest.canonicalize()?;
-    let root = manifest
-        .parent()
-        .ok_or_else(|| FormatError::Invalid("project folder".into()))?;
-    let name = manifest
-        .file_name()
-        .and_then(|s| s.to_str())
-        .ok_or_else(|| FormatError::Invalid("manifest name".into()))?;
-    let bytes = fs::read(root.join(".eda/save-all.intent"))?;
-    let intent: SaveIntent =
-        serde_json::from_slice(&bytes).map_err(|e| FormatError::InterruptedSave(e.to_string()))?;
-    let mut entries = HashMap::new();
-    for entry in &intent.entries {
-        if entries.insert(entry.path.as_str(), entry).is_some() {
-            return Err(FormatError::InterruptedSave("duplicate intent path".into()));
-        }
-    }
-    let prior = |path: &Path,
-                 relative: &str,
-                 project: Option<&eda_model::Manifest>|
-     -> Result<Vec<u8>, FormatError> {
-        let read = |p: &Path| -> Result<Vec<u8>, FormatError> {
-            let actual = p.canonicalize()?;
-            if !actual.starts_with(root) {
-                return Err(FormatError::Invalid("recovery file outside project".into()));
-            }
-            Ok(fs::read(actual)?)
-        };
-        let Some(entry) = entries.get(relative) else {
-            return read(path);
-        };
-        let hash = entry.prior_hash.as_ref().ok_or_else(|| {
-            FormatError::InterruptedSave(format!("{relative} had no prior saved version"))
-        })?;
-        if path.try_exists()? {
-            let bytes = read(path)?;
-            if digest(&bytes) == *hash {
-                return Ok(bytes);
-            }
-        }
-        let archives = if let Some(project) = project {
-            history::retained_in(&history::member_dir(root, project, entry.document_id)?)?
-        } else {
-            history::retained_versions(path, entry.document_id)?
-        };
-        for archived in archives {
-            let bytes = read(&archived)?;
-            if digest(&bytes) == *hash {
-                return Ok(bytes);
-            }
-        }
-        Err(FormatError::InterruptedSave(format!(
-            "missing verified prior bytes for {relative}"
-        )))
-    };
-    let old_manifest = prior(&manifest, name, None)?;
-    let project = parse_project(
-        std::str::from_utf8(&old_manifest)
-            .map_err(|_| FormatError::Invalid("manifest UTF-8".into()))?,
-    )?;
-    let mut files = Vec::new();
-    for doc in &project.documents {
-        let path = document_path(root, doc, false)?;
-        files.push((&doc.path, prior(&path, &doc.path, Some(&project))?));
-    }
-    // The destination must be new. Keep the source and its intent for inspection.
-    fs::create_dir(destination)?;
-    let result = (|| {
-        for (relative, bytes) in files {
-            let path = destination.join(relative);
-            fs::create_dir_all(path.parent().expect("document parent"))?;
-            history::publish_bytes(&path, &bytes)?;
-        }
-        let output = destination.join(name);
-        history::publish_bytes(&output, &old_manifest)?;
-        load_project(&output)?;
-        Ok(())
-    })();
-    if result.is_err() {
-        let _ = fs::remove_dir_all(destination);
-    }
-    result
 }

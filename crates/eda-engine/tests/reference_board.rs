@@ -1732,13 +1732,9 @@ fn interrupted_save_is_diagnosed_before_writable_open() {
         serde_json::to_vec(&complete).expect("serialize intent"),
     )
     .expect("write complete intent");
-    assert_eq!(
-        inspect_save_intent(&manifest)
-            .expect("inspect")
-            .expect("intent")[0]
-            .state,
-        "target"
-    );
+    assert!(inspect_save_intent(&manifest).is_err());
+    assert!(load_project(&manifest).is_err());
+    std::fs::remove_file(&intent_path).unwrap();
     assert!(load_project(&manifest).is_ok());
     std::fs::remove_dir_all(folder).expect("cleanup");
 }

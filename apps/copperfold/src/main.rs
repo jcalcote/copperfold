@@ -28,6 +28,8 @@ Usage: copperfold [project.edaproj|group.edagroup]
        copperfold project inspect-kicad <project.kicad_pro>
        copperfold fixture create <directory>
        copperfold recover inspect <project.edaproj>
+       copperfold recover candidates <project.edaproj>
+       copperfold recover extract <project.edaproj> <token> <new-directory>
        copperfold recover prior-copy <project.edaproj> <new-directory>";
 
 fn manifest_filename(name: &str) -> anyhow::Result<String> {
@@ -135,11 +137,25 @@ async fn main() -> anyhow::Result<()> {
                 )?
             );
         }
+        [recover, action, project] if recover == "recover" && action == "candidates" => {
+            let recovery = desktop::ui::salvage::Recovery::new(project.as_ref())?;
+            println!("{}", serde_json::to_string_pretty(&recovery.report())?);
+        }
+        [recover, action, project, token, folder]
+            if recover == "recover" && action == "extract" =>
+        {
+            let recovery = desktop::ui::salvage::Recovery::new(project.as_ref())?;
+            println!(
+                "Recovered project at {}",
+                recovery.extract(folder.as_ref(), Some(token))?.display()
+            );
+        }
         [recover, action, project, folder] if recover == "recover" && action == "prior-copy" => {
-            let source = std::path::Path::new(project).canonicalize()?;
-            let _lock = eda_session::owner::lock_project(&source)?;
-            eda_format::project_io::recover_prior_copy(&source, std::path::Path::new(folder))?;
-            println!("Recovered project in {folder}");
+            let recovery = desktop::ui::salvage::Recovery::new(project.as_ref())?;
+            println!(
+                "Recovered project at {}",
+                recovery.extract(folder.as_ref(), None)?.display()
+            );
         }
         [recover, inspect, project] if recover == "recover" && inspect == "inspect" => {
             let report =

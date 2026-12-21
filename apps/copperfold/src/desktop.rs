@@ -10,7 +10,7 @@ use std::path::Path;
 
 fn open_visible(
     source: &Path,
-    confirm: impl FnOnce(String) -> bool,
+    confirm: impl FnOnce(ui::salvage::Report, &Path) -> Option<String>,
 ) -> Result<Option<(Client, Option<Host>)>> {
     let mut path = source.canonicalize()?;
     let origin = eda_engine::undo::Origin::Desktop;
@@ -39,40 +39,33 @@ fn open_visible(
                     Err(_) => std::thread::sleep(std::time::Duration::from_millis(50)),
                 }
             }
-            Err(HostError::Owner(OwnerError::Format(
-                eda_format::FormatError::InterruptedSave(_),
-            ))) => {
-                let _lock = eda_session::owner::lock_project(&path)?;
-                let items =
-                    eda_format::project_io::inspect_save_intent(&path)?.ok_or_else(|| {
-                        anyhow::anyhow!("Recovery state changed. Reopen the project.")
-                    })?;
-                let rows = items
-                    .iter()
-                    .map(|i| {
-                        format!(
-                            "{}  ({}; intended revision {})",
-                            i.path, i.state, i.target_revision
-                        )
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                let project_dir = path.parent().expect("canonical project directory");
-                let parent = project_dir.parent().unwrap_or(project_dir);
-                let folder = parent.join(format!(
-                    "{}-recovered-{}",
-                    path.file_stem().unwrap().to_string_lossy(),
-                    eda_model::Id::new_v4().simple()
-                ));
-                if !confirm(format!(
-                    "{rows}\n\nOpen a copy of the project as it was before Save All?\n\n{}",
-                    folder.display()
-                )) {
-                    return Ok(None);
+            Err(error @ HostError::Owner(OwnerError::Format(_))) => {
+                let recovery = ui::salvage::Recovery::new(&path)?;
+                let mut report = recovery.report();
+                if report.candidates.is_empty() {
+                    anyhow::bail!(
+                        "{error}. No usable recovery candidate. {}",
+                        report.diagnostics.join("\n")
+                    )
                 }
-                eda_format::project_io::recover_prior_copy(&path, &folder)?;
-                path = folder.join(path.file_name().expect("project filename"));
-                break Host::prepare_visible(&path)?;
+                report.diagnostics.insert(0, error.to_string());
+                let parent = path
+                    .parent()
+                    .and_then(Path::parent)
+                    .ok_or_else(|| anyhow::anyhow!("Missing parent folder"))?;
+                let folder = parent.join(format!("recovered-{}", eda_model::Id::new_v4().simple()));
+                let anchor = same_file::Handle::from_path(parent)?;
+                let Some(token) = confirm(report, &folder.join(path.file_name().unwrap())) else {
+                    return Ok(None);
+                };
+                anyhow::ensure!(
+                    same_file::Handle::from_path(parent)? == anchor,
+                    "Destination parent changed. Review again."
+                );
+                path = recovery.extract(&folder, Some(&token))?;
+                break Host::prepare_visible(&path).map_err(|e| {
+                    anyhow::anyhow!("Recovered {}. Could not open: {e}", path.display())
+                })?;
             }
             Err(error) => return Err(error.into()),
         }
@@ -114,4 +107,4 @@ fn run_window(app: Box<dyn eframe::App>) -> Result<()> {
         .map_err(|error| anyhow::anyhow!(error.to_string()))
 }
 
-mod ui;
+pub(crate) mod ui;

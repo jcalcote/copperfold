@@ -117,3 +117,4 @@ Each dated ADR records a decision, its reason, consequences, and the specificati
 | [0111](0111-rename-ownership.md) | Preserve the open design through project, document and group renames. |
 | [0112](0112-recovery-history.md) | Separate periodic recovery copies from previous saved versions. |
 | [0113](0113-storage-history.md) | Bind history operations and comparisons to the reviewed owner and event. |
+| [0114](0114-recover-copy.md) | Distinguish verified prior files from independent recovery candidates. |

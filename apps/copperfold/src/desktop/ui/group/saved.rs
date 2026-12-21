@@ -368,7 +368,7 @@ impl Replacement {
                 let (client, host) = if let Some(a) = shared {
                     (a.client.clone(), None)
                 } else {
-                    crate::desktop::open_visible(p, |_| false)?
+                    crate::desktop::open_visible(p, |_, _| None)?
                         .context("Resolve interrupted save with Open Project first")?
                 };
                 let mut app = Box::new(DesktopApp::new(client, host));

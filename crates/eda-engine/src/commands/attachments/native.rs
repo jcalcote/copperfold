@@ -4,18 +4,7 @@ use super::*;
 use DocumentKind::*;
 use eda_format::{cfb, model_codec as codec};
 
-pub fn kind(path: &Path) -> Option<DocumentKind> {
-    Some(match path.extension()?.to_str()?.to_lowercase().as_str() {
-        "edasch" => Schematic,
-        "edapcb" => Pcb,
-        "edaschlib" => SymbolLibrary,
-        "edapcblib" => FootprintLibrary,
-        "edabom" => ActiveBom,
-        "edadwf" => Drawing,
-        "edaoutjob" => OutputJob,
-        _ => return None,
-    })
-}
+pub use eda_format::project_io::kind;
 pub(super) fn identity(k: DocumentKind, path: &Path) -> Result<Id> {
     Ok(match k {
         ActiveBom => project_io::parse_bom(&fs::read(path)?)?.id,

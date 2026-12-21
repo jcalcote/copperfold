@@ -1,7 +1,5 @@
 use crate::history::retained_versions;
-use crate::project_io::{
-    inspect_save_intent, load_project, recover_prior_copy, save_all, save_one,
-};
+use crate::project_io::{inspect_save_intent, load_project, prior_files, save_all, save_one};
 use eda_model::Id;
 use std::{env, fs, path::Path, process::Command};
 
@@ -78,7 +76,7 @@ fn interrupted_replacements_preserve_readable_versions() {
             );
         }
         let recovered = root.join("recovered");
-        recover_prior_copy(&manifest, &recovered).unwrap();
+        materialize_prior_members(&manifest, &recovered).unwrap();
         assert_eq!(
             load_project(&recovered.join("power_io.edaproj")).unwrap(),
             original
@@ -94,7 +92,7 @@ fn interrupted_replacements_preserve_readable_versions() {
             if first == "target" {
                 fs::remove_file(&backups[0]).unwrap();
                 let missing = root.join("missing-backup");
-                assert!(recover_prior_copy(&manifest, &missing).is_err());
+                assert!(materialize_prior_members(&manifest, &missing).is_err());
                 assert!(!missing.exists());
             }
         }
@@ -208,7 +206,7 @@ fn first_publication_preserves_prior_membership_and_foreign_changes() {
                 "{message}"
             );
             let copy = dir.join("recovered");
-            recover_prior_copy(&path, &copy).unwrap();
+            materialize_prior_members(&path, &copy).unwrap();
             assert_eq!(
                 load_project(&copy.join("Filter.edaproj")).unwrap().manifest,
                 previous
@@ -273,4 +271,82 @@ fn reviewed_save_can_resume_after_full_disk_or_denied_write() {
         assert!(inspect_save_intent(&path).unwrap().is_none());
         fs::remove_dir_all(root).unwrap();
     }
+}
+
+fn materialize_prior_members(path: &Path, dir: &Path) -> anyhow::Result<()> {
+    let prior = prior_files(path)?;
+    fs::create_dir(dir)?;
+    for (name, bytes) in prior.files {
+        fs::write(dir.join(name), bytes)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn forged_complete_intent_never_retires() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/power_io_routed/power_io.edaproj");
+    let state = load_project(&source).unwrap();
+    let root = env::temp_dir().join(format!("forged-{}", Id::new_v4()));
+    let manifest = root.join("power_io.edaproj");
+    save_all(&manifest, &state).unwrap();
+    assert!(inspect_save_intent(&manifest).unwrap().is_none());
+    let status = Command::new(env::current_exe().unwrap())
+        .args(["--exact", "save_crash_tests::crash_child"])
+        .env("EDA_TEST_CRASH_PROJECT", &manifest)
+        .env("EDA_TEST_CRASH_STAGE", "before_intent_removal")
+        .output()
+        .unwrap();
+    assert_eq!(status.status.code(), Some(86));
+    let path = root.join(".eda/save-all.intent");
+    let original: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    for truncate in [false, true] {
+        let mut j = original.clone();
+        j.as_object_mut().unwrap().remove("binding");
+        if truncate {
+            j["entries"].as_array_mut().unwrap().pop();
+        }
+        let bytes = serde_json::to_vec(&j).unwrap();
+        fs::write(&path, &bytes).unwrap();
+        assert!(
+            inspect_save_intent(&manifest)
+                .unwrap()
+                .unwrap()
+                .iter()
+                .all(|r| r.state == "target")
+        );
+        assert!(prior_files(&manifest).unwrap().legacy);
+        assert!(
+            load_project(&manifest)
+                .unwrap_err()
+                .to_string()
+                .contains("Legacy")
+        );
+        assert!(save_all(&manifest, &state).is_err());
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+    }
+    for field in [
+        "path",
+        "document_id",
+        "target_revision",
+        "prior_revision",
+        "entries",
+    ] {
+        let mut j = original.clone();
+        if field == "entries" {
+            j["entries"].as_array_mut().unwrap().pop();
+        } else {
+            j["entries"][0][field] = j["entries"][1][field].clone();
+            if j == original {
+                j["entries"][0][field] = serde_json::json!(9999);
+            }
+        }
+        let bytes = serde_json::to_vec(&j).unwrap();
+        fs::write(&path, &bytes).unwrap();
+        assert!(inspect_save_intent(&manifest).is_err());
+        assert!(load_project(&manifest).is_err());
+        assert!(save_all(&manifest, &state).is_err());
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+    }
+    fs::remove_dir_all(root).unwrap();
 }

@@ -389,9 +389,7 @@ fn delete_custom_pairs_rechecks_all_links_and_history() {
 
 #[test]
 fn library_retry_requires_matching_intent_and_exact_file_contents() {
-    use eda_format::project_io::{SaveEntry, SaveIntent, save_documents};
-    use sha2::{Digest, Sha256};
-    let hash = |b: &[u8]| format!("{:x}", Sha256::digest(b));
+    use eda_format::project_io::save_documents;
     let dir = tempfile::tempdir().unwrap();
     let manifest = dir.path().join("pair.edaproj");
     let mut e = Engine::new(fixture::empty_project("Pair"));
@@ -399,35 +397,26 @@ fn library_retry_requires_matching_intent_and_exact_file_contents() {
     e.execute(e.revision(), save(blank(), None)).unwrap();
     let state = e.snapshot();
     let ids = [state.symbols.id, state.footprints.id];
-    let paths = ids.map(|id| {
-        state
-            .manifest
-            .documents
-            .iter()
-            .find(|d| d.id == id)
-            .unwrap()
-            .path
-            .clone()
-    });
-    let read = |i: usize| std::fs::read(dir.path().join(&paths[i])).unwrap();
+    // The writer visits manifest order, which can put either library first.
+    let pair = state
+        .manifest
+        .documents
+        .iter()
+        .filter(|doc| ids.contains(&doc.id))
+        .collect::<Vec<_>>();
+    assert_eq!(pair.len(), 2);
+    let read = |i: usize| std::fs::read(dir.path().join(&pair[i].path)).unwrap();
     let prior = [read(0), read(1)];
-    save_documents(&manifest, state, Some(&ids)).unwrap();
-    let intent = SaveIntent {
-        operation: Id::new_v4(),
-        entries: (0..2)
-            .map(|i| SaveEntry {
-                document_id: ids[i],
-                path: paths[i].clone(),
-                prior_revision: Some(0),
-                target_revision: [state.symbols.revision, state.footprints.revision][i],
-                prior_hash: Some(hash(&prior[i])),
-                target_hash: hash(&read(i)),
-            })
-            .collect(),
-    };
+    // Force a real partial write so the retry uses the actual bound journal.
+    let blocker = dir.path().join(".eda/history").join(pair[1].id.to_string());
+    std::fs::create_dir_all(blocker.parent().unwrap()).unwrap();
+    std::fs::write(&blocker, b"blocked history directory").unwrap();
+    assert!(save_documents(&manifest, state, Some(&ids)).is_err());
+    assert_ne!(read(0), prior[0]);
+    assert_eq!(read(1), prior[1]);
+    std::fs::remove_file(blocker).unwrap();
     let journal = dir.path().join(".eda/save-all.intent");
-    std::fs::write(&journal, serde_json::to_vec(&intent).unwrap()).unwrap();
-    let second = dir.path().join(&paths[1]);
+    let second = dir.path().join(&pair[1].path);
     std::fs::write(&second, b"foreign").unwrap();
     assert!(save_documents(&manifest, state, Some(&ids)).is_err());
     assert_eq!(read(1), b"foreign");
@@ -435,8 +424,7 @@ fn library_retry_requires_matching_intent_and_exact_file_contents() {
     std::fs::write(&second, &prior[1]).unwrap();
     save_documents(&manifest, state, Some(&ids)).unwrap();
     assert!(!journal.exists());
-    assert_eq!(
-        load_project(&manifest).unwrap().footprints,
-        state.footprints
-    );
+    let reopened = load_project(&manifest).unwrap();
+    assert_eq!(reopened.symbols, state.symbols);
+    assert_eq!(reopened.footprints, state.footprints);
 }

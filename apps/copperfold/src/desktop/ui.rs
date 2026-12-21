@@ -102,6 +102,7 @@ mod publishing;
 mod query_panel;
 mod reports;
 mod requirements;
+pub(crate) mod salvage;
 mod sheet_page;
 pub(super) mod startup;
 mod templates;
